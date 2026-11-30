@@ -7,11 +7,12 @@ use betterlite_bedrock::bedrock_embedding_io::transport::Timeout;
 use betterlite_bedrock::embedding_call::error::EmbeddingCallError;
 use betterlite_bedrock::embedding_call::plan::remaining_options;
 use betterlite_bedrock::embedding_call::{
-    Clock, Dependencies, EmbeddingCall, EmbeddingCallResponse, EmbeddingEnvironment, LogContext,
-    ParamMap, embeddings,
+    Clock, Dependencies, EmbeddingCall, EmbeddingCallResponse, EmbeddingEnvironment, ParamMap,
+    embeddings,
 };
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as Decisions;

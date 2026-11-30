@@ -2,7 +2,6 @@ use std::time::SystemTime;
 
 use betterlite_bedrock::canvas_results;
 use betterlite_bedrock::credentials::CredentialSource;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::image_call::transport::ClientFactory;
 use betterlite_bedrock::image_edits::execute::dispatch_request as dispatch_edit_request;
 use betterlite_bedrock::image_edits::plan::EditCall;
@@ -14,6 +13,7 @@ use betterlite_bedrock::image_edits::response::{
 };
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_bedrock::stability_edits;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::price_lookup::PriceRecord;
 
 use super::super::call::{EditOperation, Transport};

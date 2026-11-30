@@ -303,7 +303,7 @@ out_of_scope:
     (L398-L414), _check_key_model_budget_with_fallback (L417-L488), _apply_budget_limits_to_end_user_params
     (L613-L641), update_valid_token_with_end_user_params (L710-L726), _fetch_global_spend_with_event_coordination
     (L733-L757), get_global_proxy_spend (L760-L790).'
-  - 'litellm/proxy/auth/user_api_key_auth.py: B755 owns validate_resolved_virtual_key (L2211-L2622).'
+  - 'litellm/proxy/auth/user_api_key_auth.py: B2326 owns validate_resolved_virtual_key (L2211-L2622).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B757 owns _ensure_litellm_received_at_on_request_state (L1310-L1327),
     _ensure_parent_otel_span_on_request_state (L1330-L1359), _read_request_body_deferring_parse_failure
     (L1362-L1381), _record_unparsable_body_failure (L1384-L1406).'
@@ -320,7 +320,7 @@ out_of_scope:
     (L2654-L2673), _token_can_vouch_for_team (L2676-L2703), _inherit_org_identity (L2706-L2744).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B889 owns _return_user_api_key_auth_obj (L3532-L3577), _lookup_end_user_and_apply_budget
     (L3637-L3696), _enforce_key_and_fallback_model_access (L3699-L3756), _fallback_target_model_name (L3759-L3766).'
-  - 'litellm/proxy/auth/user_api_key_auth.py: B1221 owns _run_centralized_common_checks (L2755-L3110).'
+  - 'litellm/proxy/auth/user_api_key_auth.py: B855 owns _run_centralized_common_checks (L2755-L3110).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B1225 owns _noop_none (L3113-L3116), _apply_key_end_user_default_budget_to_token
     (L3119-L3156), _reserve_budget_after_common_checks (L3159-L3202), _should_skip_budget_checks (L3205-L3221).'
 pitfalls:

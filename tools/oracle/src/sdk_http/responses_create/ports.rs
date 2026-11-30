@@ -1,5 +1,5 @@
 use crate::sdk_http::call_kind::CallKind as _;
-use crate::sdk_http::responses_chat_call::call::{Call as ChatCall, Mode, Outcome as ChatOutcome};
+use crate::sdk_http::responses_chat_call::call::{Call as ChatCall, Outcome as ChatOutcome};
 use crate::sdk_http::result::kinds::SdkResult;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -9,6 +9,7 @@ use betterlite_core::api::responses_json::decision_json;
 use betterlite_core::api::responses_provider_selection::ParameterMap;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde_json::value::to_raw_value;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -24,7 +25,7 @@ impl ChatBridge<()> for Bridge {
         _context: (),
     ) -> Result<Created<()>, BridgeError> {
         let nested = ChatCall {
-            mode: Mode::Sync,
+            mode: EntryPoint::Sync,
             model: call.model.to_owned(),
             request: chat_request(call)?,
             api_key: self.env.get("OPENAI_API_KEY").cloned().unwrap_or_default(),

@@ -13,8 +13,9 @@ use url::Url;
 use super::super::config::{FileWriteConfig, QueryParams};
 use super::super::error::FileWriteError;
 use super::super::params::merged_request;
-use super::{ClientSource, LogContext, WriteCall, WriteDeps, WriteTarget};
+use super::{ClientSource, WriteCall, WriteDeps, WriteTarget};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The request an operation puts on the wire, after the pre-call logged the same body or query
 pub(super) struct Parts {

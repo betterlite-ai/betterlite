@@ -2,15 +2,14 @@ use std::collections::BTreeMap;
 
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::{Deserialize, Serialize};
-
-use super::Mode;
 
 // litellm.transcription's arguments, as the case files write them; the harness supplies the api_base
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub model: Option<String>,
     #[serde(default)]
     pub missing_model: bool,

@@ -1,0 +1,39 @@
+kind: helper
+name: rag-query-attach-results
+call:
+  b3461:
+    function: attach_results
+    choices:
+      - index: 0
+        finish_reason: stop
+        message:
+          role: assistant
+          content: hi
+          provider_specific_fields:
+            kept: true
+      - index: 1
+        finish_reason: stop
+        message: {role: assistant, content: there}
+    search:
+      object: vector_store.search_results.page
+      search_query: alpha
+      data:
+        - content: [{type: text, text: alpha}]
+          file_id: file-1
+    rerank:
+      id: rerank-1
+      results: []
+      meta: null
+calls:
+  - b3461:
+      function: attach_results
+      choices:
+        - index: 0
+          finish_reason: stop
+          message: {role: assistant, content: hi}
+      search:
+        object: vector_store.search_results.page
+        data: []
+      rerank: null
+env: {}
+compare: {ignore: []}

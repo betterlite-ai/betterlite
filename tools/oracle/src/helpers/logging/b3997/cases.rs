@@ -21,13 +21,9 @@ use serde_json::{Value, json};
 use super::output::{body_json, headers_json, project_payload, token_json};
 use super::recording::{FakeAuth, RecordingClient};
 use super::{Session, failure, open};
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
-
-pub(super) enum HeaderMode {
-    Async,
-    Sync,
-}
 
 pub(super) async fn initialize_case(input: &super::Input) -> HelperResult {
     let session = open(input)?;
@@ -58,7 +54,7 @@ fn initialize_json(session: &Session, download: &Value) -> Value {
     })
 }
 
-pub(super) async fn headers_case(input: &super::Input, mode: HeaderMode) -> HelperResult {
+pub(super) async fn headers_case(input: &super::Input, mode: EntryPoint) -> HelperResult {
     let session = open(input)?;
     let headers = request_headers(&session, input, mode).await?;
     Ok(header_json(&session, &headers))
@@ -67,15 +63,15 @@ pub(super) async fn headers_case(input: &super::Input, mode: HeaderMode) -> Help
 async fn request_headers(
     session: &Session,
     input: &super::Input,
-    mode: HeaderMode,
+    mode: EntryPoint,
 ) -> Result<RequestHeaders, Box<HelperError>> {
     let credentials = input.credentials.clone().map(SecretString::from);
     let bucket = input.bucket.as_deref().unwrap_or("bucket");
     match mode {
-        HeaderMode::Async => {
+        EntryPoint::Async => {
             construct_request_headers(&session.base, bucket, credentials.as_ref(), None).await
         }
-        HeaderMode::Sync => sync_construct_request_headers(
+        EntryPoint::Sync => sync_construct_request_headers(
             &session.base,
             bucket,
             session.base.path_service_account.as_ref(),

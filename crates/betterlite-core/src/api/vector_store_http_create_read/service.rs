@@ -24,10 +24,9 @@ use super::config::CreateReadConfig;
 use super::error::CreateReadError;
 use crate::api::vector_store_http_write::config::{WriteConfig, WriteParams};
 use crate::api::vector_store_http_write::error::{WriteError, handle_error};
-use crate::api::vector_store_http_write::service::{
-    ClientSource, LogContext, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod facts;
 mod request;

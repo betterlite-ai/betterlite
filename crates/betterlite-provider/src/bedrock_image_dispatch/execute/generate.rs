@@ -1,10 +1,9 @@
 use betterlite_bedrock::credentials::CredentialSource;
 use betterlite_bedrock::image_call::execute::{dispatch_request, transform_response};
-use betterlite_bedrock::image_call::plan::{
-    ImageCall, LogContext, prepare_request, resolve_target,
-};
+use betterlite_bedrock::image_call::plan::{ImageCall, prepare_request, resolve_target};
 use betterlite_bedrock::image_call::transport::ClientFactory;
 use betterlite_bedrock::image_models::response::ModelResponse;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::super::call::{GenerateOperation, Transport};
 use super::super::error::BedrockImageError;

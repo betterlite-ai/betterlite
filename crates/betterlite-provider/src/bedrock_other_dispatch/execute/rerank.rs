@@ -1,9 +1,7 @@
 use betterlite_bedrock::credentials::CredentialSource;
 use betterlite_bedrock::rerank::error::RerankCallError;
 use betterlite_bedrock::rerank::execute::{dispatch_request, resolve_target, transform_response};
-use betterlite_bedrock::rerank::plan::{
-    LogContext as RerankLogContext, RerankCall, prepare_request,
-};
+use betterlite_bedrock::rerank::plan::{RerankCall, prepare_request};
 use betterlite_bedrock::rerank::transport::ClientFactory as RerankClientFactory;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 
@@ -34,7 +32,7 @@ where
         now: operation.now,
     };
     let target = resolve_target(&mut call, services.source).await?;
-    let mut family_log = RerankLogContext {
+    let mut family_log = LogContext {
         state: &mut *log.state,
         env: log.env,
     };

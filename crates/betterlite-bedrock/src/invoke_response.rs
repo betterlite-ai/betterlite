@@ -12,9 +12,9 @@ use crate::aws_endpoints::provider::{BedrockInvokeProvider, invoke_provider};
 use crate::converse_response::request::OptionalParams;
 use crate::converse_response::wire::ModelResponse;
 use crate::converse_usage::transform::ReasoningTokenCounter as ConverseReasoningCounter;
-use crate::image_call::plan::LogContext;
 use crate::pegasus::counter::TokenCounter;
 use crate::pegasus::response::PegasusResponse;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod body;
 mod delegate;

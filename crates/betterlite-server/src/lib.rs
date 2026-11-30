@@ -1,8 +1,8 @@
 pub(crate) use betterlite_server_base::{
-    audit_events, credential_headers, custom_url, data_generator_select, docs_routes, error_body,
-    first_byte_sse, keepalive_interval, key_fields, management_admins, management_guards,
-    management_rbac, mcp_identifier_resolution, middleware, model_query,
-    passthrough_route_registry, proxy_helpers, registry_read_through, request_host,
+    audit_events, auth_context, caller_identity, credential_headers, custom_url,
+    data_generator_select, docs_routes, error_body, first_byte_sse, keepalive_interval, key_fields,
+    management_admins, management_guards, management_rbac, mcp_identifier_resolution, middleware,
+    model_query, passthrough_route_registry, proxy_helpers, registry_read_through, request_host,
     route_read_through, router_dependencies, sse_error_frames, stream_chunks, team_access,
 };
 pub(crate) use betterlite_server_passthrough::pass_through_logging;
@@ -281,10 +281,8 @@ pub mod proxy_request_contracts;
 pub mod proxy_router;
 pub mod public_endpoints;
 pub mod python_hooks;
-pub mod rag_ingest_entry;
+pub mod rag_credential_lookup;
 pub mod rag_ingest_store;
-pub mod rag_step_ports;
-pub mod rag_store_ports;
 pub mod redis_cache_wiring;
 pub mod redis_cloud_auth;
 pub mod release_info;

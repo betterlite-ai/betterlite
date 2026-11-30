@@ -2,8 +2,9 @@ use betterlite_core::api::vector_store_http_write::service::{ClientSource, Write
 use betterlite_http::client_kind::ClientKind;
 
 use self::error::ImageEditHttpError;
-use self::service::{ImageEditCall, ImageEditDeps, ImageEditOutcome, LogContext, prepare};
+use self::service::{ImageEditCall, ImageEditDeps, ImageEditOutcome, prepare};
 use crate::api::image_contracts::edit::BaseImageEditConfig;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub mod asynchronous;
 pub mod error;

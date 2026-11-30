@@ -34,10 +34,11 @@ use crate::chat_call::error::ConfigError;
 use crate::chat_call::transport::{BufferedReply, ChatTransport};
 use crate::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
 use crate::response::error::ResponseError;
-use crate::response::{Logging as ResponseLogging, transform_response};
+use crate::response::transform_response;
 use crate::stream_decode::TransportChunk;
 use crate::stream_state::state::IdSource;
 use crate::usage::ReasoningTokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const MODEL: &str = "claude-sonnet-4-6";
 pub(super) const API_BASE: &str = "https://api.anthropic.com/v1/messages";
@@ -316,7 +317,7 @@ impl ChatConfig for FixtureConfig {
     fn transform_response<Counter>(
         &self,
         response: TransformResponse<'_, '_, '_>,
-        logging: ResponseLogging<'_>,
+        logging: LogContext<'_, '_>,
         counter: &Counter,
     ) -> Result<(), ResponseError<Counter::Failure>>
     where

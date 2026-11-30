@@ -10,12 +10,13 @@ use betterlite_core::api::file_http_content::config::{
 };
 use betterlite_core::api::file_http_content::error::ContentError;
 use betterlite_core::api::file_http_content::service::{
-    ClientSource, ContentDeps, LogContext, PreparedContent, RetrieveCall, prepare,
+    ClientSource, ContentDeps, PreparedContent, RetrieveCall, prepare,
 };
 use betterlite_core::api::vector_store_http_write::error::{BaseLlmException, ClientError};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

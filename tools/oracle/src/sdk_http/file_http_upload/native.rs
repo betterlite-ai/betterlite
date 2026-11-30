@@ -7,11 +7,10 @@ use betterlite_core::api::file_http_upload::config::{
 };
 use betterlite_core::api::file_http_upload::error::{TransformFailure, UploadError, UrlFailure};
 use betterlite_core::api::file_http_upload::plan::UploadPlan;
-use betterlite_core::api::file_http_upload::service::{
-    LogContext, UploadCall, UploadDeps, prepare, send,
-};
+use betterlite_core::api::file_http_upload::service::{UploadCall, UploadDeps, prepare, send};
 use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::files::records::{CreatePurpose, FileCreate, FileUpload};

@@ -11,7 +11,8 @@ use super::Attempt;
 use super::endpoints::validate_environment;
 use super::wire::{file_response, request_url, send_once, wire_headers};
 use crate::api::file_routing_ids::MAX_FILE_LIST_LIMIT;
-use crate::api::vector_store_http_write::service::{LogContext, WriteRequest, WriteTransport};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) struct Listing<'deps, C: MetadataConfig, Client> {
     pub(super) config: &'deps C,

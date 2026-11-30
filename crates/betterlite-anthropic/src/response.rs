@@ -1,9 +1,8 @@
 use std::error::Error as StdError;
 
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::post_call::{PostCall, post_call};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use http::HeaderMap;
@@ -38,11 +37,6 @@ pub struct ResponseRequest<'request> {
     pub json_mode: Option<bool>,
     pub now: i64,
     pub disable_add_prefix_to_prompt: bool,
-}
-
-pub struct Logging<'logging> {
-    pub state: &'logging mut LoggingState,
-    pub env: &'logging PrePostEnv<'logging>,
 }
 
 fn post_request(request: &ResponseRequest<'_>, text: String) -> PostCall {
@@ -81,13 +75,13 @@ pub fn transform_response<Counter>(
     envelope: &mut ResponseEnvelope,
     raw: &RawResponse<'_>,
     request: &ResponseRequest<'_>,
-    logging: Logging<'_>,
+    logging: LogContext<'_, '_>,
     counter: &Counter,
 ) -> Result<(), ResponseError<Counter::Failure>>
 where
     Counter: ReasoningTokenCounter,
 {
-    let Logging { state, env } = logging;
+    let LogContext { state, env } = logging;
     let text = decode_replacing_invalid(raw.body);
     post_call(state, &post_request(request, text.clone()), env);
     match decode_anthropic_reply(raw.body) {

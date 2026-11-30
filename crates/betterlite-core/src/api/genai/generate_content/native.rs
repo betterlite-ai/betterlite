@@ -12,10 +12,10 @@ use crate::api::genai_http::service::{
     async_generate_content as async_native_call, generate_content as native_call,
 };
 use crate::api::genai_http::stream::StreamSettings;
-use crate::api::vector_store_http_write::service::LogContext;
 use crate::genai_setup::merge::merge_native_request_fields;
 use crate::genai_setup::setup::GenerateContentSetupResult;
 use betterlite_http::client_kind::SuppliedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::caller::Caller;
 use super::error::{GenerateContentError, TimeoutError};

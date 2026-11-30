@@ -11,9 +11,9 @@ use super::execute::response_text;
 use super::plan::{EditCall, EditPlan, PreparedRequest};
 use crate::canvas_edits::selection::{ImageEditConfig, image_edit_config_for_model};
 use crate::canvas_results;
-use crate::image_call::plan::LogContext;
 use crate::image_call::transport::ImageReply;
 use crate::stability_edits;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Debug)]
 pub struct EditReply {

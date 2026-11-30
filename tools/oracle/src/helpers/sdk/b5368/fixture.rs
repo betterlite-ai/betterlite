@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_core::schema::SchemaLimits;
 use betterlite_logging::logging_state::correlation::CorrelationSettings;
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -22,7 +23,7 @@ use rust_decimal::Decimal;
 use serde_json::{Number, Value, json};
 use tokio::runtime::{Builder, Runtime};
 
-use super::input::{BudgetSpec, Input, Mode};
+use super::input::{BudgetSpec, Input};
 use super::ports::{
     DropScheduler, FixedClock, FixedIds, NoAssembly, NoCredentials, NoKnown, NoLogging,
     NoMaxTokens, NoMetadata, NoResolver, NoRules, ScriptedCache,
@@ -35,8 +36,12 @@ pub(super) fn run(input: &Input) -> HelperResult {
     let mut wrapper = wrapper(input)?;
     let runtime = runtime()?;
     let result = match input.mode {
-        Mode::Sync => wrapper.call_blocking(&target, request, WrapperOptions::default(), &runtime),
-        Mode::Async => runtime.block_on(wrapper.call(&target, request, WrapperOptions::default())),
+        EntryPoint::Sync => {
+            wrapper.call_blocking(&target, request, WrapperOptions::default(), &runtime)
+        }
+        EntryPoint::Async => {
+            runtime.block_on(wrapper.call(&target, request, WrapperOptions::default()))
+        }
     };
     Ok(answer(result, &target))
 }

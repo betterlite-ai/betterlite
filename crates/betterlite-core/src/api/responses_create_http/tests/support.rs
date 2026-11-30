@@ -54,8 +54,8 @@ use crate::api::responses_create_http::config::{
 };
 use crate::api::responses_create_http::error::CreateError;
 use crate::api::responses_create_http::service::{
-    CreateCall, CreateDeps, CreateHooks, CreateOutcome, CreateRequest, CreateTransport, LogContext,
-    SentReply, run,
+    CreateCall, CreateDeps, CreateHooks, CreateOutcome, CreateRequest, CreateTransport, SentReply,
+    run,
 };
 use crate::api::responses_hook_policy::callbacks::{
     CallbackLists, DeploymentHookDispatcher, NamedCallbackResolver, PolicyCallback,
@@ -63,6 +63,7 @@ use crate::api::responses_hook_policy::callbacks::{
 use crate::api::responses_stream_driver::source::PrefetchedSource;
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) fn json(text: &str) -> PromptJson {
     serde_json::from_str(text).expect("the test JSON")

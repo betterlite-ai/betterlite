@@ -23,8 +23,8 @@ use tokio::runtime::Builder;
 use uuid::Uuid;
 
 use crate::converse_response::request::OptionalParams;
-use crate::image_call::plan::LogContext;
 use crate::invoke_response::{InvokeReplyCall, RawInvokeReply, decode_invoke_reply};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::counter::{FixedIds, FixtureCounter, NoReasoning};
 use super::run::Run;

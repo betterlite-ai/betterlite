@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use betterlite_core::agents::AgentResponse;
 use betterlite_semantic::{EmbedError, Embedder, Vector};
 use betterlite_server::agent_endpoints::search::AgentEmbedders;
-use betterlite_server::auth::auth_identity::AuthContext;
+use betterlite_server_base::auth_context::AuthContext;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

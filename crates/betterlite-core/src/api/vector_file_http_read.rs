@@ -9,7 +9,8 @@ use crate::api::vector_store_http_write::service::ClientSource;
 
 use self::config::ReadConfig;
 use self::error::ReadError;
-use self::service::{LogContext, ReadCall, ReadDeps, ReadTransport, prepare, send};
+use self::service::{ReadCall, ReadDeps, ReadTransport, prepare, send};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The four attached-file GET handlers share one read: the mode picks the client, the operation picks the transforms
 pub struct VectorFileReadTransport<Source: ClientSource> {

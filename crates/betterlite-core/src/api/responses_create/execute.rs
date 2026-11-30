@@ -8,7 +8,7 @@ use super::preparation::{self, Prepared, Resolved};
 use crate::api::response_id_traversal::response_id::transcode;
 use crate::api::responses_agentic_execution::executor::ContinuationExecutor;
 use crate::api::responses_compact_http::service::ClientSource;
-use crate::api::responses_create_http::service::{CreateTransport, LogContext};
+use crate::api::responses_create_http::service::CreateTransport;
 use crate::api::responses_hook_policy::callbacks::DeploymentHookDispatcher;
 use crate::api::responses_json::{decision_json, json_value};
 use crate::api::responses_parameters::requested::requested_optional_params;
@@ -19,6 +19,7 @@ use crate::api::responses_provider_selection::provider_config::{
 };
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_context::non_default_params::Params;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;

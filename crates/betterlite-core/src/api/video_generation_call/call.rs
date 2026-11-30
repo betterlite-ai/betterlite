@@ -6,8 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_redact::secret::Redactor;
@@ -36,12 +35,6 @@ pub enum VideoGenerationWork<'call> {
 
 pub type PendingVideoGeneration<'call> =
     Pin<Box<dyn Future<Output = Result<VideoObject, VideoGenerationCallError>> + Send + 'call>>;
-
-// B247's logging state and the pre/post environment its records are written through
-pub struct GenerationCallEnvironment<'call, 'env> {
-    pub logging: &'call mut LoggingState,
-    pub env: &'call PrePostEnv<'env>,
-}
 
 // the injected collaborators: B3332's selector, the B3333 handler, B185/B186's redactor and B198's switches
 pub struct VideoGenerationCaller<Providers, Handler> {
@@ -73,9 +66,12 @@ where
         mut request: VideoGenerationRequest,
         client: Option<&'call <Providers::Source as ClientSource>::Client>,
         resolution: &ResolutionContext<'_>,
-        environment: GenerationCallEnvironment<'call, '_>,
+        environment: LogContext<'call, '_>,
     ) -> Result<VideoGenerationWork<'call>, VideoGenerationFailure> {
-        let GenerationCallEnvironment { logging, env } = environment;
+        let LogContext {
+            state: logging,
+            env,
+        } = environment;
         request.kwargs.shift_remove(LOGGING_OBJECT);
         let is_async = request.kwargs.shift_remove(ASYNC_CALL) == Some(Json::Bool(true));
         // the mock answers before any provider lookup and before the logging update
@@ -116,7 +112,7 @@ where
         mut request: VideoGenerationRequest,
         client: Option<&'call <Providers::Source as ClientSource>::Client>,
         resolution: &ResolutionContext<'_>,
-        environment: GenerationCallEnvironment<'call, '_>,
+        environment: LogContext<'call, '_>,
     ) -> Result<VideoObject, VideoGenerationFailure> {
         self.infer_provider(&mut request, resolution)?;
         request

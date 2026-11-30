@@ -15,9 +15,10 @@ use chrono::{DateTime, FixedOffset, Utc};
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 
-use super::input::{ContextSpec, HandlerProbe, Mode, ResultKind, ResultSpec, SyncProbe};
+use super::input::{ContextSpec, HandlerProbe, ResultKind, ResultSpec, SyncProbe};
 use super::output;
 use super::scenario::{self, Scenario, ScenarioSpec};
 use super::state::{self, StateSpec};
@@ -59,8 +60,8 @@ fn handler_probe(probe: &HandlerProbe, runtime: &Runtime) -> Result<Value, Box<H
     let request = handler_request(probe, start, end)?;
     let logging = scenario.handler();
     match probe.mode {
-        Mode::Sync => success_handler(&logging, &mut state, &mut context, &request),
-        Mode::Async => runtime.block_on(async_success_handler(
+        EntryPoint::Sync => success_handler(&logging, &mut state, &mut context, &request),
+        EntryPoint::Async => runtime.block_on(async_success_handler(
             &logging,
             &mut state,
             &mut context,

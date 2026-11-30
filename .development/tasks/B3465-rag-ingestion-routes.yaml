@@ -83,6 +83,8 @@ description: >-
 
   Size. The owned LiteLLM code is about 150 nonblank, non-comment lines. Allow 330 implementation and 330 tests.
 
+
+  Since 11-30 B3460's entry and its ports live in betterlite-rag (`betterlite_rag::rag_ingest_entry`, `rag_store_ports`, `rag_step_ports`), so the Python wheel can call them too. Build `RagIngestDeps` from those modules; the server's credential port over the credential registry is `rag_credential_lookup::CredentialLookup` in betterlite-server.
 scope:
   paths:
     - crates/betterlite-server/src/api/rag_routes.rs

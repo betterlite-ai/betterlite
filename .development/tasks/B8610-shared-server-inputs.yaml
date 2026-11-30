@@ -62,7 +62,7 @@ description: >-
 
   `budget: Arc<BudgetServices>` (B8481), built here once with `BudgetServices::new` over the inputs its merged
   constructor lists: the spend counter cache, made once here as LiteLLM's module-level spend_counter_cache, and the
-  Shared values it asks for. The auth slots (B753, B755), B1225's admission slot and the edge's release layer all read
+  Shared values it asks for. The auth slots (B753, B2326), B1225's admission slot and the edge's release layer all read
   this one value, so they share one limiter and one counter cache. The constructor fails when reservations are enabled
   without a settlement backend; application() returns that error and run stops before it binds. `prompts`: B4059's
   one InMemoryPromptRegistry (betterlite-prompts) that B8613 made and config load filled, read by chat and by B8672's

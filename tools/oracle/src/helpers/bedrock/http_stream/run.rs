@@ -13,7 +13,7 @@ use betterlite_bedrock::bedrock_http_stream::invoke::{
     InvokeCall, make_call, open_call as open_invoke,
 };
 use betterlite_bedrock::bedrock_http_stream::stream::{ChunkStream, OpenedStream};
-use betterlite_bedrock::image_call::plan::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;

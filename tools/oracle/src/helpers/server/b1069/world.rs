@@ -17,7 +17,7 @@ use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::auth::auth_identity::AuthContext;
+use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::management_admins::scope::AdminCaller;
 use betterlite_server_base::management_rbac::guard::AdminPrivileges;
 

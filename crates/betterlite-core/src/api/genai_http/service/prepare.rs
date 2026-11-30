@@ -15,9 +15,9 @@ use super::super::config::{AuthCall, GenerateContentHttpConfig};
 use super::super::error::{GenAiHttpError, wire_failure};
 use super::super::stream::{StreamInputs, decision_json, decision_object};
 use super::{ClientSource, GenAiRequest, GenerateContentCall, GenerateContentDeps, Prepared};
-use crate::api::vector_store_http_write::service::LogContext;
 use crate::genai_setup::config::GenerateContentRequest;
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The handler's front half: client selection, auth, both overlays, the pre-call and the wire form of the request
 pub(super) async fn prepare<'borrow, 'deps, 'call, C, S>(

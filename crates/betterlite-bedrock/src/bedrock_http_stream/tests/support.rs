@@ -40,8 +40,8 @@ use crate::bedrock_http_stream::invoke::{InvokeCall, make_call, open_call as ope
 use crate::bedrock_http_stream::stream::{OpenedStream, StreamFailure};
 use crate::bedrock_http_stream::{PendingOpen, StreamDeps};
 use crate::bedrock_settings::{BedrockError, ResponseBody};
-use crate::image_call::plan::LogContext;
 use crate::invoke_events::{DecoderClock, InvokeChunk};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const BASE: &str =
     "https://bedrock-runtime.us-east-1.amazonaws.com/model/amazon.titan/invoke";

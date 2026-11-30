@@ -34,7 +34,7 @@ use thiserror::Error;
 
 use super::error::SearchFailure;
 use super::{SearchConfigLookup, SearchOptions, SearchRequest, SearchServices, asearch};
-use crate::api::vector_store_http_write::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const ANSWER: &str = r#"{"results":[{"title":"Rust","url":"https://rust-lang.org","snippet":"A language"}],"took":3}"#;
 

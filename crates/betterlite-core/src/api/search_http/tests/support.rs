@@ -31,7 +31,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
 use crate::api::search_http::{SearchHttpCall, SearchHttpError, execute_search};
-use crate::api::vector_store_http_write::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) type Events = Arc<Mutex<Vec<String>>>;
 

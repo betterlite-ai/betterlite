@@ -14,9 +14,10 @@ use super::logging::update_logging;
 use crate::api::responses_write_http::config::{ResponsesConfig, WriteParams};
 use crate::api::responses_write_http::error::WriteError;
 use crate::api::responses_write_http::service::{
-    CancelCall, ClientSource, DeleteCall, LogContext, WriteCall, WriteDeps, WriteOutcome,
-    WriteTarget, prepare, send,
+    CancelCall, ClientSource, DeleteCall, WriteCall, WriteDeps, WriteOutcome, WriteTarget, prepare,
+    send,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The four SDK entry points over B2417's write transport: the caller supplies the provider config and the client source
 pub struct ResponsesLifecycleWrite<'deps, C: ResponsesConfig, S: ClientSource> {

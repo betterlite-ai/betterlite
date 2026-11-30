@@ -1,21 +1,14 @@
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::sdk_http::result::Failure;
 
-// Which litellm entry point the case drives: completion, or the async one that restores session history first
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    Async,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-    pub(crate) mode: Mode,
+    pub(crate) mode: EntryPoint,
     pub(crate) model: String,
     pub(crate) request: Json,
     pub(crate) api_key: String,

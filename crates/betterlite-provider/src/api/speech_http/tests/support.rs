@@ -32,15 +32,14 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::api::speech_http::error::SpeechError;
-use crate::api::speech_http::{
-    LogContext, SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechParams,
-};
+use crate::api::speech_http::{SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechParams};
 use crate::api::speech_provider_contract::error::{BaseLlmException, SpeechContractError};
 use crate::api::speech_provider_contract::{
     ClassAttribute, SpeechHeaders, SpeechMappingOptions, SpeechRequestInput, TextToSpeechConfig,
 };
 use betterlite_core::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) const URL: &str = "http://provider.test/v1/audio/speech";
 

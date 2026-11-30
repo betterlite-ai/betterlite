@@ -9,7 +9,7 @@ use crate::api::file_http_upload::config::Headers;
 use crate::api::file_http_upload::error::UploadError;
 use crate::api::file_http_upload::plan::UploadPlan;
 
-use super::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) fn caller_headers(data: &FileCreate) -> Headers {
     data.extra_headers

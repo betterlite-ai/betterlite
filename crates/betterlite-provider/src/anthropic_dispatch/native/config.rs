@@ -6,10 +6,11 @@ use betterlite_anthropic::chat_call::config::{ChatConfig, TransformRequest, Tran
 use betterlite_anthropic::chat_call::error::ConfigError;
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::request::PreparedRequest;
-use betterlite_anthropic::response::{Logging, error::ResponseError, transform_response};
+use betterlite_anthropic::response::{error::ResponseError, transform_response};
 use betterlite_anthropic::usage::ReasoningTokenCounter;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
 use betterlite_core::api::anthropic_beta_filter::matrix_filter::filter_request_betas;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
@@ -96,7 +97,7 @@ impl ChatConfig for Config<'_> {
     fn transform_response<Counter>(
         &self,
         response: TransformResponse<'_, '_, '_>,
-        logging: Logging<'_>,
+        logging: LogContext<'_, '_>,
         counter: &Counter,
     ) -> Result<(), ResponseError<Counter::Failure>>
     where
