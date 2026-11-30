@@ -38,7 +38,7 @@ async fn assembly_route_targets_the_default_base_for_a_foreign_request_host() {
         Some(TEST_KEY.to_owned())
     );
     assert_eq!(
-        *deps.credentials.calls(),
+        deps.credentials.calls(),
         vec![CredentialCall {
             provider: "assemblyai".to_owned(),
             region: None,
@@ -67,7 +67,7 @@ async fn assembly_route_targets_the_eu_base_for_the_eu_request_host() {
     assert_eq!(recorded.target, format!("{EU_BASE}/v2/transcript"));
     assert_eq!(recorded.is_streaming_request, Some(true));
     assert_eq!(
-        *deps.credentials.calls(),
+        deps.credentials.calls(),
         vec![CredentialCall {
             provider: "assemblyai".to_owned(),
             region: Some("eu".to_owned()),

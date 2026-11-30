@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -99,8 +99,8 @@ impl RecordingCredentials {
         *self.key.lock().unwrap() = key.map(SecretString::from);
     }
 
-    pub fn calls(&self) -> MutexGuard<'_, Vec<CredentialCall>> {
-        self.calls.lock().unwrap()
+    pub fn calls(&self) -> Vec<CredentialCall> {
+        self.calls.lock().unwrap().clone()
     }
 }
 
@@ -139,8 +139,8 @@ pub struct RecordingRoutes {
 }
 
 impl RecordingRoutes {
-    pub fn calls(&self) -> MutexGuard<'_, Vec<Recorded>> {
-        self.calls.lock().unwrap()
+    pub fn calls(&self) -> Vec<Recorded> {
+        self.calls.lock().unwrap().clone()
     }
 
     pub fn fail_with(&self, exception: ProxyException) {
@@ -167,7 +167,8 @@ impl PassThroughRoutes for RecordingRoutes {
             auth: serde_json::to_string(call.auth).expect("the key serializes"),
             subpath: call.subpath.map(str::to_owned),
         });
-        if let Some(exception) = self.failure.lock().unwrap().clone() {
+        let failure = self.failure.lock().unwrap().clone();
+        if let Some(exception) = failure {
             return Err(exception);
         }
         Ok(Response::builder()

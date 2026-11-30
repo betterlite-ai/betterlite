@@ -59,6 +59,11 @@ pub async fn tinyfish_route(
     {
         return response;
     }
+    forward_target(&deps, request, endpoint).await
+}
+
+// the key, the agent base and the stamped headers the relay gets
+async fn forward_target(deps: &SaasRouteDeps, request: Request, endpoint: String) -> Response {
     let Some(key) = deps.credentials.provider_key(TINYFISH_PROVIDER, None) else {
         return detail(StatusCode::UNAUTHORIZED, MISSING_KEY_DETAIL);
     };
@@ -78,7 +83,7 @@ pub async fn tinyfish_route(
     };
     let mut params = route_params(endpoint, target, headers, Some(TINYFISH_PROVIDER), None);
     params.timeout = tinyfish_timeout(deps.passthrough_timeout);
-    forward_route(&deps, request, params).await
+    forward_route(deps, request, params).await
 }
 
 // httpx.URL(endpoint).path with a leading slash: the gate and the target read this path, never the raw capture

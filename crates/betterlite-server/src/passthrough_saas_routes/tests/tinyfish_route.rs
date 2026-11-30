@@ -2,8 +2,8 @@ use axum::http::StatusCode;
 use betterlite_config::loader::startup::process_environment;
 
 use super::support::{
-    CredentialCall, FACTORY_BODY, TEST_KEY, TestDeps, auth_json, call, detail_text, header_text,
-    request, rerun_test_with_environment, text,
+    CredentialCall, FACTORY_BODY, Recorded, TEST_KEY, TestDeps, auth_json, call, detail_text,
+    header_text, request, rerun_test_with_environment, text,
 };
 use crate::pass_through_logging::tinyfish::settings::API_BASE_VARIABLE;
 use crate::pass_through_logging::tinyfish::{TINYFISH_TIMEOUT_SECONDS, resolve_tinyfish_api_base};
@@ -32,9 +32,20 @@ async fn tinyfish_route_forwards_a_run_with_the_key_and_the_run_allowance() {
     assert_eq!(text(&body), FACTORY_BODY);
     let calls = deps.routes.calls();
     assert_eq!(calls.len(), 1);
-    let recorded = &calls[0];
-    assert_eq!(recorded.endpoint, "v1/automation/run");
+    assert_run_call(&calls[0]);
+    assert_eq!(
+        deps.credentials.calls(),
+        vec![CredentialCall {
+            provider: "tinyfish".to_owned(),
+            region: None,
+        }]
+    );
+}
+
+// the factory call the run forwards: its target, provider, allowance and key
+fn assert_run_call(recorded: &Recorded) {
     let base = resolve_tinyfish_api_base();
+    assert_eq!(recorded.endpoint, "v1/automation/run");
     assert_eq!(recorded.target, format!("{base}/v1/automation/run"));
     assert_eq!(recorded.custom_llm_provider.as_deref(), Some("tinyfish"));
     assert_eq!(recorded.is_streaming_request, None);
@@ -49,13 +60,6 @@ async fn tinyfish_route_forwards_a_run_with_the_key_and_the_run_allowance() {
     assert_eq!(header_text(&recorded.headers, "authorization"), None);
     assert_eq!(recorded.auth, auth_json());
     assert_eq!(recorded.subpath, None);
-    assert_eq!(
-        *deps.credentials.calls(),
-        vec![CredentialCall {
-            provider: "tinyfish".to_owned(),
-            region: None,
-        }]
-    );
 }
 
 #[tokio::test]
@@ -72,7 +76,7 @@ async fn tinyfish_route_answers_401_without_a_key() {
     assert_eq!(detail_text(&body), MISSING_KEY_DETAIL);
     assert!(deps.routes.calls().is_empty());
     assert_eq!(
-        *deps.credentials.calls(),
+        deps.credentials.calls(),
         vec![CredentialCall {
             provider: "tinyfish".to_owned(),
             region: None,
