@@ -77,7 +77,13 @@ async fn typed_model_info(
     model: &str,
     custom_llm_provider: Option<&str>,
 ) -> Result<IndexMap<String, JsonValue>, UtilityRouteError> {
-    let mut typed = model_info_fields(metadata, model, custom_llm_provider).await?;
+    let request = MetadataRequest {
+        model,
+        custom_llm_provider,
+        api_base: None,
+        api_key: None,
+    };
+    let mut typed = model_info_fields(metadata, &request).await?;
     let catalog = metadata.fireworks_catalog(custom_llm_provider, model);
     let query = MetadataQuery {
         catalog: &catalog,
@@ -98,16 +104,9 @@ async fn typed_model_info(
 // get_model_info_helper's answer from the static cost map and the resolver's tables
 async fn model_info_fields(
     metadata: &MetadataState,
-    model: &str,
-    custom_llm_provider: Option<&str>,
+    request: &MetadataRequest<'_>,
 ) -> Result<IndexMap<String, JsonValue>, UtilityRouteError> {
     let resolution = metadata.resolution();
-    let request = MetadataRequest {
-        model,
-        custom_llm_provider,
-        api_base: None,
-        api_key: None,
-    };
     let environment = MetadataEnvironment {
         model_cost: &metadata.cost_map.entries,
         vertex: &metadata.cost_map.vertex,
@@ -120,14 +119,14 @@ async fn model_info_fields(
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     };
     let raw = get_model_info_helper(
-        &request,
+        request,
         &environment,
         &mut ModelCostKeys::default(),
         &NoDynamicMetadata,
         &client,
     )
     .await
-    .map_err(|_error| not_in_map(model, custom_llm_provider))?;
+    .map_err(|_error| not_in_map(request.model, request.custom_llm_provider))?;
     decode(&raw)
 }
 
