@@ -3,14 +3,7 @@ deviations:
   - what: Keys can store get_spend_routes permissions without a license; MIT instead raises a ValueError from its saved-token check inside the try, which returns HTTP 500.
     why: betterlite has no paid gating, so the saved-token permissions decode runs without it. native_get_spend_routes_without_license proves the successful insert outside the equality cases.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4768-L4772
-  - what: >-
-      budget_fallbacks is stored and returned as a JSON map, each model list a JSON array, and an
-      absent or empty input is the empty map; LiteLLM json.dumps the same map into a string before
-      the Prisma write and only its response validator turns a stored string back into a dict.
-    why: >-
-      betterlite's typed key row decodes budget_fallbacks as a map and, like LiteLLM's own
-      _JSON_ENCODED_TOKEN_FIELDS allowlist, does not JSON-decode that column's text (B722), so a
-      stored string fails every key insert's row decode. The API response is the same dict, and
-      postgres_pinned_rows checks the stored map.
+  - what: budget_fallbacks is stored and returned as a JSON map, each model list a JSON array, and an absent or empty input is the empty map; LiteLLM json.dumps the same map into a string before the Prisma write and only its response validator turns a stored string back into a dict.
+    why: betterlite's typed key row decodes budget_fallbacks as a map and, like LiteLLM's own _JSON_ENCODED_TOKEN_FIELDS allowlist, does not JSON-decode that column's text (B722), so a stored string fails every key insert's row decode. The API response is the same dict, and postgres_pinned_rows checks the stored map.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4674-L4674
 kept_bugs: []
