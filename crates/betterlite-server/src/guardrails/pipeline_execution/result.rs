@@ -231,10 +231,8 @@ pub(crate) fn mapped_failure(failure: &(dyn StdError + Send + Sync + 'static)) -
             status: *status_code,
             blocked_content: false,
         },
-        GuardrailFailure::ModifyResponse(details) => failure_from(FailureDetails::Modify(details)),
-        GuardrailFailure::SensitiveDataRoute(details) => {
-            failure_from(FailureDetails::Reroute(details))
-        }
+        GuardrailFailure::ModifyResponse(details) => error_for(FailureKind::Modify(details)),
+        GuardrailFailure::SensitiveDataRoute(details) => error_for(FailureKind::Reroute(details)),
         GuardrailFailure::Undeliverable(_) | GuardrailFailure::Other(_) => {
             ProxyHookError::Other(guardrail.to_string())
         }
@@ -242,14 +240,14 @@ pub(crate) fn mapped_failure(failure: &(dyn StdError + Send + Sync + 'static)) -
 }
 
 // The two failure kinds whose errors carry the guardrail's detection info
-enum FailureDetails<'failure> {
+enum FailureKind<'failure> {
     Modify(&'failure ModifyResponseFailure),
     Reroute(&'failure SensitiveDataRouteFailure),
 }
 
-fn failure_from(details: FailureDetails<'_>) -> ProxyHookError {
-    match details {
-        FailureDetails::Modify(failure) => {
+fn error_for(kind: FailureKind<'_>) -> ProxyHookError {
+    match kind {
+        FailureKind::Modify(failure) => {
             ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
                 message: failure.message.clone(),
                 model: failure.model.clone(),
@@ -258,7 +256,7 @@ fn failure_from(details: FailureDetails<'_>) -> ProxyHookError {
                 original_response: failure.original_response.as_ref().map(guardrail_json),
             }))
         }
-        FailureDetails::Reroute(failure) => {
+        FailureKind::Reroute(failure) => {
             ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
                 session_id: failure.session_id.clone(),
                 route_to_model: failure.route_to_model.clone(),
