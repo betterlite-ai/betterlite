@@ -14,7 +14,7 @@ use indexmap::IndexMap;
 use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::proxy_logging::state::{
-    CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate,
+    CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate, values,
 };
 use crate::router_views::RouterViews;
 
@@ -59,23 +59,24 @@ pub const PROXY_HOOKS: [(&str, bool); 9] = [
     ("autorouter_baseline_cache", true),
 ];
 
-impl ProxyLogging {
-    // LiteLLM's startup_event minus _init_litellm_callbacks, which B8742 calls before the listener opens
-    pub fn startup_event(
-        &self,
-        router: Option<Arc<RouterViews>>,
-        redis_usage_cache: Option<Arc<RedisCache>>,
-    ) -> Result<(), ProxyLoggingError> {
-        self.slack_alerting().update_values(RuntimeUpdate {
-            alerting: None,
-            alerting_threshold_seconds: None,
-            alert_types: None,
-            alerting_args: None,
-            alert_type_config: None,
-            alert_to_webhook_url: None,
-            router,
-        })?;
-        self.update_values(ProxyLoggingUpdate {
+// LiteLLM's startup_event minus _init_litellm_callbacks, which B8742 calls before the listener opens
+pub fn startup_event(
+    logging: &ProxyLogging,
+    router: Option<Arc<RouterViews>>,
+    redis_usage_cache: Option<Arc<RedisCache>>,
+) -> Result<(), ProxyLoggingError> {
+    logging.slack_alerting().update_values(RuntimeUpdate {
+        alerting: None,
+        alerting_threshold_seconds: None,
+        alert_types: None,
+        alerting_args: None,
+        alert_type_config: None,
+        alert_to_webhook_url: None,
+        router,
+    })?;
+    values::update_values(
+        logging,
+        ProxyLoggingUpdate {
             alerting: None,
             alerting_threshold: None,
             alert_types: None,
@@ -83,80 +84,88 @@ impl ProxyLogging {
             alert_to_webhook_url: None,
             alert_type_config: None,
             redis_cache: redis_usage_cache,
-        })?;
-        let alert_types = self.alert_types();
-        if alert_types.contains(&AlertType::DailyReports)
-            && !self.started.daily_report.swap(true, Ordering::SeqCst)
-            && let Some(alerts) = &self.scheduled_alerts
-        {
-            alerts.start_daily_report();
-        }
-        if alert_types.contains(&AlertType::LlmRequestsHanging)
-            && !self.started.hanging_requests.swap(true, Ordering::SeqCst)
-            && let Some(alerts) = &self.scheduled_alerts
-        {
-            alerts.start_hanging_request_check();
-        }
-        self.ensure_deprecation_check_scheduled(self.alerting().is_some());
-        Ok(())
+        },
+    )?;
+    let alert_types = logging.alert_types();
+    let started = &logging.started;
+    if alert_types.contains(&AlertType::DailyReports)
+        && !started.daily_report.swap(true, Ordering::SeqCst)
+        && let Some(alerts) = &logging.scheduled_alerts
+    {
+        alerts.start_daily_report();
     }
-
-    // ast-grep-ignore: no-long-names - LiteLLM's _ensure_deprecation_check_scheduled
-    pub(crate) fn ensure_deprecation_check_scheduled(&self, alerting_configured: bool) {
-        let Some(alerts) = &self.scheduled_alerts else {
-            return;
-        };
-        if !alerting_configured || self.started.deprecation.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        alerts.start_deprecation_check();
+    if alert_types.contains(&AlertType::LlmRequestsHanging)
+        && !started.hanging_requests.swap(true, Ordering::SeqCst)
+        && let Some(alerts) = &logging.scheduled_alerts
+    {
+        alerts.start_hanging_request_check();
     }
+    ensure_deprecation_check_scheduled(logging, logging.alerting().is_some());
+    Ok(())
+}
 
-    // proxy hooks, then service logging, then the configured names in place
-    pub fn init_callbacks(
-        &self,
-        hooks: Vec<(String, Arc<dyn ProxyCallback>)>,
-    ) -> Result<(), RegistryError> {
-        let mut callbacks = self
-            .callbacks
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut mapping = self
-            .proxy_hook_mapping
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let usage_cache = self.internal_usage_cache();
-        for (name, requires_database) in PROXY_HOOKS {
-            if requires_database && !self.database_present {
-                tracing::debug!(
-                    "Skipping proxy hook {}: it requires a database and no prisma client is configured",
-                    name
-                );
-                continue;
-            }
-            let Some(builtin) = self.builtin_proxy_hooks.get(name) else {
-                return Err(RegistryError::UnavailableAdapter {
-                    name: name.to_owned(),
-                });
-            };
-            let callback = builtin(&usage_cache);
-            callbacks.push(CallbackEntry::Built(Arc::clone(&callback)));
-            mapping.insert(name.to_owned(), callback);
+// ast-grep-ignore: no-long-names - LiteLLM's _ensure_deprecation_check_scheduled
+pub fn ensure_deprecation_check_scheduled(logging: &ProxyLogging, alerting_configured: bool) {
+    let Some(alerts) = &logging.scheduled_alerts else {
+        return;
+    };
+    if !alerting_configured || logging.started.deprecation.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    alerts.start_deprecation_check();
+}
+
+// proxy hooks, then service logging, then the configured names in place
+pub fn init_callbacks(
+    logging: &ProxyLogging,
+    hooks: Vec<(String, Arc<dyn ProxyCallback>)>,
+) -> Result<(), RegistryError> {
+    register_builtin_hooks(logging)?;
+    let mut callbacks = logging
+        .callbacks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(service_logging) = &logging.service_logging {
+        callbacks.push(CallbackEntry::Built(Arc::clone(service_logging)));
+    }
+    for (name, callback) in hooks {
+        let position = callbacks.iter().position(|entry| match entry {
+            CallbackEntry::Named(configured) => configured.as_str() == name.as_str(),
+            CallbackEntry::Built(_) => false,
+        });
+        if let Some(entry) = position.and_then(|index| callbacks.get_mut(index)) {
+            *entry = CallbackEntry::Built(callback);
         }
-        if let Some(service_logging) = &self.service_logging {
-            callbacks.push(CallbackEntry::Built(Arc::clone(service_logging)));
+    }
+    Ok(())
+}
+
+fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
+    let usage_cache = logging.internal_usage_cache();
+    let mut callbacks = logging
+        .callbacks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut mapping = logging
+        .proxy_hook_mapping
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    for (name, requires_database) in PROXY_HOOKS {
+        if requires_database && !logging.database_present {
+            tracing::debug!(
+                "Skipping proxy hook {}: it requires a database and no prisma client is configured",
+                name
+            );
+            continue;
         }
-        for (name, callback) in hooks {
-            let position = callbacks.iter().position(|entry| match entry {
-                CallbackEntry::Named(configured) => configured.as_str() == name.as_str(),
-                CallbackEntry::Built(_) => false,
+        let Some(builtin) = logging.builtin_proxy_hooks.get(name) else {
+            return Err(RegistryError::UnavailableAdapter {
+                name: name.to_owned(),
             });
-            if let Some(position) = position
-                && let Some(entry) = callbacks.get_mut(position)
-            {
-                *entry = CallbackEntry::Built(callback);
-            }
-        }
-        Ok(())
+        };
+        let callback = builtin(&usage_cache);
+        callbacks.push(CallbackEntry::Built(Arc::clone(&callback)));
+        mapping.insert(name.to_owned(), callback);
     }
+    Ok(())
 }

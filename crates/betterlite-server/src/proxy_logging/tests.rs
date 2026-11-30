@@ -49,9 +49,11 @@ use crate::prometheus_hooks::settings::PrometheusHookSettings;
 use crate::prometheus_remaining_budget::fan_out::RemainingBudgetFanOut;
 use crate::proxy_logging::adapters::BuiltinProxyHook;
 use crate::proxy_logging::ports::ScheduledAlertTasks;
-use crate::proxy_logging::startup::{PROXY_HOOKS, register_callback_loggers};
-use crate::proxy_logging::state::alerts::AlertLoggers;
-use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingParts, ProxyLoggingUpdate};
+use crate::proxy_logging::startup::{self, PROXY_HOOKS, register_callback_loggers};
+use crate::proxy_logging::state::alerts::{self, AlertLoggers};
+use crate::proxy_logging::state::{
+    ProxyLogging, ProxyLoggingParts, ProxyLoggingUpdate, callbacks, values,
+};
 
 fn environment() -> Arc<dyn EnvironmentLookup + Send + Sync> {
     Arc::new(BTreeMap::<String, String>::new())
@@ -171,9 +173,8 @@ fn alert_loggers_after(
     alert_types: Vec<AlertType>,
 ) -> AlertLoggers {
     let logging = build(default_parts());
-    logging.install_alert_loggers(fake_logger("metrics"), fake_logger("latency"));
-    logging
-        .update_values(alerting_update(alerting, alert_types))
+    alerts::install_alert_loggers(&logging, fake_logger("metrics"), fake_logger("latency"));
+    values::update_values(&logging, alerting_update(alerting, alert_types))
         .expect("the alerting update applies");
     alert_loggers(&logging)
 }
@@ -251,14 +252,17 @@ fn reloads_keep_the_first_registered_handles() {
     let logging = build(default_parts());
     let metrics = fake_logger("metrics");
     let latency = fake_logger("latency");
-    logging.install_alert_loggers(Arc::clone(&metrics), Arc::clone(&latency));
-    logging
-        .update_values(alerting_update(
-            vec![AlertDestination::Slack],
-            vec![AlertType::OutageAlerts],
-        ))
-        .expect("the first update applies");
-    logging.install_alert_loggers(fake_logger("metrics_reload"), fake_logger("latency_reload"));
+    alerts::install_alert_loggers(&logging, Arc::clone(&metrics), Arc::clone(&latency));
+    values::update_values(
+        &logging,
+        alerting_update(vec![AlertDestination::Slack], vec![AlertType::OutageAlerts]),
+    )
+    .expect("the first update applies");
+    alerts::install_alert_loggers(
+        &logging,
+        fake_logger("metrics_reload"),
+        fake_logger("latency_reload"),
+    );
     let registered = alert_loggers(&logging);
     assert!(Arc::ptr_eq(
         registered.metrics.as_ref().expect("metrics"),
@@ -273,9 +277,10 @@ fn reloads_keep_the_first_registered_handles() {
 #[test]
 fn update_values_with_only_alert_types_leaves_the_loggers_unregistered() {
     let logging = build(default_parts());
-    logging.install_alert_loggers(fake_logger("metrics"), fake_logger("latency"));
-    logging
-        .update_values(ProxyLoggingUpdate {
+    alerts::install_alert_loggers(&logging, fake_logger("metrics"), fake_logger("latency"));
+    values::update_values(
+        &logging,
+        ProxyLoggingUpdate {
             alerting: None,
             alerting_threshold: None,
             alert_types: Some(vec![AlertType::DailyReports]),
@@ -283,8 +288,9 @@ fn update_values_with_only_alert_types_leaves_the_loggers_unregistered() {
             alert_to_webhook_url: None,
             alert_type_config: None,
             redis_cache: None,
-        })
-        .expect("the update applies");
+        },
+    )
+    .expect("the update applies");
     let registered = alert_loggers(&logging);
     assert!(registered.metrics.is_none());
     assert!(registered.latency.is_none());
@@ -300,17 +306,14 @@ fn startup_event_starts_the_scheduled_tasks_once_each() {
     let port: Arc<dyn ScheduledAlertTasks> = concrete_port;
     parts.scheduled_alerts = Some(port);
     let logging = build(parts);
-    logging
-        .startup_event(None, None)
-        .expect("the first startup");
-    logging
-        .startup_event(None, None)
-        .expect("the second startup");
+    startup::startup_event(&logging, None, None).expect("the first startup");
+    startup::startup_event(&logging, None, None).expect("the second startup");
     assert_eq!(schedule.daily.load(Ordering::SeqCst), 1);
     assert_eq!(schedule.hanging.load(Ordering::SeqCst), 1);
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
-    logging
-        .update_values(ProxyLoggingUpdate {
+    values::update_values(
+        &logging,
+        ProxyLoggingUpdate {
             alerting: Some(vec![AlertDestination::Slack]),
             alerting_threshold: None,
             alert_types: None,
@@ -318,8 +321,9 @@ fn startup_event_starts_the_scheduled_tasks_once_each() {
             alert_to_webhook_url: None,
             alert_type_config: None,
             redis_cache: None,
-        })
-        .expect("the later update applies");
+        },
+    )
+    .expect("the later update applies");
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
 }
 
@@ -332,7 +336,7 @@ fn startup_event_without_alerting_skips_the_deprecation_check() {
     let port: Arc<dyn ScheduledAlertTasks> = concrete_port;
     parts.scheduled_alerts = Some(port);
     let logging = build(parts);
-    logging.startup_event(None, None).expect("the startup");
+    startup::startup_event(&logging, None, None).expect("the startup");
     assert_eq!(schedule.daily.load(Ordering::SeqCst), 1);
     assert_eq!(schedule.hanging.load(Ordering::SeqCst), 0);
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 0);
@@ -347,20 +351,18 @@ fn a_first_alerting_update_starts_the_deprecation_check_once() {
     parts.scheduled_alerts = Some(port);
     let logging = build(parts);
     assert!(logging.alerting().is_none());
-    logging
-        .update_values(alerting_update(
-            vec![AlertDestination::Slack],
-            vec![AlertType::DailyReports],
-        ))
-        .expect("the first alerting update applies");
+    values::update_values(
+        &logging,
+        alerting_update(vec![AlertDestination::Slack], vec![AlertType::DailyReports]),
+    )
+    .expect("the first alerting update applies");
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
     assert_eq!(logging.alerting(), Some(vec![AlertDestination::Slack]));
-    logging
-        .update_values(alerting_update(
-            vec![AlertDestination::Slack],
-            vec![AlertType::DailyReports],
-        ))
-        .expect("the second alerting update applies");
+    values::update_values(
+        &logging,
+        alerting_update(vec![AlertDestination::Slack], vec![AlertType::DailyReports]),
+    )
+    .expect("the second alerting update applies");
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
 }
 
@@ -373,8 +375,9 @@ fn a_threshold_update_with_stored_alerting_starts_the_deprecation_check() {
     let port: Arc<dyn ScheduledAlertTasks> = concrete_port;
     parts.scheduled_alerts = Some(port);
     let logging = build(parts);
-    logging
-        .update_values(ProxyLoggingUpdate {
+    values::update_values(
+        &logging,
+        ProxyLoggingUpdate {
             alerting: None,
             alerting_threshold: Some(120.0_f64),
             alert_types: None,
@@ -382,8 +385,9 @@ fn a_threshold_update_with_stored_alerting_starts_the_deprecation_check() {
             alert_to_webhook_url: None,
             alert_type_config: None,
             redis_cache: None,
-        })
-        .expect("the threshold update applies");
+        },
+    )
+    .expect("the threshold update applies");
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
 }
 
@@ -450,17 +454,11 @@ fn parts_with_builtins() -> ProxyLoggingParts {
 #[tokio::test]
 async fn init_callbacks_registers_the_open_source_hooks() {
     let logging = build(parts_with_builtins());
-    logging
-        .init_callbacks(Vec::new())
-        .expect("the callbacks initialize");
-    assert!(logging.get_proxy_hook("parallel_request_limiter").is_some());
-    assert!(logging.get_proxy_hook("prompt_cache_prediction").is_some());
-    assert!(
-        logging
-            .get_proxy_hook("autorouter_baseline_cache")
-            .is_none()
-    );
-    assert_eq!(logging.callbacks().await.len(), 8);
+    startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
+    assert!(callbacks::get_proxy_hook(&logging, "parallel_request_limiter").is_some());
+    assert!(callbacks::get_proxy_hook(&logging, "prompt_cache_prediction").is_some());
+    assert!(callbacks::get_proxy_hook(&logging, "autorouter_baseline_cache").is_none());
+    assert_eq!(callbacks::callbacks(&logging).await.len(), 8);
 }
 
 #[tokio::test]
@@ -468,15 +466,9 @@ async fn init_callbacks_registers_the_database_hook_with_a_database() {
     let mut parts = parts_with_builtins();
     parts.database_present = true;
     let logging = build(parts);
-    logging
-        .init_callbacks(Vec::new())
-        .expect("the callbacks initialize");
-    assert!(
-        logging
-            .get_proxy_hook("autorouter_baseline_cache")
-            .is_some()
-    );
-    assert_eq!(logging.callbacks().await.len(), 9);
+    startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
+    assert!(callbacks::get_proxy_hook(&logging, "autorouter_baseline_cache").is_some());
+    assert_eq!(callbacks::callbacks(&logging).await.len(), 9);
 }
 
 #[tokio::test]
@@ -485,11 +477,9 @@ async fn init_callbacks_replaces_configured_callbacks_in_place() {
     parts.configured_callbacks = vec!["custom".to_owned(), "otel".to_owned()];
     let logging = build(parts);
     let custom = stub_callback("custom_instance");
-    logging
-        .init_callbacks(vec![("custom".to_owned(), custom)])
+    startup::init_callbacks(&logging, vec![("custom".to_owned(), custom)])
         .expect("the callbacks initialize");
-    let names: Vec<String> = logging
-        .callbacks()
+    let names: Vec<String> = callbacks::callbacks(&logging)
         .await
         .iter()
         .map(|callback| callback.class_name().to_owned())
@@ -516,9 +506,7 @@ async fn init_callbacks_builds_usage_cache_hooks_from_the_internal_cache() {
         .builtin_proxy_hooks
         .insert("prompt_cache_prediction".to_owned(), factory);
     let logging = build(parts);
-    logging
-        .init_callbacks(Vec::new())
-        .expect("the callbacks initialize");
+    startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
     let observed = seen
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

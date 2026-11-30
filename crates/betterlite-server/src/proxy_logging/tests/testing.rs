@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
@@ -21,13 +20,12 @@ use tokio_util::task::TaskTracker;
 
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
-use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
-use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
-use crate::passthrough::EndpointType;
-use crate::proxy_logging::ports::{DuringCall, ProxyHooks, RequestStatusWriter, SuccessCall};
-use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingError, ProxyLoggingParts};
+use crate::proxy_logging::ports::{
+    DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall,
+};
+use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingError, ProxyLoggingParts, callbacks};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TestingError {
@@ -118,15 +116,19 @@ impl RecordingProxyHooks {
     }
 
     fn record_success(&self, response: JsonValue) -> Result<JsonValue, ProxyHookError> {
-        let mut calls = self.lock_calls();
-        calls.successes = calls.successes.saturating_add(1);
+        {
+            let mut calls = self.lock_calls();
+            calls.successes = calls.successes.saturating_add(1);
+        }
         let answer = self.lock_answers().success.clone();
         answer.unwrap_or(Ok(response))
     }
 
     fn record_headers(&self) -> BTreeMap<String, String> {
-        let mut calls = self.lock_calls();
-        calls.headers = calls.headers.saturating_add(1);
+        {
+            let mut calls = self.lock_calls();
+            calls.headers = calls.headers.saturating_add(1);
+        }
         let answer = self.lock_answers().headers.clone();
         answer.unwrap_or_default()
     }
@@ -135,15 +137,13 @@ impl RecordingProxyHooks {
 impl ProxyHooks for RecordingProxyHooks {
     fn pre_call_hook<'call>(
         &'call self,
-        _key: &'call UserAPIKeyAuth,
-        data: Option<JsonMap>,
-        _call_type: CallType,
-        _endpoint_type: EndpointType,
-        _callbacks: &'call [Arc<dyn ProxyCallback>],
+        call: PreCall<'call>,
     ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.pre_calls = calls.pre_calls.saturating_add(1);
-        Box::pin(async move { Ok(data) })
+        {
+            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            calls.pre_calls = calls.pre_calls.saturating_add(1);
+        }
+        Box::pin(async move { Ok(call.data) })
     }
 
     fn during_call_hook<'call>(
@@ -164,8 +164,10 @@ impl ProxyHooks for RecordingProxyHooks {
         &'call self,
         _input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.failures = calls.failures.saturating_add(1);
+        {
+            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            calls.failures = calls.failures.saturating_add(1);
+        }
         let answer = self
             .answers
             .lock()
@@ -177,11 +179,7 @@ impl ProxyHooks for RecordingProxyHooks {
 
     fn post_call_response_headers_hook<'call>(
         &'call self,
-        _data: &'call JsonMap,
-        _key: &'call UserAPIKeyAuth,
-        _response: &'call JsonValue,
-        _request_headers: Option<&'call BTreeMap<String, String>>,
-        _capabilities: &'call CallbackCapabilities,
+        _call: HeadersCall<'call>,
     ) -> BoxFuture<'call, BTreeMap<String, String>> {
         Box::pin(async move { self.record_headers() })
     }
@@ -213,8 +211,10 @@ impl RequestStatusWriter for RecordingStatusWriter {
         call_id: &'call str,
         status: RequestStatus,
     ) -> BoxFuture<'call, ()> {
-        let mut statuses = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
-        statuses.push((call_id.to_owned(), status));
+        {
+            let mut statuses = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+            statuses.push((call_id.to_owned(), status));
+        }
         Box::pin(async {})
     }
 }
@@ -243,10 +243,10 @@ pub fn proxy_logging() -> Result<TestProxyLogging, TestingError> {
     )?);
     let hooks = Arc::new(RecordingProxyHooks::default());
     let installed_hooks = Arc::clone(&hooks);
-    logging.install_hooks_service(installed_hooks);
+    callbacks::install_hooks_service(&logging, installed_hooks);
     let statuses = Arc::new(RecordingStatusWriter::default());
     let installed_statuses = Arc::clone(&statuses);
-    logging.install_request_status_writer(installed_statuses);
+    callbacks::install_request_status_writer(&logging, installed_statuses);
     Ok(TestProxyLogging {
         logging,
         hooks,

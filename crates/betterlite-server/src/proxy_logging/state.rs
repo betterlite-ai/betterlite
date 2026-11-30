@@ -1,8 +1,8 @@
-pub(crate) mod alerts;
-mod callbacks;
+pub mod alerts;
+pub mod callbacks;
 mod getters;
-mod route_hooks;
-mod values;
+pub mod route_hooks;
+pub mod values;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
@@ -16,7 +16,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
 use betterlite_config::sections::alert_settings::digest::RawAlertTypeConfig;
-use betterlite_config::sections::alert_settings::types::AlertType;
+use betterlite_config::sections::alert_settings::types::{AlertType, SlackAlertingArgs};
 use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_http::proxy::ProxiedClient;
@@ -220,11 +220,12 @@ impl ProxyLogging {
             runtime: Arc::clone(&core.slack_alerting),
             tasks,
         });
-        let mut hooks: Option<Arc<dyn ProxyHooks>> = None;
-        if let Some(hook_set) = parts.hook_parts.take() {
+        let hooks: Option<Arc<dyn ProxyHooks>> = if let Some(hook_set) = parts.hook_parts.take() {
             let cache = Arc::clone(&core.capability_cache);
-            hooks = Some(Arc::new(assemble_hooks(hook_set, cache, alerts)));
-        }
+            Some(Arc::new(assemble_hooks(hook_set, cache, alerts)))
+        } else {
+            None
+        };
         Ok(Self {
             core,
             callbacks: RwLock::new(
@@ -248,5 +249,47 @@ impl ProxyLogging {
             database_present: parts.database_present,
             started: StartedFlags::default(),
         })
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B8656 reads the usage cache through this getter
+    pub fn internal_usage_cache(&self) -> Arc<DualCache<LocalMemoryOps>> {
+        Arc::clone(&self.core.internal_usage_cache)
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - LiteLLM keeps call_details['user_api_key_cache'] readable
+    pub fn user_api_key_cache(&self) -> Arc<AuthCache<DualCache<LocalMemoryOps>>> {
+        Arc::clone(&self.core.user_api_key_cache)
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - LiteLLM keeps the premium-user flag readable
+    pub const fn premium_user(&self) -> bool {
+        self.core.premium_user
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B8656 reads the SlackAlerting value through this getter
+    pub fn slack_alerting(&self) -> Arc<AlertRuntime> {
+        Arc::clone(&self.core.slack_alerting)
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B8656 reads the alerting destinations through this getter
+    pub fn alerting(&self) -> Option<Vec<AlertDestination>> {
+        self.core.slack_alerting.snapshot().settings.alerting
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B8656 reads the alert types through this getter
+    pub fn alert_types(&self) -> Vec<AlertType> {
+        self.core.slack_alerting.snapshot().settings.alert_types
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B8656 reads the alerting args through this getter
+    pub fn alerting_args(&self) -> SlackAlertingArgs {
+        self.core.slack_alerting.snapshot().settings.alerting_args
     }
 }

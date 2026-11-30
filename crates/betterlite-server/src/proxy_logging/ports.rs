@@ -24,6 +24,7 @@ use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::passthrough::EndpointType;
+use crate::proxy_logging::state::route_hooks;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
 
 // One hook call travels as one value, so an implementation forwards it with a single call
@@ -41,14 +42,26 @@ pub struct SuccessCall<'call> {
     pub capabilities: &'call CallbackCapabilities,
 }
 
+pub struct PreCall<'call> {
+    pub key: &'call UserAPIKeyAuth,
+    pub data: Option<JsonMap>,
+    pub call_type: CallType,
+    pub endpoint_type: EndpointType,
+    pub callbacks: &'call [Arc<dyn ProxyCallback>],
+}
+
+pub struct HeadersCall<'call> {
+    pub data: &'call JsonMap,
+    pub key: &'call UserAPIKeyAuth,
+    pub response: &'call JsonValue,
+    pub request_headers: Option<&'call BTreeMap<String, String>>,
+    pub capabilities: &'call CallbackCapabilities,
+}
+
 pub trait ProxyHooks: Send + Sync {
     fn pre_call_hook<'call>(
         &'call self,
-        key: &'call UserAPIKeyAuth,
-        data: Option<JsonMap>,
-        call_type: CallType,
-        endpoint_type: EndpointType,
-        callbacks: &'call [Arc<dyn ProxyCallback>],
+        call: PreCall<'call>,
     ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>>;
 
     fn during_call_hook<'call>(
@@ -69,11 +82,7 @@ pub trait ProxyHooks: Send + Sync {
     // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
     fn post_call_response_headers_hook<'call>(
         &'call self,
-        data: &'call JsonMap,
-        key: &'call UserAPIKeyAuth,
-        response: &'call JsonValue,
-        request_headers: Option<&'call BTreeMap<String, String>>,
-        capabilities: &'call CallbackCapabilities,
+        call: HeadersCall<'call>,
     ) -> BoxFuture<'call, BTreeMap<String, String>>;
 
     // B4058's adapter arrives after callback initialization, so the hook holds a replaceable slot
@@ -132,9 +141,9 @@ impl PostCallFailureHook for LoggingPostCallFailure {
                 .unwrap_or_else(PoisonError::into_inner),
         );
         let error = ProxyHookError::Other(original_exception.message.clone());
-        let answered = self
-            .logging
-            .post_call_failure_hook(FailureCall {
+        let answered = route_hooks::post_call_failure_hook(
+            &self.logging,
+            FailureCall {
                 request_data: &mut data,
                 error: &error,
                 auth: &self.auth,
@@ -147,8 +156,9 @@ impl PostCallFailureHook for LoggingPostCallFailure {
                 route: None,
                 traceback: None,
                 logging: None,
-            })
-            .await;
+            },
+        )
+        .await;
         // a proxy HTTPException has no client left to reach after the stream detached
         answered.map_or(Ok(()), |_exception| Err(HookFailure::Http))
     }

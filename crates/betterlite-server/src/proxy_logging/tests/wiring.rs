@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -39,7 +38,7 @@ use crate::proxy_logging::ports::batch::{
     BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
 };
 use crate::proxy_logging::ports::{LimiterReleasePort, LoggingPostCallFailure};
-use crate::proxy_logging::state::{FailureCall, ProxyCallbackSource};
+use crate::proxy_logging::state::{FailureCall, ProxyCallbackSource, callbacks, route_hooks};
 use crate::proxy_logging::testing;
 
 #[tokio::test]
@@ -48,16 +47,15 @@ async fn pre_call_hook_forwards_to_the_installed_service() {
     let principal = key();
     let mut data = JsonMap::new();
     data.insert("model".to_owned(), JsonValue::String("gpt-4".to_owned()));
-    let answered = harness
-        .logging
-        .pre_call_hook(
-            &principal,
-            Some(data.clone()),
-            CallType::Acompletion,
-            EndpointType::Generic,
-        )
-        .await
-        .expect("the pre-call hook answers");
+    let answered = route_hooks::pre_call_hook(
+        &harness.logging,
+        &principal,
+        Some(data.clone()),
+        CallType::Acompletion,
+        EndpointType::Generic,
+    )
+    .await
+    .expect("the pre-call hook answers");
     assert_eq!(answered, Some(data));
     assert_eq!(harness.hooks.calls().pre_calls, 1);
 }
@@ -71,11 +69,14 @@ async fn during_call_hook_forwards_to_the_installed_service() {
         status: 429,
         detail: "slow down".to_owned(),
     }));
-    let error = harness
-        .logging
-        .during_call_hook(&mut data, &principal, CallType::Acompletion)
-        .await
-        .expect_err("the answered error comes back");
+    let error = route_hooks::during_call_hook(
+        &harness.logging,
+        &mut data,
+        &principal,
+        CallType::Acompletion,
+    )
+    .await
+    .expect_err("the answered error comes back");
     assert_eq!(
         error,
         ProxyHookError::Http {
@@ -94,11 +95,14 @@ async fn post_call_success_hook_forwards_to_the_installed_service() {
     harness
         .hooks
         .set_success(Ok(JsonValue::String("replaced".to_owned())));
-    let answered = harness
-        .logging
-        .post_call_success_hook(&mut data, &principal, JsonValue::Null)
-        .await
-        .expect("the success hook answers");
+    let answered = route_hooks::post_call_success_hook(
+        &harness.logging,
+        &mut data,
+        &principal,
+        JsonValue::Null,
+    )
+    .await
+    .expect("the success hook answers");
     assert_eq!(answered, JsonValue::String("replaced".to_owned()));
     assert_eq!(harness.hooks.calls().successes, 1);
 }
@@ -111,10 +115,14 @@ async fn post_call_response_headers_hook_forwards_to_the_installed_service() {
     let mut headers = BTreeMap::new();
     headers.insert("x-guardrail".to_owned(), "yes".to_owned());
     harness.hooks.set_headers(headers.clone());
-    let answered = harness
-        .logging
-        .post_call_response_headers_hook(&data, &principal, &JsonValue::Null, None)
-        .await;
+    let answered = route_hooks::post_call_response_headers_hook(
+        &harness.logging,
+        &data,
+        &principal,
+        &JsonValue::Null,
+        None,
+    )
+    .await;
     assert_eq!(answered, headers);
     assert_eq!(harness.hooks.calls().headers, 1);
 }
@@ -130,9 +138,9 @@ async fn post_call_failure_hook_forwards_to_the_installed_service() {
     };
     harness.hooks.set_failure(Some(exception.clone()));
     let failure = ProxyHookError::Other("boom".to_owned());
-    let answered = harness
-        .logging
-        .post_call_failure_hook(FailureCall {
+    let answered = route_hooks::post_call_failure_hook(
+        &harness.logging,
+        FailureCall {
             request_data: &mut data,
             error: &failure,
             auth: &principal,
@@ -145,8 +153,9 @@ async fn post_call_failure_hook_forwards_to_the_installed_service() {
             route: None,
             traceback: None,
             logging: None,
-        })
-        .await;
+        },
+    )
+    .await;
     assert_eq!(answered, Some(exception));
     assert_eq!(harness.hooks.calls().failures, 1);
 }
@@ -154,10 +163,7 @@ async fn post_call_failure_hook_forwards_to_the_installed_service() {
 #[tokio::test]
 async fn update_request_status_reaches_its_writer() {
     let harness = testing::proxy_logging().expect("the test logging builds");
-    harness
-        .logging
-        .update_request_status("call-1", RequestStatus::Success)
-        .await;
+    route_hooks::update_request_status(&harness.logging, "call-1", RequestStatus::Success).await;
     assert_eq!(
         harness.statuses.statuses(),
         vec![("call-1".to_owned(), RequestStatus::Success)]
@@ -192,9 +198,7 @@ impl PromptTemplates for StubTemplates {
 #[test]
 fn set_prompt_templates_reaches_the_installed_service() {
     let harness = testing::proxy_logging().expect("the test logging builds");
-    harness
-        .logging
-        .set_prompt_templates(Arc::new(StubTemplates));
+    callbacks::set_prompt_templates(&harness.logging, Arc::new(StubTemplates));
     assert_eq!(harness.hooks.calls().prompt_template_installs, 1);
 }
 
@@ -512,11 +516,11 @@ struct ReleaseError;
 impl DisconnectRelease for ReleaseHandler {
     type Failure = ReleaseError;
 
-    fn release_on_disconnect(
+    async fn release_on_disconnect(
         &self,
         _principal: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Self::Failure> {
+        Ok(())
     }
 }
 
@@ -603,10 +607,10 @@ async fn callback_sources_are_asked_on_every_listing() {
         enabled: AtomicBool::new(false),
     });
     let registered_source = Arc::clone(&source);
-    logging.add_proxy_callbacks(registered_source);
-    assert!(logging.callbacks().await.is_empty());
+    callbacks::add_proxy_callbacks(&logging, registered_source);
+    assert!(callbacks::callbacks(&logging).await.is_empty());
     source.enabled.store(true, Ordering::SeqCst);
-    let listed = logging.callbacks().await;
+    let listed = callbacks::callbacks(&logging).await;
     assert_eq!(listed.len(), 1);
     assert_eq!(
         listed.first().map(|callback| callback.class_name()),
