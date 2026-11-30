@@ -6,6 +6,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_provider::api::rerank_contracts::{BaseLlmException, RerankLogging};
