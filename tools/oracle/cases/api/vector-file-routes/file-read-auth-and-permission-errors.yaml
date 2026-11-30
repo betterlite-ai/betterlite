@@ -6,6 +6,7 @@ call:
       # an index allowlist without the store denies the list route before processing
       - route: list
         vector_store_id: vs_a
+        file_id: ""
         caller: &allowlist
           metadata:
             allowed_vector_store_indexes:
@@ -21,6 +22,7 @@ call:
       # an unknown provider skips the index check and keeps its value on the request
       - route: list
         vector_store_id: vs_a
+        file_id: ""
         query: "custom_llm_provider=bogus"
         caller: *allowlist
         reply: {}

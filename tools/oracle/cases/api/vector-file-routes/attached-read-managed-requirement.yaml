@@ -24,9 +24,10 @@ call:
             litellm_params: {api_key: sk-store}
         require_managed_files: true
         reply: {}
-      # the list route carries no file id and is not gated
+      # the list route ignores its file id and is not gated
       - route: list
         vector_store_id: vs_a
+        file_id: ""
         require_managed_files: true
         reply: {}
 env: {}

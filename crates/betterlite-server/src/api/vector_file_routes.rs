@@ -4,6 +4,7 @@ mod headers;
 mod list_flow;
 pub mod processing;
 mod read_flow;
+mod read_handler;
 pub mod state;
 mod support;
 
@@ -12,14 +13,15 @@ mod tests;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::Extension;
 use axum::routing::get;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::ModelGrant;
 use betterlite_error::proxy_exception::ProxyException;
 
-use self::handlers::content;
+use self::handlers::ReadRoute;
 use self::handlers::list;
-use self::handlers::retrieve;
+use self::read_handler::read;
 use self::state::VectorFileRoutesState;
 
 pub const LIST_PATH: &str = "/vector_stores/{vector_store_id}/files";
@@ -38,9 +40,21 @@ where
     Router::new()
         .route(LIST_PATH, get(list::<Catalog, Grants>))
         .route(V1_LIST_PATH, get(list::<Catalog, Grants>))
-        .route(RETRIEVE_PATH, get(retrieve::<Catalog, Grants>))
-        .route(V1_RETRIEVE_PATH, get(retrieve::<Catalog, Grants>))
-        .route(CONTENT_PATH, get(content::<Catalog, Grants>))
-        .route(V1_CONTENT_PATH, get(content::<Catalog, Grants>))
+        .route(
+            RETRIEVE_PATH,
+            get(read::<Catalog, Grants>).layer(Extension(ReadRoute::Retrieve)),
+        )
+        .route(
+            V1_RETRIEVE_PATH,
+            get(read::<Catalog, Grants>).layer(Extension(ReadRoute::Retrieve)),
+        )
+        .route(
+            CONTENT_PATH,
+            get(read::<Catalog, Grants>).layer(Extension(ReadRoute::Content)),
+        )
+        .route(
+            V1_CONTENT_PATH,
+            get(read::<Catalog, Grants>).layer(Extension(ReadRoute::Content)),
+        )
         .with_state(state)
 }
