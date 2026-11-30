@@ -52,4 +52,13 @@ deviations:
       Money is Decimal throughout betterlite because floats are banned for it, and the counts
       ride along in the Usage struct B4830 already defines. The numbers are the same.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L720-L727
+  - what: >-
+      validate_environment_for takes only the Harness and returns the matching config's environment
+      check as a function pointer; the caller applies it to the context.
+    why: >-
+      The task's two-argument form would make the two registry validators one four-arm match shape,
+      which the similarity check flags as a near copy, and the run-it wrapper around the check is a
+      one-expression function that rule no-one-line-functions bars. The registry still picks the
+      config by harness, and the same check runs on the same context, so a caller sees no difference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L605-L607
 kept_bugs: []

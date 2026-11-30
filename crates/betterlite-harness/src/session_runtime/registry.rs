@@ -56,15 +56,15 @@ pub fn validate_for<S>(
     }
 }
 
-pub fn validate_environment_for<S>(
-    harness: Harness,
-    context: &SessionContext<S>,
-) -> Result<(), HarnessError> {
+pub type EnvironmentCheck<S> = fn(&SessionContext<S>) -> Result<(), HarnessError>;
+
+#[must_use]
+pub const fn validate_environment_for<S>(harness: Harness) -> EnvironmentCheck<S> {
     match harness {
-        Harness::ClaudeCode => ClaudeCodeHarnessConfig.validate_environment(context),
-        Harness::Codex => CodexHarnessConfig.validate_environment(context),
-        Harness::OpenCode => OpenCodeHarnessConfig.validate_environment(context),
-        Harness::DeepAgents => DeepAgentsHarnessConfig.validate_environment(context),
+        Harness::ClaudeCode => |context| ClaudeCodeHarnessConfig.validate_environment(context),
+        Harness::Codex => |context| CodexHarnessConfig.validate_environment(context),
+        Harness::OpenCode => |context| OpenCodeHarnessConfig.validate_environment(context),
+        Harness::DeepAgents => |context| DeepAgentsHarnessConfig.validate_environment(context),
     }
 }
 

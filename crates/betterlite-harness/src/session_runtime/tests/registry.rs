@@ -195,7 +195,7 @@ fn validate_for_validates_through_the_matching_options(
 #[case::deepagents(Harness::DeepAgents)]
 #[test]
 fn validate_environment_for_accepts_a_ready_context(#[case] harness: Harness) {
-    validate_environment_for(harness, &context(harness, settings())).unwrap();
+    validate_environment_for(harness)(&context(&config(harness, settings()))).unwrap();
 }
 
 #[test]
@@ -206,10 +206,10 @@ fn validate_environment_for_claude_code_rejects_a_managed_env_key() {
         .insert("ANTHROPIC_API_KEY".to_owned(), "sk-test".to_owned());
     let mut conflicted = settings();
     conflicted.options = Some(HarnessOptions::ClaudeCode(options));
-    let error = validate_environment_for(
+    let error = validate_environment_for(Harness::ClaudeCode)(&context(&config(
         Harness::ClaudeCode,
-        &context(Harness::ClaudeCode, conflicted),
-    )
+        conflicted,
+    )))
     .unwrap_err();
     assert!(matches!(
         error,
@@ -228,7 +228,8 @@ fn validate_environment_for_codex_rejects_a_managed_config_key() {
     let mut conflicted = settings();
     conflicted.options = Some(HarnessOptions::Codex(options));
     let error =
-        validate_environment_for(Harness::Codex, &context(Harness::Codex, conflicted)).unwrap_err();
+        validate_environment_for(Harness::Codex)(&context(&config(Harness::Codex, conflicted)))
+            .unwrap_err();
     assert!(matches!(
         error,
         HarnessError::ManagedConfigKey { ref key } if key == "model"
@@ -244,9 +245,11 @@ fn validate_environment_for_opencode_rejects_a_managed_top_level_key() {
     };
     let mut conflicted = settings();
     conflicted.options = Some(HarnessOptions::OpenCode(options));
-    let error =
-        validate_environment_for(Harness::OpenCode, &context(Harness::OpenCode, conflicted))
-            .unwrap_err();
+    let error = validate_environment_for(Harness::OpenCode)(&context(&config(
+        Harness::OpenCode,
+        conflicted,
+    )))
+    .unwrap_err();
     assert!(matches!(
         error,
         HarnessError::OpenCodeManagedTopLevelKey { ref key } if key == "permission"
@@ -257,10 +260,10 @@ fn validate_environment_for_opencode_rejects_a_managed_top_level_key() {
 fn validate_environment_for_deepagents_requires_a_model() {
     let mut without_model = settings();
     without_model.model = None;
-    let error = validate_environment_for(
+    let error = validate_environment_for(Harness::DeepAgents)(&context(&config(
         Harness::DeepAgents,
-        &context(Harness::DeepAgents, without_model),
-    )
+        without_model,
+    )))
     .unwrap_err();
     assert!(matches!(
         error,

@@ -97,6 +97,21 @@ pub(crate) struct RecordingHandler {
     recording: Recording,
 }
 
+impl RecordingHandler {
+    fn record(
+        &self,
+        call: String,
+        failing: bool,
+        reason: &str,
+    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+        self.recording.call_log.lock().unwrap().push(call);
+        let failure = HarnessError::TurnFailed {
+            reason: reason.to_owned(),
+        };
+        future::ready(if failing { Err(failure) } else { Ok(()) })
+    }
+}
+
 impl BaseHarnessHandler for RecordingHandler {
     type Config = TestConfig;
 
@@ -104,26 +119,12 @@ impl BaseHarnessHandler for RecordingHandler {
         &self.config
     }
 
-    fn start<S>(
+    fn start<S: Sandbox>(
         &mut self,
         _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        self.recording
-            .call_log
-            .lock()
-            .unwrap()
-            .push("start".to_owned());
+    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
         let failing = self.recording.fail_start.load(Ordering::SeqCst);
-        future::ready(if failing {
-            Err(HarnessError::TurnFailed {
-                reason: "start failed".to_owned(),
-            })
-        } else {
-            Ok(())
-        })
+        self.record("start".to_owned(), failing, "start failed")
     }
 
     fn turn<S>(
@@ -137,53 +138,29 @@ impl BaseHarnessHandler for RecordingHandler {
         stream::empty()
     }
 
-    fn stop<S>(
+    fn stop<S: Sandbox>(
         &mut self,
         _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        self.recording
-            .call_log
-            .lock()
-            .unwrap()
-            .push("stop".to_owned());
+    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
         let failing = self.recording.fail_stop.load(Ordering::SeqCst);
-        future::ready(if failing {
-            Err(HarnessError::TurnFailed {
-                reason: "stop failed".to_owned(),
-            })
-        } else {
-            Ok(())
-        })
+        self.record("stop".to_owned(), failing, "stop failed")
     }
 
     fn native_session_id(&self) -> Option<String> {
         self.recording.native.lock().unwrap().clone()
     }
 
-    fn resume<S>(
+    fn resume<S: Sandbox>(
         &mut self,
         _context: &mut SessionContext<S>,
         native_session_id: &str,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        self.recording
-            .call_log
-            .lock()
-            .unwrap()
-            .push(format!("resume:{native_session_id}"));
+    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
         let failing = self.recording.fail_resume.load(Ordering::SeqCst);
-        future::ready(if failing {
-            Err(HarnessError::TurnFailed {
-                reason: "resume failed".to_owned(),
-            })
-        } else {
-            Ok(())
-        })
+        self.record(
+            format!("resume:{native_session_id}"),
+            failing,
+            "resume failed",
+        )
     }
 
     fn history<S>(
@@ -410,33 +387,29 @@ impl RunningEndpoint for FakeRunning {
 
 pub(crate) struct NoCalls;
 
+impl NoCalls {
+    fn refuse() -> Result<SdkReply, SdkCallError> {
+        let error = SdkCallError {
+            error_type: "HarnessError".to_owned(),
+            message: "the endpoint test should not call the sdk".to_owned(),
+            status: Some(500),
+        };
+        Err(error)
+    }
+}
+
 #[async_trait]
 impl SdkCalls for NoCalls {
     async fn messages(&self, _args: RequestMap) -> Result<SdkReply, SdkCallError> {
-        let error = SdkCallError {
-            error_type: "HarnessError".to_owned(),
-            message: "the endpoint test should not call the sdk".to_owned(),
-            status: Some(500),
-        };
-        Err(error)
+        Self::refuse()
     }
 
     async fn chat(&self, _args: RequestMap) -> Result<SdkReply, SdkCallError> {
-        let error = SdkCallError {
-            error_type: "HarnessError".to_owned(),
-            message: "the endpoint test should not call the sdk".to_owned(),
-            status: Some(500),
-        };
-        Err(error)
+        Self::refuse()
     }
 
     async fn responses(&self, _args: RequestMap) -> Result<SdkReply, SdkCallError> {
-        let error = SdkCallError {
-            error_type: "HarnessError".to_owned(),
-            message: "the endpoint test should not call the sdk".to_owned(),
-            status: Some(500),
-        };
-        Err(error)
+        Self::refuse()
     }
 }
 
@@ -498,12 +471,12 @@ pub(crate) fn config(harness: Harness, settings: SessionSettings) -> SessionConf
     }
 }
 
-pub(crate) fn context(harness: Harness, settings: SessionSettings) -> SessionContext<()> {
+pub(crate) fn context(built: &SessionConfig<TestSandbox>) -> SessionContext<TestSandbox> {
     SessionContext {
-        harness,
-        sandbox: (),
+        harness: built.harness,
+        sandbox: built.sandbox.clone(),
         session_id: "session".to_owned(),
-        settings,
+        settings: built.parameters.settings.clone(),
         outcome: TurnOutcome::default(),
         endpoint: None,
     }

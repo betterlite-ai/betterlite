@@ -81,7 +81,7 @@ where
         let capabilities = harness_capabilities(config.harness);
         check_resume(config.harness, &capabilities, resume_from.as_deref())?;
         let ctx = context_for(&config, Uuid::new_v4());
-        validate_environment_for(config.harness, &ctx)?;
+        validate_environment_for(config.harness)(&ctx)?;
         Ok(Self {
             config,
             ctx,
