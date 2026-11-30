@@ -9,7 +9,6 @@ use rstest::rstest;
 use crate::rag_query_call::chunks::{
     ContentItem, ContextChunk, ModelAnswer, add_search_results_to_response, build_context_message,
     extract_documents_from_search, extract_query_from_messages, get_top_chunks_from_rerank,
-    search_results,
 };
 use crate::rag_query_call::error::RagQueryError;
 
@@ -250,10 +249,7 @@ fn documents_reads_every_search_result() {
 #[test]
 fn documents_absent_data_is_empty() {
     let response = search("{}");
-    assert_eq!(
-        extract_documents_from_search(&response).unwrap(),
-        Vec::new()
-    );
+    assert!(extract_documents_from_search(&response).unwrap().is_empty());
 }
 
 #[test]

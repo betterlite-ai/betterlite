@@ -16,7 +16,6 @@ use crate::rag_query_call::chunks::{self, ModelAnswer};
 use crate::rag_query_call::error::RagQueryError;
 use crate::rag_query_call::params::{RetrievalConfig, SearchParams, build_search_params};
 use crate::rag_query_call::pipeline::billing::{SubCalls, settle};
-use crate::rag_query_call::pipeline::stages;
 use crate::router_completion::RouterCompletion;
 use crate::router_completion::types::RouterStream;
 
@@ -100,11 +99,15 @@ pub trait QuerySteps<Metadata: Sync = (), Client: Sync = ()>: Send + Sync {
     fn add_extra_cost(&self, logging: Option<&LoggingHandle>, cost: Decimal);
 }
 
-pub async fn run_query<Metadata: Sync, Client: Sync>(
+pub async fn run_query<Metadata, Client>(
     steps: &dyn QuerySteps<Metadata, Client>,
     context: &CallContext<'_, Metadata, Client>,
     request: QueryRequest,
-) -> Result<QueryAnswer, RagQueryError> {
+) -> Result<QueryAnswer, RagQueryError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     let query = stages::query_text(&request.messages)?;
     let config = RetrievalConfig::from_fields(&request.retrieval_config)?;
     let mut extras = request.extras;

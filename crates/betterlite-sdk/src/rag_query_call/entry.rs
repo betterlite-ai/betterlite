@@ -22,10 +22,14 @@ pub struct RaisedQueryError {
 }
 
 // aquery: run the pipeline and map its failure once, as the shared dispatch does for every call.
-pub async fn aquery<Metadata: Sync, Client: Sync>(
+pub async fn aquery<Metadata, Client>(
     request: QueryRequest,
     call: QueryCall<'_, Metadata, Client>,
-) -> Result<QueryAnswer, RaisedQueryError> {
+) -> Result<QueryAnswer, RaisedQueryError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     let model = request.model.clone();
     let provider = match request.retrieval_config.get("custom_llm_provider") {
         Some(Json::Text(provider)) => provider.clone(),

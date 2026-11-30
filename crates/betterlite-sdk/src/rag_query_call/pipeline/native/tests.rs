@@ -60,7 +60,7 @@ fn rerank_response(source: &str) -> RerankResponse {
 fn context() -> CallContext<'static> {
     CallContext::start(CallInputs {
         now: SystemTime::now,
-        id: Uuid::new_v4(),
+        id: Uuid::new_v4,
         deadline: None,
         privacy: false,
     })

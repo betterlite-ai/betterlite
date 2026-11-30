@@ -22,12 +22,16 @@ pub(super) struct SubCalls<'call> {
     pub(super) logging: Option<&'call LoggingHandle>,
 }
 
-pub(super) fn settle<Metadata: Sync, Client: Sync>(
+pub(super) fn settle<Metadata, Client>(
     steps: &dyn QuerySteps<Metadata, Client>,
     answer: QueryAnswer,
     stream: bool,
     sub_calls: &SubCalls<'_>,
-) -> Result<QueryAnswer, RagQueryError> {
+) -> Result<QueryAnswer, RagQueryError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     match answer {
         QueryAnswer::Response(mut model_answer) if !stream => {
             chunks::add_search_results_to_response(
@@ -61,11 +65,15 @@ pub(super) fn settle<Metadata: Sync, Client: Sync>(
     }
 }
 
-fn bill_stream<Metadata: Sync, Client: Sync>(
+fn bill_stream<Metadata, Client>(
     steps: &dyn QuerySteps<Metadata, Client>,
     answer: QueryAnswer,
     sub_calls: &SubCalls<'_>,
-) -> QueryAnswer {
+) -> QueryAnswer
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     if sub_calls.cost > Decimal::ZERO {
         steps.add_extra_cost(sub_calls.logging, sub_calls.cost);
     }

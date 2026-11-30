@@ -29,13 +29,17 @@ pub(super) fn query_text(messages: &Json) -> Result<String, RagQueryError> {
     }
 }
 
-pub(super) async fn search_step<Metadata: Sync, Client: Sync>(
+pub(super) async fn search_step<Metadata, Client>(
     steps: &dyn QuerySteps<Metadata, Client>,
     context: &CallContext<'_, Metadata, Client>,
     config: &RetrievalConfig,
     query: &str,
     params: &SearchParams,
-) -> Result<VectorStoreSearchResponse, RagQueryError> {
+) -> Result<VectorStoreSearchResponse, RagQueryError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     let max_num_results = match config.top_k {
         Declared::Absent => Some(DEFAULT_TOP_K),
         Declared::Null => None,
@@ -60,11 +64,15 @@ pub(super) async fn search_step<Metadata: Sync, Client: Sync>(
         .await
 }
 
-pub(super) fn search_price<Metadata: Sync, Client: Sync>(
+pub(super) fn search_price<Metadata, Client>(
     steps: &dyn QuerySteps<Metadata, Client>,
     config: &RetrievalConfig,
     response: &VectorStoreSearchResponse,
-) -> Decimal {
+) -> Decimal
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     match &config.custom_llm_provider {
         Declared::Null => Decimal::ZERO,
         Declared::Absent => priced_search(steps, DEFAULT_SEARCH_PROVIDER, response),
@@ -72,11 +80,15 @@ pub(super) fn search_price<Metadata: Sync, Client: Sync>(
     }
 }
 
-fn priced_search<Metadata: Sync, Client: Sync>(
+fn priced_search<Metadata, Client>(
     steps: &dyn QuerySteps<Metadata, Client>,
     provider: &str,
     response: &VectorStoreSearchResponse,
-) -> Decimal {
+) -> Decimal
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     let model = provider.contains('/').then_some(provider);
     steps
         .search_cost(provider, model, response)
@@ -84,13 +96,17 @@ fn priced_search<Metadata: Sync, Client: Sync>(
         .unwrap_or(Decimal::ZERO)
 }
 
-pub(super) async fn rerank_step<Metadata: Sync, Client: Sync>(
+pub(super) async fn rerank_step<Metadata, Client>(
     steps: &dyn QuerySteps<Metadata, Client>,
     context: &CallContext<'_, Metadata, Client>,
     fields: Option<&JsonObject>,
     search: &VectorStoreSearchResponse,
     query: &str,
-) -> Result<(Option<RerankResponse>, Decimal), RagQueryError> {
+) -> Result<(Option<RerankResponse>, Decimal), RagQueryError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     let Some(settings) = rerank_settings(fields)? else {
         return Ok((None, Decimal::ZERO));
     };

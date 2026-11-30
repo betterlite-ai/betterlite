@@ -114,14 +114,7 @@ pub fn build_context_message(chunks: &[ContextChunk]) -> Json {
                 content: Some(items),
                 ..
             } if !items.is_empty() => {
-                for item in items {
-                    if let Some(text) = &item.text
-                        && !text.is_empty()
-                    {
-                        content.push_str(text);
-                        content.push_str("\n\n");
-                    }
-                }
+                append_item_texts(&mut content, items);
             }
             ContextChunk::Result {
                 text: Some(text), ..
@@ -140,6 +133,18 @@ pub fn build_context_message(chunks: &[ContextChunk]) -> Json {
     message.insert(String::from("role"), Json::Text(String::from("user")));
     message.insert(String::from("content"), Json::Text(content));
     Json::Object(message)
+}
+
+fn append_item_texts(content: &mut String, items: &[ContentItem]) {
+    for item in items {
+        let Some(text) = item.text.as_deref() else {
+            continue;
+        };
+        if !text.is_empty() {
+            content.push_str(text);
+            content.push_str("\n\n");
+        }
+    }
 }
 
 pub fn search_results(
@@ -254,7 +259,10 @@ pub fn add_search_results_to_response(
     Ok(())
 }
 
-fn stored<T: Serialize>(value: &T) -> Result<Json, RagQueryError> {
+fn stored<T>(value: &T) -> Result<Json, RagQueryError>
+where
+    T: Serialize,
+{
     let wire = serde_json::to_value(value)?;
     let now = serde_json::from_value(wire)?;
     Ok(now)
