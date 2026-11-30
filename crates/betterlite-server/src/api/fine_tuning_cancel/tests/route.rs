@@ -213,6 +213,24 @@ async fn unmatched_provider_falls_through_to_openai() {
 }
 
 #[tokio::test]
+async fn a_config_entry_without_a_provider_never_matches() {
+    let sdk = cancelled();
+    let fixture =
+        state(Setup::new(Arc::clone(&sdk)).with_config(r#"[{"api_base":"https://null.mock"}]"#));
+    let reply = call(
+        &fixture,
+        "/v1/fine_tuning/jobs/ft_a/cancel",
+        "{}",
+        &caller(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let calls = sdk.calls();
+    assert_eq!(calls[0].provider.as_deref(), Some("openai"));
+    assert_eq!(calls[0].api_base, None);
+}
+
+#[tokio::test]
 async fn null_sdk_response_is_invalid_request() {
     let sdk = Arc::new(Sdk::returning_none());
     let fixture = state(Setup::new(Arc::clone(&sdk)));
