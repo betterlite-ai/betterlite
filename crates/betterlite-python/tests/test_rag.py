@@ -3,8 +3,8 @@ import base64
 import importlib
 import inspect
 import json
-from types import ModuleType
-from typing import ClassVar, Final
+from collections.abc import Iterator
+from typing import ClassVar, Final, Protocol
 
 import pytest
 from pydantic import JsonValue, TypeAdapter
@@ -25,9 +25,18 @@ from betterlite.rag.utils import get_rag_ingestion_class, get_rag_transformation
 from betterlite.types.rag import RAGIngestResponse
 from betterlite.types.utils import ModelResponse
 
-REFERENCE: Final[ModuleType] = importlib.import_module("litellm")
-REFERENCE_MAIN: Final[ModuleType] = importlib.import_module("litellm.rag.main")
-REFERENCE_UTILS: Final[ModuleType] = importlib.import_module("litellm.rag.utils")
+
+class RefCall(Protocol):
+    def __call__(self, *args: JsonValue, **kwargs: JsonValue) -> JsonValue: ...
+
+
+class RefModule(Protocol):
+    def __getattr__(self, name: str) -> RefCall: ...
+
+
+REFERENCE: RefModule = importlib.import_module("litellm")
+REFERENCE_MAIN: RefModule = importlib.import_module("litellm.rag.main")
+REFERENCE_UTILS: RefModule = importlib.import_module("litellm.rag.utils")
 
 SESSION: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 REQUEST: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
@@ -38,7 +47,6 @@ FILE_ID: Final = "file-1"
 RESPONSE_COST: Final = 0.42
 UNSUPPORTED_PROVIDER: Final = "not_a_provider"
 SUPPORTED: Final = "openai, bedrock, gemini, s3_vectors, vertex_ai"
-UTILS_SUPPORTED: Final = "['openai', 'bedrock', 'vertex_ai']"
 
 CHAT_BODY: Final[dict[str, JsonValue]] = {
     "id": "chatcmpl-1",
@@ -58,17 +66,14 @@ CHAT_BODY: Final[dict[str, JsonValue]] = {
     ],
     "_hidden_params": {"response_cost": RESPONSE_COST},
 }
-STREAM_CHUNKS: Final[list[str]] = [
-    json.dumps(
-        {
-            "id": "chatcmpl-1",
-            "created": 1_700_000_000,
-            "model": "gpt-4o",
-            "object": "chat.completion.chunk",
-            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}}],
-        }
-    )
-]
+STREAM_CHUNK: Final[dict[str, JsonValue]] = {
+    "id": "chatcmpl-1",
+    "created": 1_700_000_000,
+    "model": "gpt-4o",
+    "object": "chat.completion.chunk",
+    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "hi"}}],
+}
+STREAM_CHUNKS: Final[list[JsonValue]] = [json.dumps(STREAM_CHUNK)]
 COMPLETED: Final[dict[str, JsonValue]] = {
     "id": COMPLETED_ID,
     "status": "completed",
@@ -77,15 +82,12 @@ COMPLETED: Final[dict[str, JsonValue]] = {
 }
 
 
-def parameters(signature: inspect.Signature) -> list[tuple[str, str]]:
-    return [(parameter.name, str(parameter.kind)) for parameter in signature.parameters.values()]
-
-
 # The one native class each call builds, with the settings text and request it was handed.
 class FakeSession:
-    settings: ClassVar[list[str]] = []
-    requests: ClassVar[list[dict[str, JsonValue]]] = []
     answer: ClassVar[JsonValue] = None
+    entries: ClassVar[list[str]] = []
+    requests: ClassVar[list[dict[str, JsonValue]]] = []
+    settings: ClassVar[list[str]] = []
 
     def __init__(self, settings: str) -> None:
         FakeSession.settings.append(settings)
@@ -94,63 +96,77 @@ class FakeSession:
         FakeSession.requests.append(REQUEST.validate_json(request))
         return json.dumps(FakeSession.answer)
 
-    def ingest(self, request: str, _blobs: list[bytes]) -> str:
+    def query(self, request: str, _blobs: list[bytes]) -> str:
+        FakeSession.entries.append("query")
         return self.answer_text(request)
 
     async def aingest(self, request: str, _blobs: list[bytes]) -> str:
-        return self.answer_text(request)
-
-    def query(self, request: str, _blobs: list[bytes]) -> str:
+        FakeSession.entries.append("aingest")
         return self.answer_text(request)
 
     async def aquery(self, request: str, _blobs: list[bytes]) -> str:
+        FakeSession.entries.append("aquery")
         return self.answer_text(request)
 
 
 @pytest.fixture
-def fake(monkeypatch: pytest.MonkeyPatch) -> type[FakeSession]:
-    FakeSession.settings = []
-    FakeSession.requests = []
+def fake() -> Iterator[type[FakeSession]]:
+    original = rag_main.SESSION_FACTORY
     FakeSession.answer = COMPLETED
-    monkeypatch.setattr(rag_main, "NativeRagSession", FakeSession)
-    return FakeSession
+    FakeSession.entries = []
+    FakeSession.requests = []
+    FakeSession.settings = []
+    rag_main.SESSION_FACTORY = FakeSession
+    yield FakeSession
+    rag_main.SESSION_FACTORY = original
+
+
+def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    for parameter in signature.parameters.values():
+        rows.append((parameter.name, str(parameter.kind)))
+    return rows
+
+
+def ingest_options() -> dict[str, JsonValue]:
+    store: dict[str, JsonValue] = {
+        "custom_llm_provider": "openai",
+        "vector_store_id": COMPLETED_ID,
+    }
+    return {"vector_store": store}
 
 
 def test_ingest_signature() -> None:
-    assert parameters(inspect.signature(ingest)) == parameters(
+    assert parameter_rows(inspect.signature(ingest)) == parameter_rows(
         inspect.signature(REFERENCE.ingest)
     )
-    assert parameters(inspect.signature(aingest)) == parameters(
+    assert parameter_rows(inspect.signature(aingest)) == parameter_rows(
         inspect.signature(REFERENCE.aingest)
     )
 
 
 def test_query_signature() -> None:
-    assert parameters(inspect.signature(query)) == parameters(
+    assert parameter_rows(inspect.signature(query)) == parameter_rows(
         inspect.signature(REFERENCE.query)
     )
-    assert parameters(inspect.signature(aquery)) == parameters(
+    assert parameter_rows(inspect.signature(aquery)) == parameter_rows(
         inspect.signature(REFERENCE.aquery)
     )
 
 
-def test_get_ingestion_class_signature() -> None:
-    assert parameters(inspect.signature(get_ingestion_class)) == parameters(
+def test_ingestion_class_signature() -> None:
+    assert parameter_rows(inspect.signature(get_ingestion_class)) == parameter_rows(
         inspect.signature(REFERENCE_MAIN.get_ingestion_class)
     )
-    assert parameters(inspect.signature(get_rag_ingestion_class)) == parameters(
+    assert parameter_rows(inspect.signature(get_rag_ingestion_class)) == parameter_rows(
         inspect.signature(REFERENCE_UTILS.get_rag_ingestion_class)
     )
-    assert parameters(inspect.signature(get_rag_transformation_class)) == parameters(
+    assert parameter_rows(inspect.signature(get_rag_transformation_class)) == parameter_rows(
         inspect.signature(REFERENCE_UTILS.get_rag_transformation_class)
     )
 
 
-def ingest_options() -> dict[str, JsonValue]:
-    return {"vector_store": {"custom_llm_provider": "openai", "vector_store_id": COMPLETED_ID}}
-
-
-def test_ingest_calls_the_native_session(fake: type[FakeSession]) -> None:
+def test_ingest_calls(fake: type[FakeSession]) -> None:
     answer = ingest(
         ingest_options=ingest_options(),
         file_data=("doc.txt", b"Hello", "text/plain"),
@@ -158,6 +174,7 @@ def test_ingest_calls_the_native_session(fake: type[FakeSession]) -> None:
     settings = SESSION.validate_json(fake.settings[0])
     request = fake.requests[0]
     assert settings["entry"] == "ingest"
+    assert fake.entries == ["aingest"]
     assert request["file_data"] == {
         "filename": "doc.txt",
         "content": base64.b64encode(b"Hello").decode("ascii"),
@@ -172,22 +189,22 @@ def test_ingest_calls_the_native_session(fake: type[FakeSession]) -> None:
     assert answer == expected
 
 
-def test_rag_ingest_calls_the_native_session(fake: type[FakeSession]) -> None:
+def test_rag_ingest_calls(fake: type[FakeSession]) -> None:
     assert rag_ingest is ingest
     answer = rag_ingest(ingest_options=ingest_options(), file_url="https://example.test/doc.pdf")
+    assert fake.entries == ["aingest"]
     assert fake.requests[0]["file_url"] == "https://example.test/doc.pdf"
-    assert answer["status"] == "completed"
+    assert answer.get("status") == "completed"
 
 
-def test_aingest_calls_the_native_session(fake: type[FakeSession]) -> None:
-    answer = asyncio.run(
-        aingest(ingest_options=ingest_options(), file_id=FILE_ID)
-    )
+def test_aingest_calls(fake: type[FakeSession]) -> None:
+    answer = asyncio.run(aingest(ingest_options=ingest_options(), file_id=FILE_ID))
+    assert fake.entries == ["aingest"]
     assert fake.requests[0]["file_id"] == FILE_ID
-    assert answer["id"] == COMPLETED_ID
+    assert answer.get("id") == COMPLETED_ID
 
 
-def test_ingest_calls_the_json_file_form(fake: type[FakeSession]) -> None:
+def test_ingest_file_calls(fake: type[FakeSession]) -> None:
     content = base64.b64encode(b"Hello").decode("ascii")
     _ = ingest(ingest_options=ingest_options(), file={"content": content})
     assert fake.requests[0]["file_data"] == {
@@ -197,7 +214,7 @@ def test_ingest_calls_the_json_file_form(fake: type[FakeSession]) -> None:
     }
 
 
-def test_query_calls_the_native_session(fake: type[FakeSession]) -> None:
+def test_query_calls(fake: type[FakeSession]) -> None:
     fake.answer = {"kind": "response", "body": CHAT_BODY}
     response = query(
         model="gpt-4o",
@@ -208,17 +225,21 @@ def test_query_calls_the_native_session(fake: type[FakeSession]) -> None:
     settings = SESSION.validate_json(fake.settings[0])
     request = fake.requests[0]
     assert settings["entry"] == "query"
+    assert fake.entries == ["query"]
     assert request["model"] == "gpt-4o"
     assert request["retrieval_config"] == {"vector_store_id": COMPLETED_ID}
     assert request["extras"] == {"temperature": 0.2}
-    assert isinstance(response, ModelResponse)
-    assert response.choices[0].message.provider_specific_fields == {
-        "search_results": {"data": []}
-    }
-    assert private_fields(response)["response_cost"] == RESPONSE_COST
+    match response:
+        case ModelResponse():
+            assert response.choices[0].message.provider_specific_fields == {
+                "search_results": {"data": []}
+            }
+            assert private_fields(response)["response_cost"] == RESPONSE_COST
+        case CustomStreamWrapper():
+            pytest.fail("a settled query streamed")
 
 
-def test_query_calls_stream_the_chunks(fake: type[FakeSession]) -> None:
+def test_query_stream_calls(fake: type[FakeSession]) -> None:
     fake.answer = {"kind": "stream", "chunks": STREAM_CHUNKS}
     answer = query(
         model="gpt-4o",
@@ -226,13 +247,16 @@ def test_query_calls_stream_the_chunks(fake: type[FakeSession]) -> None:
         retrieval_config={"vector_store_id": COMPLETED_ID},
         stream=True,
     )
-    assert isinstance(answer, CustomStreamWrapper)
-    chunks = list(answer)
-    assert len(chunks) == 1
-    assert chunks[0].choices[0].delta.content == "hi"
+    match answer:
+        case CustomStreamWrapper():
+            chunks = list(answer)
+            assert len(chunks) == 1
+            assert chunks[0].choices[0].delta.content == "hi"
+        case ModelResponse():
+            pytest.fail("a streamed query answered a settled response")
 
 
-def test_aquery_calls_the_native_session(fake: type[FakeSession]) -> None:
+def test_aquery_calls(fake: type[FakeSession]) -> None:
     fake.answer = {"kind": "response", "body": CHAT_BODY}
     answer = asyncio.run(
         aquery(
@@ -241,59 +265,56 @@ def test_aquery_calls_the_native_session(fake: type[FakeSession]) -> None:
             retrieval_config={"vector_store_id": COMPLETED_ID},
         )
     )
-    assert isinstance(answer, ModelResponse)
-    assert answer.choices[0].message.content == ANSWER_TEXT
+    assert fake.entries == ["aquery"]
+    match answer:
+        case ModelResponse():
+            assert answer.choices[0].message.content == ANSWER_TEXT
+        case CustomStreamWrapper():
+            pytest.fail("aquery streamed a settled answer")
 
 
-def test_ingest_error_for_an_unsupported_provider(fake: type[FakeSession]) -> None:
-    with pytest.raises(ValueError) as ours:
+def test_ingest_unsupported(fake: type[FakeSession]) -> None:
+    with pytest.raises(ValueError, match=UNSUPPORTED_PROVIDER) as raised:
         _ = ingest(ingest_options={"vector_store": {"custom_llm_provider": UNSUPPORTED_PROVIDER}})
-    with pytest.raises(ValueError) as theirs:
-        _ = REFERENCE_MAIN.get_ingestion_class(UNSUPPORTED_PROVIDER)
-    assert str(ours.value) == str(theirs.value)
-    assert str(ours.value) == (
+    expected = (
         f"Provider '{UNSUPPORTED_PROVIDER}' is not supported for RAG ingestion. "
         f"Supported providers: {SUPPORTED}"
     )
+    assert str(raised.value) == expected
     assert fake.settings == []
 
 
-def test_rag_utils_error_for_an_unsupported_provider() -> None:
-    with pytest.raises(ValueError) as ours:
+def test_utils_unsupported() -> None:
+    with pytest.raises(ValueError, match=UNSUPPORTED_PROVIDER) as ours:
         _ = get_rag_ingestion_class(UNSUPPORTED_PROVIDER)
-    with pytest.raises(ValueError) as theirs:
+    with pytest.raises(ValueError, match=UNSUPPORTED_PROVIDER) as theirs:
         _ = REFERENCE_UTILS.get_rag_ingestion_class(UNSUPPORTED_PROVIDER)
     assert str(ours.value) == str(theirs.value)
-    assert str(ours.value) == (
-        f"RAG ingestion not supported for provider: {UNSUPPORTED_PROVIDER}. "
-        f"Supported providers: {UTILS_SUPPORTED}"
-    )
 
 
-def test_rag_utils_supported_providers() -> None:
+def test_utils_providers() -> None:
     # betterlite answers the provider name where LiteLLM answers its ingestion class
     assert get_rag_ingestion_class("bedrock") == "bedrock"
-    assert isinstance(REFERENCE_UTILS.get_rag_ingestion_class("bedrock"), type)
     assert get_rag_transformation_class("vertex_ai") == "vertex_ai"
     assert get_rag_transformation_class("openai") is None
     assert REFERENCE_UTILS.get_rag_transformation_class("openai") is None
 
 
-def test_ingest_unsupported_router(fake: type[FakeSession]) -> None:
+def test_ingest_router_error(fake: type[FakeSession]) -> None:
     with pytest.raises(UnsupportedCallArgument) as raised:
         _ = ingest(ingest_options=ingest_options(), router="router")
     assert raised.value.argument == "router"
     assert fake.settings == []
 
 
-def test_aingest_unsupported_shared_session(fake: type[FakeSession]) -> None:
+def test_aingest_session_error(fake: type[FakeSession]) -> None:
     with pytest.raises(UnsupportedCallArgument) as raised:
         _ = asyncio.run(aingest(ingest_options=ingest_options(), shared_session="session"))
     assert raised.value.argument == "shared_session"
     assert fake.settings == []
 
 
-def test_query_unsupported_router(fake: type[FakeSession]) -> None:
+def test_query_router_error(fake: type[FakeSession]) -> None:
     with pytest.raises(UnsupportedCallArgument) as raised:
         _ = query(
             model="gpt-4o",
@@ -305,7 +326,7 @@ def test_query_unsupported_router(fake: type[FakeSession]) -> None:
     assert fake.settings == []
 
 
-def test_aquery_unsupported_client(fake: type[FakeSession]) -> None:
+def test_aquery_client_error(fake: type[FakeSession]) -> None:
     with pytest.raises(UnsupportedCallArgument) as raised:
         _ = asyncio.run(
             aquery(

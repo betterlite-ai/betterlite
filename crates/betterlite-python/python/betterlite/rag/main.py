@@ -1,10 +1,8 @@
-from __future__ import annotations
-
 import asyncio
 import base64
 import json
-from collections.abc import Mapping
-from typing import Final, Literal
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Final, Literal, Protocol
 
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
@@ -13,13 +11,14 @@ from betterlite._completion.arguments import MESSAGES, settings_snapshot
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._completion.stream import CustomStreamWrapper, response_from_wire
 from betterlite._completion.wire import RESPONSE
+from betterlite._cost.objects import private_fields
 from betterlite._endpoints import acall_native, call_native, read_settings, to_call_payload
 from betterlite._endpoints.payload import LOGGER, LOGGER_FN_DROPPED, CallValue
 from betterlite._native import NativeRagError, NativeRagSession
 from betterlite._settings.cost import cost_discount_config, cost_margin_config, model_cost
 from betterlite._text.stream import ChunkList
 from betterlite.types.llms.openai import AllMessageValues
-from betterlite.types.rag import RAGIngestResponse, RAGRetrievalConfig, RAGRerankConfig
+from betterlite.types.rag import RAGIngestResponse, RAGRerankConfig, RAGRetrievalConfig
 from betterlite.types.utils import ModelResponse
 
 # litellm/rag/main.py: the provider whose class runs an ingest pipeline.
@@ -30,30 +29,15 @@ INGESTION_REGISTRY: Final[dict[str, str]] = {
     "s3_vectors": "s3_vectors",
     "vertex_ai": "vertex_ai",
 }
-DEFAULT_PROVIDER: Final = "openai"
-DEFAULT_FILENAME: Final = "document"
-DEFAULT_CONTENT_TYPE: Final = "application/octet-stream"
-VECTOR_STORE_SETTINGS: Final = ("api_base", "api_key", "openai_key", "organization")
-EMBEDDING_SETTINGS: Final[tuple[str, ...]] = ("api_base", "api_key")
-COST_SETTINGS: Final[dict[str, object]] = {
-    "model_cost": model_cost,
-    "cost_discount_config": cost_discount_config,
-    "cost_margin_config": cost_margin_config,
-}
-HIDDEN_KEY: Final = "_hidden_params"
-
-JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
-RETRIEVAL: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
-RERANK: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
-STORE_PARAMS: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+FIELDS: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 
 
 class VectorStoreOptions(TypedDict, total=False):
-    custom_llm_provider: str
+    custom_llm_provider: str | None
 
 
 class IngestOptions(TypedDict, total=False):
-    vector_store: VectorStoreOptions
+    vector_store: VectorStoreOptions | None
 
 
 class IngestAnswer(TypedDict):
@@ -64,24 +48,22 @@ class IngestAnswer(TypedDict):
     error: NotRequired[str | None]
 
 
+class QueryOptions(TypedDict):
+    rerank: RAGRerankConfig | None
+    stream: bool
+    vector_store_params: Mapping[str, JsonValue] | None
+
+
 class AnswerKind(TypedDict):
     kind: Literal["response", "stream"]
 
 
 class ResponseAnswer(TypedDict):
-    kind: Literal["response"]
     body: dict[str, JsonValue]
 
 
 class StreamAnswer(TypedDict):
-    kind: Literal["stream"]
     chunks: list[str]
-
-
-class QueryOptions(TypedDict):
-    rerank: RAGRerankConfig | None
-    stream: bool
-    vector_store_params: Mapping[str, JsonValue] | None
 
 
 OPTIONS: Final[TypeAdapter[IngestOptions]] = TypeAdapter(IngestOptions)
@@ -89,7 +71,18 @@ INGEST_ANSWER: Final[TypeAdapter[IngestAnswer]] = TypeAdapter(IngestAnswer)
 ANSWER_KIND: Final[TypeAdapter[AnswerKind]] = TypeAdapter(AnswerKind)
 RESPONSE_ANSWER: Final[TypeAdapter[ResponseAnswer]] = TypeAdapter(ResponseAnswer)
 STREAM_ANSWER: Final[TypeAdapter[StreamAnswer]] = TypeAdapter(StreamAnswer)
-HIDDEN: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+
+
+# The native session's calls: the sync entries block on them, the async entries await them.
+class RagSession(Protocol):
+    def query(self, request: str, blobs: list[bytes], /) -> str: ...
+
+    def aingest(self, request: str, blobs: list[bytes], /) -> Awaitable[str]: ...
+
+    def aquery(self, request: str, blobs: list[bytes], /) -> Awaitable[str]: ...
+
+
+SESSION_FACTORY: Callable[[str], RagSession] = NativeRagSession
 
 
 def get_ingestion_class(provider: str) -> str:
@@ -105,42 +98,34 @@ def get_ingestion_class(provider: str) -> str:
 
 def ingest(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L451-L460
     ingest_options: Mapping[str, JsonValue],
-    file_data: tuple[str, bytes, str] | None = None,
-    file: Mapping[str, str] | None = None,
-    file_url: str | None = None,
-    file_id: str | None = None,
-    timeout: float | None = None,
-    **kwargs: CallValue,
+    file_data: tuple[str, bytes, str] | None = None, file: Mapping[str, str] | None = None,
+    file_url: str | None = None, file_id: str | None = None,
+    timeout: float | None = None, **kwargs: CallValue,
 ) -> RAGIngestResponse:
     return asyncio.run(
         aingest(ingest_options, file_data, file, file_url, file_id, timeout, **kwargs)
     )
 
 
-async def aingest(  # noqa: PLR0913, PLR0917, ASYNC109  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L138-L147
+async def aingest(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L138-L147
     ingest_options: Mapping[str, JsonValue],
-    file_data: tuple[str, bytes, str] | None = None,
-    file: Mapping[str, str] | None = None,
-    file_url: str | None = None,
-    file_id: str | None = None,
+    file_data: tuple[str, bytes, str] | None = None, file: Mapping[str, str] | None = None,
+    file_url: str | None = None, file_id: str | None = None,
     timeout: float | None = None,  # noqa: ARG001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L145
     **kwargs: CallValue,
 ) -> RAGIngestResponse:
     request = ingest_request(ingest_options, file_data, file, file_url, file_id)
     _ = extra_arguments(kwargs)
-    session = NativeRagSession(ingest_session())
+    session = SESSION_FACTORY(session_text("ingest"))
     answer = await acall_native(session.aingest, to_call_payload(request), NativeRagError)
     return ingest_response(answer)
 
 
 def query(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L402-L410
-    model: str,
-    messages: list[AllMessageValues],
-    retrieval_config: RAGRetrievalConfig,
+    model: str, messages: list[AllMessageValues], retrieval_config: RAGRetrievalConfig,
     rerank: RAGRerankConfig | None = None,
     stream: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L408
-    vector_store_params: Mapping[str, JsonValue] | None = None,
-    **kwargs: CallValue,
+    vector_store_params: Mapping[str, JsonValue] | None = None, **kwargs: CallValue,
 ) -> ModelResponse | CustomStreamWrapper:
     options: Final[QueryOptions] = {
         "rerank": rerank,
@@ -148,19 +133,16 @@ def query(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/
         "vector_store_params": vector_store_params,
     }
     request = query_request(model, messages, retrieval_config, options, kwargs)
-    session = NativeRagSession(query_session())
+    session = SESSION_FACTORY(session_text("query"))
     answer = call_native(session.query, to_call_payload(request), NativeRagError)
     return query_response(answer)
 
 
 async def aquery(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L353-L361
-    model: str,
-    messages: list[AllMessageValues],
-    retrieval_config: RAGRetrievalConfig,
+    model: str, messages: list[AllMessageValues], retrieval_config: RAGRetrievalConfig,
     rerank: RAGRerankConfig | None = None,
     stream: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L359
-    vector_store_params: Mapping[str, JsonValue] | None = None,
-    **kwargs: CallValue,
+    vector_store_params: Mapping[str, JsonValue] | None = None, **kwargs: CallValue,
 ) -> ModelResponse | CustomStreamWrapper:
     options: Final[QueryOptions] = {
         "rerank": rerank,
@@ -168,8 +150,9 @@ async def aquery(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litell
         "vector_store_params": vector_store_params,
     }
     request = query_request(model, messages, retrieval_config, options, kwargs)
-    session = NativeRagSession(query_session())
-    answer = await acall_native(session.aquery, to_call_payload(request), NativeRagError)
+    payload = to_call_payload(request)
+    session = SESSION_FACTORY(session_text("query"))
+    answer = await acall_native(session.aquery, payload, NativeRagError)
     return query_response(answer)
 
 
@@ -187,14 +170,11 @@ def ingest_request(
 ) -> dict[str, CallValue]:
     options: Final = OPTIONS.validate_python(ingest_options)
     vector_store: Final = options.get("vector_store")
-    provider: Final = (
-        DEFAULT_PROVIDER
-        if vector_store is None
-        else vector_store.get("custom_llm_provider", DEFAULT_PROVIDER)
-    )
+    named: Final = None if vector_store is None else vector_store.get("custom_llm_provider")
+    provider = "openai" if named is None else named
     get_ingestion_class(provider)
     return {
-        "ingest_options": JSON.validate_python(ingest_options),
+        "ingest_options": FIELDS.validate_python(ingest_options),
         "file_data": file_dict(file_data, file),
         "file": None,
         "file_url": file_url,
@@ -214,19 +194,22 @@ def file_dict(
         }
     if file is not None:
         return {
-            "filename": file.get("filename", DEFAULT_FILENAME),
-            "content": file.get("content", ""),
-            "content_type": file.get("content_type", DEFAULT_CONTENT_TYPE),
+            "filename": "document" if "filename" not in file else file["filename"],
+            "content": "" if "content" not in file else file["content"],
+            "content_type": (
+                "application/octet-stream" if "content_type" not in file else file["content_type"]
+            ),
         }
     return None
 
 
 def ingest_response(answer: JsonValue) -> RAGIngestResponse:
     data: Final = INGEST_ANSWER.validate_python(answer)
+    store_id: Final = data.get("vector_store_id")
     response: RAGIngestResponse = {
         "id": data["id"],
         "status": data["status"],
-        "vector_store_id": data.get("vector_store_id") or "",
+        "vector_store_id": "" if store_id is None else store_id,
         "file_id": data.get("file_id"),
     }
     error: Final = data.get("error")
@@ -246,13 +229,13 @@ def query_request(
     return {
         "model": model,
         "messages": MESSAGES.validate_python(messages),
-        "retrieval_config": RETRIEVAL.validate_python(retrieval_config),
-        "rerank": None if rerank is None else RERANK.validate_python(rerank),
+        "retrieval_config": FIELDS.validate_python(retrieval_config),
+        "rerank": None if rerank is None else FIELDS.validate_python(rerank),
         "stream": options["stream"],
         "vector_store_params": (
             None
             if options["vector_store_params"] is None
-            else STORE_PARAMS.validate_python(options["vector_store_params"])
+            else FIELDS.validate_python(options["vector_store_params"])
         ),
         "extras": extra_arguments(kwargs),
     }
@@ -283,33 +266,32 @@ def query_response(answer: JsonValue) -> ModelResponse | CustomStreamWrapper:
 # add_search_results_to_response rewrites the settled body; the folded sub-call cost stays private.
 def response_from_body(body: dict[str, JsonValue]) -> ModelResponse:
     response: Final = response_from_wire(RESPONSE.validate_python(body))
-    hidden: Final = body.get(HIDDEN_KEY)
+    hidden: Final = body.get("_hidden_params")
+    private: Final = private_fields(response)
     if hidden is not None:
-        private: Final = response.__pydantic_private__
-        if private is not None:
-            private[HIDDEN_KEY] = HIDDEN.validate_python(hidden)
+        private["_hidden_params"] = FIELDS.validate_python(hidden)
     return response
 
 
-# One session per entry: the ports aingest needs, or the wheel sessions aquery borrows.
-def ingest_session() -> str:
-    return json.dumps(
-        {
+# One session per call: the ports aingest needs, or the wheel sessions aquery borrows.
+def session_text(entry: Literal["ingest", "query"]) -> str:
+    if entry == "ingest":
+        ingest_payload: Final[dict[str, JsonValue]] = {
             "entry": "ingest",
             "credentials": [],
-            "embedding": read_settings(EMBEDDING_SETTINGS),
+            "embedding": read_settings(("api_base", "api_key")),
         }
-    )
-
-
-def query_session() -> str:
-    return json.dumps(
-        {
-            "entry": "query",
-            "completion_session": {},
-            "completion_settings": settings_snapshot(),
-            "vector_store": read_settings(VECTOR_STORE_SETTINGS),
-            "rerank": {},
-            "cost": COST_SETTINGS,
-        }
-    )
+        return json.dumps(ingest_payload)
+    query_payload: Final[dict[str, JsonValue]] = {
+        "entry": "query",
+        "completion_session": {},
+        "completion_settings": settings_snapshot(),
+        "vector_store": read_settings(("api_base", "api_key", "openai_key", "organization")),
+        "rerank": {},
+        "cost": {
+            "model_cost": model_cost,
+            "cost_discount_config": FIELDS.validate_python(cost_discount_config),
+            "cost_margin_config": FIELDS.validate_python(cost_margin_config),
+        },
+    }
+    return json.dumps(query_payload)
