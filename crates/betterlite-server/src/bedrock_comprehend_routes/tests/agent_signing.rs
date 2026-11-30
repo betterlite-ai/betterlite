@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use betterlite_core::api::request_body::ParsedBody;
 
 use super::support::{
-    Harness, compact, json, json_object, request, send, signed_directly, signed_headers,
+    Harness, body_json, compact, json, json_object, request, send, signed_directly, signed_headers,
     state_custom, state_raw, with_body_input,
 };
 
@@ -115,6 +115,22 @@ async fn agent_signing_uses_a_body_the_auth_stage_cached() {
     );
     // the cache was used instead of the stream, so the caller's bytes are still there untouched
     assert_eq!(seen[0].body, br#"{"marker":"stream"}"#.to_vec());
+}
+
+#[tokio::test]
+async fn agent_signing_a_body_error_is_the_reads_own_400() {
+    let harness = harness();
+    let response = send(&harness.app, request("POST", "/bedrock/agents/x", "{")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(|message| message.as_str()),
+        Some("the request body is not valid JSON")
+    );
+    assert!(harness.routes.seen().is_empty());
+    assert!(harness.credentials.regions().is_empty());
 }
 
 #[tokio::test]
