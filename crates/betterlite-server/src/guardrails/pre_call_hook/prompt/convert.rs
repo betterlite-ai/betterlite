@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
-// The decisions and controls enums carry the same JSON tree, so serde moves a value between them.
+// The workspace's JSON enums all carry the same tree, so serde moves a value between them.
 pub(super) fn as_json<T, U>(value: &T) -> Result<U, ProxyHookError>
 where
     T: Serialize,
