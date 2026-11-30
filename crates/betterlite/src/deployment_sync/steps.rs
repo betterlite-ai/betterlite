@@ -92,6 +92,7 @@ async fn apply_general_settings(
         sync.data.installer.as_ref(),
     )
     .await;
+    drop(state);
     drop(guard);
     outcome?;
     Ok(())
