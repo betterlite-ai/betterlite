@@ -31,7 +31,11 @@ where
     T: Serialize,
     U: DeserializeOwned,
 {
-    serde_json::from_value(wire(value)?).map_err(|error| ProxyHookError::Other(error.to_string()))
+    match wire(value) {
+        Ok(encoded) => serde_json::from_value(encoded)
+            .map_err(|error| ProxyHookError::Other(error.to_string())),
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn request_object(data: &JsonMap) -> JsonObject {
