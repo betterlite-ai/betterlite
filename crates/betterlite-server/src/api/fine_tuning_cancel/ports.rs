@@ -11,6 +11,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_core::api::fine_tuning_cancel_call::FineTuningCancelCall;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::FineTuneJob;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -48,7 +49,8 @@ pub enum CancelError {
         status: u16,
         detail: String,
     },
-    Proxy(ProxyException),
+    // boxed to keep the error under result_large_err's 128-byte limit
+    Proxy(Box<ProxyException>),
     Raised {
         class: &'static str,
         message: String,
@@ -70,19 +72,15 @@ pub trait ResolvedModelExecutor: Send + Sync {
     ) -> Result<Option<CancelJob>, CancelError>;
 }
 
-pub enum HookOutcome {
-    Kept,
-    Replaced(CancelJob),
-}
-
 #[async_trait]
 pub trait CancelHooks: Send + Sync {
+    // Some replaces the job the SDK answered with the hook's return value, None keeps it
     async fn success(
         &self,
         data: &mut JsonMap,
         auth: &UserAPIKeyAuth,
         job: &CancelJob,
-    ) -> Result<HookOutcome, CancelError>;
+    ) -> Result<Option<CancelJob>, CancelError>;
 
     async fn failure(&self, data: &JsonMap, auth: &UserAPIKeyAuth, error: &CancelError);
 
@@ -114,7 +112,7 @@ pub fn cancel_call(data: &JsonMap) -> Result<FineTuningCancelCall, CancelError> 
             message: error.to_string(),
             status: None,
         })?;
-    call.acancel_fine_tuning_job = Some(JsonValue::Bool(true));
+    call.acancel_fine_tuning_job = Some(Json::Bool(true));
     Ok(call)
 }
 
@@ -137,7 +135,7 @@ pub fn caught(error: &CancelError) -> CaughtException<'_> {
             status_code: *status,
             detail: detail.clone(),
         }),
-        CancelError::Proxy(exception) => CaughtException::Proxy(exception.clone()),
+        CancelError::Proxy(exception) => CaughtException::Proxy(exception.as_ref().clone()),
         CancelError::Raised {
             class,
             message,

@@ -6,8 +6,9 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_core::api::fine_tuning_cancel_call::FineTuningCancelCall;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_server::api::fine_tuning_cancel::ports::{
-    CancelError, CancelHooks, CancelJob, CancelSdk, HookOutcome, ResolvedModelExecutor,
+    CancelError, CancelHooks, CancelJob, CancelSdk, ResolvedModelExecutor,
 };
 use betterlite_server::pre_call::failure::{PreCallError, PreCallFailure, ProxyFailure};
 use betterlite_server::pre_call::key::PreCallKey;
@@ -47,10 +48,18 @@ fn raised(spec: &ErrorSpec) -> CancelError {
     }
 }
 
-fn executor_job(reply: RouterReply) -> Option<CancelJob> {
+fn helper_failure(error: Box<HelperError>) -> CancelError {
+    CancelError::Raised {
+        class: "Internal",
+        message: error.message,
+        status: None,
+    }
+}
+
+fn executor_job(reply: RouterReply) -> Result<Option<CancelJob>, Box<HelperError>> {
     match reply {
-        RouterReply::None => None,
-        RouterReply::Absent | RouterReply::Job => Some(default_job("ft_public", "m2")),
+        RouterReply::None => Ok(None),
+        RouterReply::Absent | RouterReply::Job => Ok(Some(default_job("ft_public", "m2")?)),
     }
 }
 
@@ -72,7 +81,7 @@ impl PreCallKey for TestKey {
 }
 
 pub(crate) struct PreCallFake {
-    pub call_id: Option<String>,
+    pub(crate) call_id: Option<String>,
 }
 
 #[async_trait]
@@ -104,9 +113,9 @@ impl PreCall<TestKey> for PreCallFake {
 }
 
 pub(crate) struct SdkFake {
-    pub reply: SdkReply,
-    pub error: ErrorSpec,
-    pub calls: Calls,
+    pub(crate) reply: SdkReply,
+    pub(crate) error: ErrorSpec,
+    pub(crate) calls: Calls,
 }
 
 #[async_trait]
@@ -122,14 +131,14 @@ impl CancelSdk for SdkFake {
         match self.reply {
             SdkReply::Error => Err(raised(&self.error)),
             SdkReply::None => Ok(None),
-            SdkReply::Job => Ok(Some(default_job("ft_a", "m1"))),
+            SdkReply::Job => Ok(Some(default_job("ft_a", "m1").map_err(helper_failure)?)),
         }
     }
 }
 
 pub(crate) struct ExecutorFake {
-    pub reply: RouterReply,
-    pub calls: Calls,
+    pub(crate) reply: RouterReply,
+    pub(crate) calls: Calls,
 }
 
 impl ExecutorFake {
@@ -149,15 +158,15 @@ impl ResolvedModelExecutor for ExecutorFake {
         unified_id: &str,
     ) -> Result<Option<CancelJob>, CancelError> {
         self.record(data, unified_id);
-        Ok(executor_job(self.reply))
+        executor_job(self.reply).map_err(helper_failure)
     }
 }
 
 pub(crate) struct HooksFake {
-    pub reply: HookReply,
-    pub error: Option<ErrorSpec>,
-    pub successes: Calls,
-    pub failures: Calls,
+    pub(crate) reply: HookReply,
+    pub(crate) error: Option<ErrorSpec>,
+    pub(crate) successes: Calls,
+    pub(crate) failures: Calls,
 }
 
 #[async_trait]
@@ -167,7 +176,7 @@ impl CancelHooks for HooksFake {
         data: &mut JsonMap,
         _auth: &UserAPIKeyAuth,
         job: &CancelJob,
-    ) -> Result<HookOutcome, CancelError> {
+    ) -> Result<Option<CancelJob>, CancelError> {
         self.successes.push(json!({
             "data": Value::Object(data.clone()),
             "job_id": job.job.id,
@@ -176,9 +185,11 @@ impl CancelHooks for HooksFake {
             return Err(raised(error));
         }
         if matches!(self.reply, HookReply::Job) {
-            return Ok(HookOutcome::Replaced(default_job("ft_replaced", "m3")));
+            return Ok(Some(
+                default_job("ft_replaced", "m3").map_err(helper_failure)?,
+            ));
         }
-        Ok(HookOutcome::Kept)
+        Ok(None)
     }
 
     async fn failure(&self, data: &JsonMap, _auth: &UserAPIKeyAuth, _error: &CancelError) {
@@ -190,7 +201,7 @@ impl CancelHooks for HooksFake {
 }
 
 pub(crate) struct Checker {
-    pub allow: bool,
+    pub(crate) allow: bool,
 }
 
 #[async_trait]

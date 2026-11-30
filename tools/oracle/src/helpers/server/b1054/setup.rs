@@ -20,7 +20,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server::api::fine_tuning_cancel::ports::{
-    CancelHooks, CancelJob, CancelSdk, CancelState, ResolvedModelExecutor,
+    CancelJob, CancelState, ResolvedModelExecutor,
 };
 use betterlite_server::api::fine_tuning_provider_config::FineTuningProviderConfig;
 use betterlite_server::state::proxy_diagnostics;
@@ -34,10 +34,10 @@ const JOB: &str = r#"{"id":"ft_a","created_at":1700000000,"error":null,"fine_tun
 const LOGGING_INIT: &str = r#"{"model":"fixture-model","call_type":"acancel_fine_tuning_job","start_time":"2024-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"function-1","stream":false}"#;
 
 pub(crate) struct World {
-    pub state: Arc<CancelState<TestKey>>,
-    pub sdk: Arc<SdkFake>,
-    pub executor: Option<Arc<ExecutorFake>>,
-    pub hooks: Arc<HooksFake>,
+    pub(crate) state: Arc<CancelState<TestKey>>,
+    pub(crate) sdk: Arc<SdkFake>,
+    pub(crate) executor: Option<Arc<ExecutorFake>>,
+    pub(crate) hooks: Arc<HooksFake>,
 }
 
 fn hidden(model_id: &str) -> JsonMap {
@@ -51,12 +51,45 @@ fn hidden(model_id: &str) -> JsonMap {
     .unwrap_or_default()
 }
 
-pub(crate) fn default_job(id: &str, model_id: &str) -> CancelJob {
-    let mut fields: JsonMap = serde_json::from_str(JOB).expect("the fixture job is a JSON object");
+pub(crate) fn default_job(id: &str, model_id: &str) -> Result<CancelJob, Box<HelperError>> {
+    let mut fields: JsonMap =
+        serde_json::from_str(JOB).map_err(|error| failure(error.to_string()))?;
     fields.insert(String::from("id"), JsonValue::String(id.to_owned()));
-    CancelJob {
-        job: serde_json::from_value(JsonValue::Object(fields)).expect("the fixture job decodes"),
+    let job = serde_json::from_value(JsonValue::Object(fields))
+        .map_err(|error| failure(error.to_string()))?;
+    Ok(CancelJob {
+        job,
         hidden: hidden(model_id),
+    })
+}
+
+fn sdk_fake(call: &Call) -> Arc<SdkFake> {
+    Arc::new(SdkFake {
+        reply: call.sdk,
+        error: call.sdk_error.clone().unwrap_or(ErrorSpec {
+            message: String::from("scripted failure"),
+            status: 500,
+        }),
+        calls: Calls::default(),
+    })
+}
+
+fn hooks_fake(call: &Call) -> Arc<HooksFake> {
+    Arc::new(HooksFake {
+        reply: call.hook,
+        error: call.hook_error.clone(),
+        successes: Calls::default(),
+        failures: Calls::default(),
+    })
+}
+
+fn executor_fake(call: &Call) -> Option<Arc<ExecutorFake>> {
+    match call.router {
+        RouterReply::Absent => None,
+        RouterReply::Job | RouterReply::None => Some(Arc::new(ExecutorFake {
+            reply: call.router,
+            calls: Calls::default(),
+        })),
     }
 }
 
@@ -64,57 +97,56 @@ pub(crate) fn world(call: &Call) -> Result<World, Box<HelperError>> {
     let settings = FineTuningSettings {
         finetune_settings: call.config.clone(),
     };
-    let sdk = Arc::new(SdkFake {
-        reply: call.sdk,
-        error: call.sdk_error.clone().unwrap_or(ErrorSpec {
-            message: String::from("scripted failure"),
-            status: 500,
-        }),
-        calls: Calls::default(),
-    });
-    let hooks = Arc::new(HooksFake {
-        reply: call.hook,
-        error: call.hook_error.clone(),
-        successes: Calls::default(),
-        failures: Calls::default(),
-    });
-    let executor = match call.router {
-        RouterReply::Absent => None,
-        RouterReply::Job | RouterReply::None => Some(Arc::new(ExecutorFake {
-            reply: call.router,
-            calls: Calls::default(),
-        })),
-    };
+    let sdk = sdk_fake(call);
+    let hooks = hooks_fake(call);
+    let executor = executor_fake(call);
+    let state = Arc::new(cancel_state(
+        call,
+        &settings,
+        &sdk,
+        &hooks,
+        executor.as_ref(),
+    )?);
+    Ok(World {
+        state,
+        sdk,
+        executor,
+        hooks,
+    })
+}
+
+fn cancel_state(
+    call: &Call,
+    settings: &FineTuningSettings,
+    sdk: &Arc<SdkFake>,
+    hooks: &Arc<HooksFake>,
+    executor: Option<&Arc<ExecutorFake>>,
+) -> Result<CancelState<TestKey>, Box<HelperError>> {
     let managed = call
         .managed
-        .map(|allow| Arc::new(Checker { allow }) as Arc<dyn ManagedResourceAccessChecker>);
+        .map(|allow| -> Arc<dyn ManagedResourceAccessChecker> { Arc::new(Checker { allow }) });
+    let resolved =
+        executor.map(|executor| -> Arc<dyn ResolvedModelExecutor> { Arc::clone(executor) });
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load("{}")
     .map_err(|error| failure(error.to_string()))?;
-    Ok(World {
-        state: Arc::new(CancelState {
-            pre_call: Arc::new(PreCallFake {
-                call_id: call.call_id.clone(),
-            }),
-            sdk: Arc::clone(&sdk) as Arc<dyn CancelSdk>,
-            resolved: executor
-                .as_ref()
-                .map(|executor| Arc::clone(executor) as Arc<dyn ResolvedModelExecutor>),
-            hooks: Arc::clone(&hooks) as Arc<dyn CancelHooks>,
-            providers: Arc::new(FineTuningProviderConfig::new(&settings)),
-            managed_files: managed,
-            require_managed_files: call.require_managed_files,
-            proxy_diagnostics: Arc::new(proxy_diagnostics::Slot::new(&config)),
-            request_body: RequestBodySettings::default(),
-            limits: ApiLimits::default(),
-            detailed_timing: DetailedTiming::default(),
-            version: String::from(VERSION),
+    Ok(CancelState {
+        pre_call: Arc::new(PreCallFake {
+            call_id: call.call_id.clone(),
         }),
-        sdk,
-        executor,
-        hooks,
+        sdk: Arc::clone(sdk),
+        resolved,
+        hooks: Arc::clone(hooks),
+        providers: Arc::new(FineTuningProviderConfig::new(settings)),
+        managed_files: managed,
+        require_managed_files: call.require_managed_files,
+        proxy_diagnostics: Arc::new(proxy_diagnostics::Slot::new(&config)),
+        request_body: RequestBodySettings::default(),
+        limits: ApiLimits::default(),
+        detailed_timing: DetailedTiming::default(),
+        version: String::from(VERSION),
     })
 }
 

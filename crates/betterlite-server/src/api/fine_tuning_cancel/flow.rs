@@ -14,19 +14,18 @@ use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
 
+use self::failure::{Failure, refused_pre_call};
 use super::body::{self, RequestJson};
-use super::ports::{
-    CancelError, CancelJob, CancelState, HookOutcome, cancel_call, caught, proxy_exception,
-};
+use super::ports::{CancelError, CancelJob, CancelState, cancel_call, caught};
 use super::reply;
 use crate::api::proxy_endpoint_support::handle_exception_on_proxy;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
-use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call_step::PreCallInput;
 
+mod failure;
 mod providers;
 
 const JOB_ID: &str = "fine_tuning_job_id";
@@ -44,42 +43,40 @@ pub(super) struct Caller<'call> {
     pub(super) auth: &'call UserAPIKeyAuth,
 }
 
-struct Flow<'a, K: PreCallKey> {
-    state: &'a CancelState<K>,
-    principal: &'a Principal,
-    auth: &'a UserAPIKeyAuth,
-    key: &'a K,
-    parts: &'a Parts,
+// what the route knows about the request before the flow runs
+pub(super) struct Start<'flow, K: PreCallKey> {
+    pub(super) state: &'flow CancelState<K>,
+    pub(super) caller: &'flow Caller<'flow>,
+    pub(super) key: &'flow K,
+    pub(super) parts: &'flow Parts,
+    pub(super) body: Body,
+    pub(super) job_id: &'flow str,
+}
+
+struct Flow<'flow, K: PreCallKey> {
+    state: &'flow CancelState<K>,
+    principal: &'flow Principal,
+    auth: &'flow UserAPIKeyAuth,
+    key: &'flow K,
+    parts: &'flow Parts,
     body: Body,
-    job_id: &'a str,
+    job_id: &'flow str,
     data: JsonMap,
 }
 
-enum Failure {
-    Response(Response),
-    Refused(CancelError),
-}
-
-pub(super) async fn run<K>(
-    state: &CancelState<K>,
-    caller: &Caller<'_>,
-    key: &K,
-    parts: &Parts,
-    body: Body,
-    job_id: &str,
-) -> Response
+pub(super) async fn run<K>(start: Start<'_, K>) -> Response
 where
     K: PreCallKey,
 {
     Flow {
-        state,
-        principal: caller.principal,
-        auth: caller.auth,
-        key,
-        parts,
-        body,
-        job_id,
-        data: initial_data(job_id),
+        state: start.state,
+        principal: start.caller.principal,
+        auth: start.caller.auth,
+        key: start.key,
+        parts: start.parts,
+        body: start.body,
+        job_id: start.job_id,
+        data: initial_data(start.job_id),
     }
     .answer()
     .await
@@ -107,7 +104,20 @@ impl<K: PreCallKey> Flow<'_, K> {
     }
 
     async fn prepare(&mut self) -> Result<RequestJson, Failure> {
-        if let Err(error) = validate_managed_id(
+        self.check_managed().await?;
+        self.pre_call().await?;
+        let bytes = self.body_bytes().await?;
+        body::request_json(
+            self.parts,
+            &bytes,
+            &self.state.request_body,
+            &self.state.limits,
+        )
+        .map_err(Failure::Response)
+    }
+
+    async fn check_managed(&self) -> Result<(), Failure> {
+        validate_managed_id(
             self.state.require_managed_files,
             Some(self.job_id),
             ResourceKind::FineTuningJob,
@@ -115,12 +125,15 @@ impl<K: PreCallKey> Flow<'_, K> {
             self.principal,
         )
         .await
-        {
-            return Err(Failure::Refused(CancelError::Http {
+        .map_err(|error| {
+            Failure::Refused(CancelError::Http {
                 status: error.status(),
                 detail: error.to_string(),
-            }));
-        }
+            })
+        })
+    }
+
+    async fn pre_call(&mut self) -> Result<(), Failure> {
         let input = PreCallInput {
             data: mem::take(&mut self.data),
             request: self.parts,
@@ -131,42 +144,29 @@ impl<K: PreCallKey> Flow<'_, K> {
             skip_guardrails: false,
         };
         match self.state.pre_call.pre_call(input).await {
-            Ok(output) => self.data = output.data,
+            Ok(output) => {
+                self.data = output.data;
+                Ok(())
+            }
             Err(error) => {
                 self.data = error.data;
-                let failure = match error.failure {
-                    PreCallFailure::Proxy(failure) | PreCallFailure::RateLimited(failure) => {
-                        CancelError::Proxy(proxy_exception(failure))
-                    }
-                    PreCallFailure::Http { status, detail } => CancelError::Http {
-                        status,
-                        detail: detail
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| detail.to_string()),
-                    },
-                };
-                return Err(Failure::Refused(failure));
+                Err(Failure::Refused(refused_pre_call(error.failure)))
             }
         }
+    }
+
+    async fn body_bytes(&mut self) -> Result<Vec<u8>, Failure> {
         let body = mem::replace(&mut self.body, Body::empty());
-        let bytes = match read_body(body, self.state.limits.max_json_bytes).await {
-            Ok(bytes) => bytes,
+        match read_body(body, self.state.limits.max_json_bytes).await {
+            Ok(bytes) => Ok(bytes),
             Err(BufferError::TooLarge { observed }) => {
                 let limit = self.state.limits.max_json_bytes;
-                return Err(Failure::Response(body_too_large_response(observed, limit)));
+                Err(Failure::Response(body_too_large_response(observed, limit)))
             }
             Err(BufferError::Unreadable(_reason)) => {
-                return Err(Failure::Response(unreadable_body_response()));
+                Err(Failure::Response(unreadable_body_response()))
             }
-        };
-        body::request_json(
-            self.parts,
-            &bytes,
-            &self.state.request_body,
-            &self.state.limits,
-        )
-        .map_err(Failure::Response)
+        }
     }
 
     async fn execute(&mut self, request: &RequestJson) -> Result<CancelJob, Failure> {
@@ -183,11 +183,9 @@ impl<K: PreCallKey> Flow<'_, K> {
                 }));
             }
         };
-        match is_base64_encoded_unified_id(self.job_id, MANAGED_FILE_ID_PREFIX) {
-            Some(unified_id) => self.cancel_job(selector.as_deref(), Some(&unified_id)),
-            None => self.cancel_job(selector.as_deref(), None),
-        }
-        .await
+        let unified = is_base64_encoded_unified_id(self.job_id, MANAGED_FILE_ID_PREFIX);
+        self.cancel_job(selector.as_deref(), unified.as_deref())
+            .await
     }
 
     async fn cancel_job(
@@ -196,23 +194,31 @@ impl<K: PreCallKey> Flow<'_, K> {
         unified: Option<&str>,
     ) -> Result<CancelJob, Failure> {
         let Some(unified_id) = unified else {
-            providers::overlay(self.state.providers.as_ref(), selector, &mut self.data)
-                .map_err(Failure::Refused)?;
-            let call = cancel_call(&self.data).map_err(Failure::Refused)?;
-            let Some(called) = self
-                .state
-                .sdk
-                .cancel(&call)
-                .await
-                .map_err(Failure::Refused)?
-            else {
-                return Err(Failure::Refused(CancelError::Http {
-                    status: 400_u16,
-                    detail: String::from(INVALID_REQUEST),
-                }));
-            };
-            return Ok(called);
+            return self.sdk_cancel(selector).await;
         };
+        self.resolved_cancel(unified_id).await
+    }
+
+    async fn sdk_cancel(&mut self, selector: Option<&str>) -> Result<CancelJob, Failure> {
+        providers::overlay(self.state.providers.as_ref(), selector, &mut self.data)
+            .map_err(Failure::Refused)?;
+        let call = cancel_call(&self.data).map_err(Failure::Refused)?;
+        let Some(called) = self
+            .state
+            .sdk
+            .cancel(&call)
+            .await
+            .map_err(Failure::Refused)?
+        else {
+            return Err(Failure::Refused(CancelError::Http {
+                status: 400_u16,
+                detail: String::from(INVALID_REQUEST),
+            }));
+        };
+        Ok(called)
+    }
+
+    async fn resolved_cancel(&self, unified_id: &str) -> Result<CancelJob, Failure> {
         let Some(executor) = self.state.resolved.as_deref() else {
             return Err(Failure::Refused(CancelError::Http {
                 status: 500_u16,
@@ -244,8 +250,8 @@ impl<K: PreCallKey> Flow<'_, K> {
             .success(&mut self.data, self.auth, &job)
             .await
         {
-            Ok(HookOutcome::Kept) => {}
-            Ok(HookOutcome::Replaced(replacement)) => job = replacement,
+            Ok(Some(replacement)) => job = replacement,
+            Ok(None) => {}
             Err(error) => return Err(Failure::Refused(error)),
         }
         let call_id = self

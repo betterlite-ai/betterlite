@@ -13,7 +13,7 @@ use axum::extract::{Extension, Path, Request, State};
 use axum::response::Response;
 use axum::routing::post;
 
-use self::flow::Caller;
+use self::flow::{Caller, Start};
 use self::ports::CancelState;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
@@ -56,5 +56,13 @@ where
         auth: &auth,
     };
     let (parts, body) = request.into_parts();
-    flow::run(state.as_ref(), &caller, &key, &parts, body, job_id).await
+    flow::run(Start {
+        state: state.as_ref(),
+        caller: &caller,
+        key: &key,
+        parts: &parts,
+        body,
+        job_id,
+    })
+    .await
 }

@@ -2,7 +2,7 @@ use betterlite_config::api::fine_tuning_provider_config::FineTuningConfigError;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::ports::CancelError;
+use crate::api::fine_tuning_cancel::ports::CancelError;
 use crate::api::fine_tuning_provider_config::FineTuningProviderConfig;
 
 const VALUE_ERROR: &str = "ValueError";

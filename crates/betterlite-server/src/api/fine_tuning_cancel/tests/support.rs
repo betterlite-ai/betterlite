@@ -19,14 +19,13 @@ use betterlite_core::api::fine_tuning_cancel_call::FineTuningCancelCall;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
-use betterlite_openai::fine_tuning::job::FineTuneJob;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
 use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
 use crate::api::fine_tuning_cancel::ports::{
-    CancelError, CancelHooks, CancelJob, CancelSdk, CancelState, HookOutcome, ResolvedModelExecutor,
+    CancelError, CancelHooks, CancelJob, CancelSdk, CancelState, ResolvedModelExecutor,
 };
 use crate::api::fine_tuning_cancel::routes;
 use crate::api::fine_tuning_provider_config::FineTuningProviderConfig;
@@ -76,7 +75,8 @@ pub(super) fn json_map(text: &str) -> JsonMap {
 
 // the finetune_settings list a case installs
 pub(super) fn configured(text: &str) -> Vec<Json> {
-    match json(text) {
+    let list: Json = serde_json::from_str(text).expect("the finetune_settings fixture is a list");
+    match list {
         Json::List(items) => items,
         other => panic!("the finetune_settings fixture is not a list: {other:?}"),
     }
@@ -467,7 +467,7 @@ impl CancelHooks for Hooks {
         data: &mut JsonMap,
         _auth: &UserAPIKeyAuth,
         job: &CancelJob,
-    ) -> Result<HookOutcome, CancelError> {
+    ) -> Result<Option<CancelJob>, CancelError> {
         locked(&self.successes).push(SuccessRecord {
             data: data.clone(),
             job_id: job.job.id.clone(),
@@ -479,10 +479,7 @@ impl CancelHooks for Hooks {
         if let Some(error) = locked(&self.fail_with).take() {
             return Err(error);
         }
-        match locked(&self.replacement).take() {
-            Some(replacement) => Ok(HookOutcome::Replaced(replacement)),
-            None => Ok(HookOutcome::Kept),
-        }
+        Ok(locked(&self.replacement).take())
     }
 
     async fn failure(&self, data: &JsonMap, _auth: &UserAPIKeyAuth, error: &CancelError) {
@@ -590,12 +587,12 @@ pub(super) fn state(setup: Setup) -> Arc<CancelState<TestKey>> {
         sdk: setup.sdk,
         resolved: setup
             .resolved
-            .map(|executor| executor as Arc<dyn ResolvedModelExecutor>),
+            .map(|executor| -> Arc<dyn ResolvedModelExecutor> { executor }),
         hooks: setup.hooks,
         providers: Arc::new(FineTuningProviderConfig::new(&settings)),
         managed_files: setup
             .checker
-            .map(|checker| checker as Arc<dyn ManagedResourceAccessChecker>),
+            .map(|checker| -> Arc<dyn ManagedResourceAccessChecker> { checker }),
         require_managed_files: setup.require_managed_files,
         proxy_diagnostics: Arc::new(proxy_diagnostics::Slot {
             notices: Arc::new(BugReportNotices {
@@ -665,8 +662,9 @@ pub(super) async fn call_with(
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the body reads");
-    let body = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_error| JsonValue::String(String::from_utf8_lossy(&bytes).into_owned()));
+    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_error| {
+        JsonValue::String(std::str::from_utf8(&bytes).unwrap_or_default().to_owned())
+    });
     Reply {
         status,
         headers: response_headers,
