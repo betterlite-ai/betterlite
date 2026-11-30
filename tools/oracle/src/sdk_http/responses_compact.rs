@@ -3,6 +3,7 @@ use std::future::Future;
 
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesInput;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,7 @@ pub struct Call {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
-    pub(crate) mode: Mode,
+    pub(crate) mode: EntryPoint,
     pub(crate) model: String,
     pub(crate) input: ResponsesInput,
     #[serde(default)]
@@ -46,13 +47,6 @@ pub struct Run {
     pub(crate) timeout_seconds: Option<f64>,
     #[serde(default)]
     pub(crate) kwargs: IndexMap<String, Json>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    Async,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

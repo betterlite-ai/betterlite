@@ -9,6 +9,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
@@ -24,13 +25,6 @@ pub(crate) struct Op;
 pub(crate) enum Input {
     ResolveProject { scenarios: Vec<Scenario> },
     Log { scenarios: Vec<Scenario> },
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Path {
-    Sync,
-    Async,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -52,7 +46,7 @@ pub(crate) struct ResponseInput {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Scenario {
-    path: Option<Path>,
+    path: Option<EntryPoint>,
     project_name: Option<String>,
     start_time: Option<String>,
     end_time: Option<String>,
@@ -193,10 +187,10 @@ fn settings(scenario: &Scenario) -> Result<Settings, Box<HelperError>> {
     .map_err(|error| helper("SettingsError", &error.to_string()))
 }
 
-fn callback_path(path: Option<Path>) -> Result<CallbackPath, Box<HelperError>> {
+fn callback_path(path: Option<EntryPoint>) -> Result<CallbackPath, Box<HelperError>> {
     match path {
-        Some(Path::Sync) => Ok(CallbackPath::Sync),
-        Some(Path::Async) => Ok(CallbackPath::Async),
+        Some(EntryPoint::Sync) => Ok(CallbackPath::Sync),
+        Some(EntryPoint::Async) => Ok(CallbackPath::Async),
         None => Err(helper("ValueError", "path must be sync or async")),
     }
 }

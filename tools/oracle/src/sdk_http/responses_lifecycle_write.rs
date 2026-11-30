@@ -3,6 +3,7 @@ use std::future::Future;
 
 use betterlite_core::api::responses_lifecycle_write::call::LifecycleOperation;
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -15,14 +16,6 @@ use super::result::kinds::SdkResult;
 mod native;
 mod support;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
 // One delete or cancel call in one mode; the runs execute in order against the same case env
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +27,7 @@ pub struct Call {
 #[serde(deny_unknown_fields)]
 pub struct Run {
     operation: LifecycleOperation,
-    mode: Mode,
+    mode: EntryPoint,
     response_id: String,
     #[serde(default)]
     custom_llm_provider: Option<String>,
