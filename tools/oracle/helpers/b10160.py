@@ -46,7 +46,10 @@ class SensitiveRouteDocument(TypedDict):
 
 
 ExceptionDocument = (
-    HttpExceptionDocument | GuardrailRaisedDocument | ModifyResponseDocument | SensitiveRouteDocument
+    HttpExceptionDocument
+    | GuardrailRaisedDocument
+    | ModifyResponseDocument
+    | SensitiveRouteDocument
 )
 
 
@@ -87,27 +90,25 @@ class RaisedModifyResponse(BaseModel):
 def exception_for(document: ExceptionDocument | None) -> Exception | None:
     if document is None:
         return None
-    failure: Exception
     match document["kind"]:
         case "http":
-            failure = HTTPException(status_code=document["status"], detail=document["detail"])
+            return HTTPException(status_code=document["status"], detail=document["detail"])
         case "guardrail_raised":
-            failure = GuardrailRaisedException(
+            return GuardrailRaisedException(
                 guardrail_name=document["guardrail_name"],
                 message=document["message"],
                 should_wrap_with_default_message=False,
                 status_code=document["status"],
             )
         case "modify_response":
-            failure = ModifyResponseException(
+            return ModifyResponseException(
                 message=document["message"], model=document["model"], request_data={}
             )
         case "sensitive_route":
-            failure = SensitiveDataRouteException(
+            return SensitiveDataRouteException(
                 route_to_model=document["route_to_model"],
                 session_id=document["session_id"],
             )
-    return failure
 
 
 def pipeline_result(document: ResultDocument) -> PipelineExecutionResult:
@@ -145,7 +146,7 @@ def run(input_value: Input) -> JsonValue:
     result = pipeline_result(input_value["result"])
     raised: JsonValue = None
     try:
-        ProxyLogging._handle_pipeline_result(result=result, data=data, policy_name=input_value["policy_name"], original_response=input_value["original_response"])  # noqa: SLF001  # pyright: ignore[reportArgumentType, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2240-L2317
+        ProxyLogging._handle_pipeline_result(result=result, data=data, policy_name=input_value["policy_name"], original_response=input_value["original_response"])  # type: ignore[arg-type, misc]  # noqa: E501, SLF001  # pyright: ignore[reportArgumentType, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2240-L2317
     except HTTPException as error:
         seen = RaisedHttpError.model_validate(error, from_attributes=True)
         raised = JSON.validate_python(
