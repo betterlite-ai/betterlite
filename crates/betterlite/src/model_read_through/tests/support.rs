@@ -12,6 +12,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::credential::CredentialError;
 use betterlite_db::resource_rows::model::{ModelFields, ProxyModelTable};
@@ -228,7 +229,10 @@ impl FixedRows {
 
 #[async_trait]
 impl ModelRows for FixedRows {
-    async fn read_model_rows(&self, _db: Option<PrismaClient<'_>>) -> Option<Vec<ProxyModelTable>> {
+    async fn read_model_rows(&self, db: Option<PrismaClient<'_>>) -> Option<Vec<ProxyModelTable>> {
+        if db.is_none() {
+            return None;
+        }
         self.journal.push("rows");
         Some(lock(&self.rows).clone())
     }
@@ -274,8 +278,11 @@ impl GateCredentials {
 impl CredentialRows for GateCredentials {
     async fn read_credentials(
         &self,
-        _db: Option<PrismaClient<'_>>,
+        db: Option<PrismaClient<'_>>,
     ) -> Result<Vec<JsonData>, CredentialError> {
+        if db.is_none() {
+            return Err(CredentialError::Database(DbError::NoDbConnected));
+        }
         self.journal.push("credentials:start");
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         if call == 0 && self.gate.hold_first.load(Ordering::SeqCst) {

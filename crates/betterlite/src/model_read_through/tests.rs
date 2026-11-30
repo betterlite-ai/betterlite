@@ -34,7 +34,11 @@ async fn name_hit_adds_the_named_rows_only() {
         .iter()
         .position(|entry| entry == "credentials:start");
     let upsert = journal.iter().position(|entry| entry == "upsert:named-id");
-    assert!(credentials < upsert, "the credential sync precedes the add");
+    let ordered = matches!(
+        (credentials, upsert),
+        (Some(credential_position), Some(upsert_position)) if credential_position < upsert_position
+    );
+    assert!(ordered, "the credential sync precedes the add");
     case.close().await;
 }
 
