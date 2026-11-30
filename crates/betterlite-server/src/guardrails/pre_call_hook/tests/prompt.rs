@@ -420,6 +420,32 @@ async fn a_null_prompt_id_is_not_a_prompt() {
 }
 
 #[tokio::test]
+async fn a_null_prompt_label_is_no_label() {
+    let log = Arc::new(CallLog::default());
+    let prompts = Arc::new(FakePrompts::new(&log));
+    let hook = prompt_hook(&prompts);
+    let key = auth();
+    let mut state = logging();
+    let data = map(
+        r#"{"model": "gpt-4o", "messages": [], "prompt_id": "greeting", "prompt_label": null}"#,
+    );
+
+    hook.run(
+        Some(&key),
+        Some(data),
+        &[],
+        request(PreCallMode::Full, CallType::Acompletion, Some(&mut state)),
+    )
+    .await
+    .expect("the prompt applies")
+    .expect("the data comes back");
+
+    let compiled = prompts.compiles();
+    assert_eq!(compiled.len(), 1);
+    assert_eq!(compiled[0].label, None);
+}
+
+#[tokio::test]
 async fn a_prompt_error_stops_the_walk() {
     let log = Arc::new(CallLog::default());
     let mut prompts = FakePrompts::new(&log);
