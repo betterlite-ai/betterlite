@@ -3,8 +3,6 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::request_body::RequestBodyError;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use serde::Serialize;
@@ -41,20 +39,6 @@ pub(super) fn unauthenticated() -> Response {
         AUTHENTICATION_ERROR,
         "401",
     )
-}
-
-pub(super) fn body_error(error: &RequestBodyError) -> Response {
-    let facts = error.facts();
-    let body = ErrorResponse {
-        error: ErrorObject {
-            message: error.to_string(),
-            error_type: WireField::Text(facts.error_type.to_owned()),
-            param: WireField::Text(facts.param.to_owned()),
-            code: WireField::Text(facts.code.to_owned()),
-        },
-    };
-    let status = StatusCode::from_u16(facts.status).unwrap_or(StatusCode::BAD_REQUEST);
-    (status, Json(body)).into_response()
 }
 
 pub(super) fn exception_response(exception: &ProxyException) -> Response {

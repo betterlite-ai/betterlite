@@ -14,7 +14,7 @@ use super::support::{
     null_at, state, text,
 };
 use crate::api::fine_tuning_cancel::ports::{CancelError, cancel_call};
-use crate::api::fine_tuning_cancel::reply;
+use crate::mcp::oauth_routes::body_failure;
 use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
 use crate::pre_call::route_type::RouteType;
 
@@ -426,7 +426,7 @@ async fn a_body_reader_limit_keeps_its_own_envelope() {
         observed: 9_usize,
         limit: 8_usize,
     });
-    let response = reply::body_error(&error);
+    let response = body_failure(&error);
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await

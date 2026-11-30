@@ -10,8 +10,8 @@ use betterlite_core::api::request_body::{
 };
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::reply;
 use crate::api::request_body::read_request_body;
+use crate::mcp::oauth_routes::body_failure;
 
 pub(super) enum RequestJson {
     Object(JsonMap),
@@ -48,7 +48,7 @@ pub(super) fn request_json(
             .raw_json_body(&input)
             .map_or_else(|| RequestJson::Object(JsonMap::new()), parsed)),
         Err(RequestBodyError::Limit(error)) => {
-            Err(Box::new(reply::body_error(&RequestBodyError::Limit(error))))
+            Err(Box::new(body_failure(&RequestBodyError::Limit(error))))
         }
         Err(
             RequestBodyError::InvalidJson
