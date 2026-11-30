@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::header::ALLOW;
+use axum::routing::get;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::query_merge::QueryValue;
 use indexmap::IndexMap;
@@ -402,4 +403,33 @@ async fn the_fallback_serves_through_an_axum_router() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_static_route_keeps_its_own_methods_from_a_configured_route() {
+    let harness = support::harness();
+    support::exact(&harness.routes, support::spec("/relay", &["GET", "POST"]));
+    let router = Router::new()
+        .route("/relay", get(|| async { "static" }))
+        .fallback(configured_fallback)
+        .with_state(harness.dispatch.clone());
+    let response = router
+        .oneshot(support::request("POST", "/relay"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(harness.relay.state().relayed.len(), 0);
+}
+
+#[tokio::test]
+async fn a_trailing_slash_on_a_configured_exact_path_answers_not_found() {
+    let harness = support::harness();
+    support::exact(&harness.routes, support::spec("/relay", &["GET"]));
+    let response = support::call(&harness, support::request("GET", "/relay/")).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        support::body_text(response).await,
+        r#"{"detail":"Not Found"}"#
+    );
+    assert_eq!(harness.relay.state().relayed.len(), 0);
 }
