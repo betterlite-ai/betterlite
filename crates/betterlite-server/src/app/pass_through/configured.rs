@@ -140,7 +140,7 @@ async fn dispatch_found(
         Err(error) => return internal_error(&error),
     };
     let key = match request_auth(&request) {
-        Ok(resolved) => resolved,
+        Ok(authenticated) => authenticated,
         Err(error) => return internal_error(&error),
     };
     let endpoint = dispatch.builder.build(resolved);

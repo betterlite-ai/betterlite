@@ -11,7 +11,10 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2043-L2055
   - what: A request whose path differs from a configured route only by a trailing slash gets a 307 redirect to the matching route from LiteLLM's Starlette router, which runs with redirect_slashes on; betterlite answers the app's 404 Not Found unless a configured exact or subpath route matches the path as sent.
     why: B8640 installs configured_fallback as the axum router's fallback and matching walks only the configured routes, so nothing redirects. A client that follows redirects reaches the endpoint in LiteLLM and not here.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2999-L3014
+    link: https://github.com/encode/starlette/blob/v1.9.0/starlette/routing.py#L715-L730
+  - what: A handler failure answers LiteLLM's envelope at int(code) with the exception's headers, but never adds litellm_call_id to the error body. LiteLLM's openai_exception_handler adds that field when general_settings.include_call_id_in_error_body is on and the exception carries the x-litellm-call-id header.
+    why: ConfiguredDispatch is built without the proxy's general settings, so the app-wide error-body setting cannot reach this path; only a config that turns the setting on differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1892-L1912
   - what: A configured path that contains Starlette template syntax is matched as a route template by LiteLLM, so /relay/{id} matches /relay/x and then answers its Unregistered 404 because the registry stores the template literally; betterlite matches configured paths as literal text and answers the plain Not Found body for /relay/x.
     why: The table and the registry key store the configured path as text in both, and betterlite has no path parameters; LiteLLM reaches the template match only through Starlette's route compiler and then fails its own registry lookup for the decoded request path.
     link: https://www.starlette.io/routing/

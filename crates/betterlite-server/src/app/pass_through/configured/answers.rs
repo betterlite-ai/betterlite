@@ -4,9 +4,9 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::http::header::{ALLOW, HeaderName, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 
-use crate::auth::auth_resource_grants::denial_response;
 use crate::error_body::json_error;
 use crate::guardrails::callback_caps::errors::ProxyException;
 
@@ -31,9 +31,26 @@ pub(super) fn wrong_method_response(allow: &[String]) -> Response {
     response
 }
 
-// LiteLLM's ProxyException envelope, with the headers the exception carries
+// openai_exception_handler: {"error": to_dict()} at int(code), with the exception's headers copied over
 pub(super) fn exception_response(exception: &ProxyException) -> Response {
-    let mut response = denial_response(exception);
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: exception.message.clone(),
+            error_type: WireField::Text(exception.error_type.clone()),
+            param: exception
+                .param
+                .clone()
+                .map_or(WireField::Null, WireField::Text),
+            code: WireField::Text(exception.code.clone()),
+        },
+    };
+    let status = exception
+        .code
+        .parse::<u16>()
+        .ok()
+        .and_then(|value| StatusCode::from_u16(value).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut response = (status, Json(body)).into_response();
     for (name, value) in &exception.headers {
         let (Ok(header_name), Ok(header_value)) = (
             HeaderName::from_bytes(name.as_bytes()),

@@ -102,7 +102,7 @@ fn ordered_routes(routes: &PassThroughRoutes) -> Vec<TableRoute> {
             },
         ));
     }
-    placed.sort_by_key(|placed| placed.0);
+    placed.sort_by_key(|slot| slot.0);
     placed.into_iter().map(|(_position, route)| route).collect()
 }
 
