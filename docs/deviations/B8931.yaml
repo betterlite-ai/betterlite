@@ -1,0 +1,21 @@
+task: B8931
+deviations:
+  - what: >-
+      A video reply whose usage map has no duration_seconds but whose seconds field does is
+      charged the seconds duration. LiteLLM reads only the reply's usage map and falls back to
+      the default video calculator with duration 0.
+    why: >-
+      The video's usage on the create and remix paths is duration_usage(video), built from the
+      same seconds field, so the fallback charges the duration the reply itself reports.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1608
+  - what: >-
+      A video usage map with one field of a type the typed decode cannot read (video_count true, a
+      duration that is not a number or numeric string) is dropped whole, so the charge falls back
+      to the default video calculator instead of pricing the duration the map still names.
+      LiteLLM reads each field on its own and still prices that duration.
+    why: >-
+      betterlite decodes the map into the typed fields VideoUsage takes, so a field of the wrong
+      type is not a value it can carry; docs/compatibility.md keeps such a value out of the
+      service rather than coercing it, and the default calculator still prices the video.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1604-L1621
+kept_bugs: []
