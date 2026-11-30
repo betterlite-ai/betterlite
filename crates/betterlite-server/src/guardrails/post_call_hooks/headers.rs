@@ -82,7 +82,7 @@ fn model_info_field(bucket: Option<&JsonValue>) -> Option<JsonMap> {
 
 fn text_field(fields: Option<&JsonMap>, key: &str) -> Option<String> {
     fields
-        .and_then(|fields| fields.get(key))
+        .and_then(|bucket| bucket.get(key))
         .and_then(JsonValue::as_str)
         .map(str::to_owned)
 }

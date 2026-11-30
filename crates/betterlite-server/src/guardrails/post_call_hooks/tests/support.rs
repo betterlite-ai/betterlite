@@ -126,9 +126,9 @@ pub(crate) fn sensitive_route_error() -> ProxyHookError {
 }
 
 pub(crate) fn chunk(kind: ChunkKind, body: JsonValue) -> StreamItem {
-    let body = serde_json::from_value(body).expect("the chunk body is an object");
+    let parsed = serde_json::from_value(body).expect("the chunk body is an object");
     StreamItem::Chunk(StreamChunk {
-        body,
+        body: parsed,
         kind,
         hidden: JsonObject::new(),
     })
@@ -140,7 +140,8 @@ pub(crate) fn tool_result(text: &str) -> CallToolResult {
 }
 
 pub(crate) fn content_text(result: &CallToolResult) -> Option<&str> {
-    result.content.first().and_then(|item| item.text.as_deref())
+    let item = result.content.first()?;
+    item.text.as_deref()
 }
 
 // one metadata bucket holding the stored policies and guardrails, plus the call type the hooks read
@@ -513,7 +514,7 @@ impl ProxyCallback for Fake {
             .unwrap_or_else(PoisonError::into_inner)
             .push(SeenPostCall {
                 data: data.clone(),
-                response: response.clone(),
+                response,
             });
         self.log.push(format!("{}:post_call", self.class_name));
         match &self.answer {

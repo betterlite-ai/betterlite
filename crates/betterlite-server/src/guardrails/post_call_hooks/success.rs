@@ -43,7 +43,7 @@ pub async fn post_call_success_hook(
     response: JsonValue,
     capabilities: &CallbackCapabilities,
 ) -> Result<JsonValue, ProxyHookError> {
-    let mut response =
+    let mut answered =
         run_pipelines(services, data, user_api_key_dict, response, capabilities).await?;
     let pipeline_managed = pipeline_managed_names(data, PipelineMode::PostCall);
     let merged = model_merged_data(services, data)?;
@@ -55,10 +55,10 @@ pub async fn post_call_success_hook(
         pipeline_managed: &pipeline_managed,
         call_type: logged_call_type(data),
     };
-    run_sequential(&run, &guardrails, data, &mut response).await?;
-    run_parallel(&run, &guardrails, data, &response).await?;
-    run_other_callbacks(&others, data, user_api_key_dict, &mut response).await?;
-    Ok(response)
+    run_sequential(&run, &guardrails, data, &mut answered).await?;
+    run_parallel(&run, &guardrails, data, &answered).await?;
+    run_other_callbacks(&others, data, user_api_key_dict, &mut answered).await?;
+    Ok(answered)
 }
 
 // A background response that is still running defers its pipelines and runs none of them now
@@ -113,7 +113,7 @@ fn logged_call_type(data: &JsonMap) -> CallType {
         .and_then(JsonValue::as_object)
         .and_then(|logging| logging.get("call_type"))
         .and_then(JsonValue::as_str);
-    name.and_then(|name| serde_json::from_value(JsonValue::String(name.to_owned())).ok())
+    name.and_then(|logged| serde_json::from_value(JsonValue::String(logged.to_owned())).ok())
         .unwrap_or(CallType::Acompletion)
 }
 

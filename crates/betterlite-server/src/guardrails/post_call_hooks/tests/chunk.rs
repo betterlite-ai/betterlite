@@ -84,20 +84,20 @@ async fn post_call_streaming_chunk_leaves_items_without_text_alone() {
     let services = harness.services();
     let data = map("{}");
     let raw = StreamItem::Bytes(Bytes::from_static(b"data: raw"));
-    let result = run_chunk(&services, &capabilities, &data, raw.clone(), None)
+    let raw_result = run_chunk(&services, &capabilities, &data, raw.clone(), None)
         .await
         .unwrap();
-    assert_eq!(result, raw);
+    assert_eq!(raw_result, raw);
     let plain = StreamItem::Text("plain".to_owned());
-    let result = run_chunk(&services, &capabilities, &data, plain.clone(), None)
+    let plain_result = run_chunk(&services, &capabilities, &data, plain.clone(), None)
         .await
         .unwrap();
-    assert_eq!(result, plain);
+    assert_eq!(plain_result, plain);
     let event = chunk(ChunkKind::Event, value(r#"{"event":"ping"}"#));
-    let result = run_chunk(&services, &capabilities, &data, event.clone(), None)
+    let event_result = run_chunk(&services, &capabilities, &data, event.clone(), None)
         .await
         .unwrap();
-    assert_eq!(result, event);
+    assert_eq!(event_result, event);
     assert!(fakes[0].chunk_texts().is_empty());
 }
 

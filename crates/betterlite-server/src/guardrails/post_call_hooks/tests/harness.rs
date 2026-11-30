@@ -62,7 +62,6 @@ use crate::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 
 #[derive(Clone)]
 pub(crate) struct UnifiedSeen {
-    pub(crate) class_name: String,
     pub(crate) call_type: CallType,
     pub(crate) response: JsonValue,
 }
@@ -107,7 +106,6 @@ impl UnifiedHooks for FakeUnified {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(UnifiedSeen {
-                class_name: call.guardrail.class_name().to_owned(),
                 call_type: call.context.call_type,
                 response: response.clone(),
             });
@@ -150,7 +148,6 @@ impl PipelineUnifiedHooks for FakeUnified {
 
 #[derive(Clone)]
 pub(crate) struct RecordedPost {
-    pub(crate) name: String,
     pub(crate) response: Option<GuardrailValue>,
 }
 
@@ -158,7 +155,6 @@ pub(crate) struct RecordedPost {
 pub(crate) enum PostScript {
     #[default]
     Nothing,
-    Replace(GuardrailValue),
     Mutate(GuardrailValue),
 }
 
@@ -193,29 +189,22 @@ impl OwnGuardrailHooks for FakeOwnHooks {
         &'hook self,
         mut call: OwnPostCall<'hook>,
     ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
-        Box::pin(ready(answer_post(self, &mut call)))
+        answer_post(self, &mut call);
+        Box::pin(ready(Ok(None)))
     }
 }
 
-fn answer_post(
-    hooks: &FakeOwnHooks,
-    call: &mut OwnPostCall<'_>,
-) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+fn answer_post(hooks: &FakeOwnHooks, call: &mut OwnPostCall<'_>) {
     hooks
         .post_calls
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(RecordedPost {
-            name: call.guardrail_name.to_owned(),
             response: call.response.clone(),
         });
-    match &*hooks.script.lock().unwrap_or_else(PoisonError::into_inner) {
-        PostScript::Nothing => Ok(None),
-        PostScript::Replace(value) => Ok(Some(value.clone())),
-        PostScript::Mutate(value) => {
-            *call.response = Some(value.clone());
-            Ok(None)
-        }
+    if let PostScript::Mutate(value) = &*hooks.script.lock().unwrap_or_else(PoisonError::into_inner)
+    {
+        *call.response = Some(value.clone());
     }
 }
 
@@ -590,24 +579,43 @@ impl Harness {
     }
 
     fn build(&self, with_router: bool) -> PostCallServices {
+        let executor = self.build_executor();
+        let hooks = self.build_hooks();
+        let deployments = self.build_deployments(with_router);
+        PostCallServices {
+            pipelines: Arc::new(PipelineExecution {
+                executor: Arc::new(executor),
+                hooks: Arc::new(hooks),
+            }),
+            deferral: Arc::<FakeDeferral>::clone(&self.deferral),
+            deployments,
+            pipeline_callbacks: Arc::<FakePipelineCallbacks>::clone(&self.pipeline_callbacks),
+            a2a_text: Arc::<FakeA2a>::clone(&self.a2a),
+            stream_translation: Arc::<FakeTranslation>::clone(&self.translation),
+        }
+    }
+
+    fn build_executor(&self) -> PipelineExecutor {
         let entries: Vec<RegisteredEntry> = self
             .guardrails
             .iter()
             .map(|held| RegisteredEntry(Arc::clone(held)))
             .collect();
-        let unified: Arc<dyn UnifiedHooks> = Arc::<FakeUnified>::clone(&self.unified);
-        let pipeline_unified: Arc<dyn PipelineUnifiedHooks> =
-            Arc::<FakeUnified>::clone(&self.unified);
+        let unified: Arc<dyn PipelineUnifiedHooks> = Arc::<FakeUnified>::clone(&self.unified);
         let own_hooks: Arc<dyn OwnGuardrailHooks> = Arc::<FakeOwnHooks>::clone(&self.own);
-        let metrics: Arc<dyn GuardrailMetrics> = Arc::<FakeMetrics>::clone(&self.metrics);
-        let executor = PipelineExecutor {
+        PipelineExecutor {
             lookup: Arc::new(RegisteredGuardrails(entries)),
-            unified: pipeline_unified,
+            unified,
             own_hooks,
             pre_call_token: PreCallToken("tok".to_owned()),
             record_applied,
-        };
-        let hooks = HookExecution {
+        }
+    }
+
+    fn build_hooks(&self) -> HookExecution {
+        let unified: Arc<dyn UnifiedHooks> = Arc::<FakeUnified>::clone(&self.unified);
+        let metrics: Arc<dyn GuardrailMetrics> = Arc::<FakeMetrics>::clone(&self.metrics);
+        HookExecution {
             unified,
             balancer: Arc::new(NoBalancer),
             bases: Arc::new(NoBases),
@@ -616,32 +624,16 @@ impl Harness {
             sensitive_routing: None,
             sink: Arc::new(NoSpanSink),
             clock: Arc::new(EpochClock),
-        };
-        let deployments: Option<Arc<dyn DeploymentGuardrails + Send + Sync>> = if with_router {
-            let finder: Arc<dyn DeploymentGuardrails + Send + Sync> =
-                Arc::<FakeDeployments>::clone(&self.deployments);
-            Some(finder)
-        } else {
-            None
-        };
-        let deferral: Arc<dyn DeferralContext + Send + Sync> =
-            Arc::<FakeDeferral>::clone(&self.deferral);
-        let pipeline_callbacks: Arc<dyn PipelineCallbacks + Send + Sync> =
-            Arc::<FakePipelineCallbacks>::clone(&self.pipeline_callbacks);
-        let a2a_text: Arc<dyn A2aText> = Arc::<FakeA2a>::clone(&self.a2a);
-        let stream_translation: Arc<dyn StreamTranslationSource> =
-            Arc::<FakeTranslation>::clone(&self.translation);
-        PostCallServices {
-            pipelines: Arc::new(PipelineExecution {
-                executor: Arc::new(executor),
-                hooks: Arc::new(hooks),
-            }),
-            deferral,
-            deployments,
-            pipeline_callbacks,
-            a2a_text,
-            stream_translation,
         }
+    }
+
+    fn build_deployments(
+        &self,
+        with_router: bool,
+    ) -> Option<Arc<dyn DeploymentGuardrails + Send + Sync>> {
+        let finder: Arc<dyn DeploymentGuardrails + Send + Sync> =
+            Arc::<FakeDeployments>::clone(&self.deployments);
+        with_router.then_some(finder)
     }
 }
 

@@ -34,10 +34,10 @@ pub struct PostCallServices {
 
 // The router behind the hook as the merge takes it; the handle keeps Send and Sync
 fn deployment_finder(services: &PostCallServices) -> Option<&dyn DeploymentGuardrails> {
-    match services.deployments.as_deref() {
-        Some(finder) => Some(finder),
-        None => None,
-    }
+    let Some(finder) = services.deployments.as_deref() else {
+        return None;
+    };
+    Some(finder)
 }
 
 // LiteLLM's _check_and_merge_model_level_guardrails for the gates of the post-call hooks
