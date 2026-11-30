@@ -1,0 +1,18 @@
+task: B3627
+deviations:
+  - what: The GigaChat direct route fetches the access token before it reads the streaming flag, so a token failure answers 500 even when the body read would fail first.
+    why: The task fixes the order, every request asks the token provider, and the token header is needed before the relay either way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3879-L3884
+  - what: The GigaChat router branch adds Content-Type text/event-stream; charset=utf-8 when the request body's stream value is truthy and the processed response has no Content-Type, where LiteLLM adds it when the processor returns a StreamingResponse.
+    why: B7324's PassthroughProcessor returns one Response type with no streaming mark, so the request's stream flag is the only signal the route has.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L4018-L4021
+  - what: The GigaChat router record has no client key; LiteLLM puts an async httpx client under client before it hands the record to the common processor.
+    why: B7324's PassthroughProcessor takes no client and builds the clients it needs, so the record the route passes carries only the request fields.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3987
+  - what: A Watsonx POST whose JSON body is not an object is not streaming; LiteLLM calls .get on the parsed value, which raises AttributeError for a list or scalar and answers a plain-text 500.
+    why: A list or scalar is a valid JSON body that carries no stream field, so a 500 for it is a bug no working setup relies on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L4081-L4085
+  - what: The vllm and GigaChat routes answer 400 for an invalid JSON body and for an unsupported POST content type; LiteLLM's get_request_body raises JSONDecodeError or ValueError and FastAPI answers a plain-text 500.
+    why: betterlite has one body decoder and a 400 tells the client what is wrong, the same choice B3618's deviations record for the generic provider route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L515-L527
+kept_bugs: []
