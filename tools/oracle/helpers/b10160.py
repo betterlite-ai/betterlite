@@ -150,11 +150,11 @@ def run(input_value: Input) -> JsonValue:
     except HTTPException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2305
         seen = RaisedHttpError.model_validate(error, from_attributes=True)
         raised = JSON.validate_python(
-            {"type": "http", "status_code": seen.status_code, "detail": detail_value(seen.detail)}  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2305
+            {"type": "http", "status_code": seen.status_code, "detail": detail_value(seen.detail)}  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2305
         )
     except GuardrailRaisedException as error:
         raised = JSON.validate_python(
-            {"type": "guardrail_raised", "message": error.message, "status_code": error.status_code}  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1091-L1104
+            {"type": "guardrail_raised", "message": error.message, "status_code": error.status_code}  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1091-L1104
         )
     except ModifyResponseException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1201
         modified = RaisedModifyResponse.model_validate(error, from_attributes=True)
