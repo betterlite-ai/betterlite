@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::auth_limit_inputs::error::AuthLimitInputsError;
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 
@@ -134,6 +135,15 @@ impl KeyCreateError {
     }
 }
 
+// a table failure is a fault inside the proxy, so it keeps no caller status and surfaces as a 500
+impl From<TableError> for KeyCreateError {
+    fn from(error: TableError) -> Self {
+        Self::Internal {
+            message: error.to_string(),
+        }
+    }
+}
+
 fn shape_of(detail: &JsonData) -> DetailShape {
     match detail {
         JsonData::String(_) => DetailShape::Text,
@@ -161,13 +171,13 @@ fn rejection_detail(rejection: &Rejection) -> JsonData {
 
 fn shaped(message: &str, response: (Option<u16>, Option<DetailShape>)) -> Option<(u16, JsonData)> {
     let (status, shape) = response;
-    let status = status?;
+    let code = status?;
     let detail = match shape {
         Some(DetailShape::Text) => JsonData::String(message.to_owned()),
         Some(DetailShape::Error) => error_detail(message),
         None => return None,
     };
-    Some((status, detail))
+    Some((code, detail))
 }
 
 pub(super) fn gate_failure(error: GateError) -> KeyCreateError {

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Error as IoError;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_limit_inputs::batch::{
@@ -119,7 +120,7 @@ where
     }
 
     async fn service_account_team(&self) -> Result<(), KeyCreateError> {
-        validate_service_account_team(None, self.teams)?;
+        validate_service_account_team(None, self.teams).await?;
         Ok(())
     }
 
@@ -136,7 +137,8 @@ where
                 request: PolicyRequestBody::Generate(data.clone()),
             })
         })
-        .await
+        .await?;
+        Ok(())
     }
 
     async fn create_soft_budget(
@@ -233,7 +235,7 @@ pub(super) fn enforce_output_token_estimates(
     enforce_estimate_admin_only(
         &OutputTokenEstimateRequest {
             metadata: upstream_metadata(data),
-            estimate: key.estimated_output_tokens.clone().flatten(),
+            estimate: key.estimated_output_tokens.flatten(),
             estimate_per_model: key
                 .per_model_output_tokens
                 .as_ref()
@@ -275,9 +277,7 @@ fn estimate_fields(data: &GenerateKeyRequest) -> BTreeSet<OutputTokenEstimateFie
 fn policy_failure(error: GenerateError) -> DecodeError {
     match error {
         GenerateError::Decode(error) => error,
-        other => DecodeError::Document(serde_json::Error::io(std::io::Error::other(
-            other.to_string(),
-        ))),
+        other => DecodeError::Document(serde_json::Error::io(IoError::other(other.to_string()))),
     }
 }
 

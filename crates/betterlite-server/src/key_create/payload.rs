@@ -44,7 +44,10 @@ fn fill_budget_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGene
 // an absent field and an explicit null both take the configured default; the request holds either as Option<Option<_>>
 type Nullable<T> = Option<Option<T>>;
 
-fn fill<T: Clone>(target: &mut Nullable<T>, default: Option<&T>) {
+fn fill<T>(target: &mut Nullable<T>, default: Option<&T>)
+where
+    T: Clone,
+{
     if target.as_ref().and_then(Option::as_ref).is_none()
         && let Some(value) = default
     {
@@ -194,8 +197,7 @@ pub fn merge_permission_defaults(
 
 #[must_use]
 pub fn text_of(value: Option<&JsonData>) -> Option<String> {
-    let value = value?;
-    let JsonData::String(text) = value else {
+    let JsonData::String(text) = value? else {
         return None;
     };
     Some(text.clone())

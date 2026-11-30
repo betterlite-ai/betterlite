@@ -5,6 +5,7 @@ use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
 
 use crate::key_access::common::common_key_access_checks;
 use crate::key_access::logging_metadata::check_key_logging_config;
@@ -34,7 +35,7 @@ pub(super) struct Requested {
 impl Requested {
     pub(super) fn capture(data: &GenerateKeyRequest) -> Self {
         Self {
-            max_budget: data.base.base.max_budget.clone().flatten().map(|a| a.0),
+            max_budget: data.base.base.max_budget.flatten().map(|amount| amount.0),
             team_id: data.base.base.team_id.clone().flatten(),
             metadata: data.base.base.metadata.clone().flatten(),
         }
@@ -180,7 +181,8 @@ fn guard_budget_windows(
         ceiling.map(LimitAmount::Finite),
         run.caller.delegation_caller(is_ui_team_key),
         run.team.is_some(),
-    )
+    )?;
+    Ok(())
 }
 
 fn guard_global_guardrails(
@@ -194,15 +196,12 @@ fn guard_global_guardrails(
         .map(|payload| JsonData::Object(payload.0.clone()));
     check_guardrail_opt_out(
         run.principal,
-        data.base
-            .key_fields
-            .disable_global_guardrails
-            .clone()
-            .flatten(),
+        data.base.key_fields.disable_global_guardrails.flatten(),
         metadata.as_ref(),
         None,
         "key",
-    )
+    )?;
+    Ok(())
 }
 
 pub(super) async fn create_soft_budget(
@@ -212,7 +211,7 @@ pub(super) async fn create_soft_budget(
     if !run.effects.has_database() {
         return Ok(None);
     }
-    let Some(amount) = data.generate.soft_budget.clone().flatten() else {
+    let Some(amount) = data.generate.soft_budget.flatten() else {
         return Ok(None);
     };
     let empty = BTreeMap::new();

@@ -114,10 +114,10 @@ async fn build_fields(
     // the created_by stamp runs only for a caller with a user_id; there is no admin fallback here
     let created_by = run.caller.user_id.as_deref();
     let requested_budget_id = data.base.key_fields.budget_id.clone().flatten();
-    let fields = payload::stored_fields(data)?;
+    let stored = payload::stored_fields(data)?;
     let mut fields = payload::finalize_fields(
         data,
-        fields,
+        stored,
         soft_budget_id.or(requested_budget_id.as_deref()),
         created_by,
     );
@@ -142,6 +142,6 @@ fn respond(
         .map(|id| id.map(SecretString::from));
     Ok(CreatedKey {
         response,
-        soft_budget: data.generate.soft_budget.clone().flatten().map(Amount),
+        soft_budget: data.generate.soft_budget.flatten(),
     })
 }

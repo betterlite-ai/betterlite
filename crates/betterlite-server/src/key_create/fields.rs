@@ -42,19 +42,14 @@ pub fn strings_of(
             Ok(names)
         }
         Some(
-            JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::String(_)
-            | JsonData::Object(_)
-            | JsonData::Array(_),
+            JsonData::Bool(_) | JsonData::Number(_) | JsonData::String(_) | JsonData::Object(_),
         ) => Err(KeyCreateError::WrongType { field }),
     }
 }
 
 #[must_use]
 pub fn object_of(value: Option<&JsonData>) -> Option<BTreeMap<String, JsonData>> {
-    let value = value?;
-    let JsonData::Object(fields) = value else {
+    let JsonData::Object(fields) = value? else {
         return None;
     };
     Some(fields.clone())
@@ -97,9 +92,9 @@ fn fill_identity(
         .clone()
         .flatten()
         .map(|secret| secret.expose_secret().to_owned());
-    input.blocked = base.blocked.clone().flatten();
-    input.send_invite_email = generate.send_invite_email.clone().flatten();
-    input.auto_rotate = generate.auto_rotate.clone().flatten();
+    input.blocked = base.blocked.flatten();
+    input.send_invite_email = generate.send_invite_email.flatten();
+    input.auto_rotate = generate.auto_rotate.flatten();
     input.rotation_interval = generate.rotation_interval.clone().flatten();
     input.organization_id = generate.organization_id.clone().flatten();
     input.project_id = generate.project_id.clone().flatten();
@@ -116,12 +111,7 @@ fn fill_limits(
     input.key_type = text_of(fields.get("key_type"));
     input.allowed_routes = strings_of(fields.get("allowed_routes"), "allowed_routes")?;
     input.metadata = ArgsMap(Some(object_of(fields.get("metadata")).unwrap_or_default()));
-    input.soft_budget = data
-        .generate
-        .soft_budget
-        .clone()
-        .flatten()
-        .map(|amount| amount.0);
+    input.soft_budget = data.generate.soft_budget.flatten().map(|amount| amount.0);
     input.created_by = text_of(fields.get("created_by"));
     input.updated_by = text_of(fields.get("updated_by"));
     input.object_permission = object_of(fields.get("object_permission"));
@@ -138,20 +128,20 @@ fn fill_requested_limits(input: &mut GenerateKeyInput, data: &GenerateKeyRequest
         .as_ref()
         .and_then(Option::as_ref)
         .map_or(Decimal::ZERO, |amount| amount.0);
-    input.max_parallel_requests = base.max_parallel_requests.clone().flatten();
-    input.tpm_limit = base.tpm_limit.clone().flatten();
-    input.rpm_limit = base.rpm_limit.clone().flatten();
-    input.tpd_limit = key.tpd_limit.clone().flatten();
+    input.max_parallel_requests = base.max_parallel_requests.flatten();
+    input.tpm_limit = base.tpm_limit.flatten();
+    input.rpm_limit = base.rpm_limit.flatten();
+    input.tpd_limit = key.tpd_limit.flatten();
     input.budget_limits = base.budget_limits.clone().flatten();
     input.allowed_cache_controls = base
         .allowed_cache_controls
         .clone()
         .flatten()
         .unwrap_or_default();
-    input.key_max_budget = base.max_budget.clone().flatten().map(|amount| amount.0);
+    input.key_max_budget = base.max_budget.flatten().map(|amount| amount.0);
     input.key_budget_duration = base.budget_duration.clone().flatten();
     input.access_group_ids = key.access_group_ids.clone().flatten();
-    input.router_settings = base
+    input.router_settings = key
         .router_settings
         .clone()
         .flatten()

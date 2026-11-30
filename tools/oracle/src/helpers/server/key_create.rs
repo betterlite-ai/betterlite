@@ -23,6 +23,7 @@ use jiff::tz::TimeZoneDatabase;
 use outcome::{StepOut, step_out};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::runtime::Builder;
 
 // the identity check_guardrail_opt_out reads for a caller with no exemption; the fixture grants none
 const PRINCIPAL: &str = r#"{"principal_type":"human","subject":"caller","auth_method":"api_key"}"#;
@@ -56,7 +57,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
             .or_value_error()?;

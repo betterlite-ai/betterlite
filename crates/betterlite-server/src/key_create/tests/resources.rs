@@ -48,7 +48,7 @@ async fn soft_budget_first() {
 
 #[tokio::test]
 async fn budget_tier_schedule() {
-    let mut harness = Harness::default();
+    let harness = Harness::default();
     let key = created(
         harness
             .create(
@@ -205,7 +205,7 @@ async fn organization_inheritance_and_admin_skip_membership() {
     assert!(!inherited_steps.contains(&"validate_org_assignment"));
     assert!(inherited_steps.contains(&"org_limits"));
 
-    let mut admin_harness = Harness::default();
+    let admin_harness = Harness::default();
     *admin_harness
         .effects
         .organization

@@ -6,6 +6,7 @@ use betterlite_db::resource_repository::budget::BudgetRepository;
 use betterlite_db::resource_repository::table::RowWrite;
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
 
 use super::effects::SoftBudget;
 use super::error::KeyCreateError;
@@ -32,15 +33,8 @@ pub async fn create_soft_budget_row(
         .table()
         .map_err(TableError::Database)?
         .create(RowWrite(row))
-        .await
-        .map_err(table_failure)?;
+        .await?;
     Ok(budget_id_of(&created))
-}
-
-fn table_failure(error: TableError) -> KeyCreateError {
-    KeyCreateError::Internal {
-        message: error.to_string(),
-    }
 }
 
 fn amount_value(value: Decimal) -> Result<JsonData, KeyCreateError> {
