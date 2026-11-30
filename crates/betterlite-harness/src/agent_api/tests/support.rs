@@ -11,7 +11,7 @@ use futures_core::Stream;
 use futures_util::StreamExt as _;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
-use tokio::io::{Empty, Sink};
+use tokio::io::{Empty, Sink, empty};
 
 use crate::agent_api::args::{ResumeArgs, RunArgs, SessionArgs, StateInput};
 use crate::agent_api::error::{AgentBuildError, AgentRunError};
@@ -219,7 +219,11 @@ impl Sandbox for TestSandbox {
         &self,
         _command: &SandboxCommand,
     ) -> impl Future<Output = Result<NoProcess, HarnessError>> + Send {
-        future::ready(Err(HarnessError::SessionClosed))
+        let process = NoProcess {
+            stdout: empty(),
+            stderr: empty(),
+        };
+        future::ready(Ok(process))
     }
 
     fn run(
@@ -333,8 +337,7 @@ impl SessionEndpoints for NoEndpoints {
         _request: EndpointRequest,
     ) -> impl Future<Output = Result<NoRunning, SessionRuntimeError>> + Send {
         self.log.opens.fetch_add(1, Ordering::SeqCst);
-        let source = io::Error::other("the scripted session opens no endpoint");
-        future::ready(Err(SessionRuntimeError::Endpoint { source }))
+        future::ready(Ok(NoRunning))
     }
 }
 

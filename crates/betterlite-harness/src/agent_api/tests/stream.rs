@@ -1,7 +1,7 @@
 use futures_util::StreamExt as _;
 use rstest::rstest;
 
-use crate::agent_api::error::AgentBuildError;
+use crate::agent_api::error::{AgentBuildError, AgentRunError};
 use crate::agent_api::session::aagent_session;
 use crate::agent_api::stream::{
     AgentOutcome, StreamSession as _, aagent, agent_capabilities, astream_agent,
@@ -14,7 +14,7 @@ use crate::session_runtime::error::SessionRuntimeError;
 use crate::types::{Capability, Harness, PermissionMode, StopReason};
 
 use super::support::{
-    Fixture, build_error, drain, labels, missing_runtime, settings, text, tool_call,
+    Fixture, build_error, drain, labels, missing_runtime, run_error, settings, text, tool_call,
 };
 
 #[tokio::test]
@@ -179,6 +179,24 @@ async fn aagent_with_the_flag_returns_a_stream() {
     let items = drain(&mut stream).await;
     assert_eq!(labels(&items), ["text:hello", "done"]);
     assert!(stream.result().is_some_and(|result| result.text == "hello"));
+}
+
+#[rstest]
+#[case::result(false)]
+#[case::stream(true)]
+#[tokio::test]
+async fn aagent_reports_a_build_error_when_awaited(#[case] stream: bool) {
+    let fixture = Fixture::default();
+    let mut unroutable = settings();
+    unroutable.model = Some("litellm_proxy/gpt-4o".to_owned());
+    let error = run_error(aagent(fixture.run("hi", unroutable), stream).await);
+    assert!(matches!(
+        error,
+        AgentRunError::Build(AgentBuildError::Build(BuildError::Route(
+            RouteError::MissingBase
+        )))
+    ));
+    assert!(fixture.recording.calls().is_empty());
 }
 
 #[rstest]
