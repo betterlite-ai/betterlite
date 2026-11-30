@@ -38,10 +38,10 @@ fn projected(
 ) -> Result<OperationResult, FamilyError> {
     match answer {
         EmbeddingRerankResult::CohereV1Chat(reply) => Ok(OperationResult::Chat(
-            ChatCompletion::OpenAi(Box::new(cohere_chat(ChatReply::V1(*reply), client_model)?)),
+            ChatCompletion::OpenAi(Box::new(cohere_v1_chat(*reply, client_model)?)),
         )),
         EmbeddingRerankResult::CohereV2Chat(reply) => Ok(OperationResult::Chat(
-            ChatCompletion::OpenAi(Box::new(cohere_chat(ChatReply::V2(*reply), client_model)?)),
+            ChatCompletion::OpenAi(Box::new(cohere_v2_chat(*reply, client_model)?)),
         )),
         EmbeddingRerankResult::CohereEmbedding(reply) => Ok(OperationResult::Embedding(Box::new(
             named(cohere_embedding(*reply)?, client_model),
@@ -73,60 +73,45 @@ fn named(mut response: EmbeddingResponse, client_model: Option<&str>) -> Embeddi
     response
 }
 
-// the two replies answer one envelope, and only their message, citations extra and usage source differ
-enum ChatReply {
-    V1(CohereV1Reply),
-    V2(CohereV2Reply),
-}
-
-fn cohere_chat(reply: ChatReply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
-    let (id, created, model, message, counts, citations) = match reply {
-        ChatReply::V1(reply) => {
-            let tool_calls = reply
-                .tool_calls
-                .map(|calls| calls.into_iter().map(v1_tool_call).collect());
-            // the v1 transform writes no annotations, so it passes None
-            let message = assistant_message(reply.content, tool_calls, None)?;
-            (
-                reply.id,
-                reply.created,
-                reply.model,
-                message,
-                reply.usage,
-                reply.citations,
-            )
-        }
-        ChatReply::V2(reply) => {
-            let tool_calls = reply
-                .message
-                .tool_calls
-                .map(|calls| {
-                    calls
-                        .into_iter()
-                        .map(v2_tool_call)
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?;
-            let message =
-                assistant_message(reply.message.content, tool_calls, reply.message.annotations)?;
-            (
-                reply.id,
-                reply.created,
-                reply.model,
-                message,
-                reply.usage,
-                None,
-            )
-        }
-    };
-    let mut response = chat_response(id, created, model, message, counts)?.for_client(client_model);
+// the v1 reply answers the shared OpenAI envelope, and its citations ride the extra keys when the key was there
+fn cohere_v1_chat(
+    reply: CohereV1Reply,
+    client_model: Option<&str>,
+) -> Result<ChatResponse, FamilyError> {
+    let tool_calls = reply
+        .tool_calls
+        .map(|calls| calls.into_iter().map(v1_tool_call).collect());
+    // the v1 transform writes no annotations, so it passes None
+    let message = assistant_message(reply.content, tool_calls, None)?;
+    let mut response = chat_response(reply.id, reply.created, reply.model, message, &reply.usage)?
+        .for_client(client_model);
     // the v1 transform setattr's citations whenever the reply carries the key, null included
-    if let Some(citations) = citations {
+    if let Some(citations) = reply.citations {
         response
             .extra
             .insert(String::from("citations"), serde_json::to_value(citations)?);
     }
     Ok(response)
+}
+
+// the v2 reply answers the same envelope, and its message carries the annotations and usage
+fn cohere_v2_chat(
+    reply: CohereV2Reply,
+    client_model: Option<&str>,
+) -> Result<ChatResponse, FamilyError> {
+    let tool_calls = reply
+        .message
+        .tool_calls
+        .map(|calls| {
+            calls
+                .into_iter()
+                .map(v2_tool_call)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let message = assistant_message(reply.message.content, tool_calls, reply.message.annotations)?;
+    let response = chat_response(reply.id, reply.created, reply.model, message, &reply.usage)?;
+    Ok(response.for_client(client_model))
 }
 
 fn assistant_message(
@@ -153,7 +138,7 @@ fn chat_response(
     created: u64,
     model: String,
     message: AssistantMessage,
-    counts: CohereUsage,
+    counts: &CohereUsage,
 ) -> Result<ChatResponse, FamilyError> {
     Ok(ChatResponse {
         id,
@@ -186,8 +171,8 @@ fn v2_tool_call(call: ReplyToolCall) -> Result<ToolCall, FamilyError> {
     for (name, value) in call.extra {
         passthrough.insert(name, serde_json::to_value(value)?);
     }
-    let index = u64::try_from(call.index).map_err(|_| FamilyError::IndexOverflow)?;
-    passthrough.insert(String::from("index"), serde_json::Value::from(index));
+    let index = u64::try_from(call.index).map_err(|_error| FamilyError::IndexOverflow)?;
+    passthrough.insert(String::from("index"), serde_json::to_value(index)?);
     Ok(ToolCall {
         id: call.id,
         kind: call.kind,
@@ -210,13 +195,14 @@ fn choice(message: AssistantMessage) -> ChatChoice {
     }
 }
 
-fn usage(usage: CohereUsage) -> Result<ChatUsage, FamilyError> {
+fn usage(counts: &CohereUsage) -> Result<ChatUsage, FamilyError> {
     Ok(ChatUsage {
-        prompt_tokens: u64::try_from(usage.prompt_tokens)
-            .map_err(|_| FamilyError::UsageOverflow)?,
-        completion_tokens: u64::try_from(usage.completion_tokens)
-            .map_err(|_| FamilyError::UsageOverflow)?,
-        total_tokens: u64::try_from(usage.total_tokens).map_err(|_| FamilyError::UsageOverflow)?,
+        prompt_tokens: u64::try_from(counts.prompt_tokens)
+            .map_err(|_error| FamilyError::UsageOverflow)?,
+        completion_tokens: u64::try_from(counts.completion_tokens)
+            .map_err(|_error| FamilyError::UsageOverflow)?,
+        total_tokens: u64::try_from(counts.total_tokens)
+            .map_err(|_error| FamilyError::UsageOverflow)?,
         prompt_tokens_details: None,
         completion_tokens_details: None,
     })
@@ -228,7 +214,7 @@ fn cohere_embedding(reply: CohereEmbeddingResponse) -> Result<EmbeddingResponse,
         .data
         .into_iter()
         .map(|record| {
-            let index = u32::try_from(record.index).map_err(|_| FamilyError::IndexOverflow)?;
+            let index = u32::try_from(record.index).map_err(|_error| FamilyError::IndexOverflow)?;
             let embedding: EmbeddingVector =
                 serde_json::from_value(serde_json::to_value(record.embedding)?)?;
             Ok(EmbeddingRecord {
@@ -244,14 +230,14 @@ fn cohere_embedding(reply: CohereEmbeddingResponse) -> Result<EmbeddingResponse,
         model: reply.model,
         usage: EmbeddingUsage {
             prompt_tokens: u32::try_from(usage.prompt_tokens)
-                .map_err(|_| FamilyError::UsageOverflow)?,
+                .map_err(|_error| FamilyError::UsageOverflow)?,
             completion_tokens: u32::try_from(usage.completion_tokens)
-                .map_err(|_| FamilyError::UsageOverflow)?,
+                .map_err(|_error| FamilyError::UsageOverflow)?,
             completion_tokens_details: None,
             // Cohere splits the prompt into text and image tokens, which OpenAI's details have no field for
             prompt_tokens_details: None,
             total_tokens: u32::try_from(usage.total_tokens)
-                .map_err(|_| FamilyError::UsageOverflow)?,
+                .map_err(|_error| FamilyError::UsageOverflow)?,
         },
     })
 }
