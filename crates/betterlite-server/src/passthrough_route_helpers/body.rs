@@ -53,7 +53,8 @@ pub(super) async fn request_json_body(request: &mut Request) -> Result<JsonObjec
 // B1101's form read over a body that is put back for the pass-through handler that follows
 pub(super) async fn read_form_body(request: &mut Request) -> Result<FormFields, BodyReadError> {
     let bytes = restored_body(request).await?;
-    form_body_fields(&content_type(request), &bytes)
+    let content = content_type(request);
+    form_body_fields(&content, &bytes)
 }
 
 fn form_body_fields(content: &str, bytes: &[u8]) -> Result<FormFields, BodyReadError> {
