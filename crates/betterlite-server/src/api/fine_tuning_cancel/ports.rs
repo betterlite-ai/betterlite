@@ -87,7 +87,6 @@ pub trait CancelHooks: Send + Sync {
     fn success_status(&self, call_id: &str);
 }
 
-#[must_use]
 pub fn cancel_call(data: &JsonMap) -> Result<FineTuningCancelCall, CancelError> {
     let mut fields = JsonMap::new();
     let mut params = JsonMap::new();
@@ -142,7 +141,7 @@ pub fn caught(error: &CancelError) -> CaughtException<'_> {
             status,
         } => CaughtException::Failure(FailureFacts {
             message: message.as_str(),
-            exception_type: *class,
+            exception_type: class,
             status_code: *status,
             param: None,
             database_error: None,

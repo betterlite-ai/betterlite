@@ -96,7 +96,7 @@ impl<K: PreCallKey> Flow<'_, K> {
 
     async fn refuse(&self, failure: Failure) -> Response {
         match failure {
-            Failure::Response(response) => response,
+            Failure::Response(response) => *response,
             Failure::Refused(error) => self.fail(error).await,
         }
     }
@@ -121,10 +121,12 @@ impl<K: PreCallKey> Flow<'_, K> {
             Ok(bytes) => bytes,
             Err(BufferError::TooLarge { observed }) => {
                 let limit = self.state.limits.max_json_bytes;
-                return Err(Failure::Response(body_too_large_response(observed, limit)));
+                return Err(Failure::Response(Box::new(body_too_large_response(
+                    observed, limit,
+                ))));
             }
             Err(BufferError::Unreadable(_reason)) => {
-                return Err(Failure::Response(unreadable_body_response()));
+                return Err(Failure::Response(Box::new(unreadable_body_response())));
             }
         };
         body::request_json(

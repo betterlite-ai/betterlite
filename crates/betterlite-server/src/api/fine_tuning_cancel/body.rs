@@ -23,7 +23,7 @@ pub(super) fn request_json(
     bytes: &[u8],
     settings: &Settings,
     limits: &ApiLimits,
-) -> Result<RequestJson, Response> {
+) -> Result<RequestJson, Box<Response>> {
     let input = RequestBodyInput {
         method: parts.method.as_str().to_owned(),
         route_path: parts.uri.path().to_owned(),
@@ -44,12 +44,11 @@ pub(super) fn request_json(
         form_fields: None,
     };
     match read_request_body(&input, settings, limits) {
-        Ok(result) => Ok(match result.raw_json_body(&input) {
-            Some(raw) => parsed(raw),
-            None => RequestJson::Object(JsonMap::new()),
-        }),
+        Ok(result) => Ok(result
+            .raw_json_body(&input)
+            .map_or_else(|| RequestJson::Object(JsonMap::new()), parsed)),
         Err(RequestBodyError::Limit(error)) => {
-            Err(reply::body_error(&RequestBodyError::Limit(error)))
+            Err(Box::new(reply::body_error(&RequestBodyError::Limit(error))))
         }
         Err(
             RequestBodyError::InvalidJson
