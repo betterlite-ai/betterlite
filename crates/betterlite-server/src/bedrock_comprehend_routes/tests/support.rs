@@ -146,10 +146,15 @@ pub(super) fn request_with(
     body: &str,
     headers: &[(&str, &str)],
 ) -> Request {
+    let has_content_type = headers
+        .iter()
+        .any(|(name, _value)| name.eq_ignore_ascii_case("content-type"));
     let mut builder = Request::builder()
         .method(Method::from_bytes(method.as_bytes()).unwrap())
-        .uri(uri)
-        .header("content-type", "application/json");
+        .uri(uri);
+    if !has_content_type {
+        builder = builder.header("content-type", "application/json");
+    }
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }

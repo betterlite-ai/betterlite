@@ -1,7 +1,9 @@
 use axum::http::StatusCode;
 use rstest::rstest;
 
-use super::support::{Harness, assert_detail, json, request, send, state_custom, state_raw};
+use super::support::{
+    Harness, assert_detail, json, request, request_with, send, state_custom, state_raw,
+};
 
 const OPERATION: &str = "/comprehendmedical/DetectEntitiesV2";
 const SUPPORTED: &str = "DetectEntitiesV2, DetectPHI, InferICD10CM, InferRxNorm, InferSNOMEDCT";
@@ -149,6 +151,29 @@ async fn comprehend_checks_a_stream_key_is_rejected_whatever_its_value(#[case] b
     assert_detail(response, StatusCode::BAD_REQUEST, STREAM_MEMBER).await;
     assert!(harness.routes.seen().is_empty());
     assert!(harness.credentials.regions().is_empty());
+}
+
+// B1100 reads the body by content type, so the request's own content type must reach it
+#[tokio::test]
+async fn comprehend_checks_the_body_read_receives_the_content_type() {
+    let harness = supported_harness(&[("AWS_REGION", "us-east-1")]);
+    let response = send(
+        &harness.app,
+        request_with(
+            "POST",
+            OPERATION,
+            r#"{"a":1}"#,
+            &[("content-type", "multipart/form-data; boundary=zzz")],
+        ),
+    )
+    .await;
+    assert_detail(
+        response,
+        StatusCode::BAD_REQUEST,
+        "the multipart form body was not decoded",
+    )
+    .await;
+    assert!(harness.routes.seen().is_empty());
 }
 
 #[tokio::test]
