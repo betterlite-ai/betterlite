@@ -130,6 +130,11 @@ pub(crate) async fn authenticate(
     match Box::pin(pipeline).await {
         Ok((mut staged, authenticated, body)) => {
             let rewritten = rewritten_body(&mut staged, body);
+            // the handoff runs on the request the stages accepted, before anything downstream reads it
+            if let Err(failure) = budget_admission_handoff::run(&staged, rewritten.as_ref()).await {
+                let context = auth_errors::FailureContext::of(&staged, rewritten.as_ref());
+                return context.respond(&failure, failure_response).await;
+            }
             auth_stage_loop::forward(staged, authenticated, rewritten, next).await
         }
         Err(response) => *response,

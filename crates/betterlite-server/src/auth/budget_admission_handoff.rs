@@ -1,1 +1,231 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, PoisonError};
 
+use axum::body::{Body, Bytes};
+use axum::http::Request;
+use betterlite_auth::auth_context_sources::context::{ModelContext, context_failure};
+use betterlite_auth::auth_errors::conversion::{budget_details_exception, other_message_exception};
+use betterlite_auth::auth_request_models::catalog::Collaborators;
+use betterlite_auth::auth_request_models::sources::DispatchContext;
+use betterlite_auth::budget_admission_handoff::overlay::{
+    OverlayError, apply_key_end_user_default_budget_to_token, key_default_budget_gate,
+};
+use betterlite_auth::budget_admission_handoff::reservation::{
+    RequestState, ReservationError, ReserveInput, reserve_budget_after_common_checks,
+    token_end_user_id,
+};
+use betterlite_auth::budget_admission_handoff::skip::{
+    SkipError, should_skip_budget_checks, token_team_id,
+};
+use betterlite_auth::reservation_admission::error::AdmissionError;
+use betterlite_auth::reservation_request::error::ReservationRequestError;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::request_destination::parameters::tags_from_request_body;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
+
+use super::auth_common_checks::rule::CommonChecksRule;
+use super::auth_identity::StageFailure;
+use super::auth_key_lookup::key_headers::headers_json;
+use super::{query_json, resolver_for};
+use crate::state::ServerState;
+use crate::state::budget_admission_handoff::{ReservationParts, Slot};
+
+mod tests;
+
+// _raise_reservation_unavailable's HTTPException detail, which the handler keeps as the message
+const UNAVAILABLE_DETAIL: &str = "Budget enforcement unavailable: the budget reservation could not be written to the spend counter backend, and fail_closed_budget_enforcement is enabled, so the request was rejected to avoid exceeding the configured budget. Retry shortly.";
+
+// the handoff runs after the stage loop, so a failure here takes the same 401/422/429/503 shape as any stage's
+pub(crate) async fn run(request: &Request<Body>, body: Option<&Bytes>) -> Result<(), StageFailure> {
+    let Some(state) = request.extensions().get::<Arc<ServerState>>() else {
+        return Ok(());
+    };
+    let slot = &state.budget_admission_handoff;
+    // the token and rows common checks last wrote; until B855 inserts the rule the handoff is inert
+    let Some(rule) = request.extensions().get::<Arc<CommonChecksRule>>().cloned() else {
+        return Ok(());
+    };
+    let Some(mut token) = current_token(&rule) else {
+        return Ok(());
+    };
+    let request_data = body
+        .and_then(|bytes| serde_json::from_slice::<JsonObject>(bytes).ok())
+        .unwrap_or_default();
+    overlay_end_user(&mut token, &rule, slot).await?;
+    let skip = skip_checks(request, &request_data, &token, &rule)?;
+    reserve(request, &mut token, &request_data, skip, &rule, slot).await?;
+    *rule
+        .tenant
+        .applied
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(token);
+    Ok(())
+}
+
+// the token common_checks last wrote, or the one it began from: the object _reserve_budget_after_common_checks receives
+fn current_token(rule: &CommonChecksRule) -> Option<UserAPIKeyAuth> {
+    let applied = rule
+        .tenant
+        .applied
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    applied.or_else(|| rule.auth.clone())
+}
+
+// the builder's gate over the token's own end user and key metadata; no lookup installed means no overlay
+async fn overlay_end_user(
+    token: &mut UserAPIKeyAuth,
+    rule: &CommonChecksRule,
+    slot: &Slot,
+) -> Result<(), StageFailure> {
+    let Some(gate) = key_default_budget_gate(token) else {
+        return Ok(());
+    };
+    let Some(source) = slot.default_budget.as_deref() else {
+        return Ok(());
+    };
+    apply_key_end_user_default_budget_to_token(
+        token,
+        rule.end_user.as_ref(),
+        &gate.budget_id,
+        source,
+        gate.keep_token_limits,
+    )
+    .await
+    .map_err(overlay_failure)
+}
+
+fn overlay_failure(error: OverlayError) -> StageFailure {
+    let exception = other_message_exception(&error.to_string());
+    StageFailure::BudgetAdmissionHandoff(Box::new(exception))
+}
+
+// _should_skip_budget_checks over the request the stage loop left: body, route, headers, query, and the token's team
+fn skip_checks(
+    request: &Request<Body>,
+    body: &JsonObject,
+    token: &UserAPIKeyAuth,
+    rule: &CommonChecksRule,
+) -> Result<bool, StageFailure> {
+    let resolver = resolver_for(request);
+    let headers = headers_json(request.headers());
+    let query = query_json(request.uri().query());
+    let path_params = BTreeSet::new();
+    let team_id = token_team_id(token);
+    let context = ModelContext {
+        route: request.uri().path(),
+        body,
+        headers: Some(&headers),
+        query: Some(&query),
+        dispatch: DispatchContext {
+            endpoint_marker: None,
+            path_params: &path_params,
+        },
+        team_id: team_id.as_deref(),
+    };
+    let collaborators = Collaborators {
+        catalog: Some(resolver.catalog.as_ref()),
+        decoders: resolver.decoders.as_ref(),
+    };
+    should_skip_budget_checks(&context, &collaborators, rule.catalog.as_deref())
+        .map_err(skip_failure)
+}
+
+fn skip_failure(error: SkipError) -> StageFailure {
+    let SkipError::Model(error) = error;
+    let exception = context_failure(&error);
+    StageFailure::BudgetAdmissionHandoff(Box::new(exception))
+}
+
+// _reserve_budget_after_common_checks over the same facts, with the release layer's slot as request.state
+async fn reserve(
+    request: &Request<Body>,
+    token: &mut UserAPIKeyAuth,
+    body: &JsonObject,
+    skip: bool,
+    rule: &CommonChecksRule,
+    slot: &Slot,
+) -> Result<(), StageFailure> {
+    let resolver = resolver_for(request);
+    let tag_names = tags_from_request_body(body);
+    let end_user_id = token_end_user_id(token);
+    let release = request
+        .extensions()
+        .get::<ReservationSlot<ReservationHandle>>()
+        .map(ReleaseSlot);
+    let sink = release.as_ref().map(|slot| slot as &dyn RequestState);
+    let team = rule
+        .team
+        .as_ref()
+        .or_else(|| rule.team_cached.as_ref().map(|cached| &cached.team));
+    let input = ReserveInput {
+        token,
+        body,
+        route: request.uri().path(),
+        catalog: Some(resolver.catalog.as_ref()),
+        decoders: resolver.decoders.as_ref(),
+        team,
+        user: rule.user.as_ref(),
+        end_user_id: end_user_id.as_deref(),
+        end_user: rule.end_user.as_ref(),
+        tag_names: &tag_names,
+        settings: slot.settings,
+        skip_budget_checks: skip,
+        request: sink,
+    };
+    let services = slot.reservation.as_deref().map(ReservationParts::services);
+    reserve_budget_after_common_checks(input, services.as_ref())
+        .await
+        .map(|_reservation| ())
+        .map_err(reservation_failure)
+}
+
+// the release layer's slot, which takes a real reservation; its None assignment is the empty cell it started as
+struct ReleaseSlot<'slot>(&'slot ReservationSlot<ReservationHandle>);
+
+impl RequestState for ReleaseSlot<'_> {
+    fn stamp_budget_reservation(&self, reservation: Option<&ReservationHandle>) {
+        let Some(handle) = reservation else {
+            return;
+        };
+        self.0.set(handle.clone());
+    }
+}
+
+fn reservation_failure(error: ReservationError) -> StageFailure {
+    let ReservationError::Request(error) = error;
+    let exception = reservation_exception(&error);
+    StageFailure::BudgetAdmissionHandoff(Box::new(exception))
+}
+
+// _as_proxy_exception: a budget rejection keeps its type and status, an HTTPException its 503, anything else is a 401
+fn reservation_exception(error: &ReservationRequestError) -> ProxyException {
+    match error {
+        ReservationRequestError::Admission(admission) => admission_exception(admission),
+        ReservationRequestError::Model(error) => context_failure(error),
+        ReservationRequestError::Counters(error) => other_message_exception(&error.to_string()),
+        ReservationRequestError::Cost(error) => other_message_exception(&error.to_string()),
+    }
+}
+
+fn admission_exception(error: &AdmissionError) -> ProxyException {
+    match error {
+        AdmissionError::BudgetExceeded { details } => budget_details_exception(details),
+        AdmissionError::Unavailable { .. } => ProxyException::new(ProxyExceptionInit {
+            message: UNAVAILABLE_DETAIL.to_owned(),
+            error_type: "auth_error".to_owned(),
+            param: Some("None".to_owned()),
+            code: ExceptionCode::Status(503_i64),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        }),
+        AdmissionError::Overflow | AdmissionError::Settlement(_) => {
+            other_message_exception(&error.to_string())
+        }
+    }
+}
