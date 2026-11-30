@@ -61,8 +61,10 @@ refute_text "${readme}" "node" "the guide describes a JavaScript toolchain"
 refute_text "${readme}" "![" "the guide contains a badge or image"
 refute_pattern "${readme}" '<[a-z/]' "the guide contains HTML"
 
+expect_line "${readme}" "- Docker" "prerequisites list Docker"
+expect_line "${readme}" "- Docker Compose" "prerequisites list Docker Compose"
 expect_text "${readme}" "openssl rand -hex 32" "quickstart key generation"
-expect_text "${readme}" "LITELLM_MASTER_KEY" "master key name"
+expect_text "${readme}" "LITELLM_MASTER_KEY=your-secret-key" "master key placeholder"
 expect_text "${readme}" "LITELLM_SALT_KEY" "salt key name"
 expect_text "${readme}" "docker compose -f docker-compose.quickstart.yml up -d" "quickstart command"
 expect_text "${readme}" "docker compose up -d --build" "build command"
@@ -71,6 +73,14 @@ expect_text "${readme}" "docker compose logs -f litellm" "log command"
 expect_text "${readme}" "docker compose down" "stop command"
 expect_text "${readme}" "docker compose -f docker-compose.yml -f docker-compose.hardened.yml build --no-cache" "hardened build command"
 expect_text "${readme}" "docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d" "hardened run command"
+expect_text "${readme}" "packaging/docker/Dockerfile" "base Dockerfile"
+expect_text "${readme}" "packaging/docker/Dockerfile.non_root" "non-root Dockerfile"
+for mount in /app/cache /app/migrations /var/lib/litellm/ui /var/lib/litellm/assets; do
+  expect_text "${readme}" "${mount}" "hardened mount ${mount}"
+done
+refute_text "${readme}" "Master key is not initialized" "LiteLLM's master key message"
+refute_text "${readme}" "build_admin_ui" "a script the image does not carry"
+expect_text "${readme}" "betterlite refused to start" "master key refusal message"
 
 compose_commands="$(grep -oE 'docker compose( -f [A-Za-z0-9._/-]+)+' "${readme}")" || fail "README names no docker compose -f command"
 compose_files_text="$(awk '{
