@@ -261,6 +261,7 @@ def test_query_calls() -> None:
             model="gpt-4o",
             messages=[{"role": "user", "content": "who wrote this"}],
             retrieval_config={"vector_store_id": COMPLETED_ID},
+            rerank={"enabled": True, "model": "rerank-1", "top_n": 3},
             vector_store_params={"max_num_results": 3},
             temperature=0.2,
             litellm_logging_obj="logging",
@@ -272,6 +273,7 @@ def test_query_calls() -> None:
         assert fake.entries == ["query"]
         assert request["model"] == "gpt-4o"
         assert request["retrieval_config"] == {"vector_store_id": COMPLETED_ID}
+        assert request["rerank"] == {"enabled": True, "model": "rerank-1", "top_n": 3}
         assert request["vector_store_params"] == {"max_num_results": 3}
         assert request["extras"] == {"temperature": 0.2}
         match response:
@@ -279,7 +281,9 @@ def test_query_calls() -> None:
                 assert response.choices[0].message.provider_specific_fields == {
                     "search_results": {"data": []}
                 }
-                assert private_fields(response)["response_cost"] == RESPONSE_COST
+                assert private_fields(response)["_hidden_params"] == {
+                    "response_cost": RESPONSE_COST
+                }
             case CustomStreamWrapper():
                 pytest.fail("a settled query streamed")
 
