@@ -7,18 +7,19 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use http::HeaderMap;
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
-use crate::operation::{EmbeddingOperation, OperationError, OperationRequest};
-use crate::prepared::PreparedRequest;
+use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
@@ -101,11 +102,17 @@ fn embedding_members(#[case] regional: Regional, #[case] model: &str, #[case] ke
     };
     assert_eq!(call.regional, regional);
     assert_eq!(
-        call.call.api_key.as_ref().map(|secret| {
-            use secrecy::ExposeSecret as _;
-            secret.expose_secret().to_owned()
-        }),
+        call.call
+            .api_key
+            .as_ref()
+            .map(|secret| secret.expose_secret().to_owned()),
         Some(String::from(key))
+    );
+    assert_eq!(call.call.api_base.as_deref(), Some("https://host"));
+    assert!(
+        call.call.optional_params.contains_key("dimensions"),
+        "{:?}",
+        call.call.optional_params
     );
 }
 
@@ -140,4 +147,69 @@ fn drop_params_reads_the_call_and_the_global_setting() {
     both.drop_params = Some(DropParams::Flag(false));
     both.global_drop_params = true;
     assert!(super::drop_params(&both));
+}
+
+// The arm's own key is the credential the GigaChat embedding request carries, and an empty one is no credential.
+#[test]
+fn credentials_reads_the_arm_key_and_skips_an_empty_one() {
+    let entry = entry("EmbeddingsGigaR");
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&request(), &entry, &catalog())
+        .expect("the prepared embedding call");
+    let PreparedRequest::Regional(regional) = prepared else {
+        panic!("a regional prepared request");
+    };
+    let Call::Embedding(gateway) = &regional.call else {
+        panic!("an embedding call");
+    };
+    let mut call = gateway.call.clone();
+    assert_eq!(
+        super::credentials(&call).map(|key| key.expose_secret().to_owned()),
+        Some(String::from("route-key"))
+    );
+    call.api_key = Some(SecretString::from(""));
+    assert!(super::credentials(&call).is_none());
+    call.api_key = None;
+    assert!(super::credentials(&call).is_none());
+}
+
+const REPLY: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"emb","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+
+// A buffered reply decodes into the route's result, and a status of 400 or more stays the provider's own error.
+#[test]
+fn an_embedding_reply_decodes_and_a_provider_error_is_not_read_as_one() {
+    let entry = entry("doubao-embedding");
+    let provider = Provider::Regional(Regional::Volcengine);
+    let prepared = provider
+        .prepare(&request(), &entry, &catalog())
+        .expect("the prepared embedding call");
+    let answered = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: REPLY.as_bytes().to_vec(),
+    };
+    let OperationResult::Embedding(reply) = provider
+        .decode(&prepared, Upstream::Buffered(answered))
+        .expect("the decoded reply")
+    else {
+        panic!("an embedding result");
+    };
+    assert_eq!(reply.model, "emb");
+    assert_eq!(
+        serde_json::to_value(&reply.data[0].embedding).expect("the vector text"),
+        serde_json::json!([0.1])
+    );
+    let refused = UpstreamResponse {
+        status: 400,
+        headers: HeaderMap::new(),
+        body: REPLY.as_bytes().to_vec(),
+    };
+    let error = match provider.decode(&prepared, Upstream::Buffered(refused)) {
+        Ok(_answer) => panic!("a provider error"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, OperationError::Provider { .. }),
+        "{error:?}"
+    );
 }

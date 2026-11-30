@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::regional_host_keys::Environment;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
@@ -21,13 +22,16 @@ use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
 use crate::hosted_platform_dispatch::call::CompletionCall;
-use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
+use crate::operation::{
+    ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
+};
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedChat, PreparedRequest};
+use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::super::execute::upload_credentials;
+use super::super::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use super::super::{Call, Regional, RegionalResult};
 use super::{catalog, client, config, deployment};
 
@@ -463,4 +467,78 @@ async fn gigachat_frames_carry_usage_when_the_client_asks() {
     let text = String::from_utf8(written).expect("the frame text");
     assert!(text.contains("\"usage\":{"), "{text}");
     assert!(text.contains("\"prompt_tokens\""), "{text}");
+}
+
+const GIGACHAT_REPLY: &str = r#"{"id":"reply-1","created":123,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+
+// The buffered reply is named for the model the client asked for, not for the deployment's provider model.
+#[test]
+fn a_buffered_gigachat_reply_is_named_for_the_model_the_client_asked_for() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let provider = Provider::Regional(Regional::Gigachat);
+    let prepared = provider
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
+        .expect("the prepared GigaChat call");
+    let upstream = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: GIGACHAT_REPLY.as_bytes().to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::AiohttpOpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(upstream))
+        .expect("the decoded reply")
+    else {
+        panic!("an aiohttp OpenAI chat reply");
+    };
+    assert_eq!(reply.model.as_deref(), Some("g"));
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
+}
+
+// The text route's marker keeps an unnamed stream out of a buffered call and never reaches the provider's options.
+#[test]
+fn the_text_route_marker_keeps_a_buffered_stream_absent() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let OperationRequest::Chat(mut operation) = chat_request(CHAT, false) else {
+        panic!("a chat operation");
+    };
+    operation.request.passthrough.insert(
+        String::from(TEXT_COMPLETION_STREAM_ABSENT),
+        serde_json::Value::Bool(true),
+    );
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&OperationRequest::Chat(operation), &entry, &catalog())
+        .expect("the prepared marked call");
+    let PreparedRequest::Regional(regional) = &prepared else {
+        panic!("a regional prepared request");
+    };
+    assert!(!regional.stream);
+    let Call::Gigachat(call) = &regional.call else {
+        panic!("a GigaChat call");
+    };
+    let options = serde_json::to_string(&call.call.optional_params).expect("the options text");
+    assert!(!options.contains("\"stream\""), "{options}");
+    assert!(
+        !options.contains(TEXT_COMPLETION_STREAM_ABSENT),
+        "{options}"
+    );
+}
+
+// A chat client that sends the bridge's marker by hand never turns its stream buffered.
+#[test]
+fn a_chat_client_marker_never_turns_a_gigachat_stream_buffered() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let OperationRequest::Stream(mut streamed) = chat_request(STREAM_CHAT, true) else {
+        panic!("a stream operation");
+    };
+    streamed.request.passthrough.insert(
+        String::from(TEXT_COMPLETION_STREAM_ABSENT),
+        serde_json::Value::Bool(true),
+    );
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&OperationRequest::Stream(streamed), &entry, &catalog())
+        .expect("the prepared marked stream");
+    let PreparedRequest::Regional(regional) = &prepared else {
+        panic!("a regional prepared request");
+    };
+    assert!(regional.stream);
 }
