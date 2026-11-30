@@ -1,0 +1,50 @@
+# A master-key chat request reaches the provider unchanged while the key-context stage assembles
+# nothing for a caller with no resolved key. The virtual-key path that would merge an uncached user
+# row needs a key the booted server does not authenticate yet; the helper case
+# key-context-request-user-not-cached proves the merge and the hook it schedules against the
+# production operation.
+name: key-context-request-user-not-cached
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: key-context-model
+      litellm_params:
+        model: openai/key-context-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-key-context-user
+  body:
+    model: key-context-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-key-context-user}
+    body:
+      id: chatcmpl-key-context-user
+      object: chat.completion
+      created: 1700000020
+      model: gpt-key-context-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
