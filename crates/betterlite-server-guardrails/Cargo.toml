@@ -1,0 +1,74 @@
+[package]
+name = "betterlite-server-guardrails"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-stream = "0.3.6"
+async-trait = "0.1.92"
+aws-smithy-eventstream = "=0.61.6"
+aws-smithy-types = "=1.9.1"
+axum = { workspace = true, features = ["query"] }
+betterlite-a2a = { path = "../betterlite-a2a" }
+betterlite-anthropic = { path = "../betterlite-anthropic" }
+betterlite-auth = { path = "../betterlite-auth" }
+betterlite-config = { path = "../betterlite-config" }
+betterlite-context = { path = "../betterlite-context" }
+betterlite-core = { path = "../betterlite-core" }
+betterlite-db = { path = "../betterlite-db" }
+betterlite-env = { path = "../betterlite-env" }
+betterlite-error = { path = "../betterlite-error" }
+betterlite-guardrails = { path = "../betterlite-guardrails" }
+betterlite-logging = { path = "../betterlite-logging" }
+betterlite-models = { path = "../betterlite-models" }
+betterlite-openai = { path = "../betterlite-openai" }
+betterlite-policy = { path = "../betterlite-policy" }
+betterlite-prompts = { path = "../betterlite-prompts" }
+betterlite-pyhost = { path = "../betterlite-pyhost" }
+betterlite-redact = { path = "../betterlite-redact" }
+betterlite-redis = { path = "../betterlite-redis" }
+betterlite-server-base = { path = "../betterlite-server-base" }
+betterlite-streaming = { path = "../betterlite-streaming" }
+betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+betterlite-vertex = { path = "../betterlite-vertex" }
+chrono = { workspace = true, features = ["clock"] }
+crc32fast = "1.5.3"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink"] }
+http = "1.5.0"
+indexmap = { version = "2.14.2", features = ["serde"] }
+mutants = "0.0.4"
+num-traits = "0.2.19"
+rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
+rust_decimal.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
+serde_path_to_error = "0.1.20"
+serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
+soft-canonicalize = "0.5.6"
+strum = { version = "0.28.0", features = ["derive"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
+tracing.workspace = true
+url = "2.5.8"
+uuid.workspace = true
+
+[dev-dependencies]
+betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
+betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
+bytes = "1.12.1"
+clap = { version = "4.6.7", features = ["derive", "env"] }
+deadpool-postgres.workspace = true
+rstest = "=0.27.0"
+secrecy = { workspace = true, features = ["serde"] }
+tempfile = "3.27.0"
+tokio = { workspace = true, features = ["test-util"] }
+tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
+tower = { workspace = true, features = ["util"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

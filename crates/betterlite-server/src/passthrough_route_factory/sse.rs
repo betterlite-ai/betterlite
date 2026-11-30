@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
-use betterlite_config::sections::settings::JsonValue;
 use futures_util::future::BoxFuture;
 
 use super::ports::SseOpener;
@@ -43,19 +42,6 @@ impl SseOpener for FirstByteSse {
                 let stashed = stash.lock().unwrap_or_else(PoisonError::into_inner).take();
                 Err(stashed.unwrap_or_else(|| exception_of(&failure)))
             }
-        }
-    }
-}
-
-impl From<&ProxyException> for SseFailure {
-    fn from(exception: &ProxyException) -> Self {
-        Self {
-            status_code: exception.code.parse::<u16>().ok(),
-            code: Some(exception.code.clone()),
-            error_type: Some(exception.error_type.clone()),
-            param: exception.param.clone(),
-            detail: Some(Box::new(JsonValue::String(exception.message.clone()))),
-            provider_specific_fields: None,
         }
     }
 }

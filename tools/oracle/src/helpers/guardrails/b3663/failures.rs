@@ -1,6 +1,6 @@
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_message_scope::unappliable_rewrite::UnappliableRequestRewrite;
-use betterlite_server::guardrail_message_scope::exception::{
+use betterlite_server_guardrails::guardrail_message_scope::exception::{
     FastapiInstall, GuardrailCallback, GuardrailRaisedException, HttpException, RaisedError,
     add_guardrail_context, is_fastapi_http_exception, pre_call_rejection,
 };

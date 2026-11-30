@@ -35,14 +35,14 @@ use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_server::failure_hook::alerts::ProxyAlerts;
-use betterlite_server::failure_hook::ports::{
-    AlertLevel, AlertType, AlertingClient, BudgetAlertKind, CallInfo, Clock as AlertClock,
-    FailureService, ServiceLogging, SlackAlert, SlackAlerting, UsageCache,
-};
 use betterlite_server::jobs::ptu::attribution::PtuAttribution;
 use betterlite_server::jobs::ptu::snapshot::CatalogSnapshot;
 use betterlite_server::jobs::ptu::task::{PtuRollupInputs, ScheduledPtuRollup};
+use betterlite_server_guardrails::failure_hook::alerts::ProxyAlerts;
+use betterlite_server_guardrails::failure_hook::ports::{
+    AlertLevel, AlertType, AlertingClient, BudgetAlertKind, CallInfo, Clock as AlertClock,
+    FailureService, ServiceLogging, SlackAlert, SlackAlerting, UsageCache,
+};
 use betterlite_test_ports::exited_process::exited_within;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use clap::Parser as _;

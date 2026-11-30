@@ -3,7 +3,7 @@ use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_policy::pipeline::{PipelineMode, PipelineStep, StepOutcome};
-use betterlite_server::guardrails::pipeline_executor::data::{
+use betterlite_server_guardrails::guardrails::pipeline_executor::data::{
     action_for_outcome, append_guardrail_information, carry_guardrail_records,
     extract_error_message, policy_object, restore_request_guardrails,
 };

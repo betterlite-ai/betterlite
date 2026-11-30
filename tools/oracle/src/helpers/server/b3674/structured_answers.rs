@@ -1,5 +1,5 @@
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::guardrails::anthropic_translation::structured_write_back::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::structured_write_back::{
     fold_leading_systems, hoisted_system_message, system_row_to_anthropic,
     write_back_structured_messages,
 };
