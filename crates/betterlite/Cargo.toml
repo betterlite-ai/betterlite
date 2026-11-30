@@ -24,6 +24,7 @@ betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
+betterlite-redis = { path = "../betterlite-redis" }
 betterlite-router = { path = "../betterlite-router" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-server = { path = "../betterlite-server" }
