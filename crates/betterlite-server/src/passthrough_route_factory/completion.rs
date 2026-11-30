@@ -68,7 +68,12 @@ async fn complete(
         JsonValue::String(adapter_id.to_owned()),
     );
     select_model(service, data)?;
-    enrich(service, request, key, data).await?;
+    let view = RequestView {
+        method: request.method(),
+        uri: request.uri(),
+        headers: request.headers(),
+    };
+    enrich(service, view, key, data).await?;
     apply_cli_overrides(service, data);
     apply_aliases(service, key, data);
     let hooked = service
@@ -108,7 +113,7 @@ async fn read_body(
 
 async fn enrich(
     service: &CompletionService,
-    request: &Request,
+    view: RequestView<'_>,
     key: &UserAPIKeyAuth,
     data: &mut JsonMap,
 ) -> Result<(), ProxyException> {
@@ -116,11 +121,7 @@ async fn enrich(
         .runtime
         .add_litellm_data(EnrichCall {
             data: data.clone(),
-            request: RequestView {
-                method: request.method(),
-                uri: request.uri(),
-                headers: request.headers(),
-            },
+            request: view,
             key,
             general_settings: &service.general_settings,
             version: service.version.as_deref(),
