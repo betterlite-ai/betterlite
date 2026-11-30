@@ -75,6 +75,7 @@ fn default_temp_root_candidates() -> Vec<PathBuf> {
 
 // tempfile expands the first two defaults with os.path.expanduser and os.path.expandvars when it builds the list
 #[cfg(windows)]
+#[cfg_attr(test, mutants::skip)]
 fn expand_windows_defaults<L: EnvironmentLookup>(
     candidates: Vec<PathBuf>,
     lookup: &L,
@@ -91,6 +92,7 @@ fn expand_windows_defaults<L: EnvironmentLookup>(
 }
 
 #[cfg(windows)]
+#[cfg_attr(test, mutants::skip)]
 fn expand_user<L: EnvironmentLookup>(candidate: &Path, lookup: &L) -> PathBuf {
     let Some(rest) = candidate.to_str().and_then(|text| text.strip_prefix('~')) else {
         return candidate.to_path_buf();
@@ -109,6 +111,7 @@ fn expand_user<L: EnvironmentLookup>(candidate: &Path, lookup: &L) -> PathBuf {
 }
 
 #[cfg(windows)]
+#[cfg_attr(test, mutants::skip)]
 fn expand_system_root<L: EnvironmentLookup>(candidate: &Path, lookup: &L) -> PathBuf {
     let Some(rest) = candidate
         .to_str()

@@ -1605,6 +1605,7 @@ dependencies = [
  "fancy-regex 0.19.2",
  "indexmap 2.14.2",
  "insta",
+ "mutants",
  "netrc-rs",
  "percent-encoding",
  "regex",

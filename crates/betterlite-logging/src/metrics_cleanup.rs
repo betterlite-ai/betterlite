@@ -86,6 +86,7 @@ pub fn is_running(pid: u32) -> bool {
 
 // Windows os.kill(pid, 0) sends Ctrl+C, so betterlite asks whether a process with that pid exists
 #[cfg(windows)]
+#[cfg_attr(test, mutants::skip)]
 #[must_use]
 pub fn is_running(pid: u32) -> bool {
     let target = Pid::from_u32(pid);

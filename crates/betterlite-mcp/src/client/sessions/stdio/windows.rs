@@ -22,6 +22,7 @@ const DEFAULT_SEARCH_PATH: &str = r".;C:\bin";
 const RESOLUTION_SUFFIXES: [&str; 5] = ["", ".cmd", ".bat", ".exe", ".ps1"];
 
 impl StdioServer {
+    #[cfg_attr(test, mutants::skip)]
     pub(super) fn start(&mut self) -> io::Result<()> {
         if self.child.is_some() {
             return Err(io::Error::other("the stdio server is already open"));
@@ -48,6 +49,7 @@ impl StdioServer {
         Ok(())
     }
 
+    #[cfg_attr(test, mutants::skip)]
     pub(super) fn take_streams(&mut self) -> io::Result<StdioStreams> {
         let Some(child) = self.child.as_mut() else {
             return Err(io::Error::other("the stdio server is not open"));
@@ -66,6 +68,7 @@ impl StdioServer {
         Ok(StdioStreams { pid, stdin, stdout })
     }
 
+    #[cfg_attr(test, mutants::skip)]
     pub(super) async fn shutdown(mut self) -> Result<(), ExitFailure<io::Error>> {
         drop(self.stdin.take());
         let Some(mut child) = self.child.take() else {
@@ -89,6 +92,7 @@ impl StdioServer {
     }
 }
 
+#[cfg_attr(test, mutants::skip)]
 fn resolve_executable(command: &str, defaults: &BTreeMap<String, String>) -> PathBuf {
     let search_path = match defaults.get("PATH") {
         Some(path) => OsString::from(path.as_str()),
@@ -105,6 +109,7 @@ fn resolve_executable(command: &str, defaults: &BTreeMap<String, String>) -> Pat
 }
 
 impl Drop for StdioServer {
+    #[cfg_attr(test, mutants::skip)]
     fn drop(&mut self) {
         if let Some(child) = self.child.as_mut() {
             let _ignored = child.start_kill();

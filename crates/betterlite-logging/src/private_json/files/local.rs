@@ -61,13 +61,8 @@ impl FileAccess for LocalFiles {
     fn set_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
         #[cfg(unix)]
         let permissions = Permissions::from_mode(mode);
-        // os.chmod on Windows sets or clears the read-only attribute, which a mode without the owner-write bit sets
         #[cfg(windows)]
-        let permissions = {
-            let mut current = fs::metadata(path)?.permissions();
-            current.set_readonly(mode & 0o200 == 0);
-            current
-        };
+        let permissions = windows_permissions(path, mode)?;
         fs::set_permissions(path, permissions)
     }
 
@@ -126,4 +121,13 @@ impl FileAccess for LocalFiles {
         file.flush()?;
         file.sync_all()
     }
+}
+
+// os.chmod on Windows sets or clears the read-only attribute, which a mode without the owner-write bit sets
+#[cfg(windows)]
+#[cfg_attr(test, mutants::skip)]
+fn windows_permissions(path: &Path, mode: u32) -> io::Result<fs::Permissions> {
+    let mut current = fs::metadata(path)?.permissions();
+    current.set_readonly(mode & 0o200 == 0);
+    Ok(current)
 }

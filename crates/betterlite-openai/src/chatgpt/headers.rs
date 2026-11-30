@@ -38,6 +38,7 @@ impl PlatformEnvironment for SystemPlatformEnvironment {
 
     // platform.system() answers the literal name on Windows
     #[cfg(windows)]
+    #[cfg_attr(test, mutants::skip)]
     fn os_type(&self) -> String {
         "Windows".to_owned()
     }
@@ -50,6 +51,7 @@ impl PlatformEnvironment for SystemPlatformEnvironment {
 
     // Python 3.12's client table: sysinfo already calls build 22000 and later Windows 11
     #[cfg(windows)]
+    #[cfg_attr(test, mutants::skip)]
     fn os_release(&self) -> String {
         System::os_version()
             .and_then(|version| version.split_whitespace().next().map(str::to_owned))
@@ -64,6 +66,7 @@ impl PlatformEnvironment for SystemPlatformEnvironment {
 
     // platform.machine() reads PROCESSOR_ARCHITECTURE on Windows, one of these three names
     #[cfg(windows)]
+    #[cfg_attr(test, mutants::skip)]
     fn arch(&self) -> String {
         match ARCH {
             "x86_64" => "AMD64",
