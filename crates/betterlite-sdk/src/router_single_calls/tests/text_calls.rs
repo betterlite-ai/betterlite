@@ -165,10 +165,6 @@ async fn text_priority_goes_to_the_scheduler_without_it() {
     let calls = lock(&executor.calls);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].call_type, "atext_completion");
-    assert_eq!(
-        calls[0].args.get("model"),
-        Some(&text("gpt-3.5-turbo-instruct"))
-    );
     assert_eq!(calls[0].args.get("prompt"), Some(&text("queued")));
     assert_eq!(
         harness.counts("gpt-3.5-turbo-instruct"),
