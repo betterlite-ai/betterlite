@@ -21,18 +21,11 @@ from betterlite._rerank.limits import rerank_settings
 from betterlite._settings.cost import cost_discount_config, cost_margin_config, model_cost
 from betterlite._text.stream import ChunkList
 from betterlite.evals._runs import CREDENTIALS, CredentialEntry
+from betterlite.rag.utils import get_ingestion_class
 from betterlite.types.llms.openai import AllMessageValues
 from betterlite.types.rag import RAGIngestResponse, RAGRerankConfig, RAGRetrievalConfig
 from betterlite.types.utils import ModelResponse
 
-# litellm/rag/main.py: the provider whose class runs an ingest pipeline.
-INGESTION_REGISTRY: Final[dict[str, str]] = {
-    "openai": "openai",
-    "bedrock": "bedrock",
-    "gemini": "gemini",
-    "s3_vectors": "s3_vectors",
-    "vertex_ai": "vertex_ai",
-}
 FIELDS: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 
 
@@ -87,17 +80,6 @@ class RagSession(Protocol):
 
 
 SESSION_FACTORY: Callable[[str], RagSession] = NativeRagSession
-
-
-def get_ingestion_class(provider: str) -> str:
-    ingestion_class: Final = INGESTION_REGISTRY.get(provider)
-    if ingestion_class is None:
-        supported: Final = ", ".join(INGESTION_REGISTRY.keys())
-        raise ValueError(
-            f"Provider '{provider}' is not supported for RAG ingestion. "
-            f"Supported providers: {supported}"
-        )
-    return ingestion_class
 
 
 def ingest(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L451-L460
@@ -294,24 +276,23 @@ def session_text(entry: Literal["ingest", "query"]) -> str:
         credentials: Final[list[CredentialEntry]] = CREDENTIALS.validate_python(
             betterlite.credential_list
         )
-        return json.dumps(
-            {
-                "entry": "ingest",
-                "credentials": credentials,
-                "embedding": read_settings(EMBEDDING_SETTINGS),
-            }
-        )
-    return json.dumps(
-        {
-            "entry": "query",
-            "completion_session": {},
-            "completion_settings": settings_snapshot(),
-            "vector_store": read_settings(("api_base", "api_key", "openai_key", "organization")),
-            "rerank": rerank_settings(),
-            "cost": {
-                "model_cost": model_cost,
-                "cost_discount_config": FIELDS.validate_python(cost_discount_config),
-                "cost_margin_config": FIELDS.validate_python(cost_margin_config),
-            },
+        ingest_text = {
+            "entry": "ingest",
+            "credentials": credentials,
+            "embedding": read_settings(EMBEDDING_SETTINGS),
         }
-    )
+        return json.dumps(ingest_text)
+    completion_session: Final[dict[str, JsonValue]] = {}
+    query_text = {
+        "entry": "query",
+        "completion_session": completion_session,
+        "completion_settings": settings_snapshot(),
+        "vector_store": read_settings(("api_base", "api_key", "openai_key", "organization")),
+        "rerank": rerank_settings(),
+        "cost": {
+            "model_cost": model_cost,
+            "cost_discount_config": FIELDS.validate_python(cost_discount_config),
+            "cost_margin_config": FIELDS.validate_python(cost_margin_config),
+        },
+    }
+    return json.dumps(query_text)

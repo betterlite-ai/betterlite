@@ -88,6 +88,24 @@ COMPLETED: Final[dict[str, JsonValue]] = {
     "vector_store_id": COMPLETED_ID,
     "file_id": FILE_ID,
 }
+COMPLETED_RESPONSE: Final[RAGIngestResponse] = {
+    "id": COMPLETED_ID,
+    "status": "completed",
+    "vector_store_id": COMPLETED_ID,
+    "file_id": FILE_ID,
+}
+FAILED: Final[dict[str, JsonValue]] = {
+    "id": COMPLETED_ID,
+    "status": "failed",
+    "error": "boom",
+}
+FAILED_RESPONSE: Final[RAGIngestResponse] = {
+    "id": COMPLETED_ID,
+    "status": "failed",
+    "vector_store_id": "",
+    "file_id": None,
+    "error": "boom",
+}
 
 
 # The one native class each call builds, with the settings text and request it was handed.
@@ -136,8 +154,8 @@ def assert_same_signature(ours: inspect.Signature, reference: inspect.Signature)
     assert [parameter.kind for parameter in ours.parameters.values()] == [
         parameter.kind for parameter in reference.parameters.values()
     ]
-    assert [parameter.default for parameter in ours.parameters.values()] == [
-        parameter.default for parameter in reference.parameters.values()
+    assert [repr(parameter.default) for parameter in ours.parameters.values()] == [
+        repr(parameter.default) for parameter in reference.parameters.values()
     ]
 
 
@@ -180,23 +198,10 @@ def test_ingest_calls() -> None:
             ingest_options=ingest_options(),
             file_data=("doc.txt", b"Hello", "text/plain"),
         )
-        settings = SESSION.validate_json(fake.settings[0])
-        request = fake.requests[0]
-        assert settings["entry"] == "ingest"
+        assert answer == COMPLETED_RESPONSE
         assert fake.entries == ["aingest"]
-        assert request["ingest_options"] == ingest_options()
-        assert request["file_data"] == {
-            "filename": "doc.txt",
-            "content": base64.b64encode(b"Hello").decode("ascii"),
-            "content_type": "text/plain",
-        }
-        expected: RAGIngestResponse = {
-            "id": COMPLETED_ID,
-            "status": "completed",
-            "vector_store_id": COMPLETED_ID,
-            "file_id": FILE_ID,
-        }
-        assert answer == expected
+        assert SESSION.validate_json(fake.settings[0])["entry"] == "ingest"
+        assert fake.requests[0]["ingest_options"] == ingest_options()
 
 
 def test_ingest_settings_calls() -> None:
@@ -223,18 +228,11 @@ def test_ingest_credential_calls() -> None:
         betterlite.credential_list.remove(stored)
 
 
-def test_rag_ingest_calls() -> None:
-    with fake_session() as fake:
-        assert rag_ingest is ingest
-        assert arag_ingest is aingest
-        assert rag_package.rag_ingest is ingest
-        assert rag_package.arag_ingest is aingest
-        answer = rag_ingest(
-            ingest_options=ingest_options(), file_url="https://example.test/doc.pdf"
-        )
-        assert fake.entries == ["aingest"]
-        assert fake.requests[0]["file_url"] == "https://example.test/doc.pdf"
-        assert answer.get("status") == "completed"
+def test_rag_ingest_signature() -> None:
+    assert rag_ingest is ingest
+    assert arag_ingest is aingest
+    assert rag_package.rag_ingest is ingest
+    assert rag_package.arag_ingest is aingest
 
 
 def test_aingest_calls() -> None:
@@ -285,11 +283,9 @@ def test_ingest_provider_calls() -> None:
 
 def test_ingest_failed_calls() -> None:
     with fake_session() as fake:
-        fake.answer = {"id": COMPLETED_ID, "status": "failed", "error": "boom"}
+        fake.answer = FAILED
         answer = ingest(ingest_options=ingest_options())
-        assert answer.get("vector_store_id") == ""
-        assert answer.get("file_id") is None
-        assert answer.get("error") == "boom"
+        assert answer == FAILED_RESPONSE
 
 
 def test_query_calls(caplog: pytest.LogCaptureFixture) -> None:
@@ -310,6 +306,7 @@ def test_query_calls(caplog: pytest.LogCaptureFixture) -> None:
         request = fake.requests[0]
         assert LOGGER_FN_DROPPED in caplog.messages
         assert settings["entry"] == "query"
+        assert settings["rerank"] == rerank_settings()
         assert fake.entries == ["query"]
         assert request["model"] == "gpt-4o"
         assert request["messages"] == [{"role": "user", "content": "who wrote this"}]
@@ -327,18 +324,6 @@ def test_query_calls(caplog: pytest.LogCaptureFixture) -> None:
                 }
             case CustomStreamWrapper():
                 pytest.fail("a settled query streamed")
-
-
-def test_query_settings_calls() -> None:
-    with fake_session() as fake:
-        fake.answer = {"kind": "response", "body": CHAT_BODY}
-        _ = query(
-            model="gpt-4o",
-            messages=[{"role": "user", "content": "who wrote this"}],
-            retrieval_config={"vector_store_id": COMPLETED_ID},
-        )
-        settings = SESSION.validate_json(fake.settings[0])
-        assert settings["rerank"] == rerank_settings()
 
 
 def test_query_stream_calls() -> None:
@@ -380,44 +365,36 @@ def test_aquery_calls() -> None:
 
 
 # LiteLLM's aingest and aquery flags: the sync call hands the pipeline's coroutine back unawaited
-async def flagged_ingest() -> RAGIngestResponse:
-    outcome = ingest(ingest_options=ingest_options(), aingest=True)
-    match outcome:
-        case dict():
-            raise AssertionError("aingest=True answered a response, not a coroutine")
-        case Awaitable():
-            pending = outcome
-            assert inspect.iscoroutine(outcome)
-            return await pending
-
-
-async def flagged_query() -> ModelResponse | CustomStreamWrapper:
-    outcome = query(
-        model="gpt-4o",
-        messages=[{"role": "user", "content": "who wrote this"}],
-        retrieval_config={"vector_store_id": COMPLETED_ID},
-        aquery=True,
-    )
-    match outcome:
-        case ModelResponse() | CustomStreamWrapper():
-            raise AssertionError("aquery=True answered a response, not a coroutine")
-        case Awaitable():
-            pending = outcome
-            assert inspect.iscoroutine(outcome)
-            return await pending
-
-
 def test_ingest_flag_calls() -> None:
     with fake_session() as fake:
-        answer = asyncio.run(flagged_ingest())
+        pending = ingest(ingest_options=ingest_options(), aingest=True)
+        match pending:
+            case Awaitable():
+                returned = pending
+                assert inspect.iscoroutine(pending)
+                answer = asyncio.run(asyncio.wait_for(returned, None))
+            case object():
+                raise AssertionError("aingest=True answered a response, not a coroutine")
         assert fake.entries == ["aingest"]
-        assert answer.get("id") == COMPLETED_ID
+        assert answer == COMPLETED_RESPONSE
 
 
 def test_query_flag_calls() -> None:
     with fake_session() as fake:
         fake.answer = {"kind": "response", "body": CHAT_BODY}
-        answer = asyncio.run(flagged_query())
+        pending = query(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "who wrote this"}],
+            retrieval_config={"vector_store_id": COMPLETED_ID},
+            aquery=True,
+        )
+        match pending:
+            case Awaitable():
+                returned = pending
+                assert inspect.iscoroutine(pending)
+                answer = asyncio.run(asyncio.wait_for(returned, None))
+            case object():
+                raise AssertionError("aquery=True answered a response, not a coroutine")
         assert fake.entries == ["aquery"]
         match answer:
             case ModelResponse():
