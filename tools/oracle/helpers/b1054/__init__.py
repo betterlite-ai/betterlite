@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 from litellm.proxy._types import ProxyException
 from pydantic import JsonValue
 
-from .adapter import FakeLogging, Router, caller_of, install
+from .adapter import caller_of, install
 from .app import App, apply_config
 from .wire import JOB, JSON, Answer, Call, Input
 

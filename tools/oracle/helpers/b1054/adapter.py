@@ -1,7 +1,7 @@
 import sys
 import types
 from collections.abc import Callable
-from typing import Final, cast
+from typing import Final, Protocol, cast
 
 import litellm
 from litellm.proxy._types import UserAPIKeyAuth
@@ -12,6 +12,7 @@ from litellm.proxy.openai_files_endpoints.common_utils import (
 )
 from litellm.types.utils import LiteLLMFineTuningJob
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 from .wire import JSON, Call, ErrorSpec, HookReply, RouterReply, SdkReply
 
@@ -58,11 +59,13 @@ class Checker(ManagedResourceAccessChecker):
     def __init__(self, *, allow: bool) -> None:
         self.allow = allow
 
+    @override
     async def can_user_call_unified_file_id(
         self, unified_file_id: str, user_api_key_dict: UserAPIKeyAuth
     ) -> bool:
         return self.decide(unified_file_id, user_api_key_dict)
 
+    @override
     async def can_user_call_unified_object_id(  # ast-grep-ignore: no-long-names
         self, unified_object_id: str, user_api_key_dict: UserAPIKeyAuth
     ) -> bool:
@@ -164,12 +167,16 @@ class FakeLogging:
 SCRIPT: Final[dict[str, str | None]] = {"call_id": None}
 
 
+class HeaderFn(Protocol):
+    def __call__(self, **kwargs: JsonValue) -> dict[str, JsonValue]: ...
+
+
 # B004's pre-call step, replaced so the route's own logic runs without the proxy's logging machinery
 class FakeProcessor:
     data: dict[str, JsonValue]
-    get_custom_headers: Callable[..., dict[str, JsonValue]] = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1728-L1745
-        Callable[..., dict[str, JsonValue]],
-        ProxyBaseLLMRequestProcessing.get_custom_headers,
+    get_custom_headers: HeaderFn = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1728-L1745
+        HeaderFn,
+        ProxyBaseLLMRequestProcessing.get_custom_headers,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1728-L1745
     )
 
     def __init__(self, data: dict[str, JsonValue]) -> None:
