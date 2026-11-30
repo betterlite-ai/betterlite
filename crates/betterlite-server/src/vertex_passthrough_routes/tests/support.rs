@@ -408,12 +408,9 @@ pub(crate) fn request_with_body(method: &str, uri: &str, body: &str) -> Request 
 }
 
 pub(crate) fn request_without_credential(method: &str, uri: &str) -> Request {
-    Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("content-type", "application/json")
-        .body(Body::from("{}"))
-        .unwrap()
+    let mut request = request_with_body(method, uri, "{}");
+    request.headers_mut().remove("x-goog-api-key");
+    request
 }
 
 pub(crate) fn with_header(mut request: Request, name: &str, value: &str) -> Request {
@@ -421,6 +418,13 @@ pub(crate) fn with_header(mut request: Request, name: &str, value: &str) -> Requ
         HeaderName::from_bytes(name.as_bytes()).unwrap(),
         HeaderValue::from_str(value).unwrap(),
     );
+    request
+}
+
+pub(crate) fn with_headers(mut request: Request, headers: &[(&str, &str)]) -> Request {
+    for (name, value) in headers {
+        request = with_header(request, name, value);
+    }
     request
 }
 

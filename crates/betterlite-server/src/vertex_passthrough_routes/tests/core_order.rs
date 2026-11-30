@@ -1,10 +1,11 @@
 use axum::http::StatusCode;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use rstest::rstest;
 
 use super::support::{
     Fakes, call, call_authed, json_text, parameters, request, vector_store, with_caller,
-    with_header,
+    with_headers,
 };
 use crate::vertex_passthrough_auth::router_model::Deployment;
 
@@ -17,34 +18,31 @@ fn deployment(params: &[(&str, Json)], model_info: Option<Json>) -> Deployment {
     }
 }
 
+#[rstest]
+#[case::no_header(&[], "")]
+#[case::authorization(&[("authorization", "Bearer sk-auth")], "Bearer sk-auth")]
+#[case::litellm_key(
+    &[
+        ("x-litellm-api-key", "sk-litellm"),
+        ("authorization", "Bearer sk-auth"),
+    ],
+    "Bearer sk-litellm"
+)]
 #[tokio::test]
-async fn the_key_check_uses_the_virtual_key_string() {
-    for (headers, expected) in [
-        (vec![], ""),
-        (vec![("authorization", "Bearer sk-auth")], "Bearer sk-auth"),
-        (
-            vec![
-                ("x-litellm-api-key", "sk-litellm"),
-                ("authorization", "Bearer sk-auth"),
-            ],
-            "Bearer sk-litellm",
-        ),
-    ] {
-        let fakes = Fakes::new();
-        let mut request = request("POST", URI);
-        for (name, value) in headers {
-            request = with_header(request, name, value);
-        }
-        let response = call_authed(&fakes, request).await;
-        assert_eq!(response.status(), StatusCode::OK, "{expected}");
-        let events = fakes.events.names();
-        assert_eq!(events[0], format!("key:{expected}"));
-        let accepted = events
-            .iter()
-            .find_map(|event| event.strip_prefix("key-accepted:").map(str::to_owned))
-            .unwrap();
-        assert_eq!(fakes.relay.seen()[0].auth, accepted, "{expected}");
-    }
+async fn the_key_check_uses_the_virtual_key_string(
+    #[case] headers: &[(&str, &str)],
+    #[case] expected: &str,
+) {
+    let fakes = Fakes::new();
+    let response = call_authed(&fakes, with_headers(request("POST", URI), headers)).await;
+    assert_eq!(response.status(), StatusCode::OK, "{expected}");
+    let events = fakes.events.names();
+    assert_eq!(events[0], format!("key:{expected}"));
+    let accepted = events
+        .iter()
+        .find_map(|event| event.strip_prefix("key-accepted:").map(str::to_owned))
+        .unwrap();
+    assert_eq!(fakes.relay.seen()[0].auth, accepted, "{expected}");
 }
 
 #[tokio::test]

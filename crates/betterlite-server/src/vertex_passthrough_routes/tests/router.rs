@@ -1,4 +1,5 @@
 use axum::http::StatusCode;
+use rstest::rstest;
 
 use super::support::{Fakes, call, call_authed, request, vector_store};
 
@@ -9,39 +10,40 @@ const AI: &str =
 const ALIAS: &str =
     "/vertex-ai/v1/projects/p/locations/us-central1/publishers/google/models/m:generateContent";
 
+#[rstest]
+#[case::discovery(DISCOVERY)]
+#[case::vertex_ai(AI)]
+#[case::hyphen_alias(ALIAS)]
 #[tokio::test]
-async fn every_registered_path_serves_the_five_methods() {
-    for path in [DISCOVERY, AI, ALIAS] {
-        for method in ["GET", "POST", "PUT", "DELETE", "PATCH"] {
-            let fakes = Fakes::new();
-            let response = call_authed(&fakes, request(method, path)).await;
-            assert_eq!(response.status(), StatusCode::OK, "{method} {path}");
-            assert_eq!(fakes.relay.seen().len(), 1, "{method} {path}");
-        }
-    }
+async fn every_registered_path_serves_the_five_methods(
+    #[case] path: &str,
+    #[values("GET", "POST", "PUT", "DELETE", "PATCH")] method: &str,
+) {
+    let fakes = Fakes::new();
+    let response = call_authed(&fakes, request(method, path)).await;
+    assert_eq!(response.status(), StatusCode::OK, "{method} {path}");
+    assert_eq!(fakes.relay.seen().len(), 1, "{method} {path}");
 }
 
+#[rstest]
+#[case::discovery(
+    DISCOVERY,
+    "v1/projects/p/locations/us-central1/dataStores/vs-1/operations"
+)]
+#[case::vertex_ai(
+    AI,
+    "v1/projects/p/locations/us-central1/publishers/google/models/m:generateContent"
+)]
+#[case::hyphen_alias(
+    ALIAS,
+    "v1/projects/p/locations/us-central1/publishers/google/models/m:generateContent"
+)]
 #[tokio::test]
-async fn each_path_hands_its_tail_to_the_relay() {
-    for (path, tail) in [
-        (
-            DISCOVERY,
-            "v1/projects/p/locations/us-central1/dataStores/vs-1/operations",
-        ),
-        (
-            AI,
-            "v1/projects/p/locations/us-central1/publishers/google/models/m:generateContent",
-        ),
-        (
-            ALIAS,
-            "v1/projects/p/locations/us-central1/publishers/google/models/m:generateContent",
-        ),
-    ] {
-        let fakes = Fakes::new();
-        let response = call_authed(&fakes, request("GET", path)).await;
-        assert_eq!(response.status(), StatusCode::OK, "{path}");
-        assert_eq!(fakes.relay.seen()[0].endpoint, tail);
-    }
+async fn each_path_hands_its_tail_to_the_relay(#[case] path: &str, #[case] tail: &str) {
+    let fakes = Fakes::new();
+    let response = call_authed(&fakes, request("GET", path)).await;
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    assert_eq!(fakes.relay.seen()[0].endpoint, tail);
 }
 
 #[tokio::test]

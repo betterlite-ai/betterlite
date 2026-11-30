@@ -56,7 +56,10 @@ impl VertexRouteError {
     pub(crate) fn into_response(self) -> Response {
         match self {
             Self::Auth(failure) => denial_response(as_proxy_exception(&failure).exception()),
-            Self::Store(error) => store_response(&error),
+            Self::Store(error) => detail(
+                StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                &error.detail,
+            ),
             Self::AuthHeaders(VertexAuthError::CallerHeaders(error)) => {
                 detail(error.status(), &error.to_string())
             }
@@ -80,11 +83,6 @@ impl VertexRouteError {
             Self::Relay(RelayError::Other(text)) => internal_failure(&text),
         }
     }
-}
-
-fn store_response(error: &StoreAccessError) -> Response {
-    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    detail(status, &error.detail)
 }
 
 // the errors is_streaming_request_fn's body read raises carry a ProxyException's status and fields

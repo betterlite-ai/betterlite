@@ -3,7 +3,6 @@ pub mod core;
 pub mod deps;
 pub mod error;
 
-#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
@@ -58,18 +57,19 @@ async fn vertex_discovery_route(
     Path(endpoint): Path<String>,
     mut request: Request,
 ) -> Response {
-    let store = match discovery_store(&deps, &endpoint).await {
-        Ok(store) => store,
-        Err(error) => return error.into_response(),
-    };
-    run_core(
-        &deps,
-        VertexBaseKind::Discovery,
-        &endpoint,
-        &mut request,
-        store,
-    )
-    .await
+    match discovery_store(&deps, &endpoint).await {
+        Ok(router_credentials) => {
+            run_core(
+                &deps,
+                VertexBaseKind::Discovery,
+                &endpoint,
+                &mut request,
+                router_credentials,
+            )
+            .await
+        }
+        Err(error) => error.into_response(),
+    }
 }
 
 // vertex_proxy_route: the normal auth dependency ran first, and the state it left proves it

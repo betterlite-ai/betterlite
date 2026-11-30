@@ -144,8 +144,9 @@ fn store_model_info(request: &mut Request, info: Option<&JsonObject>) {
         Ok(model_info) => set_passthrough_state(
             request.extensions_mut(),
             PassThroughState {
+                custom_body: None,
+                raw_body: None,
                 deployment_model_info: Some(model_info),
-                ..PassThroughState::default()
             },
         ),
         Err(error) => warn!(%error, "the deployment model info could not be stored"),

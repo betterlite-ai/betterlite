@@ -1,5 +1,6 @@
 use axum::http::StatusCode;
 use betterlite_auth::passthrough::caller_headers::error::VERTEX_MISSING_CREDENTIAL;
+use rstest::rstest;
 
 use super::support::{
     Fakes, body_text, call, call_authed, detail_envelope, error_envelope, request,
@@ -36,24 +37,19 @@ async fn a_missing_location_is_the_exact_400_detail() {
     assert!(fakes.relay.seen().is_empty());
 }
 
+#[rstest]
+#[case::regional("us-central1", "https://us-central1-aiplatform.googleapis.com/")]
+#[case::multi_region("us", "https://aiplatform.us.rep.googleapis.com/")]
+#[case::global("global", "https://aiplatform.googleapis.com/")]
 #[tokio::test]
-async fn the_host_follows_the_location() {
-    for (location, host) in [
-        (
-            "us-central1",
-            "https://us-central1-aiplatform.googleapis.com/",
-        ),
-        ("us", "https://aiplatform.us.rep.googleapis.com/"),
-        ("global", "https://aiplatform.googleapis.com/"),
-    ] {
-        let fakes = Fakes::new();
-        let uri = format!(
-            "/vertex_ai/v1/projects/p/locations/{location}/publishers/google/models/m:generateContent"
-        );
-        let response = call_authed(&fakes, request("GET", &uri)).await;
-        assert_eq!(response.status(), StatusCode::OK, "{location}");
-        assert!(fakes.relay.seen()[0].target.starts_with(host), "{location}");
-    }
+async fn the_host_follows_the_location(#[case] location: &str, #[case] host: &str) {
+    let fakes = Fakes::new();
+    let uri = format!(
+        "/vertex_ai/v1/projects/p/locations/{location}/publishers/google/models/m:generateContent"
+    );
+    let response = call_authed(&fakes, request("GET", &uri)).await;
+    assert_eq!(response.status(), StatusCode::OK, "{location}");
+    assert!(fakes.relay.seen()[0].target.starts_with(host), "{location}");
 }
 
 #[tokio::test]

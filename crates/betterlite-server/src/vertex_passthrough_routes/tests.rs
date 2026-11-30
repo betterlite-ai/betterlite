@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod base_handler;
 mod core_order;
 mod discovery;
