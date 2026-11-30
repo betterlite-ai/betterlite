@@ -1,7 +1,7 @@
 use std::mem;
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -151,7 +151,7 @@ impl<K: PreCallKey> Flow<'_, K> {
         }
     }
 
-    async fn body_bytes(&mut self) -> Result<Vec<u8>, Failure> {
+    async fn body_bytes(&mut self) -> Result<Bytes, Failure> {
         let body = mem::replace(&mut self.body, Body::empty());
         match read_body(body, self.state.limits.max_json_bytes).await {
             Ok(bytes) => Ok(bytes),

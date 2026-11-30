@@ -25,7 +25,7 @@ const CANCEL_SUFFIX: &str = "/cancel";
 
 pub fn routes<K>(state: Arc<CancelState<K>>) -> Router
 where
-    K: PreCallKey + Clone + 'static,
+    K: PreCallKey + Clone + Send + Sync + 'static,
 {
     Router::new()
         .route(CANCEL_PATH, post(cancel::<K>))
@@ -40,7 +40,7 @@ async fn cancel<K>(
     request: Request,
 ) -> Response
 where
-    K: PreCallKey + Clone + 'static,
+    K: PreCallKey + Clone + Send + Sync + 'static,
 {
     let Some(job_id) = rest.strip_suffix(CANCEL_SUFFIX) else {
         return reply::method_not_allowed();
