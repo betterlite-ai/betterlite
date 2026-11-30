@@ -135,6 +135,21 @@ async fn limits_a_cancel_before_the_turn_starts_ends_cancelled() {
 }
 
 #[tokio::test]
+async fn limits_a_cancel_that_lands_as_the_stream_ends_is_not_lost() {
+    let sandbox = ScriptedSandbox::new();
+    let plan = Plan::default();
+    let control = TurnControl::default();
+    plan.set_control(&control);
+    plan.push(Item::CancelThenEnd);
+    let mut session = build(&sandbox, &plan, &settings());
+    let items = drain(session.turn_events("hello".to_owned(), control, false)).await;
+    let result = done_result(&items);
+    assert_eq!(result.stop_reason, StopReason::Cancelled);
+    assert_eq!(result.text, "");
+    assert!(result.events.is_empty());
+}
+
+#[tokio::test]
 async fn limits_a_cancel_mid_turn_keeps_the_events_already_yielded() {
     let sandbox = ScriptedSandbox::new();
     let plan = Plan::default();

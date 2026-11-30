@@ -92,6 +92,7 @@ pub(crate) enum Item {
     Error(ScriptError),
     CancelThen(Event),
     CancelThenError(ScriptError),
+    CancelThenEnd,
 }
 
 #[derive(Default)]
@@ -235,6 +236,10 @@ impl BaseHarnessHandler for ScriptedHandler {
                     Item::CancelThenError(error) => {
                         plan.cancel();
                         yield Err(error.build());
+                    }
+                    Item::CancelThenEnd => {
+                        plan.cancel();
+                        break;
                     }
                 }
             }

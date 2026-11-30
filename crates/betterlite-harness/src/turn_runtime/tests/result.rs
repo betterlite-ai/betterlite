@@ -181,6 +181,26 @@ async fn result_an_invalid_output_yields_done_then_output_invalid() {
 }
 
 #[tokio::test]
+async fn result_an_empty_output_json_falls_back_to_the_text_as_the_raw_answer() {
+    let sandbox = ScriptedSandbox::new();
+    let plan = Plan::default();
+    plan.set_outcome(outcome(Some("hello"), Some("")));
+    let mut tuning = settings();
+    tuning.output_schema = Some(JsonObject::new());
+    let mut session = build(&sandbox, &plan, &tuning);
+    let items = drain(session.turn_events("hello".to_owned(), TurnControl::default(), false)).await;
+    assert_eq!(items.len(), 2);
+    let Some(Err(SessionRuntimeError::Harness(HarnessError::OutputInvalid {
+        message, raw, ..
+    }))) = items.get(1)
+    else {
+        panic!("the turn did not fail the output check");
+    };
+    assert!(!message.is_empty());
+    assert_eq!(raw, "hello");
+}
+
+#[tokio::test]
 async fn result_without_a_schema_the_output_is_not_checked() {
     let sandbox = ScriptedSandbox::new();
     let plan = Plan::default();
