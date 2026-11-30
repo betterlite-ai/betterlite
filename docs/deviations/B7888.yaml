@@ -3,8 +3,8 @@ deviations:
   - what: get_ingestion_class, get_rag_ingestion_class and get_rag_transformation_class answer the provider name instead of LiteLLM's Python ingestion and transformation classes.
     why: Betterlite runs the ingest pipeline in Rust behind one native entry, so there is no per-provider Python class to hand back; the provider name is the handle the wheel can act on.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L46-L52
-  - what: get_ingestion_class and its provider registry live in rag/utils.py next to the class getters, where LiteLLM keeps get_ingestion_class in rag/main.py.
-    why: rag/main.py would pass the 300-line file rule, and rag/utils.py is the package's provider-lookup module; betterlite.rag.main still exposes the name, since it imports the function for its own provider check.
+  - what: get_ingestion_class and its provider registry live in rag/utils.py next to the class getters, where LiteLLM keeps get_ingestion_class in rag/main.py, and betterlite.rag.main lists the name in __all__ so it stays exported from main.
+    why: The registry, the function and its message would push rag/main.py past the 300-line limit, and betterlite.rag.main still needs an explicit re-export, which __all__ gives without the import alias ruff rejects outside a package init.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L74-L91
   - what: A router passed to ingest, aingest, query or aquery raises UnsupportedCallArgument instead of routing the sub-calls.
     why: LiteLLM hands the router to the ingestion class and to the completion call so virtual model names resolve through Python; the native session has no Python router to call.
