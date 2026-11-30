@@ -161,55 +161,55 @@ struct ReserveCall<'a> {
 
 // _reserve_budget_after_common_checks over the same facts, with the release layer's slot as request.state
 async fn reserve(call: ReserveCall<'_>) -> Result<(), StageFailure> {
-    let ReserveCall {
-        request,
-        token,
-        body,
-        skip,
-        rule,
-        slot,
-    } = call;
-    let resolver = resolver_for(request);
-    let tag_names = tags_from_request_body(body);
-    let end_user_id = token_end_user_id(token);
-    let release = request
-        .extensions()
-        .get::<ReservationSlot<ReservationHandle>>()
-        .map(ReleaseSlot);
-    let sink = release.as_ref().map(|slot| slot as &dyn RequestState);
-    let team = rule
+    let resolver = resolver_for(call.request);
+    let tag_names = tags_from_request_body(call.body);
+    let end_user_id = token_end_user_id(call.token);
+    let release = ReleaseSlot(
+        call.request
+            .extensions()
+            .get::<ReservationSlot<ReservationHandle>>(),
+    );
+    let team = call
+        .rule
         .team
         .as_ref()
-        .or_else(|| rule.team_cached.as_ref().map(|c| &c.team));
+        .or_else(|| call.rule.team_cached.as_ref().map(|c| &c.team));
     let input = ReserveInput {
-        token,
-        body,
-        route: request.uri().path(),
+        token: call.token,
+        body: call.body,
+        route: call.request.uri().path(),
         catalog: Some(resolver.catalog.as_ref()),
         decoders: resolver.decoders.as_ref(),
         team,
-        user: rule.user.as_ref(),
+        user: call.rule.user.as_ref(),
         end_user_id: end_user_id.as_deref(),
-        end_user: rule.end_user.as_ref(),
+        end_user: call.rule.end_user.as_ref(),
         tag_names: &tag_names,
-        settings: slot.settings,
-        skip_budget_checks: skip,
-        request: sink,
+        settings: call.slot.settings,
+        skip_budget_checks: call.skip,
+        request: Some(&release),
     };
-    let services = slot.reservation.as_deref().map(ReservationParts::services);
+    let services = call
+        .slot
+        .reservation
+        .as_deref()
+        .map(ReservationParts::services);
     let reserved = reserve_budget_after_common_checks(input, services.as_ref()).await;
     reserved.map(|_reservation| ()).map_err(reservation_failure)
 }
 
-// the release layer's slot, which takes a real reservation; its None assignment is the empty cell it started as
-struct ReleaseSlot<'slot>(&'slot ReservationSlot<ReservationHandle>);
+// the release layer's slot the handoff writes through; an absent slot takes nothing, like no request state
+struct ReleaseSlot<'slot>(Option<&'slot ReservationSlot<ReservationHandle>>);
 
 impl RequestState for ReleaseSlot<'_> {
     fn stamp_budget_reservation(&self, reservation: Option<&ReservationHandle>) {
         let Some(handle) = reservation else {
             return;
         };
-        self.0.set(handle.clone());
+        let Some(slot) = self.0 else {
+            return;
+        };
+        slot.set(handle.clone());
     }
 }
 
