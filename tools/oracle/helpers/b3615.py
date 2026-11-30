@@ -10,10 +10,7 @@ import litellm
 from fastapi import FastAPI, Request, Response
 from litellm.proxy._types import ProxyException, UserAPIKeyAuth
 from litellm.proxy.pass_through_endpoints import pass_through_endpoints as endpoints
-from litellm.types.passthrough_endpoints.pass_through_endpoints import (
-    LITELLM_PASS_THROUGH_CUSTOM_BODY_STATE_KEY as CUSTOM_BODY_KEY,
-    LITELLM_PASS_THROUGH_RAW_BODY_STATE_KEY as RAW_BODY_KEY,
-)
+from litellm.types.passthrough_endpoints import pass_through_endpoints as state_keys
 from pydantic import JsonValue, TypeAdapter
 from starlette.types import Message, Scope
 
@@ -66,7 +63,7 @@ class Scripted(ModuleType):
         self.user_temperature = input_value["temperature"]
         self.model_names = input_value["model_names"]
         self.default_deployment = self if input_value["default_deployment"] else None
-        self.pattern_router = SimpleNamespace(patterns=[])
+        self.pattern_router = SimpleNamespace(patterns=list[str]())
         self.deployment_names = input_value["deployment_names"]
         self.recognized = input_value["recognized"]
         self.answer = input_value["answer"]
@@ -136,19 +133,19 @@ async def chat(input_value: Input) -> JsonValue:
     scripted = Scripted(input_value)
     sys.modules[PROXY_MODULE] = scripted
     litellm.model_alias_map = input_value["model_alias_map"]
-    litellm.aadapter_completion = scripted.direct  # type: ignore[assignment, method-assign]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7698
-    handler: Callable[..., Awaitable[Response]] = cast(Callable[..., Awaitable[Response]], endpoints.chat_completion_pass_through_endpoint)  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L222
+    litellm.aadapter_completion = scripted.direct  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7698
+    call = cast(Callable[..., Awaitable[Response]], endpoints.chat_completion_pass_through_endpoint)  # type: ignore[misc, explicit-any]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L222
     response: Response | None = None
     error: JsonValue = None
     try:
-        response = await handler(
+        response = await call(
             fastapi_response=Response(),
             request=build_request(input_value, {}),
             adapter_id="adapter-id",
             user_api_key_dict=build_key(input_value["aliases"]),
         )
     except ProxyException as raised:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
-        error = JSON.validate_python({
+        error = JSON.validate_python({  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
             "message": raised.message, "type": raised.type, "param": raised.param,
             "code": raised.code, "headers": raised.headers,
         })
@@ -159,9 +156,9 @@ async def chat(input_value: Input) -> JsonValue:
         route_name, recorded = scripted.calls[0]
     data = None if recorded is None else {**recorded, "adapter_id": "adapter-id"}
     status = list(scripted.statuses[0]) if scripted.statuses else None
-    return JSON.validate_python({
+    return JSON.validate_python({  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L221
         "route": route_name, "data": data,
-        "response": None if response is None else JSON.validate_json(response.body),
+        "response": None if response is None else JSON.validate_json(bytes(response.body)),
         "status": status, "error": error,
     })
 
@@ -170,7 +167,7 @@ async def route(input_value: Input) -> JsonValue:
     scripted = Scripted(input_value)
     litellm.sse_keepalive_ping_interval_seconds = input_value["ping_seconds"]
     endpoints.pass_through_request = scripted.relay  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1029
-    endpoints.open_sse_before_first_byte = scripted.open_sse  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1213
+    endpoints.open_sse_before_first_byte = scripted.open_sse  # type: ignore[assignment, attr-defined]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1213
     app = FastAPI()
     init_helpers = endpoints.InitPassThroughEndpointHelpers
     init_helpers.add_exact_path_route(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2957
@@ -180,22 +177,24 @@ async def route(input_value: Input) -> JsonValue:
         default_query_params=input_value["default_query_params"],
     )
     if input_value["adapter_resolves"]:
-        return JSON.validate_python({
+        return JSON.validate_python({  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2008
             "kind": "adapter", "installed": len(litellm.adapters) > 0,
             "relay": None, "ping": None, "state_after": None, "reply": None,
         })
-    endpoint: Callable[..., Awaitable[Response]] = cast(Callable[..., Awaitable[Response]], app.routes[-1].endpoint)  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2937
+    endpoint = cast(Callable[..., Awaitable[Response]], app.routes[-1].endpoint)  # type: ignore[attr-defined, misc, explicit-any]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2937
     custom_body = input_value["state_custom_body"]
     raw_body = input_value["state_raw_body"]
-    held: dict[str, JsonValue] = {CUSTOM_BODY_KEY: custom_body, RAW_BODY_KEY: raw_body}
+    custom_key = state_keys.LITELLM_PASS_THROUGH_CUSTOM_BODY_STATE_KEY
+    raw_key = state_keys.LITELLM_PASS_THROUGH_RAW_BODY_STATE_KEY
+    held: dict[str, JsonValue] = {custom_key: custom_body, raw_key: raw_body}
     response = await endpoint(
         request=build_request(input_value, held), fastapi_response=Response(),
         user_api_key_dict=build_key(input_value["aliases"]),
     )
-    return JSON.validate_python({
+    return JSON.validate_python({  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2043
         "kind": "url", "installed": False, "relay": scripted.recorded,
         "ping": scripted.ping, "state_after": not held,
-        "reply": {"status": response.status_code, "body": response.body.decode()},
+        "reply": {"status": response.status_code, "body": bytes(response.body).decode()},  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2155
     })
 
 

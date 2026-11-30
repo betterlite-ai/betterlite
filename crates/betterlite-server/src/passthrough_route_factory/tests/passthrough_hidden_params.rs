@@ -1,4 +1,5 @@
 use betterlite_config::sections::settings::JsonValue;
+use rstest::rstest;
 
 use super::super::ports::AdapterAnswer;
 use super::super::testing::HeaderCallRecord;
@@ -87,35 +88,30 @@ async fn a_non_zero_response_cost_is_kept() {
     );
 }
 
+#[rstest]
+#[case::string(r#"{"response_cost": "0.5"}"#, Some("\"0.5\""))]
+#[case::list(r#"{"response_cost": [1]}"#, Some("[1]"))]
+#[case::object(r#"{"response_cost": {"a": 1}}"#, Some(r#"{"a": 1}"#))]
+#[case::empty_string(r#"{"response_cost": ""}"#, None)]
+#[case::empty_list(r#"{"response_cost": []}"#, None)]
+#[case::empty_object(r#"{"response_cost": {}}"#, None)]
 #[tokio::test]
-async fn response_cost_follows_python_truthiness_across_json_types() {
-    for (hidden, expected) in [
-        (
-            r#"{"response_cost": "0.5"}"#,
-            Some(support::json("\"0.5\"")),
-        ),
-        (r#"{"response_cost": [1]}"#, Some(support::json("[1]"))),
-        (
-            r#"{"response_cost": {"a": 1}}"#,
-            Some(support::json(r#"{"a": 1}"#)),
-        ),
-        (r#"{"response_cost": ""}"#, None),
-        (r#"{"response_cost": []}"#, None),
-        (r#"{"response_cost": {}}"#, None),
-    ] {
-        let scripted = support::scripted();
-        scripted.state().answer = AdapterAnswer {
-            hidden_params: Some(support::json_map(hidden)),
-            body: JsonValue::Null,
-        };
-        let (endpoint, _adapter_id) = support::adapter_endpoint(&scripted);
-        let mut request = support::request(r#"{"model": "gpt-4"}"#);
-        support::call_default(&endpoint, &mut request)
-            .await
-            .unwrap();
-        assert_eq!(
-            support::first_header_call(&scripted).response_cost,
-            expected
-        );
-    }
+async fn response_cost_follows_python_truthiness_across_json_types(
+    #[case] hidden: &str,
+    #[case] expected: Option<&str>,
+) {
+    let scripted = support::scripted();
+    scripted.state().answer = AdapterAnswer {
+        hidden_params: Some(support::json_map(hidden)),
+        body: JsonValue::Null,
+    };
+    let (endpoint, _adapter_id) = support::adapter_endpoint(&scripted);
+    let mut request = support::request(r#"{"model": "gpt-4"}"#);
+    support::call_default(&endpoint, &mut request)
+        .await
+        .unwrap();
+    assert_eq!(
+        support::first_header_call(&scripted).response_cost,
+        expected.map(support::json)
+    );
 }
