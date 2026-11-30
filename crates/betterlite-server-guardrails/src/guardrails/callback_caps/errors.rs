@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_server_base::sse_error_frames::SseFailure;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{detail}")]
@@ -73,6 +74,19 @@ impl From<HttpException> for ProxyHookError {
         Self::Http {
             status: exception.status,
             detail: exception.detail,
+        }
+    }
+}
+
+impl From<&ProxyException> for SseFailure {
+    fn from(exception: &ProxyException) -> Self {
+        Self {
+            status_code: exception.code.parse::<u16>().ok(),
+            code: Some(exception.code.clone()),
+            error_type: Some(exception.error_type.clone()),
+            param: exception.param.clone(),
+            detail: Some(Box::new(JsonValue::String(exception.message.clone()))),
+            provider_specific_fields: None,
         }
     }
 }
