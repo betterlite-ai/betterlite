@@ -24,6 +24,12 @@ deviations:
   - what: The supported_openai_params route infers the provider with the resolver only and does not consult a cost map entry that names openai when the caller sends no provider.
     why: betterlite's B175 answer is reached through the typed resolver; a bare model name that the catalog's generalization tables do not recognize does not become an OpenAI model just because its cost map entry says so, and the entry itself is still found for provider-qualified names.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14081-L14094
+  - what: The listing filters compare an alias's target name directly against the names the listing callbacks hide; LiteLLM first maps the target through TeamModelNameTranslator.build_internal_to_public_map, so an alias of a team-scoped group is hidden by its public name.
+    why: betterlite's typed ModelInfo carries only id (crates/betterlite-config/src/types.rs:45-48), so a team deployment's internal model_name_<team_id>_<uuid> and its model_info.team_public_model_name never meet at this layer and the internal-to-public table is the identity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11518-L11523
+  - what: A deployment is compared to the hidden names by its raw model_name; LiteLLM first swaps a team-scoped model_name_<team_id>_<uuid> for model_info.team_public_model_name in _translate_model_name_for_response.
+    why: betterlite's typed ModelInfo keeps only id, so team_id and team_public_model_name are not available to the listing filter; the model listing routes that present the public name belong to B8635.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16013-L16037
 kept_bugs:
   - what: The Anthropic fallback in _get_provider_token_counter returns an Anthropic counter with a None provider after a resolution failure, and the caller's should_use check compares that None against "anthropic", so the fallback counter never counts and the request falls back to the local tokenizer.
     why: A working Anthropic setup always resolves its provider, so no caller relies on the dead branch; betterlite copies it (provider None from anthropic_fallback) because the observable answer is the local count either way.
