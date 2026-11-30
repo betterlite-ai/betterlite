@@ -94,11 +94,10 @@ impl StdioServer {
 
 #[cfg_attr(test, mutants::skip)]
 fn resolve_executable(command: &str, defaults: &BTreeMap<String, String>) -> PathBuf {
-    let search_path = if let Some(path) = defaults.get("PATH") {
-        OsString::from(path.as_str())
-    } else {
-        OsString::from(DEFAULT_SEARCH_PATH)
-    };
+    let search_path = defaults.get("PATH").map_or_else(
+        || OsString::from(DEFAULT_SEARCH_PATH),
+        |path| OsString::from(path.as_str()),
+    );
     let cwd = current_dir().unwrap_or_else(|_source| PathBuf::from("."));
     for suffix in RESOLUTION_SUFFIXES {
         let candidate = format!("{command}{suffix}");
