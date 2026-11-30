@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use super::error::CallFailure;
 
+pub(crate) mod arealtime;
 mod tests;
 
 #[derive(Debug, Error)]
@@ -20,6 +21,8 @@ pub(crate) enum ConvertError {
     Json(#[from] serde_json::Error),
     #[error("the realtime call is missing its {0} argument")]
     Missing(&'static str),
+    #[error("the realtime call's {key} argument is not valid")]
+    Declared { key: &'static str },
 }
 
 impl From<ConvertError> for PyErr {

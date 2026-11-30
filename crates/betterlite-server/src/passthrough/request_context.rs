@@ -11,10 +11,10 @@ use indexmap::map::Entry;
 use thiserror::Error;
 
 use self::metadata::{client_metadata, stamp_internal_keys};
-use super::PassthroughLogPayload;
 use super::metadata_tags::update_metadata_tags;
 use crate::credential_headers::{CREDENTIAL_HEADER_NAMES, REDACTED_VALUE};
 use crate::failure_hook::lift::PASS_THROUGH_CALL_TYPE;
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 
 mod metadata;
 

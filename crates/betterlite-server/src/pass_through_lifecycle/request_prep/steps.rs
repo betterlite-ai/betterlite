@@ -22,7 +22,7 @@ use super::errors::{BodyFailure, LoggingFailure, PassThroughError, UpstreamFailu
 use super::prepare::PassThroughDeps;
 use super::types::{IncomingRequest, PassThroughArgs};
 use crate::api::request_body::decode_request_body;
-use crate::passthrough::PassthroughLogPayload;
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::passthrough::request_context::{PassThroughContextError, PassThroughKey};
 
 const PARENT_OTEL_SPAN_KEY: &str = "parent_otel_span";

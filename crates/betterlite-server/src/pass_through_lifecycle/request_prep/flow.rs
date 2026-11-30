@@ -23,12 +23,13 @@ use super::steps::{
     apply_guardrails, initial_body, key_record, passthrough_model, resolve_stream_flag,
 };
 use super::types::{FailureContext, IncomingRequest, PassThroughArgs, PreparedRequest};
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::pass_through_logging::success_completion::state::PassThroughRequestState;
 use crate::passthrough::multipart::is_multipart;
 use crate::passthrough::request_context::{
     PassThroughContextError, PassThroughKey, PassThroughKwargs,
 };
-use crate::passthrough::{EndpointType, PassthroughLogPayload, get_endpoint_type};
+use crate::passthrough::{EndpointType, get_endpoint_type};
 
 pub(super) struct Inputs {
     pub(super) call_id: String,
