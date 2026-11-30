@@ -9,6 +9,8 @@ description: >-
 
   Guardrail cases. B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote HTTP cases in tools/oracle/cases/guardrails/unified-lifecycle/ that boot both gateways with a `litellm_content_filter` guardrail (B3693) blocking the word "forbidden", and they could not pass while these routes ran the standalone step. Four of them run here: responses-pre-call-block (/v1/responses), anthropic-messages-pre-call-block and anthropic-messages-post-call-block (/v1/messages) and image-generation-pre-call-block (/v1/images/generations). The pre_call ones need the production step, whose hooks port runs B8393's pre-call hook and so B3680's UnifiedGuardrailHooks (common_request_processing.py L1913-L2241, proxy/utils.py ProxyLogging.pre_call_hook L2368-L2582). The /v1/messages post_call one needs the MessagesHooks adapter above, since B081's handler hands the response to `hooks.post_call_success_hook` (common_request_processing.py L2859-L2863) and only ProxyLogging's runs the guardrail. Make them pass as they are; change a case file only where the gateway config it needs is wrong, never to fit betterlite's answer.
 
+  Responses stream guardrail. B6260 wrote tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml: a streamed /v1/responses request with a `generic_guardrail_api` post_call guardrail (B3771) set to `streaming_transform_mode: incremental_diff`. That mode is supported only on chat streams, so on this route the unified guardrail logs its fallback warning and runs the block-only loop over the Responses events. The case needs two things on /v1/responses. B8636's production generator runs B6370's wrapper through ProxyStreamHooks (LiteLLM's ProxyLogging.async_post_call_streaming_iterator_hook, proxy/utils.py L3905-L4022, called from async_data_generator when needs_iterator_wrap is true, proxy_server.py L9866-L9879). And the guardrail API request the mock records carries the user_api_key metadata and inbound headers that add_litellm_data_to_request puts into the request data (generic_guardrail_api.py L107-L150 and L261-L305, built and sent at L456-L480), which the standalone step's PassthroughPreparer never adds; only this task's production step does. So the case runs here, after B8636. Make it pass as it is.
+
   Tests go in crates/betterlite-server, module `app::inference::route_pre_call` (app/inference/route_pre_call.rs and route_pre_call/tests.rs), and drive the real routers through tower's oneshot with a ServerState built from a config.yaml that has a blocking pre_call `generic_guardrail_api` guardrail and a model_alias_map entry: POST /v1/responses, /v1/messages and /v1/images/generations are blocked by the guardrail (only the production step runs hooks), and an aliased model reaches the mock upstream under its target name.
 scope:
   paths:
@@ -35,6 +37,7 @@ scope:
     - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-pre-call-block.yaml
     - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-post-call-block.yaml
     - tools/oracle/cases/guardrails/unified-lifecycle/image-generation-pre-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1913-L2241
@@ -43,6 +46,10 @@ references:
     why: ProxyLogging.pre_call_hook, which runs the unified guardrail on the pre_call cases.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3494-L3663
     why: ProxyLogging.post_call_success_hook, which MessagesHooks reaches for the /v1/messages post_call case.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
+    why: async_post_call_streaming_iterator_hook, the guardrail wrapper B8636's generator runs on the Responses stream.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/generic_guardrail_api.py#L261-L305
+    why: The user_api_key metadata the guardrail API request carries, which only the production step puts into the request data.
 dod:
   - text: All five route modules build the production pre-call step, and no route module builds the standalone one.
     proof: [no-standalone, route-tests]
@@ -51,6 +58,8 @@ dod:
   - text: /v1/messages runs MessagesHooks over ProxyLogging, MessagesRouting over the router and the model read-through from the model_read_through slot, and the context-errors and proxy-errors cases match LiteLLM over HTTP.
     proof: [route-tests, oracle]
   - text: The four unified-lifecycle guardrail cases (responses-pre-call-block, anthropic-messages-pre-call-block, anthropic-messages-post-call-block and image-generation-pre-call-block) match LiteLLM through the booted proxy, so a pre_call content filter blocks /v1/responses, /v1/messages and /v1/images/generations and a post_call one blocks the /v1/messages response.
+    proof: [oracle]
+  - text: A streamed /v1/responses request with a generic_guardrail_api post_call guardrail in incremental_diff mode matches LiteLLM through the booted proxy, including the guardrail API request the mock records.
     proof: [oracle]
 checks:
   optional: []
@@ -68,12 +77,13 @@ oracle_cases:
   - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-pre-call-block.yaml
   - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-post-call-block.yaml
   - tools/oracle/cases/guardrails/unified-lifecycle/image-generation-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml
 deviations: []
 out_of_scope:
   - "The handlers and their own HTTP cases: the route tasks listed above. The production step: B8802. The pre-call step in the later route files (video, containers, realtime, batch read, responses WebSocket auth and cursor routes): their owners. The a2a port in MessagesRouting: B4788."
   - "Routes whose state a wiring part builds pass pre_call_step(state) themselves: B8648 (A2A), B8694 (pass-through) and the mounting parts of the api-only route tasks B3371, B3426, B3427, B3428, B3507, B3508 and B4728."
 pitfalls:
-  - "routes/responses.rs is also edited by B8636 in the same function; change only the pre-call construction line."
+  - "B8636 lands first and swaps the stream generator in the same routes(state) function of routes/responses.rs; keep its edit and change only the pre-call construction line."
   - "Build the step once per routes(state) call, not per request; the ports hold the router and ProxyLogging handles."
   - "Until this task merges, these routes run the standalone step with no pre_call_hook, so rate limits, budgets and pre_call guardrails do not apply to them."
 review_level: security

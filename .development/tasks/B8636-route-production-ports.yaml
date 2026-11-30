@@ -8,8 +8,6 @@ description: >-
 
 
   Tests go in crates/betterlite-server, module `app::inference::route_ports` (crates/betterlite-server/src/app/inference/route_ports.rs and route_ports/tests.rs), and drive the real routers through tower's oneshot against a local upstream: a /v1/responses stream from a deployment with `keepalive_seconds: 1` and an upstream that pauses 1.5 seconds gets a `: ping` frame (only the production generator has the keepalive router), and a /v1/rerank call against a model group whose first deployment answers 500 is retried on the second (only the router side does that). The routes' own HTTP oracle cases already cover the wire shape and keep passing, so this task lists them by folder in a check instead of adding cases.
-
-  Responses stream guardrail. B6260 wrote tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml: a streamed /v1/responses request with a `generic_guardrail_api` post_call guardrail (B3771) set to `streaming_transform_mode: incremental_diff`. That mode is supported only on chat streams, so on this route the unified guardrail logs its fallback warning and runs the block-only loop over the Responses events. It ran only under --self-check, because B080's stand-in generator has pass-through hooks and never wraps the stream. The production generator's ProxyStreamHooks runs B6370's wrapper (LiteLLM's ProxyLogging.async_post_call_streaming_iterator_hook, proxy/utils.py L3905-L4022, called from async_data_generator when needs_iterator_wrap is true, proxy_server.py L9866-L9879), so this swap is what makes the case pass. Make it pass as it is.
 scope:
   paths:
   - crates/betterlite-server/src/routes/responses.rs
@@ -17,15 +15,12 @@ scope:
   - crates/betterlite-server/src/routes/rerank.rs
   - crates/betterlite-server/src/app/inference/route_ports.rs
   - crates/betterlite-server/src/app/inference/route_ports/**
-  - tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10082-L10096
   why: select_data_generator, the generator every streaming route passes to base_process_llm_request.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9744-L9827
   why: The keepalive resolve that needs the router, which the stand-in generator does not have.
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
-  why: async_post_call_streaming_iterator_hook, the guardrail wrapper the production generator runs on the Responses stream.
 dod:
 - text: /v1/responses streams through the production generator from stream_generator, so a quiet upstream gets keepalive pings.
   proof: [route-port-tests]
@@ -33,16 +28,13 @@ dod:
   proof: [route-port-tests]
 - text: The two route modules' own tests still pass with only the value construction changed.
   proof: [route-port-tests]
-- text: A streamed /v1/responses request with a generic_guardrail_api post_call guardrail in incremental_diff mode matches LiteLLM through the booted proxy, so the Responses stream runs B6370's wrapper.
-  proof: [oracle]
 checks:
   optional: []
   commands:
   - id: route-port-tests
     why: a route still uses its stand-in generator or its None router side
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::route_ports::/) | test(/^api::rerank_routes::/)'
-oracle_cases:
-- tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml
+oracle_cases: []
 deviations: []
 out_of_scope:
 - "Route behavior: B080 and B085. The cursor routes and their production generator: B940. The generator and its ports: B8604 and B8632. The router calls: B8631."
