@@ -208,7 +208,8 @@ async fn dropping_the_server_stops_the_process_and_closes_its_port() {
     let (_directory, config) = config_file(EMPTY_CONFIG);
     let server = start(&mut command(&config, 0));
     let port = server.port;
+    let pid = server.child.as_ref().unwrap().id();
     TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     drop(server);
-    TcpStream::connect(("127.0.0.1", port)).await.unwrap_err();
+    fs::metadata(format!("/proc/{pid}")).unwrap_err();
 }

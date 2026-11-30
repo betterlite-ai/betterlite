@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::net::TcpListener as StdTcpListener;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::str::from_utf8;
@@ -37,6 +36,7 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_test_ports::refused_port::RefusedPort;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::settings::Settings as CounterSettings;
 use betterlite_tokenizer::engine::Engine;
@@ -156,8 +156,9 @@ where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = T>,
 {
-    let advertised = unused_base();
-    live_agent(reply, Some(advertised.as_str()), scenario).await
+    let advertised = RefusedPort::bind().expect("the fixture binds a port");
+    let advertised_url = format!("http://{}", advertised.address);
+    live_agent(reply, Some(advertised_url.as_str()), scenario).await
 }
 
 async fn live_agent<T, F, Fut>(
@@ -213,17 +214,6 @@ where
         .expect("the fixture lock is not poisoned")
         .clone();
     (outcome, recorded)
-}
-
-// A bound-then-released port: connecting to it fails, as an unreachable advertised URL does
-pub(crate) fn unused_base() -> String {
-    let listener = StdTcpListener::bind("127.0.0.1:0").expect("the fixture binds a port");
-    format!(
-        "http://{}",
-        listener
-            .local_addr()
-            .expect("the fixture port has an address")
-    )
 }
 
 pub(crate) fn card_json(endpoint: &str) -> String {
