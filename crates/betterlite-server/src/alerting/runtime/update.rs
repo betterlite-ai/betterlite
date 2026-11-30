@@ -94,7 +94,7 @@ fn apply_trailing(
     flushes: &mut Vec<FlushRequest>,
 ) -> Result<(), ConfigError> {
     if let Some(raw_args) = update.alerting_args {
-        apply_args(settings, raw_args, environment, environment_frequency)?;
+        settings.alerting_args = raw_args.resolve(environment, environment_frequency)?;
         flushes.push(FlushRequest::Args);
     }
     if let Some(configs) = update.alert_type_config {
@@ -106,17 +106,6 @@ fn apply_trailing(
     if let Some(router) = update.router {
         settings.router = Some(router);
     }
-    Ok(())
-}
-
-fn apply_args(
-    settings: &mut RuntimeSettings,
-    raw_args: RawAlertingArgs,
-    environment: &SizedEnvironment<'_>,
-    environment_frequency: u32,
-) -> Result<(), ConfigError> {
-    let args = raw_args.resolve(environment, environment_frequency)?;
-    settings.alerting_args = args;
     Ok(())
 }
 
