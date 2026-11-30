@@ -19,10 +19,14 @@ deviations:
   - what: >-
       The image has no /opt/prisma folder, no schema.prisma or prisma_migration.py, and sets no
       environment variable whose name starts with PRISMA_. The hardened overlay still sets
-      PRISMA_BINARY_CACHE_DIR and LITELLM_MIGRATION_DIR.
+      PRISMA_BINARY_CACHE_DIR and LITELLM_MIGRATION_DIR, the two settings the task keeps so a
+      compose file written for LiteLLM runs unchanged.
     why: >-
-      B051 reads both overlay settings as ignored inputs and warns once, so a compose file written
-      for LiteLLM keeps working, while the native migration command (B1232) needs no baked client.
+      LITELLM_MIGRATION_DIR is one of the five ignored bootstrap inputs B051 lists, so the server
+      warns once at startup that it has no effect. PRISMA_BINARY_CACHE_DIR only tells the Prisma
+      CLI where to keep its cached binaries, and no Prisma CLI runs in this image, so betterlite
+      reads nothing from it and raises no warning; B051 does not list it. The native migration
+      command (B1232) needs no baked client either.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker-compose.hardened.yml#L23-L27
   - what: >-
       The Dockerfile and the overlay live in packaging/docker/, the overlay builds with context ../..
