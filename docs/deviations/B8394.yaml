@@ -25,6 +25,6 @@ deviations:
     why: The per-chunk hook returns betterlite's StreamItem so the generator wrapper (B6370) can emit it. LiteLLM hands the returned value to its SSE serializer as is, which emits a string unchanged and serializes a dict with _hidden_params included.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3895-L3903
 kept_bugs:
-  - what: A header callback that raises stops the hook. The error is logged as "Error in post_call_response_headers_hook: <error>" and the headers merged so far are returned, so later callbacks never run and their headers are missing.
+  - what: A header callback that raises stops the hook. The error is logged with the text of "Error in post_call_response_headers_hook" and the headers merged so far are returned, so later callbacks never run and their headers are missing.
     why: LiteLLM wraps the whole callback loop in one try/except and swallows the error, so one misconfigured callback silently drops every header after it; betterlite keeps that behavior because the request otherwise succeeds and keeps the headers it already merged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3741-L3775
