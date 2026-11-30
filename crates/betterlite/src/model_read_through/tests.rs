@@ -38,6 +38,23 @@ async fn name_hit_adds_the_named_rows_only() {
     case.close().await;
 }
 
+// find_many returns every deployment of the model group, and _add_deployment adds them all
+#[tokio::test]
+async fn a_name_hit_adds_every_row_of_the_group() {
+    let case = Case::new().await;
+    let store = case.store();
+    seed_model(&store, "first-id", "gpt-test", MODELS_PARAMS).await;
+    seed_model(&store, "second-id", "gpt-test", MODELS_PARAMS).await;
+    let harness = Harness::new();
+    harness.install_router();
+    let read_through = harness.read_through(&store, Harness::db_objects(true));
+    assert!(read_through.attempt("gpt-test").await);
+    let mut ids = harness.fakes.router.upserted_ids();
+    ids.sort();
+    assert_eq!(ids, ["first-id", "second-id"]);
+    case.close().await;
+}
+
 #[tokio::test]
 async fn id_hit_after_a_name_miss_adds_the_row() {
     let case = Case::new().await;
