@@ -30,7 +30,7 @@ use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use serde_json::Number;
 use uuid::Uuid;
 
-use crate::cost_service::name_normalizers;
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
 use super::error::ProxyRouterError;
 use super::parts::RouterParts;

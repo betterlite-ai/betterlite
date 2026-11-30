@@ -20,9 +20,10 @@ mod vertex_setup;
 mod websocket;
 
 use super::{
-    CUSTOM_BODY_STATE_KEY, ENDPOINT_MARKER, EndpointType, MODEL_INFO_STATE_KEY,
-    PassthroughLogPayload, RAW_BODY_STATE_KEY, get_endpoint_type,
+    CUSTOM_BODY_STATE_KEY, ENDPOINT_MARKER, EndpointType, MODEL_INFO_STATE_KEY, RAW_BODY_STATE_KEY,
+    get_endpoint_type,
 };
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::json;

@@ -18,6 +18,7 @@ betterlite = { path = "../../../../../crates/betterlite" }
 betterlite-analytics = { path = "../../../../../crates/betterlite-analytics" }
 betterlite-auth = { path = "../../../../../crates/betterlite-auth" }
 betterlite-backend = { path = "../../../../../crates/betterlite-backend" }
+betterlite-bedrock = { path = "../../../../../crates/betterlite-bedrock" }
 betterlite-cache = { path = "../../../../../crates/betterlite-cache" }
 betterlite-config = { path = "../../../../../crates/betterlite-config" }
 betterlite-context = { path = "../../../../../crates/betterlite-context" }
@@ -49,6 +50,7 @@ betterlite-secret-managers = { path = "../../../../../crates/betterlite-secret-m
 betterlite-secrets = { path = "../../../../../crates/betterlite-secrets" }
 betterlite-semantic = { path = "../../../../../crates/betterlite-semantic" }
 betterlite-server = { path = "../../../../../crates/betterlite-server", features = ["testing"] }
+betterlite-server-passthrough = { path = "../../../../../crates/betterlite-server-passthrough", features = ["testing"] }
 betterlite-streaming = { path = "../../../../../crates/betterlite-streaming" }
 betterlite-tracing = { path = "../../../../../crates/betterlite-tracing" }
 betterlite-transcribe = { path = "../../../../../crates/betterlite-transcribe" }

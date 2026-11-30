@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::cost_service::{CostService, CostServiceError, Policies, name_normalizers};
+use crate::cost_service::{CostService, CostServiceError, Policies};
 use crate::savings::Context;
 use crate::state::shared::Shared;
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::types::Config;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};

@@ -2133,9 +2133,14 @@ name = "betterlite-harness"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "async-trait",
  "base64 0.23.1",
+ "betterlite-config",
  "betterlite-core",
+ "betterlite-http",
  "betterlite-models",
+ "betterlite-sdk",
+ "bytes",
  "chrono",
  "futures-core",
  "futures-util",
@@ -2159,6 +2164,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unicode-general-category",
+ "url",
  "uuid",
  "which",
 ]
@@ -3843,6 +3849,7 @@ dependencies = [
  "betterlite-analytics",
  "betterlite-auth",
  "betterlite-backend",
+ "betterlite-bedrock",
  "betterlite-cache",
  "betterlite-config",
  "betterlite-context",
@@ -3874,6 +3881,7 @@ dependencies = [
  "betterlite-secrets",
  "betterlite-semantic",
  "betterlite-server",
+ "betterlite-server-passthrough",
  "betterlite-streaming",
  "betterlite-tracing",
  "betterlite-transcribe",
@@ -4811,12 +4819,12 @@ dependencies = [
  "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-semantic",
+ "betterlite-server-passthrough",
  "betterlite-sigv4",
  "betterlite-streaming",
  "betterlite-test-ports",
  "betterlite-tokenizer",
  "betterlite-tracing",
- "betterlite-transcribe",
  "betterlite-vertex",
  "bytes",
  "caseless",
@@ -4911,6 +4919,63 @@ dependencies = [
  "rust_decimal",
  "secrecy",
  "serde_json",
+]
+
+[[package]]
+name = "betterlite-server-passthrough"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "betterlite-anthropic",
+ "betterlite-auth",
+ "betterlite-bedrock",
+ "betterlite-config",
+ "betterlite-core",
+ "betterlite-guardrails",
+ "betterlite-http",
+ "betterlite-logging",
+ "betterlite-models",
+ "betterlite-openai",
+ "betterlite-prompts",
+ "betterlite-provider",
+ "betterlite-redact",
+ "betterlite-streaming",
+ "betterlite-tokenizer",
+ "betterlite-transcribe",
+ "betterlite-vertex",
+ "bytes",
+ "chrono",
+ "encoding_rs",
+ "futures-util",
+ "http 1.5.0",
+ "indexmap 2.14.2",
+ "jiff",
+ "mutants",
+ "percent-encoding",
+ "rstest",
+ "rust_decimal",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "betterlite-server-passthrough-fuzz"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "betterlite-server-passthrough",
+ "libfuzzer-sys",
 ]
 
 [[package]]
