@@ -32,6 +32,7 @@ fi
 [[ -n "${runner}" ]] && lines="${runner}No test failed: the runner ran out of memory or was stopped. Heavy builds side by side cause this, and so does a test that grows without bound or never ends. Change code only if one of your task's tests can do that; otherwise report blocked and quote this line."
 # until betterlite-server is split (.development/decisions/2026-11-29-server-split.md) its lib test build can run the 16 GB runner out of memory; the job log cuts rustc's line before its exit status, so the kill shows whole only in the part's gate logs (mutants.log in run 46270222249, server-tests.log in run 46317281388)
 killed=""
+unkilled=""
 failed_jobs=$(gh run view "${run_id}" --json jobs -q '.jobs[] | select(.name != "gate" and .conclusion == "failure") | .name' 2> /dev/null)
 while IFS= read -r name; do
   [[ -n "${name}" ]] || continue
@@ -42,13 +43,19 @@ while IFS= read -r name; do
   crates=$(sort -u <<< "${crates}")
   crates=$(paste -s -d ' ' <<< "${crates}")
   if [[ -z "${crates}" ]]; then
-    killed=""
-    break
+    unkilled=1
+    continue
   fi
   killed+="${name} (${crates}), "
 done <<< "${failed_jobs}"
-[[ -n "${killed}" ]] && lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change. No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
+if [[ -n "${killed}" ]] && [[ -z "${unkilled}" ]]; then
+  lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change. No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
 ${lines}"
+# a part killed beside a real failure gets a fix round, and dispatch-flow reruns on the line above, so this one starts differently (B10232 round 7, 11-30)
+elif [[ -n "${killed}" ]]; then
+  lines="Out of memory, not this task's code: the CI runner killed the build of ${killed%, } with exit status 137, so the errors those parts show, such as a crate that could not compile, are not real. Change nothing for them and fix the other failures; the run after your push builds those parts again.
+${lines}"
+fi
 missed=$(find "${logs}" -path '*/mutants.out/missed.txt' -exec cat {} + 2> /dev/null)
 missed=$(sort -u <<< "${missed}")
 missed=$(head -n 40 <<< "${missed}")
