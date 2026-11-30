@@ -43,7 +43,14 @@ where
                 RagQueryError::Step { class } => {
                     dispatch(&DispatchInput::Mapped(class.clone()), call.redactor)
                 }
-                local => dispatch(
+                local @ (RagQueryError::NoQuery
+                | RagQueryError::MissingField(_)
+                | RagQueryError::Field { .. }
+                | RagQueryError::CostOverflow
+                | RagQueryError::Encode(_)
+                | RagQueryError::NullList { .. }
+                | RagQueryError::DuplicateArgument(_)
+                | RagQueryError::RerankIndex { .. }) => dispatch(
                     &DispatchInput::Raw(Box::new(local_exception(local, &model, &provider))),
                     call.redactor,
                 ),

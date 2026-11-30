@@ -150,17 +150,19 @@ fn declared<T>(
     match fields.get(name) {
         None => Ok(Declared::Absent),
         Some(Json::Null) => Ok(Declared::Null),
-        Some(value) => match read(value) {
-            Some(parsed) => Ok(Declared::Value(parsed)),
-            None => Err(RagQueryError::Field {
-                field: name,
-                expected,
-            }),
-        },
+        Some(value) => read(value).map_or_else(
+            || {
+                Err(RagQueryError::Field {
+                    field: name,
+                    expected,
+                })
+            },
+            |parsed| Ok(Declared::Value(parsed)),
+        ),
     }
 }
 
-fn bool_value(value: &Json) -> Option<bool> {
+const fn bool_value(value: &Json) -> Option<bool> {
     match value {
         Json::Bool(flag) => Some(*flag),
         Json::Null | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,

@@ -139,7 +139,7 @@ struct CompletionFake {
 
 #[async_trait]
 impl CallTarget for CompletionFake {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "acompletion"
     }
 

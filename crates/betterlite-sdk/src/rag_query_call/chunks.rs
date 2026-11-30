@@ -118,15 +118,12 @@ pub fn build_context_message(chunks: &[ContextChunk]) -> Json {
             }
             ContextChunk::Result {
                 text: Some(text), ..
-            } => {
+            }
+            | ContextChunk::Text(text) => {
                 content.push_str(text);
                 content.push_str("\n\n");
             }
             ContextChunk::Result { .. } => {}
-            ContextChunk::Text(text) => {
-                content.push_str(text);
-                content.push_str("\n\n");
-            }
         }
     }
     let mut message = JsonObject::new();

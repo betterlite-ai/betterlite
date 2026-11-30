@@ -31,6 +31,7 @@ const ANSWER: &str = r#"{"id":"chat-1","choices":[{"index":0,"finish_reason":"st
 const PRICED: &str = r#"{"id":"chat-1","_hidden_params":{"response_cost":1.0},"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}}]}"#;
 const LAST_MESSAGE: &str = r#"[{"role":"user","content":"what is this"}]"#;
 
+#[derive(Clone)]
 struct RecordedSearch {
     vector_store_id: String,
     query: String,
@@ -40,11 +41,13 @@ struct RecordedSearch {
     state: CallState,
 }
 
+#[derive(Clone)]
 struct RecordedCost {
     provider: String,
     model: Option<String>,
 }
 
+#[derive(Clone)]
 struct RecordedRerank {
     model: String,
     query: String,
@@ -53,15 +56,13 @@ struct RecordedRerank {
     state: CallState,
 }
 
+#[derive(Clone)]
 struct RecordedCompletion {
-    model: String,
     messages: Vec<Json>,
-    stream: bool,
-    extras: JsonObject,
     state: CallState,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Recordings {
     search: Option<RecordedSearch>,
     cost: Option<RecordedCost>,
@@ -215,45 +216,40 @@ impl QuerySteps for FakeSteps {
         model: Option<&str>,
         _response: &VectorStoreSearchResponse,
     ) -> Option<GenericCostResult> {
-        {
-            let mut recorded = lock(&self.recorded);
-            recorded.cost = Some(RecordedCost {
-                provider: provider.to_owned(),
-                model: model.map(str::to_owned),
-            });
-        }
+        let mut recorded = lock(&self.recorded);
+        recorded.cost = Some(RecordedCost {
+            provider: provider.to_owned(),
+            model: model.map(str::to_owned),
+        });
+        drop(recorded);
         self.cost
     }
 
     async fn rerank(
         &self,
-        session: &CallContext<'_, (), ()>,
-        request: &RerankStepCall<'_>,
+        context: &CallContext<'_, (), ()>,
+        call: &RerankStepCall<'_>,
     ) -> Result<RerankResponse, RagQueryError> {
-        {
-            let mut recorded = lock(&self.recorded);
-            recorded.rerank = Some(RecordedRerank {
-                model: request.model.to_owned(),
-                query: request.query.to_owned(),
-                documents: request.documents.clone(),
-                top_n: request.top_n,
-                state: *session.view().state,
-            });
-        }
+        let mut recorded = lock(&self.recorded);
+        recorded.rerank = Some(RecordedRerank {
+            model: call.model.to_owned(),
+            query: call.query.to_owned(),
+            documents: call.documents.clone(),
+            top_n: call.top_n,
+            state: *context.view().state,
+        });
+        drop(recorded);
         Ok(self.rerank.clone())
     }
 
     async fn complete(
         &self,
-        scope: &CallContext<'_, (), ()>,
-        step: &CompletionStepCall<'_>,
+        context: &CallContext<'_, (), ()>,
+        call: &CompletionStepCall<'_>,
     ) -> Result<QueryAnswer, RagQueryError> {
         lock(&self.recorded).complete = Some(RecordedCompletion {
-            model: step.model.to_owned(),
-            messages: step.messages.to_vec(),
-            stream: step.stream,
-            extras: step.extras.clone(),
-            state: *scope.view().state,
+            messages: call.messages.to_vec(),
+            state: *context.view().state,
         });
         let Some(answer) = lock(&self.answer).take() else {
             panic!("the script keeps one answer");
@@ -301,7 +297,7 @@ async fn query_without_a_message_list_is_a_field_error() {
 async fn search_defaults_top_k_and_provider_when_absent() {
     let scripted = steps(ANSWER);
     run(&scripted, request(LAST_MESSAGE)).await;
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     let searched = recorded.search.as_ref().expect("the pipeline searched");
     assert_eq!(searched.max_num_results, Some(10));
     assert_eq!(searched.custom_llm_provider.as_deref(), Some("openai"));
@@ -314,7 +310,7 @@ async fn search_passes_explicit_null_top_k_and_provider() {
     request.retrieval_config =
         object(r#"{"vector_store_id":"vs","top_k":null,"custom_llm_provider":null}"#);
     run(&scripted, request).await;
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     let searched = recorded.search.as_ref().expect("the pipeline searched");
     assert_eq!(searched.max_num_results, None);
     assert_eq!(searched.custom_llm_provider, None);
@@ -327,7 +323,7 @@ async fn search_uses_the_configured_top_k_and_provider() {
     request.retrieval_config =
         object(r#"{"vector_store_id":"store-9","top_k":3,"custom_llm_provider":"bedrock"}"#);
     run(&scripted, request).await;
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     let searched = recorded.search.as_ref().expect("the pipeline searched");
     assert_eq!(searched.vector_store_id, "store-9");
     assert_eq!(searched.query, "what is this");
@@ -343,7 +339,7 @@ async fn search_forwards_the_merged_params() {
     request.extras = object(r#"{"temperature":0.5}"#);
     request.vector_store_params = Some(object(r#"{"api_key":"secret","query":"other"}"#));
     run(&scripted, request).await;
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     let searched = recorded.search.as_ref().expect("the pipeline searched");
     let expected: SearchParams = SearchParams {
         fields: serde_json::from_str(
@@ -386,42 +382,36 @@ async fn cost_uses_the_provider_as_model_only_with_a_slash() {
     slashed_request.retrieval_config =
         object(r#"{"vector_store_id":"vs","custom_llm_provider":"openai/gpt-4o"}"#);
     run(&slashed, slashed_request).await;
-    {
-        let slashed_recorded = lock(&slashed.recorded);
-        let slashed_cost = slashed_recorded
-            .cost
-            .as_ref()
-            .expect("the pipeline priced the search");
-        assert_eq!(slashed_cost.provider, "openai/gpt-4o");
-        assert_eq!(slashed_cost.model.as_deref(), Some("openai/gpt-4o"));
-    }
+    let slashed_recorded = lock(&slashed.recorded).clone();
+    let slashed_cost = slashed_recorded
+        .cost
+        .as_ref()
+        .expect("the pipeline priced the search");
+    assert_eq!(slashed_cost.provider, "openai/gpt-4o");
+    assert_eq!(slashed_cost.model.as_deref(), Some("openai/gpt-4o"));
 
     let plain = steps(PRICED);
     let mut plain_request = request(LAST_MESSAGE);
     plain_request.retrieval_config =
         object(r#"{"vector_store_id":"vs","custom_llm_provider":"openai"}"#);
     run(&plain, plain_request).await;
-    {
-        let plain_recorded = lock(&plain.recorded);
-        let plain_cost = plain_recorded
-            .cost
-            .as_ref()
-            .expect("the pipeline priced the search");
-        assert_eq!(plain_cost.provider, "openai");
-        assert_eq!(plain_cost.model, None);
-    }
+    let plain_recorded = lock(&plain.recorded).clone();
+    let plain_cost = plain_recorded
+        .cost
+        .as_ref()
+        .expect("the pipeline priced the search");
+    assert_eq!(plain_cost.provider, "openai");
+    assert_eq!(plain_cost.model, None);
 
     let defaulted = steps(PRICED);
     run(&defaulted, request(LAST_MESSAGE)).await;
-    {
-        let defaulted_recorded = lock(&defaulted.recorded);
-        let defaulted_cost = defaulted_recorded
-            .cost
-            .as_ref()
-            .expect("the pipeline priced the search");
-        assert_eq!(defaulted_cost.provider, "openai");
-        assert_eq!(defaulted_cost.model, None);
-    }
+    let defaulted_recorded = lock(&defaulted.recorded).clone();
+    let defaulted_cost = defaulted_recorded
+        .cost
+        .as_ref()
+        .expect("the pipeline priced the search");
+    assert_eq!(defaulted_cost.provider, "openai");
+    assert_eq!(defaulted_cost.model, None);
 }
 
 #[tokio::test]
@@ -430,7 +420,7 @@ async fn rerank_runs_when_enabled_with_documents() {
     let mut request = request(LAST_MESSAGE);
     request.rerank = Some(object(r#"{"enabled":true,"model":"rerank-1"}"#));
     run(&scripted, request).await;
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     let reranked = recorded.rerank.as_ref().expect("the pipeline reranked");
     assert_eq!(reranked.model, "rerank-1");
     assert_eq!(reranked.query, "what is this");
@@ -447,7 +437,7 @@ async fn rerank_uses_the_configured_top_n() {
     let mut request = request(LAST_MESSAGE);
     request.rerank = Some(object(r#"{"enabled":true,"model":"rerank-1","top_n":2}"#));
     run(&scripted, request).await;
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     let reranked = recorded.rerank.as_ref().expect("the pipeline reranked");
     assert_eq!(reranked.top_n, Some(2));
 }
@@ -460,7 +450,7 @@ async fn rerank_keeps_an_explicit_null_top_n() {
         r#"{"enabled":true,"model":"rerank-1","top_n":null}"#,
     ));
     run(&scripted, request).await;
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     let reranked = recorded.rerank.as_ref().expect("the pipeline reranked");
     assert_eq!(reranked.top_n, None);
 }
@@ -678,7 +668,7 @@ async fn internal_sub_calls_share_one_suppressed_child_context() {
     run_query(&scripted, &root, request)
         .await
         .expect("the pipeline succeeds");
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     let searched = recorded
         .search
         .as_ref()

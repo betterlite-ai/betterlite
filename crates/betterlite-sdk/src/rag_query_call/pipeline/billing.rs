@@ -102,10 +102,10 @@ fn fold_response_cost(fields: &mut JsonObject, cost: Decimal) -> Result<(), RagQ
 }
 
 pub(super) fn rerank_cost(response: &RerankResponse) -> Result<Decimal, RagQueryError> {
-    match response.hidden_params.get(RESPONSE_COST_KEY) {
-        None => Ok(Decimal::ZERO),
-        Some(cost) => decimal_cost(cost),
-    }
+    response
+        .hidden_params
+        .get(RESPONSE_COST_KEY)
+        .map_or(Ok(Decimal::ZERO), decimal_cost)
 }
 
 fn decimal_cost(value: &Json) -> Result<Decimal, RagQueryError> {

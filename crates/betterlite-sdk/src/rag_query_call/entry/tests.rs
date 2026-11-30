@@ -101,10 +101,8 @@ impl QuerySteps for SearchOnly {
         _context: &CallContext<'_, (), ()>,
         _call: &SearchStepCall<'_>,
     ) -> Result<VectorStoreSearchResponse, RagQueryError> {
-        match lock(&self.failure).take() {
-            Some(error) => Err(error),
-            None => Ok(self.response.clone()),
-        }
+        let failure = lock(&self.failure).take();
+        failure.map_or_else(|| Ok(self.response.clone()), Err)
     }
 
     fn search_cost(
