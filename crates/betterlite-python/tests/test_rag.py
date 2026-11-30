@@ -243,6 +243,8 @@ def test_ingest_file_calls() -> None:
 
 
 def test_ingest_provider_calls() -> None:
+    for provider in ("openai", "bedrock", "gemini", "s3_vectors", "vertex_ai"):
+        assert get_ingestion_class(provider) == provider
     with fake_session() as fake:
         _ = ingest(ingest_options={})
         assert fake.entries == ["aingest"]
@@ -351,7 +353,8 @@ def test_utils_unsupported() -> None:
 
 def test_utils_provider_calls() -> None:
     # betterlite answers the provider name where LiteLLM answers its ingestion class
-    assert get_rag_ingestion_class("bedrock") == "bedrock"
+    for provider in ("openai", "bedrock", "vertex_ai"):
+        assert get_rag_ingestion_class(provider) == provider
     assert get_rag_transformation_class("vertex_ai") == "vertex_ai"
     assert get_rag_transformation_class("openai") is None
     assert REFERENCE_UTILS.get_rag_transformation_class("openai") is None
