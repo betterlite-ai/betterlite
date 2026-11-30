@@ -54,7 +54,7 @@ description: >-
   The failure path must work with an empty FailureContext (no URL, body, kwargs or logging object).
 scope:
   paths:
-    - "crates/betterlite-server/src/pass_through_logging/success_completion/exchange.rs"
+    - "crates/betterlite-server-passthrough/src/pass_through_logging/success_completion/exchange.rs"
     - "crates/betterlite-server/src/pass_through_lifecycle/request_prep/errors.rs"
     - "crates/betterlite-server/src/pass_through_lifecycle/request_prep/**"
     - crates/betterlite-server/src/pass_through_lifecycle/handler.rs
@@ -147,5 +147,5 @@ pitfalls:
   - "The failure path needs the LiteLLM call id, and prepare may have failed before the logging object existed. Use the FailureContext fields, never unwrap."
 review_level: security
 budget:
-  max_changed_lines: 1600
+  max_changed_lines: 1750
   max_new_expects: 0
