@@ -27,15 +27,15 @@ async fn validation_order() {
         other => panic!("expected the duration guard first, got {other:?}"),
     }
     harness.effects.log.lock().expect("log").clear();
-    let error = failure(
+    let throttle_error = failure(
         harness
             .create(r#"{"throttle_on_budget_exceeded": true}"#)
             .await,
     );
-    let (status, detail) = error.failure().expect("an HTTP failure");
-    assert_eq!(status, 403);
+    let (throttle_status, throttle_detail) = throttle_error.failure().expect("an HTTP failure");
+    assert_eq!(throttle_status, 403);
     assert_eq!(
-        detail,
+        throttle_detail,
         error_detail("Only proxy admins can enable throttle_on_budget_exceeded on a key.")
     );
 }
@@ -155,6 +155,42 @@ async fn custom_policy_before_writes() {
     );
     assert!(harness.effects.budgets.lock().expect("budgets").is_empty());
     assert!(harness.effects.inputs.lock().expect("inputs").is_empty());
+}
+
+#[tokio::test]
+async fn guardrail_opt_out() {
+    let harness = Harness::default();
+    let error = failure(
+        harness
+            .create(r#"{"disable_global_guardrails": true}"#)
+            .await,
+    );
+    let (status, detail) = error.failure().expect("an HTTP failure");
+    assert_eq!(status, 403);
+    assert_eq!(
+        detail,
+        error_detail("Only proxy admins can set `disable_global_guardrails` on a key.")
+    );
+
+    let flagged = Harness::default();
+    let flagged_error = failure(
+        flagged
+            .create(r#"{"metadata": {"disable_global_guardrails": true}}"#)
+            .await,
+    );
+    let (flagged_status, flagged_detail) = flagged_error.failure().expect("an HTTP failure");
+    assert_eq!(flagged_status, 403);
+    assert_eq!(
+        flagged_detail,
+        error_detail("Only proxy admins can set `disable_global_guardrails` on a key.")
+    );
+
+    let mut admin = Harness::default();
+    admin.principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"caller","auth_method":"api_key","roles":["platform_admin"]}"#,
+    )
+    .expect("an admin principal");
+    created(admin.create(r#"{"disable_global_guardrails": true}"#).await);
 }
 
 #[tokio::test]

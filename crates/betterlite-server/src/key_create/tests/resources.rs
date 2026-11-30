@@ -72,11 +72,11 @@ async fn budget_tier_schedule() {
     );
     assert_eq!(budgets[0].created_by.as_deref(), Some("caller"));
 
-    let harness = Harness::default();
-    created(harness.create(r#"{"budget_id": "tier-1"}"#).await);
-    let input = harness.input();
-    assert_eq!(input.budget_id.as_deref(), Some("tier-1"));
-    assert_eq!(input.key_budget_duration, None);
+    let requested = Harness::default();
+    created(requested.create(r#"{"budget_id": "tier-1"}"#).await);
+    let requested_input = requested.input();
+    assert_eq!(requested_input.budget_id.as_deref(), Some("tier-1"));
+    assert_eq!(requested_input.key_budget_duration, None);
 }
 
 #[tokio::test]
@@ -139,13 +139,13 @@ async fn default_object_grants() {
         None
     );
 
-    let harness = Harness::default();
+    let caller_grants = Harness::default();
     created(
-        harness
+        caller_grants
             .create(r#"{"object_permission": {"mcp_access_groups": ["mine"]}}"#)
             .await,
     );
-    let seen = harness
+    let seen = caller_grants
         .effects
         .resource_permission
         .lock()
@@ -157,7 +157,7 @@ async fn default_object_grants() {
         JsonData::Array(vec![JsonData::String("mine".to_owned())]),
     )]);
     assert_eq!(seen, JsonData::Object(expected.clone()));
-    assert_eq!(harness.input().object_permission, Some(expected));
+    assert_eq!(caller_grants.input().object_permission, Some(expected));
 }
 
 #[tokio::test]

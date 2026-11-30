@@ -58,6 +58,50 @@ async fn configured_defaults() {
 }
 
 #[tokio::test]
+async fn explicit_values_beat_defaults() {
+    let mut harness = Harness::default();
+    harness.defaults = DefaultKeyGenerateParams {
+        max_budget: Some(Decimal::new(10, 0)),
+        user_id: Some("default-user".to_owned()),
+        team_id: Some("default-team".to_owned()),
+        max_parallel_requests: Some(2),
+        tpm_limit: Some(3),
+        rpm_limit: Some(4),
+        budget_duration: Some("1d".to_owned()),
+        duration: Some("2d".to_owned()),
+        models: Some(vec![JsonData::String("default-model".to_owned())]),
+        metadata: Some(BTreeMap::from([(
+            "default-key".to_owned(),
+            JsonData::String("default-value".to_owned()),
+        )])),
+        object_permission: None,
+    };
+    created(
+        harness
+            .create(
+                r#"{"max_budget": 20, "user_id": "explicit-user", "team_id": "explicit-team", "max_parallel_requests": 9, "tpm_limit": 10, "rpm_limit": 11, "budget_duration": "5d", "duration": "3d", "models": ["explicit-model"], "metadata": {"own": "value"}}"#,
+            )
+            .await,
+    );
+    let input = harness.input();
+    assert_eq!(input.key_max_budget, Some(Decimal::new(20, 0)));
+    assert_eq!(input.user_id.as_deref(), Some("explicit-user"));
+    assert_eq!(input.team_id.as_deref(), Some("explicit-team"));
+    assert_eq!(input.max_parallel_requests, Some(9));
+    assert_eq!(input.tpm_limit, Some(10));
+    assert_eq!(input.rpm_limit, Some(11));
+    assert_eq!(input.key_budget_duration.as_deref(), Some("5d"));
+    assert_eq!(input.duration.as_deref(), Some("3d"));
+    assert_eq!(input.models, vec!["explicit-model".to_owned()]);
+    let metadata = input.metadata.0.as_ref().expect("metadata");
+    assert_eq!(
+        metadata.get("own"),
+        Some(&JsonData::String("value".to_owned()))
+    );
+    assert!(!metadata.contains_key("default-key"));
+}
+
+#[tokio::test]
 async fn empty_models_default() {
     let mut harness = Harness::default();
     harness.defaults = DefaultKeyGenerateParams {

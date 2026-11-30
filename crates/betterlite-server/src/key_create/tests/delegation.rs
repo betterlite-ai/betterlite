@@ -70,15 +70,15 @@ async fn delegation_ceiling_order() {
     );
 
     let mut teamed = Harness::default();
-    let mut caller = caller_with_role(None);
-    caller.is_session_token = true;
-    teamed.caller = caller;
+    let mut teamed_caller = caller_with_role(None);
+    teamed_caller.is_session_token = true;
+    teamed.caller = teamed_caller;
     teamed.team = Some(team(r#"{"team_id": "team-y", "max_budget": 7}"#));
-    let error = failure(teamed.create(r#"{"max_budget": 8}"#).await);
-    let (status, detail) = error.failure().expect("an HTTP failure");
-    assert_eq!(status, 400);
+    let teamed_error = failure(teamed.create(r#"{"max_budget": 8}"#).await);
+    let (teamed_status, teamed_detail) = teamed_error.failure().expect("an HTTP failure");
+    assert_eq!(teamed_status, 400);
     assert_eq!(
-        detail,
+        teamed_detail,
         error_detail("max_budget (8.0) cannot exceed the caller's own max_budget (7.0).")
     );
 }
@@ -99,6 +99,61 @@ async fn delegated_budget_over() {
     assert_eq!(harness.effects.steps().len(), 3);
     created(harness.create(r#"{"max_budget": 5}"#).await);
     assert_eq!(harness.input().key_max_budget, Some(Decimal::new(5, 0)));
+}
+
+#[tokio::test]
+async fn budget_window_ceiling() {
+    let mut harness = Harness::default();
+    let mut caller = caller_with_role(None);
+    caller.max_budget = Some(Decimal::new(5, 0));
+    harness.caller = caller;
+    let error = failure(
+        harness
+            .create(r#"{"budget_limits": [{"budget_duration": "1d", "max_budget": 6}]}"#)
+            .await,
+    );
+    let (status, detail) = error.failure().expect("an HTTP failure");
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail,
+        error_detail(
+            "budget_limits entry max_budget (6) cannot exceed the caller's own max_budget (5)."
+        )
+    );
+
+    let mut at_ceiling = Harness::default();
+    let mut ceiling_caller = caller_with_role(None);
+    ceiling_caller.max_budget = Some(Decimal::new(5, 0));
+    at_ceiling.caller = ceiling_caller;
+    created(
+        at_ceiling
+            .create(r#"{"budget_limits": [{"budget_duration": "1d", "max_budget": 5}]}"#)
+            .await,
+    );
+}
+
+#[tokio::test]
+async fn permission_delegation() {
+    let mut harness = Harness::default();
+    harness.caller = caller_with_role(None);
+    let error = failure(
+        harness
+            .create(r#"{"permissions": {"mcp_servers": ["m"]}}"#)
+            .await,
+    );
+    let (status, detail) = error.failure().expect("an HTTP failure");
+    assert_eq!(status, 403);
+    assert_eq!(
+        detail,
+        error_detail("Only proxy admins can set `permissions`.")
+    );
+
+    let admin = Harness::default();
+    created(
+        admin
+            .create(r#"{"permissions": {"mcp_servers": ["m"]}}"#)
+            .await,
+    );
 }
 
 #[tokio::test]

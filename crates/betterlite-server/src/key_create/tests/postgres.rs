@@ -118,11 +118,11 @@ async fn postgres_failure_effects() {
     assert!(database.budget_row(&budget_id).await.is_some());
 
     // a duplicate alias rejection leaves the permission row the create already wrote
-    let mut fields = permission_fields(JsonData::Object(BTreeMap::new()));
-    set_object_permission(&mut fields, Some(client), &[])
+    let mut alias_fields = permission_fields(JsonData::Object(BTreeMap::new()));
+    set_object_permission(&mut alias_fields, Some(client), &[])
         .await
         .expect("the permission insert");
-    let permission_id = match fields.get("object_permission_id") {
+    let permission_id = match alias_fields.get("object_permission_id") {
         Some(JsonData::String(id)) => id.clone(),
         other => panic!("expected a permission id, got {other:?}"),
     };
@@ -149,10 +149,10 @@ async fn postgres_failure_effects() {
         "spend".to_owned(),
         JsonData::Number(serde_json::Number::from(1_i64)),
     )]);
-    let failed = GenerateKeyResponse::read(&TypedValue {
+    let decode_failed = GenerateKeyResponse::read(&TypedValue {
         json: JsonData::Object(row),
     });
-    assert!(failed.is_err());
+    assert!(decode_failed.is_err());
     assert_eq!(database.key_count("kept-token").await, 1);
     database.close().await;
 }
