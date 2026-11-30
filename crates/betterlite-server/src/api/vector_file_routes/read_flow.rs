@@ -43,7 +43,7 @@ where
 {
     let (mut data, original) = match resolve_read(state, &request).await {
         Ok(resolved) => resolved,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let body = RequestBody::new();
     let facts = request_facts(request.parts, &body);
@@ -74,11 +74,11 @@ where
     }
 }
 
-// the store check, the managed-id routing and the store overlay, in the order the proxy runs them
+// the store check, the managed-id routing and the store overlay in proxy order; the refusal is boxed because a Response dwarfs the data
 async fn resolve_read<Catalog, Grants>(
     state: &VectorFileRoutesState<Catalog, Grants>,
     request: &ReadRequest<'_>,
-) -> Result<(JsonObject, Option<String>), Response>
+) -> Result<(JsonObject, Option<String>), Box<Response>>
 where
     Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
@@ -90,7 +90,7 @@ where
     {
         Ok(found) => found,
         // B10014's store failure: both resolution arms answer 500, the policy keeps its own status and detail
-        Err(error) => return Err(detail_response(error.status(), &error.detail())),
+        Err(error) => return Err(Box::new(detail_response(error.status(), &error.detail()))),
     };
     let body = RequestBody::new();
     let facts = request_facts(request.parts, &body);
@@ -104,7 +104,7 @@ where
     .await
     {
         Ok(found) => found,
-        Err(error) => return Err(resolution_response(&error)),
+        Err(error) => return Err(Box::new(resolution_response(&error))),
     };
     let deps = StoreDeps {
         managed_store: store.as_ref().map(|found| &found.0),
@@ -113,7 +113,7 @@ where
     };
     // the overlay's only failures are unreadable records, which the proxy answers as an unhandled 500
     if apply_store_overlay(&mut data, request.vector_store_id, &deps).is_err() {
-        return Err(internal_error());
+        return Err(Box::new(internal_error()));
     }
     Ok((data, original))
 }
