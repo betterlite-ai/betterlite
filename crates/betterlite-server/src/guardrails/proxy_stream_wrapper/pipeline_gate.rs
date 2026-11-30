@@ -44,7 +44,7 @@ where
 
 // _pipeline_gated_stream: buffer the whole stream, run every post_call pipeline over it, then release or stop
 pub fn gate_with_pipelines<'stream, T, R>(
-    source: ItemStream<'stream>,
+    mut source: ItemStream<'stream>,
     params: GateParams<'stream, T, R>,
 ) -> ItemStream<'stream>
 where
@@ -52,7 +52,6 @@ where
     R: PipelineRunner<T> + 'stream,
 {
     Box::pin(async_stream::stream! {
-        let mut source = source;
         let mut buffered: Vec<StreamItem> = Vec::new();
         while let Some(next) = source.next().await {
             match next {

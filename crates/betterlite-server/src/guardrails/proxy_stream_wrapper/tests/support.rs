@@ -36,8 +36,8 @@ use crate::guardrails::pipeline_executor::executor::ExecuteSteps;
 use crate::guardrails::proxy_stream_wrapper::chain::ProxyStreamWrapper;
 use crate::guardrails::proxy_stream_wrapper::enrichment::{UpstreamBoundary, enrich_stream};
 use crate::guardrails::proxy_stream_wrapper::env::{
-    CallbackSet, GuardrailFacts, HookStream, ItemStream, IteratorEntry, PipelineRunner,
-    PipelineSource, PipelineStop, SharedRequestData, StreamingCallback,
+    CallbackSet, GuardrailFacts, HookStream, ItemStream, IteratorCall, IteratorEntry,
+    PipelineRunner, PipelineSource, PipelineStop, SharedRequestData, StreamingCallback,
 };
 use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, UpstreamError};
 use crate::guardrails::proxy_stream_wrapper::pipeline_gate::{GateParams, gate_with_pipelines};
@@ -418,17 +418,11 @@ impl StreamingCallback for FakeCallback {
     fn iterator_hook<'stream>(
         &'stream self,
         source: ItemStream<'stream>,
-        _user_api_key_dict: &'stream UserApiKey,
-        request_data: &'stream mut RequestData,
-        kind: IteratorKind,
-        buffer_until_moderated_default: bool,
+        call: IteratorCall<'stream>,
     ) -> HookStream<'stream> {
-        match kind {
-            IteratorKind::Override => self.record_call(false, None, request_data),
-            IteratorKind::ApplyGuardrail => {
-                self.record_call(true, Some(buffer_until_moderated_default), request_data);
-            }
-        }
+        let unified = matches!(call.kind, IteratorKind::ApplyGuardrail);
+        let buffer = unified.then_some(call.buffer_until_moderated_default);
+        self.record_call(unified, buffer, call.request_data);
         self.hook(source)
     }
 }
@@ -448,7 +442,7 @@ impl CallbackSet for FakeCallbacks {
         self.entries
             .iter()
             .map(|(callback, kind)| {
-                let callback: Arc<dyn StreamingCallback> = Arc::clone(callback);
+                let callback: Arc<dyn StreamingCallback> = Arc::<FakeCallback>::clone(callback);
                 IteratorEntry {
                     callback,
                     kind: *kind,
@@ -764,8 +758,13 @@ pub(crate) async fn enrich(
     let mut data = RequestData::new();
     let api_key = UserApiKey::new();
     let upstream = boundary.wrap(Box::pin(stream::iter(incoming)));
-    let hooked =
-        callback.iterator_hook(upstream, &api_key, &mut data, IteratorKind::Override, false);
+    let call = IteratorCall {
+        user_api_key_dict: &api_key,
+        request_data: &mut data,
+        kind: IteratorKind::Override,
+        buffer_until_moderated_default: false,
+    };
+    let hooked = callback.iterator_hook(upstream, call);
     let items = enrich_stream(
         callback,
         hooked,
@@ -920,10 +919,10 @@ impl Harness {
         self
     }
 
-    pub(crate) fn wrapper<'a>(
-        &'a self,
-        route: Option<&'a str>,
-    ) -> ProxyStreamWrapper<'a, FakeTranslation, FakeRunner> {
+    pub(crate) fn wrapper<'harness>(
+        &'harness self,
+        route: Option<&'harness str>,
+    ) -> ProxyStreamWrapper<'harness, FakeTranslation, FakeRunner> {
         ProxyStreamWrapper {
             callbacks: &self.callbacks,
             pipelines: &self.pipelines,

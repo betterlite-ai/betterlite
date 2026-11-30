@@ -1,7 +1,9 @@
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::RouteCatalog;
 
-use super::env::{FactFlag, GuardrailFacts, IteratorKind};
+use crate::guardrails::callback_caps::caps::IteratorKind;
+
+use super::env::{FactFlag, GuardrailFacts};
 
 // The class attributes _callback_capabilities reads before it appends an iterator override
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

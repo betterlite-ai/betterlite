@@ -17,33 +17,15 @@ pub enum GuardMode {
     Silent,
 }
 
-pub fn guarded<'stream>(
-    inner: ItemStream<'stream>,
-    mode: GuardMode,
-    logging: Option<&'stream dyn ParkedStreamLogging>,
-    request_data: &'stream mut RequestData,
-    shared: Option<SharedRequestData>,
-) -> GuardedStream<'stream> {
-    GuardedStream {
-        inner: Some(inner),
-        served: Vec::new(),
-        mode,
-        finished: false,
-        logging,
-        request_data,
-        shared,
-    }
-}
-
 // The items on their way to the client, with the served-output record and the deferred logging around them
 pub struct GuardedStream<'stream> {
-    inner: Option<ItemStream<'stream>>,
-    served: Vec<StreamItem>,
-    mode: GuardMode,
-    finished: bool,
-    logging: Option<&'stream dyn ParkedStreamLogging>,
-    request_data: &'stream mut RequestData,
-    shared: Option<SharedRequestData>,
+    pub(crate) inner: Option<ItemStream<'stream>>,
+    pub(crate) served: Vec<StreamItem>,
+    pub(crate) mode: GuardMode,
+    pub(crate) finished: bool,
+    pub(crate) logging: Option<&'stream dyn ParkedStreamLogging>,
+    pub(crate) request_data: &'stream mut RequestData,
+    pub(crate) shared: Option<SharedRequestData>,
 }
 
 impl GuardedStream<'_> {

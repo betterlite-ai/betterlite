@@ -12,14 +12,15 @@ use betterlite_guardrails::unified_dispatch::registry::{
 use betterlite_policy::response_retrieval::PolicyPipelines;
 use futures_util::{Stream, StreamExt as _, stream};
 
+use crate::guardrails::callback_caps::caps::IteratorKind;
 use crate::guardrails::pipeline_executor::step::PipelineTranslation;
 use crate::guardrails::proxy_stream_wrapper::enrichment::{UpstreamBoundary, enrich_stream};
 use crate::guardrails::proxy_stream_wrapper::env::{
-    CallbackSet, ItemStream, IteratorEntry, IteratorKind, PipelineRunner, PipelineSource,
+    CallbackSet, ItemStream, IteratorCall, IteratorEntry, PipelineRunner, PipelineSource,
     SharedRequestData, StageRequestData, StreamingCallback,
 };
 use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, UpstreamError};
-use crate::guardrails::proxy_stream_wrapper::guarded::{GuardMode, guarded};
+use crate::guardrails::proxy_stream_wrapper::guarded::{GuardMode, GuardedStream};
 use crate::guardrails::proxy_stream_wrapper::kind::{effective_kind, stream_requires_translation};
 use crate::guardrails::proxy_stream_wrapper::pipeline_gate::{GateParams, gate_with_pipelines};
 use crate::guardrails::proxy_stream_wrapper::serve_log::ParkedStreamLogging;
@@ -61,45 +62,71 @@ where
             .pipelines
             .streamable_post_call_pipelines(&*request_data, user_api_key_dict);
         if overrides.is_empty() && pipelines.is_empty() {
-            return guarded(
-                upstream_items(response),
-                GuardMode::Passthrough,
-                self.logging,
+            return GuardedStream {
+                inner: Some(upstream_items(response)),
+                served: Vec::new(),
+                mode: GuardMode::Passthrough,
+                finished: false,
+                logging: self.logging,
                 request_data,
-                None,
-            );
+                shared: None,
+            };
         }
-        self.pipelines.merge_model_level_guardrails(request_data);
-        let plans = match self.plans(overrides, &pipelines, &*request_data) {
+        self.chain_guarded(WrapParams {
+            response,
+            user_api_key_dict,
+            request_data,
+            overrides,
+            pipelines,
+        })
+    }
+
+    // Every override wraps the previous stream, then the pipeline gate runs over the result
+    fn chain_guarded<'stream, S>(
+        &'stream self,
+        params: WrapParams<'stream, S>,
+    ) -> GuardedStream<'stream>
+    where
+        S: Stream<Item = Result<StreamItem, UpstreamError>> + Send + 'stream,
+        T: 'stream,
+        R: 'stream,
+    {
+        self.pipelines
+            .merge_model_level_guardrails(params.request_data);
+        let plans = match self.plans(params.overrides, &params.pipelines, &*params.request_data) {
             Ok(plans) => plans,
             Err(error) => {
-                return guarded(
-                    Box::pin(stream::iter([Err(error)])),
-                    GuardMode::Silent,
-                    self.logging,
-                    request_data,
-                    None,
-                );
+                return GuardedStream {
+                    inner: Some(Box::pin(stream::iter([Err(error)]))),
+                    served: Vec::new(),
+                    mode: GuardMode::Silent,
+                    finished: false,
+                    logging: self.logging,
+                    request_data: params.request_data,
+                    shared: None,
+                };
             }
         };
-        let shared = SharedRequestData(Arc::new(Mutex::new(mem::take(request_data))));
-        let mut current = upstream_items(response);
+        let shared = SharedRequestData(Arc::new(Mutex::new(mem::take(params.request_data))));
+        let mut current = upstream_items(params.response);
         for plan in plans {
             current = stage(
                 current,
                 plan,
-                user_api_key_dict,
+                params.user_api_key_dict,
                 SharedRequestData::clone(&shared),
             );
         }
-        let gated_stream = self.gate(current, pipelines, &shared);
-        guarded(
-            gated_stream,
-            GuardMode::Guarded,
-            self.logging,
-            request_data,
-            Some(shared),
-        )
+        let gated_stream = self.gate(current, params.pipelines, &shared);
+        GuardedStream {
+            inner: Some(gated_stream),
+            served: Vec::new(),
+            mode: GuardMode::Guarded,
+            finished: false,
+            logging: self.logging,
+            request_data: params.request_data,
+            shared: Some(shared),
+        }
     }
 
     // The kind choice for every override, with the route test and the pipeline-gated names around it
@@ -145,6 +172,15 @@ where
             },
         )
     }
+}
+
+// What one request's wrapped chain needs; one value keeps the call under the argument limit
+pub struct WrapParams<'stream, S> {
+    pub response: S,
+    pub user_api_key_dict: &'stream UserApiKey,
+    pub request_data: &'stream mut RequestData,
+    pub overrides: Vec<IteratorEntry>,
+    pub pipelines: PolicyPipelines,
 }
 
 // One callback's hook and the kind it runs as
@@ -215,13 +251,15 @@ fn stage<'stream>(
         {
             let boundary = UpstreamBoundary::default();
             let upstream = boundary.wrap(source);
-            let callback: &dyn StreamingCallback = &plan.callback;
+            let callback: &dyn StreamingCallback = plan.callback.as_ref();
             let hooked = callback.iterator_hook(
                 upstream,
-                user_api_key_dict,
-                &mut data.current,
-                plan.kind,
-                plan.buffer_until_moderated_default,
+                IteratorCall {
+                    user_api_key_dict,
+                    request_data: &mut data.current,
+                    kind: plan.kind,
+                    buffer_until_moderated_default: plan.buffer_until_moderated_default,
+                },
             );
             let mut enriched =
                 enrich_stream(callback, hooked, &boundary, SharedRequestData::clone(&shared));
@@ -238,8 +276,9 @@ where
     S: Stream<Item = Result<StreamItem, UpstreamError>> + Send + 'stream,
 {
     Box::pin(async_stream::stream! {
-        let mut response = response;
-        while let Some(item) = response.next().await {
+        // S is any stream, so the generator must pin it before polling
+        let mut pinned = Box::pin(response);
+        while let Some(item) = pinned.next().await {
             yield item.map_err(StreamWrapError::from);
         }
     })

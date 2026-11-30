@@ -51,14 +51,6 @@ pub struct StreamWrapError {
 }
 
 impl StreamWrapError {
-    #[must_use]
-    pub fn new(failure: StreamWrapFailure) -> Self {
-        Self {
-            failure,
-            identity: Arc::new(()),
-        }
-    }
-
     // LiteLLM's isinstance(error, _PROXY_ONLY_LLM_API_ERRORS): HTTPException, ProxyException or GuardrailRaisedException
     #[must_use]
     pub const fn is_proxy_only(&self) -> bool {
@@ -99,43 +91,64 @@ impl fmt::Debug for StreamWrapError {
 
 impl From<UpstreamError> for StreamWrapError {
     fn from(source: UpstreamError) -> Self {
-        Self::new(StreamWrapFailure::Upstream(source))
+        Self {
+            failure: StreamWrapFailure::Upstream(source),
+            identity: Arc::new(()),
+        }
     }
 }
 
 impl From<ProxyHookError> for StreamWrapError {
     fn from(source: ProxyHookError) -> Self {
-        Self::new(StreamWrapFailure::Proxy(source))
+        Self {
+            failure: StreamWrapFailure::Proxy(source),
+            identity: Arc::new(()),
+        }
     }
 }
 
 impl From<GuardrailFailure> for StreamWrapError {
     fn from(source: GuardrailFailure) -> Self {
-        Self::new(StreamWrapFailure::Guardrail(source))
+        Self {
+            failure: StreamWrapFailure::Guardrail(source),
+            identity: Arc::new(()),
+        }
     }
 }
 
 impl From<InvalidFlag> for StreamWrapError {
     fn from(source: InvalidFlag) -> Self {
-        Self::new(StreamWrapFailure::InvalidFlag(source))
+        Self {
+            failure: StreamWrapFailure::InvalidFlag(source),
+            identity: Arc::new(()),
+        }
     }
 }
 
 impl From<StreamHttpError> for StreamWrapError {
     fn from(source: StreamHttpError) -> Self {
-        Self::new(StreamWrapFailure::Http(source))
+        Self {
+            failure: StreamWrapFailure::Http(source),
+            identity: Arc::new(()),
+        }
     }
 }
 
 impl From<PipelineExecError> for StreamWrapError {
     fn from(source: PipelineExecError) -> Self {
-        Self::new(StreamWrapFailure::Pipeline(source))
+        Self {
+            failure: StreamWrapFailure::Pipeline(source),
+            identity: Arc::new(()),
+        }
     }
 }
 
 impl From<GuardrailSelectionError> for StreamWrapError {
     fn from(source: GuardrailSelectionError) -> Self {
-        Self::new(StreamWrapFailure::Gate { source })
+        Self {
+            failure: StreamWrapFailure::Gate { source },
+            identity: Arc::new(()),
+        }
     }
 }
 

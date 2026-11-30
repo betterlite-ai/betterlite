@@ -14,14 +14,13 @@ use betterlite_policy::response_retrieval::PolicyPipelines;
 use futures_util::stream::BoxStream;
 
 use crate::guardrail_message_scope::exception::GuardrailCallback;
+use crate::guardrails::callback_caps::caps::IteratorKind;
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
 use crate::guardrails::pipeline_executor::executor::ExecuteSteps;
 use crate::guardrails::pipeline_executor::step::PipelineTranslation;
 use crate::guardrails::proxy_stream_wrapper::error::StreamWrapError;
 use crate::guardrails::unified_stream::StreamOutput;
 use crate::guardrails::unified_stream_hook::error::StreamHookError;
-
-pub use crate::guardrails::callback_caps::caps::IteratorKind;
 
 pub type ItemStream<'stream> = BoxStream<'stream, Result<StreamItem, StreamWrapError>>;
 
@@ -47,6 +46,14 @@ pub struct IteratorEntry {
     pub kind: IteratorKind,
 }
 
+// The request and the kind one callback's stream is hooked with; one value keeps the hook under the argument limit
+pub struct IteratorCall<'stream> {
+    pub user_api_key_dict: &'stream UserApiKey,
+    pub request_data: &'stream mut RequestData,
+    pub kind: IteratorKind,
+    pub buffer_until_moderated_default: bool,
+}
+
 // LiteLLM's litellm.callbacks entries that carry a streaming iterator hook
 pub trait CallbackSet: Send + Sync {
     fn iterator_overrides(&self) -> Vec<IteratorEntry>;
@@ -69,10 +76,7 @@ pub trait StreamingCallback: Send + Sync {
     fn iterator_hook<'stream>(
         &'stream self,
         source: ItemStream<'stream>,
-        user_api_key_dict: &'stream UserApiKey,
-        request_data: &'stream mut RequestData,
-        kind: IteratorKind,
-        buffer_until_moderated_default: bool,
+        call: IteratorCall<'stream>,
     ) -> HookStream<'stream>;
 }
 
@@ -119,9 +123,9 @@ pub struct SharedRequestData(pub Arc<Mutex<RequestData>>);
 
 // One stage's copy of the request data, merged back whether the stage ends or the stream is dropped
 pub struct StageRequestData<'stage> {
-    shared: &'stage SharedRequestData,
-    base: RequestData,
-    pub current: RequestData,
+    pub(crate) shared: &'stage SharedRequestData,
+    pub(crate) base: RequestData,
+    pub(crate) current: RequestData,
 }
 
 impl<'stage> StageRequestData<'stage> {
