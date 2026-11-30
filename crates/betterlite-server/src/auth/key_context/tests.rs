@@ -301,19 +301,22 @@ async fn recursion_depth_is_a_401_auth_error() {
 }
 
 #[test]
-fn other_authorize_failures_keep_b886_projection() {
+fn recurse_depth_projection_keeps_b886_auth_error() {
     let recurse = ModelAccessError::Authorize(EntityModelAccessError::RecurseDepth {
         model: "m".to_owned(),
     });
-    let recurse_exception = model_exception(&recurse);
-    assert_eq!(recurse_exception.code, "401");
-    assert_eq!(recurse_exception.error_type, "auth_error");
-    assert_eq!(recurse_exception.param.as_deref(), Some("None"));
+    let exception = model_exception(&recurse);
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.param.as_deref(), Some("None"));
     assert_eq!(
-        recurse_exception.message,
+        exception.message,
         "Authentication Error, Unable to parse model, max fallback depth exceeded - received model: m"
     );
+}
 
+#[test]
+fn team_budget_projection_keeps_its_own_status() {
     let member = ModelAccessError::Authorize(EntityModelAccessError::Member(Box::new(
         TeamBudgetError::Denied(Denial {
             current_cost: Decimal::new(5, 0),
@@ -324,11 +327,14 @@ fn other_authorize_failures_keep_b886_projection() {
             status_code: 429,
         }),
     )));
-    let member_exception = model_exception(&member);
-    assert_eq!(member_exception.code, "429");
-    assert_eq!(member_exception.error_type, "budget_exceeded");
-    assert_eq!(member_exception.message, "over budget");
+    let exception = model_exception(&member);
+    assert_eq!(exception.code, "429");
+    assert_eq!(exception.error_type, "budget_exceeded");
+    assert_eq!(exception.message, "over budget");
+}
 
+#[test]
+fn lookup_and_row_projections_keep_b886_auth_errors() {
     let project = ModelAccessError::Authorize(EntityModelAccessError::Project(Box::new(
         OrgLookupError::NotFound {
             org_id: "o-1".to_owned(),
@@ -501,7 +507,7 @@ impl AuthServiceSink for Events {
 #[tokio::test]
 async fn service_hook_uses_the_wall_clock() {
     let events = Arc::new(Events::default());
-    let sink: Arc<dyn AuthServiceSink> = events.clone();
+    let sink: Arc<dyn AuthServiceSink> = Arc::clone(&events);
     let (status, _body, reached) =
         run_request(rule_with(None, None, Some(sink)), r#"{"model":"primary"}"#).await;
     assert_eq!(status, StatusCode::OK);
