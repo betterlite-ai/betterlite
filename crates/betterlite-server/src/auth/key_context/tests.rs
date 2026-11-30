@@ -18,8 +18,8 @@ use betterlite_auth::auth_request_models::catalog::CatalogError;
 use betterlite_auth::entity_model_access::error::EntityModelAccessError;
 use betterlite_auth::key_context::end_user::{EndUserSource, EnrichmentError};
 use betterlite_auth::key_context::model_access::{
-    FallbackRouteProbe, KeyModelAuthorizer, ModelAccessError, ModelNameRules, ProbeDenial,
-    RequestModelSource,
+    FallbackDepthError, FallbackRouteProbe, KeyModelAuthorizer, ModelAccessError, ModelNameRules,
+    ProbeDenial, RequestModelSource,
 };
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
 use betterlite_auth::key_context::view::token_view;
@@ -406,16 +406,22 @@ async fn depth_below_the_cap_passes() {
     assert!(reached);
 }
 
-#[tokio::test]
-async fn depth_failure_is_a_json_500() {
-    let (status, body, reached) = run_request(rule(None), &nesting_body(11)).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(body.contains("\"type\":\"internal_error\""), "{body}");
+// the body safety stage rejects an over-deep walk with its own 401 first, so the stage projection is asserted as a function
+#[test]
+fn depth_failure_is_a_json_500() {
+    let exception = model_exception(&ModelAccessError::FallbackDepth(
+        FallbackDepthError::Exceeded,
+    ));
+    assert_eq!(exception.code, "500");
+    assert_eq!(exception.error_type, "internal_error");
+    assert!(exception.param.is_none());
     assert!(
-        body.contains("fallback nesting exceeds the allowed validation depth."),
-        "{body}"
+        exception
+            .message
+            .contains("fallback nesting exceeds the allowed validation depth."),
+        "{}",
+        exception.message
     );
-    assert!(!reached);
 }
 
 #[test]

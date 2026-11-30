@@ -49,6 +49,7 @@ pub struct AssembledAuth {
 }
 
 // what the auth service resolved before this stage: the key's dict and the collaborators the checks read
+#[derive(Default)]
 pub struct KeyContextRule {
     pub auth: Option<AssembledAuth>,
     pub end_user: Option<Arc<dyn EndUserSource>>,
@@ -59,22 +60,6 @@ pub struct KeyContextRule {
     pub service: Option<Arc<dyn AuthServiceSink>>,
     pub clock: Option<Arc<dyn SuccessClock>>,
     pub applied: Mutex<Option<UserAPIKeyAuth>>,
-}
-
-impl Default for KeyContextRule {
-    fn default() -> Self {
-        Self {
-            auth: None,
-            end_user: None,
-            names: None,
-            models: None,
-            authorizer: None,
-            probe: None,
-            service: None,
-            clock: None,
-            applied: Mutex::new(None),
-        }
-    }
 }
 
 impl fmt::Debug for KeyContextRule {
