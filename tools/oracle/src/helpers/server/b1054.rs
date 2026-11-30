@@ -6,7 +6,7 @@ use std::sync::PoisonError;
 
 use self::input::{Call, Input};
 use self::setup::{auth_context, failure, world};
-use self::world::TestKey;
+use self::world::{Calls, TestKey};
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request};
 use betterlite_oracle_helper_api::error::HelperError;
@@ -37,7 +37,7 @@ impl Helper for Op {
 
 async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
     let fixture = world(call)?;
-    let response = routes(fixture.state.clone())
+    let response = routes(fixture.state)
         .oneshot(request_for(call)?)
         .await
         .map_err(|error| failure(error.to_string()))?;
@@ -53,40 +53,20 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         "job": job,
         "error": error,
         "headers": headers,
-        "sdk": fixture
-            .sdk
-            .calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .first()
-            .cloned()
-            .unwrap_or(Value::Null),
-        "executor": fixture.executor.as_ref().map(|executor| {
-            executor
-                .calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .first()
-                .cloned()
-                .unwrap_or(Value::Null)
-        }),
-        "success": fixture
-            .hooks
-            .successes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .first()
-            .cloned()
-            .unwrap_or(Value::Null),
-        "failure": fixture
-            .hooks
-            .failures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .first()
-            .cloned()
-            .unwrap_or(Value::Null),
+        "sdk": recorded(&fixture.sdk.calls),
+        "executor": fixture.executor.as_ref().map(|fake| recorded(&fake.calls)),
+        "success": recorded(&fixture.hooks.successes),
+        "failure": recorded(&fixture.hooks.failures),
     }))
+}
+
+fn recorded(calls: &Calls) -> Value {
+    calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .first()
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 fn request_for(call: &Call) -> Result<Request<Body>, Box<HelperError>> {

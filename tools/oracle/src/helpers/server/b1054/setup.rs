@@ -20,7 +20,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server::api::fine_tuning_cancel::ports::{
-    CancelJob, CancelState, ResolvedModelExecutor,
+    CancelHooks, CancelJob, CancelSdk, CancelState, ResolvedModelExecutor,
 };
 use betterlite_server::api::fine_tuning_provider_config::FineTuningProviderConfig;
 use betterlite_server::state::proxy_diagnostics;
@@ -110,6 +110,8 @@ fn cancel_state(
     hooks: &Arc<HooksFake>,
     executor: Option<Arc<ExecutorFake>>,
 ) -> Result<CancelState<TestKey>, Box<HelperError>> {
+    let sdk_handle: Arc<dyn CancelSdk> = Arc::<SdkFake>::clone(sdk);
+    let hooks_handle: Arc<dyn CancelHooks> = Arc::<HooksFake>::clone(hooks);
     let managed = call
         .managed
         .map(|allow| -> Arc<dyn ManagedResourceAccessChecker> { Arc::new(Checker { allow }) });
@@ -123,9 +125,9 @@ fn cancel_state(
         pre_call: Arc::new(PreCallFake {
             call_id: call.call_id.clone(),
         }),
-        sdk: Arc::clone(sdk),
+        sdk: sdk_handle,
         resolved,
-        hooks: Arc::clone(hooks),
+        hooks: hooks_handle,
         providers: Arc::new(FineTuningProviderConfig::new(settings)),
         managed_files: managed,
         require_managed_files: call.require_managed_files,
