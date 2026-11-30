@@ -1,0 +1,163 @@
+use std::sync::Arc;
+use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
+
+use betterlite_config::sections::alert_settings::types::AlertType;
+use betterlite_config::sections::callback_settings;
+use betterlite_logging::callback_config::FeatureFlags;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::error::RegistryError;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_redis::redis_cache::RedisCache;
+use indexmap::IndexMap;
+
+use crate::alerting::runtime::update::RuntimeUpdate;
+use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::proxy_logging::state::{
+    CallbackEntry, ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate,
+};
+use crate::router_views::RouterViews;
+
+// LiteLLM's register_callback_loggers takes the whole config so each list keeps its source order
+pub fn register_callback_loggers(
+    registry: &mut CallbackRegistry,
+    settings: &callback_settings::Settings,
+) -> Result<(), RegistryError> {
+    let lists = [
+        (&settings.callbacks, CallbackList::Callbacks),
+        (&settings.success_callback, CallbackList::Success),
+        (&settings.failure_callback, CallbackList::Failure),
+    ];
+    for (names, list) in lists {
+        for name in names {
+            let vars = settings.callback_settings.get(name).map_or_else(
+                IndexMap::<String, String>::new,
+                callback_settings::CallbackEntry::exposed_variables,
+            );
+            registry.register_configured(
+                name,
+                &vars,
+                list,
+                FeatureFlags {
+                    otel_v2_enabled: false,
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// litellm/proxy/hooks/__init__.py's PROXY_HOOKS in its order; the bool marks a prisma_client argument
+pub const PROXY_HOOKS: [(&str, bool); 9] = [
+    ("parallel_request_limiter", false),
+    ("cache_control_check", false),
+    ("responses_id_security", false),
+    ("litellm_skills", false),
+    ("max_iterations_limiter", false),
+    ("max_budget_per_session_limiter", false),
+    ("sensitive_data_routing", false),
+    ("prompt_cache_prediction", false),
+    ("autorouter_baseline_cache", true),
+];
+
+impl ProxyLogging {
+    // LiteLLM's startup_event minus _init_litellm_callbacks, which B8742 calls before the listener opens
+    pub fn startup_event(
+        &self,
+        router: Option<Arc<RouterViews>>,
+        redis_usage_cache: Option<Arc<RedisCache>>,
+    ) -> Result<(), ProxyLoggingError> {
+        self.slack_alerting().update_values(RuntimeUpdate {
+            alerting: None,
+            alerting_threshold_seconds: None,
+            alert_types: None,
+            alerting_args: None,
+            alert_type_config: None,
+            alert_to_webhook_url: None,
+            router,
+        })?;
+        self.update_values(ProxyLoggingUpdate {
+            alerting: None,
+            alerting_threshold: None,
+            alert_types: None,
+            alerting_args: None,
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+            redis_cache: redis_usage_cache,
+        })?;
+        let alert_types = self.alert_types();
+        if alert_types.contains(&AlertType::DailyReports)
+            && !self.started.daily_report.swap(true, Ordering::SeqCst)
+            && let Some(alerts) = &self.scheduled_alerts
+        {
+            alerts.start_daily_report();
+        }
+        if alert_types.contains(&AlertType::LlmRequestsHanging)
+            && !self.started.hanging_requests.swap(true, Ordering::SeqCst)
+            && let Some(alerts) = &self.scheduled_alerts
+        {
+            alerts.start_hanging_request_check();
+        }
+        self.ensure_deprecation_check_scheduled();
+        Ok(())
+    }
+
+    // ast-grep-ignore: no-long-names - LiteLLM's _ensure_deprecation_check_scheduled
+    pub(crate) fn ensure_deprecation_check_scheduled(&self) {
+        let Some(alerts) = &self.scheduled_alerts else {
+            return;
+        };
+        if self.alerting().is_none() || self.started.deprecation.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        alerts.start_deprecation_check();
+    }
+
+    // proxy hooks, then service logging, then the configured names in place
+    pub fn init_callbacks(
+        &self,
+        hooks: Vec<(String, Arc<dyn ProxyCallback>)>,
+    ) -> Result<(), RegistryError> {
+        let mut callbacks = self
+            .callbacks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut mapping = self
+            .proxy_hook_mapping
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let usage_cache = self.internal_usage_cache();
+        for (name, requires_database) in PROXY_HOOKS {
+            if requires_database && !self.database_present {
+                tracing::debug!(
+                    "Skipping proxy hook {}: it requires a database and no prisma client is configured",
+                    name
+                );
+                continue;
+            }
+            let Some(builtin) = self.builtin_proxy_hooks.get(name) else {
+                return Err(RegistryError::UnavailableAdapter {
+                    name: name.to_owned(),
+                });
+            };
+            let callback = builtin(&usage_cache);
+            callbacks.push(CallbackEntry::Built(Arc::clone(&callback)));
+            mapping.insert(name.to_owned(), callback);
+        }
+        if let Some(service_logging) = &self.service_logging {
+            callbacks.push(CallbackEntry::Built(Arc::clone(service_logging)));
+        }
+        for (name, callback) in hooks {
+            let position = callbacks.iter().position(|entry| match entry {
+                CallbackEntry::Named(configured) => configured.as_str() == name.as_str(),
+                CallbackEntry::Built(_) => false,
+            });
+            if let Some(position) = position
+                && let Some(entry) = callbacks.get_mut(position)
+            {
+                *entry = CallbackEntry::Built(callback);
+            }
+        }
+        Ok(())
+    }
+}
