@@ -47,7 +47,7 @@ where
     resume_from: Option<String>,
     native_id: Option<String>,
     started: bool,
-    closed: bool,
+    pub(crate) closed: bool,
     busy: Arc<AtomicBool>,
     restart_needed: bool,
     endpoints: E,

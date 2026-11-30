@@ -28,8 +28,7 @@ fn state_before_start_uses_the_saved_id() {
     assert_eq!(state.workdir, "/work");
     assert_eq!(state.model.as_deref(), Some("gpt-4o"));
     assert_eq!(state.version, STATE_VERSION);
-    assert_eq!(session.session_id(), session.ctx.session_id.as_str());
-    assert!(!session.closed());
+    assert!(!session.closed);
 }
 
 #[tokio::test]
@@ -72,7 +71,7 @@ async fn state_after_close_keeps_the_id_saved_at_close() {
         session.state().native_session_id.as_deref(),
         Some("first-id")
     );
-    assert!(session.closed());
+    assert!(session.closed);
 }
 
 #[tokio::test]

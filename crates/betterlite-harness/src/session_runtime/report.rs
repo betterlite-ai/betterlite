@@ -100,14 +100,4 @@ where
             .await
             .map_err(SessionRuntimeError::from)
     }
-
-    #[must_use]
-    pub const fn session_id(&self) -> &str {
-        self.ctx.session_id.as_str()
-    }
-
-    #[must_use]
-    pub const fn closed(&self) -> bool {
-        self.closed
-    }
 }

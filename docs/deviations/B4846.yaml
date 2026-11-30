@@ -38,4 +38,11 @@ deviations:
       Usage counts are u64 on main; checked_add with an explicit error beats wrapping the counts,
       and a session cannot produce 2^64 tokens.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L762-L768
+  - what: >-
+      The session id and the closed latch are read from AsyncSession's pub(crate) ctx and closed
+      fields; there are no session_id() and closed() accessor functions.
+    why: >-
+      The project bans a function whose body is only a field read, and the crate's own callers
+      read the field where they need it. A caller sees the same value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L770-L776
 kept_bugs: []
