@@ -1,6 +1,6 @@
 use betterlite_bedrock::credentials::CredentialSource;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::image_call::transport::ClientFactory;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use crate::operation::{OperationRequest, OperationResult};
 

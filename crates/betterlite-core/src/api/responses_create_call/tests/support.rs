@@ -28,9 +28,7 @@ use crate::api::responses_create::bridge::{Created, StampedResponse};
 use crate::api::responses_create::call::ResponsesCreateCall;
 use crate::api::responses_create::error::{CreateError, CreateFailure};
 use crate::api::responses_create::execute::mock_responses_api_response;
-use crate::api::responses_create_http::service::{
-    CreateLive, CreateSynthetic, LogContext, StreamSetup,
-};
+use crate::api::responses_create_http::service::{CreateLive, CreateSynthetic, StreamSetup};
 use crate::api::responses_json::{decision_json, json_value};
 use crate::api::responses_parameters::prompt_merge::ReturnedMessage;
 use crate::api::responses_provider_selection::ParameterMap;
@@ -40,6 +38,7 @@ use crate::api::responses_provider_selection::prompting::{
 use crate::api::responses_provider_selection::provider_config::{ConfigLookup, NativeConfig};
 use crate::api::responses_provider_selection::resolution::ModelResolver;
 use crate::api::responses_stream_driver::source::PrefetchedSource;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::super::aresponses;
 use super::super::deps::{AsyncCreateDeps, AsyncPromptPort, CreateReturn, SyncHandoff};

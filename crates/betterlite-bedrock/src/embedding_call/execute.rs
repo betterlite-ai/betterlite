@@ -11,13 +11,14 @@ use super::error::EmbeddingCallError;
 use super::hooks::{Event, Input, replay};
 use super::plan::EmbeddingPlan;
 use super::sign::{AsyncSigningInput, sign_owned};
-use super::{Clock, Dependencies, EmbeddingCall, EmbeddingCallResponse, LogContext};
+use super::{Clock, Dependencies, EmbeddingCall, EmbeddingCallResponse};
 use crate::bedrock_embedding_io::response::{EmbeddingReply, transform_response};
 use crate::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingCall as IoCall, Timeout, post_embedding,
 };
 use crate::credentials::CredentialSource;
 use crate::signing::executor::AwsSigningExecutor;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod bridge;
 

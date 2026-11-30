@@ -6,8 +6,7 @@ use betterlite_core::api::vector_store_http_write::service::{
 };
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::outbound::RequestBody;
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::call_helpers::headers::{
     AdditionalHeaders, ProviderHeaderProjection, set_provider_response_headers,
 };
@@ -39,11 +38,6 @@ pub struct ImageEditDeps<'deps, C: BaseImageEditConfig, S: ClientSource> {
     pub config: &'deps C,
     pub source: &'deps S,
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct ImageEditOutcome {

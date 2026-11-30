@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 
 use super::decode::decode_bedrock_image_reply;
 use super::error::ImageCallError;
-use super::plan::{ImageCall, LogContext, PreparedRequest};
+use super::plan::{ImageCall, PreparedRequest};
 use super::transform::apply_reply;
 use super::transport::{
     ClientFactory, ImageReply, ImageRequest, ImageTransport as _, TransferError,
@@ -19,6 +19,7 @@ use crate::bedrock_settings::{
 };
 use crate::image_models::family::select_family;
 use crate::image_models::response::ModelResponse;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // the transport is chosen only after signing, so both paths send one prepared request
 pub async fn dispatch_request<Factory>(

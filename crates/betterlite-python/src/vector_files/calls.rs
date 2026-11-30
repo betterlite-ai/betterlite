@@ -3,10 +3,10 @@ use std::sync::Mutex;
 use betterlite_core::api::vector_file_create::error::FileCallError;
 use betterlite_core::api::vector_file_create::error::failure as file_failure;
 use betterlite_core::api::vector_file_create::{VectorFileCreateDeps, VectorFileCreates};
-use betterlite_core::api::vector_file_http_read::service::LogContext;
 use betterlite_core::api::vector_file_provider::ensure_provider;
 use betterlite_core::api::vector_file_read::error::VectorFileReadError;
 use betterlite_core::api::vector_file_read::service::{ReadSession, SdkDeps};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 

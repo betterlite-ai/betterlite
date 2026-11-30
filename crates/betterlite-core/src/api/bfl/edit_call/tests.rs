@@ -33,13 +33,14 @@ use url::Url;
 
 use super::error::EditCallError;
 use super::prepare::PreparedEdit;
-use super::{EditCall, EditExecutor, LogContext, prepare_call};
+use super::{EditCall, EditExecutor, prepare_call};
 use crate::api::bfl::edit::media::{MaskInput, SuppliedMedia};
 use crate::api::bfl::generation::BflImageResponse;
 use crate::api::bfl::generation_call::params::CallParams;
 use crate::api::bfl::generation_call::submit::{SubmitError, SubmitRequest, SubmitTransport};
 use crate::api::bfl::poll::{MonotonicClock, PollError, PollTransport, TokioSleeper};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 const MODEL: &str = "black_forest_labs/flux-kontext-pro";
 const PROMPT: &str = "make it blue";

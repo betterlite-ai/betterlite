@@ -3,7 +3,7 @@ use betterlite_openai::response_events::ReplyBody;
 
 use super::support::{Harness, Rig, base_env, call, text_input};
 use crate::api::responses_compact_call::compact_responses;
-use crate::api::responses_compact_http::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 const BAD_KEY: &str = r#"{"error":{"message":"bad key","type":"invalid_api_key","param":null,"code":"invalid_api_key"}}"#;
 

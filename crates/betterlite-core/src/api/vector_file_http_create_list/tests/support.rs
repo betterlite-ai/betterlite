@@ -36,14 +36,14 @@ use crate::api::vector_file_http_create_list::config::{
 };
 use crate::api::vector_file_http_create_list::error::FileTransportError;
 use crate::api::vector_file_http_create_list::service::{
-    CreateCall, FileCall, FileDeps, FileTarget, ListCall, LogContext, Operation, PreparedFile,
-    prepare,
+    CreateCall, FileCall, FileDeps, FileTarget, ListCall, Operation, PreparedFile, prepare,
 };
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap, UrlFailure, header_map,
 };
 use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

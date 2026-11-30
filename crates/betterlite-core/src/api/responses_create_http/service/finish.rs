@@ -29,7 +29,8 @@ use betterlite_http::client_kind::ClientKind;
 use super::super::config::CreateConfig;
 use super::super::error::{CreateError, Stage, provider_error};
 use super::hook::Applied;
-use super::{CreateOutcome, CreateSynthetic, LogContext, SentReply, StreamSetup};
+use super::{CreateOutcome, CreateSynthetic, SentReply, StreamSetup};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The post-send agentic context, bundled so finish and its steps stay inside the argument limit
 pub(super) struct Finish<'run, E: ?Sized> {

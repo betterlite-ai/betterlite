@@ -17,8 +17,8 @@ use crate::bedrock_http_stream::StreamDeps;
 use crate::bedrock_http_stream::error::HttpStreamError;
 use crate::bedrock_http_stream::invoke::{InvokeCall, make_call, open_call};
 use crate::bedrock_http_stream::stream::OpenedStream;
-use crate::image_call::plan::LogContext;
 use crate::invoke_events::DecoderClock;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod chunking;
 mod config;

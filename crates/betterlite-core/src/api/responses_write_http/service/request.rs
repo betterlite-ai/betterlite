@@ -9,8 +9,9 @@ use indexmap::IndexMap;
 
 use super::super::config::ResponsesConfig;
 use super::super::error::WriteError;
-use super::{ClientSource, LogContext, Operation, SharedSession, WriteDeps, WriteTarget};
+use super::{ClientSource, Operation, SharedSession, WriteDeps, WriteTarget};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) fn select_client<'borrow, 'deps, C, S>(
     deps: &'borrow WriteDeps<'deps, C, S>,

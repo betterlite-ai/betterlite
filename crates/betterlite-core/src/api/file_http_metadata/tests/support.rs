@@ -40,10 +40,9 @@ use crate::api::file_http_metadata::service::{
     MetadataCall, MetadataDeps, MetadataTarget, MetadataValue, prepare, send,
 };
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
-use crate::api::vector_store_http_write::service::{
-    ClientSource, LogContext, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) const BASE: &str = "http://provider.test";
 pub(crate) const FILE_ID: &str = "file_f";

@@ -18,9 +18,9 @@ use crate::api::genai_http::service::{
     GenerateContentOutcome, SyncStream, async_generate_content, generate_content,
 };
 use crate::api::genai_http::stream::StreamSettings;
-use crate::api::vector_store_http_write::service::LogContext;
 use crate::genai_setup::params::GenerateContentLiteLLMParams;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 const MODEL: &str = "gemini-2.0-flash";
 const CONTENTS: &str = r#"[{"role":"user","parts":[{"text":"hi"}]}]"#;
