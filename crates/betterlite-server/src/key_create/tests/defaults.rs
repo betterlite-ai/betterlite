@@ -4,7 +4,7 @@ use betterlite_config::sections::key_create::DefaultKeyGenerateParams;
 use betterlite_db::budget_permission_rows::JsonData;
 use rust_decimal::Decimal;
 
-use crate::key_create::tests::support::{Harness, caller_with_role, created};
+use crate::key_create::tests::support::{Harness, caller_with_role, created, failure};
 
 fn defaults() -> DefaultKeyGenerateParams {
     DefaultKeyGenerateParams::default()
@@ -160,9 +160,31 @@ async fn upperbound_after_defaults() {
         ..Harness::default()
     };
     harness.upperbounds.max_budget = Some(Decimal::new(2, 0));
-    created(harness.create("{}").await);
-    created(harness.create(r#"{"max_budget": 1}"#).await);
-    let inputs = harness.effects.inputs.lock().expect("inputs");
+    let rejected = failure(harness.create("{}").await);
+    assert_eq!(
+        rejected.failure(),
+        Some((
+            400,
+            JsonData::Object(BTreeMap::from([(
+                "error".to_owned(),
+                JsonData::String(
+                    "max_budget is over max limit set in config - user_value=5; max_value=2"
+                        .to_owned()
+                )
+            )]))
+        ))
+    );
+    assert!(harness.effects.inputs.lock().expect("inputs").is_empty());
+    assert_eq!(
+        harness.effects.steps(),
+        vec!["end_user_budget", "output_token_estimates", "batch_limits"]
+    );
+
+    let mut filled = Harness::default();
+    filled.upperbounds.max_budget = Some(Decimal::new(2, 0));
+    created(filled.create("{}").await);
+    created(filled.create(r#"{"max_budget": 1}"#).await);
+    let inputs = filled.effects.inputs.lock().expect("inputs");
     assert_eq!(inputs[0].key_max_budget, Some(Decimal::new(2, 0)));
     assert_eq!(inputs[1].key_max_budget, Some(Decimal::new(1, 0)));
 }
