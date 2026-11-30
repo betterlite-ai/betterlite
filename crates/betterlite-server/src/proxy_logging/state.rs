@@ -220,8 +220,11 @@ impl ProxyLogging {
             runtime: Arc::clone(&core.slack_alerting),
             tasks,
         });
-        let hook_parts = parts.hook_parts.take();
-        let hooks = live_hooks(hook_parts, Arc::clone(&core.capability_cache), alerts);
+        let mut hooks: Option<Arc<dyn ProxyHooks>> = None;
+        if let Some(hook_set) = parts.hook_parts.take() {
+            let cache = Arc::clone(&core.capability_cache);
+            hooks = Some(Arc::new(assemble_hooks(hook_set, cache, alerts)));
+        }
         Ok(Self {
             core,
             callbacks: RwLock::new(
@@ -246,13 +249,4 @@ impl ProxyLogging {
             started: StartedFlags::default(),
         })
     }
-}
-
-fn live_hooks(
-    parts: Option<HookParts>,
-    cache: Arc<CallbackCache>,
-    alerts: Arc<RuntimeAlertHooks>,
-) -> Option<Arc<dyn ProxyHooks>> {
-    let hook_parts = parts?;
-    Some(Arc::new(assemble_hooks(hook_parts, cache, alerts)))
 }
