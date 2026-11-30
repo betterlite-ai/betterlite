@@ -164,7 +164,7 @@ oracle_cases:
   - tools/oracle/cases/ui/management-selectors/guardrail-v2-and-v1.yaml
 deviations: []
 out_of_scope:
-  - Every unchanged component, helper, test and static garden asset is retained by B9090's verified archive intake; B148 exercises the resulting browser page.
+  - Every unchanged component, helper, test and static garden asset is retained by B9090's verified archive intake; B9762 exercises the resulting browser page.
   - B3684/B3685/B3686/B3687/B6670 own all guardrail handler functions; B8667/B8668 own their mounts and the reused HTTP cases. No endpoint is registered here.
   - B8276/B8634 own Decisions, B060 model groups, B007 model listing, B813 teams and B9735 common selector cases.
   - GuardrailSettingsView only renders caller-supplied props; it has no request to implement. Its team/key callers remain B145's.

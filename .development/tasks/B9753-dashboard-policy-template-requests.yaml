@@ -50,7 +50,7 @@ description: >-
   competitor-template transcript that streams names, refines the current selection and
   previews the resulting definitions. Keep local provider deltas deterministic and exercise
   actual route SSE, not the helper that parses name fragments. The browser consumer is
-  exercised by B148; no decoder or fuzz target is introduced in this case-only task.
+  exercised by B9762; no decoder or fuzz target is introduced in this case-only task.
 
   Preview POST /policy/templates/test sends {guardrail_definitions:<selected definitions>,
   text:<test input>}. Read results[].guardrail_name,action,output_text,details and
@@ -73,7 +73,7 @@ description: >-
   lines. Compare status, headers, stable fields and error metadata using per-gateway captures
   for generated values only. Bearer auth uses discovery's header name, default Authorization.
 
-  Browser. B148 ships the retained governance browser check (tools/dashboard-browser/tests/dashboard_governance.rs, test dashboard_governance_pages, over B144's support lifecycle) without this page, so add its steps as a spec file in tools/dashboard/browser/governance, which that test runs. Do not modify B148's test file or the shared package, config, runner or support files. Sign in against the real proxy as admin; in governance/policy-templates.spec.ts, preview one template on the policy page and consume enrichment SSE from a local provider fixture. Assert the displayed persisted values and the captured outgoing request shapes, with no unexpected 404 or 500 and no hydration error. Provider responses alone may be deterministic mocks.
+  Browser. B9762 ships the retained governance browser check (tools/dashboard-browser/tests/dashboard_governance.rs, test dashboard_governance_pages, over B144's support lifecycle) without this page, so add its steps as a spec file in tools/dashboard/browser/governance, which that test runs. Do not modify B9762's test file or the shared package, config, runner or support files. Sign in against the real proxy as admin; in governance/policy-templates.spec.ts, preview one template on the policy page and consume enrichment SSE from a local provider fixture. Assert the displayed persisted values and the captured outgoing request shapes, with no unexpected 404 or 500 and no hydration error. Provider responses alone may be deterministic mocks.
 scope:
   paths:
     - tools/dashboard/browser/governance/**
@@ -135,7 +135,7 @@ deviations: []
 out_of_scope:
   - All functions and tests in these UI files are retained by B9090; template orchestration in index.tsx is retained under B9752's covers and its template HTTP contracts are assigned here.
   - B3252 owns competitor parsing, generation and both enrich routes; B3253 owns catalog and AI suggestion; B3249 owns preview; B8790/B9321 own production composition.
-  - B3685/B8667 and B3248/B8669 own installation writes. B9752 covers ordinary policy editing and B148 runs the retained template controls in Chromium.
+  - B3685/B8667 and B3248/B8669 own installation writes. B9752 covers ordinary policy editing and B9762 runs the retained template controls in Chromium.
 pitfalls:
   - An empty competitors array is truthy in the client and is sent, but the enrichment handler treats it as a discovery request.
   - The chooser creates selected guardrails before saving a policy and retains successes after a later guardrail fails.

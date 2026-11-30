@@ -1,12 +1,12 @@
 id: B855
-title: Authenticated request admission and budget handoff
+title: Central authenticated common checks, request admission and budget handoff
 description: >-
   Compose authenticated admission in its actual order: B883 should_call_route, B881 Claude-model
   normalization, B881 router-settings alias normalization, then the protected managed-actor/common-check
   block. The first three calls are OUTSIDE its try/except; failures there do not invoke this block's
   B757 authentication error handler. force_virtual_key_checks defaults False and is forwarded unchanged
-  to B1221 _run_centralized_common_checks exactly once. Prefetch, temporary budgets, zero-cost skipping
-  and reservations belong to B1221's dependencies; do not execute them twice in this stage.
+  to _run_centralized_common_checks exactly once. Prefetch (B735) and temporary budget increases (B751)
+  run in earlier dependencies; do not execute them twice in this stage.
 
   Inside the try block, create a managed identity store only when DB exists, admit a non-null agent_id,
   then reject a non-null managed_agent_policy on a disallowed route/method with HTTPException 403
@@ -28,7 +28,7 @@ description: >-
   auth_admission::ports; do not redefine or extend those traits here. Those higher services install
   concrete implementations. No direct dependency on B8544/B124 (which depend on B052 and this stage) and no
   allow-all/no-op stub for a configured capability. B732 server construction rejects a configured
-  capability without its port. B855 owns only ordering and exception boundaries, not agent policy,
+  capability without its port. This task owns only ordering and exception boundaries, not agent policy,
   registry lookups, pricing or exporter construction; use injected failure/results for native tests.
 
   After successful common checks only, if end_user_id is None, call B880 extraction with B1100 safe
@@ -48,24 +48,78 @@ description: >-
   after an earlier resolution failure, and auth must proceed. The calling auth span inherits these
   destinations; earlier DB spans are not retroactively moved.
 
+  Compose common checks once for an authenticated principal. Unless force_virtual_key_checks=true,
+  skip B868 public routes/B741 additional-public routes, exact configured pass-through paths whose auth
+  is not boolean true (missing, null and non-boolean values included), B10086 no-auth dev mode, then
+  custom auth when custom_auth_run_common_checks is false. Read only general_settings.pass_through_endpoints
+  (default None) and general_settings.custom_auth_run_common_checks (default False); there are no
+  top-level aliases and no pass-through registry lookup. Forced checks bypass all four exemptions.
 
-  Build the production auth_admission module in betterlite-auth; reuse the typed dependencies listed in
+  Reuse token.end_user_id, otherwise B880 extracts/validates it using headers and request data plus
+  B739's key default budget ID. Stamp a resolved ID back only when the key budget ID is non-null.
+  Concurrently B888 _safe_fetch retrieves team (except litellm-dashboard), user without upsert, project,
+  end-user (only truthy ID, passing token/key budgets), and global spend with token or empty string.
+  B1225 _noop_none keeps positions for absent entities. Gather exceptions per slot. In positional order
+  propagate ProxyException/BudgetExceededError before any fallback. Team HTTPException falls back only
+  when B888 _token_can_vouch_for_team accepts it; otherwise rethrow. Dashboard always uses the token
+  team snapshot. Other exception-valued slots become None independently, preserving successful slots.
+
+  Own carry_team_and_user_budget_state from carried_budget_state.py L18-L34 (17 executable lines),
+  whose only production caller is this stage; it lives in auth beside B2325's carried budget helpers.
+  B2325 built carry_organization_budget_state (L37-L43) and carried_budget_metadata (L46-L59) as
+  betterlite_auth::budget_primitives::carried::carry_organization and carried_metadata.
+  When a team exists, replace team_budget_snapshot with B2313's budget_reset_at/max_budget
+  record and copy team_model_max_budget, including None/empty values. When a user exists, replace
+  user_budget_snapshot with budget_reset_at/max_budget/user_alias. Missing entities leave old snapshots
+  untouched; do not clear them. Then call B888 _inherit_org_identity. PROXY_ADMIN token role
+  replaces even a non-admin DB user with an admin user object, retaining only fetched spend (zero if
+  absent) and token.user_id or litellm_proxy_admin_name. Copy project metadata/alias to the token. With
+  truthy end_user_id, non-null key budget ID and DB, call B1225's budget overlay, preserving token limits
+  only for custom auth. Compute the free-model bypass through B1225. B1106 pre-seeds litellm_metadata
+  for its routes before merging x-litellm-tags, so header tags participate in budget checks.
+
+  Bind B2316 admission counter keys, then in try/finally call B754 common_checks, B753 team-model budget
+  only when budgets are not skipped (model resolution through B881), and B1225 reservation handoff.
+  Always release_spend_counter_batch for failures/success in that try; earlier failures occur before
+  this release scope. No admin bypass of common_checks exists here. B757 renders HTTPException as
+  auth_error with its status/param (default string None), BudgetExceededError as 429 budget_exceeded
+  param null, and preserves ProxyException. The individual checks own their error details.
+
+  B002 config tests load the two general_settings fields (general_settings.pass_through_endpoints and
+  general_settings.custom_auth_run_common_checks) and preserve their source branch semantics.
+  Write betterlite-config::central_auth_checks::tests::default_common_checks, pass_through_auth_presence
+  and custom_common_enabled. Each must call the production B002 config loader,
+  set every listed key/env binding, assert the resulting typed value is consumed by this component, and
+  exercise the specified warning/ignore/error branch. A grep or successful generic corpus replay does not
+  prove acceptance. Seed existing config_yaml with the actual nested key and an env-resolution case; no new
+  config parser or fuzz workspace.
+
+  The common-check pipeline is stateful orchestration, so exercise it in native integration tests and
+  booted HTTP oracle cases. Use actual fetch, budget and reservation implementations with
+  POSTGRES_TEST_URL or testcontainers; do not add a helper adapter that replaces the pipeline with
+  recorded collaborators.
+
+
+  Build the production auth_admission and central_auth_checks modules in betterlite-auth; reuse the typed dependencies listed in
   the backlog. Keep Rust implementation files below 300 lines by using named domain submodules with adjacent
   tests.rs files.
 
 
   Production ownership, including fields, protocol contracts and accessors as native types: litellm/proxy/auth/user_api_key_auth.py:
-  _resolve_request_principal (L3224-L3245; 21 source lines), _authorize_authenticated_request (L3248-L3355;
-  92 source lines), _spend_counter_redis_cache (L3358-L3361; 3 source lines), _seed_request_destinations
-  (L3395-L3429; 30 source lines).
+  _run_centralized_common_checks (L2755-L3110; 276 source lines), _resolve_request_principal
+  (L3224-L3245; 21 source lines), _authorize_authenticated_request (L3248-L3355; 92 source lines),
+  _spend_counter_redis_cache (L3358-L3361; 3 source lines), _seed_request_destinations (L3395-L3429; 30
+  source lines), and carry_team_and_user_budget_state (carried_budget_state.py L18-L34; 17 executable lines).
 
 
   Represent monetary amounts with rust_decimal::Decimal and checked conversion to the pinned Postgres
   column type; retain source storage types.
 
 
-  These functions read request/runtime state and perform asynchronous admission; do not register a
-  helper operation for them. Native tests assert ordered collaborator calls and mutations, while B001
+  The admission functions read request/runtime state and perform asynchronous admission, and the common-check
+  pipeline is stateful orchestration, so no helper adapter replaces either with recorded collaborators;
+  the oracle helper operation b855 is only the registered stub in the auth helper group. Native tests for
+  the admission order assert ordered collaborator calls and mutations, while B001
   HTTP cases exercise the installed production stage. Postgres uses POSTGRES_TEST_URL, otherwise B860
   testcontainers, with connection/startup failures failing the check.
 
@@ -94,8 +148,13 @@ description: >-
   prove those differences in Rust tests, outside the equality corpus.
 
 
-  Four functions contain 108 nonblank noncomment lines excluding docstrings. Allow 180 composition,
-  340 ordered and HTTP tests and 65 server wiring lines, 585 within 650.
+  Sizing: the four admission functions contain 108 nonblank noncomment lines excluding docstrings; allow 180
+  composition, 340 ordered and HTTP tests and 65 server wiring lines, 585 within 650. The common checks
+  and carry helper add 293 nonblank, noncomment pinned source lines (including owned declarations/static
+  SQL); allow 293 production, 345 behavior/Postgres tests, 0 helper adapters, 65 route/manifests/wiring,
+  0 decoder/fuzz and 50 config lines, 753 changed lines estimated. The whole task fits a 3000-line gate. Only the
+  repository fixture/corpus/lock exclusions apply; production SQL counts. Do not duplicate dependency
+  implementations.
 
 
   Server wiring tests live under betterlite-server::auth::auth_admission::tests: stage_is_registered and
@@ -103,6 +162,11 @@ description: >-
   stage; the failure test asserts its public error translation and that the downstream handler was not
   called. These tests are part of the behavior-test allowance already budgeted above.
   B1100 registers state/auth_admission.rs as a stub slot, so fill only crates/betterlite-server/src/state/auth_admission.rs and leave state.rs as it is.
+
+  The common-check stage has the same two wiring tests under betterlite-server::auth::central_auth_checks::tests:
+  stage_is_registered and failure_stops_downstream, with the same constructor and downstream assertions.
+  B1100 registers state/central_auth_checks.rs as a stub slot, so fill only
+  crates/betterlite-server/src/state/central_auth_checks.rs and leave state.rs as it is.
 scope:
   paths:
     - crates/betterlite-auth/src/auth_admission.rs
@@ -123,8 +187,27 @@ scope:
     - tools/oracle/helpers/b855/**
     - tools/oracle/src/helpers/auth/b855.rs
     - tools/oracle/src/helpers/auth/b855/**
+    - crates/betterlite-auth/src/central_auth_checks.rs
+    - crates/betterlite-auth/src/central_auth_checks/**
+    - crates/betterlite-server/src/state/central_auth_checks.rs
+    - crates/betterlite-server/src/state/central_auth_checks/**
+    - tools/oracle/cases/auth/central-auth-checks/**
+    - crates/betterlite-config/Cargo.toml
+    - crates/betterlite-config/fuzz/corpus/config_yaml/central-auth-checks-*
+    - crates/betterlite-server/src/auth/central_auth_checks.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/**
+    - crates/betterlite-config/src/sections/central_auth_checks.rs
+    - crates/betterlite-config/src/sections/central_auth_checks/**
   lint_tables: false
 references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2755-L3110
+    why: Own _run_centralized_common_checks; preserve caller-visible values and failure ordering.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/carried_budget_state.py#L18-L34
+    why: Own this single-caller helper in auth beside B2325's carried budget helpers, not in a budget part, so auth does not depend on its consumers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2806-L2811
+    why: general_settings.pass_through_endpoints default and read site.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2824-L2829
+    why: general_settings.custom_auth_run_common_checks default and read site.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3224-L3245
     why: Own _resolve_request_principal; preserve caller-visible values and failure ordering.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3248-L3355
@@ -145,18 +228,43 @@ dod:
       disabled_callback_destination and telemetry_failure_debug_only cover the owned order.'
     proof:
       - behavior-tests
+  - text: >-
+      Cases public_exemption, pass_through_auth_not_true, exact_path_only, no_auth_dev_skip,
+      custom_common_off, forced_checks_override_skips, reuse_end_user_id, stamp_key_budget_identity,
+      concurrent_positional_fetches, dashboard_team_no_read, no_user_no_upsert,
+      empty_token_global_spend, first_auth_exception_propagates, missing_team_keeps_other_context,
+      token_vouched_team_fallback, rejected_team_fallback, carry_before_org_inheritance,
+      snapshot_rebind_preserves_null_and_zero, absent_entity_keeps_snapshot,
+      admin_role_not_demoted, project_context_copied, custom_budget_overlay,
+      metadata_preseed_before_header_tags, common_policy_order, priced_model_checks,
+      free_model_skips_team_budget, reservation_after_checks and batch_release_on_each_exit
+      assert the named call order, inputs, error envelope and downstream suppression.
+    proof:
+      - central-behavior-tests
+  - text: Every named setting loads through the production config boundary with its pinned default, precedence
+      and invalid-value behavior.
+    proof:
+      - config-tests
+      - config-corpus
   - text: HTTP oracle cases prove the route or middleware success/failure contract, permissions and headers
       against the real MIT server.
     proof:
       - oracle
       - behavior-tests
+      - central-behavior-tests
   - text: The real server constructor invokes the production auth stage and its failures stop downstream
       execution.
     proof:
       - stage-wiring-tests
       - behavior-tests
+  - text: The real server constructor invokes the production common-check stage and its failures stop
+      downstream execution.
+    proof:
+      - central-stage-wiring-tests
+      - central-behavior-tests
 checks:
-  optional: []
+  optional:
+    - mutants
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
@@ -166,6 +274,23 @@ checks:
       why: The server does not register this production auth stage or discards its failure.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_admission::tests::/)
         - test(/replays_the_/)'
+    - id: central-behavior-tests
+      why: The named domain behavior tests are absent or the pinned behavior fails.
+      run: cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^central_auth_checks::tests::/)
+        - test(/replays_the_/)'
+    - id: config-tests
+      why: The actual configuration loader rejects, ignores or misresolves a new setting.
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::central_auth_checks::tests::/)
+        - test(/replays_the_/)'
+    - id: config-corpus
+      why: The task added no new configuration seed or production config replay fails.
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "crates/betterlite-config/fuzz/corpus/config_yaml/central-auth-checks-*")"
+        && grep -rlq "pass_through_endpoints" crates/betterlite-config/fuzz/corpus/config_yaml/central-auth-checks-*
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+    - id: central-stage-wiring-tests
+      why: The server does not register this production auth stage or discards its failure.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::central_auth_checks::tests::/)
+        - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/auth/auth-admission/normalized-model-common-checks.yaml
   - tools/oracle/cases/auth/auth-admission/common-http-error-envelope.yaml
@@ -174,8 +299,17 @@ oracle_cases:
   - tools/oracle/cases/auth/auth-admission/fallback-end-user-validation.yaml
   - tools/oracle/cases/auth/auth-admission/end-user-existing-retained.yaml
   - tools/oracle/cases/auth/auth-admission/telemetry-failure-still-reaches-route.yaml
+  - tools/oracle/cases/auth/central-auth-checks/common-policy-order.yaml
+  - tools/oracle/cases/auth/central-auth-checks/custom-common-off.yaml
+  - tools/oracle/cases/auth/central-auth-checks/priced-model-checks.yaml
+  - tools/oracle/cases/auth/central-auth-checks/public-and-forced-checks.yaml
+  - tools/oracle/cases/auth/central-auth-checks/admin-team-budget.yaml
+  - tools/oracle/cases/auth/central-auth-checks/header-tag-budget.yaml
+  - tools/oracle/cases/auth/central-auth-checks/missing-team-retains-user-budget.yaml
+  - tools/oracle/cases/auth/central-auth-checks/carried-team-and-user-budget-state.yaml
 deviations: []
 out_of_scope:
+  - B2325 built carried_budget_state.py carry_organization_budget_state (L37-L43) and carried_budget_metadata (L46-L59) as betterlite_auth::budget_primitives::carried::carry_organization and carried_metadata.
   - B10083 owns the ManagedAdmission and TenantDestinations port traits and DestinationSeedError in auth_admission/ports.rs. B8544 owns the concrete managed-agent policy/store adapter; B8870 (under B124) owns the concrete tenant destination adapter over B8910's live OTel runtime, behind those ports.
   - 'litellm/proxy/auth/user_api_key_auth.py: B052 owns user_api_key_auth (L3433-L3529), authorize_internal_virtual_key
     (L3938-L3977), _user_api_key_auth_builder.preflight (L1475-L1602), _user_api_key_auth_builder.credential_gate
@@ -196,7 +330,7 @@ out_of_scope:
     (L398-L414), _check_key_model_budget_with_fallback (L417-L488), _apply_budget_limits_to_end_user_params
     (L613-L641), update_valid_token_with_end_user_params (L710-L726), _fetch_global_spend_with_event_coordination
     (L733-L757), get_global_proxy_spend (L760-L790).'
-  - 'litellm/proxy/auth/user_api_key_auth.py: B755 owns validate_resolved_virtual_key (L2211-L2622).'
+  - 'litellm/proxy/auth/user_api_key_auth.py: B2326 owns validate_resolved_virtual_key (L2211-L2622).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B756 owns _normalize_public_auth_route (L160-L163), _route_requires_auth_despite_public
     (L166-L171), get_rbac_role (L793-L798), get_api_key (L801-L858),
     check_api_key_for_custom_headers_or_pass_through_endpoints (L861-L905), get_api_key_from_custom_header (L3580-L3612);
@@ -218,15 +352,16 @@ out_of_scope:
     (L2654-L2673), _token_can_vouch_for_team (L2676-L2703), _inherit_org_identity (L2706-L2744).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B889 owns _return_user_api_key_auth_obj (L3532-L3577), _lookup_end_user_and_apply_budget
     (L3637-L3696), _enforce_key_and_fallback_model_access (L3699-L3756), _fallback_target_model_name (L3759-L3766).'
-  - 'litellm/proxy/auth/user_api_key_auth.py: B1221 owns _run_centralized_common_checks (L2755-L3110).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B1225 owns _noop_none (L3113-L3116), _apply_key_end_user_default_budget_to_token
     (L3119-L3156), _reserve_budget_after_common_checks (L3159-L3202), _should_skip_budget_checks (L3205-L3221).'
   - No new untyped byte boundary; shared config/HTTP/row decoders remain with their named owners.
 pitfalls:
+  - Collapsing gather failures into one None context would bypass valid user/project/end-user budgets when only the team lookup fails.
+  - Header tags must be merged after choosing metadata versus litellm_metadata and before common_checks reads them.
   - Model normalization and end-user fallback lie on opposite sides of the protected block; neither uses its local error recovery.
   - The recovered identity return skips fallback, and common checks receive transformed data while error hooks receive original data.
   - Any non-null agent_id triggers admission, including an empty string.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3000
   max_new_expects: 0
 review_level: security

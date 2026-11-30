@@ -52,7 +52,7 @@ description: >-
   checks it does not add an audit database mutation.
 
 
-  Reuse B895 trailing /key/{*tail} dispatcher; strip only the final /reset_spend suffix and keep the same
+  Reuse B779 trailing /key/{*tail} dispatcher; strip only the final /reset_spend suffix and keep the same
   decoder and authorization as the explicit reset handler.
 
 
@@ -110,7 +110,7 @@ description: >-
   HTTP registration consumes the complete B052 authentication middleware, so the unrelated-user fixtures
   exercise real virtual-key lookup and permission policy. Apply B865 ManagementEffects to this source-decorated
   route; its concrete cache eviction is a direct dependency, not deferred logging infrastructure.
-  B895 mounts the one /key/{*tail} dispatcher in crates/betterlite-server/src/routes/key_regenerate.rs, so install the reset_spend handler into its typed slot there and leave routes.rs and state.rs as they are.
+  B779 mounts the one /key/{*tail} dispatcher in crates/betterlite-server/src/routes/key_regenerate.rs, so install the reset_spend handler into its typed slot there and leave routes.rs and state.rs as they are.
 scope:
   paths:
     - crates/betterlite-server/src/key_spend_reset.rs
@@ -257,7 +257,7 @@ out_of_scope:
     _handle_update_object_permission (L2566-L2586), is_different_team (L2589-L2594), _validate_max_budget
     (L2597-L2611), _resolve_token_to_update (L2685-L2695), _require_prisma_client (L2979-L2982), _requested_end_user_budget_id
     (L2985-L2991), _general_settings (L3018-L3023).'
-  - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B895 owns _check_regenerate_guardrail_opt_out
+  - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B779 owns _check_regenerate_guardrail_opt_out
     (L5701-L5713), regenerate_key_fn (L5727-L5986).'
   - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B896 owns get_new_token (L5448-L5467),
     _insert_deprecated_key (L5470-L5528), _execute_virtual_key_regeneration (L5531-L5698).'

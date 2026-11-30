@@ -1,8 +1,57 @@
 id: B779
-title: Schedule automatic key rotation and expired overlap cleanup
+title: Regenerate keys and schedule automatic key rotation
 description: >-
-  Implement KeyRotationManager and register its server-owned scheduler after key regeneration routes exist.
-  The job cleans expired deprecated keys, selects due keys, calls the common authorized regeneration service
+  Implement POST /key/regenerate and /key/{key:path}/regenerate using the shared key persistence/patch
+  services and can_modify_verification_token, then KeyRotationManager and its server-owned scheduler on
+  top of that regeneration service. Preserve owner/team-admin checks, team-member /key/regenerate
+  permission, guardrail/pass-through escalation guards, deprecated-key overlap and master-key delegation
+  to B785. Axum cannot put a catch-all before /regenerate: mount one trailing /key/{*tail} dispatcher
+  that splits the final /regenerate or /reset_spend suffix and forwards a validated key to the same handler;
+  literal /key/regenerate has precedence. Own this dispatcher here; B780 later installs the
+  reset_spend handler into its typed slot. Do not call B780 or mount a second catch-all.
+
+  Run raw allowed_routes, passthrough and permissions guards in that order, then B1224.handle_key_type
+  against a fresh empty dict and B892's safe-preset recheck. The derived preset is only validated;
+  it is not copied into the update payload. Body data.key wins only when truthy, otherwise use the
+  path/query key. Source premium bypass requires BOTH nonnull new_master_key and B069's actual
+  master-key match; merely supplying new_master_key does not bypass it. Native omits the paid gate
+  but preserves all authorization checks. Missing/empty target gives HTTP 400 'No key passed in.';
+  missing DB gives 500 'DB not connected. prisma_client is None'. A master target with a body
+  requires new_master_key, else 400; B785 rotates it and returns key/token/key_name all equal to the
+  new master key and expires None. A master target without a body takes the virtual lookup path.
+
+  Virtual lookup hashes any key containing the substring sk, not just the sk- prefix; other values
+  are already ids. Use B2362's unconditional hash for that branch. Missing row is HTTP 404; redact
+  the supplied credential in its message as the deviation below requires. Then guardrail opt-out
+  uses B861 against stored metadata (no data is a no-op), B800 checks KEY_REGENERATE team-member
+  permission, and B777.can_modify_verification_token checks ownership/team administration. A false
+  result gives HTTP 403 'You are not authorized to regenerate this key'. Do not replace these with
+  a blanket non-admin denial. For truthy access_group_ids OR nonnull object_permission, fetch the
+  EXISTING team with check_db_only True, check member access-group delegation, then B818 MCP,
+  search-tool and vector-store grants in that order. Store MCP normalization back into data before
+  the next checks. Explicit empty access_group_ids alone skips this branch. Log alias/info and row
+  debug, normalize a nonstring internal changed-by value to None, then call B896 with the original
+  key, hash, row, caller and header. No write occurs in this handler before that call except B785's
+  master branch; B896 owns partial effects and events.
+
+  The route's own except at L5984-L5986 logs and really calls B2400's handle_exception_on_proxy
+  (betterlite-server api::proxy_endpoint_support).
+  HTTPException retains status/detail but becomes internal_server_error, nullable param and matching
+  code; ProxyException preserves its type/status/param/code; other exceptions default to 500
+  internal_server_error unless carrying status_code. This is not update_key_fn's auth_error mapper.
+
+  Register these actual HTTP routes and aliases exactly once: POST /key/{key:path}/regenerate -> regenerate_key_fn;
+  POST /key/regenerate -> regenerate_key_fn. MIT HTTP equality covers pre-license permission errors,
+  missing authentication and the authorized master-key branch. Virtual regeneration and its later
+  denials are native booted-server cases outside equality because the MIT license gate prevents
+  reaching them. Compare full JSON/error fields, application/json and changed-by effects on both
+  route spellings, including encoded slashes handled by the shared tail dispatcher.
+
+  HTTP registration consumes the complete B052 authentication middleware, so the unrelated-user fixtures
+  exercise real virtual-key lookup and permission policy. Apply B865 ManagementEffects to this source-decorated
+  route; its concrete cache eviction is a direct dependency, not deferred logging infrastructure.
+
+  The scheduled job cleans expired deprecated keys, selects due keys, calls the regeneration service
   as the internal jobs principal, and continues after a per-key failure. Preserve Redis lock failure as
   a skipped cycle and ensure shutdown drains the job.
 
@@ -21,51 +70,50 @@ description: >-
 
   RegenerateKeyRequest takes token or empty string, the original alias, and grace_period or None when
   the env string is empty. B2314's internal-jobs principal sets api_key/key_alias=litellm_internal_jobs,
-  team_id/team_alias/user_id=system and role PROXY_ADMIN. Call B895's regeneration service with
+  team_id/team_alias/user_id=system and role PROXY_ADMIN. Call the regeneration service with
   litellm_changed_by=litellm_internal_jobs. Only a GenerateKeyResponse with token_id and a nonempty
   rotation_interval gets the second write: on the NEW token set rotation_count=(old count or 0)+1,
   last_rotation_at=now and key_rotation_at from B1224's interval calculator. A typed response always
   invokes B784's rotation hook after that write; a different response type invokes neither. A failed
   bookkeeping write can leave a successfully regenerated key without its new schedule and skips this hook.
 
+  Build the production key_regenerate and key_rotation modules in betterlite-server; reuse the typed
+  dependencies listed in the backlog. Keep Rust implementation files below 300 lines by using named
+  domain submodules with adjacent tests.rs files.
 
-  Build the production key_rotation module in betterlite-server; reuse the typed dependencies listed in
-  the backlog. Keep Rust implementation files below 300 lines by using named domain submodules with adjacent
-  tests.rs files.
-
-
-  Production ownership, including fields, protocol contracts and accessors as native types: litellm/proxy/common_utils/key_rotation_manager.py:
+  Production ownership, including fields, protocol contracts and accessors as native types: litellm/proxy/management_endpoints/key_management_endpoints.py:
+  _check_regenerate_guardrail_opt_out (L5701-L5713; 13 source lines), regenerate_key_fn (L5727-L5986;
+  214 source lines). litellm/proxy/common_utils/key_rotation_manager.py:
   KeyRotationManager.__init__ (L44-L46; 3 source lines), KeyRotationManager.process_rotations (L48-L111;
   48 source lines), KeyRotationManager._find_keys_needing_rotation (L113-L133; 18 source lines), KeyRotationManager._cleanup_expired_deprecated_keys
   (L135-L147; 13 source lines), KeyRotationManager._rotate_key
   (L163-L208; 35 source lines).
 
-
-  Pinned settings read by this component (resolve once in betterlite-config, pass typed values): LITELLM_KEY_ROTATION_LOCK_TTL_SECONDS=600;
-  LITELLM_KEY_ROTATION_GRACE_PERIOD=''.
-
+  Pinned settings read by the scheduler (resolve once in betterlite-config, pass typed values): LITELLM_KEY_ROTATION_LOCK_TTL_SECONDS=600;
+  LITELLM_KEY_ROTATION_GRACE_PERIOD=''. The route adds no independent configuration decoder, and
+  LITELLM_KEY_ROTATION_GRACE_PERIOD is read for the deprecated-row overlap only by B896's helper.
 
   LITELLM_KEY_ROTATION_ENABLED="false"; LITELLM_KEY_ROTATION_CHECK_INTERVAL_SECONDS=86400; LITELLM_KEY_ROTATION_LOCK_TTL_SECONDS=600
   with max(value,300). The scheduler registration is proxy_server.py:11072-11108; B779 owns its native
   equivalent. B8500's str_to_bool trims and ignores case, accepts true/false, and returns None for other
   strings; only true enables scheduling. Missing DB warns and registers nothing; setup exceptions warn
   and allow startup to continue. Both integer env vars use int() at import, so empty or noninteger text
-  prevents startup even when rotation is disabled. Grace-period parsing belongs to B895/B1224.
-
+  prevents startup even when rotation is disabled. Grace-period parsing belongs to B896/B1224.
 
   scheduled_due_key is a Rust Postgres integration test that calls the production scheduler and the real
-  B895 regeneration service. There is no helper-oracle operation: _rotate_key invokes a handler that reads
-  proxy globals. The regeneration wire contract is covered by B895's HTTP corpus; this task checks job
-  scheduling, warnings and database effects with injected clock/Redis failures and real Postgres rows.
+  regeneration service. The scheduler has no helper-oracle operation: _rotate_key invokes a handler that
+  reads proxy globals. The regeneration wire contract is covered by this task's HTTP corpus; the scheduler
+  tests check job scheduling, warnings and database effects with injected clock/Redis failures and real
+  Postgres rows. The oracle helper operation for the regeneration route is named b779.
 
-
+  The regeneration HTTP tests need real key/team ownership rows in B860's separate schemas.
   Real Postgres tests use betterlite-postgres-fixture as a dev-dependency: POSTGRES_TEST_URL when set,
   otherwise testcontainers. Failure to connect/start is a test failure, never an ignored or skipped test.
-  The architect supplies the CI Postgres service. postgres_pinned_rows checks actual rows/catalog facts
-  against independently initialized pinned fixtures; postgres_failure_effects injects a failure and checks
-  the exact source transaction rollback or preceding partial writes. Use a unique schema per test and
-  clean it on every exit.
-
+  The architect supplies the CI Postgres service. For both modules, postgres_pinned_rows checks actual
+  rows/catalog facts against independently initialized pinned fixtures and postgres_failure_effects
+  injects a failure and checks the exact source transaction rollback or preceding partial writes. The
+  regeneration versions inspect B896's resulting token and archive state through the route, including
+  failures after an earlier committed write. Use a unique schema per test and clean it on every exit.
 
   Write betterlite-config::key_rotation::tests::rotation_env_defaults, rotation_true_only,
   invalid_interval_stops_startup, invalid_lock_ttl_stops_startup, lock_ttl_floor and grace_empty_to_none.
@@ -74,41 +122,57 @@ description: >-
   grep or successful generic corpus replay does not prove acceptance. Seed existing config_yaml with the
   actual nested key and an env-resolution case; no new config parser or fuzz workspace.
 
-
   This part consumes already typed inputs or a decoder owned by its direct dependencies; it adds no byte
   parser and no task-specific fuzz target. HTTP request schema changes belong to the named request/model
   contract owner, not a duplicate decoder in the handler.
-
 
   The oracle runs open-source LiteLLM without its enterprise directory/package. Follow the reachable MIT
   fallback. Only the explicitly recorded no-paid-tier deviations may enable an MIT premium_user branch;
   prove those differences in Rust tests, outside the equality corpus.
 
-
-  Sizing: 117 nonblank, noncomment manager lines after removing the uncalled predicate, plus the 29-line
-  scheduler block. Allow 160 production, 270 behavior/Postgres tests, 45 scheduler wiring and 70 config
-  lines, 545 changed lines within a 600-line gate. Only the repository fixture/corpus/lock
-  exclusions apply; production SQL counts. Do not duplicate dependency implementations.
-
+  Sizing: the route is 227 lines before docstring exclusion; the manager is 117 nonblank, noncomment lines
+  after removing the uncalled predicate, plus the 29-line scheduler block. Allow 390 production, 600
+  behavior/Postgres/HTTP tests, 110 route and scheduler wiring and 70 config lines, 1170 changed lines
+  within a 3000-line budget. Only the repository fixture/corpus/lock exclusions apply; production SQL
+  counts. Do not duplicate dependency implementations.
 
   rotation_log_redaction proves diagnostics retain a key name or a safe identifier without copying
   the token prefix used by LiteLLM when key_name is absent.
-  B1100 registers state/key_rotation.rs as a stub slot, so fill only crates/betterlite-server/src/state/key_rotation.rs and leave state.rs as it is.
+  B1100 registers routes/key_regenerate.rs and state/key_rotation.rs as stub slots, so fill only
+  crates/betterlite-server/src/routes/key_regenerate.rs and crates/betterlite-server/src/state/key_rotation.rs
+  and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - crates/betterlite-server/src/key_regenerate.rs
+    - crates/betterlite-server/src/key_regenerate/**
     - crates/betterlite-server/src/key_rotation.rs
     - crates/betterlite-server/src/key_rotation/**
     - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server/src/routes/key_regenerate.rs
+    - crates/betterlite-server/src/routes/key_regenerate/**
     - crates/betterlite-server/src/state/key_rotation.rs
     - crates/betterlite-server/src/state/key_rotation/**
+    - crates/betterlite-server/src/key_regenerate/fixtures.rs
+    - crates/betterlite-server/src/key_regenerate/fixtures/**
     - crates/betterlite-server/src/key_rotation/fixtures.rs
     - crates/betterlite-server/src/key_rotation/fixtures/**
+    - tools/oracle/cases/management/key-regenerate/**
+    - tools/oracle/helpers/b779.py
+    - tools/oracle/helpers/b779/**
+    - tools/oracle/src/helpers/server/b779.rs
+    - tools/oracle/src/helpers/server/b779/**
     - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/key-rotation-*
     - crates/betterlite-config/src/sections/key_rotation.rs
     - crates/betterlite-config/src/sections/key_rotation/**
   lint_tables: false
 references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5701-L5713
+    why: Own _check_regenerate_guardrail_opt_out; preserve caller-visible values and failure ordering.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5716-L5986
+    why: Own regenerate_key_fn; preserve caller-visible values and failure ordering.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8205-L8321
+    why: Management exception HTTP status and public error translation.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1487-L1495
     why: RegenerateKeyRequest request/response fields and defaults.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/key_rotation_manager.py#L44-L46
@@ -136,6 +200,26 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3526-L3542
     why: B2314 owns the internal-jobs principal projection; check its exact fields in the scheduled request.
 dod:
+  - text: 'MIT HTTP cases missing_bearer, raw_routes_permission_before_license,
+      passthrough_permission_before_license, permissions_before_license and master_rotation_response
+      exercise both route spellings. Native HTTP cases native_virtual_regeneration_without_license,
+      body_target_precedence, empty_target_400, missing_db_500, missing_master_replacement_400,
+      master_without_body_virtual_lookup, substring_sk_hashing, missing_target_redacts_secret,
+      guardrail_opt_out_denied, team_member_missing_permission, non_owner_not_team_admin_403,
+      allowed_owner_or_team_admin, preset_does_not_write_routes, empty_groups_skip_resource_branch,
+      existing_team_resource_check_order, mcp_normalization_forwarded, changed_by_to_write,
+      route_exception_shapes, postgres_pinned_rows and postgres_failure_effects cover later behavior.'
+    proof:
+      - regenerate-behavior-tests
+  - text: HTTP oracle cases prove the route or middleware success/failure contract, permissions and headers
+      against the real MIT server.
+    proof:
+      - oracle
+      - regenerate-behavior-tests
+  - text: The independently initialized Postgres data and failure write effects of the regeneration route
+      match the pinned contract.
+    proof:
+      - regenerate-postgres-tests
   - text: 'Named scheduler tests: scheduled_due_key, null_schedule_due, rotation_not_due, equality_is_due,
       auto_rotate_required, no_redis_runs, lock_denied_skips, acquired_lock_released, empty_cycle_releases,
       query_failure_releases, cleanup_before_select, cleanup_failure_continues, revoke_equality_retained,
@@ -159,6 +243,14 @@ checks:
   optional:
     - mutants
   commands:
+    - id: regenerate-behavior-tests
+      why: The named regeneration route behavior tests are absent or the pinned behavior fails.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_regenerate::tests::/)
+        - test(/replays_the_/)'
+    - id: regenerate-postgres-tests
+      why: Actual Postgres row and failure-effect tests of the regeneration route are absent or fail.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_regenerate::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_regenerate::tests::postgres_failure_effects$/)'
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_rotation::tests::/)
@@ -176,12 +268,24 @@ checks:
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "crates/betterlite-config/fuzz/corpus/config_yaml/key-rotation-*")"
         && grep -rlq "LITELLM_KEY_ROTATION_LOCK_TTL_SECONDS" crates/betterlite-config/fuzz/corpus/config_yaml/key-rotation-*
         && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
-oracle_cases: []
+oracle_cases:
+  - tools/oracle/cases/management/key-regenerate/missing-bearer-both-paths.yaml
+  - tools/oracle/cases/management/key-regenerate/prelicense-permission-errors.yaml
+  - tools/oracle/cases/management/key-regenerate/master-rotation-both-paths.yaml
 deviations:
+  - what: Authorized callers can regenerate virtual keys without a license; MIT returns 500 internal_server_error at its premium branch.
+    why: README removes paid gates. native_virtual_regeneration_without_license tests the real HTTP routes outside equality.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5839-L5844
+  - what: A missing-key 404 does not echo the supplied raw credential in its message.
+    why: Secret redaction; missing_target_redacts_secret checks the response and logs while preserving status/type/param/code.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5892-L5896
   - what: Rotation success/failure logs omit the first eight token characters when the key has no name.
     why: Secrets-stay-secret requires safe diagnostics even for unnamed keys and collaborator failures.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/key_rotation_manager.py#L94-L105
 out_of_scope:
+  - B785 owns master-key encryption/rotation, B896 virtual writes, B2400 the actually called exception
+    projector, B069 master comparison, B2362 SHA256, B770 request/response contracts and B800 member
+    permission policy. B896 reads grace settings. The regeneration route never encrypts stored callback fields itself.
   - KeyRotationManager._should_rotate_key (L149-L161) has no caller at the pin; the database query determines eligibility.
   - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B055 owns generate_key_fn (L1947-L2150),
     generate_service_account_key_fn (L2159-L2322).'
@@ -252,8 +356,6 @@ out_of_scope:
     _handle_update_object_permission (L2566-L2586), is_different_team (L2589-L2594), _validate_max_budget
     (L2597-L2611), _resolve_token_to_update (L2685-L2695), _require_prisma_client (L2979-L2982), _requested_end_user_budget_id
     (L2985-L2991), _general_settings (L3018-L3023).'
-  - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B895 owns _check_regenerate_guardrail_opt_out
-    (L5701-L5713), regenerate_key_fn (L5727-L5986).'
   - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B896 owns get_new_token (L5448-L5467),
     _insert_deprecated_key (L5470-L5528), _execute_virtual_key_regeneration (L5531-L5698).'
   - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B897 owns _derive_key_status (L6476-L6483),
@@ -468,9 +570,12 @@ out_of_scope:
     (L20217-L20227), _resolve_mcp_csv_tokens (L20230-L20275), _is_mcp_access_group_cached (L20278-L20304),
     dynamic_mcp_route (L20308-L20379).'
 pitfalls:
+  - "Pass B10218's `&*state.proxy_diagnostics.notices` as handle_exception_on_proxy's diagnostics and set a Failure's location with Location::caller() where it builds one; never write another ProxyDiagnostics impl."
+  - Lookup hashes on the substring sk, whereas cache deletion later hashes only the sk- prefix.
+  - key_type is checked through a throwaway dict and does not populate allowed_routes in the patch.
   - The unused _should_rotate_key would suppress keys without rotation_interval, but the live query does not.
   - The scheduler performs a second bookkeeping write after regeneration, so a failure cannot undo the new token.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3000
   max_new_expects: 0
 review_level: security

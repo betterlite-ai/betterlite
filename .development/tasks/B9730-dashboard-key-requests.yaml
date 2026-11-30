@@ -52,9 +52,9 @@ description: >-
   POST /key/block and POST /key/unblock (B783), each {key:<hash>}, and reads blocked, falling back
   to the requested boolean only if absent. useResetKeySpend sends POST /key/<hash>/reset_spend
   (B780), body {reset_to:0}; read key_hash, spend, previous_spend, max_budget, budget_reset_at.
-  RegenerateKeyModal sends POST /key/<hash>/regenerate (B895), body key_alias, max_budget,
+  RegenerateKeyModal sends POST /key/<hash>/regenerate (B779), body key_alias, max_budget,
   tpm_limit, rpm_limit and optional duration/grace_period, then reads key, token_id/token and
-  expires. The alternative POST /key/regenerate belongs to B895 but is not a page request.
+  expires. The alternative POST /key/regenerate belongs to B779 but is not a page request.
 
   All authenticated requests use the discovered auth_header_name, default Authorization, with
   Bearer <decoded session key>, and JSON content type. Compare status, content type, error
@@ -103,7 +103,7 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4069-L4479
     why: B777 deletion and B778 info decorators, including archive reads.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5716-L5986
-    why: B895's two regeneration aliases and license-gated virtual branch.
+    why: B779's two regeneration aliases and license-gated virtual branch.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L6175-L6684
     why: B780 spend reset and B782 list decorators with the page's query flags.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7288-L7513
@@ -134,11 +134,11 @@ oracle_cases:
   - tools/oracle/cases/ui/keys/regenerate-form-eligible-mit.yaml
 deviations:
   - what: Key pages omit paid-tier advertising and do not disable MIT key controls solely because premiumUser is false.
-    why: The no-paid-tier decision changes presentation; B895 already owns virtual regeneration's backend license removal.
+    why: The no-paid-tier decision changes presentation; B779 already owns virtual regeneration's backend license removal.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/DeletedKeysPage/DeletedKeysPage.tsx#L10-L30
 out_of_scope:
   - B9090 retains every unchanged function in these covered UI files; B9091 builds them. No React component is translated into Rust.
-  - B055, B775, B777, B778, B780, B782, B783 and B895 keep all key handler implementation and registration; B791 keeps the owner-user read.
+  - B055, B775, B777, B778, B780, B782, B783 and B779 keep all key handler implementation and registration; B791 keeps the owner-user read.
   - B9731 owns team selector requests, B9733 organization selectors, B9735 common models/resources/settings, and B145 the real browser check.
 pitfalls:
   - expand=user and substring_matching=true are real table requests, not server defaults.
