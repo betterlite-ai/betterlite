@@ -1,4 +1,3 @@
-mod lifecycle;
 mod open;
 mod resume;
 mod run_once;
@@ -14,13 +13,13 @@ use crate::errors::HarnessError;
 use crate::events::RunResult;
 use crate::handlers::BaseHarnessHandler;
 use crate::sandbox::Sandbox;
+use crate::session_runtime::AsyncSession;
 use crate::session_runtime::error::SessionRuntimeError;
 use crate::state::State;
 use crate::types::{Harness, JsonObject, Usage};
 
 use super::LaunchedSession;
 
-// the similarity check compares functions within one file, so the constructors and the start and stop forwarders live in their own modules
 impl<S, D> LaunchedSession<S, D>
 where
     S: Sandbox + Clone + Send + 'static,
@@ -46,6 +45,15 @@ where
         }
     }
 
+    pub async fn start(&mut self) -> Result<(), SessionRuntimeError> {
+        match self {
+            Self::ClaudeCode(session) => session.start().await,
+            Self::Codex(session) => session.start().await,
+            Self::OpenCode(session) => session.start().await,
+            Self::DeepAgents(session) => session.start().await,
+        }
+    }
+
     pub async fn arun(&mut self, prompt: String) -> Result<RunResult, AgentRunError> {
         match self {
             Self::ClaudeCode(session) => session.arun(prompt).await,
@@ -66,10 +74,10 @@ where
 
     pub async fn history(&mut self) -> Result<Vec<JsonObject>, SessionRuntimeError> {
         match self {
-            Self::ClaudeCode(session) => session.history().await,
-            Self::Codex(session) => session.history().await,
-            Self::OpenCode(session) => session.history().await,
-            Self::DeepAgents(session) => session.history().await,
+            Self::ClaudeCode(session) => AsyncSession::history(session).await,
+            Self::Codex(session) => AsyncSession::history(session).await,
+            Self::OpenCode(session) => AsyncSession::history(session).await,
+            Self::DeepAgents(session) => AsyncSession::history(session).await,
         }
     }
 
@@ -128,5 +136,11 @@ where
             Self::OpenCode(session) => session.detach().await,
             Self::DeepAgents(session) => session.detach().await,
         }
+    }
+
+    // detach and stop are the same close-then-state, as AsyncSession has them
+    pub async fn stop(&mut self) -> State {
+        self.close().await;
+        self.state()
     }
 }
