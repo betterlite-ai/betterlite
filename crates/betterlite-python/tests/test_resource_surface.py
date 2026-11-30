@@ -1,7 +1,6 @@
 import asyncio
 import importlib.util
 import inspect
-import re
 from contextlib import closing
 from pathlib import Path
 from types import FunctionType, ModuleType
@@ -28,24 +27,26 @@ from pydantic import TypeAdapter
 from typing_extensions import TypedDict
 
 import betterlite
-import betterlite.assistants as assistants
 import betterlite.batches.main as batches
-import betterlite.containers as containers
-import betterlite.decisions as decisions
-import betterlite.evals as evals
-import betterlite.files as files
-import betterlite.fine_tuning as fine_tuning
-import betterlite.ocr as ocr
-import betterlite.passthrough as passthrough
-import betterlite.rag as rag
-import betterlite.realtime_api as realtime_api
-import betterlite.sandbox as sandbox
-import betterlite.search as search
-import betterlite.skills as skills
-import betterlite.systemone as systemone
-import betterlite.videos as videos
-import betterlite.vector_store_files as vector_store_files
-import betterlite.vector_stores as vector_stores
+from betterlite import (
+    assistants,
+    containers,
+    decisions,
+    evals,
+    files,
+    fine_tuning,
+    ocr,
+    passthrough,
+    rag,
+    realtime_api,
+    sandbox,
+    search,
+    skills,
+    systemone,
+    vector_store_files,
+    vector_stores,
+    videos,
+)
 from betterlite._completion.errors import UnsupportedCallArgument
 
 FAMILIES: Final[tuple[str, ...]] = (
@@ -321,7 +322,11 @@ def test_names_async_kind_agrees() -> None:
 
 def test_names_star_imports() -> None:
     text = (PACKAGE / "__init__.py").read_text(encoding="utf-8")
-    starred = re.findall(r"^from (betterlite(?:\.\w+)*) import \*", text, flags=re.MULTILINE)
+    starred = [
+        line.removeprefix("from ").removesuffix(" import *")
+        for line in text.splitlines()
+        if line.startswith("from betterlite") and line.endswith(" import *")
+    ]
     missing = [
         family
         for family in FAMILIES
