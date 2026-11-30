@@ -4,15 +4,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::Request;
 use betterlite_auth::auth_errors::conversion::{as_proxy_exception, other_message_exception};
-use betterlite_auth::auth_identity::records::{CredentialRef, Principal};
+use betterlite_auth::auth_identity::records::CredentialRef;
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
-use betterlite_auth::master_key_admin::master_key_admin_auth;
-use betterlite_error::proxy_enums::special_proxy_strings::{
-    LITELLM_PROXY_ADMIN_NAME, LITELLM_PROXY_MASTER_KEY_ALIAS,
-};
-use betterlite_models::key_digest::hashing::hash_token;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
@@ -130,37 +125,12 @@ fn key_context(outcome: &KeyLookupOutcome) -> AuthContext {
     }
 }
 
-// The master key authenticates as LiteLLM's master key record, projected the way _resolve_request_principal projects any key.
+// The record is built from fixed fields, so a construct error is answered the way LiteLLM's handler answers an exception in this branch.
 pub(crate) fn master_key_context(
     presented: Option<&SecretString>,
     master_key: &SecretString,
 ) -> Result<Option<AuthContext>, StageFailure> {
-    let Some(key) = presented else {
-        return Ok(None);
-    };
-    let digest = hash_token(key.expose_secret());
-    // The record is built from fixed fields, so a construct error is answered the way LiteLLM's handler answers an exception in this branch.
-    let found = master_key_admin_auth(&digest, Some(master_key), LITELLM_PROXY_ADMIN_NAME)
-        .map_err(|error| {
-            StageFailure::KeyLookup(Box::new(other_message_exception(&error.to_string())))
-        })?;
-    let Some(record) = found else {
-        return Ok(None);
-    };
-    let projection = Projection {
-        auth_method: AuthMethod::ApiKey,
-        issuer: None,
-        subject_fallback: Some(LITELLM_PROXY_MASTER_KEY_ALIAS),
-        scopes: &[],
-        credential_ref: Some(CredentialRef {
-            key_id: None,
-            token_id: Some(LITELLM_PROXY_MASTER_KEY_ALIAS.to_owned()),
-        }),
-        network: None,
-    };
-    let principal = Principal {
-        subject: "master_key".to_owned(),
-        ..principal_from_key(&record, projection)
-    };
-    Ok(Some(AuthContext { principal }))
+    crate::auth_context::master_key_context(presented, master_key).map_err(|error| {
+        StageFailure::KeyLookup(Box::new(other_message_exception(&error.to_string())))
+    })
 }

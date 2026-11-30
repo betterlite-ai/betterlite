@@ -5,35 +5,19 @@ use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::loader::startup::process_environment;
+pub use betterlite_server_base::caller_identity::Identity;
 use serde::{Deserialize, Serialize};
 
 use super::claim::{SALT_VARIABLE, issue_plugin_session_claim};
 use super::proxy::PluginState;
 use crate::auth::auth_identity::AuthContext;
+pub(crate) use crate::caller_identity::{PROXY_ADMIN_ROLE, caller_identity};
 use crate::tracing_routes::router::unauthenticated;
 
 const DEFAULT_PLUGIN_NAME: &str = "litellm-platform-plugin";
 const SALT_MISSING_DETAIL: &str =
     "LITELLM_SALT_KEY is not configured; plugin iframe auth unavailable.";
-pub(crate) const PROXY_ADMIN_ROLE: &str = "proxy_admin";
-const PROXY_ADMIN_VIEWER_ROLE: &str = "proxy_admin_viewer";
-const ORG_ADMIN_ROLE: &str = "org_admin";
-const INTERNAL_USER_ROLE: &str = "internal_user";
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Identity {
-    pub user_id: Option<String>,
-    pub user_role: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct KeyIdentityView {
-    user_id: Option<String>,
-    user_role: Option<String>,
-}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -56,40 +40,6 @@ struct DetailBody {
 #[derive(Serialize)]
 struct SessionClaimBody {
     session_claim: String,
-}
-
-// the identity LiteLLM reads off user_api_key_dict, from the caller's key or its user record
-pub(crate) fn caller_identity(principal: &Principal) -> Result<Identity, serde_json::Error> {
-    let view = key_identity(principal)?;
-    let key_user_id = view.as_ref().and_then(|key| key.user_id.clone());
-    let user_id = key_user_id.or_else(|| principal.user.as_ref().map(|user| user.id.clone()));
-    let user_role = view
-        .as_ref()
-        .and_then(|key| key.user_role.clone())
-        .unwrap_or_else(|| fallback_role(&principal.roles).to_owned());
-    Ok(Identity {
-        user_id,
-        user_role: Some(user_role),
-    })
-}
-
-fn key_identity(principal: &Principal) -> Result<Option<KeyIdentityView>, serde_json::Error> {
-    let Some(key) = principal.source_key.0.as_ref() else {
-        return Ok(None);
-    };
-    serde_json::from_value(serde_json::to_value(key)?).map(Some)
-}
-
-fn fallback_role(roles: &[Role]) -> &'static str {
-    if roles.contains(&Role::PlatformAdmin) {
-        PROXY_ADMIN_ROLE
-    } else if roles.contains(&Role::PlatformViewer) {
-        PROXY_ADMIN_VIEWER_ROLE
-    } else if roles.contains(&Role::OrgAdmin) {
-        ORG_ADMIN_ROLE
-    } else {
-        INTERNAL_USER_ROLE
-    }
 }
 
 pub(crate) async fn list_plugins(

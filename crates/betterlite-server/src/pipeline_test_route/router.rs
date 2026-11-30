@@ -11,7 +11,7 @@ use betterlite_policy::pipeline::PipelineExecutionResult;
 
 use super::error::PipelineTestError;
 use super::request::{decode_pipeline_test_request, parse_pipeline};
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 use crate::guardrails::pipeline_executor::executor::translation::NoEndpointTranslation;
 use crate::guardrails::pipeline_executor::executor::{ExecuteSteps, PipelineExecutor};
 
