@@ -140,12 +140,11 @@ impl PostCallFailureHook for LoggingPostCallFailure {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        let error = ProxyHookError::Other(original_exception.message.clone());
         let answered = route_hooks::post_call_failure_hook(
             &self.logging,
             FailureCall {
                 request_data: &mut data,
-                error: &error,
+                error: &ProxyHookError::Other(original_exception.message.clone()),
                 auth: &self.auth,
                 key: FailureKey {
                     request_route: None,

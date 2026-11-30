@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::future::ready;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -521,7 +522,7 @@ impl DisconnectRelease for ReleaseHandler {
         &self,
         _principal: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
-        std::future::ready(Ok(()))
+        ready(Ok(()))
     }
 }
 

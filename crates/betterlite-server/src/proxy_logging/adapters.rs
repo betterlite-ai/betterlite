@@ -145,11 +145,12 @@ fn run_during_hook<'call>(
     execution: &'call HookExecution,
     call: DuringCall<'call>,
 ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
+    let DuringCall { data, .. } = call;
     let context = CallContext {
         user_api_key_dict: Some(call.key),
         call_type: call.call_type,
     };
-    Box::pin(call_hook(execution, call.capabilities, call.data, context))
+    Box::pin(call_hook(execution, call.capabilities, data, context))
 }
 
 impl ProxyHooks for LiveProxyHooks {
