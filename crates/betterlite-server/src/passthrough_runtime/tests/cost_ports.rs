@@ -2,8 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 
+use betterlite_core::cost::call_price::policy::error::PolicyError;
+use betterlite_core::cost::call_price::policy::{
+    ProviderPricePolicy, TokenPriceRequest, VertexRoute,
+};
 use betterlite_core::openai_pricing::{
     CompletionCost as OpenAiCompletionCost, CompletionCostRequest as OpenAiCostRequest,
     CostedResponse,
@@ -12,6 +18,7 @@ use betterlite_core::routes::CallType;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
+use betterlite_models::token_cost::GenericCostResult;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::response_events::{ReplyBody, ResponsesReply};
 use betterlite_openai::videos::reply::VideoObject;
@@ -57,6 +64,75 @@ fn video_request(video: &VideoObject) -> CostRequest<'_> {
     }
 }
 
+// The native service with one policy in place of the provider formulas: the vertex formula is a later provider task, so the port test records the operation that reaches the seam.
+fn costs_with(records: Arc<VertexRecords>) -> B068Costs {
+    let asset = (BundledCatalog::default().asset)().expect("the bundled catalog asset loads");
+    let mut service = service_from(&asset).expect("the cost service builds");
+    service.policies.price = Box::new(RecordedPolicy(records));
+    B068Costs {
+        service: Arc::new(service),
+        counter: Arc::new(CountingBilling(AtomicUsize::new(0))),
+    }
+}
+
+// Every vertex operation the port dispatches, kept for the test to read.
+#[derive(Default)]
+struct VertexRecords {
+    routes: Mutex<Vec<RecordedRoute>>,
+    tokens: Mutex<Vec<RecordedTokens>>,
+}
+
+struct RecordedRoute {
+    model: String,
+    call_type: CallType,
+}
+
+struct RecordedTokens {
+    provider: String,
+    model: String,
+    vertex_location: Option<String>,
+    prompt_tokens: i64,
+    completion_tokens: i64,
+}
+
+// The installed policy: it records the vertex operation and answers a fixed per-token charge.
+struct RecordedPolicy(Arc<VertexRecords>);
+
+impl ProviderPricePolicy for RecordedPolicy {
+    fn vertex_route(&self, model: &str, call_type: CallType) -> Result<VertexRoute, PolicyError> {
+        self.0
+            .routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(RecordedRoute {
+                model: model.to_owned(),
+                call_type,
+            });
+        Ok(VertexRoute::Token)
+    }
+
+    fn token_cost(
+        &self,
+        request: &TokenPriceRequest<'_>,
+    ) -> Result<GenericCostResult, PolicyError> {
+        self.0
+            .tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(RecordedTokens {
+                provider: request.provider.to_owned(),
+                model: request.model.to_owned(),
+                vertex_location: request.vertex_location.map(str::to_owned),
+                prompt_tokens: request.usage.prompt_tokens,
+                completion_tokens: request.usage.completion_tokens,
+            });
+        Ok(GenericCostResult {
+            prompt_cost: Decimal::new(6, 0),
+            completion_cost: Decimal::new(2, 0),
+        })
+    }
+}
+
 // The OpenAI chat shape the payload builder prices: usage, model and provider come from the reply.
 #[test]
 fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
@@ -95,9 +171,10 @@ fn a_gemini_completion_reply_with_tokens_is_priced() {
     assert!(cost > Decimal::ZERO, "charged: {cost}");
 }
 
-// B3639's port over the same service: the reply's usage, model, provider and region price it.
+// B3639's port over the same service: the reply's model, provider, call type, location and usage reach the calculator and its charge comes back.
 #[test]
 fn a_vertex_predict_reply_with_tokens_is_priced() {
+    let records = Arc::new(VertexRecords::default());
     let response = CompletionResponse {
         id: None,
         model: None,
@@ -115,11 +192,36 @@ fn a_vertex_predict_reply_with_tokens_is_priced() {
         response: &response,
         model: "gemini-3-flash-preview",
         custom_llm_provider: CustomLlmProvider::VertexAi,
-        vertex_location: None,
+        vertex_location: Some("us-central1"),
     };
-    let cost =
-        VertexCompletionCost::completion_cost(&costs(), &request).expect("a predict reply prices");
-    assert!(cost > Decimal::ZERO, "charged: {cost}");
+    let cost = VertexCompletionCost::completion_cost(&costs_with(Arc::clone(&records)), &request)
+        .expect("a predict reply prices");
+    assert!(
+        cost > Decimal::ZERO,
+        "the calculator's charge comes back: {cost}"
+    );
+    {
+        let routes = records
+            .routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let route = routes.last().expect("the port asks the vertex policy");
+        assert_eq!(route.model, "gemini-3-flash-preview");
+        assert_eq!(route.call_type, CallType::Completion);
+    }
+    {
+        let recorded = records
+            .tokens
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let token = recorded
+            .last()
+            .expect("the port asks the vertex token policy");
+        assert_eq!(token.provider, "vertex_ai");
+        assert_eq!(token.model, "gemini-3-flash-preview");
+        assert_eq!(token.vertex_location.as_deref(), Some("us-central1"));
+        assert_eq!((token.prompt_tokens, token.completion_tokens), (1000, 500));
+    }
 }
 
 #[rstest::rstest]
