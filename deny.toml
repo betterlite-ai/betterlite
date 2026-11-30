@@ -1,7 +1,7 @@
 [graph]
 all-features = true
 # the two fuzz tools build only test targets; clippy, shear and the crates check still cover them
-exclude = ["betterlite-router-fuzz", "betterlite-server-fuzz"]
+exclude = ["betterlite-router-fuzz", "betterlite-server-fuzz", "betterlite-server-passthrough-fuzz"]
 # reqwest with rustls pulls in webpki-root-certs (CDLA-Permissive-2.0) for wasm32 only, so checks cover the targets betterlite ships; add a target here before shipping a build for it
 targets = [
   "x86_64-unknown-linux-gnu",
@@ -111,6 +111,7 @@ deny = [
   { crate = "reqwest", wrappers = ["betterlite-http", "betterlite-oracle", "betterlite-oracle-core-ops", "betterlite-oracle-guardrails", "betterlite-oracle-http", "betterlite-oracle-openai", "betterlite-oracle-prompts", "betterlite-guardrails", "betterlite-secret-managers", "google-cloud-auth", "google-cloud-gax-internal", "hf-hub", "reqwest-middleware", "xet-client", "xet-runtime"] },
   { crate = "betterlite-router", wrappers = ["betterlite", "betterlite-oracle", "betterlite-oracle-server", "betterlite-python", "betterlite-router-fuzz", "betterlite-server"] },
   { crate = "betterlite-server", wrappers = ["betterlite", "betterlite-backend", "betterlite-gateway", "betterlite-oracle", "betterlite-oracle-a2a", "betterlite-oracle-auth", "betterlite-oracle-guardrails", "betterlite-oracle-logging", "betterlite-oracle-mcp", "betterlite-oracle-models", "betterlite-oracle-openapi", "betterlite-oracle-roi", "betterlite-oracle-server", "betterlite-server-fuzz"] },
+  { crate = "betterlite-server-passthrough", wrappers = ["betterlite-oracle-server", "betterlite-server", "betterlite-server-passthrough-fuzz"] },
 ]
 [sources]
 unknown-registry = "deny"
