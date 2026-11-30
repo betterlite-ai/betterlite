@@ -1,6 +1,6 @@
 task: B3626
 deviations:
-  - what: A POST body on the AssemblyAI route that is not valid JSON answers B1100's 400 invalid_request_error for the request body, and a JSON body that is not an object is treated as not streaming. LiteLLM calls request.json() and then .get on the result with no handler, so a bad body or a JSON list ends as FastAPI's plain 500.
+  - what: A POST body on the AssemblyAI route that B1100 cannot decode answers its 400 invalid_request_error for the request body; a form-encoded or empty body is decoded as a form or an empty object and forwarded as not streaming; and a JSON body that is not an object is treated as not streaming. LiteLLM calls request.json() and then .get on the result with no handler, so a form-encoded, empty or unparseable body and a JSON list each end as FastAPI's plain 500.
     why: betterlite has one body decoder, and a 400 tells the client what is wrong; the task lists both behaviors.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1917-L1923
   - what: A missing AssemblyAI key sends no Authorization header. LiteLLM formats the None key into the header as the text "None".
