@@ -239,6 +239,8 @@ fn family_answer(extra: IndexMap<String, Value>, calls: Option<Vec<ToolCall>>) -
     }
 }
 
+const CITATION: &str = r#"[{"start":0,"end":2,"text":"hi"}]"#;
+
 fn citation(value: Value) -> IndexMap<String, Value> {
     IndexMap::from([(String::from("citations"), value)])
 }
@@ -252,8 +254,11 @@ fn shaped_call(name: Option<&str>) -> ToolCall {
             arguments: String::from("{}"),
         },
         passthrough: IndexMap::from([
-            (String::from("index"), Value::from(0)),
-            (String::from("custom"), serde_json::json!({ "x": 1 })),
+            (String::from("index"), Value::from(0_u32)),
+            (
+                String::from("custom"),
+                serde_json::from_str(r#"{"x":1}"#).unwrap(),
+            ),
         ]),
     }
 }
@@ -274,52 +279,49 @@ enum Shape {
 impl Shape {
     fn respond(self) -> ChatResponse {
         match self {
-            Shape::CitationsTopLevel => family_answer(
-                citation(serde_json::json!([{ "start": 0, "end": 2, "text": "hi" }])),
-                None,
-            ),
-            Shape::CitationsAbsent | Shape::ExtraNotReadFromABody => {
+            Self::CitationsTopLevel => {
+                family_answer(citation(serde_json::from_str(CITATION).unwrap()), None)
+            }
+            Self::CitationsAbsent | Self::ExtraNotReadFromABody => {
                 family_answer(IndexMap::new(), None)
             }
-            Shape::ToolCallPassthrough => {
+            Self::ToolCallPassthrough => {
                 family_answer(IndexMap::new(), Some(vec![shaped_call(Some("f"))]))
             }
-            Shape::NullFunctionName => {
-                family_answer(IndexMap::new(), Some(vec![shaped_call(None)]))
-            }
+            Self::NullFunctionName => family_answer(IndexMap::new(), Some(vec![shaped_call(None)])),
         }
     }
 
     fn check(self) {
         match self {
-            Shape::CitationsTopLevel => {
+            Self::CitationsTopLevel => {
                 let listed = written(&self.respond());
                 assert_eq!(
                     listed.get("citations"),
-                    Some(&serde_json::json!([{ "start": 0, "end": 2, "text": "hi" }]))
+                    Some(&serde_json::from_str(CITATION).unwrap())
                 );
                 let null = written(&family_answer(citation(Value::Null), None));
                 assert_eq!(null.get("citations"), Some(&Value::Null));
             }
-            Shape::CitationsAbsent => {
+            Self::CitationsAbsent => {
                 let absent = written(&self.respond());
                 assert!(absent.get("citations").is_none());
             }
-            Shape::ExtraNotReadFromABody => {
+            Self::ExtraNotReadFromABody => {
                 let body: ChatResponse = serde_json::from_str(
                     r#"{"id":"c1","object":"chat.completion","created":7,"model":"m","choices":[],"citations":[{"text":"hi"}]}"#,
                 )
                 .unwrap();
                 assert!(body.extra.is_empty());
             }
-            Shape::ToolCallPassthrough => {
+            Self::ToolCallPassthrough => {
                 let json = written(&self.respond());
                 let call = &json["choices"][0]["message"]["tool_calls"][0];
-                assert_eq!(call.get("index"), Some(&Value::from(0)));
-                assert_eq!(call["custom"]["x"], 1);
+                assert_eq!(call.get("index"), Some(&Value::from(0_u32)));
+                assert_eq!(call["custom"]["x"], 1_u32);
                 assert!(call.get("passthrough").is_none());
             }
-            Shape::NullFunctionName => {
+            Self::NullFunctionName => {
                 let json = written(&self.respond());
                 let function = &json["choices"][0]["message"]["tool_calls"][0]["function"];
                 assert!(function.get("name").is_none());
