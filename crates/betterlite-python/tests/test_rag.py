@@ -4,7 +4,7 @@ import importlib
 import inspect
 import json
 import logging
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable, Generator
 from contextlib import contextmanager
 from typing import ClassVar, Final, Protocol
 
@@ -141,7 +141,7 @@ class FakeSession:
 
 
 @contextmanager
-def fake_session() -> Iterator[type[FakeSession]]:
+def fake_session() -> Generator[type[FakeSession], None, None]:
     original = rag_main.SESSION_FACTORY
     FakeSession.answer = COMPLETED
     FakeSession.entries = []
