@@ -13,6 +13,11 @@ use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::payload::PayloadError;
+use betterlite_auth::auth_key_budgets::money::Money;
+use betterlite_auth::auth_pricing::cache::ZeroCostCache;
+use betterlite_auth::auth_pricing::catalog::{
+    ModelGroupCosts, PricingCatalog, PricingDeployment, PricingError,
+};
 use betterlite_auth::budget_admission_handoff::Settings;
 use betterlite_auth::budget_admission_handoff::overlay::KeyDefaultBudgetSource;
 use betterlite_auth::budget_counter::{BudgetCounter, CounterEntityType};
@@ -24,20 +29,28 @@ use betterlite_auth::reservation_cost::error::ReservationCostError;
 use betterlite_auth::reservation_counters::CounterInput;
 use betterlite_auth::reservation_counters::error::ReservationCounterError;
 use betterlite_auth::reservation_request::ports::{
-    ReservationAdmission, ReservationCostSource, ReservationCounterSource, ReservationSettlement,
+    ReservationAdmission, ReservationCostSource, ReservationCounterSource, ReservationLeases,
+    ReservationSettlement,
 };
 use betterlite_auth::reservation_settlement::counters::ScopeHold;
-use betterlite_auth::reservation_settlement::entry::ReservationEntry;
+use betterlite_auth::reservation_settlement::entry::{
+    ReservationEntry, counter_to_reservation_entry,
+};
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_error::error::details::BudgetExceededDetails;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rust_decimal::Decimal;
-use serde_json::json;
+use serde_json::{Number, json};
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_common_checks::rule::CommonChecksRule;
@@ -71,6 +84,13 @@ fn token(text: &str) -> UserAPIKeyAuth {
 
 // the rule the auth service hands the common checks stage, every field named so a case sets only its rows
 fn rule(auth: Option<UserAPIKeyAuth>) -> Arc<CommonChecksRule> {
+    rule_with_catalog(auth, None)
+}
+
+fn rule_with_catalog(
+    auth: Option<UserAPIKeyAuth>,
+    catalog: Option<Arc<dyn PricingCatalog>>,
+) -> Arc<CommonChecksRule> {
     Arc::new(CommonChecksRule {
         auth,
         team: None,
@@ -80,7 +100,7 @@ fn rule(auth: Option<UserAPIKeyAuth>) -> Arc<CommonChecksRule> {
         end_user: None,
         global_spend: None,
         skip_budget_checks: false,
-        catalog: None,
+        catalog,
         view: None,
         provider: None,
         global_model_aliases: BTreeMap::new(),
@@ -219,10 +239,12 @@ async fn stage_is_registered() {
     assert_eq!(view.end_user_rpm_limit, None);
 }
 
-// a reservation denied by the spend backend, its counters, estimate and settlement all in place
-struct DeniedReservation;
+// a reservation whose admission answers the configured verdict, its counters, estimate and settlement all in place
+struct ScriptedReservation {
+    deny: bool,
+}
 
-impl DeniedReservation {
+impl ScriptedReservation {
     fn billable_counter() -> BudgetCounter {
         BudgetCounter {
             counter_key: "spend:key:sk-plain".to_owned(),
@@ -239,7 +261,7 @@ impl DeniedReservation {
 }
 
 #[async_trait]
-impl ReservationCounterSource for DeniedReservation {
+impl ReservationCounterSource for ScriptedReservation {
     async fn counters(
         &self,
         _input: &CounterInput<'_>,
@@ -249,7 +271,7 @@ impl ReservationCounterSource for DeniedReservation {
 }
 
 #[async_trait]
-impl ReservationCostSource for DeniedReservation {
+impl ReservationCostSource for ScriptedReservation {
     async fn input_tokens(
         &self,
         _request: &EstimateRequest<'_>,
@@ -275,22 +297,31 @@ impl ReservationCostSource for DeniedReservation {
 }
 
 #[async_trait]
-impl ReservationAdmission for DeniedReservation {
+impl ReservationAdmission for ScriptedReservation {
     async fn admit(
         &self,
-        _request: &AdmissionRequest<'_>,
-        _applied_entries: &mut Vec<ReservationEntry>,
+        request: &AdmissionRequest<'_>,
+        applied_entries: &mut Vec<ReservationEntry>,
     ) -> Result<Admission, AdmissionError> {
-        Err(AdmissionError::BudgetExceeded {
-            details: Box::new(BudgetExceededDetails {
-                current_cost: Decimal::from(5_i32),
-                max_budget: Decimal::from(4_i32),
-                message: Some("over budget".to_owned()),
-                provider: String::new(),
-                entity_type: Some("key".to_owned()),
-                entity_id: Some("sk-plain".to_owned()),
-                status_code: 429,
-            }),
+        if self.deny {
+            return Err(AdmissionError::BudgetExceeded {
+                details: Box::new(BudgetExceededDetails {
+                    current_cost: Decimal::from(5_i32),
+                    max_budget: Decimal::from(4_i32),
+                    message: Some("over budget".to_owned()),
+                    provider: String::new(),
+                    entity_type: Some("key".to_owned()),
+                    entity_id: Some("sk-plain".to_owned()),
+                    status_code: 429,
+                }),
+            });
+        }
+        applied_entries.push(counter_to_reservation_entry(
+            &request.counters[0],
+            request.reservation_cost,
+        ));
+        Ok(Admission {
+            reserved_cost: request.reservation_cost,
         })
     }
 }
@@ -300,7 +331,7 @@ struct Held;
 impl ScopeHold for Held {}
 
 #[async_trait]
-impl ReservationSettlement for DeniedReservation {
+impl ReservationSettlement for ScriptedReservation {
     fn enter_scope(&self, _counter_keys: &BTreeSet<String>) -> Box<dyn ScopeHold + Send + '_> {
         Box::new(Held)
     }
@@ -313,12 +344,13 @@ impl ReservationSettlement for DeniedReservation {
     }
 }
 
-fn denied_parts() -> ReservationParts {
+fn reservation_parts(deny: bool) -> ReservationParts {
+    let shared = Arc::new(ScriptedReservation { deny });
     ReservationParts {
-        counters: Arc::new(DeniedReservation),
-        costs: Arc::new(DeniedReservation),
-        admission: Arc::new(DeniedReservation),
-        settlement: Arc::new(DeniedReservation),
+        counters: Arc::clone(&shared),
+        costs: Arc::clone(&shared),
+        admission: Arc::clone(&shared),
+        settlement: shared,
         leases: None,
         tasks: None,
         redis_default_ttl: 0,
@@ -326,6 +358,10 @@ fn denied_parts() -> ReservationParts {
         budget_exceeded_status: 429,
         throttle_percentage: None,
     }
+}
+
+fn denied_parts() -> ReservationParts {
+    reservation_parts(true)
 }
 
 #[tokio::test]
@@ -346,4 +382,164 @@ async fn failure_stops_downstream() {
         !reached,
         "the reservation failure stops the downstream handler"
     );
+}
+
+// the pricing B855's router answers with: gpt-4 is a free model group, everything else unpriced
+struct FreeCatalog {
+    deployments: BTreeMap<String, Vec<PricingDeployment>>,
+    costs: BTreeMap<String, JsonObject>,
+}
+
+impl PricingCatalog for FreeCatalog {
+    fn model_group_info(&self, model: &str) -> Result<Option<ModelGroupCosts>, PricingError> {
+        if model != "gpt-4" {
+            return Ok(None);
+        }
+        Ok(Some(ModelGroupCosts {
+            input_cost_per_token: Some(Money::Finite(Decimal::ZERO)),
+            output_cost_per_token: Some(Money::Finite(Decimal::ZERO)),
+        }))
+    }
+
+    fn model_list(&self, model: &str) -> Result<Vec<PricingDeployment>, PricingError> {
+        Ok(self.deployments.get(model).cloned().unwrap_or_default())
+    }
+
+    fn deployment_model_info(
+        &self,
+        _model_id: &str,
+        _model_name: &str,
+    ) -> Result<Option<JsonObject>, PricingError> {
+        Ok(None)
+    }
+
+    fn raw_cost_entry(&self, model_id: &str) -> Option<&JsonObject> {
+        self.costs.get(model_id)
+    }
+
+    fn zero_cost_cache(&self) -> Option<&ZeroCostCache> {
+        None
+    }
+}
+
+fn object(entries: &[(&str, Json)]) -> JsonObject {
+    entries
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+        .collect()
+}
+
+fn free_catalog() -> FreeCatalog {
+    FreeCatalog {
+        deployments: BTreeMap::from([(
+            "gpt-4".to_owned(),
+            vec![PricingDeployment {
+                litellm_params: JsonObject::new(),
+                model_info: object(&[("id", Json::Text("gpt-4-free".to_owned()))]),
+            }],
+        )]),
+        costs: BTreeMap::from([(
+            "gpt-4-free".to_owned(),
+            object(&[
+                ("input_cost_per_token", Json::Number(Number::from(0_i32))),
+                ("output_cost_per_token", Json::Number(Number::from(0_i32))),
+            ]),
+        )]),
+    }
+}
+
+#[tokio::test]
+async fn free_model_skips_the_reservation() {
+    let slot = Slot {
+        settings: Settings::default(),
+        default_budget: None,
+        reservation: Some(Arc::new(denied_parts())),
+    };
+    let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
+    let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
+    let (status, body, reached) =
+        run_request(server_state(slot), rule, r#"{"model":"gpt-4"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(reached, "the free model reaches the downstream handler");
+}
+
+// the release layer's recording half of ReservationReleaser, so the handoff's slot write is observable
+struct Releasing {
+    released: Mutex<Vec<Decimal>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the release never fails")]
+struct ReleaseFailed;
+
+#[async_trait]
+impl ReservationReleaser for Releasing {
+    type Reservation = ReservationHandle;
+    type Error = ReleaseFailed;
+
+    async fn release(&self, reservation: &ReservationHandle) -> Result<(), ReleaseFailed> {
+        let reserved_cost = reservation
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reserved_cost;
+        self.released
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(reserved_cost);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn reservation_reaches_the_release_slot() {
+    let slot = Slot {
+        settings: Settings::default(),
+        default_budget: None,
+        reservation: Some(Arc::new(reservation_parts(false))),
+    };
+    let rule = rule(Some(token(r#"{"token":"sk-plain"}"#)));
+    let releaser = Arc::new(Releasing {
+        released: Mutex::new(Vec::new()),
+    });
+    let release = BudgetReleaseLayer {
+        releaser: Arc::clone(&releaser),
+        tasks: TaskTracker::new(),
+    };
+    let reached = Arc::new(AtomicBool::new(false));
+    let response = application(server_state(slot), rule)
+        .layer(release)
+        .oneshot(request_to(&reached, r#"{"model":"gpt-4"}"#))
+        .await
+        .expect("the request reaches the router");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(reached.load(Ordering::Acquire));
+    let released = releaser
+        .released
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        released,
+        vec![Decimal::from(10_i32)],
+        "the handoff's reservation reaches the release layer"
+    );
+}
+
+// the lease supplier the renewal view reads when both halves are installed
+struct NoLeases;
+
+#[async_trait]
+impl ReservationLeases for NoLeases {
+    async fn refresh(&self, _counter_key: &str) {}
+}
+
+#[test]
+fn renewal_needs_both_lease_halves() {
+    let mut parts = denied_parts();
+    let leases: Option<Arc<dyn ReservationLeases>> = Some(Arc::new(NoLeases));
+    parts.leases = leases;
+    assert!(parts.services().renewal.is_none());
+    parts.tasks = Some(Arc::new(TaskTracker::new()));
+    assert!(parts.services().renewal.is_some());
 }

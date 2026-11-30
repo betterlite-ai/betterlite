@@ -59,9 +59,8 @@ pub fn key_default_budget_gate(token: &UserAPIKeyAuth) -> Option<KeyDefaultBudge
     })
 }
 
-// _apply_key_end_user_default_budget_to_token: the end-user row wins even with no budget relation,
-// only an absent row asks the key's default-budget lookup, and the token's own caps survive keep_token_limits.
-pub async fn apply_key_end_user_default_budget_to_token(
+// _apply_key_end_user_default_budget_to_token: the end-user row wins, and only an absent row asks the key's default budget
+pub async fn apply_key_default_budget(
     token: &mut UserAPIKeyAuth,
     end_user: Option<&LiteLLMEndUserTable>,
     key_end_user_budget_id: &str,

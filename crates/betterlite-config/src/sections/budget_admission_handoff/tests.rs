@@ -46,15 +46,27 @@ fn absent_flags(#[case] source: &str) {
 #[rstest]
 #[case::disable_budget_reservation(
     "disable_budget_reservation",
-    Flags { disable_budget_reservation: true, ..Flags::default() }
+    Flags {
+        disable_budget_reservation: true,
+        apply_user_budget_to_team_keys: false,
+        fail_closed_budget_enforcement: false,
+    }
 )]
 #[case::apply_user_budget_to_team_keys(
     "apply_user_budget_to_team_keys",
-    Flags { apply_user_budget_to_team_keys: true, ..Flags::default() }
+    Flags {
+        disable_budget_reservation: false,
+        apply_user_budget_to_team_keys: true,
+        fail_closed_budget_enforcement: false,
+    }
 )]
 #[case::fail_closed_budget_enforcement(
     "fail_closed_budget_enforcement",
-    Flags { fail_closed_budget_enforcement: true, ..Flags::default() }
+    Flags {
+        disable_budget_reservation: false,
+        apply_user_budget_to_team_keys: false,
+        fail_closed_budget_enforcement: true,
+    }
 )]
 fn boolean_flags(#[case] name: &str, #[case] expected: Flags) {
     assert_eq!(with_only(name, "true"), expected, "{name}");

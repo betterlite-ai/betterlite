@@ -2,9 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
@@ -21,17 +23,19 @@ use serde_json::{Number, json};
 use super::NOOP_NONE;
 use super::Settings;
 use super::overlay::{
-    KeyDefaultBudgetGate, KeyDefaultBudgetSource, apply_key_end_user_default_budget_to_token,
-    key_default_budget_gate,
+    KeyDefaultBudgetGate, KeyDefaultBudgetSource, apply_key_default_budget, key_default_budget_gate,
 };
 use super::reservation::{
-    RequestState, ReservationError, ReserveInput, reserve_budget_after_common_checks,
-    token_end_user_id,
+    RequestState, ReservationError, ReserveInput, reserve_after_common_checks,
 };
-use super::skip::{SkipError, should_skip_budget_checks, token_team_id};
+use super::skip::{SkipError, should_skip_budget_checks};
+use super::token_identity;
 use crate::agent_policy::AgentResponse;
+use crate::auth_cache::gateway_cache;
 use crate::auth_cache::payload::PayloadError;
 use crate::auth_context_sources::context::ModelContext;
+use crate::auth_end_users::defaults::DefaultBudgetLookup;
+use crate::auth_end_users::rows::{BudgetFetchError, BudgetRows};
 use crate::auth_key_budgets::money::Money;
 use crate::auth_pricing::catalog::{
     ModelGroupCosts, PricingCatalog, PricingDeployment, PricingError,
@@ -75,6 +79,21 @@ fn object(entries: &[(&str, Json)]) -> JsonObject {
 
 fn budget(fields: serde_json::Value) -> LiteLLMBudgetTable {
     row(fields)
+}
+
+// the budget row the key's default-budget port reads through the production end-user cache adapter
+struct KeyRows;
+
+#[async_trait]
+impl BudgetRows for KeyRows {
+    async fn find_budget(
+        &self,
+        budget_id: &str,
+    ) -> Result<Option<LiteLLMBudgetTable>, BudgetFetchError> {
+        Ok(Some(budget(
+            json!({"budget_id": budget_id, "max_budget": 7}),
+        )))
+    }
 }
 
 fn all_five(token: &UserAPIKeyAuth) -> [Option<String>; 5] {
@@ -145,20 +164,21 @@ fn key_gate_needs_end_user_and_budget_id() {
             keep_token_limits: false,
         })
     );
-    assert_eq!(token_end_user_id(&gated).as_deref(), Some("eu-1"));
-    assert_eq!(token_team_id(&gated).as_deref(), Some("team-1"));
-    assert_eq!(token_team_id(&no_end_user), None);
+    let identity = token_identity(&gated);
+    assert_eq!(identity.end_user_id.as_deref(), Some("eu-1"));
+    assert_eq!(identity.team_id.as_deref(), Some("team-1"));
+    assert_eq!(token_identity(&no_end_user).team_id, None);
 }
 
 #[tokio::test]
 async fn present_end_user_null_budget_no_lookup() {
     let mut token = token(r#"{"token":"sk-1","end_user_id":"eu-1"}"#);
     let source = Budgets {
+        calls: Mutex::new(Vec::new()),
         budget: Some(budget(json!({"budget_id": "b1", "max_budget": 5}))),
-        ..Budgets::default()
     };
     let end_user: LiteLLMEndUserTable = row(json!({"user_id": "eu-1", "blocked": false}));
-    apply_key_end_user_default_budget_to_token(&mut token, Some(&end_user), "b1", &source, false)
+    apply_key_default_budget(&mut token, Some(&end_user), "b1", &source, false)
         .await
         .expect("the overlay reads the end-user row");
     assert!(source.calls().is_empty());
@@ -169,12 +189,12 @@ async fn present_end_user_null_budget_no_lookup() {
 async fn missing_end_user_resolves_budget() {
     let mut token = token(r#"{"token":"sk-1","end_user_id":"eu-1"}"#);
     let source = Budgets {
+        calls: Mutex::new(Vec::new()),
         budget: Some(budget(
             json!({"budget_id": "b1", "max_budget": 5, "tpm_limit": 7, "rpm_limit": 8, "tpd_limit": 9}),
         )),
-        ..Budgets::default()
     };
-    apply_key_end_user_default_budget_to_token(&mut token, None, "b1", &source, false)
+    apply_key_default_budget(&mut token, None, "b1", &source, false)
         .await
         .expect("the default budget resolves");
     assert_eq!(source.calls(), vec!["b1".to_owned()]);
@@ -185,11 +205,38 @@ async fn missing_end_user_resolves_budget() {
 }
 
 #[tokio::test]
+async fn key_default_budget_reads_the_key_row() {
+    let in_memory =
+        Arc::new(LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).expect("the local tier builds"));
+    let key_objects =
+        Arc::new(LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).expect("the local tier builds"));
+    let settings = DualCacheSettings {
+        default_in_memory_ttl: None,
+        default_redis_ttl: None,
+        batch_cache_expiry: None,
+        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
+        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
+    };
+    let cache = gateway_cache(in_memory, key_objects, None, settings, 45.0_f64);
+    let rows = KeyRows;
+    let lookup = DefaultBudgetLookup {
+        rows: Some(&rows),
+        cache: &cache,
+        max_end_user_budget_id: None,
+    };
+    let found = lookup
+        .key_default_budget("b1")
+        .await
+        .expect("the key's default budget resolves");
+    assert_eq!(found.map(|row| row.budget_id), Some(Some("b1".to_owned())));
+}
+
+#[tokio::test]
 async fn no_budget_keeps_token() {
     let mut token = token(r#"{"token":"sk-1","end_user_id":"eu-1","end_user_max_budget":3}"#);
     let before = all_five(&token);
     let source = Budgets::default();
-    apply_key_end_user_default_budget_to_token(&mut token, None, "b1", &source, true)
+    apply_key_default_budget(&mut token, None, "b1", &source, true)
         .await
         .expect("an absent budget is not a failure");
     assert_eq!(source.calls(), vec!["b1".to_owned()]);
@@ -202,12 +249,12 @@ async fn replace_all_five_fields() {
         r#"{"token":"sk-1","end_user_id":"eu-1","end_user_max_budget":1,"end_user_tpm_limit":2,"end_user_rpm_limit":3,"end_user_tpd_limit":4,"end_user_model_max_budget":{"gpt":1}}"#,
     );
     let source = Budgets {
+        calls: Mutex::new(Vec::new()),
         budget: Some(budget(
             json!({"max_budget": 11, "tpm_limit": 12, "rpm_limit": 13, "tpd_limit": 14, "model_max_budget": {"gpt": 2}}),
         )),
-        ..Budgets::default()
     };
-    apply_key_end_user_default_budget_to_token(&mut token, None, "b1", &source, false)
+    apply_key_default_budget(&mut token, None, "b1", &source, false)
         .await
         .expect("the default budget replaces every field");
     assert_eq!(token.view.end_user_max_budget, Some(Decimal::from(11_i32)));
@@ -224,10 +271,10 @@ async fn replace_all_five_fields() {
     // a budget without a field clears the token's own, since the replacement is wholesale
     let mut token = token(r#"{"token":"sk-2","end_user_id":"eu-1","end_user_max_budget":1}"#);
     let empty = Budgets {
+        calls: Mutex::new(Vec::new()),
         budget: Some(budget(json!({"budget_id": "b2"}))),
-        ..Budgets::default()
     };
-    apply_key_end_user_default_budget_to_token(&mut token, None, "b2", &empty, false)
+    apply_key_default_budget(&mut token, None, "b2", &empty, false)
         .await
         .expect("an empty budget row is applied");
     assert_eq!(token.view.end_user_max_budget, None);
@@ -239,12 +286,12 @@ async fn custom_caps_fill_only_none() {
         r#"{"token":"sk-1","end_user_id":"eu-1","end_user_max_budget":1,"end_user_tpm_limit":2}"#,
     );
     let source = Budgets {
+        calls: Mutex::new(Vec::new()),
         budget: Some(budget(
             json!({"max_budget": 11, "tpm_limit": 12, "rpm_limit": 13, "tpd_limit": 14, "model_max_budget": {"gpt": 2}}),
         )),
-        ..Budgets::default()
     };
-    apply_key_end_user_default_budget_to_token(&mut token, None, "b1", &source, true)
+    apply_key_default_budget(&mut token, None, "b1", &source, true)
         .await
         .expect("the custom caps survive");
     assert_eq!(token.view.end_user_max_budget, Some(Decimal::from(1_i32)));
@@ -291,7 +338,10 @@ impl Services {
     fn new(outcome: Outcome) -> Self {
         Self {
             outcome: Some(outcome),
-            ..Self::default()
+            counters: Mutex::new(Vec::new()),
+            costs: Mutex::new(Vec::new()),
+            admissions: Mutex::new(Vec::new()),
+            releases: Mutex::new(0),
         }
     }
 
@@ -519,7 +569,7 @@ async fn reservation_case(
         skip_budget_checks: skip,
         request,
     };
-    reserve_budget_after_common_checks(input, Some(&services_of(services))).await
+    reserve_after_common_checks(input, Some(&services_of(services))).await
 }
 
 #[tokio::test]
@@ -529,7 +579,8 @@ async fn reservation_clears_old_state() {
     let services = Services::new(Outcome::Admit);
     let settings = Settings {
         disable_budget_reservation: true,
-        ..Settings::default()
+        apply_user_budget_to_team_keys: false,
+        fail_closed_budget_enforcement: false,
     };
     let reservation = reservation_case(&mut token, &services, settings, false, None)
         .await
@@ -546,7 +597,8 @@ async fn reservation_disabled() {
     let stamps = Stamps::default();
     let settings = Settings {
         disable_budget_reservation: true,
-        ..Settings::default()
+        apply_user_budget_to_team_keys: false,
+        fail_closed_budget_enforcement: false,
     };
     let reservation = reservation_case(&mut token, &services, settings, false, Some(&stamps))
         .await
@@ -579,7 +631,7 @@ async fn reservation_without_services() {
         skip_budget_checks: false,
         request: Some(&stamps),
     };
-    let reservation = reserve_budget_after_common_checks(input, None)
+    let reservation = reserve_after_common_checks(input, None)
         .await
         .expect("no services is not a failure");
     assert!(reservation.is_none());
@@ -656,8 +708,9 @@ async fn reserve_passes_raw_and_typed_context() {
     let body = request_body(Some("gpt-test"));
     let tags = vec!["team-a".to_owned()];
     let settings = Settings {
+        disable_budget_reservation: false,
         apply_user_budget_to_team_keys: true,
-        ..Settings::default()
+        fail_closed_budget_enforcement: false,
     };
     let input = ReserveInput {
         token: &mut token,
@@ -674,7 +727,7 @@ async fn reserve_passes_raw_and_typed_context() {
         skip_budget_checks: false,
         request: None,
     };
-    let reservation = reserve_budget_after_common_checks(input, Some(&services_of(&services)))
+    let reservation = reserve_after_common_checks(input, Some(&services_of(&services)))
         .await
         .expect("the reservation is made");
     assert_reserved_context(reservation, &services, &body, &tags);

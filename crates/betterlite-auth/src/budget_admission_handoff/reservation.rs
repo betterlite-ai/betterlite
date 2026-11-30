@@ -50,16 +50,8 @@ pub struct ReserveInput<'a> {
     pub request: Option<&'a dyn RequestState>,
 }
 
-// user_api_key_auth_obj.end_user_id: the end user _reserve_budget_after_common_checks hands to the planner
-#[must_use]
-pub fn token_end_user_id(token: &UserAPIKeyAuth) -> Option<String> {
-    token.view.end_user_id.clone()
-}
-
-// _reserve_budget_after_common_checks: the token always loses its old reservation, the reservation runs only
-// when nothing asked to skip it, and a failure leaves request.state untouched. No services means no planner
-// is installed yet, so only the clear and the state write happen.
-pub async fn reserve_budget_after_common_checks(
+// _reserve_budget_after_common_checks: clear the old reservation, skip when asked, and leave request.state untouched on failure
+pub async fn reserve_after_common_checks(
     input: ReserveInput<'_>,
     services: Option<&ReservationServices<'_>>,
 ) -> Result<Option<ReservationHandle>, ReservationError> {

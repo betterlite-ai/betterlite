@@ -10,8 +10,7 @@ use serde_json::{Value, json};
 use super::input::Call;
 use super::router::ScriptedCatalog;
 
-// _should_skip_budget_checks over the call's body, route and team, with the scripted router as both
-// the model catalog its resolution reads and the pricing catalog the zero-cost check reads
+// _should_skip_budget_checks over the call's body, route and team, the scripted router serving both catalogs
 pub(crate) fn answer(call: &Call) -> Result<Value, SkipError> {
     let catalog = ScriptedCatalog::new(&call.router);
     let path_params = BTreeSet::new();

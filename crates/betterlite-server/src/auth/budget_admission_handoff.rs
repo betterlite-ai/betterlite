@@ -8,15 +8,13 @@ use betterlite_auth::auth_errors::conversion::{budget_details_exception, other_m
 use betterlite_auth::auth_request_models::catalog::Collaborators;
 use betterlite_auth::auth_request_models::sources::DispatchContext;
 use betterlite_auth::budget_admission_handoff::overlay::{
-    OverlayError, apply_key_end_user_default_budget_to_token, key_default_budget_gate,
+    apply_key_default_budget, key_default_budget_gate,
 };
 use betterlite_auth::budget_admission_handoff::reservation::{
-    RequestState, ReservationError, ReserveInput, reserve_budget_after_common_checks,
-    token_end_user_id,
+    RequestState, ReservationError, ReserveInput, reserve_after_common_checks,
 };
-use betterlite_auth::budget_admission_handoff::skip::{
-    SkipError, should_skip_budget_checks, token_team_id,
-};
+use betterlite_auth::budget_admission_handoff::skip::{SkipError, should_skip_budget_checks};
+use betterlite_auth::budget_admission_handoff::token_identity;
 use betterlite_auth::reservation_admission::error::AdmissionError;
 use betterlite_auth::reservation_request::error::ReservationRequestError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
@@ -96,20 +94,18 @@ async fn overlay_end_user(
     let Some(source) = slot.default_budget.as_deref() else {
         return Ok(());
     };
-    apply_key_end_user_default_budget_to_token(
+    let applied = apply_key_default_budget(
         token,
         rule.end_user.as_ref(),
         &gate.budget_id,
         source,
         gate.keep_token_limits,
     )
-    .await
-    .map_err(overlay_failure)
-}
-
-fn overlay_failure(error: OverlayError) -> StageFailure {
-    let exception = other_message_exception(&error.to_string());
-    StageFailure::BudgetAdmissionHandoff(Box::new(exception))
+    .await;
+    applied.map_err(|error| {
+        let exception = other_message_exception(&error.to_string());
+        StageFailure::BudgetAdmissionHandoff(Box::new(exception))
+    })
 }
 
 // _should_skip_budget_checks over the request the stage loop left: body, route, headers, query, and the token's team
@@ -123,7 +119,7 @@ fn skip_checks(
     let headers = headers_json(request.headers());
     let query = query_json(request.uri().query());
     let path_params = BTreeSet::new();
-    let team_id = token_team_id(token);
+    let identity = token_identity(token);
     let context = ModelContext {
         route: request.uri().path(),
         body,
@@ -133,7 +129,7 @@ fn skip_checks(
             endpoint_marker: None,
             path_params: &path_params,
         },
-        team_id: team_id.as_deref(),
+        team_id: identity.team_id.as_deref(),
     };
     let collaborators = Collaborators {
         catalog: Some(resolver.catalog.as_ref()),
@@ -163,7 +159,7 @@ struct ReserveCall<'a> {
 async fn reserve(call: ReserveCall<'_>) -> Result<(), StageFailure> {
     let resolver = resolver_for(call.request);
     let tag_names = tags_from_request_body(call.body);
-    let end_user_id = token_end_user_id(call.token);
+    let identity = token_identity(call.token);
     let release = ReleaseSlot(
         call.request
             .extensions()
@@ -182,7 +178,7 @@ async fn reserve(call: ReserveCall<'_>) -> Result<(), StageFailure> {
         decoders: resolver.decoders.as_ref(),
         team,
         user: call.rule.user.as_ref(),
-        end_user_id: end_user_id.as_deref(),
+        end_user_id: identity.end_user_id.as_deref(),
         end_user: call.rule.end_user.as_ref(),
         tag_names: &tag_names,
         settings: call.slot.settings,
@@ -194,7 +190,7 @@ async fn reserve(call: ReserveCall<'_>) -> Result<(), StageFailure> {
         .reservation
         .as_deref()
         .map(ReservationParts::services);
-    let reserved = reserve_budget_after_common_checks(input, services.as_ref()).await;
+    let reserved = reserve_after_common_checks(input, services.as_ref()).await;
     reserved.map(|_reservation| ()).map_err(reservation_failure)
 }
 
