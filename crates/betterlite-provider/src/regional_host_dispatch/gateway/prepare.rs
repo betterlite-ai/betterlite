@@ -21,7 +21,7 @@ use crate::anthropic_dispatch::gateway::logging as call_logging;
 use crate::anthropic_dispatch::gateway::logging::TracingSink;
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::handler::{ChatCompletionHandler, HandlerError};
-use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
+use crate::operation::{OperationError, OperationRequest, RequestKind};
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -32,11 +32,10 @@ use crate::transform_retry::TransformRetry;
 
 use super::execute::gigachat_error;
 use super::runtime::RegionalRuntime;
-use super::{
-    Call, GigachatCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error, failure,
-    unavailable,
-};
+use super::{Regional, dispatch_error, failure, unavailable};
 use crate::regional_host_dispatch::{compatible_gateway, embedding_gateway, nlp_cloud_gateway};
+
+mod chat_call;
 
 // The text route's bridge names this passthrough key when its client sent no stream flag, and LiteLLM's text arm then sends none.
 pub const TEXT_COMPLETION_STREAM_ABSENT: &str = "text_completion_stream_absent";
@@ -76,7 +75,7 @@ pub(super) fn prepare(
                     .request
                     .passthrough
                     .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
-            gateway_chat(
+            chat_call::gateway_chat(
                 regional,
                 operation,
                 deployment,
@@ -94,45 +93,6 @@ pub(super) fn prepare(
             compatible_gateway::prepare(regional, operation, deployment, catalog, stream)
         }
     }
-}
-
-fn gateway_chat(
-    regional: Regional,
-    operation: &ChatOperation,
-    deployment: &Deployment,
-    catalog: &CatalogCapabilities,
-    stream: Option<bool>,
-) -> Result<PreparedRequest, OperationError> {
-    let mut fields = body::chat_request_fields(&operation.request)?;
-    // the bridge's own marker names the route's stream, so it is not a provider parameter
-    fields
-        .params
-        .retain(|name, _value| name != TEXT_COMPLETION_STREAM_ABSENT);
-    let messages: Vec<Message> =
-        regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let optional = options(regional, &fields.params, deployment, catalog, stream)?;
-    let call = dispatched(
-        regional,
-        &messages,
-        &optional,
-        deployment,
-        stream.unwrap_or(false),
-    )?;
-    let prepared = if matches!(regional, Regional::Gigachat) {
-        Call::Gigachat(Box::new(GigachatCall { call }))
-    } else {
-        Call::Minimax(Box::new(minimax_call(
-            &call,
-            &fields.messages,
-            deployment,
-            operation.request.model.as_deref(),
-        )?))
-    };
-    Ok(PreparedRequest::Regional(RegionalPrepared {
-        call: prepared,
-        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
-        stream: stream.unwrap_or(false),
-    }))
 }
 
 // The chains of B8312's arm, run over the deployment's own values and the mapped options.
