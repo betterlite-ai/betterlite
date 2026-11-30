@@ -1,0 +1,21 @@
+task: B3621
+deviations:
+  - what: Both routes read the body through B1100. The agent-runtime route answers B1100's own 400 for an unreadable body, and the Comprehend route puts that failure's message text in the 400 detail string.
+    why: LiteLLM's Bedrock branch puts the raw exception object in the detail of a 400, which FastAPI cannot encode as JSON, and its Comprehend detail carries Python's JSONDecodeError text. B3620 already takes B1100's 400 for the model path, and error message texts are betterlite's own.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1307-L1310
+  - what: An empty body is read as the empty JSON object and signed and forwarded on both routes. LiteLLM's request.json() raises on it, so the agent-runtime route answers its 400 and the Comprehend route a 400 with the decoder's text.
+    why: B1100 reads an empty body as the empty object for every route that uses it, and the task reads both routes through B1100.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L197-L198
+  - what: The settings map and the environment arrive as injected parts (a general_settings map and an EnvironmentLookup), not from proxy_server globals or os.environ.
+    why: betterlite wires dependencies through constructors. A client sees the same values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1349-L1352
+  - what: A missing AWS region on the agent-runtime route answers the proxy's 500 error envelope from B595's MissingRegion before any request is sent. LiteLLM renders the text None into the host, resolves credentials, and botocore's SigV4 credential scope raises TypeError on the None region, which FastAPI answers with a plain 500.
+    why: The status is the same and no request leaves the proxy either way; betterlite's 500 body is its standard error envelope rather than Starlette's plain text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1733-L1749
+  - what: The /bedrock wildcard needs at least one character after the slash, so /bedrock and /bedrock/ answer 404, and the two Comprehend paths do not answer their trailing-slash forms. Starlette's path convertor matches /bedrock/ with an empty endpoint and redirects /bedrock to it.
+    why: The axum wildcard captures a non-empty tail. Neither empty form carries an endpoint or an operation, so no model or provider call can go out, and B8607 mounts the router.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1254-L1256
+kept_bugs:
+  - what: The agent-runtime streaming flag is a substring test for "stream" over the whole target URL, so an agent id or path segment that merely contains "stream" marks a non-streaming call as streaming.
+    why: A working setup that passes such an agent id gets the same treatment from LiteLLM, and the flag decides only how the pass-through handles the response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1321-L1324
