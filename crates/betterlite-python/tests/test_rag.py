@@ -42,6 +42,11 @@ class RefModule(Protocol):
     def __getattr__(self, name: str) -> RefCall: ...
 
 
+class DefaultView(Protocol):
+    @property
+    def default(self) -> JsonValue: ...
+
+
 REFERENCE: RefModule = importlib.import_module("litellm")
 REFERENCE_MAIN: RefModule = importlib.import_module("litellm.rag.main")
 REFERENCE_UTILS: RefModule = importlib.import_module("litellm.rag.utils")
@@ -154,9 +159,15 @@ def assert_same_signature(ours: inspect.Signature, reference: inspect.Signature)
     assert [parameter.kind for parameter in ours.parameters.values()] == [
         parameter.kind for parameter in reference.parameters.values()
     ]
-    assert [repr(parameter.default) for parameter in ours.parameters.values()] == [
-        repr(parameter.default) for parameter in reference.parameters.values()
-    ]
+    ours_defaults: list[str] = []
+    reference_defaults: list[str] = []
+    for parameter in ours.parameters.values():
+        ours_view: DefaultView = parameter
+        ours_defaults.append(repr(ours_view.default))
+    for parameter in reference.parameters.values():
+        reference_view: DefaultView = parameter
+        reference_defaults.append(repr(reference_view.default))
+    assert ours_defaults == reference_defaults
 
 
 def ingest_options() -> dict[str, JsonValue]:
