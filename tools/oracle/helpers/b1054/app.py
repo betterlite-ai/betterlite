@@ -16,10 +16,9 @@ class EndpointsConfig(Protocol):
     def set_fine_tuning_config(self, config: JsonValue) -> None: ...
 
 
-FINE_TUNING: Final = cast(EndpointsConfig, endpoints)  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L32-L46
+FINE_TUNING: Final = cast(EndpointsConfig, endpoints)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L32-L46
 
 
-# the module global the endpoint's lookup reads: cleared first so a previous call's list never leaks
 def apply_config(config: list[JsonValue] | None) -> None:
     endpoints.fine_tuning_config = None
     if config is not None:

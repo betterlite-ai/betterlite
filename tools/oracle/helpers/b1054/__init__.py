@@ -7,7 +7,7 @@ from pydantic import JsonValue
 
 from .adapter import FakeLogging, Router, caller_of, install
 from .app import App, apply_config
-from .wire import JSON, JOB, Answer, Call, Input
+from .wire import JOB, JSON, Answer, Call, Input
 
 KEPT: Final = {
     "x-litellm-model-id",
@@ -34,22 +34,6 @@ def filtered_headers(headers: Mapping[str, str]) -> dict[str, str]:
     return filtered
 
 
-def first(calls: list[JsonValue]) -> JsonValue | None:
-    return calls[0] if calls else None
-
-
-def success(hooks: FakeLogging) -> dict[str, JsonValue] | None:
-    return hooks.successes[0] if hooks.successes else None
-
-
-def failure(hooks: FakeLogging) -> dict[str, JsonValue] | None:
-    return hooks.failures[0] if hooks.failures else None
-
-
-def executor_of(router: Router | None) -> JsonValue | None:
-    return None if router is None else first(router.calls)
-
-
 def body_of(call: Call) -> str:
     body = call.get("body")
     return "{}" if body is None else body
@@ -60,16 +44,22 @@ def answer_for(call: Call) -> Answer:
     client = TestClient(App(caller_of(call)))
     try:
         response = client.request("POST", url_for(call), content=body_of(call))
-    except ProxyException as exc:
+    except ProxyException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
+        refusal: JsonValue = {
+            "message": error.message,
+            "type": error.type,
+            "param": error.param,
+            "code": error.code,
+        }
         return {
-            "status": int(exc.code) if exc.code else 500,
+            "status": int(error.code),
             "job": None,
-            "error": JSON.validate_python(exc.to_dict()),
+            "error": refusal,
             "headers": {},
-            "sdk": first(sdk.calls),
-            "executor": executor_of(router),
-            "success": success(hooks),
-            "failure": failure(hooks),
+            "sdk": sdk.calls[0] if sdk.calls else None,
+            "executor": None if router is None else router.calls[0] if router.calls else None,
+            "success": hooks.successes[0] if hooks.successes else None,
+            "failure": hooks.failures[0] if hooks.failures else None,
         }
     parsed = JOB.validate_json(response.content)
     return {
@@ -77,10 +67,10 @@ def answer_for(call: Call) -> Answer:
         "job": {"id": parsed.id, "status": parsed.status},
         "error": None,
         "headers": filtered_headers(dict(response.headers)),
-        "sdk": first(sdk.calls),
-        "executor": executor_of(router),
-        "success": success(hooks),
-        "failure": failure(hooks),
+        "sdk": sdk.calls[0] if sdk.calls else None,
+        "executor": None if router is None else router.calls[0] if router.calls else None,
+        "success": hooks.successes[0] if hooks.successes else None,
+        "failure": hooks.failures[0] if hooks.failures else None,
     }
 
 

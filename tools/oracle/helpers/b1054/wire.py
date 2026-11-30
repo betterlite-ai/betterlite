@@ -1,10 +1,9 @@
 from collections.abc import Awaitable, Callable
-from typing import Final, Literal, TypeAlias, TypedDict
+from typing import Final, Literal, Required, TypeAlias, TypedDict
 
 from fastapi import Request
 from litellm.proxy._types import UserAPIKeyAuth
 from pydantic import BaseModel, JsonValue, TypeAdapter
-from typing_extensions import Required
 
 JSON: Final = TypeAdapter(JsonValue)
 
