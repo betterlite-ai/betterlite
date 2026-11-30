@@ -232,6 +232,26 @@ async fn reinit_out_of_range_redis_ttl_names_the_option() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_wrong_typed_redis_ttl_names_the_option() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let Err(error) = runtime.init_cache(&cache_params(
+        r#"{"type": "local", "default_redis_ttl": "soon"}"#,
+    )) else {
+        panic!("the ttl is not a number");
+    };
+    assert!(matches!(
+        error,
+        CacheReinitError::Init {
+            source: BackendConstructionError::Redis {
+                source: RedisCacheError::Settings(RedisSettingsError::UnknownOption { name }),
+            },
+        } if name == "default_redis_ttl"
+    ));
+    assert!(runtime.slot.get().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reinit_null_redis_ttl_clears_the_remembered_value() {
     let refused = refused_port();
     let port = refused.address.port();
