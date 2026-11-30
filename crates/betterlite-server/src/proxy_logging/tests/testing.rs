@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -26,7 +26,7 @@ use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::passthrough::EndpointType;
-use crate::proxy_logging::ports::{ProxyHooks, RequestStatusWriter};
+use crate::proxy_logging::ports::{DuringCall, ProxyHooks, RequestStatusWriter, SuccessCall};
 use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingError, ProxyLoggingParts};
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +102,34 @@ impl RecordingProxyHooks {
             .unwrap_or_else(PoisonError::into_inner)
             .failure = answer;
     }
+
+    fn lock_calls(&self) -> MutexGuard<'_, RecordedCalls> {
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_answers(&self) -> MutexGuard<'_, Answers> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn record_during(&self, call_type: CallType) -> Result<(), ProxyHookError> {
+        self.lock_calls().during.push(call_type);
+        let answer = self.lock_answers().during.clone();
+        answer.unwrap_or(Ok(()))
+    }
+
+    fn record_success(&self, response: JsonValue) -> Result<JsonValue, ProxyHookError> {
+        let mut calls = self.lock_calls();
+        calls.successes = calls.successes.saturating_add(1);
+        let answer = self.lock_answers().success.clone();
+        answer.unwrap_or(Ok(response))
+    }
+
+    fn record_headers(&self) -> BTreeMap<String, String> {
+        let mut calls = self.lock_calls();
+        calls.headers = calls.headers.saturating_add(1);
+        let answer = self.lock_answers().headers.clone();
+        answer.unwrap_or_default()
+    }
 }
 
 impl ProxyHooks for RecordingProxyHooks {
@@ -120,39 +148,16 @@ impl ProxyHooks for RecordingProxyHooks {
 
     fn during_call_hook<'call>(
         &'call self,
-        _data: &'call mut JsonMap,
-        _key: &'call UserAPIKeyAuth,
-        call_type: CallType,
-        _capabilities: &'call CallbackCapabilities,
+        call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.during.push(call_type);
-        let answer = self
-            .answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .during
-            .clone();
-        Box::pin(async move { answer.unwrap_or(Ok(())) })
+        Box::pin(async move { self.record_during(call.call_type) })
     }
 
     fn post_call_success_hook<'call>(
         &'call self,
-        _data: &'call mut JsonMap,
-        _key: &'call UserAPIKeyAuth,
-        response: JsonValue,
-        _capabilities: &'call CallbackCapabilities,
+        call: SuccessCall<'call>,
     ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.successes = calls.successes.saturating_add(1);
-        let answer = self
-            .answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .success
-            .clone()
-            .unwrap_or(Ok(response));
-        Box::pin(async move { answer })
+        Box::pin(async move { self.record_success(call.response) })
     }
 
     fn post_call_failure_hook<'call>(
@@ -178,16 +183,7 @@ impl ProxyHooks for RecordingProxyHooks {
         _request_headers: Option<&'call BTreeMap<String, String>>,
         _capabilities: &'call CallbackCapabilities,
     ) -> BoxFuture<'call, BTreeMap<String, String>> {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.headers = calls.headers.saturating_add(1);
-        let answer = self
-            .answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .headers
-            .clone()
-            .unwrap_or_default();
-        Box::pin(async move { answer })
+        Box::pin(async move { self.record_headers() })
     }
 
     fn set_prompt_templates(&self, _templates: Arc<dyn PromptTemplates>) {

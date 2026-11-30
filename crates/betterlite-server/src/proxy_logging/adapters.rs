@@ -38,7 +38,7 @@ use crate::guardrails::pre_call_hook::walk::ports::{
     AlertHooks, PreCallMode, PreCallRequest, PreCallServiceLogging,
 };
 use crate::passthrough::EndpointType;
-use crate::proxy_logging::ports::{ProxyHooks, RequestStatusWriter};
+use crate::proxy_logging::ports::{DuringCall, ProxyHooks, RequestStatusWriter, SuccessCall};
 
 pub struct LimiterCallbacks {
     pub success: Arc<dyn CallbackLogger>,
@@ -145,6 +145,35 @@ pub fn assemble_hooks(
     }
 }
 
+fn run_during<'call>(
+    execution: &'call HookExecution,
+    call: DuringCall<'call>,
+) -> BoxFuture<'call, Result<(), ProxyHookError>> {
+    let context = CallContext {
+        user_api_key_dict: Some(call.key),
+        call_type: call.call_type,
+    };
+    Box::pin(during_call_hook(
+        execution,
+        call.capabilities,
+        call.data,
+        context,
+    ))
+}
+
+fn run_success<'call>(
+    post_call: &'call PostCallServices,
+    call: SuccessCall<'call>,
+) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
+    Box::pin(post_call_success_hook(
+        post_call,
+        call.data,
+        call.key,
+        call.response,
+        call.capabilities,
+    ))
+}
+
 impl ProxyHooks for LiveProxyHooks {
     fn pre_call_hook<'call>(
         &'call self,
@@ -169,36 +198,16 @@ impl ProxyHooks for LiveProxyHooks {
 
     fn during_call_hook<'call>(
         &'call self,
-        data: &'call mut JsonMap,
-        key: &'call UserAPIKeyAuth,
-        call_type: CallType,
-        capabilities: &'call CallbackCapabilities,
+        call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
-        Box::pin(during_call_hook(
-            &self.execution,
-            capabilities,
-            data,
-            CallContext {
-                user_api_key_dict: Some(key),
-                call_type,
-            },
-        ))
+        run_during(&self.execution, call)
     }
 
     fn post_call_success_hook<'call>(
         &'call self,
-        data: &'call mut JsonMap,
-        key: &'call UserAPIKeyAuth,
-        response: JsonValue,
-        capabilities: &'call CallbackCapabilities,
+        call: SuccessCall<'call>,
     ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
-        Box::pin(post_call_success_hook(
-            &self.post_call,
-            data,
-            key,
-            response,
-            capabilities,
-        ))
+        run_success(&self.post_call, call)
     }
 
     fn post_call_failure_hook<'call>(
@@ -217,13 +226,9 @@ impl ProxyHooks for LiveProxyHooks {
         request_headers: Option<&'call BTreeMap<String, String>>,
         capabilities: &'call CallbackCapabilities,
     ) -> BoxFuture<'call, BTreeMap<String, String>> {
-        Box::pin(response_headers_hook(
-            data,
-            key,
-            response,
-            request_headers,
-            capabilities,
-        ))
+        Box::pin(async move {
+            response_headers_hook(data, key, response, request_headers, capabilities)
+        })
     }
 
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {

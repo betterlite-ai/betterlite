@@ -26,6 +26,21 @@ use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::passthrough::EndpointType;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
 
+// One hook call travels as one value, so an implementation forwards it with a single call
+pub struct DuringCall<'call> {
+    pub data: &'call mut JsonMap,
+    pub key: &'call UserAPIKeyAuth,
+    pub call_type: CallType,
+    pub capabilities: &'call CallbackCapabilities,
+}
+
+pub struct SuccessCall<'call> {
+    pub data: &'call mut JsonMap,
+    pub key: &'call UserAPIKeyAuth,
+    pub response: JsonValue,
+    pub capabilities: &'call CallbackCapabilities,
+}
+
 pub trait ProxyHooks: Send + Sync {
     fn pre_call_hook<'call>(
         &'call self,
@@ -38,18 +53,12 @@ pub trait ProxyHooks: Send + Sync {
 
     fn during_call_hook<'call>(
         &'call self,
-        data: &'call mut JsonMap,
-        key: &'call UserAPIKeyAuth,
-        call_type: CallType,
-        capabilities: &'call CallbackCapabilities,
+        call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>>;
 
     fn post_call_success_hook<'call>(
         &'call self,
-        data: &'call mut JsonMap,
-        key: &'call UserAPIKeyAuth,
-        response: JsonValue,
-        capabilities: &'call CallbackCapabilities,
+        call: SuccessCall<'call>,
     ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>>;
 
     fn post_call_failure_hook<'call>(

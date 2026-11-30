@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -8,11 +8,21 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
+use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::passthrough::EndpointType;
+use crate::proxy_logging::ports::{DuringCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
 
 impl ProxyLogging {
+    // the installed hook service and the capabilities of today's callbacks, when one is set
+    async fn hook_service(&self) -> Option<(Arc<dyn ProxyHooks>, Arc<CallbackCapabilities>)> {
+        let hooks = self.installed_hooks()?;
+        let callbacks = self.callbacks().await;
+        let capabilities = self.core.capability_cache.capabilities(&callbacks);
+        Some((hooks, capabilities))
+    }
+
     pub async fn pre_call_hook(
         &self,
         key: &UserAPIKeyAuth,
@@ -35,14 +45,19 @@ impl ProxyLogging {
         key: &UserAPIKeyAuth,
         call_type: CallType,
     ) -> Result<(), ProxyHookError> {
-        let Some(hooks) = self.installed_hooks() else {
-            return Ok(());
-        };
-        let callbacks = self.callbacks().await;
-        let capabilities = self.core.capability_cache.capabilities(&callbacks);
-        hooks
-            .during_call_hook(data, key, call_type, &capabilities)
-            .await
+        match self.hook_service().await {
+            Some((hooks, capabilities)) => {
+                hooks
+                    .during_call_hook(DuringCall {
+                        data,
+                        key,
+                        call_type,
+                        capabilities: capabilities.as_ref(),
+                    })
+                    .await
+            }
+            None => Ok(()),
+        }
     }
 
     pub async fn post_call_success_hook(
@@ -51,13 +66,16 @@ impl ProxyLogging {
         key: &UserAPIKeyAuth,
         response: JsonValue,
     ) -> Result<JsonValue, ProxyHookError> {
-        let Some(hooks) = self.installed_hooks() else {
+        let Some((hooks, capabilities)) = self.hook_service().await else {
             return Ok(response);
         };
-        let callbacks = self.callbacks().await;
-        let capabilities = self.core.capability_cache.capabilities(&callbacks);
         hooks
-            .post_call_success_hook(data, key, response, &capabilities)
+            .post_call_success_hook(SuccessCall {
+                data,
+                key,
+                response,
+                capabilities: capabilities.as_ref(),
+            })
             .await
     }
 
@@ -69,14 +87,18 @@ impl ProxyLogging {
         response: &JsonValue,
         request_headers: Option<&BTreeMap<String, String>>,
     ) -> BTreeMap<String, String> {
-        let Some(hooks) = self.installed_hooks() else {
-            return BTreeMap::new();
-        };
-        let callbacks = self.callbacks().await;
-        let capabilities = self.core.capability_cache.capabilities(&callbacks);
-        hooks
-            .post_call_response_headers_hook(data, key, response, request_headers, &capabilities)
-            .await
+        if let Some((hooks, capabilities)) = self.hook_service().await {
+            return hooks
+                .post_call_response_headers_hook(
+                    data,
+                    key,
+                    response,
+                    request_headers,
+                    &capabilities,
+                )
+                .await;
+        }
+        BTreeMap::new()
     }
 
     pub async fn post_call_failure_hook(&self, call: FailureCall<'_>) -> Option<HttpException> {
