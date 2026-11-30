@@ -33,7 +33,8 @@ class RagQueryRecord(BaseModel):
     module: RagQueryView
 
 
-QUERY: Final = RagQueryRecord.model_validate({"module": RAGQuery}).module
+QUERY_VALUES: Final = {"module": RAGQuery}
+QUERY: Final = RagQueryRecord.model_validate(QUERY_VALUES).module
 
 
 class ExtractQueryCall(TypedDict):
