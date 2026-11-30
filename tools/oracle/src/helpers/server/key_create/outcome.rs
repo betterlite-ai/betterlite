@@ -102,8 +102,8 @@ pub(super) fn step_out(
 fn response_of(created: &CreatedKey) -> ResponseOut {
     let response = &created.response;
     ResponseOut {
-        key: secret_text(&response.response.key),
-        token: secret_text(&response.response.token),
+        key: secret_text(response.response.key.as_ref()),
+        token: secret_text(response.response.token.as_ref()),
         token_id: response.response.token_id.clone().flatten(),
         max_budget: amount_json(
             response
@@ -118,9 +118,8 @@ fn response_of(created: &CreatedKey) -> ResponseOut {
     }
 }
 
-fn secret_text(value: &Option<Option<SecretString>>) -> Option<String> {
+fn secret_text(value: Option<&Option<SecretString>>) -> Option<String> {
     value
-        .as_ref()
         .and_then(Option::as_ref)
         .map(|secret| secret.expose_secret().to_owned())
 }
