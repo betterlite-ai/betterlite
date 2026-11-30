@@ -148,7 +148,7 @@ async fn prepare<'scope>(
         TokenizerType::HuggingFace => HUGGINGFACE_TOKENIZER,
     };
     let selected = SelectedTokenizer::from_selection(engine, kind);
-    let counted =
+    let engine_count =
         counted_engine(&tokenizer, &selected, model, catalog, settings.chunk_chars).await?;
     let counter = Counter::new(
         tokenizer,
@@ -162,7 +162,7 @@ async fn prepare<'scope>(
         service,
         counter,
         selected,
-        counted,
+        engine_count,
         tokenizer_type,
         max_exact_chars: settings.max_exact_chars,
     })

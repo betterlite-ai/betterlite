@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
-use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};

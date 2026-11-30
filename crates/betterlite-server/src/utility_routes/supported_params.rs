@@ -5,6 +5,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_models::entry::ModelFields;
 use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -12,9 +13,8 @@ use betterlite_models::lookup::capabilities::{CapabilityFlag, CapabilityView};
 use betterlite_models::model_catalog_keys::{
     EntryProvider, ModelCostKeys, PotentialModelNames, check_provider_match,
 };
-use betterlite_models::model_metadata_resolution::names::{
-    PotentialNamesInput, name_normalizers, potential_model_names,
-};
+use betterlite_models::model_metadata_resolution::names::PotentialNamesInput;
+use betterlite_models::model_metadata_resolution::names::potential_model_names;
 use betterlite_models::params::CallType;
 use betterlite_models::params::capabilities::{
     CapabilityQuery, ModelProjection, OpenAiCapability, OpenAiConfigTag, ParameterCapabilities,

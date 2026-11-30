@@ -4,13 +4,13 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
+use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::hf_config::{
-    HF_CONFIG_BASE_URL, HfConfigClient, NoHfConfig,
-};
-use betterlite_models::model_metadata_resolution::names::name_normalizers;
+use betterlite_models::model_metadata_resolution::hf_config::HF_CONFIG_BASE_URL;
+use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::{
     MetadataEnvironment, MetadataRequest, get_model_info_helper,
 };

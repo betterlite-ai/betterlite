@@ -21,14 +21,14 @@ use super::internal;
 
 // The tables get_llm_provider and get_model_info read, built once per request from the config and the bundled catalog
 pub struct MetadataState {
-    pub catalog: Arc<ModelCatalog>,
-    pub cost_map: ModelCostMap,
-    environment: BTreeMap<String, String>,
-    known_model_names: BTreeSet<String>,
-    custom_providers: BTreeSet<String>,
-    registry: JSONProviderRegistry,
-    policies: ProviderPolicies,
-    globals: GlobalCredentials,
+    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) cost_map: ModelCostMap,
+    pub(super) environment: BTreeMap<String, String>,
+    pub(super) known_model_names: BTreeSet<String>,
+    pub(super) custom_providers: BTreeSet<String>,
+    pub(super) registry: JSONProviderRegistry,
+    pub(super) policies: ProviderPolicies,
+    pub(super) globals: GlobalCredentials,
 }
 
 impl MetadataState {
