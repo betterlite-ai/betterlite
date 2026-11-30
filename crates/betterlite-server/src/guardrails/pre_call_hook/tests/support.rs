@@ -251,7 +251,7 @@ pub(crate) fn callback(
 
 pub(crate) fn shared(fake: FakeCallback) -> (Arc<FakeCallback>, Arc<dyn ProxyCallback>) {
     let holder = Arc::new(fake);
-    let proxy: Arc<dyn ProxyCallback> = Arc::clone(&holder);
+    let proxy: Arc<dyn ProxyCallback> = Arc::<FakeCallback>::clone(&holder);
     (holder, proxy)
 }
 

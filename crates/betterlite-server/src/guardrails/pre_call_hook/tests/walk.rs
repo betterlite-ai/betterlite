@@ -118,7 +118,7 @@ async fn a_content_enforcing_callback_runs_in_guardrails_only_mode() {
     let mut enforcing = callback("Enforcer", Action::Edit("enforced"), &log);
     enforcing.enforces = true;
     let (enforcer, enforcer_callback) = shared(enforcing);
-    let (logger, logger_callback) = shared(callback("Logger", Action::Edit("logger"), &log));
+    let (_, logger_callback) = shared(callback("Logger", Action::Edit("logger"), &log));
     let hook = hook(HookParts::new());
     let key = auth();
     let mut data = map(r#"{"model": "gpt-4o"}"#);
@@ -267,10 +267,10 @@ async fn an_unnamed_guardrail_is_never_pipeline_managed() {
 #[tokio::test]
 async fn parallel_guardrails_run_after_the_walk_and_their_edits_are_discarded() {
     let log = Arc::new(CallLog::default());
-    let (logger, logger_callback) = shared(callback("Logger", Action::Edit("logger"), &log));
+    let (_, logger_callback) = shared(callback("Logger", Action::Edit("logger"), &log));
     let mut parallel = guardrail("slow");
     parallel.parallel = true;
-    let (slow, slow_callback) =
+    let (_, slow_callback) =
         shared(callback("Slow", Action::Edit("slow_edit"), &log).guarding(parallel));
     let hook = hook(HookParts::new());
     let key = auth();
@@ -328,7 +328,7 @@ async fn the_first_guardrail_route_wins_and_the_walk_continues() {
     let log = Arc::new(CallLog::default());
     let routing = Arc::new(RoutingLog::default());
     let mut execution = plain_execution();
-    execution.sensitive_routing = Some(routing.clone());
+    execution.sensitive_routing = Some(Arc::<RoutingLog>::clone(&routing));
     let parts = HookParts {
         execution: Arc::new(execution),
         ..HookParts::new()
@@ -367,7 +367,7 @@ async fn a_route_escaping_the_parallel_guardrails_reroutes_the_request() {
     let log = Arc::new(CallLog::default());
     let routing = Arc::new(RoutingLog::default());
     let mut execution = plain_execution();
-    execution.sensitive_routing = Some(routing.clone());
+    execution.sensitive_routing = Some(Arc::<RoutingLog>::clone(&routing));
     let parts = HookParts {
         execution: Arc::new(execution),
         ..HookParts::new()
@@ -445,7 +445,7 @@ async fn the_hanging_check_starts_outside_guardrails_only_mode(
 ) {
     let alerts = Arc::new(FakeAlerts::default());
     let parts = HookParts {
-        alerts: alerts.clone(),
+        alerts: Arc::<FakeAlerts>::clone(&alerts),
         ..HookParts::new()
     };
     let hook = hook(parts);
@@ -474,7 +474,7 @@ async fn the_hanging_check_starts_outside_guardrails_only_mode(
 async fn a_missing_request_data_returns_none_after_the_hanging_check() {
     let alerts = Arc::new(FakeAlerts::default());
     let parts = HookParts {
-        alerts: alerts.clone(),
+        alerts: Arc::<FakeAlerts>::clone(&alerts),
         ..HookParts::new()
     };
     let hook = hook(parts);
@@ -501,7 +501,7 @@ async fn callbacks_slower_than_the_threshold_are_reported() {
     execution.clock = Arc::new(ScriptClock::new(vec![at(0), at(11), at(0), at(10)]));
     let parts = HookParts {
         execution: Arc::new(execution),
-        service_logging: Some(service.clone()),
+        service_logging: Some(Arc::<FakeServiceLogging>::clone(&service)),
         ..HookParts::new()
     };
     let hook = hook(parts);
@@ -532,7 +532,7 @@ async fn a_routed_callback_is_reported_but_a_failing_one_is_not() {
     execution.clock = Arc::new(ScriptClock::new(vec![at(100), at(120), at(200)]));
     let parts = HookParts {
         execution: Arc::new(execution),
-        service_logging: Some(service.clone()),
+        service_logging: Some(Arc::<FakeServiceLogging>::clone(&service)),
         ..HookParts::new()
     };
     let hook = hook(parts);
@@ -658,9 +658,9 @@ async fn only_the_registered_limiter_receives_the_endpoint_type() {
     let log = Arc::new(CallLog::default());
     let limiter = Arc::new(callback("Limiter", Action::Pass, &log));
     let other = Arc::new(callback("Other", Action::Pass, &log));
-    let registered: Arc<dyn EndpointPreCallHook> = Arc::clone(&limiter);
-    let limiter_callback: Arc<dyn ProxyCallback> = Arc::clone(&limiter);
-    let other_callback: Arc<dyn ProxyCallback> = Arc::clone(&other);
+    let registered: Arc<dyn EndpointPreCallHook> = Arc::<FakeCallback>::clone(&limiter);
+    let limiter_callback: Arc<dyn ProxyCallback> = Arc::<FakeCallback>::clone(&limiter);
+    let other_callback: Arc<dyn ProxyCallback> = Arc::<FakeCallback>::clone(&other);
     let hook = hook(HookParts::new());
     hook.set_endpoint_pre_call_hook(registered);
     let key = auth();

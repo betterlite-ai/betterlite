@@ -34,7 +34,7 @@ fn pipeline_scene() -> PipelineScene {
     fake_pipelines.insert = Some(("pipeline_key", JsonValue::String("done".to_owned())));
     let pipelines = Arc::new(fake_pipelines);
     let parts = HookParts {
-        pipelines: pipelines.clone(),
+        pipelines: Arc::<FakePipelines>::clone(&pipelines),
         ..HookParts::new()
     };
     let hook = hook(parts);
@@ -119,7 +119,7 @@ async fn pipelines_do_not_run_when_guardrails_are_skipped() {
     let log = Arc::new(CallLog::default());
     let pipelines = Arc::new(FakePipelines::new(&log));
     let parts = HookParts {
-        pipelines: pipelines.clone(),
+        pipelines: Arc::<FakePipelines>::clone(&pipelines),
         ..HookParts::new()
     };
     let hook = hook(parts);
@@ -145,7 +145,7 @@ async fn pipelines_need_the_callers_key() {
     let log = Arc::new(CallLog::default());
     let pipelines = Arc::new(FakePipelines::new(&log));
     let parts = HookParts {
-        pipelines: pipelines.clone(),
+        pipelines: Arc::<FakePipelines>::clone(&pipelines),
         ..HookParts::new()
     };
     let hook = hook(parts);
@@ -174,7 +174,7 @@ async fn a_pipeline_error_stops_the_walk_and_the_metadata_still_runs() {
         log: Arc::clone(&log),
     });
     let parts = HookParts {
-        pipelines: pipelines.clone(),
+        pipelines: Arc::<FakePipelines>::clone(&pipelines),
         execution: Arc::new(execution),
         ..HookParts::new()
     };
@@ -208,7 +208,7 @@ async fn there_is_no_raw_snapshot_without_a_scan_raw_guardrail() {
     let log = Arc::new(CallLog::default());
     let pipelines = Arc::new(FakePipelines::new(&log));
     let parts = HookParts {
-        pipelines: pipelines.clone(),
+        pipelines: Arc::<FakePipelines>::clone(&pipelines),
         ..HookParts::new()
     };
     let hook = hook(parts);

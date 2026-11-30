@@ -17,7 +17,7 @@ use crate::guardrails::pre_call_hook::walk::ports::PreCallMode;
 
 fn prompt_hook(prompts: &Arc<FakePrompts>) -> PreCallHook {
     let hook = hook(HookParts::new());
-    hook.set_prompt_templates(Arc::clone(prompts));
+    hook.set_prompt_templates(Arc::<FakePrompts>::clone(prompts));
     hook
 }
 
@@ -38,6 +38,7 @@ const CHAT_REQUEST: &str = r#"{"model": "gpt-4o", "messages": [{"role": "user", 
 struct ChatPromptScene {
     hook: PreCallHook,
     prompts: Arc<FakePrompts>,
+    pipelines: Arc<FakePipelines>,
     log: Arc<CallLog>,
 }
 
@@ -50,13 +51,19 @@ fn chat_prompt_scene() -> ChatPromptScene {
     prompts.non_default_params = params(r#"{"temperature": 0.2, "prompt_label": "left"}"#);
     prompts.injects = true;
     let prompts = Arc::new(prompts);
+    let pipelines = Arc::new(FakePipelines::new(&log));
     let parts = HookParts {
-        pipelines: Arc::new(FakePipelines::new(&log)),
+        pipelines: Arc::<FakePipelines>::clone(&pipelines),
         ..HookParts::new()
     };
     let hook = hook(parts);
-    hook.set_prompt_templates(Arc::clone(&prompts));
-    ChatPromptScene { hook, prompts, log }
+    hook.set_prompt_templates(Arc::<FakePrompts>::clone(&prompts));
+    ChatPromptScene {
+        hook,
+        prompts,
+        pipelines,
+        log,
+    }
 }
 
 #[tokio::test]
@@ -487,7 +494,7 @@ async fn a_prompt_error_still_records_the_metadata() {
         ..HookParts::new()
     };
     let hook = hook(parts);
-    hook.set_prompt_templates(Arc::clone(&prompts));
+    hook.set_prompt_templates(Arc::<FakePrompts>::clone(&prompts));
     let key = auth();
     let mut state = logging();
     let data = map(
