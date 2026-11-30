@@ -9,7 +9,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_server_base::registry_read_through::ResyncError;
-use betterlite_server_base::registry_read_through::resyncs::{ModelKey, ModelSync};
+use betterlite_server_base::registry_read_through::resyncs::{ModelKey, ModelSync as _};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
