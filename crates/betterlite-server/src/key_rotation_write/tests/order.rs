@@ -6,7 +6,9 @@ use super::*;
 async fn ownership_org_estimate_batch_budget_guard_order() {
     let recorder = Recorder::default();
     let run = Run::new()
-        .with_data(json!({"organization_id": "org-2", "end_user_budget_id": "budget-2"}))
+        .with_data(data(
+            r#"{"organization_id": "org-2", "end_user_budget_id": "budget-2"}"#,
+        ))
         .with_caller_role(UserRole::InternalUser);
     run.run(&recorder).await.expect("the rotation succeeds");
     assert_eq!(
@@ -46,7 +48,7 @@ async fn ownership_org_estimate_batch_budget_guard_order() {
 #[tokio::test]
 async fn ownership_org_guard_skips_unchanged_and_admin_orgs() {
     let changed_org = Run::new()
-        .with_data(json!({"organization_id": "org-2"}))
+        .with_data(data(r#"{"organization_id": "org-2"}"#))
         .with_caller_role(UserRole::InternalUser);
     let changed_recorder = Recorder::default();
     changed_org
@@ -59,7 +61,7 @@ async fn ownership_org_guard_skips_unchanged_and_admin_orgs() {
     );
 
     let same_org = Run::new()
-        .with_data(json!({"organization_id": "org-1"}))
+        .with_data(data(r#"{"organization_id": "org-1"}"#))
         .with_caller_role(UserRole::InternalUser);
     let same_recorder = Recorder::default();
     same_org
@@ -68,7 +70,7 @@ async fn ownership_org_guard_skips_unchanged_and_admin_orgs() {
         .expect("the rotation succeeds");
     assert_eq!(find_organization(&same_recorder), None);
 
-    let admin = Run::new().with_data(json!({"organization_id": "org-2"}));
+    let admin = Run::new().with_data(data(r#"{"organization_id": "org-2"}"#));
     let admin_recorder = Recorder::default();
     admin
         .run(&admin_recorder)
@@ -81,7 +83,7 @@ async fn ownership_org_guard_skips_unchanged_and_admin_orgs() {
 async fn ownership_rebind_needs_proxy_admin() {
     let recorder = Recorder::default();
     let error = Run::new()
-        .with_data(json!({"user_id": "user-2"}))
+        .with_data(data(r#"{"user_id": "user-2"}"#))
         .with_caller_role(UserRole::InternalUser)
         .run(&recorder)
         .await
@@ -95,7 +97,7 @@ async fn ownership_rebind_needs_proxy_admin() {
 
     let admin_recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"user_id": "user-2"}))
+        .with_data(data(r#"{"user_id": "user-2"}"#))
         .run(&admin_recorder)
         .await
         .expect("a proxy admin rebinds the key");
@@ -104,10 +106,9 @@ async fn ownership_rebind_needs_proxy_admin() {
 
 #[tokio::test]
 async fn ownership_org_estimate_batch_budget_failures_stop_later_guards() {
-    let mut org_recorder = Recorder::default();
-    org_recorder.fail_at = Some("organization");
+    let org_recorder = Recorder::default().with_failure("organization");
     let org_error = Run::new()
-        .with_data(json!({"organization_id": "org-2"}))
+        .with_data(data(r#"{"organization_id": "org-2"}"#))
         .with_caller_role(UserRole::InternalUser)
         .run(&org_recorder)
         .await
@@ -121,10 +122,9 @@ async fn ownership_org_estimate_batch_budget_failures_stop_later_guards() {
     ));
     assert!(!ran(&org_recorder, "output_token_estimates"));
 
-    let mut estimate_recorder = Recorder::default();
-    estimate_recorder.fail_at = Some("output_token_estimates");
+    let estimate_recorder = Recorder::default().with_failure("output_token_estimates");
     let estimate_error = Run::new()
-        .with_data(json!({"metadata": {"tier": "gold"}}))
+        .with_data(data(r#"{"metadata": {"tier": "gold"}}"#))
         .run(&estimate_recorder)
         .await
         .err()
@@ -146,10 +146,9 @@ async fn random_before_update_policy() {
         byte: 0,
         filled: Arc::clone(&filled),
     };
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("update_hook");
+    let recorder = Recorder::default().with_failure("update_hook");
     let error = Run::new()
-        .with_data(json!({"metadata": {"tier": "gold"}}))
+        .with_data(data(r#"{"metadata": {"tier": "gold"}}"#))
         .execute_with(&recorder, &TestPolicy { allow: true }, &counter)
         .await
         .err()
@@ -174,8 +173,7 @@ async fn random_before_unified_policy() {
         byte: 0,
         filled: Arc::clone(&filled),
     };
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("unified_policy");
+    let recorder = Recorder::default().with_failure("unified_policy");
     let error = Run::new()
         .execute_with(&recorder, &TestPolicy { allow: true }, &counter)
         .await
@@ -209,8 +207,7 @@ async fn archive_grace_key_write_order() {
 
 #[tokio::test]
 async fn key_update_none_failure() {
-    let mut recorder = Recorder::default();
-    recorder.update = TokenUpdate::Missing;
+    let recorder = Recorder::default().with_update(TokenUpdate::Missing);
     let error = Run::new()
         .with_grace("1h")
         .run(&recorder)
@@ -231,7 +228,7 @@ async fn key_update_none_failure() {
 async fn soft_budget_does_not_gain_a_transaction() {
     let recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"soft_budget": 5, "metadata": {"tier": "gold"}}))
+        .with_data(data(r#"{"soft_budget": 5, "metadata": {"tier": "gold"}}"#))
         .run(&recorder)
         .await
         .expect("the rotation succeeds");
@@ -343,8 +340,7 @@ async fn group_sync_after_credential_invalidation() {
     assert_eq!(update, GroupUpdate::Missing);
     assert_eq!(existing, Some(vec![String::from("group-1")]));
 
-    let mut failure_recorder = Recorder::default();
-    failure_recorder.fail_at = Some("sync_groups");
+    let failure_recorder = Recorder::default().with_failure("sync_groups");
     let error = Run::new()
         .run(&failure_recorder)
         .await
@@ -366,7 +362,7 @@ async fn group_sync_after_credential_invalidation() {
 async fn group_sync_reads_the_request_update() {
     let groups_recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"access_group_ids": ["group-1", "group-2"]}))
+        .with_data(data(r#"{"access_group_ids": ["group-1", "group-2"]}"#))
         .run(&groups_recorder)
         .await
         .expect("the rotation succeeds");
@@ -374,7 +370,7 @@ async fn group_sync_reads_the_request_update() {
 
     let cleared_recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"access_group_ids": null}))
+        .with_data(data(r#"{"access_group_ids": null}"#))
         .run(&cleared_recorder)
         .await
         .expect("the rotation succeeds");
@@ -382,7 +378,7 @@ async fn group_sync_reads_the_request_update() {
 
     let absent_recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"metadata": {"tier": "gold"}}))
+        .with_data(data(r#"{"metadata": {"tier": "gold"}}"#))
         .run(&absent_recorder)
         .await
         .expect("the rotation succeeds");

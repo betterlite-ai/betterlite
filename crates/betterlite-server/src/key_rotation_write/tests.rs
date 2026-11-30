@@ -13,19 +13,18 @@ use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::json;
 
 use crate::key_fields::response::GenerateKeyResponse;
-use crate::key_rotation_write::effects::RotationEffects;
+use crate::key_rotation_write::effects::RotationEffects as _;
 use crate::key_rotation_write::error::{RotationError, TokenError};
 use crate::key_rotation_write::tests::fixtures::database::TestDatabase;
 use crate::key_rotation_write::tests::fixtures::database::effects::{DbEffects, Failure};
 use crate::key_rotation_write::tests::fixtures::recorder::{
-    Call, DeprecatedCall, EndUserBudgetCall, GroupUpdate, PolicyCall, QueueCall, Recorder,
-    SyncCall, TokenUpdate,
+    AliasCall, Call, DeprecatedCall, EndUserBudgetCall, GroupUpdate, PolicyCall, QueueCall,
+    Recorder, SyncCall, TokenUpdate,
 };
 use crate::key_rotation_write::tests::fixtures::support::{
-    CHANGED_BY, CountingRandom, FixedRandom, OLD_KEY, Run, TestPolicy, old_hash,
+    CHANGED_BY, CountingRandom, FixedRandom, OLD_KEY, Run, TestPolicy, data, old_hash,
 };
 use crate::key_rotation_write::writes::upsert_deprecated_key;
 
@@ -57,7 +56,7 @@ fn find_deprecated(recorder: &Recorder) -> Option<DeprecatedCall> {
     recorder.calls().into_iter().find_map(Call::deprecated)
 }
 
-fn find_alias(recorder: &Recorder) -> Option<Option<String>> {
+fn find_alias(recorder: &Recorder) -> Option<AliasCall> {
     recorder.calls().into_iter().find_map(Call::alias)
 }
 
@@ -94,12 +93,19 @@ fn find_deleted(recorder: &Recorder) -> Option<String> {
     })
 }
 
-fn find_update_hash(recorder: &Recorder) -> Option<Option<JsonData>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WrittenToken {
+    token: Option<JsonData>,
+}
+
+fn find_update_hash(recorder: &Recorder) -> Option<WrittenToken> {
     recorder.calls().into_iter().find_map(|call| {
         let Call::UpdateToken(data) = call else {
             return None;
         };
-        Some(data.get("token").cloned())
+        Some(WrittenToken {
+            token: data.get("token").cloned(),
+        })
     })
 }
 
@@ -178,14 +184,78 @@ async fn assert_archive_and_grace(database: &TestDatabase, new_hash: &str, now: 
         .await
         .expect("the overlap row exists");
     assert_eq!(active, new_hash);
-    assert_eq!(revoke_at, (now + TimeDelta::hours(1)).naive_utc());
+    assert_eq!(
+        revoke_at,
+        now.checked_add_signed(TimeDelta::hours(1))
+            .expect("the grace instant fits")
+            .naive_utc()
+    );
+}
+
+const ROTATED_STEPS: [&str; 17] = [
+    "output_token_estimates",
+    "batch_limits",
+    "end_user_budget",
+    "update_hook",
+    "prepare",
+    "validate_alias",
+    "unified_policy",
+    "object_permission",
+    "jwt_mapping_keys",
+    "archive",
+    "deprecated",
+    "update_token",
+    "invalidate_permissions",
+    "delete_key_cache",
+    "evict_mappings",
+    "sync_groups",
+    "queue_rotated",
+];
+
+fn assert_effect_order(recorder: &Recorder) {
+    assert_eq!(
+        recorder.names(),
+        ROTATED_STEPS,
+        "the production effects record every step in the source's order"
+    );
+}
+
+async fn assert_rotated_state(
+    database: &TestDatabase,
+    effects: &DbEffects,
+    raw: &str,
+    now: DateTime<Utc>,
+) {
+    let new_hash = hash_token(raw);
+    assert_eq!(
+        find_update_hash(&effects.recorder),
+        Some(WrittenToken {
+            token: Some(JsonData::String(new_hash.clone())),
+        }),
+        "the update writes the new token hash"
+    );
+    assert_rotated_row(database, &new_hash, raw).await;
+    assert_eq!(
+        database.updated_at(&new_hash).await,
+        Some(now.naive_utc()),
+        "the rotated row is stamped with the rotation time"
+    );
+    assert_archive_and_grace(database, &new_hash, now).await;
+    assert_eq!(
+        find_invalidate(&effects.recorder),
+        [
+            Some(String::from("perm-old")),
+            Some(String::from("perm-new"))
+        ]
+    );
+    assert_eq!(find_queue(&effects.recorder).key, raw);
 }
 
 #[tokio::test]
 async fn postgres_pinned_rows() {
     let database = TestDatabase::start().await;
     let run = Run::new()
-        .with_data(json!({"metadata": {"tier": "gold"}}))
+        .with_data(data(r#"{"metadata": {"tier": "gold"}}"#))
         .with_grace("1h");
     database.seed(&run.existing).await;
     let effects = DbEffects::new(database.store(), run.now);
@@ -197,55 +267,14 @@ async fn postgres_pinned_rows() {
         )
         .await
         .expect("the write service rotates");
-    let raw = raw_response_key(&response);
-    let new_hash = hash_token(&raw);
-    assert_eq!(
-        find_update_hash(&effects.recorder),
-        Some(Some(JsonData::String(new_hash.clone())))
-    );
-    assert_rotated_row(&database, &new_hash, &raw).await;
     assert_eq!(
         response.response.updated_at.flatten().map(Timestamp::utc),
         Some(run.now),
         "the response carries the freshly stamped updated_at"
     );
-    assert_eq!(
-        database.updated_at(&new_hash).await,
-        Some(run.now.naive_utc()),
-        "the rotated row is stamped with the rotation time"
-    );
-    assert_archive_and_grace(&database, &new_hash, run.now).await;
-    assert_eq!(
-        find_invalidate(&effects.recorder),
-        [
-            Some(String::from("perm-old")),
-            Some(String::from("perm-new"))
-        ]
-    );
-    assert_eq!(find_queue(&effects.recorder).key, raw);
-    assert_eq!(
-        effects.recorder.names(),
-        vec![
-            "output_token_estimates",
-            "batch_limits",
-            "end_user_budget",
-            "update_hook",
-            "prepare",
-            "validate_alias",
-            "unified_policy",
-            "object_permission",
-            "jwt_mapping_keys",
-            "archive",
-            "deprecated",
-            "update_token",
-            "invalidate_permissions",
-            "delete_key_cache",
-            "evict_mappings",
-            "sync_groups",
-            "queue_rotated",
-        ],
-        "the production effects record every step in the source's order"
-    );
+    let raw = raw_response_key(&response);
+    assert_rotated_state(&database, &effects, &raw, run.now).await;
+    assert_effect_order(&effects.recorder);
     effects
         .organization("org-2")
         .await
@@ -286,18 +315,18 @@ const UPDATE_KEY: &str = "sk-update-failure";
 const DEPRECATED_KEY: &str = "sk-deprecated-failure";
 const PERMISSION_KEY: &str = "sk-permission-failure";
 
-async fn assert_key_state(
-    database: &TestDatabase,
-    key_hash: &str,
-    current: bool,
-    archived: bool,
-    deprecated: bool,
-) {
-    assert_eq!(database.current_row(key_hash).await.is_some(), current);
-    assert_eq!(database.deleted_row(key_hash).await.is_some(), archived);
-    assert_eq!(
-        database.deprecated_row(key_hash).await.is_some(),
-        deprecated
+async fn assert_untouched_key(database: &TestDatabase, key_hash: &str) {
+    assert!(
+        database.current_row(key_hash).await.is_some(),
+        "the key row is still current"
+    );
+    assert!(
+        database.deleted_row(key_hash).await.is_none(),
+        "the key row was not archived"
+    );
+    assert!(
+        database.deprecated_row(key_hash).await.is_none(),
+        "no overlap row was written"
     );
 }
 
@@ -305,7 +334,7 @@ async fn archive_failure(database: &TestDatabase) {
     let (run, effects) = failing_setup(database, OLD_KEY, Failure::Archive).await;
     let error = rotation_error(&run, &effects).await;
     assert!(matches!(error, RotationError::Writes(_)));
-    assert_key_state(database, &old_hash(), true, false, false).await;
+    assert_untouched_key(database, &old_hash()).await;
     assert!(!ran(&effects.recorder, "invalidate_permissions"));
 }
 
@@ -355,7 +384,7 @@ async fn permission_failure(database: &TestDatabase) {
             effect: "object_permission"
         }
     ));
-    assert_key_state(database, &run.hashed_key, true, false, false).await;
+    assert_untouched_key(database, &run.hashed_key).await;
     assert!(!ran(&effects.recorder, "invalidate_permissions"));
 }
 

@@ -40,10 +40,10 @@ impl RotationEffects for Recorder {
 
     async fn batch_limits(
         &self,
-        request: &RegenerateKeyRequest,
+        data: &RegenerateKeyRequest,
         _metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        let has_metadata = request.base.base.metadata.is_some();
+        let has_metadata = data.base.base.metadata.is_some();
         let call = Call::Batch(has_metadata);
         self.record(call);
         self.failure("batch_limits")

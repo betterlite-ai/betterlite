@@ -24,14 +24,14 @@ use crate::key_rotation_write::writes::{
 
 // the one write a failure test breaks, so the rest of the effects stay real
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Failure {
+pub(crate) enum Failure {
     Archive,
     Deprecated,
     Permission,
     UpdateColumn,
 }
 
-pub struct FixedArchiveClock {
+pub(crate) struct FixedArchiveClock {
     pub instant: DateTime<Utc>,
 }
 
@@ -42,7 +42,7 @@ impl ArchiveClock for FixedArchiveClock {
 }
 
 // the write half of the operation against Postgres, with the non-write effects recorded in memory
-pub struct DbEffects {
+pub(crate) struct DbEffects {
     pub recorder: Recorder,
     pub store: PostgresStore,
     pub clock: FixedArchiveClock,
@@ -50,7 +50,7 @@ pub struct DbEffects {
 }
 
 impl DbEffects {
-    pub fn new(store: PostgresStore, now: DateTime<Utc>) -> Self {
+    pub(crate) fn new(store: PostgresStore, now: DateTime<Utc>) -> Self {
         Self {
             recorder: Recorder::default(),
             store,

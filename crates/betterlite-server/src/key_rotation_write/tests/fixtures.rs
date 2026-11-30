@@ -1,3 +1,3 @@
-pub mod database;
-pub mod recorder;
-pub mod support;
+pub(crate) mod database;
+pub(crate) mod recorder;
+pub(crate) mod support;

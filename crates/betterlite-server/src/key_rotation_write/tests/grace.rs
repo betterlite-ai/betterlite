@@ -26,28 +26,28 @@ async fn grace_request_env_empty_zero_negative() {
     let now = Run::new().now;
     let hours = now + TimeDelta::hours(24);
     assert_eq!(
-        revoked_at(json!({"grace_period": "24h"}), "2d").await,
+        revoked_at(data(r#"{"grace_period": "24h"}"#), "2d").await,
         Some(hours),
         "a request grace period wins over the environment"
     );
     let days = now + TimeDelta::days(2);
     assert_eq!(
-        revoked_at(json!({"grace_period": ""}), "2d").await,
+        revoked_at(data(r#"{"grace_period": ""}"#), "2d").await,
         Some(days),
         "an empty request grace period falls back to the environment"
     );
     assert_eq!(
-        revoked_at(json!({"grace_period": null}), "2d").await,
+        revoked_at(data(r#"{"grace_period": null}"#), "2d").await,
         Some(days),
         "a null grace period falls back to the environment"
     );
     assert_eq!(
-        revoked_at(json!({"grace_period": "0"}), "2d").await,
+        revoked_at(data(r#"{"grace_period": "0"}"#), "2d").await,
         None,
         "a zero grace period revokes immediately"
     );
     assert_eq!(
-        revoked_at(json!({"grace_period": "-5h"}), "2d").await,
+        revoked_at(data(r#"{"grace_period": "-5h"}"#), "2d").await,
         None,
         "a negative grace period revokes immediately"
     );
@@ -62,7 +62,7 @@ async fn grace_request_env_empty_zero_negative() {
 async fn grace_invalid_warns() {
     let recorder = Recorder::default();
     let response = Run::new()
-        .with_data(json!({"grace_period": "next tuesday"}))
+        .with_data(data(r#"{"grace_period": "next tuesday"}"#))
         .with_grace("also invalid")
         .run(&recorder)
         .await
@@ -75,8 +75,7 @@ async fn grace_invalid_warns() {
 
 #[tokio::test]
 async fn grace_write_failure_warns_continues() {
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("deprecated");
+    let recorder = Recorder::default().with_failure("deprecated");
     let response = Run::new()
         .with_grace("1h")
         .run(&recorder)

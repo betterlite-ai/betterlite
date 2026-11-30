@@ -8,6 +8,11 @@ use crate::key_rotation_write::token::{CustomKeyPolicy, KeyLengths, SystemRandom
 
 use super::*;
 
+#[derive(Serialize)]
+struct NewKeyFields {
+    new_key: String,
+}
+
 #[test]
 fn production_policy_reads_disable_custom_api_keys() {
     let disabled = KeyAccessSettings {
@@ -19,8 +24,8 @@ fn production_policy_reads_disable_custom_api_keys() {
         CustomKeyPolicy::check(&disabled, Some(&custom)),
         Err(TokenError::CustomKeyDisabled)
     ));
-    assert!(CustomKeyPolicy::check(&KeyAccessSettings::default(), Some(&custom)).is_ok());
-    assert!(CustomKeyPolicy::check(&disabled, None).is_ok());
+    CustomKeyPolicy::check(&KeyAccessSettings::default(), Some(&custom)).unwrap();
+    CustomKeyPolicy::check(&disabled, None).unwrap();
 }
 
 #[test]
@@ -103,7 +108,9 @@ where
 async fn custom_policy_before_prefix_length() {
     let policy_recorder = Recorder::default();
     let policy_error = Run::new()
-        .with_data(json!({"new_key": "not-prefixed-key-value"}))
+        .with_data(NewKeyFields {
+            new_key: String::from("not-prefixed-key-value"),
+        })
         .execute_with(
             &policy_recorder,
             &TestPolicy { allow: false },
@@ -122,15 +129,20 @@ async fn custom_policy_before_prefix_length() {
         "the body guards run before the token checks and nothing after them does"
     );
 
-    let (prefix_error, prefix_recorder) =
-        run_error(json!({"new_key": "not-prefixed-key-value"})).await;
+    let (prefix_error, prefix_recorder) = run_error(NewKeyFields {
+        new_key: String::from("not-prefixed-key-value"),
+    })
+    .await;
     assert!(matches!(
         prefix_error,
         RotationError::Token(TokenError::MissingPrefix)
     ));
     assert!(!ran(&prefix_recorder, "update_hook"));
 
-    let (length_error, _) = run_error(json!({"new_key": "sk-short"})).await;
+    let (length_error, _) = run_error(NewKeyFields {
+        new_key: String::from("sk-short"),
+    })
+    .await;
     assert!(matches!(
         length_error,
         RotationError::Token(TokenError::TooShort { minimum: 16 })
@@ -142,7 +154,9 @@ async fn new_key_prefix_and_length_boundaries() {
     let minimum = format!("sk-{}", "a".repeat(13));
     let recorder = Recorder::default();
     let response = Run::new()
-        .with_data(json!({"new_key": minimum.clone()}))
+        .with_data(NewKeyFields {
+            new_key: minimum.clone(),
+        })
         .run(&recorder)
         .await
         .expect("exactly the minimum length rotates");
@@ -162,13 +176,16 @@ async fn new_key_prefix_and_length_boundaries() {
     );
 
     let short = format!("sk-{}", "a".repeat(12));
-    let (short_error, _) = run_error(json!({"new_key": short})).await;
+    let (short_error, _) = run_error(NewKeyFields { new_key: short }).await;
     assert!(matches!(
         short_error,
         RotationError::Token(TokenError::TooShort { minimum: 16 })
     ));
 
-    let (prefix_error, _) = run_error(json!({"new_key": "a".repeat(32)})).await;
+    let (prefix_error, _) = run_error(NewKeyFields {
+        new_key: "a".repeat(32),
+    })
+    .await;
     assert!(matches!(
         prefix_error,
         RotationError::Token(TokenError::MissingPrefix)

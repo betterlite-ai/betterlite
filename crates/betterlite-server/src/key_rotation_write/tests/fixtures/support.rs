@@ -11,7 +11,6 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use secrecy::SecretString;
 use serde::Serialize;
-use serde_json::json;
 
 use crate::audit_events::identity::CallerIdentity;
 use crate::key_delegation::caller::Caller;
@@ -28,16 +27,16 @@ use crate::key_rotation_write::token::{CustomKeyPolicy, RandomSource};
 
 use super::recorder::Recorder;
 
-pub const OLD_KEY: &str = "sk-old-key-0123456789abcdef";
-pub const CHANGED_BY: &str = "admin@example.com";
+pub(crate) const OLD_KEY: &str = "sk-old-key-0123456789abcdef";
+pub(crate) const CHANGED_BY: &str = "admin@example.com";
 
 #[must_use]
-pub fn old_hash() -> String {
+pub(crate) fn old_hash() -> String {
     hash_token(OLD_KEY)
 }
 
 #[must_use]
-pub fn request<T>(fields: T) -> RegenerateKeyRequest
+pub(crate) fn request<T>(fields: T) -> RegenerateKeyRequest
 where
     T: Serialize,
 {
@@ -46,23 +45,32 @@ where
     RegenerateKeyRequest::read(&TypedValue { json }).expect("the regenerate request parses")
 }
 
+const STORED_ROW: &str = r#"{
+    "token": "sk-stored-placeholder",
+    "key_name": "sk-...cdef",
+    "key_alias": "primary",
+    "user_id": "user-1",
+    "team_id": "team-1",
+    "org_id": "org-1",
+    "metadata": {"tier": "gold"},
+    "access_group_ids": ["group-1"],
+    "object_permission_id": "perm-old"
+}"#;
+
+#[must_use]
+pub(crate) fn data(document: &str) -> JsonData {
+    serde_json::from_str(document).expect("the test JSON is typed")
+}
+
 fn existing_row() -> LiteLLMVerificationToken {
-    serde_json::from_value(json!({
-        "token": old_hash(),
-        "key_name": "sk-...cdef",
-        "key_alias": "primary",
-        "user_id": "user-1",
-        "team_id": "team-1",
-        "org_id": "org-1",
-        "metadata": {"tier": "gold"},
-        "access_group_ids": ["group-1"],
-        "object_permission_id": "perm-old",
-    }))
-    .expect("the stored key row parses")
+    let mut row: LiteLLMVerificationToken =
+        serde_json::from_str(STORED_ROW).expect("the stored key row parses");
+    row.token = Some(SecretString::from(old_hash()));
+    row
 }
 
 // one request's worth of context, with every knob a test may need to move
-pub struct Run {
+pub(crate) struct Run {
     pub existing: LiteLLMVerificationToken,
     pub data: Option<RegenerateKeyRequest>,
     pub key: String,
@@ -111,12 +119,12 @@ impl Default for Run {
 
 impl Run {
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     #[must_use]
-    pub fn with_data<T>(mut self, fields: T) -> Self
+    pub(crate) fn with_data<T>(mut self, fields: T) -> Self
     where
         T: Serialize,
     {
@@ -125,30 +133,30 @@ impl Run {
     }
 
     #[must_use]
-    pub fn with_upperbounds(mut self, params: UpperboundKeyGenerateParams) -> Self {
+    pub(crate) fn with_upperbounds(mut self, params: UpperboundKeyGenerateParams) -> Self {
         self.upperbounds = Some(params);
         self
     }
 
     #[must_use]
-    pub fn with_grace(mut self, spec: &str) -> Self {
+    pub(crate) fn with_grace(mut self, spec: &str) -> Self {
         self.config.grace_period = spec.to_owned();
         self
     }
 
     #[must_use]
-    pub fn with_caller_role(mut self, role: UserRole) -> Self {
+    pub(crate) fn with_caller_role(mut self, role: UserRole) -> Self {
         self.caller.role = Some(role);
         self
     }
 
     #[must_use]
-    pub fn with_existing_alias(mut self, alias: Option<&str>) -> Self {
+    pub(crate) fn with_existing_alias(mut self, alias: Option<&str>) -> Self {
         self.existing.key_alias = alias.map(str::to_owned);
         self
     }
 
-    pub async fn execute_with(
+    pub(crate) async fn execute_with(
         &self,
         recorder: &dyn RotationEffects,
         policy: &dyn CustomKeyPolicy,
@@ -185,7 +193,10 @@ impl Run {
         execute_regeneration(&rotation).await
     }
 
-    pub async fn run(&self, recorder: &Recorder) -> Result<GenerateKeyResponse, RotationError> {
+    pub(crate) async fn run(
+        &self,
+        recorder: &Recorder,
+    ) -> Result<GenerateKeyResponse, RotationError> {
         self.execute_with(
             recorder,
             &TestPolicy { allow: true },
@@ -195,7 +206,7 @@ impl Run {
     }
 }
 
-pub struct TestPolicy {
+pub(crate) struct TestPolicy {
     pub allow: bool,
 }
 
@@ -208,7 +219,7 @@ impl CustomKeyPolicy for TestPolicy {
     }
 }
 
-pub struct FixedRandom {
+pub(crate) struct FixedRandom {
     pub byte: u8,
 }
 
@@ -219,7 +230,7 @@ impl RandomSource for FixedRandom {
     }
 }
 
-pub struct CountingRandom {
+pub(crate) struct CountingRandom {
     pub byte: u8,
     pub filled: Arc<Mutex<usize>>,
 }

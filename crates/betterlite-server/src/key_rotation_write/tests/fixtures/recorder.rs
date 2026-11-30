@@ -10,7 +10,7 @@ use crate::key_patch_fields::Row;
 use crate::key_rotation_write::error::RotationError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupUpdate {
+pub(crate) enum GroupUpdate {
     Missing,
     Absent,
     Cleared,
@@ -29,26 +29,31 @@ impl GroupUpdate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EndUserBudgetCall {
+pub(crate) struct EndUserBudgetCall {
     pub requested: Option<String>,
     pub existing: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PolicyCall {
+pub(crate) struct AliasCall {
+    pub alias: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PolicyCall {
     pub regenerate: bool,
     pub empty_body: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeprecatedCall {
+pub(crate) struct DeprecatedCall {
     pub old_hash: String,
     pub new_hash: String,
     pub revoke_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncCall {
+pub(crate) struct SyncCall {
     pub previous: String,
     pub new: String,
     pub update: GroupUpdate,
@@ -56,14 +61,14 @@ pub struct SyncCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueueCall {
+pub(crate) struct QueueCall {
     pub changed_by: Option<String>,
     pub has_data: bool,
     pub key: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Call {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Call {
     Organization(String),
     Estimates,
     Batch(bool),
@@ -86,7 +91,7 @@ pub enum Call {
 
 impl Call {
     #[must_use]
-    pub fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Organization(_) => "organization",
             Self::Estimates => "output_token_estimates",
@@ -110,7 +115,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn organization(self) -> Option<String> {
+    pub(crate) fn organization(self) -> Option<String> {
         let Self::Organization(organization_id) = self else {
             return None;
         };
@@ -118,7 +123,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn end_user_budget(self) -> Option<EndUserBudgetCall> {
+    pub(crate) fn end_user_budget(self) -> Option<EndUserBudgetCall> {
         let Self::EndUserBudget(call) = self else {
             return None;
         };
@@ -126,7 +131,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn prepare(self) -> Option<BTreeMap<String, JsonData>> {
+    pub(crate) fn prepare(self) -> Option<BTreeMap<String, JsonData>> {
         let Self::Prepare { request, .. } = self else {
             return None;
         };
@@ -134,15 +139,15 @@ impl Call {
     }
 
     #[must_use]
-    pub fn alias(self) -> Option<Option<String>> {
+    pub(crate) fn alias(self) -> Option<AliasCall> {
         let Self::Alias(alias) = self else {
             return None;
         };
-        Some(alias)
+        Some(AliasCall { alias })
     }
 
     #[must_use]
-    pub fn policy(self) -> Option<PolicyCall> {
+    pub(crate) fn policy(self) -> Option<PolicyCall> {
         let Self::Policy(call) = self else {
             return None;
         };
@@ -150,7 +155,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn deprecated(self) -> Option<DeprecatedCall> {
+    pub(crate) fn deprecated(self) -> Option<DeprecatedCall> {
         let Self::Deprecated(call) = self else {
             return None;
         };
@@ -158,7 +163,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn update(self) -> Option<BTreeMap<String, JsonData>> {
+    pub(crate) fn update(self) -> Option<BTreeMap<String, JsonData>> {
         let Self::UpdateToken(data) = self else {
             return None;
         };
@@ -166,7 +171,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn invalidate(self) -> Option<[Option<String>; 2]> {
+    pub(crate) fn invalidate(self) -> Option<[Option<String>; 2]> {
         let Self::Invalidate(ids) = self else {
             return None;
         };
@@ -174,7 +179,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn sync(self) -> Option<SyncCall> {
+    pub(crate) fn sync(self) -> Option<SyncCall> {
         let Self::Sync(call) = self else {
             return None;
         };
@@ -182,7 +187,7 @@ impl Call {
     }
 
     #[must_use]
-    pub fn queue(self) -> Option<QueueCall> {
+    pub(crate) fn queue(self) -> Option<QueueCall> {
         let Self::Queue(call) = self else {
             return None;
         };
@@ -190,15 +195,15 @@ impl Call {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum TokenUpdate {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TokenUpdate {
     // the row the update wrote: the token hash and key_name the service sent
     Echo,
     Missing,
     Fixed(BTreeMap<String, JsonData>),
 }
 
-pub struct Recorder {
+pub(crate) struct Recorder {
     pub calls: Mutex<Vec<Call>>,
     pub rotated: Mutex<Option<RotatedEvent>>,
     pub fail_at: Option<&'static str>,
@@ -223,24 +228,24 @@ impl Default for Recorder {
 }
 
 #[must_use]
-pub fn injected(effect: &'static str) -> RotationError {
+pub(crate) fn injected(effect: &'static str) -> RotationError {
     RotationError::Effect { effect }
 }
 
 impl Recorder {
-    pub fn record(&self, call: Call) {
+    pub(crate) fn record(&self, call: Call) {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call);
     }
 
-    pub fn store_rotated(&self, event: RotatedEvent) {
+    pub(crate) fn store_rotated(&self, event: RotatedEvent) {
         *self.rotated.lock().unwrap_or_else(PoisonError::into_inner) = Some(event);
     }
 
     #[must_use]
-    pub fn rotated_event(&self) -> RotatedEvent {
+    pub(crate) fn rotated_event(&self) -> RotatedEvent {
         self.rotated
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -249,7 +254,7 @@ impl Recorder {
     }
 
     #[must_use]
-    pub fn calls(&self) -> Vec<Call> {
+    pub(crate) fn calls(&self) -> Vec<Call> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -257,8 +262,26 @@ impl Recorder {
     }
 
     #[must_use]
-    pub fn names(&self) -> Vec<&'static str> {
+    pub(crate) fn names(&self) -> Vec<&'static str> {
         self.calls().iter().map(Call::name).collect()
+    }
+
+    #[must_use]
+    pub(crate) fn with_failure(mut self, effect: &'static str) -> Self {
+        self.fail_at = Some(effect);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_patch(mut self, patch: Row) -> Self {
+        self.patch = patch;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_update(mut self, update: TokenUpdate) -> Self {
+        self.update = update;
+        self
     }
 
     fn failure(&self, name: &'static str) -> Result<(), RotationError> {
@@ -280,4 +303,4 @@ impl Recorder {
     }
 }
 
-pub mod rotation_effects;
+pub(crate) mod rotation_effects;

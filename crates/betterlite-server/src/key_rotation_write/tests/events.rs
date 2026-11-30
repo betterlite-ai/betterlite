@@ -3,11 +3,12 @@
 use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
+use tokio::task::yield_now;
 use tokio_util::task::TaskTracker;
 
 use crate::key_events::types::{KeyEventCaller, RotatedEvent};
 use crate::key_rotation_write::effects::{
-    RotatedDelivery, RotationEvents, SupervisedRotationEvents,
+    RotatedDelivery, RotationEvents as _, SupervisedRotationEvents,
 };
 
 use super::*;
@@ -25,7 +26,7 @@ impl RotatedDelivery for RecordedDelivery {
         _caller: KeyEventCaller,
         changed_by: Option<String>,
     ) {
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.delivered
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -73,8 +74,7 @@ async fn response_then_event() {
         String::from("router_settings"),
         JsonData::String(String::from("not json")),
     );
-    let mut invalid_recorder = Recorder::default();
-    invalid_recorder.update = TokenUpdate::Fixed(row);
+    let invalid_recorder = Recorder::default().with_update(TokenUpdate::Fixed(row));
     let error = Run::new()
         .run(&invalid_recorder)
         .await
@@ -115,7 +115,7 @@ async fn event_carries_changed_by() {
 
     let body_recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"metadata": {"tier": "gold"}}))
+        .with_data(data(r#"{"metadata": {"tier": "gold"}}"#))
         .run(&body_recorder)
         .await
         .expect("the rotation succeeds");

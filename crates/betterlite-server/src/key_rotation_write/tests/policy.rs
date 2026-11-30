@@ -15,7 +15,7 @@ const CEILING: [&str; 6] = [
 async fn upperbounds_do_not_fill_defaults() {
     let omitted_recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"metadata": {"tier": "gold"}}))
+        .with_data(data(r#"{"metadata": {"tier": "gold"}}"#))
         .with_upperbounds(caps())
         .run(&omitted_recorder)
         .await
@@ -32,7 +32,7 @@ async fn upperbounds_do_not_fill_defaults() {
 
     let ceiling_recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"max_budget": 10}))
+        .with_data(data(r#"{"max_budget": 10}"#))
         .with_upperbounds(caps())
         .run(&ceiling_recorder)
         .await
@@ -47,7 +47,7 @@ async fn upperbounds_do_not_fill_defaults() {
 async fn upperbounds_reject_over_ceiling() {
     let budget_recorder = Recorder::default();
     let budget_error = Run::new()
-        .with_data(json!({"max_budget": 11}))
+        .with_data(data(r#"{"max_budget": 11}"#))
         .with_upperbounds(caps())
         .run(&budget_recorder)
         .await
@@ -58,7 +58,7 @@ async fn upperbounds_reject_over_ceiling() {
 
     let duration_recorder = Recorder::default();
     let duration_error = Run::new()
-        .with_data(json!({"duration": "2d"}))
+        .with_data(data(r#"{"duration": "2d"}"#))
         .with_upperbounds(caps())
         .run(&duration_recorder)
         .await
@@ -70,31 +70,31 @@ async fn upperbounds_reject_over_ceiling() {
 
 #[tokio::test]
 async fn alias_only_when_changed() {
-    let mut unchanged_recorder = Recorder::default();
-    unchanged_recorder.patch = BTreeMap::from([(
+    let unchanged_recorder = Recorder::default().with_patch(BTreeMap::from([(
         String::from("key_alias"),
         JsonData::String(String::from("primary")),
-    )]);
+    )]));
     Run::new()
-        .with_data(json!({"key_alias": "primary"}))
+        .with_data(data(r#"{"key_alias": "primary"}"#))
         .run(&unchanged_recorder)
         .await
         .expect("an unchanged alias passes");
     assert_eq!(find_alias(&unchanged_recorder), None);
 
-    let mut changed_recorder = Recorder::default();
-    changed_recorder.patch = BTreeMap::from([(
+    let changed_recorder = Recorder::default().with_patch(BTreeMap::from([(
         String::from("key_alias"),
         JsonData::String(String::from("renamed")),
-    )]);
+    )]));
     Run::new()
-        .with_data(json!({"key_alias": "renamed"}))
+        .with_data(data(r#"{"key_alias": "renamed"}"#))
         .run(&changed_recorder)
         .await
         .expect("a changed alias validates");
     assert_eq!(
         find_alias(&changed_recorder),
-        Some(Some(String::from("renamed")))
+        Some(AliasCall {
+            alias: Some(String::from("renamed"))
+        })
     );
 }
 
@@ -102,16 +102,19 @@ async fn alias_only_when_changed() {
 async fn alias_inherited_or_absent() {
     let inherited_recorder = Recorder::default();
     Run::new()
-        .with_data(json!({"metadata": {"tier": "silver"}}))
+        .with_data(data(r#"{"metadata": {"tier": "silver"}}"#))
         .run(&inherited_recorder)
         .await
         .expect("an unrelated body validates the inherited alias");
-    assert_eq!(find_alias(&inherited_recorder), Some(None));
+    assert_eq!(
+        find_alias(&inherited_recorder),
+        Some(AliasCall { alias: None })
+    );
 
     let absent_recorder = Recorder::default();
     Run::new()
         .with_existing_alias(None)
-        .with_data(json!({"metadata": {"tier": "silver"}}))
+        .with_data(data(r#"{"metadata": {"tier": "silver"}}"#))
         .run(&absent_recorder)
         .await
         .expect("no stored alias needs no validation");
@@ -133,8 +136,7 @@ async fn unified_policy_without_body() {
         }
     );
 
-    let mut failing_recorder = Recorder::default();
-    failing_recorder.fail_at = Some("unified_policy");
+    let failing_recorder = Recorder::default().with_failure("unified_policy");
     let error = Run::new()
         .run(&failing_recorder)
         .await
@@ -150,10 +152,9 @@ async fn unified_policy_without_body() {
 
 #[tokio::test]
 async fn permissions_after_policy() {
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("unified_policy");
+    let recorder = Recorder::default().with_failure("unified_policy");
     let error = Run::new()
-        .with_data(json!({"object_permission": {"mcp_servers": []}}))
+        .with_data(data(r#"{"object_permission": {"mcp_servers": []}}"#))
         .run(&recorder)
         .await
         .err()
@@ -173,8 +174,7 @@ async fn permissions_after_policy() {
 
 #[tokio::test]
 async fn jwt_mapping_snapshot_before_write() {
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("archive");
+    let recorder = Recorder::default().with_failure("archive");
     let error = Run::new()
         .run(&recorder)
         .await

@@ -131,13 +131,13 @@ struct Environment {
     url: Option<String>,
 }
 
-pub struct TestDatabase {
+pub(crate) struct TestDatabase {
     pub fixture: PostgresFixture,
     pub pool: Pool,
 }
 
 impl TestDatabase {
-    pub async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let url = Environment::parse_from(["key-rotation-write-tests"])
             .url
             .map(SecretString::from);
@@ -166,17 +166,17 @@ impl TestDatabase {
     }
 
     #[must_use]
-    pub fn store(&self) -> PostgresStore {
+    pub(crate) fn store(&self) -> PostgresStore {
         PostgresStore {
             pool: Some(self.pool.clone()),
         }
     }
 
-    pub async fn client(&self) -> Client {
+    pub(crate) async fn client(&self) -> Client {
         self.pool.get().await.expect("a fixture connection")
     }
 
-    pub async fn seed(&self, key: &LiteLLMVerificationToken) {
+    pub(crate) async fn seed(&self, key: &LiteLLMVerificationToken) {
         let token = key
             .token
             .as_ref()
@@ -212,7 +212,7 @@ impl TestDatabase {
             .expect("the row query runs")
     }
 
-    pub async fn current_row(
+    pub(crate) async fn current_row(
         &self,
         token: &str,
     ) -> Option<(String, Option<String>, Option<String>)> {
@@ -221,25 +221,25 @@ impl TestDatabase {
             .map(|row| (row.get(0), row.get(1), row.get(2)))
     }
 
-    pub async fn updated_at(&self, token: &str) -> Option<NaiveDateTime> {
+    pub(crate) async fn updated_at(&self, token: &str) -> Option<NaiveDateTime> {
         self.row(CURRENT_UPDATED_AT, token)
             .await
             .and_then(|row| row.get(0))
     }
 
-    pub async fn deleted_row(&self, token: &str) -> Option<DeletedRow> {
+    pub(crate) async fn deleted_row(&self, token: &str) -> Option<DeletedRow> {
         self.row(DELETED_ROW, token)
             .await
             .map(|row| (row.get(0), row.get(1), row.get(2)))
     }
 
-    pub async fn deprecated_row(&self, token: &str) -> Option<(String, NaiveDateTime)> {
+    pub(crate) async fn deprecated_row(&self, token: &str) -> Option<(String, NaiveDateTime)> {
         self.row(DEPRECATED_ROW, token)
             .await
             .map(|row| (row.get(0), row.get(1)))
     }
 
-    pub async fn deprecated_count(&self, token: &str) -> i64 {
+    pub(crate) async fn deprecated_count(&self, token: &str) -> i64 {
         self.client()
             .await
             .query_one(DEPRECATED_COUNT, &[&token])
@@ -248,7 +248,7 @@ impl TestDatabase {
             .get(0)
     }
 
-    pub async fn close(self) {
+    pub(crate) async fn close(self) {
         self.pool.close();
         self.fixture
             .close_async()
@@ -257,4 +257,4 @@ impl TestDatabase {
     }
 }
 
-pub mod effects;
+pub(crate) mod effects;
