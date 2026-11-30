@@ -887,13 +887,17 @@ fn a_gemini_completion_reply_with_tokens_is_priced() {
 #[test]
 fn a_vertex_predict_reply_with_tokens_is_priced() {
     let response = CompletionResponse {
+        id: None,
+        model: None,
         usage: Some(CostUsage {
             prompt_tokens: 1000,
             completion_tokens: 500,
             total_tokens: 1500,
-            ..CostUsage::default()
+            prompt_details: None,
+            completion_details: None,
+            cache_read_tokens: None,
+            numeric_extras: BTreeMap::new(),
         }),
-        ..CompletionResponse::default()
     };
     let request = VertexCostRequest {
         response: &response,
