@@ -269,8 +269,8 @@ pub(crate) fn request<'call>(
 }
 
 impl FakeCallback {
-    pub(crate) fn guarding(mut self, guardrail: FakeGuardrail) -> Self {
-        self.guardrail = Some(guardrail);
+    pub(crate) fn guarding(mut self, held: FakeGuardrail) -> Self {
+        self.guardrail = Some(held);
         self
     }
 
