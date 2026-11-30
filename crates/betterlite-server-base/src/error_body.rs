@@ -4,16 +4,12 @@ use axum::response::{IntoResponse, Response};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 mod tests;
-pub(crate) enum AuthenticationFailure {
+pub enum AuthenticationFailure {
     Missing,
     Invalid,
 }
-pub(crate) fn json_error(
-    status: StatusCode,
-    message: &str,
-    error_type: &str,
-    code: &str,
-) -> Response {
+#[must_use]
+pub fn json_error(status: StatusCode, message: &str, error_type: &str, code: &str) -> Response {
     let body = ErrorResponse {
         error: ErrorObject {
             message: message.to_owned(),
@@ -25,7 +21,8 @@ pub(crate) fn json_error(
     (status, Json(body)).into_response()
 }
 
-pub(crate) fn authentication_error(failure: &AuthenticationFailure) -> Response {
+#[must_use]
+pub fn authentication_error(failure: &AuthenticationFailure) -> Response {
     match failure {
         AuthenticationFailure::Missing => {
             (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
@@ -38,7 +35,7 @@ pub(crate) fn authentication_error(failure: &AuthenticationFailure) -> Response 
         ),
     }
 }
-pub(crate) enum ModelError {
+pub enum ModelError {
     InvalidFlags(Vec<&'static str>),
     Detail(StatusCode, String),
     Unsupported(String),

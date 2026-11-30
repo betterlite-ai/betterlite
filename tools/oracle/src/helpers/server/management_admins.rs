@@ -4,8 +4,8 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_db::user_repository::projection::user_record_to_model;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::management_admins::invite::org_admin_can_invite_user;
-use betterlite_server::management_admins::scope::{AdminCaller, is_team_admin};
+use betterlite_server_base::management_admins::invite::org_admin_can_invite_user;
+use betterlite_server_base::management_admins::scope::{AdminCaller, is_team_admin};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

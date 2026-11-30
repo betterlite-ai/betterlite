@@ -48,7 +48,7 @@ pub struct KeyProjection {
 }
 
 // A patch field serializes only what the caller supplied, so the object is the pydantic `exclude_unset` dump.
-pub(crate) fn to_object<T>(value: &T) -> Result<BTreeMap<String, JsonData>, DecodeError>
+pub fn to_object<T>(value: &T) -> Result<BTreeMap<String, JsonData>, DecodeError>
 where
     T: Serialize + ?Sized,
 {
@@ -58,7 +58,7 @@ where
     Ok(fields)
 }
 
-pub(crate) fn to_json<T>(value: &T) -> Result<JsonData, DecodeError>
+pub fn to_json<T>(value: &T) -> Result<JsonData, DecodeError>
 where
     T: Serialize + ?Sized,
 {
@@ -66,7 +66,7 @@ where
         .map_err(DecodeError::Document)
 }
 
-pub(crate) fn decode_group<T>(fields: &BTreeMap<String, JsonData>) -> Result<T, DecodeError>
+pub fn decode_group<T>(fields: &BTreeMap<String, JsonData>) -> Result<T, DecodeError>
 where
     T: DeserializeOwned,
 {
@@ -130,7 +130,7 @@ fn strip_unset_windows(supplied: &mut BTreeMap<String, JsonData>) {
 }
 
 // The before field validators turn an empty string into None and keep the key in fields_set.
-pub(crate) fn blank_to_null(fields: &mut BTreeMap<String, JsonData>, names: &[&str]) {
+pub fn blank_to_null(fields: &mut BTreeMap<String, JsonData>, names: &[&str]) {
     for name in names {
         if matches!(fields.get(*name), Some(JsonData::String(text)) if text.is_empty()) {
             fields.insert((*name).to_owned(), JsonData::Null);

@@ -7,9 +7,9 @@ use betterlite_config::sections::Section as _;
 use betterlite_config::sections::management_rbac::{Raw, RawGeneral};
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::management_admins::scope::AdminCaller;
-use betterlite_server::management_rbac::guard::{AdminPrivileges, check_feature_access};
-use betterlite_server::management_rbac::{ErrorDetail, FeatureAccessError, FeatureName};
+use betterlite_server_base::management_admins::scope::AdminCaller;
+use betterlite_server_base::management_rbac::guard::{AdminPrivileges, check_feature_access};
+use betterlite_server_base::management_rbac::{ErrorDetail, FeatureAccessError, FeatureName};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{Builder, Runtime};
 

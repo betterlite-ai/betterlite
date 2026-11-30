@@ -29,7 +29,6 @@ betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-azure = { path = "../betterlite-azure" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
-betterlite-billing = { path = "../betterlite-billing" }
 betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
@@ -63,6 +62,7 @@ betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
+betterlite-server-base = { path = "../betterlite-server-base" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 betterlite-streaming = { path = "../betterlite-streaming" }

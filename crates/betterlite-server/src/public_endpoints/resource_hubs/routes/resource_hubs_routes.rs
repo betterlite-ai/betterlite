@@ -9,8 +9,8 @@ use betterlite_core::api::claude_plugin_policy::DB_NOT_CONNECTED;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_server::agent_endpoints::admin_actions::ports::PublicGroupStore;
-use betterlite_server::custom_url::CustomUrls;
 use betterlite_server::public_endpoints::resource_hubs::{ResourceHubsState, resource_hubs_routes};
+use betterlite_server_base::custom_url::CustomUrls;
 use tokio::sync::RwLock;
 use tower::ServiceExt as _;
 

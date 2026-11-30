@@ -1,6 +1,6 @@
 use crate::error_body::ModelError;
 use std::collections::BTreeMap;
-pub(crate) fn read_query<const COUNT: usize>(
+pub fn read_query<const COUNT: usize>(
     raw_query: Option<&str>,
     flag_names: [&'static str; COUNT],
 ) -> Result<(BTreeMap<String, String>, [bool; COUNT]), ModelError> {

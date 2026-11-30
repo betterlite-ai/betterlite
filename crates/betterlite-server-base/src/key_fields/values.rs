@@ -11,7 +11,7 @@ use super::error::DecodeError;
 // Serde's library adapter creates this private, non-Debug value only during explicit serialization.
 #[derive(serde::Serialize)]
 #[serde(transparent)]
-pub(crate) struct ExposedSecret(String);
+pub struct ExposedSecret(String);
 
 impl From<&SecretString> for ExposedSecret {
     fn from(secret: &SecretString) -> Self {
