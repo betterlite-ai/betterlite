@@ -11,6 +11,7 @@ use betterlite_openai::chat::{FunctionCall, ToolCall};
 use betterlite_openai::stream::chunk::{Choice, Delta};
 use betterlite_prompts::arguments::json::Json;
 use chrono::DateTime;
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 const NO_CHOICES: &str = "OCI response contained no choices";
 const FILL_NO_CHOICES: &str = "the response to fill has no choices";
@@ -122,9 +123,10 @@ fn adapt_tool_calls(tool_calls: &[OciToolCall]) -> Vec<ToolCall> {
             id: tool_call_id(position, tool_call),
             kind: String::from("function"),
             function: FunctionCall {
-                name: tool_call.name.clone(),
+                name: Some(tool_call.name.clone()),
                 arguments: tool_call.arguments.clone(),
             },
+            passthrough: IndexMap::new(),
         })
         .collect()
 }

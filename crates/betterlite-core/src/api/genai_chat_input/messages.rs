@@ -184,8 +184,9 @@ fn tool_call(call: &Call) -> Result<ToolCall, GenAiInputError> {
         id,
         kind: String::from("function"),
         function: FunctionCall {
-            name,
+            name: Some(name),
             arguments: encode_json(call.args.as_ref())?,
         },
+        passthrough: IndexMap::new(),
     })
 }

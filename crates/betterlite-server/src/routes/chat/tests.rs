@@ -362,7 +362,7 @@ async fn a_mock_tool_call_fills_litellm_defaults() {
         .and_then(|calls| calls.first())
         .expect("tool call");
     assert_eq!(call.kind, "function");
-    assert_eq!(call.function.name, "lookup");
+    assert_eq!(call.function.name.as_deref(), Some("lookup"));
     assert_eq!(call.function.arguments, r#"{"a": 1}"#);
     uuid::Uuid::parse_str(&call.id).expect("generated id");
 }

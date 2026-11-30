@@ -3,6 +3,7 @@
 use super::*;
 use crate::chat::response::{AssistantMessage, ChatChoice, ChatUsage, MessageProviderFields};
 use crate::chat::{FunctionCall, ToolCall};
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 fn response(choices: Vec<ChatChoice>) -> ChatResponse {
@@ -15,6 +16,7 @@ fn response(choices: Vec<ChatChoice>) -> ChatResponse {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 
@@ -46,9 +48,10 @@ fn message_content_behavior_tests_behavior() {
         id: "call-1".to_owned(),
         kind: "function".to_owned(),
         function: FunctionCall {
-            name: "lookup".to_owned(),
+            name: Some("lookup".to_owned()),
             arguments: "{}".to_owned(),
         },
+        passthrough: IndexMap::new(),
     };
     let input = response(vec![
         choice(message(Some("hello "), Some(vec![tool_call.clone()]))),

@@ -1,4 +1,5 @@
 #[cfg(test)]
+use indexmap::IndexMap;
 use serde_json::json;
 
 #[cfg(test)]
@@ -61,9 +62,10 @@ fn code_execution_tool_call(id: &str, arguments: &str) -> ToolCall {
         id: id.to_owned(),
         kind: "function".to_owned(),
         function: FunctionCall {
-            name: CODE_EXECUTION_TOOL_NAME.to_owned(),
+            name: Some(CODE_EXECUTION_TOOL_NAME.to_owned()),
             arguments: arguments.to_owned(),
         },
+        passthrough: IndexMap::new(),
     }
 }
 
@@ -81,7 +83,7 @@ fn normalize_tool_call_matches_litellm_code_execution_function_calls() {
 #[test]
 fn normalize_tool_call_returns_none_for_a_different_function_name() {
     let mut tool_call = code_execution_tool_call("call_1", "{}");
-    tool_call.function.name = "web_search".to_owned();
+    tool_call.function.name = Some("web_search".to_owned());
     assert_eq!(normalize_tool_call(&tool_call), None);
 }
 
@@ -171,7 +173,10 @@ fn build_assistant_message_nests_name_and_arguments_under_function() {
     assert_eq!(message.role, Role::Assistant);
     let built = &message.tool_calls.unwrap()[0];
     assert_eq!(built.id, "call_1");
-    assert_eq!(built.function.name, CODE_EXECUTION_TOOL_NAME);
+    assert_eq!(
+        built.function.name.as_deref(),
+        Some(CODE_EXECUTION_TOOL_NAME)
+    );
     assert_eq!(built.function.arguments, "{\"code\": \"1\"}");
 }
 

@@ -274,11 +274,15 @@ pub struct ToolCall {
     #[serde(rename = "type")]
     pub kind: String,
     pub function: FunctionCall,
+    // the keys ChatCompletionMessageToolCall keeps beyond these three, such as a v2 Cohere call's index
+    #[serde(flatten, default)]
+    pub passthrough: IndexMap<String, Value>,
 }
 
+// name serializes null when absent, as LiteLLM's Function does
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FunctionCall {
-    pub name: String,
+    pub name: Option<String>,
     pub arguments: String,
 }
 

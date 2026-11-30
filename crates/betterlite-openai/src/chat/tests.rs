@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::fs::read_to_string;
 use std::path::PathBuf;
@@ -12,9 +13,12 @@ use rstest::rstest;
 use serde_json::Value;
 use tracing::subscriber::with_default;
 
+use super::response::{
+    AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
+};
 use super::{
-    ChatRequest, MessageContent, RequestError, Role, Stop, ToolChoice, choice_finish_reason,
-    client_mock, mock_model,
+    ChatRequest, FunctionCall, MessageContent, RequestError, Role, Stop, ToolCall, ToolChoice,
+    choice_finish_reason, client_mock, mock_model,
 };
 
 #[test]
@@ -205,4 +209,131 @@ fn choice_finish_reason_keeps_the_raw_value_when_mapped(
     let kept = extra.get("native_finish_reason").and_then(Value::as_str);
     assert_eq!(kept, native);
     assert_eq!(extra.len(), usize::from(native.is_some()));
+}
+
+fn family_answer(extra: IndexMap<String, Value>, calls: Option<Vec<ToolCall>>) -> ChatResponse {
+    ChatResponse {
+        id: String::from("c1"),
+        object: String::from("chat.completion"),
+        created: 7,
+        model: String::from("m"),
+        choices: vec![ChatChoice {
+            index: 0,
+            message: AssistantMessage {
+                role: String::from("assistant"),
+                content: Some(String::from("hi")),
+                tool_calls: calls,
+                annotations: None,
+                audio: None,
+                refusal: None,
+                provider_specific_fields: MessageProviderFields::default(),
+            },
+            finish_reason: Some(String::from("stop")),
+            logprobs: None,
+            provider_specific_fields: BTreeMap::new(),
+        }],
+        usage: ChatUsage::default(),
+        system_fingerprint: None,
+        service_tier: None,
+        extra,
+    }
+}
+
+fn citation(value: Value) -> IndexMap<String, Value> {
+    IndexMap::from([(String::from("citations"), value)])
+}
+
+fn shaped_call(name: Option<&str>) -> ToolCall {
+    ToolCall {
+        id: String::from("call-1"),
+        kind: String::from("function"),
+        function: FunctionCall {
+            name: name.map(str::to_owned),
+            arguments: String::from("{}"),
+        },
+        passthrough: IndexMap::from([
+            (String::from("index"), Value::from(0)),
+            (String::from("custom"), serde_json::json!({ "x": 1 })),
+        ]),
+    }
+}
+
+fn written(answer: &ChatResponse) -> Value {
+    serde_json::from_str(&serde_json::to_string(answer).unwrap()).unwrap()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Shape {
+    CitationsTopLevel,
+    CitationsAbsent,
+    ExtraNotReadFromABody,
+    ToolCallPassthrough,
+    NullFunctionName,
+}
+
+impl Shape {
+    fn respond(self) -> ChatResponse {
+        match self {
+            Shape::CitationsTopLevel => family_answer(
+                citation(serde_json::json!([{ "start": 0, "end": 2, "text": "hi" }])),
+                None,
+            ),
+            Shape::CitationsAbsent | Shape::ExtraNotReadFromABody => {
+                family_answer(IndexMap::new(), None)
+            }
+            Shape::ToolCallPassthrough => {
+                family_answer(IndexMap::new(), Some(vec![shaped_call(Some("f"))]))
+            }
+            Shape::NullFunctionName => {
+                family_answer(IndexMap::new(), Some(vec![shaped_call(None)]))
+            }
+        }
+    }
+
+    fn check(self) {
+        match self {
+            Shape::CitationsTopLevel => {
+                let listed = written(&self.respond());
+                assert_eq!(
+                    listed.get("citations"),
+                    Some(&serde_json::json!([{ "start": 0, "end": 2, "text": "hi" }]))
+                );
+                let null = written(&family_answer(citation(Value::Null), None));
+                assert_eq!(null.get("citations"), Some(&Value::Null));
+            }
+            Shape::CitationsAbsent => {
+                let absent = written(&self.respond());
+                assert!(absent.get("citations").is_none());
+            }
+            Shape::ExtraNotReadFromABody => {
+                let body: ChatResponse = serde_json::from_str(
+                    r#"{"id":"c1","object":"chat.completion","created":7,"model":"m","choices":[],"citations":[{"text":"hi"}]}"#,
+                )
+                .unwrap();
+                assert!(body.extra.is_empty());
+            }
+            Shape::ToolCallPassthrough => {
+                let json = written(&self.respond());
+                let call = &json["choices"][0]["message"]["tool_calls"][0];
+                assert_eq!(call.get("index"), Some(&Value::from(0)));
+                assert_eq!(call["custom"]["x"], 1);
+                assert!(call.get("passthrough").is_none());
+            }
+            Shape::NullFunctionName => {
+                let json = written(&self.respond());
+                let function = &json["choices"][0]["message"]["tool_calls"][0]["function"];
+                assert_eq!(function.get("name"), Some(&Value::Null));
+            }
+        }
+    }
+}
+
+#[rstest]
+#[case::citations_top_level(Shape::CitationsTopLevel)]
+#[case::citations_absent(Shape::CitationsAbsent)]
+#[case::extra_not_read_from_a_body(Shape::ExtraNotReadFromABody)]
+#[case::tool_call_passthrough(Shape::ToolCallPassthrough)]
+#[case::null_function_name(Shape::NullFunctionName)]
+fn chat_shape_fields(#[case] shape: Shape) {
+    shape.check();
 }
