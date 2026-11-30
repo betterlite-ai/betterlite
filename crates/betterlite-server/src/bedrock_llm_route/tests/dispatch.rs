@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{Method, StatusCode};
 use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
 use rstest::rstest;
 use tracing::Level;
@@ -220,6 +222,34 @@ async fn without_a_catalog_a_known_model_still_takes_the_direct_record() {
     assert!(calls[0].record.get("model").is_none());
     assert_eq!(calls[0].model.as_deref(), Some("direct-model"));
     assert!(calls[0].router.is_some());
+}
+
+#[tokio::test]
+async fn a_buffered_read_keeps_the_callers_content_type() {
+    let auth = auth(AUTH);
+    let processor = FakeProcessor::done();
+    let tokens = FakeTokens::answering(json("{}"));
+    let hop: Arc<dyn BedrockRouter> = Arc::new(FakeRouter::new(&[], Vec::new()));
+    let deps = deps(&processor, &tokens, Some(hop));
+    let form_request = Request::builder()
+        .method(Method::from_bytes(b"POST").unwrap())
+        .uri("/bedrock/model/direct-model/invoke")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("model=direct-model&prompt=hi"))
+        .unwrap();
+    let input = BedrockRouteInput {
+        endpoint: "/model/direct-model/invoke",
+        request: form_request,
+        response: caller_response(),
+        auth: &auth,
+    };
+    let response = bedrock_llm_proxy_route(input, None, &deps).await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let calls = processor.take_calls();
+    assert_eq!(
+        calls[0].record.get("data"),
+        Some(&json(r#"{"model":"direct-model","prompt":"hi"}"#))
+    );
 }
 
 #[tokio::test]
