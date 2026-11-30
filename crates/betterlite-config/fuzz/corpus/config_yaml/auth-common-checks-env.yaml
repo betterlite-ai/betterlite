@@ -1,0 +1,5 @@
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  apply_user_budget_to_team_keys: os.environ/APPLY_USER_BUDGET_TO_TEAM_KEYS
+litellm_settings:
+  block_requests_for_models_without_pricing: true
