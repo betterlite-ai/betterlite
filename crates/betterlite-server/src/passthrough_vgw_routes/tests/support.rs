@@ -489,16 +489,20 @@ impl Fixture {
             let source: Arc<CatalogSource> = Arc::new(FakeCatalog { names });
             Some(source)
         };
-        let passthrough_router_port: Option<Arc<dyn RouterPassthrough>> = router_recorder
-            .as_ref()
-            .map(|configured| Arc::clone(configured));
+        let routes_arc: Arc<RecordingRoutes> = Arc::clone(&routes);
+        let tokens_arc: Arc<FakeTokens> = Arc::clone(&tokens);
+        let mut passthrough_router_port: Option<Arc<dyn RouterPassthrough>> = None;
+        if let Some(configured) = router_recorder.as_ref() {
+            let recorder_arc: Arc<RecordingRouter> = Arc::clone(configured);
+            passthrough_router_port = Some(recorder_arc);
+        }
         let deps = VgwRouteDeps {
-            routes: Arc::clone(&routes),
+            routes: routes_arc,
             credentials: Arc::new(credentials),
             catalog,
             router: passthrough_router_port,
             processor: Arc::clone(&processor),
-            tokens: Arc::clone(&tokens),
+            tokens: tokens_arc,
             gigachat_route: GigachatRouteSettings {
                 api_base: self.gigachat_api_base.map(str::to_owned),
             },
