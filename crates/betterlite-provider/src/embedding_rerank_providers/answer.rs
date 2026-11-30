@@ -7,6 +7,7 @@ use betterlite_openai::chat::response::{
 use betterlite_openai::chat::{FunctionCall, ToolCall};
 use betterlite_openai::cohere_chat_v1::reply::{CohereV1Reply, V1ToolCall};
 use betterlite_openai::cohere_chat_v2::reply::CohereV2Reply;
+use betterlite_openai::cohere_chat_v2::reply::citations::Annotation;
 use betterlite_openai::cohere_chat_v2::reply::tool_calls::ReplyToolCall;
 use betterlite_openai::cohere_embedding::response::CohereEmbeddingResponse;
 use betterlite_openai::cohere_streams::CohereUsage;
@@ -70,35 +71,19 @@ fn named(mut response: EmbeddingResponse, client_model: Option<&str>) -> Embeddi
 }
 
 fn v1_chat(reply: CohereV1Reply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
-    let mut extra = IndexMap::new();
-    // the v1 transform setattr's citations whenever the reply carries the key, null included
-    if let Some(citations) = &reply.citations {
-        extra.insert(String::from("citations"), serde_json::to_value(citations)?);
-    }
     let tool_calls = reply
         .tool_calls
         .map(|calls| calls.into_iter().map(v1_tool_call).collect());
-    let message = AssistantMessage {
-        role: String::from("assistant"),
-        content: reply.content,
-        tool_calls,
-        annotations: None,
-        audio: None,
-        refusal: None,
-        provider_specific_fields: MessageProviderFields::default(),
-    };
-    let response = ChatResponse {
-        id: reply.id,
-        object: String::from("chat.completion"),
-        created: reply.created,
-        model: reply.model,
-        choices: vec![choice(message)],
-        usage: usage(reply.usage)?,
-        system_fingerprint: None,
-        service_tier: None,
-        extra,
-    };
-    Ok(response.for_client(client_model))
+    let message = assistant_message(reply.content, tool_calls, None)?;
+    let mut response = chat_response(reply.id, reply.created, reply.model, message, reply.usage)?
+        .for_client(client_model);
+    // the v1 transform setattr's citations whenever the reply carries the key, null included
+    if let Some(citations) = &reply.citations {
+        response
+            .extra
+            .insert(String::from("citations"), serde_json::to_value(citations)?);
+    }
+    Ok(response)
 }
 
 fn v2_chat(reply: CohereV2Reply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
@@ -112,31 +97,51 @@ fn v2_chat(reply: CohereV2Reply, client_model: Option<&str>) -> Result<ChatRespo
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
-    let message = AssistantMessage {
+    let message = assistant_message(reply.message.content, tool_calls, reply.message.annotations)?;
+    Ok(
+        chat_response(reply.id, reply.created, reply.model, message, reply.usage)?
+            .for_client(client_model),
+    )
+}
+
+// the v1 transform writes no annotations, so it passes None
+fn assistant_message(
+    content: Option<String>,
+    tool_calls: Option<Vec<ToolCall>>,
+    annotations: Option<Vec<Annotation>>,
+) -> Result<AssistantMessage, FamilyError> {
+    Ok(AssistantMessage {
         role: String::from("assistant"),
-        content: reply.message.content,
+        content,
         tool_calls,
-        annotations: reply
-            .message
-            .annotations
+        annotations: annotations
             .map(|items| items.into_iter().map(serde_json::to_value).collect())
             .transpose()?,
         audio: None,
         refusal: None,
         provider_specific_fields: MessageProviderFields::default(),
-    };
-    let response = ChatResponse {
-        id: reply.id,
+    })
+}
+
+// both transforms build the same OpenAI envelope, and only the message and the extra keys differ
+fn chat_response(
+    id: String,
+    created: u64,
+    model: String,
+    message: AssistantMessage,
+    counts: CohereUsage,
+) -> Result<ChatResponse, FamilyError> {
+    Ok(ChatResponse {
+        id,
         object: String::from("chat.completion"),
-        created: reply.created,
-        model: reply.model,
+        created,
+        model,
         choices: vec![choice(message)],
-        usage: usage(reply.usage)?,
+        usage: usage(counts)?,
         system_fingerprint: None,
         service_tier: None,
         extra: IndexMap::new(),
-    };
-    Ok(response.for_client(client_model))
+    })
 }
 
 fn v1_tool_call(call: V1ToolCall) -> ToolCall {

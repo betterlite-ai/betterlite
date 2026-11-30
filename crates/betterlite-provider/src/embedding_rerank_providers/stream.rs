@@ -4,7 +4,7 @@ use betterlite_context::chat_config_selection::cohere::CohereRoute;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_openai::cohere_streams::{
-    CohereChunk, CohereIteratorError, CohereStreamVersion, decode_cohere_item,
+    CohereIteratorError, CohereStreamVersion, decode_cohere_item,
 };
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
@@ -60,10 +60,14 @@ async fn next_chunk(source: &mut Source) -> Option<Result<ProviderChunk, ChunkEr
             None => return None,
         };
         match decode_cohere_item(source.version, Ok(Some(line))) {
-            Ok(Some(chunk)) => match provider_chunk(chunk) {
-                Ok(parsed) => return Some(Ok(parsed)),
-                Err(error) => return Some(Err(error)),
-            },
+            Ok(Some(chunk)) => {
+                let converted =
+                    serde_json::to_value(&chunk).and_then(serde_json::from_value::<GenericChunk>);
+                match converted {
+                    Ok(parsed) => return Some(Ok(ProviderChunk::Generic(Box::new(parsed)))),
+                    Err(error) => return Some(Err(ChunkError::Conversion { source: error })),
+                }
+            }
             Ok(None) => {}
             Err(error) => return Some(Err(ChunkError::Chunk(error))),
         }
@@ -71,18 +75,7 @@ async fn next_chunk(source: &mut Source) -> Option<Result<ProviderChunk, ChunkEr
 }
 
 async fn next_line(source: &mut Source) -> Option<Result<Vec<u8>, ChunkError>> {
-    loop {
-        if let Some(line) = source.pending.pop_front() {
-            return Some(Ok(line));
-        }
-        if source.ended {
-            if source.carry.is_empty() {
-                return None;
-            }
-            let mut line = std::mem::take(&mut source.carry);
-            trim_carriage(&mut line);
-            return Some(Ok(line));
-        }
+    while source.pending.is_empty() && !source.ended {
         match source.upstream.next().await {
             Some(Ok(bytes)) => {
                 source.carry.extend_from_slice(&bytes);
@@ -92,6 +85,15 @@ async fn next_line(source: &mut Source) -> Option<Result<Vec<u8>, ChunkError>> {
             None => source.ended = true,
         }
     }
+    if let Some(line) = source.pending.pop_front() {
+        return Some(Ok(line));
+    }
+    let mut line = std::mem::take(&mut source.carry);
+    trim_carriage(&mut line);
+    if line.is_empty() {
+        return None;
+    }
+    Some(Ok(line))
 }
 
 fn split_lines(carry: &mut Vec<u8>, pending: &mut VecDeque<Vec<u8>>) {
@@ -107,12 +109,6 @@ fn trim_carriage(line: &mut Vec<u8>) {
     if line.last() == Some(&b'\r') {
         line.pop();
     }
-}
-
-// both chunks carry the same seven fields, so serde is the whole conversion
-fn provider_chunk(chunk: CohereChunk) -> Result<ProviderChunk, ChunkError> {
-    let parsed: GenericChunk = serde_json::from_value(serde_json::to_value(&chunk)?)?;
-    Ok(ProviderChunk::Generic(Box::new(parsed)))
 }
 
 #[derive(Debug, thiserror::Error)]
