@@ -31,13 +31,13 @@ pub(super) async fn chat(input: &Input) -> HelperResult {
     {
         let mut state = scripted.state();
         state.router = Some(router_facts(input));
-        state.recognized = input.recognized.clone();
+        state.recognized.clone_from(&input.recognized);
         state.adapter = Some(Arc::new(StubAdapter));
         state.answer = AdapterAnswer {
             body: input.answer.clone(),
             hidden_params: None,
-        };
-    }
+        }
+    };
     let endpoint = build_endpoint(
         &scripted,
         build_service(input, &scripted),
