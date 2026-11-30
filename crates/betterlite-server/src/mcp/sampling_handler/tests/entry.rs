@@ -67,7 +67,7 @@ fn assert_completion_wire(body: &RequestData) {
     assert_eq!(field(body, "user"), "\"user-1\"");
     assert_eq!(
         field(body, "messages"),
-        "[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":\"hi\"}]"
+        "[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]"
     );
     assert_eq!(
         field(body, "tools"),
@@ -219,7 +219,7 @@ async fn absent_optionals_are_left_out_of_the_completion() {
     let body = body_of(&harness);
     assert_eq!(
         field(&body, "messages"),
-        "[{\"role\":\"user\",\"content\":\"hi\"}]"
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}]"
     );
     assert_eq!(field(&body, "metadata"), "{}");
     assert_eq!(field(&body, "user"), "\"user-1\"");
