@@ -346,27 +346,28 @@ pub(crate) struct RecordingBuilder {
 
 impl ConfiguredRouteBuilder for RecordingBuilder {
     fn build(&self, params: PassThroughRouteParams) -> PassThroughEndpoint {
-        let seen = Seen {
-            endpoint: params.endpoint.clone(),
-            include_subpath: params.include_subpath,
-            config_file_path: params.config_file_path.clone(),
-            is_streaming_request: params.is_streaming_request,
-            query_params: params.query_params.as_ref().map(IndexMap::len),
-            custom_llm_provider: params.custom_llm_provider.clone(),
-            default_query_params: params.default_query_params.clone(),
-        };
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(seen);
+            .push(recorded(&params));
         let scripted = Arc::new(Scripted::default());
         let relay = Arc::clone(&self.relay);
         let adapters = Arc::clone(&scripted);
+        let runtime = Arc::clone(&scripted);
+        let completion = Arc::new(CompletionService {
+            runtime,
+            general_settings: JsonMap::new(),
+            proxy_config: Arc::new(ProxyConfigState::new(PathBuf::from("config.yaml"), false)),
+            cli: CliOverrides::default(),
+            user_model: None,
+            version: None,
+            model_alias_map: BTreeMap::new(),
+        });
         create_endpoint(
             EndpointDeps {
                 relay,
                 parts: FactoryParts {
-                    completion: completion(&scripted),
+                    completion,
                     adapters,
                     sse: scripted,
                     ping_interval_seconds: None,
@@ -377,15 +378,14 @@ impl ConfiguredRouteBuilder for RecordingBuilder {
     }
 }
 
-fn completion(scripted: &Arc<Scripted>) -> Arc<CompletionService> {
-    let runtime = Arc::clone(scripted);
-    Arc::new(CompletionService {
-        runtime,
-        general_settings: JsonMap::new(),
-        proxy_config: Arc::new(ProxyConfigState::new(PathBuf::from("config.yaml"), false)),
-        cli: CliOverrides::default(),
-        user_model: None,
-        version: None,
-        model_alias_map: BTreeMap::new(),
-    })
+fn recorded(params: &PassThroughRouteParams) -> Seen {
+    Seen {
+        endpoint: params.endpoint.clone(),
+        include_subpath: params.include_subpath,
+        config_file_path: params.config_file_path.clone(),
+        is_streaming_request: params.is_streaming_request,
+        query_params: params.query_params.as_ref().map(IndexMap::len),
+        custom_llm_provider: params.custom_llm_provider.clone(),
+        default_query_params: params.default_query_params.clone(),
+    }
 }
