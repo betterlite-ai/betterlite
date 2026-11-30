@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::auth_model_patterns::ALL_TEAM_MODELS;
 use crate::auth_request_models::RequestedModels;
 use crate::auth_request_models::catalog::CatalogError;
-use crate::auth_resource_grants::fallback::FallbackRouteError;
 use crate::entity_model_access::error::EntityModelAccessError;
 use crate::entity_model_access::grant::text_models;
 use crate::resolved_key::auth::UserAPIKeyAuth;
@@ -36,10 +36,15 @@ pub trait KeyModelAuthorizer: Send + Sync {
     ) -> Result<(), EntityModelAccessError>;
 }
 
+// B749's routing failure keeps its proxy exception fields, which the caller writes into the response.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", .0.message)]
+pub struct ProbeDenial(pub Box<ProxyException>);
+
 // B749's is_valid_fallback_model, which routes the probe request as its source check.
 #[async_trait]
 pub trait FallbackRouteProbe: Send + Sync {
-    async fn probe(&self, model: &str) -> Result<(), FallbackRouteError>;
+    async fn probe(&self, model: &str) -> Result<(), ProbeDenial>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -49,7 +54,7 @@ pub enum ModelAccessError {
     #[error(transparent)]
     Authorize(#[from] EntityModelAccessError),
     #[error(transparent)]
-    Probe(#[from] FallbackRouteError),
+    Probe(#[from] ProbeDenial),
     #[error(transparent)]
     FallbackDepth(#[from] FallbackDepthError),
 }

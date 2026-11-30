@@ -23,7 +23,6 @@ use tracing_subscriber::fmt::MakeWriter;
 use crate::auth_end_users::object::EndUserRequest;
 use crate::auth_request_models::RequestedModels;
 use crate::auth_request_models::catalog::CatalogError;
-use crate::auth_resource_grants::fallback::FallbackRouteError;
 use crate::entity_model_access::error::EntityModelAccessError;
 use crate::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
 use crate::user_roles::UserRole;
@@ -34,7 +33,7 @@ use super::end_user::{
 };
 use super::model_access::{
     FallbackRouteProbe, KeyModelAuthorizer, ModelAccess, ModelAccessError, ModelNameRules,
-    RequestModelSource, enforce_model_access,
+    ProbeDenial, RequestModelSource, enforce_model_access,
 };
 use super::service::{AuthServiceEvent, AuthServiceSink};
 
@@ -642,8 +641,8 @@ impl KeyModelAuthorizer for Authorizer {
     }
 }
 
-fn route_failure() -> FallbackRouteError {
-    FallbackRouteError::from(Box::new(ProxyException::new(ProxyExceptionInit {
+fn route_failure() -> ProbeDenial {
+    ProbeDenial(Box::new(ProxyException::new(ProxyExceptionInit {
         message: "no deployment".to_owned(),
         error_type: "auth_error".to_owned(),
         param: Some("None".to_owned()),
@@ -661,7 +660,7 @@ struct Probe {
 
 #[async_trait]
 impl FallbackRouteProbe for Probe {
-    async fn probe(&self, model: &str) -> Result<(), FallbackRouteError> {
+    async fn probe(&self, model: &str) -> Result<(), ProbeDenial> {
         self.log.record(format!("probe:{model}"));
         if self.fail.as_deref() == Some(model) {
             return Err(route_failure());
