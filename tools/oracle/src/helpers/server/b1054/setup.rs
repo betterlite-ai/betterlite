@@ -93,7 +93,7 @@ pub(crate) fn world(call: &Call) -> Result<World, Box<HelperError>> {
         &settings,
         &sdk,
         &hooks,
-        executor.as_ref(),
+        executor.clone(),
     )?);
     Ok(World {
         state,
@@ -108,13 +108,12 @@ fn cancel_state(
     settings: &FineTuningSettings,
     sdk: &Arc<SdkFake>,
     hooks: &Arc<HooksFake>,
-    executor: Option<&Arc<ExecutorFake>>,
+    executor: Option<Arc<ExecutorFake>>,
 ) -> Result<CancelState<TestKey>, Box<HelperError>> {
     let managed = call
         .managed
         .map(|allow| -> Arc<dyn ManagedResourceAccessChecker> { Arc::new(Checker { allow }) });
-    let resolved =
-        executor.map(|executor| -> Arc<dyn ResolvedModelExecutor> { Arc::clone(executor) });
+    let resolved = executor.map(|fake| -> Arc<dyn ResolvedModelExecutor> { fake });
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }

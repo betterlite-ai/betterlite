@@ -115,11 +115,16 @@ pub(crate) struct SdkFake {
 #[async_trait]
 impl CancelSdk for SdkFake {
     async fn cancel(&self, call: &FineTuningCancelCall) -> Result<Option<CancelJob>, CancelError> {
+        let api_key = call
+            .params
+            .api_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned());
         self.calls.push(json!({
             "job_id": call.fine_tuning_job_id,
             "custom_llm_provider": call.custom_llm_provider,
             "api_base": call.params.api_base,
-            "api_key": call.params.api_key.as_ref().map(|key| key.expose_secret().to_owned()),
+            "api_key": api_key,
             "api_version": call.params.api_version,
         }));
         match self.reply {
