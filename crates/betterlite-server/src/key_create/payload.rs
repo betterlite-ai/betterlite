@@ -19,12 +19,12 @@ use super::error::KeyCreateError;
 
 // default_key_generate_params fills a flattened None, except that budget_duration needs the field to be absent
 pub fn apply_defaults(data: &mut GenerateKeyRequest, defaults: Option<&DefaultKeyGenerateParams>) {
-    let Some(defaults) = defaults else {
+    let Some(params) = defaults else {
         return;
     };
-    fill_budget_defaults(data, defaults);
-    fill_scalar_defaults(data, defaults);
-    fill_collection_defaults(data, defaults);
+    fill_budget_defaults(data, params);
+    fill_scalar_defaults(data, params);
+    fill_collection_defaults(data, params);
 }
 
 fn fill_budget_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
@@ -139,13 +139,14 @@ pub fn stored_fields(
 }
 
 // handle_key_type, then the budget renames and the created_by stamp, exactly the source's order
+#[must_use]
 pub fn finalize_fields(
     data: &GenerateKeyRequest,
-    fields: BTreeMap<String, JsonData>,
+    stored: BTreeMap<String, JsonData>,
     budget_id: Option<&str>,
     created_by: Option<&str>,
 ) -> BTreeMap<String, JsonData> {
-    let mut fields = handle_key_type(resolved_key_type(data), fields);
+    let mut fields = handle_key_type(resolved_key_type(data), stored);
     if let Some(value) = fields.remove("max_budget") {
         fields.insert("key_max_budget".to_owned(), value);
     }

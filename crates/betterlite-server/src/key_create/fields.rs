@@ -12,11 +12,11 @@ use super::payload::text_of;
 
 // the typed request's model list names models, so a non-string entry is the wrong type for the column
 fn model_names(models: Option<&Vec<JsonData>>) -> Result<Vec<String>, KeyCreateError> {
-    let Some(models) = models else {
+    let Some(list) = models else {
         return Ok(Vec::new());
     };
-    let mut names = Vec::with_capacity(models.len());
-    for model in models {
+    let mut names = Vec::with_capacity(list.len());
+    for model in list {
         let JsonData::String(name) = model else {
             return Err(KeyCreateError::WrongType { field: "models" });
         };
@@ -25,7 +25,7 @@ fn model_names(models: Option<&Vec<JsonData>>) -> Result<Vec<String>, KeyCreateE
     Ok(names)
 }
 
-pub fn strings_of(
+pub(crate) fn strings_of(
     value: Option<&JsonData>,
     field: &'static str,
 ) -> Result<Vec<String>, KeyCreateError> {
@@ -48,7 +48,7 @@ pub fn strings_of(
 }
 
 #[must_use]
-pub fn object_of(value: Option<&JsonData>) -> Option<BTreeMap<String, JsonData>> {
+pub(crate) fn object_of(value: Option<&JsonData>) -> Option<BTreeMap<String, JsonData>> {
     let JsonData::Object(fields) = value? else {
         return None;
     };
@@ -56,7 +56,7 @@ pub fn object_of(value: Option<&JsonData>) -> Option<BTreeMap<String, JsonData>>
 }
 
 // generate_key_helper_fn(request_type="key", **data_json, table_name="key")
-pub fn generate_input(
+pub(crate) fn generate_input(
     data: &GenerateKeyRequest,
     fields: &BTreeMap<String, JsonData>,
 ) -> Result<GenerateKeyInput, KeyCreateError> {

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Error as IoError;
+use std::error::Error;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_limit_inputs::batch::{
@@ -26,7 +26,6 @@ use betterlite_secrets::secret_codec::{NonceSource, StoredCipher};
 use crate::access_group_sync::cache::AccessGroupCache;
 use crate::access_group_sync::key::KeyMembershipDatabase;
 use crate::key_access::service_account::{TeamDirectory, validate_service_account_team};
-use crate::key_fields::error::DecodeError;
 use crate::key_fields::policy::{CustomKeyPolicyRequest, PolicyOperation, PolicyRequestBody};
 use crate::key_fields::request::GenerateKeyRequest;
 use crate::key_limit_policy::checks::{
@@ -39,7 +38,7 @@ use crate::key_persistence::generation::generate_key_helper_fn;
 use crate::key_persistence::input::GenerateKeyInput;
 use crate::key_persistence::settings::KeyPersistenceState;
 use crate::key_policy_fields::KeyClock;
-use crate::key_policy_fields::generate::{GenerateError, effective_key_for_generate};
+use crate::key_policy_fields::generate::effective_key_for_generate;
 use crate::key_policy_fields::hooks::enforce_key_policy_hook;
 use crate::key_policy_fields::unique_alias::enforce_unique_key_alias;
 // ast-grep-ignore: no-long-names - B1219 owns this pinned LiteLLM function name.
@@ -53,7 +52,7 @@ use crate::resource_delegation::server_validation::{KeyServersError, validate_ke
 
 use super::caller::CreateCaller;
 use super::effects::{KeyCreateEffects, SoftBudget};
-use super::error::{KeyCreateError, gate_failure};
+use super::error::{KeyCreateError, gate_failure, policy_failure};
 use super::rows::create_soft_budget_row;
 
 pub struct ServerKeyCreateEffects<'deps, 'state, N, D, Database: ?Sized, Cache: ?Sized, Rows> {
@@ -276,22 +275,14 @@ fn estimate_fields(data: &GenerateKeyRequest) -> BTreeSet<OutputTokenEstimateFie
     sent
 }
 
-// a generate policy request is built only after the hook proved to be a coroutine, so this runs inside the closure
-fn policy_failure(error: GenerateError) -> DecodeError {
-    match error {
-        GenerateError::Decode(error) => error,
-        other => DecodeError::Document(serde_json::Error::io(IoError::other(other.to_string()))),
-    }
-}
-
 fn servers_failure<RowError>(error: KeyServersError<RowError>) -> KeyCreateError
 where
-    RowError: std::error::Error + Send + Sync + 'static,
+    RowError: Error + Send + Sync + 'static,
 {
-    match error {
-        KeyServersError::Denied(denial) => KeyCreateError::http(Denial::STATUS_CODE, denial.detail),
-        other => KeyCreateError::Internal {
-            message: other.to_string(),
-        },
+    if let KeyServersError::Denied(denial) = &error {
+        return KeyCreateError::http(Denial::STATUS_CODE, denial.detail.clone());
+    }
+    KeyCreateError::Internal {
+        message: error.to_string(),
     }
 }

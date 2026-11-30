@@ -31,7 +31,7 @@ pub(super) async fn guard_organization(
         ));
     };
     run.effects
-        .org_limits(&organization, &KeyLimitRequest::from(&*data))
+        .org_limits(&organization, &KeyLimitRequest::from(data))
         .await?;
     Ok(())
 }

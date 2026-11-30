@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::Error as IoError;
 
 use betterlite_auth::auth_limit_inputs::error::AuthLimitInputsError;
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -10,6 +11,7 @@ use crate::key_delegation::error::{DelegationDetail, DelegationError};
 use crate::key_fields::error::DecodeError;
 use crate::key_limit_policy::error::{KeyLimitError, Rejection};
 use crate::key_persistence::error::KeyPersistenceError;
+use crate::key_policy_fields::generate::GenerateError;
 use crate::key_policy_fields::hooks::HookPolicyError;
 use crate::key_policy_fields::unique_alias::AliasUniquenessError;
 use crate::key_reassignment::error::KeyReassignmentError;
@@ -73,7 +75,6 @@ impl KeyCreateError {
             Self::Limits(KeyLimitError::Rejected(rejection)) => {
                 Some((rejection.status(), rejection_detail(rejection)))
             }
-            Self::Limits(_) => None,
             Self::Delegation(error) => {
                 let status = u16::from(error.status_code());
                 let detail = match error.detail() {
@@ -90,7 +91,6 @@ impl KeyCreateError {
             Self::Policy(HookPolicyError::Denied { message }) => {
                 Some((403, JsonData::String(message.clone())))
             }
-            Self::Policy(_) => None,
             Self::Permission(error) => error
                 .status_code()
                 .map(|status| (u16::from(status), error_detail(&error.to_string()))),
@@ -98,9 +98,12 @@ impl KeyCreateError {
             Self::AliasUniqueness(AliasUniquenessError::Duplicate(error)) => {
                 Some((400, error_detail(&error.to_string())))
             }
-            Self::AliasUniqueness(AliasUniquenessError::Database(_)) => None,
             Self::Persistence(error) => shaped(&error.to_string(), error.response()),
-            Self::Decode(_) | Self::WrongType { .. } => None,
+            Self::Limits(_)
+            | Self::Policy(_)
+            | Self::AliasUniqueness(AliasUniquenessError::Database(_))
+            | Self::Decode(_)
+            | Self::WrongType { .. } => None,
             Self::Http { status, detail, .. } => Some((*status, detail.clone())),
             Self::Internal { message } => Some((500, error_detail(message))),
             Self::MissingBudgetId => Some((500, error_detail(&self.to_string()))),
@@ -144,7 +147,7 @@ impl From<TableError> for KeyCreateError {
     }
 }
 
-fn shape_of(detail: &JsonData) -> DetailShape {
+const fn shape_of(detail: &JsonData) -> DetailShape {
     match detail {
         JsonData::String(_) => DetailShape::Text,
         JsonData::Null
@@ -180,11 +183,21 @@ fn shaped(message: &str, response: (Option<u16>, Option<DetailShape>)) -> Option
     Some((code, detail))
 }
 
+// a generate policy request is built only after the hook proved to be a coroutine, so this runs inside the closure
+pub(super) fn policy_failure(error: GenerateError) -> DecodeError {
+    match error {
+        GenerateError::Decode(decode) => decode,
+        other @ GenerateError::Column(_) | other @ GenerateError::Clock(_) => {
+            DecodeError::Document(serde_json::Error::io(IoError::other(other.to_string())))
+        }
+    }
+}
+
 pub(super) fn gate_failure(error: GateError) -> KeyCreateError {
     match error {
         GateError::Denied(denial) => KeyCreateError::http(Denial::STATUS_CODE, denial.detail),
-        GateError::Requested(error) => KeyCreateError::Internal {
-            message: error.to_string(),
+        GateError::Requested(cause) => KeyCreateError::Internal {
+            message: cause.to_string(),
         },
     }
 }

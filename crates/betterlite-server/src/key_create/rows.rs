@@ -12,11 +12,11 @@ use super::effects::SoftBudget;
 use super::error::KeyCreateError;
 
 // LiteLLM_BudgetTable(soft_budget=..., model_max_budget=data.model_max_budget or {}), then the actor stamp
-pub async fn create_soft_budget_row(
+pub(crate) async fn create_soft_budget_row(
     client: Option<PrismaClient<'_>>,
     budget: SoftBudget<'_>,
 ) -> Result<Option<String>, KeyCreateError> {
-    let Some(client) = client else {
+    let Some(connection) = client else {
         return Ok(None);
     };
     let mut row = BTreeMap::new();
@@ -29,7 +29,7 @@ pub async fn create_soft_budget_row(
         row.insert("created_by".to_owned(), JsonData::String(actor.to_owned()));
         row.insert("updated_by".to_owned(), JsonData::String(actor.to_owned()));
     }
-    let created = BudgetRepository::new(Some(client))
+    let created = BudgetRepository::new(Some(connection))
         .table()
         .map_err(TableError::Database)?
         .create(RowWrite(row))

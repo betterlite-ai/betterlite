@@ -74,7 +74,7 @@ impl CreateCaller {
     }
 
     #[must_use]
-    pub fn delegation_caller(&self, ui_session_team_key: bool) -> Caller {
+    pub const fn delegation_caller(&self, ui_session_team_key: bool) -> Caller {
         Caller {
             role: self.user_role,
             is_session_token: self.is_session_token,

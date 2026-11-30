@@ -99,7 +99,7 @@ fn delegation_ceiling(run: &CreateRun<'_>, is_ui_session_token: bool) -> Option<
         return Some(ceiling);
     }
     if run.caller.is_session_token {
-        return run.team.and_then(|team| team.team.fields.base.max_budget);
+        return run.team?.team.fields.base.max_budget;
     }
     None
 }
@@ -244,8 +244,8 @@ pub(super) fn guard_routes(
             | JsonData::Number(_)
             | JsonData::String(_)
             | JsonData::Object(_),
-        ) => None,
-        None => None,
+        )
+        | None => None,
     };
     // the recheck reads the resulting routes only, and an empty list grants everything as an absent one does
     let routes = Sent {
