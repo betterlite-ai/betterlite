@@ -1,0 +1,30 @@
+task: B8598
+deviations:
+  - what: A deployment whose provider is vertex_ai or azure_ai gets no provider token counter, so /utils/token_counter falls back to local counting (or the 503 when counting is disabled) where LiteLLM asks that provider's model info for its counter.
+    why: VertexTokenCounter.count_tokens needs the Vertex credential refresh, token minting and media fetcher bundle, and the Azure AI counter needs its provider dispatch; the server state carries neither, and building them inside this route would duplicate B10197's adapter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13857-L13866
+  - what: The provider counters read OPENAI_API_KEY and ANTHROPIC_API_KEY from the proxy's environment_variables configuration, not from the process environment as os.environ does at LiteLLM's request time.
+    why: betterlite passes every outside value through injected state and the clippy configuration bans std::env::var; environment_variables is the proxy's configured env source and is where an operator sets those keys.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13894-L13902
+  - what: The model_info route answers from the static cost map with no dynamic provider lookup, so ollama and lemonade entries do not gain the fields LiteLLM fetches from their servers; api_base and api_key are never sent.
+    why: The route has no caller-supplied api_base or api_key and get_model_info_helper runs with NoDynamicMetadata, because a listing lookup must not reach a provider from an unauthenticated query parameter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6380-L6404
+  - what: Only the completion and acompletion call types produce LiteLLM's return_raw_request answer; any other call_type answers {"error": "call_type=<name> is not implemented by betterlite's return_raw_request"} where LiteLLM captures a raw request for each synchronous call type.
+    why: B5368's raw capture lives behind a typed execution per call type, and this task owns only the route, so the other call types cannot be captured here without porting their pre-call logging.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L10344-L10389
+  - what: The captured chat request carries the body CompatibleChatExecution builds (model, messages and the caller's other keys) rather than the body after B200 optional-parameter mapping and B2230 message transformation.
+    why: return_raw_request in LiteLLM runs the whole completion stack with a capture-only logging object; betterlite's equivalent stack is the typed CompatibleChatExecution, whose plan stops at the pre-call log, and the parameter mapping belongs to the chat route rather than this utility route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L10366-L10385
+  - what: The local tokenizer selection ignores model_info.custom_tokenizer, so a deployment that names a custom HuggingFace tokenizer counts with the bundled selection instead.
+    why: B195's Selector takes a CustomTokenizer, but the deployment's model_info in betterlite's typed config carries only the id and no custom tokenizer download is configured, so there is nothing to pass.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14024-L14033
+  - what: load_credentials_from_list is not run for the picked deployment, so a credential_name resolved from the secret store never reaches the token counters.
+    why: betterlite resolves deployment credentials in its provider call paths from injected credential sources, and the server carries no secret-store credential loader for a route-level counting call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13979-L13985
+  - what: The supported_openai_params route infers the provider with the resolver only and does not consult a cost map entry that names openai when the caller sends no provider.
+    why: betterlite's B175 answer is reached through the typed resolver; a bare model name that the catalog's generalization tables do not recognize does not become an OpenAI model just because its cost map entry says so, and the entry itself is still found for provider-qualified names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14081-L14094
+kept_bugs:
+  - what: The Anthropic fallback in _get_provider_token_counter returns an Anthropic counter with a None provider after a resolution failure, and the caller's should_use check compares that None against "anthropic", so the fallback counter never counts and the request falls back to the local tokenizer.
+    why: A working Anthropic setup always resolves its provider, so no caller relies on the dead branch; betterlite copies it (provider None from anthropic_fallback) because the observable answer is the local count either way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L13868-L13876
