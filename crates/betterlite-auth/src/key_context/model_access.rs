@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
@@ -82,7 +83,10 @@ pub async fn enforce_model_access(input: ModelAccess<'_>) -> Result<(), ModelAcc
     names.normalize(request_data).await?;
     names.resolve_alias(request_data).await?;
     if !token.view.token.config.0.is_empty() {
-        let model_list = token.view.token.config.0.get("model_list");
+        // config.get("model_list", []) logs an empty list when the key is absent
+        let config = &token.view.token.config.0;
+        let empty = JsonData::Array(Vec::new());
+        let model_list = config.get("model_list").unwrap_or(&empty);
         tracing::debug!(model_list = ?model_list, "new llm router model list");
         return Ok(());
     }

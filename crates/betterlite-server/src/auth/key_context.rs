@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
-use betterlite_auth::auth_errors::conversion::budget_details_exception;
+use betterlite_auth::auth_errors::conversion::{budget_details_exception, other_message_exception};
 use betterlite_auth::auth_model_budgets::request_views::ModelRewrite as _;
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
 use betterlite_auth::key_context::end_user::{
@@ -37,7 +37,7 @@ use crate::state::ServerState;
 pub mod errors;
 mod tests;
 
-use errors::{internal_exception, model_exception};
+use errors::model_exception;
 
 // The dict _return_user_api_key_auth_obj validates, before the token exists.
 pub struct AssembledAuth {
@@ -184,7 +184,7 @@ pub(crate) async fn prefetch(stage: &KeyContextStageInput) -> Result<(), Box<Pro
         clock,
         sink,
     )
-    .map_err(|error| Box::new(internal_exception(&error.to_string())))?;
+    .map_err(|error| Box::new(other_message_exception(&error.to_string())))?;
     // LiteLLM looks the end user up only when the token names one
     if token_view(&token).end_user_id.is_some() {
         enrich_end_user(stage, &mut token).await?;

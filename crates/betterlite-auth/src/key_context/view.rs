@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 // The fields B889 merges or enriches that a caller can observe, as native types.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct TokenView {
     pub api_key_present: bool,
     pub user_role: Option<String>,

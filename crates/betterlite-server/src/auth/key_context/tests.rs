@@ -11,20 +11,25 @@ use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
 use betterlite_auth::auth_end_users::object::EndUserRequest;
+use betterlite_auth::auth_key_budgets::key_budget::Denial;
+use betterlite_auth::auth_org_lookup::error::OrgLookupError;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::auth_request_models::catalog::CatalogError;
 use betterlite_auth::entity_model_access::error::EntityModelAccessError;
 use betterlite_auth::key_context::end_user::{EndUserSource, EnrichmentError};
 use betterlite_auth::key_context::model_access::{
-    FallbackRouteProbe, KeyModelAuthorizer, ModelNameRules, ProbeDenial, RequestModelSource,
+    FallbackRouteProbe, KeyModelAuthorizer, ModelAccessError, ModelNameRules, ProbeDenial,
+    RequestModelSource,
 };
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
 use betterlite_auth::key_context::view::token_view;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::team_budget_admission::error::TeamBudgetError;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
+use betterlite_db::team_rows::decoder::TeamRowError;
 use betterlite_error::error::details::BudgetExceededDetails;
 use betterlite_error::proxy_exception::ExceptionCode;
 use betterlite_error::proxy_exception::model_access_denied::ModelAccessDeniedProxyException;
@@ -35,6 +40,7 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
+use super::errors::model_exception;
 use super::{AssembledAuth, KeyContextRule, KeyContextStageInput};
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
@@ -134,6 +140,16 @@ fn rule_with_token(
     end_user: Option<Arc<dyn EndUserSource>>,
     service: Option<Arc<dyn AuthServiceSink>>,
 ) -> Arc<KeyContextRule> {
+    let authorizer: Arc<dyn KeyModelAuthorizer> = Arc::new(Authorizer { deny });
+    rule_with_authorizer(token, authorizer, end_user, service)
+}
+
+fn rule_with_authorizer(
+    token: &str,
+    authorizer: Arc<dyn KeyModelAuthorizer>,
+    end_user: Option<Arc<dyn EndUserSource>>,
+    service: Option<Arc<dyn AuthServiceSink>>,
+) -> Arc<KeyContextRule> {
     Arc::new(KeyContextRule {
         auth: Some(AssembledAuth {
             user: None,
@@ -145,7 +161,7 @@ fn rule_with_token(
         end_user,
         names: Some(Arc::new(Names)),
         models: Some(Arc::new(Primary("primary"))),
-        authorizer: Some(Arc::new(Authorizer { deny })),
+        authorizer: Some(authorizer),
         probe: Some(Arc::new(PermissiveProbe)),
         service,
         clock: None,
@@ -248,6 +264,106 @@ async fn failure_stops_downstream() {
     );
     assert!(body.contains("\"param\":\"model\""), "{body}");
     assert!(body.contains("\"code\":\"403\""), "{body}");
+    assert!(!reached);
+}
+
+struct Recursing;
+
+#[async_trait]
+impl KeyModelAuthorizer for Recursing {
+    async fn authorize(
+        &self,
+        _model: &RequestedModels,
+        _token: &UserAPIKeyAuth,
+    ) -> Result<(), EntityModelAccessError> {
+        Err(EntityModelAccessError::RecurseDepth {
+            model: "primary".to_owned(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn recursion_depth_is_a_401_auth_error() {
+    let rule = rule_with_authorizer(r#"{"end_user_id":"u-1"}"#, Arc::new(Recursing), None, None);
+    let (status, body, reached) = run_request(rule, r#"{"model":"primary"}"#).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(body.contains("\"type\":\"auth_error\""), "{body}");
+    assert!(
+        body.contains(
+            "Unable to parse model, max fallback depth exceeded - received model: primary"
+        ),
+        "{body}"
+    );
+    assert!(body.contains("\"param\":\"None\""), "{body}");
+    assert!(body.contains("\"code\":\"401\""), "{body}");
+    assert!(!reached);
+}
+
+#[test]
+fn other_authorize_failures_keep_b886_projection() {
+    let recurse = ModelAccessError::Authorize(EntityModelAccessError::RecurseDepth {
+        model: "m".to_owned(),
+    });
+    let exception = model_exception(&recurse);
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.param.as_deref(), Some("None"));
+    assert_eq!(
+        exception.message,
+        "Authentication Error, Unable to parse model, max fallback depth exceeded - received model: m"
+    );
+
+    let member = ModelAccessError::Authorize(EntityModelAccessError::Member(Box::new(
+        TeamBudgetError::Denied(Denial {
+            current_cost: Decimal::new(5, 0),
+            max_budget: Decimal::new(4, 0),
+            entity_type: "team".to_owned(),
+            entity_id: None,
+            message: "over budget".to_owned(),
+            status_code: 429,
+        }),
+    )));
+    let exception = model_exception(&member);
+    assert_eq!(exception.code, "429");
+    assert_eq!(exception.error_type, "budget_exceeded");
+    assert_eq!(exception.message, "over budget");
+
+    let project = ModelAccessError::Authorize(EntityModelAccessError::Project(Box::new(
+        OrgLookupError::NotFound {
+            org_id: "o-1".to_owned(),
+        },
+    )));
+    let exception = model_exception(&project);
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.error_type, "auth_error");
+    assert!(
+        exception
+            .message
+            .starts_with("Authentication Error, Organization doesn't exist in db."),
+        "{exception.message}"
+    );
+
+    let row = ModelAccessError::Authorize(EntityModelAccessError::TeamRow(Box::new(
+        TeamRowError::TooLarge { len: 2_000_000 },
+    )));
+    let exception = model_exception(&row);
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.param.as_deref(), Some("None"));
+    assert!(
+        exception.message.contains("stored row is 2000000 bytes"),
+        "{exception.message}"
+    );
+}
+
+#[tokio::test]
+async fn invalid_token_dict_is_a_401_auth_error() {
+    let rule = rule_with_token(r#"{"api_key":123}"#, None, None, None);
+    let (status, body, reached) = run_request(rule, r#"{"model":"primary"}"#).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(body.contains("\"type\":\"auth_error\""), "{body}");
+    assert!(body.contains("api_key must be a string"), "{body}");
+    assert!(body.contains("\"code\":\"401\""), "{body}");
     assert!(!reached);
 }
 
