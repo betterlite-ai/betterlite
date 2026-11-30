@@ -204,16 +204,16 @@ fn starts_with_litellm_defaults() {
     assert_eq!(ttl, Some(1.0_f64));
 }
 
-#[test]
-fn slack_alerting_with_daily_reports_registers_both_loggers() {
+#[tokio::test]
+async fn slack_alerting_with_daily_reports_registers_both_loggers() {
     let registered =
         alert_loggers_after(vec![AlertDestination::Slack], vec![AlertType::DailyReports]);
     assert!(registered.metrics.is_some());
     assert!(registered.latency.is_some());
 }
 
-#[test]
-fn ms_teams_with_region_outage_alerts_registers_both_loggers() {
+#[tokio::test]
+async fn ms_teams_with_region_outage_alerts_registers_both_loggers() {
     let registered = alert_loggers_after(
         vec![AlertDestination::MsTeams],
         vec![AlertType::RegionOutageAlerts],
@@ -222,8 +222,8 @@ fn ms_teams_with_region_outage_alerts_registers_both_loggers() {
     assert!(registered.latency.is_some());
 }
 
-#[test]
-fn slack_alerting_without_digest_alerts_registers_only_the_latency_logger() {
+#[tokio::test]
+async fn slack_alerting_without_digest_alerts_registers_only_the_latency_logger() {
     let registered = alert_loggers_after(
         vec![AlertDestination::Slack],
         vec![AlertType::LlmExceptions],
@@ -232,23 +232,23 @@ fn slack_alerting_without_digest_alerts_registers_only_the_latency_logger() {
     assert!(registered.latency.is_some());
 }
 
-#[test]
-fn email_alerting_registers_no_loggers() {
+#[tokio::test]
+async fn email_alerting_registers_no_loggers() {
     let registered =
         alert_loggers_after(vec![AlertDestination::Email], vec![AlertType::DailyReports]);
     assert!(registered.metrics.is_none());
     assert!(registered.latency.is_none());
 }
 
-#[test]
-fn empty_alerting_registers_no_loggers() {
+#[tokio::test]
+async fn empty_alerting_registers_no_loggers() {
     let registered = alert_loggers_after(Vec::new(), vec![AlertType::DailyReports]);
     assert!(registered.metrics.is_none());
     assert!(registered.latency.is_none());
 }
 
-#[test]
-fn reloads_keep_the_first_registered_handles() {
+#[tokio::test]
+async fn reloads_keep_the_first_registered_handles() {
     let logging = build(default_parts());
     let metrics = fake_logger("metrics");
     let latency = fake_logger("latency");
@@ -296,8 +296,8 @@ fn update_values_with_only_alert_types_leaves_the_loggers_unregistered() {
     assert!(registered.latency.is_none());
 }
 
-#[test]
-fn startup_event_starts_the_scheduled_tasks_once_each() {
+#[tokio::test]
+async fn startup_event_starts_the_scheduled_tasks_once_each() {
     let schedule = Arc::new(ScheduleRecorder::default());
     let mut parts = default_parts();
     parts.runtime.alerting = Some(vec![AlertDestination::Slack]);
@@ -342,8 +342,8 @@ fn startup_event_without_alerting_skips_the_deprecation_check() {
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 0);
 }
 
-#[test]
-fn a_first_alerting_update_starts_the_deprecation_check_once() {
+#[tokio::test]
+async fn a_first_alerting_update_starts_the_deprecation_check_once() {
     let schedule = Arc::new(ScheduleRecorder::default());
     let mut parts = default_parts();
     let concrete_port = Arc::clone(&schedule);
