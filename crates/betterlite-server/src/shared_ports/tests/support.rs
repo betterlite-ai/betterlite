@@ -461,10 +461,10 @@ impl RecordingCaches {
 
     pub(crate) fn targets(&self) -> CacheAttachTargets {
         CacheAttachTargets {
-            spend_counter: Arc::clone(&self.spend),
-            cli_sso: Arc::clone(&self.cli),
-            config: Arc::clone(&self.config),
-            auth: Arc::clone(&self.auth),
+            spend_counter: Arc::<RecordingTarget>::clone(&self.spend),
+            cli_sso: Arc::<RecordingTarget>::clone(&self.cli),
+            config: Arc::<RecordingConfigSlot>::clone(&self.config),
+            auth: Arc::<RecordingTarget>::clone(&self.auth),
         }
     }
 }
