@@ -1,0 +1,9 @@
+task: B161
+deviations:
+  - what: betterlite.realtime_api.main has no vertex_access_token_resolver, which LiteLLM defines as a public async function in the same module.
+    why: Only LiteLLM's proxy websocket relay (_arealtime) and its realtime health check call the resolver, and the wheel ships no proxy, so the surface test lists the name as skipped with this reason instead of failing on it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L313
+  - what: A caller that passes client or shared_session not None gets UnsupportedCallArgument in each family, where LiteLLM pops the client off the call and lets it make the request.
+    why: Every family's call runs through the native session's own Rust client, and a Python client cannot cross into it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1674
+kept_bugs: []
