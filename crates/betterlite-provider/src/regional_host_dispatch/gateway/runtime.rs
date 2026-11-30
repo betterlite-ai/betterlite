@@ -42,7 +42,7 @@ pub struct RegionalRuntime {
     pub(crate) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<HashMap<String, Uploader>>,
     // the three config sections the embedding and rerank family reads per request
-    pub embedding_rerank: FamilySettings,
+    pub(crate) embedding_rerank: FamilySettings,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
