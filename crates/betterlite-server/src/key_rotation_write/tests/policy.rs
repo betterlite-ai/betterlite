@@ -174,14 +174,21 @@ async fn permissions_after_policy() {
 
 #[tokio::test]
 async fn jwt_mapping_snapshot_before_write() {
-    let recorder = Recorder::default().with_failure("archive");
+    let success_recorder = Recorder::default();
+    Run::new()
+        .run(&success_recorder)
+        .await
+        .expect("the rotation succeeds");
+    assert_order(&success_recorder, "jwt_mapping_keys", "archive");
+    assert_order(&success_recorder, "jwt_mapping_keys", "update_token");
+
+    let failing_recorder = Recorder::default().with_failure("archive");
     let error = Run::new()
-        .run(&recorder)
+        .run(&failing_recorder)
         .await
         .err()
         .expect("the archive write fails");
     assert!(matches!(error, RotationError::Writes(_)));
-    assert_order(&recorder, "jwt_mapping_keys", "archive");
-    assert_order(&recorder, "jwt_mapping_keys", "update_token");
-    assert!(!ran(&recorder, "update_token"));
+    assert_order(&failing_recorder, "jwt_mapping_keys", "archive");
+    assert!(!ran(&failing_recorder, "update_token"));
 }

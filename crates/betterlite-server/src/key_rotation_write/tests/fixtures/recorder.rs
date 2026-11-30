@@ -5,9 +5,11 @@ use betterlite_db::budget_permission_rows::JsonData;
 use chrono::{DateTime, Utc};
 
 use crate::access_group_sync::key::KeyAccessGroupUpdate;
+use crate::key_archive::KeyArchiveError;
 use crate::key_events::types::RotatedEvent;
 use crate::key_patch_fields::Row;
 use crate::key_rotation_write::error::RotationError;
+use crate::key_rotation_write::writes::WriteError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GroupUpdate {
@@ -230,6 +232,14 @@ impl Default for Recorder {
 #[must_use]
 pub(crate) fn injected(effect: &'static str) -> RotationError {
     RotationError::Effect { effect }
+}
+
+// the archive effect's real failure: the production impl maps archive_old_key's WriteError
+#[must_use]
+pub(crate) fn archive_write_failure() -> RotationError {
+    RotationError::Writes(WriteError::Archive(KeyArchiveError::InvalidTimestamp {
+        column: "deleted_at",
+    }))
 }
 
 impl Recorder {

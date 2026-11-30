@@ -17,7 +17,9 @@ use crate::key_patch_fields::Row;
 use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::error::RotationError;
 use crate::key_rotation_write::service::RotationTime;
-use crate::key_rotation_write::tests::fixtures::recorder::{Call, Recorder, injected};
+use crate::key_rotation_write::tests::fixtures::recorder::{
+    Call, Recorder, archive_write_failure, injected,
+};
 use crate::key_rotation_write::writes::{
     archive_old_key, update_token as write_token, upsert_deprecated_key,
 };
@@ -142,7 +144,7 @@ impl RotationEffects for DbEffects {
     ) -> Result<(), RotationError> {
         self.recorder.archive(old, caller, changed_by).await?;
         if self.failure == Some(Failure::Archive) {
-            return Err(injected("archive"));
+            return Err(archive_write_failure());
         }
         archive_old_key(&self.store, old, caller, changed_by, &self.clock)
             .await

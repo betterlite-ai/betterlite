@@ -19,7 +19,7 @@ use crate::key_rotation_write::service::RotationTime;
 
 use super::{
     Call, DeprecatedCall, EndUserBudgetCall, GroupUpdate, PolicyCall, QueueCall, Recorder,
-    SyncCall, TokenUpdate,
+    SyncCall, TokenUpdate, archive_write_failure,
 };
 
 #[async_trait]
@@ -134,7 +134,10 @@ impl RotationEffects for Recorder {
             .as_ref()
             .map_or_else(String::new, |token| token.expose_secret().to_owned());
         self.record(Call::Archive(token));
-        self.failure("archive")
+        if self.fail_at == Some("archive") {
+            return Err(archive_write_failure());
+        }
+        Ok(())
     }
 
     async fn deprecated(
