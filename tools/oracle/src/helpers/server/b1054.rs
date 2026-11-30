@@ -34,8 +34,8 @@ impl Helper for Op {
 }
 
 async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
-    let world = world(call)?;
-    let response = routes(world.state.clone())
+    let fixture = world(call)?;
+    let response = routes(fixture.state.clone())
         .oneshot(request_for(call)?)
         .await
         .map_err(|error| failure(error.to_string()))?;
@@ -51,13 +51,13 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         "job": job,
         "error": error,
         "headers": headers,
-        "sdk": world.sdk.calls.first(),
-        "executor": world
+        "sdk": fixture.sdk.calls.first(),
+        "executor": fixture
             .executor
             .as_ref()
             .map_or(Value::Null, |executor| executor.calls.first()),
-        "success": world.hooks.successes.first(),
-        "failure": world.hooks.failures.first(),
+        "success": fixture.hooks.successes.first(),
+        "failure": fixture.hooks.failures.first(),
     }))
 }
 

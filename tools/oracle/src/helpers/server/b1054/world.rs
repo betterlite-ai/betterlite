@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
@@ -24,18 +24,12 @@ pub(crate) struct Calls(Mutex<Vec<Value>>);
 
 impl Calls {
     pub(crate) fn push(&self, value: Value) {
-        let mut calls = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         calls.push(value);
     }
 
     pub(crate) fn first(&self) -> Value {
-        let calls = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         calls.first().cloned().unwrap_or(Value::Null)
     }
 }
@@ -125,7 +119,7 @@ impl CancelSdk for SdkFake {
             "job_id": call.fine_tuning_job_id,
             "custom_llm_provider": call.custom_llm_provider,
             "api_base": call.params.api_base,
-            "api_key": call.params.api_key.as_ref().map(|key| key.expose_secret()),
+            "api_key": call.params.api_key.as_ref().map(|key| key.expose_secret().to_owned()),
             "api_version": call.params.api_version,
         }));
         match self.reply {
