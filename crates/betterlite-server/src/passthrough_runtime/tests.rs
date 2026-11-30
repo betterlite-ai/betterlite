@@ -39,7 +39,7 @@ use betterlite_logging::passthrough_stream_lifecycle::ports::StreamLoggingJob;
 use betterlite_logging::passthrough_stream_logging::object::{
     StreamLoggingObject, StreamLoggingState, StreamSuccessCall, StreamSuccessDispatch,
 };
-use betterlite_logging::passthrough_stream_logging::router::AnthropicFrameProbe;
+use betterlite_logging::passthrough_stream_logging::router::AnthropicFrameProbe as _;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
@@ -80,7 +80,9 @@ use crate::pass_through_logging::provider_dispatch::input::{
 use crate::pass_through_logging::success_completion::early_exit::AssemblyAiCall;
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
-use crate::pass_through_logging::transcribe_logging::{TRANSCRIBE_PRICED_MODEL, TranscribeRates};
+use crate::pass_through_logging::transcribe_logging::{
+    TRANSCRIBE_PRICED_MODEL, TranscribeRates as _,
+};
 use crate::pass_through_logging::vertex_batch_logging::testing::logging_state;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
@@ -333,7 +335,7 @@ fn no_prices() -> Arc<dyn PriceLookup + Send + Sync> {
 }
 
 fn lookup(prices: &Arc<StaticPrices>) -> Arc<dyn PriceLookup + Send + Sync> {
-    prices.clone()
+    Arc::clone(prices)
 }
 
 fn sts_kwargs() -> StsClientKwargs {
@@ -698,9 +700,9 @@ async fn runtime_billing_graph(#[case] rate: Rate) {
 async fn runtime_stream_graph(#[case] frames: &[u8], #[case] stopped: bool, #[case] errored: bool) {
     let mut inputs = inputs(no_prices());
     let recorder = Arc::new(CountingRecorder(AtomicUsize::new(0)));
-    inputs.stream_recorder = recorder.clone();
+    inputs.stream_recorder = Arc::clone(&recorder);
     let calculator = Arc::new(CountingCalculator(AtomicUsize::new(0)));
-    inputs.stream_calculator = calculator.clone();
+    inputs.stream_calculator = Arc::clone(&calculator);
     let runtime = PassThroughRuntime::new(inputs);
     let probe = MessageProbe;
     assert_eq!(probe.is_message_stop(frames), stopped);
@@ -750,7 +752,7 @@ async fn runtime_lifetime(#[case] runtime_first: bool) {
 fn assembly_attempt_bound() -> i64 {
     let settings = AssemblyAiSettings::new();
     i64::from(settings.max_polling_attempts)
-        * i64::try_from(settings.polling_interval.as_secs()).unwrap_or(i64::MAX)
+        .saturating_mul(i64::try_from(settings.polling_interval.as_secs()).unwrap_or(i64::MAX))
 }
 
 // The poll's whole wall clock: every attempt's read and the wait after it, the last one included.
@@ -796,13 +798,8 @@ fn assembly_call<'call>(
     }
 }
 
-#[tokio::test]
-async fn a_failed_assemblyai_poll_releases_its_call() {
-    let mut inputs = inputs(no_prices());
-    inputs.unix_now = assembly_now;
-    let read_timeout = inputs.http.limits.read_timeout;
-    let runtime = PassThroughRuntime::new(inputs);
-    let exchange = UpstreamExchange {
+fn assembly_exchange() -> UpstreamExchange {
+    UpstreamExchange {
         status_code: 200,
         response_headers: HeaderMap::new(),
         request_method: Method::POST,
@@ -810,14 +807,33 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
             .expect("a valid transcript URL"),
         request_headers: HeaderMap::new(),
         body: ExchangeBody::NotRead,
-    };
-    let kwargs = PassThroughLoggingKwargs::default();
-    let failed = registered_object("call-1");
-    runtime
-        .completion
-        .early_exit
-        .assemblyai
-        .log(assembly_call(&failed, &exchange, &kwargs));
+    }
+}
+
+// One AssemblyAI call whose poll fails before its sink, logged with the registry's clock at the given second.
+fn log_assembly_call(
+    runtime: &PassThroughRuntime,
+    second: i64,
+    call_id: &str,
+    exchange: &UpstreamExchange,
+) {
+    ASSEMBLY_CLOCK.store(FIXED_SECOND + second, Ordering::SeqCst);
+    let object = registered_object(call_id);
+    runtime.completion.early_exit.assemblyai.log(assembly_call(
+        &object,
+        exchange,
+        &PassThroughLoggingKwargs::default(),
+    ));
+}
+
+#[tokio::test]
+async fn a_failed_assemblyai_poll_releases_its_call() {
+    let mut inputs = inputs(no_prices());
+    inputs.unix_now = assembly_now;
+    let read_timeout = inputs.http.limits.read_timeout;
+    let runtime = PassThroughRuntime::new(inputs);
+    let exchange = assembly_exchange();
+    log_assembly_call(&runtime, 0, "call-1", &exchange);
     runtime.tasks.close();
     runtime.tasks.wait().await;
     assert_eq!(
@@ -826,13 +842,7 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
         "a failed poll returns before its sink, so its entry waits for the sweep"
     );
 
-    ASSEMBLY_CLOCK.store(FIXED_SECOND + assembly_attempt_bound(), Ordering::SeqCst);
-    let running = registered_object("call-2");
-    runtime
-        .completion
-        .early_exit
-        .assemblyai
-        .log(assembly_call(&running, &exchange, &kwargs));
+    log_assembly_call(&runtime, assembly_attempt_bound(), "call-2", &exchange);
     runtime.tasks.wait().await;
     assert_eq!(
         runtime.assembly_calls.registered(),
@@ -845,13 +855,7 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
     );
 
     let deadline = assembly_attempt_bound() + assembly_poll_deadline(read_timeout);
-    ASSEMBLY_CLOCK.store(FIXED_SECOND + deadline, Ordering::SeqCst);
-    let fresh = registered_object("call-3");
-    runtime
-        .completion
-        .early_exit
-        .assemblyai
-        .log(assembly_call(&fresh, &exchange, &kwargs));
+    log_assembly_call(&runtime, deadline, "call-3", &exchange);
     runtime.tasks.wait().await;
     assert!(
         runtime.assembly_calls.take("call-2").is_none(),

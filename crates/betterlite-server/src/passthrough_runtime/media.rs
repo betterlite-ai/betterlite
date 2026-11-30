@@ -42,7 +42,7 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use std::sync::Arc;
 use std::time::SystemTime;
-use tokio::sync::Semaphore;
+use tokio::{sync::Semaphore, time::Instant};
 use url::Url;
 
 // B3645's live-pricing bundle over the supplied credential chain, HTTP client and STS settings.
@@ -171,10 +171,10 @@ impl DeepgramListenLogger for B068Costs {
             .map_err(|error| ProviderLogError::handler(ProviderBranch::DeepgramListen, error))?;
         let resolution = self.service.lookup.resolution();
         let image = SyncImage {
-            build: |lookup, database, moment| ProviderImagePricing {
+            build: |lookup, database, at| ProviderImagePricing {
                 lookup,
                 database,
-                moment,
+                moment: at,
             },
             lookup: &self.service.lookup,
             database: &self.service.database,
@@ -208,7 +208,7 @@ pub(super) fn tinyfish_billing(inputs: &RuntimeInputs) -> TinyfishRunBilling {
                 http: inputs.http.clone(),
             }),
             monotonic: Arc::new(MonotonicClock {
-                origin: tokio::time::Instant::now(),
+                origin: Instant::now(),
             }),
             sleeper: Arc::new(TokioSleeper),
             clock: Arc::clone(&inputs.clock),

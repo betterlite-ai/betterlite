@@ -139,6 +139,8 @@ impl AnthropicPartialUsage for InterruptedUsage {
         let recorded =
             // ast-grep-ignore: no-long-names - B3632's free function name
             record_partial_usage_for_failure(&mut state.logging, body, &chunks, &services);
+        // significant_drop_tightening cannot see that state borrows the guard through the recording call
+        drop(taken);
         if let Err(error) = recorded {
             tracing::warn!(%error, "Anthropic stream failure: the partial usage was not recorded");
         }

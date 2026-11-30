@@ -25,7 +25,7 @@ use betterlite_models::decisions::Json;
 use http::Method;
 use secrecy::SecretString;
 use std::collections::HashMap;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -36,13 +36,15 @@ pub struct CredentialRouterSource {
     router: Arc<PassthroughEndpointRouter>,
 }
 impl AssemblyCredentialSource for CredentialRouterSource {
-    async fn get_credentials(
+    fn get_credentials(
         &self,
         custom_llm_provider: &str,
         region_name: Option<&str>,
-    ) -> Option<SecretString> {
-        self.router
-            .get_credentials(custom_llm_provider, region_name)
+    ) -> impl Future<Output = Option<SecretString>> + Send {
+        ready(
+            self.router
+                .get_credentials(custom_llm_provider, region_name),
+        )
     }
 }
 
@@ -167,17 +169,16 @@ impl AssemblyAiRelayLogging for AssemblyRelay {
     // The delayed log is keyed by the call id, so the relay stamps it into the kwargs the poll clones.
     fn log(&self, call: AssemblyAiCall<'_>) {
         let mut kwargs = call.kwargs.clone();
-        match call_id_of(call.logging_obj.as_ref()) {
-            Some(call_id) => {
-                self.registry
-                    .insert(call_id.clone(), Arc::clone(&call.logging_obj));
-                kwargs
-                    .entries
-                    .insert(LITELLM_CALL_ID.to_owned(), Json::Text(call_id));
-            }
-            None => tracing::warn!(
+        if let Some(call_id) = call_id_of(call.logging_obj.as_ref()) {
+            self.registry
+                .insert(call_id.clone(), Arc::clone(&call.logging_obj));
+            kwargs
+                .entries
+                .insert(LITELLM_CALL_ID.to_owned(), Json::Text(call_id));
+        } else {
+            tracing::warn!(
                 "AssemblyAI passthrough: the logging object has no litellm_call_id; its delayed spend is dropped"
-            ),
+            );
         }
         self.logging.log(assembly_log_call(AssemblyAiCall {
             kwargs: &kwargs,
