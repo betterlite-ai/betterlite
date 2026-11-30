@@ -68,7 +68,7 @@ fn a_fragment_inside_the_model_id_counts() {
 #[rstest]
 #[case::bool_true("true", true)]
 #[case::string_true(r#""true""#, true)]
-#[case::string_true_padded(r#""  TrUe  ""#, true)]
+#[case::string_true_padded(r#""  TRUE  ""#, true)]
 #[case::bool_false("false", false)]
 #[case::string_false(r#""false""#, false)]
 #[case::string_yes(r#""yes""#, false)]

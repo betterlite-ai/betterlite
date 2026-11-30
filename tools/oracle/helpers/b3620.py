@@ -28,7 +28,7 @@ class AgentRuntimeDisabledInput(TypedDict):
 Input: TypeAlias = AgentRuntimeRouteInput | AgentRuntimeDisabledInput
 
 
-# The setting is read off the proxy_server globals at call time, so the fake module stands in for them.
+# The setting is read off the proxy_server globals at call time; the fake module stands in.
 def disabled_answer(call: AgentRuntimeDisabledInput) -> bool:
     proxy_server = ProxyServer(PROXY_MODULE)
     proxy_server.general_settings = call["general_settings"]

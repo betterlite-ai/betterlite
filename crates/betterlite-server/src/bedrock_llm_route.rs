@@ -97,7 +97,7 @@ pub trait CountTokensBackend: Send + Sync {
 }
 
 pub async fn bedrock_llm_proxy_route<Router, Failure>(
-    input: BedrockRouteInput<'_>,
+    mut input: BedrockRouteInput<'_>,
     router: Option<&dyn BedrockRouter>,
     deps: &BedrockRouteDeps<'_, Router, Failure>,
 ) -> Result<Response, Failure>
@@ -105,36 +105,30 @@ where
     Router: Clone + Send + Sync + 'static,
     Failure: Send,
 {
-    let BedrockRouteInput {
-        endpoint,
-        mut request,
-        response,
-        auth,
-    } = input;
-    let body = match body::request_json_body(&mut request).await {
+    let body = match body::request_json_body(&mut input.request).await {
         Ok(body) => body,
         Err(error) => return Ok(body::failure_response(&error)),
     };
     if COUNT_TOKENS_MARKERS
         .iter()
-        .any(|marker| endpoint.contains(marker))
+        .any(|marker| input.endpoint.contains(marker))
     {
-        return Ok(
-            count_tokens::handle_bedrock_count_tokens(auth, &body, router, deps.tokens).await,
-        );
+        let answer =
+            count_tokens::handle_bedrock_count_tokens(input.auth, &body, router, deps.tokens).await;
+        return Ok(answer);
     }
-    let model = match extract_model(endpoint) {
+    let model = match extract_model(input.endpoint) {
         Ok(model) => model,
         Err(error) => return Ok(count_tokens::detail_response(400_u16, error.to_string())),
     };
-    let (parts, _request_body) = request.into_parts();
+    let (parts, _request_body) = input.request.into_parts();
     let routed = RoutedRequest {
         model,
-        endpoint,
+        endpoint: input.endpoint,
         request: parts,
         body,
-        response,
-        auth,
+        response: input.response,
+        auth: input.auth,
     };
     dispatch_llm_route(routed, router, deps).await
 }
@@ -166,28 +160,32 @@ where
         response,
         auth,
     } = routed;
-    if router_known(router, &model) && router.is_some() {
-        let call = router_model::BedrockRouterModelCall {
-            model: &model,
-            endpoint,
-            request,
-            body,
-            auth,
-        };
-        return router_model::handle_bedrock_router_model(call, deps).await;
+    match router {
+        Some(hop) if router_known(Some(hop), &model) => {
+            let call = router_model::BedrockRouterModelCall {
+                model: &model,
+                endpoint,
+                request,
+                body,
+                auth,
+            };
+            router_model::handle_bedrock_router_model(call, deps).await
+        }
+        Some(_) | None => {
+            tracing::debug!(
+                "Bedrock passthrough: Using direct Bedrock model '{model}' for endpoint '{endpoint}'"
+            );
+            let call = PassthroughCall {
+                record: passthrough_record(None, request.method.as_str(), endpoint, body),
+                request,
+                response_headers: response.headers().clone(),
+                key: auth.clone(),
+                router: deps.router.clone(),
+                model: Some(model),
+            };
+            deps.processor.process_passthrough(call).await
+        }
     }
-    tracing::debug!(
-        "Bedrock passthrough: Using direct Bedrock model '{model}' for endpoint '{endpoint}'"
-    );
-    let call = PassthroughCall {
-        record: passthrough_record(None, request.method.as_str(), endpoint, body),
-        request,
-        response_headers: response.headers().clone(),
-        key: auth.clone(),
-        router: deps.router.clone(),
-        model: Some(model),
-    };
-    deps.processor.process_passthrough(call).await
 }
 
 // is_passthrough_request_using_router_model(request_body={"model": model}, llm_router)
