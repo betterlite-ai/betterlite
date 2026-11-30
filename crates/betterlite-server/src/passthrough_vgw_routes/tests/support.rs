@@ -465,12 +465,13 @@ impl Fixture {
         let routes_arc: Arc<RecordingRoutes> = Arc::clone(&routes);
         let tokens_arc: Arc<FakeTokens> = Arc::clone(&tokens);
         let passthrough_router_port: Option<Arc<dyn RouterPassthrough>> =
-            if let Some(configured) = router_recorder.as_ref() {
-                let recorder_arc: Arc<RecordingRouter> = Arc::clone(configured);
-                Some(recorder_arc)
-            } else {
-                None
-            };
+            router_recorder.as_ref().map_or_else(
+                || None,
+                |configured| {
+                    let recorder_arc: Arc<dyn RouterPassthrough> = Arc::clone(configured);
+                    Some(recorder_arc)
+                },
+            );
         let deps = VgwRouteDeps {
             routes: routes_arc,
             credentials: Arc::new(credentials),
