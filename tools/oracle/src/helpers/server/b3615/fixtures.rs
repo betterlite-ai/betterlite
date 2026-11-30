@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
+use axum::extract::Request;
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -28,18 +29,15 @@ use super::{CALL_ID, Input, PATH};
 pub(super) fn router_facts(input: &Input) -> RouterFacts {
     RouterFacts {
         model_names: input.model_names.clone(),
-        has_default_deployment: input.default_deployment,
+        has_default_deployment: input.default_deployment.0,
         pattern_count: 0,
         deployment_names: input.deployment_names.clone(),
     }
 }
 
-pub(super) fn build_service(
-    input: &Input,
-    scripted: &Arc<Scripted>,
-) -> Result<CompletionService, Box<HelperError>> {
+pub(super) fn build_service(input: &Input, scripted: &Arc<Scripted>) -> CompletionService {
     let runtime = Arc::clone(scripted);
-    Ok(CompletionService {
+    CompletionService {
         runtime,
         general_settings: input.general_settings.clone(),
         proxy_config: Arc::new(ProxyConfigState::new(PathBuf::from("config.yaml"), false)),
@@ -52,7 +50,7 @@ pub(super) fn build_service(
         user_model: input.user_model.clone(),
         version: None,
         model_alias_map: input.model_alias_map.clone(),
-    })
+    }
 }
 
 pub(super) fn route_params(input: &Input) -> PassThroughRouteParams {
@@ -62,10 +60,10 @@ pub(super) fn route_params(input: &Input) -> PassThroughRouteParams {
         custom_headers: header_map(&input.custom_headers),
         forward_headers: None,
         merge_query_params: None,
-        include_subpath: Some(input.include_subpath),
+        include_subpath: Some(input.include_subpath.0),
         cost_per_request: None,
         custom_llm_provider: None,
-        is_streaming_request: Some(input.is_streaming_request),
+        is_streaming_request: Some(input.is_streaming_request.0),
         query_params: None,
         default_query_params: input.default_query_params.as_ref().map(query_parameters),
         guardrails: None,
@@ -158,10 +156,10 @@ fn state_of(input: &Input) -> Result<Option<PassThroughState>, Box<HelperError>>
 
 fn header_map(headers: &BTreeMap<String, String>) -> HeaderMap {
     let mut map = HeaderMap::new();
-    for (name, value) in headers {
+    for (header_name, header_value) in headers {
         let (Ok(name), Ok(value)) = (
-            HeaderName::from_bytes(name.as_bytes()),
-            HeaderValue::from_str(value),
+            HeaderName::from_bytes(header_name.as_bytes()),
+            HeaderValue::from_str(header_value),
         ) else {
             continue;
         };

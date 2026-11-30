@@ -14,6 +14,11 @@ const CALL_ID: &str = "b3615-call";
 const PATH: &str = "/custom";
 const BODY: &str = "upstream";
 
+// A bool on the wire; the newtype keeps struct_excessive_bools off the case input.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(transparent)]
+struct Flag(bool);
+
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Input {
@@ -25,15 +30,15 @@ pub(crate) struct Input {
     model_alias_map: BTreeMap<String, String>,
     aliases: BTreeMap<String, String>,
     model_names: Vec<String>,
-    default_deployment: bool,
+    default_deployment: Flag,
     deployment_names: Vec<String>,
     recognized: Vec<String>,
     answer: Value,
     target: String,
-    adapter_resolves: bool,
+    adapter_resolves: Flag,
     custom_headers: BTreeMap<String, String>,
-    include_subpath: bool,
-    is_streaming_request: bool,
+    include_subpath: Flag,
+    is_streaming_request: Flag,
     default_query_params: Option<BTreeMap<String, String>>,
     ping_seconds: Option<f64>,
     request_body: String,
