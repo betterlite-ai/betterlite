@@ -568,16 +568,19 @@ impl Fakes {
     }
 
     fn ports(&self, overlay: Arc<AsyncMutex<OverlayState>>) -> DeploymentSyncPorts {
+        let rows: Arc<dyn ModelRows> = Arc::<FixedRows>::clone(&self.rows);
+        let router: Arc<dyn DeploymentRouter> = Arc::<RecordingRouter>::clone(&self.router);
+        let credentials: Arc<dyn CredentialRows> = Arc::<GateCredentials>::clone(&self.credentials);
         DeploymentSyncPorts {
             overlay,
             config: Arc::new(EmptyConfig {
                 journal: self.journal.clone(),
             }),
             config_params: Arc::new(EmptyParams),
-            rows: Arc::clone(&self.rows),
+            rows,
             ui_settings: Arc::new(NoopUi),
-            router: Arc::clone(&self.router),
-            credentials: Arc::clone(&self.credentials),
+            router,
+            credentials,
             registry: Arc::new(CredentialRegistry::default()),
             objects: Arc::new(NoopObjects),
             callbacks: Arc::new(NoCallbacks),
