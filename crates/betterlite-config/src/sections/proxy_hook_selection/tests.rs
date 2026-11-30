@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 
 use super::{LEGACY_RATE_LIMITING_VARIABLE, Raw};
-use crate::sections::Section;
+use crate::sections::Section as _;
 
 fn legacy_selected(value: Option<&str>) -> bool {
     let mut environment = BTreeMap::new();
