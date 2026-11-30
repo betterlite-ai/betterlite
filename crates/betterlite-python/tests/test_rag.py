@@ -209,11 +209,13 @@ def test_ingest_calls() -> None:
         answer = ingest(
             ingest_options=ingest_options(),
             file_data=("doc.txt", b"Hello", "text/plain"),
+            file_url="https://example.com/doc.txt",
         )
         assert answer == COMPLETED_RESPONSE
         assert fake.entries == ["aingest"]
         assert SESSION.validate_json(fake.settings[0])["entry"] == "ingest"
         assert fake.requests[0]["ingest_options"] == ingest_options()
+        assert fake.requests[0]["file_url"] == "https://example.com/doc.txt"
 
 
 def test_ingest_settings_calls() -> None:
