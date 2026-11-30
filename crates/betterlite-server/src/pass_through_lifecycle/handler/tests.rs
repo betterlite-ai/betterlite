@@ -11,9 +11,9 @@ use betterlite_logging::passthrough_logging_state::usage::UPSTREAM_REPORTED_USAG
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamJobKind;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType as StreamEndpointType;
 use betterlite_models::decisions::Json;
+use betterlite_test_ports::refused_port::RefusedPort;
 use http::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
-use tokio::net::TcpListener;
 use url::Url;
 
 use self::support::*;

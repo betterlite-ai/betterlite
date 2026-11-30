@@ -8,13 +8,6 @@ fn failure_context(url: Option<&str>) -> FailureContext {
     }
 }
 
-async fn dead_target() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-    let address = listener.local_addr().expect("an address");
-    drop(listener);
-    format!("http://{address}/gone")
-}
-
 #[tokio::test]
 async fn fail_proxy_exception_is_returned_as_is() {
     let harness = Harness::new();
@@ -264,7 +257,8 @@ async fn fail_other_error_logs_the_exception() {
 async fn fail_send_error_reports_the_body_and_provider() {
     let harness = Harness::new();
     let handler = harness.handler(settings());
-    let target = dead_target().await;
+    let dead = RefusedPort::bind().expect("a refused port");
+    let target = format!("http://{}/gone", dead.address);
     let mut pass_args = args(&target);
     pass_args.custom_llm_provider = Some("my-provider".to_owned());
     let Err(error) = handler
