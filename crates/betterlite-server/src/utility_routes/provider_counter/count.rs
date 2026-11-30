@@ -60,9 +60,9 @@ impl ProviderCounter {
             }
             Self::Bedrock(counter) => {
                 // the boxed dyn future keeps the aws-sdk types out of the route's Send check
-                let counted: ProviderFuture<'_> =
+                let pending: ProviderFuture<'_> =
                     Box::pin(bedrock_count(counter, deployment, model_to_use, request));
-                counted.await
+                pending.await
             }
             Self::Gemini(counter) => {
                 gemini_count(state, counter, deployment, model_to_use, request).await

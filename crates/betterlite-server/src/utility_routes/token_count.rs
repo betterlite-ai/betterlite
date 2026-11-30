@@ -75,8 +75,8 @@ async fn provider_answer(
     if !counter.should_use(choice.provider.as_deref()) {
         return Ok(None);
     }
-    let counted = counter.count(state, picked.deployment, model_to_use.as_str(), request);
-    let Some(answer) = Box::pin(counted).await? else {
+    let pending = counter.count(state, picked.deployment, model_to_use.as_str(), request);
+    let Some(answer) = Box::pin(pending).await? else {
         return Ok(None);
     };
     if !answer.error {
