@@ -337,6 +337,10 @@ pub(crate) fn fake(
     guardrail: Option<FakeGuardrail>,
     log: &Arc<CallLog>,
 ) -> Fake {
+    let seen = Mutex::new(Vec::new());
+    let chunk_texts = Mutex::new(Vec::new());
+    let headers_seen = Mutex::new(Vec::new());
+    let listed_seen = Mutex::new(Vec::new());
     Fake {
         class_name,
         guardrail,
@@ -347,10 +351,10 @@ pub(crate) fn fake(
         headers: HeaderAnswer::Nothing,
         listed: ListedAnswer::Nothing,
         log: Arc::clone(log),
-        seen: Mutex::new(Vec::new()),
-        chunk_texts: Mutex::new(Vec::new()),
-        headers_seen: Mutex::new(Vec::new()),
-        listed_seen: Mutex::new(Vec::new()),
+        seen,
+        chunk_texts,
+        headers_seen,
+        listed_seen,
     }
 }
 
@@ -370,114 +374,25 @@ pub(crate) fn replacing(
     held
 }
 
-pub(crate) fn parallel_replacing(
-    class_name: &'static str,
-    name: &str,
-    stage: &str,
-    log: &Arc<CallLog>,
-) -> Fake {
-    let mut held = replacing(class_name, name, stage, log);
+pub(crate) fn parallel(mut held: Fake) -> Fake {
     if let Some(guardrail) = held.guardrail.as_mut() {
         guardrail.knobs.parallel = true;
     }
     held
 }
 
-pub(crate) fn post_call_overrides() -> HookOverrides {
-    HookOverrides {
-        apply_guardrail: false,
-        filter_listed_models: false,
-        request: RequestHooks {
-            pre_call: false,
-            moderation: false,
-        },
-        post_call: PostCallHooks {
-            success: true,
-            failure: false,
-        },
-        headers: HeaderHooks {
-            response_headers: false,
-            accepts_call_info: false,
-        },
-        streaming: StreamingHooks {
-            chunk: false,
-            iterator: false,
-        },
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Surface {
+    PostCall,
+    Chunk,
+    Headers(bool),
+    Listing,
+    Unified,
 }
 
-pub(crate) fn chunk_overrides() -> HookOverrides {
-    HookOverrides {
+pub(crate) fn overrides(surface: Surface) -> HookOverrides {
+    let mut overrides = HookOverrides {
         apply_guardrail: false,
-        filter_listed_models: false,
-        request: RequestHooks {
-            pre_call: false,
-            moderation: false,
-        },
-        post_call: PostCallHooks {
-            success: false,
-            failure: false,
-        },
-        headers: HeaderHooks {
-            response_headers: false,
-            accepts_call_info: false,
-        },
-        streaming: StreamingHooks {
-            chunk: true,
-            iterator: false,
-        },
-    }
-}
-
-pub(crate) fn header_overrides(accepts_call_info: bool) -> HookOverrides {
-    HookOverrides {
-        apply_guardrail: false,
-        filter_listed_models: false,
-        request: RequestHooks {
-            pre_call: false,
-            moderation: false,
-        },
-        post_call: PostCallHooks {
-            success: false,
-            failure: false,
-        },
-        headers: HeaderHooks {
-            response_headers: true,
-            accepts_call_info,
-        },
-        streaming: StreamingHooks {
-            chunk: false,
-            iterator: false,
-        },
-    }
-}
-
-pub(crate) fn listing_overrides() -> HookOverrides {
-    HookOverrides {
-        apply_guardrail: false,
-        filter_listed_models: true,
-        request: RequestHooks {
-            pre_call: false,
-            moderation: false,
-        },
-        post_call: PostCallHooks {
-            success: false,
-            failure: false,
-        },
-        headers: HeaderHooks {
-            response_headers: false,
-            accepts_call_info: false,
-        },
-        streaming: StreamingHooks {
-            chunk: false,
-            iterator: false,
-        },
-    }
-}
-
-pub(crate) fn unified_overrides() -> HookOverrides {
-    HookOverrides {
-        apply_guardrail: true,
         filter_listed_models: false,
         request: RequestHooks {
             pre_call: false,
@@ -495,7 +410,18 @@ pub(crate) fn unified_overrides() -> HookOverrides {
             chunk: false,
             iterator: false,
         },
+    };
+    match surface {
+        Surface::PostCall => overrides.post_call.success = true,
+        Surface::Chunk => overrides.streaming.chunk = true,
+        Surface::Headers(accepts_call_info) => {
+            overrides.headers.response_headers = true;
+            overrides.headers.accepts_call_info = accepts_call_info;
+        }
+        Surface::Listing => overrides.filter_listed_models = true,
+        Surface::Unified => overrides.apply_guardrail = true,
     }
+    overrides
 }
 
 impl Fake {
@@ -511,6 +437,14 @@ impl Fake {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn chunk_answer(&self) -> Result<Option<JsonValue>, ProxyHookError> {
+        match &self.chunk {
+            ChunkAnswer::Keep => Ok(None),
+            ChunkAnswer::Replace(replacement) => Ok(Some(replacement.clone())),
+            ChunkAnswer::Fail(error) => Err(error.clone()),
+        }
     }
 
     pub(crate) fn headers_seen(&self) -> Vec<HeadersSeen> {
@@ -603,11 +537,7 @@ impl ProxyCallback for Fake {
             .unwrap_or_else(PoisonError::into_inner)
             .push(response.to_owned());
         self.log.push(format!("{}:chunk", self.class_name));
-        match &self.chunk {
-            ChunkAnswer::Keep => Ok(None),
-            ChunkAnswer::Replace(replacement) => Ok(Some(replacement.clone())),
-            ChunkAnswer::Fail(error) => Err(error.clone()),
-        }
+        self.chunk_answer()
     }
 
     async fn response_headers(

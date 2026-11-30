@@ -50,11 +50,11 @@ async fn post_call_runs_parallel_guardrails_on_the_sequential_response_and_disca
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let sequential = replacing("SeqGuard", "seq", "seq", &log);
-    let parallel = parallel_replacing("ParGuard", "par", "par", &log);
+    let par = parallel(replacing("ParGuard", "par", "par", &log));
     let mut logger = fake("Logger", None, &log);
-    logger.overrides = post_call_overrides();
+    logger.overrides = overrides(Surface::PostCall);
     logger.answer = PostCallAnswer::Replace(value(r#"{"stage":"logger"}"#));
-    let fakes = [Arc::new(sequential), Arc::new(parallel), Arc::new(logger)];
+    let fakes = [Arc::new(sequential), Arc::new(par), Arc::new(logger)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
     let mut data = map(r#"{"metadata":{}}"#);
@@ -166,7 +166,7 @@ async fn post_call_adopts_only_a_guardrail_answer_that_is_not_none() {
 async fn post_call_skips_a_parallel_guardrail_a_pipeline_manages() {
     let harness = Harness::new(vec![pipeline_guardrail("par-managed")]);
     let log = Arc::clone(&harness.log);
-    let managed = parallel_replacing("ManagedPar", "par-managed", "managed", &log);
+    let managed = parallel(replacing("ManagedPar", "par-managed", "managed", &log));
     let fakes = [Arc::new(managed)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -189,9 +189,9 @@ async fn post_call_skips_a_parallel_guardrail_a_pipeline_manages() {
 async fn post_call_merges_what_each_parallel_run_wrote_into_the_metadata() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
-    let mut one = parallel_replacing("OneGuard", "one", "one", &log);
+    let mut one = parallel(replacing("OneGuard", "one", "one", &log));
     one.answer = PostCallAnswer::Edit("one");
-    let mut two = parallel_replacing("TwoGuard", "two", "two", &log);
+    let mut two = parallel(replacing("TwoGuard", "two", "two", &log));
     two.answer = PostCallAnswer::Edit("two");
     let fakes = [Arc::new(one), Arc::new(two)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -221,9 +221,9 @@ async fn post_call_merges_what_each_parallel_run_wrote_into_the_metadata() {
 async fn post_call_reports_the_first_parallel_error_that_does_not_change_the_request_flow() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
-    let mut soft = parallel_replacing("SoftGuard", "soft", "soft", &log);
+    let mut soft = parallel(replacing("SoftGuard", "soft", "soft", &log));
     soft.answer = PostCallAnswer::Fail(ProxyHookError::Other("soft".to_owned()));
-    let mut flow = parallel_replacing("FlowGuard", "flow", "flow", &log);
+    let mut flow = parallel(replacing("FlowGuard", "flow", "flow", &log));
     flow.answer = PostCallAnswer::Fail(sensitive_route_error());
     let fakes = [Arc::new(soft), Arc::new(flow)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -249,7 +249,7 @@ async fn post_call_reports_the_first_parallel_error_that_does_not_change_the_req
 async fn post_call_reports_a_parallel_sensitive_route_error_when_it_is_the_only_one() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
-    let mut flow = parallel_replacing("FlowGuard", "flow", "flow", &log);
+    let mut flow = parallel(replacing("FlowGuard", "flow", "flow", &log));
     flow.answer = PostCallAnswer::Fail(sensitive_route_error());
     let fakes = [Arc::new(flow)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -273,7 +273,7 @@ async fn post_call_runs_other_callbacks_only_when_they_override_the_hook() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut overriding = fake("Overrider", None, &log);
-    overriding.overrides = post_call_overrides();
+    overriding.overrides = overrides(Surface::PostCall);
     overriding.answer = PostCallAnswer::Replace(value(r#"{"stage":"overrider"}"#));
     let mut plain = fake("Plain", None, &log);
     plain.answer = PostCallAnswer::Replace(value(r#"{"stage":"plain"}"#));
@@ -299,7 +299,7 @@ async fn post_call_propagates_other_callback_errors() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut failing = fake("FailingLogger", None, &log);
-    failing.overrides = post_call_overrides();
+    failing.overrides = overrides(Surface::PostCall);
     failing.answer = PostCallAnswer::Fail(ProxyHookError::GuardrailRaised {
         message: "blocked".to_owned(),
         guardrail_name: None,
@@ -348,7 +348,7 @@ async fn post_call_gives_guardrails_the_logged_call_type_or_acompletion(
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut unified = fake("UnifiedGuard", Some(guardrail(Some("u"))), &log);
-    unified.overrides = unified_overrides();
+    unified.overrides = overrides(Surface::Unified);
     let fakes = [Arc::new(unified)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();

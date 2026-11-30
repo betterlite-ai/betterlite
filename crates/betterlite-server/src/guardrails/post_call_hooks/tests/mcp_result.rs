@@ -13,17 +13,17 @@ async fn post_mcp_runs_only_unified_guardrails_gated_for_mcp_and_feeds_the_resul
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut first = fake("U1", Some(guardrail(Some("u1"))), &log);
-    first.overrides = unified_overrides();
+    first.overrides = overrides(Surface::Unified);
     let mut second = fake("U2", Some(guardrail(Some("u2"))), &log);
-    second.overrides = unified_overrides();
+    second.overrides = overrides(Surface::Unified);
     let mut native = fake("Native", Some(guardrail(Some("native"))), &log);
-    native.overrides = unified_overrides();
+    native.overrides = overrides(Surface::Unified);
     native.native_lifecycle = true;
     let own = fake("Own", Some(guardrail(Some("own"))), &log);
     let mut refused_knobs = guardrail(Some("refused"));
     refused_knobs.knobs.gate = Gate::Skip;
     let mut refused = fake("Refused", Some(refused_knobs), &log);
-    refused.overrides = unified_overrides();
+    refused.overrides = overrides(Surface::Unified);
     let fakes = [
         Arc::new(first),
         Arc::new(second),
@@ -65,7 +65,7 @@ async fn post_mcp_returns_the_result_without_guardrails_or_a_guardrail_flag() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut logger = fake("Logger", None, &log);
-    logger.overrides = post_call_overrides();
+    logger.overrides = overrides(Surface::PostCall);
     let fakes = [Arc::new(logger)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -82,7 +82,7 @@ async fn post_mcp_returns_the_result_without_guardrails_or_a_guardrail_flag() {
     assert_eq!(content_text(&plain), Some("original"));
     assert!(log.entries().is_empty());
     let mut guard = fake("Unified", Some(guardrail(Some("u"))), &log);
-    guard.overrides = unified_overrides();
+    guard.overrides = overrides(Surface::Unified);
     let guarded = [Arc::new(guard)];
     let flagged = without_hook_flags(&guarded);
     let result = post_mcp_call_hook(
@@ -103,7 +103,7 @@ async fn post_mcp_propagates_guardrail_errors_and_records_the_mcp_hook_type() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut guard = fake("McpGuard", Some(guardrail(Some("mcp"))), &log);
-    guard.overrides = unified_overrides();
+    guard.overrides = overrides(Surface::Unified);
     let fakes = [Arc::new(guard)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -155,7 +155,7 @@ async fn post_mcp_records_a_guardrail_without_a_name_under_its_class() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut guard = fake("NamelessGuard", Some(guardrail(None)), &log);
-    guard.overrides = unified_overrides();
+    guard.overrides = overrides(Surface::Unified);
     let fakes = [Arc::new(guard)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -177,7 +177,7 @@ async fn post_mcp_leaves_the_result_alone_for_an_empty_or_malformed_answer() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut guard = fake("McpGuard", Some(guardrail(Some("mcp"))), &log);
-    guard.overrides = unified_overrides();
+    guard.overrides = overrides(Surface::Unified);
     let fakes = [Arc::new(guard)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();

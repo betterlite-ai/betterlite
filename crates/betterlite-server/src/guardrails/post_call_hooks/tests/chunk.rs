@@ -15,7 +15,7 @@ async fn post_call_streaming_chunk_passes_the_text_so_far_plus_the_chunk_text() 
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("ChunkLogger", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     let fakes = [Arc::new(chunker)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -49,7 +49,7 @@ async fn post_call_streaming_chunk_reads_a_full_message_chunk() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("ChunkLogger", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     let fakes = [Arc::new(chunker)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -77,7 +77,7 @@ async fn post_call_streaming_chunk_leaves_items_without_text_alone() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("ChunkLogger", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     let fakes = [Arc::new(chunker)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -106,7 +106,7 @@ async fn post_call_streaming_chunk_extracts_a2a_text() {
     harness.a2a.set_answer(Ok("a2a-text".to_owned()));
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("ChunkLogger", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     let fakes = [Arc::new(chunker)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -144,10 +144,10 @@ async fn post_call_streaming_chunk_skips_pipeline_gated_guardrails() {
     );
     let log = Arc::clone(&harness.log);
     let mut gated = fake("GatedGuard", Some(guardrail(Some("gated"))), &log);
-    gated.overrides = chunk_overrides();
+    gated.overrides = overrides(Surface::Chunk);
     gated.chunk = ChunkAnswer::Replace(value(r#"{"choices":[{"delta":{"content":"gated"}}]}"#));
     let mut free = fake("FreeGuard", Some(guardrail(Some("free"))), &log);
-    free.overrides = chunk_overrides();
+    free.overrides = overrides(Surface::Chunk);
     free.chunk = ChunkAnswer::Replace(value(r#"{"choices":[{"delta":{"content":"free"}}]}"#));
     let fakes = [Arc::new(gated), Arc::new(free)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -177,7 +177,7 @@ async fn post_call_streaming_chunk_runs_a_guardrail_no_pipeline_gates() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut guard = fake("FreeGuard", Some(guardrail(Some("free"))), &log);
-    guard.overrides = chunk_overrides();
+    guard.overrides = overrides(Surface::Chunk);
     let fakes = [Arc::new(guard)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -207,7 +207,7 @@ async fn post_call_streaming_chunk_leaves_the_gate_to_the_stream_when_the_transl
     );
     let log = Arc::clone(&harness.log);
     let mut gated = fake("GatedGuard", Some(guardrail(Some("gated"))), &log);
-    gated.overrides = chunk_overrides();
+    gated.overrides = overrides(Surface::Chunk);
     let fakes = [Arc::new(gated)];
     let capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
@@ -250,7 +250,7 @@ async fn post_call_streaming_chunk_gates_on_the_model_merge_once_per_chunk() {
         .unwrap();
     assert_eq!(metadata.get("guardrails"), Some(&value(r#"["model-g"]"#)));
     let mut logger = fake("Logger", None, &log);
-    logger.overrides = chunk_overrides();
+    logger.overrides = overrides(Surface::Chunk);
     let loggers = [Arc::new(logger)];
     let logger_capabilities = capabilities(&callbacks(&loggers));
     run_chunk(&services, &logger_capabilities, &data, item.clone(), None)
@@ -269,7 +269,7 @@ async fn post_call_streaming_chunk_keeps_the_chunk_shape_for_an_object_replaceme
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("ObjectGuard", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     chunker.chunk = ChunkAnswer::Replace(value(
         r#"{"choices":[{"delta":{"content":"edited"}}],"_hidden_params":{"p":1}}"#,
     ));
@@ -302,7 +302,7 @@ async fn post_call_streaming_chunk_rejects_a_hidden_params_that_is_not_an_object
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("ObjectGuard", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     chunker.chunk = ChunkAnswer::Replace(value(r#"{"a":1,"_hidden_params":5}"#));
     let fakes = [Arc::new(chunker)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -320,7 +320,7 @@ async fn post_call_streaming_chunk_returns_a_string_replacement_as_text() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("StringGuard", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     chunker.chunk = ChunkAnswer::Replace(JsonValue::String("plain".to_owned()));
     let fakes = [Arc::new(chunker)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -340,7 +340,7 @@ async fn post_call_streaming_chunk_serializes_any_other_replacement_as_json_text
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("NumberGuard", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     chunker.chunk = ChunkAnswer::Replace(value("42"));
     let fakes = [Arc::new(chunker)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -360,7 +360,7 @@ async fn post_call_streaming_chunk_keeps_the_text_for_later_callbacks() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut first = fake("FirstGuard", None, &log);
-    first.overrides = chunk_overrides();
+    first.overrides = overrides(Surface::Chunk);
     first.chunk = ChunkAnswer::Replace(value(r#"{"choices":[{"delta":{"content":"edited"}}]}"#));
     let second = fake("SecondGuard", None, &log);
     let fakes = [Arc::new(first), Arc::new(second)];
@@ -381,7 +381,7 @@ async fn post_call_streaming_chunk_propagates_callback_errors() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("FailingGuard", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     chunker.chunk = ChunkAnswer::Fail(ProxyHookError::Other("chunk-boom".to_owned()));
     let fakes = [Arc::new(chunker)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -399,7 +399,7 @@ async fn post_call_streaming_chunk_returns_early_without_chunk_hooks() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut chunker = fake("ChunkLogger", None, &log);
-    chunker.overrides = chunk_overrides();
+    chunker.overrides = overrides(Surface::Chunk);
     let fakes = [Arc::new(chunker)];
     let capabilities = without_hook_flags(&fakes);
     let services = harness.services();

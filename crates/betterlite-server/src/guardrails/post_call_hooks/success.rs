@@ -238,16 +238,19 @@ async fn run_other_callbacks(
     user_api_key_dict: &UserAPIKeyAuth,
     response: &mut JsonValue,
 ) -> Result<(), ProxyHookError> {
-    for callback in callbacks {
-        if !callback.overrides().post_call.success {
-            continue;
-        }
+    let mut produced = response.clone();
+    for callback in callbacks
+        .iter()
+        .filter(|callback| callback.overrides().post_call.success)
+    {
         let replaced = callback
-            .post_call_success(data, Some(user_api_key_dict), response.clone())
+            .post_call_success(data, Some(user_api_key_dict), produced.clone())
             .await?;
-        if let Some(next) = replaced {
-            *response = next;
-        }
+        let Some(next) = replaced else {
+            continue;
+        };
+        produced = next;
     }
+    *response = produced;
     Ok(())
 }

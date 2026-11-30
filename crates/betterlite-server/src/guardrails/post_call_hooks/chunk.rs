@@ -80,7 +80,8 @@ impl<const ASSEMBLES: bool> BaseTranslation for StreamMarker<ASSEMBLES> {
     where
         G: GuardrailContract + Send + Sync,
     {
-        ready(Ok(response))
+        let unchanged = self.post_call_hook_response(response);
+        ready(Ok(unchanged))
     }
 }
 

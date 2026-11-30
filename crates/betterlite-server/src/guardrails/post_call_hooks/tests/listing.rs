@@ -11,10 +11,10 @@ async fn hidden_by_listing_chains_the_filters_and_hides_what_they_drop() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut first = fake("FirstFilter", None, &log);
-    first.overrides = listing_overrides();
+    first.overrides = overrides(Surface::Listing);
     first.listed = ListedAnswer::Names(names(&["a", "b"]));
     let mut second = fake("SecondFilter", None, &log);
-    second.overrides = listing_overrides();
+    second.overrides = overrides(Surface::Listing);
     second.listed = ListedAnswer::Names(names(&["a"]));
     let fakes = [Arc::new(first), Arc::new(second)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -32,10 +32,10 @@ async fn hidden_by_listing_stops_when_every_name_is_gone() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut first = fake("FirstFilter", None, &log);
-    first.overrides = listing_overrides();
+    first.overrides = overrides(Surface::Listing);
     first.listed = ListedAnswer::Names(Vec::new());
     let mut second = fake("SecondFilter", None, &log);
-    second.overrides = listing_overrides();
+    second.overrides = overrides(Surface::Listing);
     second.listed = ListedAnswer::Names(names(&["a"]));
     let fakes = [Arc::new(first), Arc::new(second)];
     let capabilities = capabilities(&callbacks(&fakes));
@@ -52,7 +52,7 @@ async fn hidden_by_listing_raises_the_500_proxy_exception_for_a_malformed_return
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
     let mut filter = fake("ListFilter", None, &log);
-    filter.overrides = listing_overrides();
+    filter.overrides = overrides(Surface::Listing);
     filter.listed = ListedAnswer::Fail(ProxyHookError::Other("bad".to_owned()));
     let fakes = [Arc::new(filter)];
     let capabilities = capabilities(&callbacks(&fakes));
