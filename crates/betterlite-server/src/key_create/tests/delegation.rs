@@ -134,8 +134,10 @@ async fn budget_window_ceiling() {
 
 #[tokio::test]
 async fn permission_delegation() {
-    let mut harness = Harness::default();
-    harness.caller = caller_with_role(None);
+    let harness = Harness {
+        caller: caller_with_role(None),
+        ..Harness::default()
+    };
     let error = failure(
         harness
             .create(r#"{"permissions": {"mcp_servers": ["m"]}}"#)

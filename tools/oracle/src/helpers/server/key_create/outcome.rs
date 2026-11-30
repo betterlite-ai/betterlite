@@ -172,10 +172,10 @@ pub(super) fn row_of(input: &GenerateKeyInput) -> Row {
 }
 
 pub(super) fn amount_json(value: Option<Decimal>) -> JsonData {
-    let Some(value) = value else {
+    let Some(amount) = value else {
         return JsonData::Null;
     };
-    value
+    amount
         .to_f64()
         .and_then(Number::from_f64)
         .map_or(JsonData::Null, JsonData::Number)

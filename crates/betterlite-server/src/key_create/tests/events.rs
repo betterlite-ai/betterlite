@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
 use tokio_util::task::TaskTracker;
 
-use crate::key_create::effects::{CreateEvents, GeneratedDelivery, SupervisedCreateEvents};
+use crate::key_create::effects::{CreateEvents as _, GeneratedDelivery, SupervisedCreateEvents};
 use crate::key_create::tests::support::{caller_with_role, request};
 use crate::key_events::types::{GeneratedEvent, KeyEventCaller};
 use crate::key_fields::decode::TypedValue;

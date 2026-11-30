@@ -18,7 +18,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use crate::key_create::caller::CreateCaller;
-use crate::key_create::effects::{CreateEvents, GeneratedDelivery, KeyCreateEffects, SoftBudget};
+use crate::key_create::effects::{CreateEvents, KeyCreateEffects, SoftBudget};
 use crate::key_create::error::KeyCreateError;
 use crate::key_create::service::{CreateRun, CreatedKey, create_key};
 use crate::key_create::settings::CreateSettings;
@@ -29,31 +29,31 @@ use crate::key_limit_policy::request::KeyLimitRequest;
 use crate::key_persistence::Row;
 use crate::key_persistence::input::GenerateKeyInput;
 
-pub fn created(result: Result<CreatedKey, KeyCreateError>) -> CreatedKey {
+pub(crate) fn created(result: Result<CreatedKey, KeyCreateError>) -> CreatedKey {
     match result {
         Ok(key) => key,
         Err(error) => panic!("expected a created key, got {error:?}"),
     }
 }
 
-pub fn failure(result: Result<CreatedKey, KeyCreateError>) -> KeyCreateError {
+pub(crate) fn failure(result: Result<CreatedKey, KeyCreateError>) -> KeyCreateError {
     match result {
         Err(error) => error,
         Ok(_) => panic!("expected the create to fail"),
     }
 }
 
-pub fn request(text: &str) -> GenerateKeyRequest {
+pub(crate) fn request(text: &str) -> GenerateKeyRequest {
     let json: JsonData = serde_json::from_str(text).expect("request JSON");
     GenerateKeyRequest::read(&TypedValue { json }).expect("typed request")
 }
 
-pub fn principal() -> Principal {
+pub(crate) fn principal() -> Principal {
     serde_json::from_str(r#"{"principal_type":"human","subject":"caller","auth_method":"api_key"}"#)
         .expect("principal")
 }
 
-pub fn caller_with_role(user_role: Option<UserRole>) -> CreateCaller {
+pub(crate) fn caller_with_role(user_role: Option<UserRole>) -> CreateCaller {
     CreateCaller {
         user_id: Some("caller".to_owned()),
         user_role,
@@ -69,18 +69,18 @@ pub fn caller_with_role(user_role: Option<UserRole>) -> CreateCaller {
     }
 }
 
-pub fn team(text: &str) -> LiteLLMTeamTableCachedObj {
+pub(crate) fn team(text: &str) -> LiteLLMTeamTableCachedObj {
     serde_json::from_str(text).expect("team row")
 }
 
-pub struct RecordedBudget {
+pub(crate) struct RecordedBudget {
     pub soft_budget: Decimal,
     pub model_max_budget: BTreeMap<String, JsonData>,
     pub created_by: Option<String>,
 }
 
 #[derive(Default)]
-pub struct FakeEffects {
+pub(crate) struct FakeEffects {
     pub database: bool,
     pub fail_at: Option<&'static str>,
     pub soft_budget_id: Option<String>,
@@ -94,15 +94,20 @@ pub struct FakeEffects {
 }
 
 impl FakeEffects {
-    pub fn record(&self, step: &'static str) -> Result<(), KeyCreateError> {
-        self.log.lock().expect("log").push(step);
+    pub(crate) fn record(&self, step: &'static str) -> Result<(), KeyCreateError> {
+        self.log
+            .lock()
+            .map_err(|error| KeyCreateError::Internal {
+                message: error.to_string(),
+            })?
+            .push(step);
         if self.fail_at == Some(step) {
             return Err(KeyCreateError::http(500, format!("{step} failed")));
         }
         Ok(())
     }
 
-    pub fn steps(&self) -> Vec<&'static str> {
+    pub(crate) fn steps(&self) -> Vec<&'static str> {
         self.log.lock().expect("log").clone()
     }
 }
@@ -210,12 +215,12 @@ impl KeyCreateEffects for FakeEffects {
 }
 
 #[derive(Default)]
-pub struct FakeEvents {
+pub(crate) struct FakeEvents {
     pub scheduled: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl FakeEvents {
-    pub fn scheduled(&self) -> Vec<(String, Option<String>)> {
+    pub(crate) fn scheduled(&self) -> Vec<(String, Option<String>)> {
         self.scheduled.lock().expect("scheduled").clone()
     }
 }
@@ -243,20 +248,7 @@ impl CreateEvents for FakeEvents {
     }
 }
 
-pub struct Delivery;
-
-#[async_trait]
-impl GeneratedDelivery for Delivery {
-    async fn deliver(
-        self: std::sync::Arc<Self>,
-        _event: GeneratedEvent,
-        _caller: KeyEventCaller,
-        _changed_by: Option<String>,
-    ) {
-    }
-}
-
-pub struct Harness {
+pub(crate) struct Harness {
     pub effects: FakeEffects,
     pub events: FakeEvents,
     pub caller: CreateCaller,
@@ -302,7 +294,7 @@ impl Default for Harness {
 }
 
 impl Harness {
-    pub fn run(&self) -> CreateRun<'_> {
+    pub(crate) fn run(&self) -> CreateRun<'_> {
         CreateRun {
             settings: CreateSettings {
                 defaults: Some(&self.defaults),
@@ -327,11 +319,11 @@ impl Harness {
         }
     }
 
-    pub async fn create(&self, text: &str) -> Result<CreatedKey, KeyCreateError> {
+    pub(crate) async fn create(&self, text: &str) -> Result<CreatedKey, KeyCreateError> {
         create_key(&self.run(), request(text)).await
     }
 
-    pub fn input(&self) -> GenerateKeyInput {
+    pub(crate) fn input(&self) -> GenerateKeyInput {
         self.effects
             .inputs
             .lock()

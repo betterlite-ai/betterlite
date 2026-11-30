@@ -31,8 +31,10 @@ fn every_default() -> DefaultKeyGenerateParams {
 
 #[tokio::test]
 async fn configured_defaults() {
-    let mut harness = Harness::default();
-    harness.defaults = every_default();
+    let harness = Harness {
+        defaults: every_default(),
+        ..Harness::default()
+    };
     let key = created(harness.create("{}").await);
     let input = harness.input();
     assert_eq!(input.created_by.as_deref(), Some("caller"));
@@ -63,8 +65,10 @@ async fn configured_defaults() {
 
 #[tokio::test]
 async fn explicit_values_beat_defaults() {
-    let mut harness = Harness::default();
-    harness.defaults = every_default();
+    let harness = Harness {
+        defaults: every_default(),
+        ..Harness::default()
+    };
     created(
         harness
             .create(
@@ -92,10 +96,12 @@ async fn explicit_values_beat_defaults() {
 
 #[tokio::test]
 async fn empty_models_default() {
-    let mut harness = Harness::default();
-    harness.defaults = DefaultKeyGenerateParams {
-        models: Some(vec![JsonData::String("default-model".to_owned())]),
-        ..defaults()
+    let harness = Harness {
+        defaults: DefaultKeyGenerateParams {
+            models: Some(vec![JsonData::String("default-model".to_owned())]),
+            ..defaults()
+        },
+        ..Harness::default()
     };
     created(harness.create(r#"{"models": []}"#).await);
     assert_eq!(harness.input().models, vec!["default-model".to_owned()]);
@@ -103,13 +109,15 @@ async fn empty_models_default() {
 
 #[tokio::test]
 async fn empty_metadata_default() {
-    let mut harness = Harness::default();
-    harness.defaults = DefaultKeyGenerateParams {
-        metadata: Some(BTreeMap::from([(
-            "default-key".to_owned(),
-            JsonData::String("default-value".to_owned()),
-        )])),
-        ..defaults()
+    let harness = Harness {
+        defaults: DefaultKeyGenerateParams {
+            metadata: Some(BTreeMap::from([(
+                "default-key".to_owned(),
+                JsonData::String("default-value".to_owned()),
+            )])),
+            ..defaults()
+        },
+        ..Harness::default()
     };
     created(harness.create(r#"{"metadata": {}}"#).await);
     let input = harness.input();
@@ -122,10 +130,12 @@ async fn empty_metadata_default() {
 
 #[tokio::test]
 async fn explicit_null_budget_duration() {
-    let mut harness = Harness::default();
-    harness.defaults = DefaultKeyGenerateParams {
-        budget_duration: Some("1d".to_owned()),
-        ..defaults()
+    let harness = Harness {
+        defaults: DefaultKeyGenerateParams {
+            budget_duration: Some("1d".to_owned()),
+            ..defaults()
+        },
+        ..Harness::default()
     };
     created(harness.create(r#"{"budget_duration": null}"#).await);
     created(harness.create("{}").await);
@@ -136,10 +146,12 @@ async fn explicit_null_budget_duration() {
 
 #[tokio::test]
 async fn upperbound_after_defaults() {
-    let mut harness = Harness::default();
-    harness.defaults = DefaultKeyGenerateParams {
-        max_budget: Some(Decimal::new(5, 0)),
-        ..defaults()
+    let mut harness = Harness {
+        defaults: DefaultKeyGenerateParams {
+            max_budget: Some(Decimal::new(5, 0)),
+            ..defaults()
+        },
+        ..Harness::default()
     };
     harness.upperbounds.max_budget = Some(Decimal::new(2, 0));
     created(harness.create("{}").await);

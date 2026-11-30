@@ -15,8 +15,10 @@ fn error_detail(message: &str) -> JsonData {
 
 #[tokio::test]
 async fn validation_order() {
-    let mut harness = Harness::default();
-    harness.caller = caller_with_role(None);
+    let harness = Harness {
+        caller: caller_with_role(None),
+        ..Harness::default()
+    };
     let error = failure(
         harness
             .create(r#"{"budget_duration": "not-a-duration", "throttle_on_budget_exceeded": true}"#)
@@ -24,7 +26,24 @@ async fn validation_order() {
     );
     match &error {
         KeyCreateError::Guard(ManagementGuardError::BudgetDuration { .. }) => {}
-        other => panic!("expected the duration guard first, got {other:?}"),
+        other @ KeyCreateError::Access(_)
+        | other @ KeyCreateError::Guard(_)
+        | other @ KeyCreateError::Limits(_)
+        | other @ KeyCreateError::Delegation(_)
+        | other @ KeyCreateError::Estimate(_)
+        | other @ KeyCreateError::Budget(_)
+        | other @ KeyCreateError::Policy(_)
+        | other @ KeyCreateError::Permission(_)
+        | other @ KeyCreateError::Alias(_)
+        | other @ KeyCreateError::AliasUniqueness(_)
+        | other @ KeyCreateError::Persistence(_)
+        | other @ KeyCreateError::Decode(_)
+        | other @ KeyCreateError::Http { .. }
+        | other @ KeyCreateError::Internal { .. }
+        | other @ KeyCreateError::WrongType { .. }
+        | other @ KeyCreateError::MissingBudgetId => {
+            panic!("expected the duration guard first, got {other:?}")
+        }
     }
     harness.effects.log.lock().expect("log").clear();
     let throttle_error = failure(
@@ -123,8 +142,10 @@ async fn tags_moved_once() {
 
 #[tokio::test]
 async fn preset_rechecked() {
-    let mut harness = Harness::default();
-    harness.caller = caller_with_role(None);
+    let harness = Harness {
+        caller: caller_with_role(None),
+        ..Harness::default()
+    };
     created(harness.create(r#"{"key_type": "llm_api"}"#).await);
     let input = harness.input();
     assert_eq!(input.key_type.as_deref(), Some("llm_api"));
@@ -139,11 +160,11 @@ async fn preset_rechecked() {
 async fn custom_policy_before_writes() {
     let mut harness = Harness::default();
     harness.effects.fail_at = Some("custom_policy");
-    let _ = failure(
+    drop(failure(
         harness
             .create(r#"{"soft_budget": 5, "key_alias": "before-writes"}"#)
             .await,
-    );
+    ));
     assert_eq!(
         harness.effects.steps(),
         vec![
@@ -185,11 +206,13 @@ async fn guardrail_opt_out() {
         error_detail("Only proxy admins can set `disable_global_guardrails` on a key.")
     );
 
-    let mut admin = Harness::default();
-    admin.principal = serde_json::from_str(
-        r#"{"principal_type":"human","subject":"caller","auth_method":"api_key","roles":["platform_admin"]}"#,
-    )
-    .expect("an admin principal");
+    let admin = Harness {
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"caller","auth_method":"api_key","roles":["platform_admin"]}"#,
+        )
+        .expect("an admin principal"),
+        ..Harness::default()
+    };
     created(admin.create(r#"{"disable_global_guardrails": true}"#).await);
 }
 

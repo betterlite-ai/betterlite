@@ -133,8 +133,7 @@ impl KeyCreateEffects for Fixture {
         &self,
         fields: &mut BTreeMap<String, JsonData>,
     ) -> Result<(), KeyCreateError> {
-        let value = fields.get("object_permission").cloned();
-        let Some(value) = value else {
+        let Some(value) = fields.get("object_permission").cloned() else {
             return Ok(());
         };
         let JsonData::Object(permission) = value else {
@@ -153,11 +152,11 @@ impl KeyCreateEffects for Fixture {
     }
 
     async fn unique_alias(&self, alias: Option<&str>) -> Result<(), KeyCreateError> {
-        let Some(alias) = alias else {
+        let Some(found) = alias else {
             return Ok(());
         };
         let mut fields = BTreeMap::new();
-        fields.insert("key_alias".to_owned(), JsonData::String(alias.to_owned()));
+        fields.insert("key_alias".to_owned(), JsonData::String(found.to_owned()));
         self.record("alias_lookup", JsonData::Object(fields));
         Ok(())
     }

@@ -29,7 +29,7 @@ fn organization(organization_id: &str) -> OrganizationTable {
 async fn soft_budget_first() {
     let mut harness = Harness::default();
     harness.effects.fail_at = Some("set_object_permission");
-    let _ = failure(harness.create(r#"{"soft_budget": 5}"#).await);
+    drop(failure(harness.create(r#"{"soft_budget": 5}"#).await));
     assert_eq!(harness.effects.budgets.lock().expect("budgets").len(), 1);
     assert!(harness.effects.inputs.lock().expect("inputs").is_empty());
     assert_eq!(
@@ -64,13 +64,15 @@ async fn budget_tier_schedule() {
         key.soft_budget.map(|amount| amount.0),
         Some(Decimal::new(5, 0))
     );
-    let budgets = harness.effects.budgets.lock().expect("budgets");
-    assert_eq!(budgets[0].soft_budget, Decimal::new(5, 0));
-    assert_eq!(
-        budgets[0].model_max_budget.get("m"),
-        Some(&JsonData::Number(serde_json::Number::from(2_i64)))
-    );
-    assert_eq!(budgets[0].created_by.as_deref(), Some("caller"));
+    {
+        let budgets = harness.effects.budgets.lock().expect("budgets");
+        assert_eq!(budgets[0].soft_budget, Decimal::new(5, 0));
+        assert_eq!(
+            budgets[0].model_max_budget.get("m"),
+            Some(&JsonData::Number(serde_json::Number::from(2_i64)))
+        );
+        assert_eq!(budgets[0].created_by.as_deref(), Some("caller"));
+    }
 
     let requested = Harness::default();
     created(requested.create(r#"{"budget_id": "tier-1"}"#).await);
@@ -165,8 +167,10 @@ async fn caller_object_grants() {
 
 #[tokio::test]
 async fn organization_membership() {
-    let mut harness = Harness::default();
-    harness.caller = caller_with_role(None);
+    let harness = Harness {
+        caller: caller_with_role(None),
+        ..Harness::default()
+    };
     *harness.effects.organization.lock().expect("organization") = Some(organization("org-1"));
     created(harness.create(r#"{"organization_id": "org-1"}"#).await);
     let steps = harness.effects.steps();
@@ -188,8 +192,10 @@ async fn organization_membership() {
 
 #[tokio::test]
 async fn organization_inheritance_and_admin_skip_membership() {
-    let mut inherited_harness = Harness::default();
-    inherited_harness.caller = caller_with_role(None);
+    let mut inherited_harness = Harness {
+        caller: caller_with_role(None),
+        ..Harness::default()
+    };
     inherited_harness.team = Some(team(r#"{"team_id": "team-y", "organization_id": "org-1"}"#));
     *inherited_harness
         .effects
@@ -268,8 +274,10 @@ async fn response_key_and_hash() {
 
 #[tokio::test]
 async fn generated_hook_scheduled() {
-    let mut harness = Harness::default();
-    harness.changed_by = Some("dashboard-user".to_owned());
+    let harness = Harness {
+        changed_by: Some("dashboard-user".to_owned()),
+        ..Harness::default()
+    };
     created(harness.create(r#"{"key_alias": "hook-alias"}"#).await);
     assert_eq!(
         harness.events.scheduled(),

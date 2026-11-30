@@ -64,7 +64,7 @@ async fn postgres_pinned_rows() {
         .budget_row(&budget_id)
         .await
         .expect("the budget row");
-    assert_eq!(number(row.get("soft_budget")), 5.0_f64);
+    assert_eq!(number(row.get("soft_budget")).to_bits(), 5.0_f64.to_bits());
     assert_eq!(
         row.get("created_by"),
         Some(&JsonData::String("caller".to_owned()))
