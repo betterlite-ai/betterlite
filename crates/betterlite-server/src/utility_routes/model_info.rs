@@ -1,26 +1,52 @@
 use std::sync::Arc;
 
+use axum::Json;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use betterlite_models::decisions::Json;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_models::decisions::Json as JsonValue;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
+use betterlite_models::model_metadata_resolution::hf_config::{
+    HF_CONFIG_BASE_URL, HfConfigClient, NoHfConfig,
+};
+use betterlite_models::model_metadata_resolution::names::name_normalizers;
 use betterlite_models::model_metadata_resolution::{
     MetadataEnvironment, MetadataRequest, get_model_info_helper,
 };
 use betterlite_models::provider_metadata_factory::selection::{MetadataQuery, get_provider_info};
 use indexmap::IndexMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::UtilityRouteError;
+use super::decode;
+use super::error_response;
 use super::metadata::MetadataState;
 use super::supported_params::supported_openai_params;
 use crate::state::ServerState;
+
+#[derive(Deserialize)]
+pub(super) struct ModelInfoQuery {
+    model: String,
+    #[serde(default)]
+    custom_llm_provider: Option<String>,
+}
 
 #[derive(Serialize)]
 pub(super) struct ModelInfoResponse {
     pub model: String,
     pub custom_llm_provider: String,
-    pub model_info: Json,
+    pub model_info: JsonValue,
+}
+
+pub(super) async fn model_info_route(
+    State(state): State<Arc<ServerState>>,
+    Query(query): Query<ModelInfoQuery>,
+) -> Response {
+    match lookup(&state, &query.model, query.custom_llm_provider.as_deref()).await {
+        Ok(answer) => Json(answer).into_response(),
+        Err(error) => error_response(error),
+    }
 }
 
 // LiteLLM's model_info_lookup: litellm.get_model_info, then the raw cost map entry merged over it
@@ -43,72 +69,74 @@ pub(super) async fn lookup(
         vertex: &metadata.cost_map.vertex,
         generalizations: &metadata.catalog.generalizations,
         resolution: &resolution,
-        normalizers: metadata.normalizers(),
+        normalizers: name_normalizers(),
     };
-    let mut keys = ModelCostKeys::default();
+    let client = HfConfigClient {
+        client: NoHfConfig,
+        base_url: HF_CONFIG_BASE_URL.to_owned(),
+    };
     let raw = get_model_info_helper(
         &request,
         &environment,
-        &mut keys,
+        &mut ModelCostKeys::default(),
         &NoDynamicMetadata,
-        &metadata.hf_client(),
+        &client,
     )
     .await
     .map_err(|_error| not_in_map(model, custom_llm_provider))?;
-    let mut typed: IndexMap<String, Json> = parse_object(raw.get())?;
+    let mut typed: IndexMap<String, JsonValue> = decode(&raw)?;
     let catalog = metadata.fireworks_catalog(custom_llm_provider, model);
-    if let Some(overlay) = get_provider_info(
-        model,
-        custom_llm_provider,
-        MetadataQuery {
-            catalog: &catalog,
-            generation: 0,
-        },
-    ) {
-        let value = serde_json::to_value(&overlay)
-            .map_err(|error| UtilityRouteError::internal(error.to_string()))?;
-        let fields: IndexMap<String, Json> = serde_json::from_value(value)
-            .map_err(|error| UtilityRouteError::internal(error.to_string()))?;
+    let query = MetadataQuery {
+        catalog: &catalog,
+        generation: 0,
+    };
+    if let Some(overlay) = get_provider_info(model, custom_llm_provider, query) {
+        let fields: IndexMap<String, JsonValue> = decode(&overlay)?;
         typed.extend(fields);
     }
     let supported = supported_openai_params(&metadata, model, custom_llm_provider);
-    let supported_json = supported.map_or(Json::Null, |names| {
-        Json::List(names.into_iter().map(Json::Text).collect())
+    let listed = supported.map_or(JsonValue::Null, |names| {
+        JsonValue::List(names.into_iter().map(JsonValue::Text).collect())
     });
-    typed.insert("supported_openai_params".to_owned(), supported_json);
-    let key = match typed.get("key") {
-        Some(Json::Text(key)) => key.clone(),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => return Err(not_in_map(model, custom_llm_provider)),
-    };
-    let provider = match typed.get("litellm_provider") {
-        Some(Json::Text(provider)) => provider.clone(),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => return Err(not_in_map(model, custom_llm_provider)),
-    };
-    let Some(entry) = metadata.cost_map.entries.get(&key) else {
-        return Err(not_in_map(model, custom_llm_provider));
-    };
-    let entry_fields = parse_object(entry.get())?;
+    typed.insert(String::from("supported_openai_params"), listed);
+    let key = text_field(&typed, "key").ok_or_else(|| not_in_map(model, custom_llm_provider))?;
+    let provider = text_field(&typed, "litellm_provider")
+        .ok_or_else(|| not_in_map(model, custom_llm_provider))?;
+    let entry = metadata
+        .cost_map
+        .entries
+        .get(&key)
+        .ok_or_else(|| not_in_map(model, custom_llm_provider))?;
+    let entry_fields: IndexMap<String, JsonValue> = decode(entry)?;
     typed.extend(entry_fields);
     Ok(ModelInfoResponse {
         model: model.to_owned(),
         custom_llm_provider: provider,
-        model_info: Json::Object(typed),
+        model_info: JsonValue::Object(typed),
     })
 }
 
-fn parse_object(text: &str) -> Result<IndexMap<String, Json>, UtilityRouteError> {
-    serde_json::from_str(text).map_err(|error| UtilityRouteError::internal(error.to_string()))
+fn text_field(fields: &IndexMap<String, JsonValue>, name: &str) -> Option<String> {
+    match fields.get(name) {
+        Some(JsonValue::Text(text)) => Some(text.clone()),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::List(_)
+            | JsonValue::Object(_),
+        )
+        | None => None,
+    }
 }
 
 // LiteLLM's 404 detail renders an absent custom_llm_provider as Python's None
 fn not_in_map(model: &str, custom_llm_provider: Option<&str>) -> UtilityRouteError {
-    UtilityRouteError::nested(
-        StatusCode::NOT_FOUND,
-        format!(
+    UtilityRouteError::Nested {
+        status: StatusCode::NOT_FOUND,
+        message: format!(
             "model={model}, custom_llm_provider={} is not in the model cost map",
             custom_llm_provider.unwrap_or("None")
         ),
-    )
+    }
 }

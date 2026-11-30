@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use axum::Json;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_models::entry::ModelFields;
 use betterlite_models::identity::declared::authenticating_provider;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -10,7 +13,7 @@ use betterlite_models::model_catalog_keys::{
     EntryProvider, ModelCostKeys, PotentialModelNames, check_provider_match,
 };
 use betterlite_models::model_metadata_resolution::names::{
-    PotentialNamesInput, potential_model_names,
+    PotentialNamesInput, name_normalizers, potential_model_names,
 };
 use betterlite_models::params::CallType;
 use betterlite_models::params::capabilities::{
@@ -23,12 +26,37 @@ use betterlite_models::resolution::{
 use betterlite_openai::openai_base_config::{CatalogCapabilities, ModelFamily, model_family};
 use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::UtilityRouteError;
-use super::deployment_pick::resolve_group;
+use super::error_response;
 use super::metadata::MetadataState;
+use super::token_count::resolve_group;
 use crate::state::ServerState;
+
+#[derive(Deserialize)]
+pub(super) struct SupportedParamsQuery {
+    model: String,
+}
+
+#[derive(Serialize)]
+struct SupportedParamsBody {
+    supported_openai_params: Option<Vec<String>>,
+}
+
+pub(super) async fn supported_openai_params_route(
+    State(state): State<Arc<ServerState>>,
+    Query(query): Query<SupportedParamsQuery>,
+) -> Response {
+    match lookup(&state, &query.model) {
+        Ok(params) => Json(SupportedParamsBody {
+            supported_openai_params: params,
+        })
+        .into_response(),
+        Err(error) => error_response(error),
+    }
+}
 
 // LiteLLM's supported_openai_params route: the group's first litellm model, then B175's lookup
 pub(super) fn lookup(
@@ -75,10 +103,10 @@ pub(super) fn lookup(
 }
 
 fn could_not_map(model: &str) -> UtilityRouteError {
-    UtilityRouteError::nested(
-        StatusCode::BAD_REQUEST,
-        format!("Could not map model={model}"),
-    )
+    UtilityRouteError::Nested {
+        status: StatusCode::BAD_REQUEST,
+        message: format!("Could not map model={model}"),
+    }
 }
 
 // B175's get_supported_openai_params for the provider a caller names
@@ -152,12 +180,11 @@ fn openai_capabilities(
     if listed.is_catalog_model(model) {
         capabilities.insert(OpenAiCapability::CatalogModel);
     }
-    let effective = provider.unwrap_or("openai");
     let names = potential_model_names(&PotentialNamesInput {
         model,
-        custom_llm_provider: Some(effective),
+        custom_llm_provider: Some(provider.unwrap_or("openai")),
         resolution,
-        normalizers: metadata.normalizers(),
+        normalizers: name_normalizers(),
     });
     let (matched, bare) = capability_entries(
         &metadata.cost_map.entries,
@@ -200,17 +227,17 @@ fn entry_capabilities(
     if matched_parallel.or(bare_parallel) == Some(true) {
         capabilities.insert(OpenAiCapability::ParallelToolCalls);
     }
-    let matched_none_effort =
+    let matched_none =
         matched.and_then(|fields| fields.capabilities.reasoning.supports_none_reasoning_effort);
-    let bare_none_effort =
+    let bare_none =
         bare.and_then(|fields| fields.capabilities.reasoning.supports_none_reasoning_effort);
-    if matched_none_effort.or(bare_none_effort) == Some(true) {
+    if matched_none.or(bare_none) == Some(true) {
         capabilities.insert(OpenAiCapability::NoneReasoningEffort);
     }
     capabilities
 }
 
-// The exact-entry ladder _get_model_info_helper walks, and the bare twin it falls back to
+// the exact-entry ladder _get_model_info_helper walks, and the bare twin it falls back to
 fn capability_entries(
     entries: &IndexMap<String, Box<RawValue>>,
     model: &str,
@@ -218,7 +245,15 @@ fn capability_entries(
     provider: Option<&str>,
 ) -> (Option<ModelFields>, Option<ModelFields>) {
     let mut keys = ModelCostKeys::default();
-    let matched = candidates(model, names).into_iter().find_map(|candidate| {
+    let ladder = [
+        &names.combined_model_name,
+        model,
+        &names.split_model,
+        &names.combined_stripped_model_name,
+        &names.stripped_model_name,
+        &names.provider_prefixed_model_name,
+    ];
+    let matched = ladder.into_iter().find_map(|candidate| {
         let key = keys.get_model_cost_key(entries, candidate)?;
         let raw = entries.get(&key)?;
         if !provider_matches(raw, provider) {
@@ -232,17 +267,6 @@ fn capability_entries(
         .and_then(|raw| ModelFields::parse(raw).ok())
         .map(|parsed| parsed.0);
     (matched, bare)
-}
-
-fn candidates<'names>(model: &'names str, names: &'names PotentialModelNames) -> [&'names str; 6] {
-    [
-        &names.combined_model_name,
-        model,
-        &names.split_model,
-        &names.combined_stripped_model_name,
-        &names.stripped_model_name,
-        &names.provider_prefixed_model_name,
-    ]
 }
 
 // LiteLLM's provider check treats a missing or null litellm_provider as a wildcard

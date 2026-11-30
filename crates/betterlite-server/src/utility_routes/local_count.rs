@@ -1,22 +1,16 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Instant;
 
 use async_trait::async_trait;
-use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
 use betterlite_context::local_ttl_cache::CacheError;
 use betterlite_http::hub_oauth::clock::{HubClock, SystemHubClock};
 use betterlite_http::hub_token::{HubTokenFileReader, HubTokenResolver, TokioHubTokenFileReader};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_prompts::media_fetch::fetcher::Fetcher;
+use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
-use betterlite_tokenizer::count::messages::{count_extra, count_messages, message_params};
-use betterlite_tokenizer::count::request::{Message, MessageContent, SelectedTokenizer};
+use betterlite_tokenizer::count::request::{SelectedTokenizer, TextInput, TokenRequest};
 use betterlite_tokenizer::count::settings::Settings as CountSettings;
 use betterlite_tokenizer::count::text::{Counted, Texter};
 use betterlite_tokenizer::engine::Engine;
@@ -27,15 +21,14 @@ use betterlite_tokenizer::engine::limits::{
     BlockingCounter, BuildJob, ConvertJob, CountJob, CountingService,
 };
 use betterlite_tokenizer::engine::selection::{SelectionError, Selector, TokenizerType};
-use betterlite_tokenizer::media::count::count_token_media;
-use betterlite_tokenizer::media::settings::Settings as MediaSettings;
-use betterlite_tokenizer::media::wire::TokenMedia;
+use betterlite_tokenizer::media::error::MediaError;
 use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
-use indexmap::IndexMap;
-use serde_json::value::RawValue;
+use tokio::time::Instant;
 
 use super::TokenCountRequest;
 use super::UtilityRouteError;
+use super::internal;
+use super::local_content::{media_total, prepared_messages, used_tools};
 use crate::state::ServerState;
 
 const OPENAI_TOKENIZER: &str = "openai_tokenizer";
@@ -48,13 +41,15 @@ pub struct LocalCount {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum LocalCountError {
+pub(super) enum LocalCountError {
+    #[error(transparent)]
+    Route(#[from] UtilityRouteError),
     #[error(transparent)]
     Count(#[from] CountError),
     #[error(transparent)]
     Selection(#[from] SelectionError),
     #[error(transparent)]
-    Media(#[from] betterlite_tokenizer::media::error::MediaError),
+    Media(#[from] MediaError),
     #[error("the image fetcher could not be built: {source}")]
     Fetch {
         #[source]
@@ -66,14 +61,16 @@ enum LocalCountError {
     Overflow,
 }
 
-impl From<EngineError> for LocalCountError {
-    fn from(error: EngineError) -> Self {
-        Self::Count(CountError::Engine(error))
+impl LocalCountError {
+    fn into_route(self) -> UtilityRouteError {
+        match self {
+            Self::Route(error) => error,
+            other => internal(&other),
+        }
     }
 }
 
-// litellm.token_counter over the same tokenizer chain _select_tokenizer builds, because the proxy
-// reports which tokenizer answered and sizes image parts through the media counter
+// litellm.token_counter over B195's selection and B196's counter, because the proxy reports which tokenizer answered
 pub async fn count_local(
     state: &ServerState,
     model: &str,
@@ -81,7 +78,18 @@ pub async fn count_local(
 ) -> Result<LocalCount, UtilityRouteError> {
     count(state, model, request)
         .await
-        .map_err(|error| UtilityRouteError::internal(error.to_string()))
+        .map_err(LocalCountError::into_route)
+}
+
+struct Prepared<'scope> {
+    config: &'scope Config,
+    client: Arc<ProxiedClient>,
+    service: Arc<CountingService>,
+    counter: Counter,
+    selected: SelectedTokenizer,
+    counted: Counted,
+    tokenizer_type: &'static str,
+    max_exact_chars: NonZeroUsize,
 }
 
 async fn count(
@@ -89,154 +97,117 @@ async fn count(
     model: &str,
     request: &TokenCountRequest,
 ) -> Result<LocalCount, LocalCountError> {
-    let config = &state.config;
     let catalog = Arc::clone(&state.executor.bundled_catalog);
-    let client = Arc::new(state.shared.client.clone());
+    let prepared = prepare(&state.config, &state.shared.client, &catalog, model).await?;
+    let (messages, media) = prepared_messages(request)?;
+    let text = request
+        .prompt
+        .as_ref()
+        .map(|prompt| TextInput::One(prompt.clone()));
+    let tools = used_tools(request, messages.is_some());
+    let token_request = TokenRequest {
+        model,
+        custom_tokenizer: Some(&prepared.selected),
+        text: text.as_ref(),
+        messages: messages.as_deref(),
+        count_response_tokens: Some(false),
+        tools: tools.as_deref(),
+        tool_choice: None,
+    };
+    let texter = Texter {
+        counter: prepared.service.as_ref(),
+        counted: &prepared.counted,
+        max_exact_chars: prepared.max_exact_chars,
+    };
+    let total = prepared.counter.count(&token_request).await?;
+    let total_tokens =
+        media_total(&texter, prepared.config, &prepared.client, media, total).await?;
+    Ok(LocalCount {
+        total_tokens,
+        tokenizer_type: prepared.tokenizer_type,
+    })
+}
+
+async fn prepare<'scope>(
+    config: &'scope Config,
+    client: &ProxiedClient,
+    catalog: &Arc<ModelCatalog>,
+    model: &str,
+) -> Result<Prepared<'scope>, LocalCountError> {
     let settings = CountSettings::from_config(&config.sections.token_counting);
-    let limits = settings.encode_limits()?;
-    let facility: Arc<dyn BlockingCounter> = Arc::new(InlineCounter);
     let service = Arc::new(CountingService::new(
         TOKEN_COUNT_CONCURRENCY,
-        facility,
-        limits,
+        Arc::new(InlineCounter),
+        settings.encode_limits()?,
     ));
-    let selector = Arc::new(Selector::new(
-        Arc::new(TiktokenFetcher::new(
-            Arc::clone(&client),
-            None,
-            Arc::clone(&service),
-        )),
-        hub_downloader(config, &client),
-        Arc::clone(&catalog),
-        Arc::clone(&service),
-        false,
-    ));
-    let (engine, kind) = selector.select(model, None).await?;
+    let owned_client = Arc::new(client.clone());
+    let tokenizer = tokenizer_selector(config, &owned_client, catalog, &service);
+    let (engine, kind) = tokenizer.select(model, None).await?;
     let tokenizer_type = match kind {
         TokenizerType::OpenAi => OPENAI_TOKENIZER,
         TokenizerType::HuggingFace => HUGGINGFACE_TOKENIZER,
     };
-    let counted = match SelectedTokenizer::from_selection(engine, kind) {
-        SelectedTokenizer::OpenAi => Counted {
-            engine: selector
-                .encoding(openai_tokenizer_encoding_name(model, &catalog))
-                .await?,
-            chunks: Some(settings.chunk_chars),
-        },
-        SelectedTokenizer::HuggingFace(engine) => Counted {
-            engine,
-            chunks: None,
-        },
-    };
-    let texter = Texter {
-        counter: service.as_ref(),
-        counted: &counted,
-        max_exact_chars: settings.max_exact_chars,
-    };
-    let total_tokens = match (&request.messages, &request.prompt) {
-        (Some(_), Some(_)) => return Err(LocalCountError::Count(CountError::TextAndMessages)),
-        (Some(messages), None) => {
-            count_messages_with_media(config, &client, &texter, &catalog, model, messages, request)
-                .await?
-        }
-        (None, Some(prompt)) => texter.count(prompt).await?,
-        (None, None) => return Err(LocalCountError::Count(CountError::MissingInput)),
-    };
-    Ok(LocalCount {
-        total_tokens,
+    let selected = SelectedTokenizer::from_selection(engine, kind);
+    let counted =
+        counted_engine(&tokenizer, &selected, model, catalog, settings.chunk_chars).await?;
+    let counter = Counter::new(
+        tokenizer,
+        Arc::clone(&service),
+        Arc::clone(catalog),
+        settings,
+    );
+    Ok(Prepared {
+        config,
+        client: owned_client,
+        service,
+        counter,
+        selected,
+        counted,
         tokenizer_type,
+        max_exact_chars: settings.max_exact_chars,
     })
 }
 
-async fn count_messages_with_media(
+// B195 selection hands OpenAi models no engine: LiteLLM re-derives their encoding from the model name
+async fn counted_engine(
+    tokenizer: &Arc<Selector>,
+    selected: &SelectedTokenizer,
+    model: &str,
+    catalog: &Arc<ModelCatalog>,
+    chunk_chars: NonZeroUsize,
+) -> Result<Counted, LocalCountError> {
+    match selected {
+        SelectedTokenizer::OpenAi => {
+            let encoding = openai_tokenizer_encoding_name(model, catalog);
+            Ok(Counted {
+                engine: tokenizer.encoding(encoding).await?,
+                chunks: Some(chunk_chars),
+            })
+        }
+        SelectedTokenizer::HuggingFace(engine) => Ok(Counted {
+            engine: engine.clone(),
+            chunks: None,
+        }),
+    }
+}
+
+fn tokenizer_selector(
     config: &Config,
     client: &Arc<ProxiedClient>,
-    texter: &Texter<'_>,
     catalog: &Arc<ModelCatalog>,
-    model: &str,
-    messages: &[JsonObject],
-    request: &TokenCountRequest,
-) -> Result<usize, LocalCountError> {
-    let mut decoded: Vec<Message> = serde_json::from_value(serde_json::to_value(messages)?)?;
-    let mut media: Vec<Vec<Box<RawValue>>> = Vec::new();
-    for (message, raw) in decoded.iter_mut().zip(messages) {
-        let Some(Json::List(items)) = raw.get("content") else {
-            continue;
-        };
-        media.push(raw_items(items)?);
-        message.content = Some(MessageContent::Text(String::new()));
-    }
-    if let Some(system) = &request.system
-        && let Some(message) = system_message(system)?
-    {
-        if let Json::List(items) = system {
-            media.push(raw_items(items)?);
-        }
-        decoded.insert(0, message);
-    }
-    let params = message_params(model, catalog);
-    let mut total = count_messages(texter, params, &decoded).await?;
-    if !media.is_empty() {
-        let fetcher = fetcher(config, client)?;
-        let media_settings = MediaSettings::default();
-        for items in media {
-            if items.is_empty() {
-                continue;
-            }
-            let counted = count_token_media(
-                texter,
-                &TokenMedia { content: items },
-                &media_settings,
-                &fetcher,
-            )
-            .await?;
-            let tokens =
-                usize::try_from(counted.tokens).map_err(|_conversion| LocalCountError::Overflow)?;
-            total = total.checked_add(tokens).ok_or(LocalCountError::Overflow)?;
-        }
-    }
-    let tools: Option<Vec<Json>> = request
-        .tools
-        .as_ref()
-        .map(|items| items.iter().cloned().map(Json::Object).collect());
-    let includes_system = decoded.iter().any(|message| message.role == "system");
-    total = total
-        .checked_add(count_extra(texter, tools.as_deref(), None, includes_system).await?)
-        .ok_or(LocalCountError::Overflow)?;
-    Ok(total)
-}
-
-// LiteLLM's `_system_message`: only a non-empty string or list becomes a system message
-fn system_message(system: &Json) -> Result<Option<Message>, serde_json::Error> {
-    let content = match system {
-        Json::Text(text) => MessageContent::Text(text.clone()),
-        Json::List(items) => {
-            let mut parts = Vec::with_capacity(items.len());
-            for item in items {
-                parts.push(serde_json::from_value(serde_json::to_value(item)?)?);
-            }
-            MessageContent::Parts(parts)
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Object(_) => return Ok(None),
-    };
-    Ok(Some(Message {
-        role: String::from("system"),
-        content: Some(content),
-        name: None,
-        tool_calls: None,
-        function_call: None,
-        tool_call_id: None,
-        reasoning_content: None,
-        search_results: None,
-        passthrough: IndexMap::new(),
-    }))
-}
-
-fn raw_items(items: &[Json]) -> Result<Vec<Box<RawValue>>, serde_json::Error> {
-    items
-        .iter()
-        .map(|item| RawValue::from_string(serde_json::to_string(item)?))
-        .collect()
+    service: &Arc<CountingService>,
+) -> Arc<Selector> {
+    Arc::new(Selector::new(
+        Arc::new(TiktokenFetcher::new(
+            Arc::clone(client),
+            None,
+            Arc::clone(service),
+        )),
+        hub_downloader(config, client),
+        Arc::clone(catalog),
+        Arc::clone(service),
+        false,
+    ))
 }
 
 fn hub_downloader(config: &Config, client: &Arc<ProxiedClient>) -> Arc<HubDownloader> {
@@ -255,29 +226,6 @@ fn hub_downloader(config: &Config, client: &Arc<ProxiedClient>) -> Arc<HubDownlo
         resolver,
         Arc::new(Instant::now),
     ))
-}
-
-// B5083's fetcher: the resolved client, the user-URL policy and the image download size limit
-fn fetcher(
-    config: &Config,
-    client: &Arc<ProxiedClient>,
-) -> Result<Fetcher<SystemResolver>, LocalCountError> {
-    let policy = &config.sections.user_url_policy;
-    let validator = UrlValidator::new(
-        SystemResolver,
-        &policy.user_url_allowed_hosts,
-        &Verification::Enabled,
-    );
-    Fetcher::new(
-        client.as_ref().clone(),
-        UserUrlFetcher {
-            validator,
-            validation: policy.user_url_validation,
-        },
-        config.sections.image_url_download.max_download_size_mb,
-        Arc::new(|| 0.0_f64),
-    )
-    .map_err(|source| LocalCountError::Fetch { source })
 }
 
 // counts on the request task, like LiteLLM's token_counter

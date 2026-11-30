@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::slice::from_ref;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -35,11 +36,11 @@ impl ListingFilters {
         auth: &UserAPIKeyAuth,
         names: &[String],
     ) -> Result<BTreeSet<String>, ProxyHookError> {
-        let hidden = hidden_by_listing_callbacks(auth, names, &self.capabilities).await?;
-        if hidden.is_empty() {
-            return Ok(hidden);
+        let answered = hidden_by_listing_callbacks(auth, names, &self.capabilities).await?;
+        if answered.is_empty() {
+            return Ok(answered);
         }
-        let mut hidden = hidden;
+        let mut hidden = answered;
         for alias in self.aliases.keys() {
             let Some(target) = self.aliases.get(alias).and_then(AliasTarget::resolved) else {
                 continue;
@@ -80,9 +81,8 @@ impl ListingFilters {
         auth: &UserAPIKeyAuth,
     ) -> Result<bool, ProxyHookError> {
         let listed = deployment.model_name.clone();
-        let hidden = self
-            .hidden_listing_names(auth, std::slice::from_ref(&listed))
-            .await?;
-        Ok(hidden.contains(&listed))
+        let hidden = self.hidden_listing_names(auth, from_ref(&listed)).await?;
+        let answer = hidden.contains(&listed);
+        Ok(answer)
     }
 }

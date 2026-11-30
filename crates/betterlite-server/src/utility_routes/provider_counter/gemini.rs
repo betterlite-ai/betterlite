@@ -1,77 +1,70 @@
-use betterlite_anthropic::count_tokens::counter::TokenCountResponse as AnthropicResponse;
-use betterlite_bedrock::count_call::counter::TokenCountResponse as BedrockResponse;
+use std::time::Duration;
+
+use betterlite_config::types::ModelDeployment;
 use betterlite_models::decisions::Json;
-use betterlite_openai::count_tokens::counter::TokenCountResponse as OpenAiResponse;
+use betterlite_prompts::message_content::Message as PromptMessage;
+use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::google_count_tokens::decode::GoogleCountResponse;
+use betterlite_vertex::google_token_counter::counter::{CountTokensCall, StudioTokenCounter};
+use betterlite_vertex::google_token_counter::deployment::DeploymentParams;
 use betterlite_vertex::google_token_counter::error::CountTokensError;
 use betterlite_vertex::google_token_counter::reply::{
     CountReply, TokenCountResponse as GeminiResponse,
 };
 use indexmap::IndexMap;
-use serde::Serialize;
 
+use super::super::TokenCountRequest;
 use super::super::TokenCountResponse;
 use super::super::UtilityRouteError;
+use super::super::decode;
+use super::count::list_json;
+use crate::state::ServerState;
 
-fn convert<T: Serialize>(value: &T) -> Result<Json, UtilityRouteError> {
-    let encoded = serde_json::to_value(value)
-        .map_err(|error| UtilityRouteError::internal(error.to_string()))?;
-    serde_json::from_value(encoded).map_err(|error| UtilityRouteError::internal(error.to_string()))
+// StudioTokenCounter.count_tokens: the studio deployment params and the client that sends the count
+pub(super) async fn gemini_count(
+    state: &ServerState,
+    counter: &StudioTokenCounter,
+    deployment: &ModelDeployment,
+    model_to_use: &str,
+    request: &TokenCountRequest,
+) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
+    let prompts: Vec<PromptMessage> = match list_json(&request.messages) {
+        Some(value) => decode(&value)?,
+        None => Vec::new(),
+    };
+    let contents = list_json(&request.contents);
+    let tools = list_json(&request.tools);
+    let params = &deployment.litellm_params;
+    let call = CountTokensCall {
+        model_to_use,
+        messages: &prompts,
+        contents: contents.as_ref(),
+        deployment: DeploymentParams {
+            model: params.model.as_deref(),
+            api_key: params.api_key.as_ref(),
+            gemini_api_key: None,
+            api_base: params.api_base.as_deref(),
+            timeout: params
+                .timeout
+                .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),
+            vertex: VertexParams::default(),
+            vertex_count_tokens_location: None,
+        },
+        request_model: &request.model,
+        tools: tools.as_ref(),
+        system: request.system.as_ref(),
+    };
+    let deadline = state.shared.client.limits.read_timeout;
+    match counter
+        .count_tokens(&state.shared.client, &call, deadline)
+        .await
+    {
+        Ok(answer) => gemini_response(answer).map(Some),
+        Err(error) => Err(gemini_failure(&error)),
+    }
 }
 
-pub(super) fn openai_response(
-    response: OpenAiResponse,
-) -> Result<TokenCountResponse, UtilityRouteError> {
-    let original = response
-        .original_response
-        .as_ref()
-        .map(convert)
-        .transpose()?;
-    Ok(TokenCountResponse {
-        total_tokens: response.total_tokens,
-        request_model: response.request_model,
-        model_used: response.model_used,
-        tokenizer_type: response.tokenizer_type,
-        original_response: original,
-        error: response.error,
-        error_message: response.error_message,
-        status_code: response.status_code,
-    })
-}
-
-pub(super) fn anthropic_response(
-    response: AnthropicResponse,
-) -> Result<TokenCountResponse, UtilityRouteError> {
-    Ok(TokenCountResponse {
-        total_tokens: response.total_tokens,
-        request_model: response.request_model,
-        model_used: response.model_used,
-        tokenizer_type: response.tokenizer_type,
-        original_response: response.original_response.map(Json::Object),
-        error: response.error,
-        error_message: response.error_message,
-        status_code: response.status_code,
-    })
-}
-
-pub(super) fn bedrock_response(
-    response: BedrockResponse,
-) -> Result<TokenCountResponse, UtilityRouteError> {
-    Ok(TokenCountResponse {
-        total_tokens: response.total_tokens,
-        request_model: response.request_model,
-        model_used: response.model_used,
-        tokenizer_type: response.tokenizer_type,
-        original_response: response.original_response.map(Json::Object),
-        error: response.error,
-        error_message: response.error_message,
-        status_code: response.status_code,
-    })
-}
-
-pub(super) fn gemini_response(
-    response: GeminiResponse,
-) -> Result<TokenCountResponse, UtilityRouteError> {
+fn gemini_response(response: GeminiResponse) -> Result<TokenCountResponse, UtilityRouteError> {
     let original = match &response.original_response {
         Some(reply) => Some(gemini_reply(reply)?),
         None => None,
@@ -91,7 +84,7 @@ pub(super) fn gemini_response(
 fn gemini_reply(reply: &CountReply) -> Result<Json, UtilityRouteError> {
     match reply {
         CountReply::Google(google) => Ok(google_reply(google)),
-        CountReply::Partner(partner) => convert(partner),
+        CountReply::Partner(partner) => decode(partner),
     }
 }
 
@@ -138,7 +131,7 @@ fn google_reply(google: &GoogleCountResponse) -> Json {
 }
 
 // the HTTP status the provider's failure carries, as _try_provider_token_count reports it
-pub(super) fn gemini_failure(error: &CountTokensError) -> UtilityRouteError {
+fn gemini_failure(error: &CountTokensError) -> UtilityRouteError {
     let status = match error {
         CountTokensError::Google(cause) => cause.status_code(),
         CountTokensError::Partner(_)

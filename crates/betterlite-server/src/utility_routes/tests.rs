@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -23,7 +24,10 @@ use super::token_counter;
 use super::transform;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
+use crate::guardrails::callback_caps::traits::{
+    GuardrailCallback, HeaderHooks, HookOverrides, PostCallHooks, ProxyCallback, RequestHooks,
+    StreamingHooks,
+};
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 
@@ -73,7 +77,7 @@ fn tool() -> JsonObject {
 
 fn config(yaml: &str) -> Config {
     betterlite_config::loader::ConfigLoader {
-        lookup: std::collections::BTreeMap::new(),
+        lookup: BTreeMap::new(),
     }
     .load(yaml)
     .expect("the test config parses")
@@ -288,8 +292,7 @@ async fn transform_request_rejects_a_client_side_model_list() {
 }
 
 fn auth() -> UserAPIKeyAuth {
-    UserAPIKeyAuth::construct(AuthInput::Dict(std::collections::BTreeMap::new()))
-        .expect("an empty key builds")
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).expect("an empty key builds")
 }
 
 struct HideReal;
@@ -298,8 +301,12 @@ struct HideReal;
 impl ProxyCallback for HideReal {
     fn overrides(&self) -> HookOverrides {
         HookOverrides {
+            apply_guardrail: false,
             filter_listed_models: true,
-            ..HookOverrides::default()
+            request: RequestHooks::default(),
+            post_call: PostCallHooks::default(),
+            headers: HeaderHooks::default(),
+            streaming: StreamingHooks::default(),
         }
     }
 

@@ -9,7 +9,7 @@ deviations:
   - what: The model_info route answers from the static cost map with no dynamic provider lookup, so ollama and lemonade entries do not gain the fields LiteLLM fetches from their servers; api_base and api_key are never sent.
     why: The route has no caller-supplied api_base or api_key and get_model_info_helper runs with NoDynamicMetadata, because a listing lookup must not reach a provider from an unauthenticated query parameter.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6380-L6404
-  - what: Only the completion and acompletion call types produce LiteLLM's return_raw_request answer; any other call_type answers {"error": "call_type=<name> is not implemented by betterlite's return_raw_request"} where LiteLLM captures a raw request for each synchronous call type.
+  - what: Only the completion and acompletion call types produce LiteLLM's return_raw_request answer; any other call_type answers a JSON error object naming call_type=<name> where LiteLLM captures a raw request for each synchronous call type.
     why: B5368's raw capture lives behind a typed execution per call type, and this task owns only the route, so the other call types cannot be captured here without porting their pre-call logging.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L10344-L10389
   - what: The captured chat request carries the body CompatibleChatExecution builds (model, messages and the caller's other keys) rather than the body after B200 optional-parameter mapping and B2230 message transformation.
