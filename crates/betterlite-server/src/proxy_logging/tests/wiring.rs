@@ -20,6 +20,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
 use betterlite_rate_limit::request_stash::RequestStashSlot;
 use futures_util::future::BoxFuture;
+use rstest::rstest;
 
 use super::{build, default_parts, fake_logger, key, stub_callback};
 use crate::api::proxy_endpoint_support::{
@@ -198,6 +199,7 @@ fn set_prompt_templates_reaches_the_installed_service() {
 struct GuardrailTestPort {
     calls: Mutex<Vec<bool>>,
     mark: bool,
+    failure: Option<ProxyHookError>,
 }
 
 impl GuardrailsOnlyPreCallPort for GuardrailTestPort {
@@ -212,10 +214,16 @@ impl GuardrailsOnlyPreCallPort for GuardrailTestPort {
         _call_type: CallType,
         guardrails_only: bool,
     ) -> BoxFuture<'call, Result<JsonMap, ProxyHookError>> {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.push(guardrails_only);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(guardrails_only);
+        let pending = self.failure.clone();
         let mark = self.mark;
         Box::pin(async move {
+            if let Some(failure) = pending {
+                return Err(failure);
+            }
             if mark {
                 data.insert("checked".to_owned(), JsonValue::Bool(true));
             }
@@ -235,6 +243,7 @@ async fn guardrails_only_port_answers_the_batch_scan() {
     let port = Arc::new(GuardrailTestPort {
         calls: Mutex::new(Vec::new()),
         mark: false,
+        failure: None,
     });
     let adapter = GuardrailsOnlyPreCallAdapter { port: port.clone() };
     assert!(adapter.has_pre_call_guardrails());
@@ -266,6 +275,7 @@ async fn guardrails_only_port_returns_the_modified_record() {
     let port = Arc::new(GuardrailTestPort {
         calls: Mutex::new(Vec::new()),
         mark: true,
+        failure: None,
     });
     let adapter = GuardrailsOnlyPreCallAdapter { port };
     let principal = key();
@@ -284,31 +294,14 @@ async fn guardrails_only_port_returns_the_modified_record() {
     );
 }
 
-struct FailingGuardrailPort {
-    failure: ProxyHookError,
-}
-
-impl GuardrailsOnlyPreCallPort for FailingGuardrailPort {
-    fn has_pre_call_guardrails(&self) -> bool {
-        true
-    }
-
-    fn pre_call<'call>(
-        &'call self,
-        _key: &'call UserAPIKeyAuth,
-        _data: JsonMap,
-        _call_type: CallType,
-        _guardrails_only: bool,
-    ) -> BoxFuture<'call, Result<JsonMap, ProxyHookError>> {
-        let failure = self.failure.clone();
-        Box::pin(async move { Err(failure) })
-    }
-}
-
 // what the batch scan decides about a record the guardrail chain failed
 async fn content_block_verdict(failure: ProxyHookError) -> bool {
     let adapter = GuardrailsOnlyPreCallAdapter {
-        port: Arc::new(FailingGuardrailPort { failure }),
+        port: Arc::new(GuardrailTestPort {
+            calls: Mutex::new(Vec::new()),
+            mark: false,
+            failure: Some(failure),
+        }),
     };
     let principal = key();
     let raised = adapter
@@ -323,81 +316,105 @@ async fn content_block_verdict(failure: ProxyHookError) -> bool {
     is_content_block(&raised)
 }
 
-// LiteLLM's _is_content_block: a failure carrying a block status is an intentional block
-#[tokio::test]
-async fn batch_port_block_statuses_are_content_blocks() {
-    for status in [
-        400_u16, 403_u16, 422_u16, 401_u16, 408_u16, 429_u16, 500_u16,
-    ] {
-        let verdict = content_block_verdict(ProxyHookError::Http {
-            status,
-            detail: "blocked".to_owned(),
-        })
-        .await;
-        assert_eq!(
-            verdict,
-            matches!(status, 400 | 403 | 422),
-            "status {status}"
-        );
-    }
+#[derive(Clone, Copy)]
+enum BatchFailure {
+    SensitiveDataRoute,
+    ModifyResponse,
+    ProxyException,
+    RejectedRequest,
+    Other,
 }
 
-#[tokio::test]
-async fn batch_port_flow_changing_failures_are_content_blocks() {
-    let failures = [
-        ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
-            session_id: "session".to_owned(),
-            route_to_model: "on-prem".to_owned(),
-            guardrail_name: Some("routing".to_owned()),
-            sticky_session_routing: false,
-            detection_info: BTreeMap::new(),
-        })),
-        ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
-            message: "rewritten".to_owned(),
-            model: "gpt-4".to_owned(),
-            guardrail_name: Some("rewriter".to_owned()),
-            detection_info: BTreeMap::new(),
-            original_response: None,
-        })),
-    ];
-    for failure in failures {
-        assert!(content_block_verdict(failure).await);
-    }
-}
-
-#[tokio::test]
-async fn batch_port_technical_failures_are_not_content_blocks() {
-    let failures = [
-        ProxyHookError::Proxy(Box::new(ProxyException {
+fn batch_failure(kind: BatchFailure) -> ProxyHookError {
+    match kind {
+        BatchFailure::SensitiveDataRoute => {
+            ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
+                session_id: "session".to_owned(),
+                route_to_model: "on-prem".to_owned(),
+                guardrail_name: Some("routing".to_owned()),
+                sticky_session_routing: false,
+                detection_info: BTreeMap::new(),
+            }))
+        }
+        BatchFailure::ModifyResponse => {
+            ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+                message: "rewritten".to_owned(),
+                model: "gpt-4".to_owned(),
+                guardrail_name: Some("rewriter".to_owned()),
+                detection_info: BTreeMap::new(),
+                original_response: None,
+            }))
+        }
+        BatchFailure::ProxyException => ProxyHookError::Proxy(Box::new(ProxyException {
             message: "upstream failed".to_owned(),
             error_type: "APIError".to_owned(),
             param: None,
             code: "500".to_owned(),
             headers: BTreeMap::new(),
         })),
-        ProxyHookError::RejectedRequest {
+        BatchFailure::RejectedRequest => ProxyHookError::RejectedRequest {
             message: "rejected".to_owned(),
             model: "gpt-4".to_owned(),
         },
-        ProxyHookError::Other("boom".to_owned()),
-    ];
-    for failure in failures {
-        assert!(!content_block_verdict(failure).await);
+        BatchFailure::Other => ProxyHookError::Other("boom".to_owned()),
     }
 }
 
-// LiteLLM's _is_content_block: a GuardrailRaisedException answers its own blocked_content
+// LiteLLM's _is_content_block: a failure carrying a block status is an intentional block
+#[rstest]
+#[case::bad_request(400_u16, true)]
+#[case::forbidden(403_u16, true)]
+#[case::unprocessable(422_u16, true)]
+#[case::unauthorized(401_u16, false)]
+#[case::timeout(408_u16, false)]
+#[case::rate_limited(429_u16, false)]
+#[case::server_error(500_u16, false)]
 #[tokio::test]
-async fn batch_port_raised_guardrail_keeps_its_blocked_content() {
-    for (blocked, expected) in [(true, true), (false, false)] {
-        let failure = ProxyHookError::GuardrailRaised {
-            message: "blocked".to_owned(),
-            guardrail_name: Some("content".to_owned()),
-            status: 400,
-            blocked_content: blocked,
-        };
-        assert_eq!(content_block_verdict(failure).await, expected);
-    }
+async fn batch_port_block_statuses_are_content_blocks(#[case] status: u16, #[case] expected: bool) {
+    let failure = ProxyHookError::Http {
+        status,
+        detail: "blocked".to_owned(),
+    };
+    assert_eq!(
+        content_block_verdict(failure).await,
+        expected,
+        "status {status}"
+    );
+}
+
+#[rstest]
+#[case::sensitive_data_route(BatchFailure::SensitiveDataRoute)]
+#[case::modify_response(BatchFailure::ModifyResponse)]
+#[tokio::test]
+async fn batch_port_flow_changing_failures_are_content_blocks(#[case] kind: BatchFailure) {
+    assert!(content_block_verdict(batch_failure(kind)).await);
+}
+
+#[rstest]
+#[case::proxy_exception(BatchFailure::ProxyException)]
+#[case::rejected_request(BatchFailure::RejectedRequest)]
+#[case::other(BatchFailure::Other)]
+#[tokio::test]
+async fn batch_port_technical_failures_are_not_content_blocks(#[case] kind: BatchFailure) {
+    assert!(!content_block_verdict(batch_failure(kind)).await);
+}
+
+// LiteLLM's _is_content_block: a GuardrailRaisedException answers its own blocked_content
+#[rstest]
+#[case::blocked(true, true)]
+#[case::not_blocked(false, false)]
+#[tokio::test]
+async fn batch_port_raised_guardrail_keeps_its_blocked_content(
+    #[case] blocked_content: bool,
+    #[case] expected: bool,
+) {
+    let failure = ProxyHookError::GuardrailRaised {
+        message: "blocked".to_owned(),
+        guardrail_name: Some("content".to_owned()),
+        status: 400,
+        blocked_content,
+    };
+    assert_eq!(content_block_verdict(failure).await, expected);
 }
 
 #[tokio::test]
