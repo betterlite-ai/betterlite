@@ -120,13 +120,14 @@ fn models_served_by_group_reads_the_fixture_group_and_its_alias() {
 }
 
 #[test]
-fn models_served_by_group_keeps_a_deployment_without_a_model_as_empty() {
+fn models_served_by_group_answers_nothing_for_a_group_whose_deployment_was_skipped() {
     let config = load_config();
     let router = router_from_config(&config, false);
     let snapshot = router.catalog_snapshot();
     let queries = router.catalog_queries(&snapshot);
+    // set_model_list skips a deployment whose params fail to build, so this group has no row to resolve
     let served = models_served_by_group(&queries.lookup, "broken").unwrap();
-    assert_eq!(served, BTreeSet::from([String::new()]));
+    assert!(served.is_empty());
 }
 
 #[test]
