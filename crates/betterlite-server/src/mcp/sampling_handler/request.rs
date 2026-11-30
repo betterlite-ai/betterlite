@@ -73,6 +73,7 @@ pub async fn build_completion_data(
         .stop_sequences
         .as_deref()
         .filter(|sequences| !sequences.is_empty());
+    let identity = key_identity(caller);
     let wire = CompletionWire {
         model,
         messages: &messages,
@@ -82,7 +83,7 @@ pub async fn build_completion_data(
         tools: tools.as_deref(),
         tool_choice: convert_tool_choice(params.tool_choice.as_ref()),
         metadata: mcp_metadata(params.metadata.as_ref()),
-        user: key_identity(caller).user_id.as_deref(),
+        user: identity.user_id.as_deref(),
     };
     let encoded = serde_json::to_string(&wire).map_err(|error| {
         SamplingCallError::Failed(format!(
