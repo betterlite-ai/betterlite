@@ -1,7 +1,7 @@
 id: B8668
 title: Mount the guardrail submission, catalog, apply and custom code test routes
 description: >-
-  B3686 (crates/betterlite-server/src/guardrails/submissions), B3687 (guardrails/catalog_apply) and B6670
+  B3686 (crates/betterlite-server-guardrails/src/guardrails/submissions), B3687 (guardrails/catalog_apply) and B6670
   (guardrails/custom_code_test) build guardrail routes that nothing mounts, so team submissions, the guardrail catalog,
   /guardrails/apply_guardrail with its /apply_guardrail alias and the custom code test route answer 404. LiteLLM serves
   them under the guardrails lazy feature, behind user_api_key_auth. This task fills

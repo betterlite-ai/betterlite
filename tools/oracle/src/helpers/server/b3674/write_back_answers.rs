@@ -1,13 +1,15 @@
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::guardrails::anthropic_translation::scan_targets::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::scan_targets::{
     InputWriteBackTarget, ScannedText, ScannedToolCall, ToolUseInputTarget,
 };
-use betterlite_server::guardrails::anthropic_translation::write_back::error::ApplyError;
-use betterlite_server::guardrails::anthropic_translation::write_back::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::write_back::error::ApplyError;
+use betterlite_server_guardrails::guardrails::anthropic_translation::write_back::{
     apply_responses_to_input, apply_tool_calls_to_input, rewritten_tool_use_input,
     write_back_message_text, write_back_system_block, write_back_tool_use,
 };
-use betterlite_server::guardrails::tool_call_identity::{ToolCallShape, tool_call_shapes};
+use betterlite_server_guardrails::guardrails::tool_call_identity::{
+    ToolCallShape, tool_call_shapes,
+};
 use serde_json::{Value, json};
 
 use super::requests::{ScannedCallRequest, Scenario};

@@ -5,7 +5,7 @@ description: >-
   B1100 entry merges them, so /guardrails, /v2/guardrails, /apply_guardrail and /policies answer 404 today. LiteLLM
   serves them as the lazy features guardrails, policy_engine and policy_resolve, every route behind user_api_key_auth.
   Four parts mount them. This one builds the route state the other three reuse, writes the guardrails area file, and
-  mounts B3684 (crates/betterlite-server/src/guardrails/admin_reads) and B3685 (guardrails/admin_mutations). B8668 mounts
+  mounts B3684 (crates/betterlite-server-guardrails/src/guardrails/admin_reads) and B3685 (guardrails/admin_mutations). B8668 mounts
   submissions, catalog and custom code, B8669 the policy CRUD and versions, and B8790 the policy test, impact, compliance
   and catalog routes. Each route task tests its handlers with tower's oneshot only, and its HTTP oracle cases moved to
   the part that mounts it.

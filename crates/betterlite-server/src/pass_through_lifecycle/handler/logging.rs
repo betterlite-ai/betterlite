@@ -5,12 +5,10 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_logging_state::usage::UpstreamReportedUsage;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
-use betterlite_logging::passthrough_stream_logging::types::EndpointType as StreamEndpointType;
 
 use super::super::request_prep::types::PreparedRequest;
 use super::errors::HandlerFailure;
 use super::reply::request_data_of;
-use crate::passthrough::EndpointType;
 use crate::passthrough::failure_payload::build_failure_payload;
 use crate::passthrough::request_context::PassthroughLoggingObj;
 
@@ -64,19 +62,6 @@ pub(super) fn principal_facts(auth: &UserAPIKeyAuth) -> PrincipalFacts {
             tracing::warn!(%error, "the authenticated key could not be read as principal facts");
             PrincipalFacts::default()
         })
-}
-
-// betterlite-server's EndpointType on betterlite-logging's copy
-pub(super) const fn stream_endpoint_type(endpoint: EndpointType) -> StreamEndpointType {
-    match endpoint {
-        EndpointType::VertexAi => StreamEndpointType::VertexAi,
-        EndpointType::Gemini => StreamEndpointType::Gemini,
-        EndpointType::Anthropic => StreamEndpointType::Anthropic,
-        EndpointType::OpenAi => StreamEndpointType::OpenAi,
-        EndpointType::Tinyfish => StreamEndpointType::Tinyfish,
-        EndpointType::Generic => StreamEndpointType::Generic,
-        EndpointType::Decisions => StreamEndpointType::Decisions,
-    }
 }
 
 // _build_passthrough_failure_request_payload, with the upstream usage where a path takes it

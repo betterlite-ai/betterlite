@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
-use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire;
 use betterlite_openai::gigachat_chat::options::STRUCTURED_OUTPUT;
@@ -17,7 +18,8 @@ use crate::stream_frames::frames;
 
 use super::execute::gigachat_error;
 use super::stream as gigachat_stream;
-use super::{Call, GigachatCall, RegionalPrepared, RegionalResult, failure};
+use super::{Call, GigachatCall, RegionalPrepared, RegionalRequest, RegionalResult, failure};
+use crate::regional_host_dispatch::{compatible_gateway, embedding_gateway, nlp_cloud_gateway};
 
 pub(super) fn decode(
     prepared: &PreparedRequest,
@@ -28,32 +30,79 @@ pub(super) fn decode(
             "the regional adapter was given another prepared request",
         )));
     };
-    match upstream {
-        Upstream::Buffered(response) => buffered(regional_prepared, response),
-        Upstream::Streaming(response) => Ok(streaming(regional_prepared, response)),
-        Upstream::Anthropic(_upstream) => Err(failure(String::from(
+    answer(regional_prepared, upstream)
+}
+
+fn answer(
+    prepared: &RegionalPrepared,
+    upstream: Upstream,
+) -> Result<OperationResult, OperationError> {
+    match (upstream, &prepared.call) {
+        (Upstream::Buffered(response), Call::Gigachat(call)) => {
+            let reply = gigachat_reply(call, client_model(prepared), &response)?;
+            aiohttp_reply(reply, false)
+        }
+        (Upstream::Buffered(response), Call::Minimax(chat)) => {
+            let reply = body::parse::<ChatResponse>(response, "chat")?
+                .for_client(chat.client_model.as_deref());
+            aiohttp_reply(reply, true)
+        }
+        (Upstream::Buffered(response), Call::NlpCloud(call)) => {
+            aiohttp_reply(nlp_cloud_gateway::decode(call, &response)?, false)
+        }
+        (Upstream::Buffered(response), Call::Compatible(call)) => {
+            compatible_gateway::decode(call, response)
+        }
+        (Upstream::Buffered(response), Call::Embedding(call)) => {
+            embedding_gateway::decode(call, response)
+        }
+        (Upstream::Streaming(response), Call::Gigachat(call)) => {
+            Ok(OperationResult::Regional(RegionalResult::Stream(frames(
+                gigachat_stream::chunks(response),
+                "gigachat",
+                chat_request(prepared)?,
+                &call.call.model,
+            ))))
+        }
+        (Upstream::Streaming(response), Call::NlpCloud(call)) => Ok(nlp_cloud_gateway::stream(
+            call,
+            response,
+            chat_request(prepared)?,
+        )),
+        (
+            Upstream::Streaming(response),
+            Call::Minimax(_) | Call::Compatible(_) | Call::Embedding(_),
+        ) => Ok(OperationResult::Stream(Box::new(response))),
+        (Upstream::Anthropic(_answer), _call) => Err(failure(String::from(
             "the regional call was given an Anthropic answer",
         ))),
     }
 }
 
-fn buffered(
-    prepared: &RegionalPrepared,
-    response: UpstreamResponse,
+fn aiohttp_reply(
+    reply: ChatResponse,
+    keeps_empty_fields: bool,
 ) -> Result<OperationResult, OperationError> {
-    let (reply, keeps_empty_fields) = match &prepared.call {
-        Call::Gigachat(call) => (
-            gigachat_reply(call, prepared.request.model.as_deref(), &response)?,
-            false,
-        ),
-        Call::Minimax(chat) => (
-            body::parse::<ChatResponse>(response, "chat")?.for_client(chat.client_model.as_deref()),
-            true,
-        ),
-    };
     Ok(OperationResult::Chat(ChatCompletion::AiohttpOpenAi(
         Box::new(client_reply(reply, keeps_empty_fields)?),
     )))
+}
+
+fn client_model(prepared: &RegionalPrepared) -> Option<&str> {
+    match &prepared.request {
+        RegionalRequest::Chat(request) => request.model.as_deref(),
+        RegionalRequest::Embedding => None,
+    }
+}
+
+// The request the frames writer reads; an embedding call has no frames to build.
+fn chat_request(prepared: &RegionalPrepared) -> Result<&ChatRequest, OperationError> {
+    match &prepared.request {
+        RegionalRequest::Chat(request) => Ok(request),
+        RegionalRequest::Embedding => Err(failure(String::from(
+            "an embedding call has no stream frames",
+        ))),
+    }
 }
 
 fn gigachat_reply(
@@ -107,16 +156,4 @@ fn null_refusal(fields: Option<&JsonValue>) -> bool {
         return false;
     };
     entries.len() == 1 && entries.get("refusal") == Some(&JsonValue::Null)
-}
-
-fn streaming(prepared: &RegionalPrepared, response: StreamResponse) -> OperationResult {
-    match &prepared.call {
-        Call::Gigachat(call) => OperationResult::Regional(RegionalResult::Stream(frames(
-            gigachat_stream::chunks(response),
-            "gigachat",
-            &prepared.request,
-            &call.call.model,
-        ))),
-        Call::Minimax(_chat) => OperationResult::Stream(Box::new(response)),
-    }
 }

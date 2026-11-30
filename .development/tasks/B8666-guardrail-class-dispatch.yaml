@@ -13,7 +13,7 @@ description: >-
   guardrail seam) are each implemented over `GuardrailClasses` by the task that declares the trait, and that task depends on this one.
 
 
-  Where. A public module of betterlite-server, crates/betterlite-server/src/guardrail_dispatch.rs (the skeleton declares
+  Where. A public module of betterlite-server, crates/betterlite-server-guardrails/src/guardrail_dispatch.rs (the skeleton declares
   `pub mod guardrail_dispatch;` in lib.rs), with guardrail_dispatch/ holding live.rs, classes.rs, callback.rs,
   semantic.rs, pipeline.rs, error.rs and tests.rs. It is public because the
   lifespan in crates/betterlite builds the one `GuardrailClasses` right after ProxyLogging and hands its callbacks to
@@ -103,8 +103,8 @@ description: >-
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/guardrail_dispatch.rs
-    - crates/betterlite-server/src/guardrail_dispatch/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/**
     - Cargo.lock
   lint_tables: false
 references:
@@ -138,7 +138,7 @@ checks:
   commands:
     - id: dispatch-tests
       why: a guardrail class is unreachable, built per request, run with the wrong hook, or one of the ports does not forward
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
 oracle_cases: []
 deviations:
   - what: A held guardrail reaches its class through one match on its spec instead of a Python subclass instance.

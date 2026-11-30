@@ -1,5 +1,5 @@
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::guardrails::anthropic_translation::scan_targets::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::scan_targets::{
     InputWriteBackTarget, MessageTextTarget, ToolUseInputTarget,
 };
 use serde::Deserialize;

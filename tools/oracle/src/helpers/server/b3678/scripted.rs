@@ -7,7 +7,7 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use betterlite_server::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
+use betterlite_server_guardrails::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
 
 #[derive(Clone, Default)]
 pub(super) struct Seen {

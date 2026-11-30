@@ -7,6 +7,8 @@ description: >-
 
   Messages route services. routes/anthropic_messages.rs builds B9800's standalone_routing, B081's PassThroughHooks, no model read-through and no a2a port until this task. Here it also replaces PassThroughHooks with a MessagesHooks adapter over B8399's ProxyLogging, the standalone routing with B10196's route-neutral `app::inference::router_routing::router_routing("anthropic_messages", Arc::clone(&state.shared.router), Arc::clone(&calls.generic))` (calls is B8631's router_calls(state); B6021's dispatch sends anthropic_messages to B312's entry), built per request when `state.shared.router_views.current()` is Some and None otherwise, and the None read-through with the one in the model_read_through state slot (B9947's slot; B8610 fills it with B9948's instance). Write no MessagesRouting of your own: B10178 builds the same routing for the Google routes. It passes B312's adopted-fallback header refresh to B9801. A2A routing is deferred: B10196's router routing answers a model name that starts with "a2a/" with an error that names A2A agent routing as not built until B4788 replaces that answer. The hooks adapter goes in a new file under app/inference/route_pre_call/. This task also owns the cases context-errors-use-their-status (it needs B972's compaction check reached through B1134) and proxy-errors-keep-headers-and-optional-details (a hook-raised ProxyException with headers, the parallel request limiter for one): B081's standalone hooks cannot raise either over HTTP.
 
+  Guardrail cases. B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote HTTP cases in tools/oracle/cases/guardrails/unified-lifecycle/ that boot both gateways with a `litellm_content_filter` guardrail (B3693) blocking the word "forbidden", and they could not pass while these routes ran the standalone step. Four of them run here: responses-pre-call-block (/v1/responses), anthropic-messages-pre-call-block and anthropic-messages-post-call-block (/v1/messages) and image-generation-pre-call-block (/v1/images/generations). The pre_call ones need the production step, whose hooks port runs B8393's pre-call hook and so B3680's UnifiedGuardrailHooks (common_request_processing.py L1913-L2241, proxy/utils.py ProxyLogging.pre_call_hook L2368-L2582). The /v1/messages post_call one needs the MessagesHooks adapter above, since B081's handler hands the response to `hooks.post_call_success_hook` (common_request_processing.py L2859-L2863) and only ProxyLogging's runs the guardrail. Make them pass as they are; change a case file only where the gateway config it needs is wrong, never to fit betterlite's answer.
+
   Tests go in crates/betterlite-server, module `app::inference::route_pre_call` (app/inference/route_pre_call.rs and route_pre_call/tests.rs), and drive the real routers through tower's oneshot with a ServerState built from a config.yaml that has a blocking pre_call `generic_guardrail_api` guardrail and a model_alias_map entry: POST /v1/responses, /v1/messages and /v1/images/generations are blocked by the guardrail (only the production step runs hooks), and an aliased model reaches the mock upstream under its target name.
 scope:
   paths:
@@ -29,10 +31,18 @@ scope:
     - crates/betterlite-server/src/app/inference/route_pre_call/**
     - tools/oracle/cases/api/anthropic-messages-routes/context-errors-use-their-status.yaml
     - tools/oracle/cases/api/anthropic-messages-routes/proxy-errors-keep-headers-and-optional-details.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/responses-pre-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-pre-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-post-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/image-generation-pre-call-block.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1913-L2241
     why: The pre-call every one of these routes runs before routing.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2368-L2582
+    why: ProxyLogging.pre_call_hook, which runs the unified guardrail on the pre_call cases.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3494-L3663
+    why: ProxyLogging.post_call_success_hook, which MessagesHooks reaches for the /v1/messages post_call case.
 dod:
   - text: All five route modules build the production pre-call step, and no route module builds the standalone one.
     proof: [no-standalone, route-tests]
@@ -40,6 +50,8 @@ dod:
     proof: [route-tests]
   - text: /v1/messages runs MessagesHooks over ProxyLogging, MessagesRouting over the router and the model read-through from the model_read_through slot, and the context-errors and proxy-errors cases match LiteLLM over HTTP.
     proof: [route-tests, oracle]
+  - text: The four unified-lifecycle guardrail cases (responses-pre-call-block, anthropic-messages-pre-call-block, anthropic-messages-post-call-block and image-generation-pre-call-block) match LiteLLM through the booted proxy, so a pre_call content filter blocks /v1/responses, /v1/messages and /v1/images/generations and a post_call one blocks the /v1/messages response.
+    proof: [oracle]
 checks:
   optional: []
   commands:
@@ -52,6 +64,10 @@ checks:
 oracle_cases:
   - tools/oracle/cases/api/anthropic-messages-routes/context-errors-use-their-status.yaml
   - tools/oracle/cases/api/anthropic-messages-routes/proxy-errors-keep-headers-and-optional-details.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/responses-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-post-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/image-generation-pre-call-block.yaml
 deviations: []
 out_of_scope:
   - "The handlers and their own HTTP cases: the route tasks listed above. The production step: B8802. The pre-call step in the later route files (video, containers, realtime, batch read, responses WebSocket auth and cursor routes): their owners. The a2a port in MessagesRouting: B4788."

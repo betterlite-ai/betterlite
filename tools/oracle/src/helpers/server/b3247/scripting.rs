@@ -14,7 +14,7 @@ use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, Guardrai
 use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::guardrails::pipeline_executor::hooks::{
+use betterlite_server_guardrails::guardrails::pipeline_executor::hooks::{
     HookFuture, OwnGuardrailHooks, OwnPostCall, OwnPreCall, PipelineGuardrail,
 };
 use serde::Deserialize;

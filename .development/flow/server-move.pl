@@ -452,6 +452,8 @@ if (@fuzz) {
     spit("$fdir/Cargo.toml", $out);
     git("add", "--", "$fdir/Cargo.toml");
     for my $t (@fuzz) { $sfuzz =~ s/\[\[bin\]\]\nname = "\Q$t\E"\npath = "[^"]*"\ntest = false\ndoc = false\nbench = false\n\n?//; }
+    # removing the last [[bin]] block leaves the blank line before it
+    $sfuzz =~ s/\n+\z/\n/;
     spit("$S/fuzz/Cargo.toml", $sfuzz);
 }
 for my $f (grep { /\.rs$/ } @moved_files) {

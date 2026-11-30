@@ -1,0 +1,55 @@
+# A master-key request that names client-side fallbacks is served by its primary model: the
+# fallback allowlist check runs for a resolved key, and the booted server does not authenticate
+# virtual keys yet. The helper case key-context-fallback-model-denied proves that a denied primary
+# and a failing fallback probe keep their proxy exception fields.
+name: key-context-fallback-model-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: key-context-model
+      litellm_params:
+        model: openai/key-context-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: key-context-fallback
+      litellm_params:
+        model: openai/key-context-fallback-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-key-context-fallback
+  body:
+    model: key-context-model
+    messages:
+      - {role: user, content: Say hello.}
+    fallbacks: ["key-context-fallback", {model: key-context-fallback}]
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-key-context-fallback}
+    body:
+      id: chatcmpl-key-context-fallback
+      object: chat.completion
+      created: 1700000021
+      model: gpt-key-context-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
