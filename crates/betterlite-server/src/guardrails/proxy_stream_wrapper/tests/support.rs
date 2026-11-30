@@ -8,7 +8,6 @@ use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, Stream
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::{RouteCatalog, RouteEntry};
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_selection::error::GuardrailSelectionError;
@@ -489,10 +488,7 @@ impl BaseTranslation for FakeTranslation {
         _data: &mut BTreeMap<String, GuardrailValue>,
         _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
 
@@ -501,10 +497,7 @@ impl BaseTranslation for FakeTranslation {
         response: GuardrailValue,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         ready(Ok(response))
     }
 
