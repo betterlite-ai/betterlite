@@ -42,6 +42,7 @@ struct RawParams {
     ttl: Option<f64>,
     default_in_memory_ttl: Option<f64>,
     default_in_redis_ttl: Option<f64>,
+    default_redis_ttl: Option<f64>,
     supported_call_types: Option<Vec<CachingSupportedCallType>>,
     semantic_cache_scope: Option<SemanticCacheScope>,
     redis_flush_size: Option<usize>,
@@ -122,22 +123,17 @@ pub(crate) enum RedisTtlUpdate {
     Set(f64),
 }
 
-#[derive(Deserialize)]
-struct RawRedisTtl {
-    default_redis_ttl: f64,
-}
-
 pub(crate) fn redis_ttl_update(params: &CacheParams) -> Result<RedisTtlUpdate, CacheParamError> {
     let Some(value) = params.get(DEFAULT_REDIS_TTL_OPTION) else {
         return Ok(RedisTtlUpdate::Absent);
     };
-    if matches!(value, Json::Null) {
-        return Ok(RedisTtlUpdate::Cleared);
-    }
     let object = BTreeMap::from([(DEFAULT_REDIS_TTL_OPTION.to_owned(), param_json(value))]);
-    let raw: RawRedisTtl = serde_path_to_error::deserialize(object.into_deserializer())
+    let raw: RawParams = serde_path_to_error::deserialize(object.into_deserializer())
         .map_err(|source| CacheParamError::Option { source })?;
-    Ok(RedisTtlUpdate::Set(raw.default_redis_ttl))
+    Ok(match raw.default_redis_ttl {
+        Some(seconds) => RedisTtlUpdate::Set(seconds),
+        None => RedisTtlUpdate::Cleared,
+    })
 }
 
 // Cache.__init__ binds its own names and hands the rest to RedisCache, so the map is split the same way
