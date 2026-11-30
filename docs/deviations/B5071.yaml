@@ -9,12 +9,15 @@ deviations:
   - what: The images exclude enterprise COPY directives present in the LiteLLM Dockerfile (root lines 75, 150; database lines 73, 141).
     why: betterlite has no enterprise directory or feature. The template does not reference enterprise.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L75
-  - what: The builder compiles the Rust workspace with cargo in rust:1.98.0-bookworm and the runtime carries no venv, Python, uv, Node, Prisma binaries, schema.prisma, prisma_migration.py or /opt/prisma; LiteLLM syncs a uv venv and bakes the Prisma client into the image.
+  - what: The builder compiles the Rust workspace with cargo in rust:1.98.0-bookworm, and the runtime carries no venv, Python, uv, Node, Prisma CLI or query engine, schema.prisma, prisma_migration.py or /opt/prisma. LiteLLM syncs a uv venv and bakes the Prisma client into the image.
     why: B003 builds betterlite and B1232 builds betterlite-db-admin as native binaries, and the server never loads a generated client.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L48-L115
+  - what: The dashboard bundle is built outside the image by B9091's tools/dashboard/build.sh and copied from the BuildKit named context dashboard (--build-context dashboard=target/dashboard/dist) to /usr/local/bin/ui. LiteLLM builds the bundle inside the Dockerfile in a Node ui-builder stage and copies it into litellm/proxy/_experimental/out.
+    why: B9091 owns the reproducible bundle, Node and npm never enter a builder or runtime stage of these images, and the image must build before any dashboard source lands in a stage.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L30-L45
   - what: The admin UI is served from the ui folder next to the betterlite executable, /usr/local/bin/ui, instead of litellm/proxy/_experimental/out inside the Python package.
     why: The native server reads the packaged folder next to the running executable (B8680) or LITELLM_UI_PATH, not a site-packages path.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2129-L2132
-  - what: The ui-builder builds ui/litellm-dashboard only when those sources exist and otherwise copies an empty bundle, so the images build before B144 adds the dashboard; LiteLLM always builds the committed dashboard source.
-    why: B144 owns the admin UI source and build and has not landed, and the image build must still succeed for this task's checks.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L30-L45
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2129-L2131
+  - what: The images' checks read the Dockerfiles as text and do not build the images.
+    why: CI runs the gate inside rust:1.98.0-slim-trixie with no docker binary, and the gate sandbox cannot reach the Docker socket; B8233 and B5073 check their Dockerfiles the same way.
+    link: ""
