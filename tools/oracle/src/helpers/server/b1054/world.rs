@@ -99,24 +99,39 @@ pub(crate) struct SdkFake {
     pub(crate) calls: Calls,
 }
 
-#[async_trait]
-impl CancelSdk for SdkFake {
-    async fn cancel(&self, call: &FineTuningCancelCall) -> Result<Option<CancelJob>, CancelError> {
-        let api_key = call
-            .params
-            .api_key
-            .as_ref()
-            .map(|key| key.expose_secret().to_owned());
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(json!({
+enum RecordedCall<'call> {
+    Sdk(&'call FineTuningCancelCall),
+    Executor {
+        data: &'call JsonMap,
+        unified_id: &'call str,
+    },
+}
+
+fn record(calls: &Calls, entry: RecordedCall<'_>) {
+    match entry {
+        RecordedCall::Sdk(call) => calls.lock().unwrap_or_else(PoisonError::into_inner).push(
+            json!({
                 "job_id": call.fine_tuning_job_id,
                 "custom_llm_provider": call.custom_llm_provider,
                 "api_base": call.params.api_base,
-                "api_key": api_key,
+                "api_key": call.params.api_key.as_ref().map(|key| key.expose_secret().to_owned()),
                 "api_version": call.params.api_version,
-            }));
+            }),
+        ),
+        RecordedCall::Executor { data, unified_id } => calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(json!({
+                "job_id": data.get("fine_tuning_job_id").cloned().unwrap_or(Value::Null),
+                "unified_id": unified_id,
+            })),
+    }
+}
+
+#[async_trait]
+impl CancelSdk for SdkFake {
+    async fn cancel(&self, call: &FineTuningCancelCall) -> Result<Option<CancelJob>, CancelError> {
+        record(&self.calls, RecordedCall::Sdk(call));
         match self.reply {
             SdkReply::Error => Err(raised(&self.error)),
             SdkReply::None => Ok(None),
@@ -137,13 +152,7 @@ impl ResolvedModelExecutor for ExecutorFake {
         data: &JsonMap,
         unified_id: &str,
     ) -> Result<Option<CancelJob>, CancelError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(json!({
-                "job_id": data.get("fine_tuning_job_id").cloned().unwrap_or(Value::Null),
-                "unified_id": unified_id,
-            }));
+        record(&self.calls, RecordedCall::Executor { data, unified_id });
         executor_job(self.reply).map_err(helper_failure)
     }
 }
