@@ -212,6 +212,27 @@ def test_ingest_file_calls(fake: type[FakeSession]) -> None:
         "content": content,
         "content_type": "application/octet-stream",
     }
+    _ = ingest(
+        ingest_options=ingest_options(),
+        file={"filename": "given.txt", "content": content, "content_type": "text/plain"},
+    )
+    assert fake.requests[1]["file_data"] == {
+        "filename": "given.txt",
+        "content": content,
+        "content_type": "text/plain",
+    }
+
+
+def test_ingest_provider_calls(fake: type[FakeSession]) -> None:
+    _ = ingest(ingest_options={})
+    assert fake.entries == ["aingest"]
+
+
+def test_ingest_failed_calls(fake: type[FakeSession]) -> None:
+    fake.answer = {"id": COMPLETED_ID, "status": "failed", "error": "boom"}
+    answer = ingest(ingest_options=ingest_options())
+    assert answer.get("vector_store_id") == ""
+    assert answer.get("error") == "boom"
 
 
 def test_query_calls(fake: type[FakeSession]) -> None:
@@ -220,7 +241,10 @@ def test_query_calls(fake: type[FakeSession]) -> None:
         model="gpt-4o",
         messages=[{"role": "user", "content": "who wrote this"}],
         retrieval_config={"vector_store_id": COMPLETED_ID},
+        vector_store_params={"max_num_results": 3},
         temperature=0.2,
+        litellm_logging_obj="logging",
+        logger_fn="logger",
     )
     settings = SESSION.validate_json(fake.settings[0])
     request = fake.requests[0]
@@ -228,6 +252,7 @@ def test_query_calls(fake: type[FakeSession]) -> None:
     assert fake.entries == ["query"]
     assert request["model"] == "gpt-4o"
     assert request["retrieval_config"] == {"vector_store_id": COMPLETED_ID}
+    assert request["vector_store_params"] == {"max_num_results": 3}
     assert request["extras"] == {"temperature": 0.2}
     match response:
         case ModelResponse():
