@@ -246,14 +246,16 @@ async fn enforce_models(
     .await
     .map_err(|error| Box::new(model_exception(&error)))?;
     if request_data != before {
-        record_rewrite(stage, request_data);
+        record_rewrite(stage, &request_data);
     }
     Ok(())
 }
 
-fn record_rewrite(stage: &KeyContextStageInput, request_data: JsonObject) {
-    let mut views = BodyViews::new(stage.body.as_ref(), None);
-    views.request_data = Some(request_data);
+fn record_rewrite(stage: &KeyContextStageInput, request_data: &JsonObject) {
+    let Ok(bytes) = serde_json::to_vec(request_data) else {
+        return;
+    };
+    let mut views = BodyViews::new(Some(&Bytes::from(bytes)), None);
     views.refresh_parsed_body();
     views.refresh_json_cache();
     if views.refresh_serialized_body().is_err() {

@@ -5,6 +5,7 @@ use betterlite_auth::key_context::model_access::ModelAccessError;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
 // B886's denial keeps its own 403 fields, and B749's routing error its own type, param and code.
+#[must_use]
 pub fn model_exception(error: &ModelAccessError) -> ProxyException {
     match error {
         ModelAccessError::Names(failure) => context_failure(failure),
@@ -17,6 +18,7 @@ pub fn model_exception(error: &ModelAccessError) -> ProxyException {
     }
 }
 
+#[must_use]
 pub fn internal_exception(message: &str) -> ProxyException {
     let init = ProxyExceptionInit {
         message: message.to_owned(),
