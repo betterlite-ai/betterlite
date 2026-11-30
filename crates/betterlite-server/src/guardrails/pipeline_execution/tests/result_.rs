@@ -28,13 +28,14 @@ use crate::guardrails::pipeline_execution::result::{
 use crate::guardrails::pipeline_executor::tests::support::text;
 
 fn handle(
-    context: PipelineResultContext<'_>,
-    result: PipelineExecutionResult,
+    hooks: &HookExecution,
+    callbacks: &[Arc<dyn ProxyCallback>],
+    result: &PipelineExecutionResult,
     data: &mut JsonMap,
-    policy_name: &str,
     original_response: Option<&JsonValue>,
 ) -> Result<(), ProxyHookError> {
-    handle_pipeline_result(context, result, data, policy_name, original_response)
+    let context = PipelineResultContext { hooks, callbacks };
+    handle_pipeline_result(&context, result, data, "policy", original_response)
 }
 
 #[test]
@@ -48,17 +49,7 @@ fn result_allow_merges_the_whole_modified_data_without_a_response() {
         ),
         r#"{"model":"gpt-4o","edited":true,"metadata":{"keep":true,"applied_guardrails":["pii"]}}"#,
     );
-    handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &[],
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    )
-    .unwrap();
+    handle(&hooks, &[], &executed, &mut data, None).unwrap();
     assert_eq!(
         data,
         map(
@@ -79,17 +70,7 @@ fn result_allow_with_an_original_response_merges_only_the_metadata_buckets() {
         ),
         r#"{"model":"changed","response":{"id":"new"},"metadata":{"applied_guardrails":["pii"],"guardrails":["pii"]},"litellm_metadata":{"cost":1}}"#,
     );
-    handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &[],
-        },
-        executed,
-        &mut data,
-        "policy",
-        Some(&original),
-    )
-    .unwrap();
+    handle(&hooks, &[], &executed, &mut data, Some(&original)).unwrap();
     assert_eq!(
         data,
         map(
@@ -106,16 +87,8 @@ fn result_block_without_a_callback_fails_with_the_pipeline_body() {
         PipelineAction::Block,
         vec![step_result("pii", StepOutcome::Fail, PipelineAction::Block)],
     );
-    let Err(ProxyHookError::Http { status, detail }) = handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &[],
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    ) else {
+    let error = handle(&hooks, &[], &executed, &mut data, None).unwrap_err();
+    let ProxyHookError::Http { status, detail } = error else {
         panic!("a block without an original exception is an HTTP 400");
     };
     assert_eq!(status, 400);
@@ -147,16 +120,8 @@ fn result_block_records_the_blocking_guardrail_and_enriches_the_http_error() {
             detail: r#"{"message":"denied"}"#.to_owned(),
         },
     );
-    let Err(ProxyHookError::Http { status, detail }) = handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &callbacks,
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    ) else {
+    let error = handle(&hooks, &callbacks, &executed, &mut data, None).unwrap_err();
+    let ProxyHookError::Http { status, detail } = error else {
         panic!("an intervention re-raises the original HTTP error");
     };
     assert_eq!(status, 403);
@@ -180,7 +145,7 @@ enum FlowFailure {
     ModifyResponse,
 }
 
-fn flow_failure(kind: FlowFailure) -> GuardrailFailure {
+fn flow_failure(kind: &FlowFailure) -> GuardrailFailure {
     match kind {
         FlowFailure::SensitiveRoute => {
             GuardrailFailure::SensitiveDataRoute(Box::new(SensitiveDataRouteFailure {
@@ -206,8 +171,8 @@ fn flow_failure(kind: FlowFailure) -> GuardrailFailure {
 }
 
 #[rstest]
-#[case::sensitive_route(flow_failure(FlowFailure::SensitiveRoute))]
-#[case::modify_response(flow_failure(FlowFailure::ModifyResponse))]
+#[case::sensitive_route(flow_failure(&FlowFailure::SensitiveRoute))]
+#[case::modify_response(flow_failure(&FlowFailure::ModifyResponse))]
 fn result_block_with_a_flow_changing_original_fails_with_the_pipeline_body(
     #[case] original: GuardrailFailure,
 ) {
@@ -224,16 +189,8 @@ fn result_block_with_a_flow_changing_original_fails_with_the_pipeline_body(
         ),
         original,
     );
-    let Err(ProxyHookError::Http { status, detail }) = handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &callbacks,
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    ) else {
+    let error = handle(&hooks, &callbacks, &executed, &mut data, None).unwrap_err();
+    let ProxyHookError::Http { status, detail } = error else {
         panic!("a flow-changing original gives the generic pipeline 400");
     };
     assert_eq!(status, 400);
@@ -270,17 +227,7 @@ fn result_modify_response_fails_with_the_message_and_original_response() {
         ),
         "blocked by policy",
     );
-    let error = handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &[],
-        },
-        executed,
-        &mut data,
-        "policy",
-        Some(&original),
-    )
-    .unwrap_err();
+    let error = handle(&hooks, &[], &executed, &mut data, Some(&original)).unwrap_err();
     assert_eq!(
         error,
         ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
@@ -311,17 +258,7 @@ fn result_modify_response_uses_defaults_for_an_empty_message_and_missing_model()
         ),
         "",
     );
-    let error = handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &[],
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    )
-    .unwrap_err();
+    let error = handle(&hooks, &[], &executed, &mut data, None).unwrap_err();
     assert_eq!(
         error,
         ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
@@ -353,17 +290,7 @@ fn result_next_merges_the_metadata_buckets_and_succeeds() {
         ),
         r#"{"metadata":{"applied_guardrails":["from_step"],"guardrails":["pii"]},"litellm_metadata":{"cost":1}}"#,
     );
-    handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &[],
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    )
-    .unwrap();
+    handle(&hooks, &[], &executed, &mut data, None).unwrap();
     assert_eq!(
         data,
         map(
@@ -380,17 +307,7 @@ fn result_rejects_modified_data_that_is_not_an_object() {
         execution_result(PipelineAction::Allow, Vec::new()),
         r#"["not","an","object"]"#,
     );
-    let error = handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &[],
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    )
-    .unwrap_err();
+    let error = handle(&hooks, &[], &executed, &mut data, None).unwrap_err();
     assert_eq!(
         error,
         ProxyHookError::Other(
@@ -527,16 +444,8 @@ fn result_block_uses_the_last_step_result_for_the_callback() {
             detail: r#"{"message":"denied"}"#.to_owned(),
         },
     );
-    let Err(ProxyHookError::Http { status, detail }) = handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &callbacks,
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    ) else {
+    let error = handle(&hooks, &callbacks, &executed, &mut data, None).unwrap_err();
+    let ProxyHookError::Http { status, detail } = error else {
         panic!("an intervention re-raises the original HTTP error");
     };
     assert_eq!(status, 403);
@@ -564,16 +473,8 @@ fn result_block_with_no_step_results_fails_with_an_empty_step_list() {
         execution_result(PipelineAction::Block, Vec::new()),
         r#"{"metadata":{"applied_guardrails":["from_step"]}}"#,
     );
-    let Err(ProxyHookError::Http { status, detail }) = handle(
-        PipelineResultContext {
-            hooks: &hooks,
-            callbacks: &callbacks,
-        },
-        executed,
-        &mut data,
-        "policy",
-        None,
-    ) else {
+    let error = handle(&hooks, &callbacks, &executed, &mut data, None).unwrap_err();
+    let ProxyHookError::Http { status, detail } = error else {
         panic!("a block without step results is an HTTP 400");
     };
     assert_eq!(status, 400);

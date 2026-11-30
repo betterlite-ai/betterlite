@@ -30,12 +30,14 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         let hooks = hook_execution();
         let mut data = input.data.clone();
+        let context = PipelineResultContext {
+            hooks: &hooks,
+            callbacks: &[],
+        };
+        let result = input.result.to_result();
         let raised = handle_pipeline_result(
-            PipelineResultContext {
-                hooks: &hooks,
-                callbacks: &[],
-            },
-            input.result.to_result(),
+            &context,
+            &result,
             &mut data,
             &input.policy_name,
             input.original_response.as_ref(),

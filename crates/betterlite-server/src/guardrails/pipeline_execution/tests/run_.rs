@@ -12,7 +12,6 @@ use crate::guardrails::pipeline_executor::tests::support::{
     guardrail, object, text,
 };
 
-const PRE_CALL_POLICY: &str = r#"{"model":"gpt","metadata":{"_guardrail_pipelines":[["policy",{"mode":"pre_call","steps":[{"guardrail":"pii"}]}]]}}"#;
 const POST_CALL_POLICY: &str = r#"{"model":"gpt","metadata":{"_guardrail_pipelines":[["policy",{"mode":"post_call","steps":[{"guardrail":"pii"}]}]]}}"#;
 
 fn pre_call(response: Option<&JsonValue>) -> Run<'_> {

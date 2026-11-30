@@ -127,8 +127,8 @@ impl PipelineExecution {
             .map_err(|error| ProxyHookError::Other(error.to_string()))?;
         let next = next_response(current, result.modified_data.as_ref())?;
         handle_pipeline_result(
-            PipelineResultContext { hooks, callbacks },
-            result,
+            &PipelineResultContext { hooks, callbacks },
+            &result,
             data,
             policy_name,
             current,
@@ -155,8 +155,8 @@ fn request_principal(key: &UserAPIKeyAuth) -> Principal {
 // LiteLLM hands B3247 the shallow copy {**data, "response": current_response} when there is one
 fn step_input(data: &JsonMap, response: Option<&JsonValue>) -> Result<RequestData, ProxyHookError> {
     let mut copy = data.clone();
-    if let Some(response) = response {
-        copy.insert("response".to_owned(), response.clone());
+    if let Some(current) = response {
+        copy.insert("response".to_owned(), current.clone());
     }
     to_request_data(&copy)
 }
@@ -184,7 +184,11 @@ fn next_response(
     };
     match value {
         PolicyJsonValue::Null => Ok(None),
-        other => {
+        other @ (PolicyJsonValue::Bool(_)
+        | PolicyJsonValue::Number(_)
+        | PolicyJsonValue::String(_)
+        | PolicyJsonValue::Array(_)
+        | PolicyJsonValue::Object(_)) => {
             let converted = serde_json::to_value(other)
                 .map_err(|error| ProxyHookError::Other(error.to_string()))?;
             Ok(Some(converted))

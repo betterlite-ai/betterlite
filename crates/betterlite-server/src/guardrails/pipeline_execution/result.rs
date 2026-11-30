@@ -15,7 +15,7 @@ use betterlite_policy::pipeline::{
 use crate::guardrails::callback_caps::errors::{
     ModifiedResponseError, ProxyHookError, SensitiveRouteError, changes_request_flow,
 };
-use crate::guardrails::callback_caps::traits::{GuardrailCallback, ProxyCallback};
+use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::hook_execution::bridge::{enrich_error, record_raising_guardrail};
 use crate::guardrails::hook_execution::execute::HookExecution;
 use crate::guardrails::pipeline_slots::slots::merge_pipeline_metadata_writes;
@@ -28,25 +28,25 @@ pub struct PipelineResultContext<'run> {
 
 // LiteLLM's ProxyLogging._handle_pipeline_result
 pub fn handle_pipeline_result(
-    context: PipelineResultContext<'_>,
-    result: PipelineExecutionResult,
+    context: &PipelineResultContext<'_>,
+    result: &PipelineExecutionResult,
     data: &mut JsonMap,
     policy_name: &str,
     original_response: Option<&JsonValue>,
 ) -> Result<(), ProxyHookError> {
-    let modified = modified_object(&result)?;
-    if let Some(modified) = modified {
+    let modified = modified_object(result)?;
+    if let Some(modified_fields) = modified {
         if original_response.is_none() && result.terminal_action == PipelineAction::Allow {
-            data.extend(modified);
+            data.extend(modified_fields);
         } else {
-            merge_pipeline_metadata_writes(data, &modified);
+            merge_pipeline_metadata_writes(data, &modified_fields);
         }
     }
     match result.terminal_action {
         PipelineAction::Allow | PipelineAction::Next => Ok(()),
-        PipelineAction::Block => Err(block_failure(&context, &result, data, policy_name)),
+        PipelineAction::Block => Err(block_failure(context, result, data, policy_name)),
         PipelineAction::ModifyResponse => Err(modify_response_failure(
-            &result,
+            result,
             data,
             policy_name,
             original_response,
@@ -62,18 +62,19 @@ fn block_failure(
     policy_name: &str,
 ) -> ProxyHookError {
     let blocking = result.step_results.last();
-    let callback = blocking.and_then(|step| find_callback(context.callbacks, &step.guardrail_name));
+    let blocking_callback =
+        blocking.and_then(|step| find_callback(context.callbacks, &step.guardrail_name));
     let original = result.original_exception.as_deref().map(mapped_failure);
     let Some(mut error) = original.filter(|error| !changes_request_flow(error)) else {
         let raised = pipeline_block_error(policy_name, &result.step_results);
-        if let Some(callback) = callback {
-            record_raising_guardrail(context.hooks, data, callback.as_ref(), &raised);
+        if let Some(raising) = blocking_callback {
+            record_raising_guardrail(context.hooks, data, raising.as_ref(), &raised);
         }
         return raised;
     };
-    if let Some(callback) = callback {
-        record_raising_guardrail(context.hooks, data, callback.as_ref(), &error);
-        enrich_error(context.hooks, &mut error, callback.as_ref());
+    if let Some(matching) = blocking_callback {
+        record_raising_guardrail(context.hooks, data, matching.as_ref(), &error);
+        enrich_error(context.hooks, &mut error, matching.as_ref());
     }
     error
 }
@@ -83,12 +84,11 @@ fn find_callback<'callbacks>(
     callbacks: &'callbacks [Arc<dyn ProxyCallback>],
     guardrail_name: &str,
 ) -> Option<&'callbacks Arc<dyn ProxyCallback>> {
-    callbacks
-        .iter()
-        .find(|callback| match callback.guardrail() {
-            Some(guardrail) => guardrail.guardrail_name() == Some(guardrail_name),
-            None => false,
-        })
+    callbacks.iter().find(|callback| {
+        callback
+            .guardrail()
+            .is_some_and(|guardrail| guardrail.guardrail_name() == Some(guardrail_name))
+    })
 }
 
 // LiteLLM's error_detail for a block no original exception re-raises
@@ -231,8 +231,8 @@ pub(crate) fn mapped_failure(failure: &(dyn StdError + Send + Sync + 'static)) -
             status: *status_code,
             blocked_content: false,
         },
-        GuardrailFailure::ModifyResponse(details) => error_for(FailureKind::Modify(details)),
-        GuardrailFailure::SensitiveDataRoute(details) => error_for(FailureKind::Reroute(details)),
+        GuardrailFailure::ModifyResponse(details) => error_for(&FailureKind::Modify(details)),
+        GuardrailFailure::SensitiveDataRoute(details) => error_for(&FailureKind::Reroute(details)),
         GuardrailFailure::Undeliverable(_) | GuardrailFailure::Other(_) => {
             ProxyHookError::Other(guardrail.to_string())
         }
@@ -245,7 +245,7 @@ enum FailureKind<'failure> {
     Reroute(&'failure SensitiveDataRouteFailure),
 }
 
-fn error_for(kind: FailureKind<'_>) -> ProxyHookError {
+fn error_for(kind: &FailureKind<'_>) -> ProxyHookError {
     match kind {
         FailureKind::Modify(failure) => {
             ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
@@ -283,7 +283,7 @@ fn guardrail_json(value: &GuardrailValue) -> JsonValue {
         GuardrailValue::Object(fields) => JsonValue::Object(
             fields
                 .iter()
-                .map(|(name, value)| (name.clone(), guardrail_json(value)))
+                .map(|(name, field)| (name.clone(), guardrail_json(field)))
                 .collect(),
         ),
     }

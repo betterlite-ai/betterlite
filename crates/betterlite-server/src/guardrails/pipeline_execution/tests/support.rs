@@ -294,7 +294,7 @@ pub(crate) async fn run(
     data: &mut JsonMap,
     call: &Run<'_>,
 ) -> Result<Option<JsonValue>, ProxyHookError> {
-    run_with_callbacks(execution, data, call, &[]).await
+    Box::pin(run_with_callbacks(execution, data, call, &[])).await
 }
 
 pub(crate) async fn run_with_callbacks(
