@@ -5,7 +5,7 @@ mod world;
 use std::sync::PoisonError;
 
 use self::input::{Call, Input};
-use self::setup::{auth_context, failure, world};
+use self::setup::{World, auth_context, failure, world};
 use self::world::{Calls, TestKey};
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request};
@@ -36,8 +36,13 @@ impl Helper for Op {
 }
 
 async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
-    let fixture = world(call)?;
-    let response = routes(fixture.state)
+    let World {
+        state,
+        sdk,
+        executor,
+        hooks,
+    } = world(call)?;
+    let response = routes(state)
         .oneshot(request_for(call)?)
         .await
         .map_err(|error| failure(error.to_string()))?;
@@ -53,10 +58,10 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         "job": job,
         "error": error,
         "headers": headers,
-        "sdk": recorded(&fixture.sdk.calls),
-        "executor": fixture.executor.as_ref().map(|fake| recorded(&fake.calls)),
-        "success": recorded(&fixture.hooks.successes),
-        "failure": recorded(&fixture.hooks.failures),
+        "sdk": recorded(&sdk.calls),
+        "executor": executor.as_ref().map(|fake| recorded(&fake.calls)),
+        "success": recorded(&hooks.successes),
+        "failure": recorded(&hooks.failures),
     }))
 }
 
