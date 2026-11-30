@@ -79,32 +79,35 @@ enum ChatReply {
     V2(CohereV2Reply),
 }
 
-fn cohere_chat(reply: ChatReply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
-    let (mut response, citations) = match reply {
-        ChatReply::V1(v1) => {
-            let calls = v1
+fn cohere_chat(answer: ChatReply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
+    let (mut response, citations) = match answer {
+        ChatReply::V1(reply) => {
+            let tool_calls = reply
                 .tool_calls
-                .map(|items| items.into_iter().map(v1_tool_call).collect());
+                .map(|calls| calls.into_iter().map(v1_tool_call).collect());
             // the v1 transform writes no annotations, so it passes None
-            let message = assistant_message(v1.content, calls, None)?;
-            let response = chat_response(v1.id, v1.created, v1.model, message, &v1.usage)?
-                .for_client(client_model);
-            (response, v1.citations)
+            let message = assistant_message(reply.content, tool_calls, None)?;
+            let response =
+                chat_response(reply.id, reply.created, reply.model, message, &reply.usage)?
+                    .for_client(client_model);
+            (response, reply.citations)
         }
-        ChatReply::V2(v2) => {
-            let calls = v2
+        ChatReply::V2(reply) => {
+            let tool_calls = reply
                 .message
                 .tool_calls
-                .map(|items| {
-                    items
+                .map(|calls| {
+                    calls
                         .into_iter()
                         .map(v2_tool_call)
                         .collect::<Result<Vec<_>, _>>()
                 })
                 .transpose()?;
-            let message = assistant_message(v2.message.content, calls, v2.message.annotations)?;
-            let response = chat_response(v2.id, v2.created, v2.model, message, &v2.usage)?
-                .for_client(client_model);
+            let message =
+                assistant_message(reply.message.content, tool_calls, reply.message.annotations)?;
+            let response =
+                chat_response(reply.id, reply.created, reply.model, message, &reply.usage)?
+                    .for_client(client_model);
             (response, None)
         }
     };
