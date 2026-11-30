@@ -36,10 +36,12 @@ deviations:
       `StateInput` and `Harness` are closed types.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L925-L927
   - what: >-
-      A close failure in `arun_agent` is not returned. B4846's `close` already logs the failure.
+      A close failure in `arun_agent` or in the `astream_agent` one-shot stream is not returned to
+      the caller. B4846's `close` already logs the failure and returns no error.
     why: >-
-      LiteLLM's `__aexit__` runs while the run's own error is propagating, and that error is the one
-      the caller sees.
+      LiteLLM's `__aexit__` and the `_one_shot` finally would raise the close error; this port
+      treats a close failure as logged cleanup so it cannot replace the run's result or the events
+      already delivered.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L611-L617
   - what: >-
       `AsyncSession::arun` and `AsyncSession::astream` are methods of the `RunSession` and
