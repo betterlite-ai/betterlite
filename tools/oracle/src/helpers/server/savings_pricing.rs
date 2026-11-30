@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::sync::Arc;
 
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -25,7 +26,6 @@ use betterlite_models::savings_pricing::usage::{RequestUsage, request_usage};
 use betterlite_models::tiered_pricing::Scalar;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::cost_service::name_normalizers;
 use chrono::DateTime;
 use jiff::tz::TimeZoneDatabase;
 use tokio::runtime::{Builder, Runtime};

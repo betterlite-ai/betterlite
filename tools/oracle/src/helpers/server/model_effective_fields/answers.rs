@@ -63,7 +63,7 @@ pub(super) fn answer(input: &Input) -> HelperResult {
                 };
                 json!({ "error": refusal(check_rate_limits(&rate_call.litellm_params, &settings)) })
             }
-            Call::Ptu(ptu_call) => ptu_answer(ptu_call, &attribution),
+            Call::Ptu(ptu_call) => runtime.block_on(ptu_answer(ptu_call, &attribution)),
         };
         answers.push(answered);
     }
@@ -120,15 +120,15 @@ fn credential_answer(cipher: &DbCipher, runtime: &Runtime, call: &CredentialCall
     json!({ "error": refusal(outcome), "lookups": store.lookups() })
 }
 
-fn ptu_answer(call: &PtuCall, attribution: &Attribution) -> Value {
-    let mut cleared = explicitly_cleared_ptu_fields(call.incoming.as_ref(), attribution);
+async fn ptu_answer(call: &PtuCall, attribution: &Attribution) -> Value {
+    let mut cleared = explicitly_cleared_ptu_fields(call.incoming.as_ref(), attribution).await;
     cleared.sort_unstable();
-    let merged = merged_ptu_model_info(&call.stored, call.incoming.as_ref(), attribution);
+    let merged = merged_ptu_model_info(&call.stored, call.incoming.as_ref(), attribution).await;
     let sent: JsonObject = call.incoming.clone().unwrap_or_default();
     json!({
         "cleared": cleared,
         "merged": merged,
-        "allowed": refusal(check_ptu_fields_allowed(&sent, attribution)),
+        "allowed": refusal(check_ptu_fields_allowed(&sent, attribution).await),
         "valid": refusal(check_ptu_model_info(&merged)),
     })
 }

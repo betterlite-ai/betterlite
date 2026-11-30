@@ -4,7 +4,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::foundry_credentials::Settings;
 use betterlite_foundry::credentials::AZURE_AI_API_KEY_VAR;
 use betterlite_foundry::credentials::agent::{
-    AgentTokenRequest, get_azure_ai_agent_entra_token, has_azure_entra_params,
+    AgentSecrets, AgentTokenRequest, get_azure_ai_agent_entra_token, has_azure_entra_params,
     resolve_agent_auth_header,
 };
 use betterlite_foundry::credentials::auth_headers::{AuthHeaderRequest, get_azure_ai_auth_headers};
@@ -85,10 +85,13 @@ fn agent_step(step: &AgentStep, output: AgentOutput) -> Value {
         secrets: &secrets,
         sources: &sources,
     };
+    let Ok(resolved) = AgentSecrets::resolve(&request) else {
+        return json!({"kind": "error"});
+    };
     let reply: Result<Value, CredentialsError> = match output {
-        AgentOutput::Headers => resolve_agent_auth_header(&request)
+        AgentOutput::Headers => resolve_agent_auth_header(&request, &resolved)
             .map(|headers| json!({"kind": "headers", "headers": headers})),
-        AgentOutput::Token => get_azure_ai_agent_entra_token(&request)
+        AgentOutput::Token => get_azure_ai_agent_entra_token(&request, &resolved)
             .map(|token| json!({"kind": "token", "token": token.expose_secret()})),
     };
     reply.unwrap_or_else(|_| json!({"kind": "error"}))

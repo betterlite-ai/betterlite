@@ -204,7 +204,7 @@ impl ResponsesProviderConfig for Fixture {
 
     unused_responses!();
 
-    fn complete_url(
+    async fn complete_url(
         &self,
         api_base: Option<&str>,
         _litellm_params: &Params,
@@ -313,8 +313,8 @@ fn base_capabilities() {
     assert_eq!(query.order, InputItemsOrder::Desc);
 }
 
-#[test]
-fn signing_passthrough() {
+#[tokio::test]
+async fn signing_passthrough() {
     let fixture = Defaults;
     let headers = Headers::from([("Authorization".to_owned(), "Bearer test".to_owned())]);
     let optional_params = params(r#"{"stream": true}"#);
@@ -340,6 +340,7 @@ fn signing_passthrough() {
     assert_eq!(
         fixture
             .validate_environment(&headers, "m", None)
+            .await
             .expect("the base body returns an empty map"),
         Headers::new()
     );
@@ -367,29 +368,37 @@ fn signing_passthrough() {
     "wss://example.test/responses?next=ws://inner.test/x"
 )]
 #[case::empty("", "", "")]
-fn websocket_url(#[case] api_base: &str, #[case] expected_http: &str, #[case] expected_ws: &str) {
+#[tokio::test]
+async fn websocket_url(
+    #[case] api_base: &str,
+    #[case] expected_http: &str,
+    #[case] expected_ws: &str,
+) {
     let fixture = Defaults;
     let litellm_params = Params::new();
     assert_eq!(
         fixture
             .complete_url(Some(api_base), &litellm_params)
+            .await
             .expect("an explicit api_base passes through"),
         expected_http
     );
     assert_eq!(
         fixture
             .websocket_url(Some(api_base), &litellm_params)
+            .await
             .expect("an explicit api_base maps to a websocket scheme"),
         expected_ws
     );
 }
 
-#[test]
-fn websocket_url_requires_api_base() {
+#[tokio::test]
+async fn websocket_url_requires_api_base() {
     let fixture = Defaults;
     let litellm_params = Params::new();
     let error = fixture
         .complete_url(None, &litellm_params)
+        .await
         .expect_err("a null api_base is refused");
     assert!(matches!(
         error,
@@ -398,15 +407,17 @@ fn websocket_url_requires_api_base() {
     assert_eq!(error.to_string(), "api_base is required");
     let websocket = fixture
         .websocket_url(None, &litellm_params)
+        .await
         .expect_err("a null api_base is refused before the scheme changes");
     assert_eq!(websocket.to_string(), "api_base is required");
 }
 
-#[test]
-fn websocket_url_uses_the_complete_url_override() {
+#[tokio::test]
+async fn websocket_url_uses_the_complete_url_override() {
     let fixture = Fixture::default();
     let url = fixture
         .websocket_url(Some("https://example.test"), &Params::new())
+        .await
         .expect("the override answers with a websocket url");
     assert_eq!(url, "wss://example.test/responses");
     assert_eq!(fixture.complete_url_calls(), 1);

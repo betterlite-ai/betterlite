@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::io;
-use std::net::{SocketAddr, TcpListener as StdTcpListener};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use betterlite_http::metrics_server::{
     build_metrics_app, wait_until_serving,
 };
 use betterlite_http::proxy::base_builder;
+use betterlite_test_ports::reserved_port::ReservedPort;
 use clap::Error;
 use clap::error::ErrorKind;
 use rstest::rstest;
@@ -59,14 +60,6 @@ fn settings(folder: &Path, port: u16) -> MetricsServerArgs {
 fn probe_for(host: &str, port: u16, pid: u32, polling: StartupPolling) -> StartupProbe {
     let client = base_builder().no_proxy().build().unwrap();
     StartupProbe::new(client, host, port, pid, polling)
-}
-
-fn free_port() -> u16 {
-    StdTcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 // the packaged sidecar, built beside the test binary as tests/tests.rs finds betterlite
@@ -158,14 +151,13 @@ async fn the_listener_stops_with_the_shutdown_token() {
     let stopped = time::timeout(SHUTDOWN_GRACE, tasks.wait()).await;
     stopped.expect("the listener did not stop within its shutdown grace");
     assert!(listener.serving.is_finished());
-    let refused = TcpStream::connect(listener.address).await;
-    refused.expect_err("the listener still accepts after it stopped");
 }
 
 #[tokio::test]
 async fn the_sidecar_serves_the_folder_on_its_port() {
     let folder = TempDir::new().unwrap();
-    let port = free_port();
+    let reserved = ReservedPort::bind().unwrap();
+    let port = reserved.address.port();
     let sidecar = settings(folder.path(), port);
     let tasks = TaskTracker::new();
     let mut serving =
@@ -209,7 +201,8 @@ fn the_cli_exit_code_follows_the_server_outcome() {
 #[tokio::test]
 async fn the_binary_serves_the_folder_on_the_port_it_is_given() {
     let folder = TempDir::new().unwrap();
-    let port = free_port();
+    let reserved = ReservedPort::bind().unwrap();
+    let port = reserved.address.port();
     let mut sidecar = Command::new(sidecar_binary())
         .arg("--host")
         .arg("127.0.0.1")

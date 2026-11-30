@@ -1,14 +1,14 @@
 id: B370
 milestone: M2 routing
 title: Responses stream fallback and continuation
-status: todo
+status: done
 depends_on: [B311, B310, B301]
 file: tasks/B370-responses-stream-fallback.yaml
 covers:
   - "litellm/router.py"
 parent: B016
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3568

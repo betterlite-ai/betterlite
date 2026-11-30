@@ -61,7 +61,7 @@ pub trait ResponsesProviderConfig: Send + Sync {
     ) -> Result<Params, Self::Error>;
 
     #[cfg_attr(test, mutants::skip)]
-    fn validate_environment(
+    async fn validate_environment(
         &self,
         _headers: &Headers,
         _model: &str,
@@ -70,7 +70,7 @@ pub trait ResponsesProviderConfig: Send + Sync {
         Ok(Headers::new())
     }
 
-    fn complete_url(
+    async fn complete_url(
         &self,
         api_base: Option<&str>,
         _litellm_params: &Params,
@@ -174,12 +174,12 @@ pub trait ResponsesProviderConfig: Send + Sync {
         extra_body.clone()
     }
 
-    fn websocket_url(
+    async fn websocket_url(
         &self,
         api_base: Option<&str>,
         litellm_params: &Params,
     ) -> Result<String, Self::Error> {
-        let url = self.complete_url(api_base, litellm_params)?;
+        let url = self.complete_url(api_base, litellm_params).await?;
         Ok(url
             .replace("https://", "wss://")
             .replace("http://", "ws://"))

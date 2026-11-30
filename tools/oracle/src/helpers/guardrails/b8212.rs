@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::net::TcpListener;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::{
@@ -16,6 +15,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_oracle_runner::case::UpstreamAnswer;
 use betterlite_oracle_runner::mock::MockProvider;
 use betterlite_oracle_runner::routing_mock_scripts::{MockScript, ProviderCall};
+use betterlite_test_ports::refused_port::RefusedPort;
 use std::slice;
 use tokio::runtime::Builder;
 
@@ -61,7 +61,7 @@ impl Helper for Op {
 }
 
 fn call(input: &QohashCall) -> HelperResult {
-    let (base, mock) = mock_base(input.answer.as_ref())?;
+    let (base, mock, _refused) = mock_base(input.answer.as_ref())?;
     let lookup = BTreeMap::<String, String>::new();
     let nexus = QostodianNexus::new(
         QostodianNexusParams {
@@ -137,24 +137,19 @@ fn log_params(input: &QohashCall) -> BTreeMap<String, GuardrailValue> {
 
 fn mock_base(
     answer: Option<&UpstreamAnswer>,
-) -> Result<(String, Option<MockProvider>), Box<HelperError>> {
+) -> Result<(String, Option<MockProvider>, Option<RefusedPort>), Box<HelperError>> {
     let Some(reply) = answer else {
-        let silent = TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|error| failure("OSError", None, error.to_string()))?;
-        let base = format!(
-            "http://{}",
-            silent
-                .local_addr()
-                .map_err(|error| failure("OSError", None, error.to_string()))?
-        );
-        return Ok((base, None));
+        let silent =
+            RefusedPort::bind().map_err(|error| failure("OSError", None, error.to_string()))?;
+        let base = format!("http://{}", silent.address);
+        return Ok((base, None, Some(silent)));
     };
     let script = MockScript::try_from(slice::from_ref(reply))
         .map_err(|error| failure("MockError", None, error.to_string()))?;
     let provider = MockProvider::start(script)
         .map_err(|error| failure("MockError", None, error.to_string()))?;
     let base = provider.base_url.clone();
-    Ok((base, Some(provider)))
+    Ok((base, Some(provider), None))
 }
 
 fn finish(mock: Option<MockProvider>) -> Result<Option<ProviderCall>, Box<HelperError>> {

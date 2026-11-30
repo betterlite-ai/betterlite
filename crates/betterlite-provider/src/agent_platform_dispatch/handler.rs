@@ -6,7 +6,7 @@ use crate::langgraph_chat::error::{LangGraphError, LangGraphFailure};
 
 use super::call::CompletionCall;
 
-pub trait ChatCompletionHandler {
+pub trait ChatCompletionHandler: Send + Sync {
     type Reply;
 
     fn complete(&self, call: &CompletionCall) -> Result<Self::Reply, HandlerError>;
