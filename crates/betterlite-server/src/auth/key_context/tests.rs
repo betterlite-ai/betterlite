@@ -507,7 +507,8 @@ impl AuthServiceSink for Events {
 #[tokio::test]
 async fn service_hook_uses_the_wall_clock() {
     let events = Arc::new(Events::default());
-    let sink: Arc<dyn AuthServiceSink> = Arc::clone(&events);
+    let shared = Arc::clone(&events);
+    let sink: Arc<dyn AuthServiceSink> = shared;
     let (status, _body, reached) =
         run_request(rule_with(None, None, Some(sink)), r#"{"model":"primary"}"#).await;
     assert_eq!(status, StatusCode::OK);
