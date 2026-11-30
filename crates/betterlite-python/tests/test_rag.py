@@ -125,11 +125,11 @@ def fake_session() -> Iterator[type[FakeSession]]:
         rag_main.SESSION_FACTORY = original
 
 
-def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str]]:
-    rows: list[tuple[str, str]] = []
-    for parameter in signature.parameters.values():
-        rows.append((parameter.name, str(parameter.kind)))
-    return rows
+def assert_same_signature(ours: inspect.Signature, reference: inspect.Signature) -> None:
+    assert list(ours.parameters) == list(reference.parameters)
+    assert [parameter.kind for parameter in ours.parameters.values()] == [
+        parameter.kind for parameter in reference.parameters.values()
+    ]
 
 
 def ingest_options() -> dict[str, JsonValue]:
@@ -141,32 +141,27 @@ def ingest_options() -> dict[str, JsonValue]:
 
 
 def test_ingest_signature() -> None:
-    assert parameter_rows(inspect.signature(ingest)) == parameter_rows(
-        inspect.signature(REFERENCE.ingest)
-    )
-    assert parameter_rows(inspect.signature(aingest)) == parameter_rows(
-        inspect.signature(REFERENCE.aingest)
-    )
+    assert_same_signature(inspect.signature(ingest), inspect.signature(REFERENCE.ingest))
+    assert_same_signature(inspect.signature(aingest), inspect.signature(REFERENCE.aingest))
 
 
 def test_query_signature() -> None:
-    assert parameter_rows(inspect.signature(query)) == parameter_rows(
-        inspect.signature(REFERENCE.query)
-    )
-    assert parameter_rows(inspect.signature(aquery)) == parameter_rows(
-        inspect.signature(REFERENCE.aquery)
-    )
+    assert_same_signature(inspect.signature(query), inspect.signature(REFERENCE.query))
+    assert_same_signature(inspect.signature(aquery), inspect.signature(REFERENCE.aquery))
 
 
 def test_ingestion_class_signature() -> None:
-    assert parameter_rows(inspect.signature(get_ingestion_class)) == parameter_rows(
-        inspect.signature(REFERENCE_MAIN.get_ingestion_class)
+    assert_same_signature(
+        inspect.signature(get_ingestion_class),
+        inspect.signature(REFERENCE_MAIN.get_ingestion_class),
     )
-    assert parameter_rows(inspect.signature(get_rag_ingestion_class)) == parameter_rows(
-        inspect.signature(REFERENCE_UTILS.get_rag_ingestion_class)
+    assert_same_signature(
+        inspect.signature(get_rag_ingestion_class),
+        inspect.signature(REFERENCE_UTILS.get_rag_ingestion_class),
     )
-    assert parameter_rows(inspect.signature(get_rag_transformation_class)) == parameter_rows(
-        inspect.signature(REFERENCE_UTILS.get_rag_transformation_class)
+    assert_same_signature(
+        inspect.signature(get_rag_transformation_class),
+        inspect.signature(REFERENCE_UTILS.get_rag_transformation_class),
     )
 
 
