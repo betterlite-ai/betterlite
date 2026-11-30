@@ -181,10 +181,7 @@ impl ModelGrant<Catalog> for Grants {
 
     async fn authorize(&self, request: &GrantRequest<'_, Catalog>) -> Result<(), ProxyException> {
         locked(&self.asked).push(request.model.to_owned());
-        match self.denial.as_ref() {
-            Some(exception) => Err(exception.clone()),
-            None => Ok(()),
-        }
+        self.denial.clone().map_or(Ok(()), Err)
     }
 }
 

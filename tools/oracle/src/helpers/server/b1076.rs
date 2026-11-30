@@ -20,9 +20,7 @@ use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::api::vector_file_routes::processing::{
-    ProcessorSettings, VectorFileProcessing,
-};
+use betterlite_server::api::vector_file_routes::processing::ProcessorSettings;
 use betterlite_server::api::vector_file_routes::routes;
 use betterlite_server::api::vector_file_routes::state::VectorFileRoutesState;
 use betterlite_server::auth::auth_identity::AuthContext;
@@ -129,10 +127,10 @@ fn auth_context(caller: &Caller) -> Result<AuthContext, Box<HelperError>> {
 
 fn build_state(call: &Call) -> Result<(Arc<Routes>, Arc<Processor>), Box<HelperError>> {
     let processor = Arc::new(Processor::new(call)?);
-    let world = Arc::new(World);
-    let permissions: Arc<dyn ObjectPermissionLookup> = Arc::clone(&world);
-    let teams: Arc<dyn TeamLoader> = Arc::clone(&world);
-    let session_teams: Arc<dyn UiSessionTeams> = world;
+    let handle = Arc::clone(&processor);
+    let permissions: Arc<dyn ObjectPermissionLookup> = Arc::new(World);
+    let teams: Arc<dyn TeamLoader> = Arc::new(World);
+    let session_teams: Arc<dyn UiSessionTeams> = Arc::new(World);
     let registry = call.registry.as_ref().map(|stores| {
         Arc::new(VectorStoreRegistry {
             stores: stores.clone(),
@@ -140,7 +138,6 @@ fn build_state(call: &Call) -> Result<(Arc<Routes>, Arc<Processor>), Box<HelperE
             credentials: Arc::new(CredentialSnapshot::default()),
         })
     });
-    let processing: Arc<dyn VectorFileProcessing> = Arc::clone(&processor);
     let state = VectorFileRoutesState {
         catalog: None,
         grants: Arc::new(Grants),
@@ -154,10 +151,10 @@ fn build_state(call: &Call) -> Result<(Arc<Routes>, Arc<Processor>), Box<HelperE
         teams,
         session_teams,
         tables: Arc::new(Tables),
-        processing,
+        processing: processor,
         settings: settings(),
     };
-    Ok((Arc::new(state), processor))
+    Ok((Arc::new(state), handle))
 }
 
 async fn answer(state: Arc<Routes>, processor: &Processor, request: Request<Body>) -> HelperResult {
