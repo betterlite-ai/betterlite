@@ -7,6 +7,7 @@ mod step;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 use async_stream::try_stream;
 use futures_core::Stream;
@@ -135,7 +136,7 @@ where
         end: Option<EndReason>,
         control: &TurnControl,
     ) -> Result<(Vec<FileChange>, RunResult, Option<OutputFailure>), SessionRuntimeError> {
-        let cancelled = control.is_cancelled();
+        let cancelled = control.cancelled.load(Ordering::SeqCst);
         let stop_reason = match &end {
             Some(reason) => reason.stop_reason(cancelled),
             None if cancelled => StopReason::Cancelled,

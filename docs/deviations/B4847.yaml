@@ -52,4 +52,12 @@ deviations:
       The task's error shape carries the error text alone with the raw answer beside it, and no wire
       format reads the prefix.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L536-L541
+  - what: >-
+      TurnControl has no is_cancelled accessor; the turn reads the flag as
+      control.cancelled.load(Ordering::SeqCst) when it settles the stop reason.
+    why: >-
+      The accessor's body is one expression, and rule no-one-line-functions sends it to the call
+      site, the same rule that keeps end_turn and record out of the session. LiteLLM reads its
+      cancelled attribute directly too, so the flag and the cancel contract are unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L266-L276
 kept_bugs: []
