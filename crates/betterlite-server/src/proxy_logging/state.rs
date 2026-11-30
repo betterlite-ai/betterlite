@@ -180,12 +180,11 @@ impl Core {
         let internal_usage_cache = getters::usage_cache(Arc::clone(&runtime.clock))?;
         // SlackAlerting shares ProxyLogging's usage cache, as LiteLLM passes it to the constructor
         runtime.cache = Some(Arc::clone(&internal_usage_cache));
-        let slack_alerting = Arc::new(AlertRuntime::new(runtime)?);
         Ok(Self {
             user_api_key_cache,
             premium_user,
             internal_usage_cache,
-            slack_alerting,
+            slack_alerting: Arc::new(AlertRuntime::new(runtime)?),
             capability_cache: Arc::new(CallbackCache::default()),
         })
     }
@@ -254,7 +253,6 @@ fn live_hooks(
     cache: Arc<CallbackCache>,
     alerts: Arc<RuntimeAlertHooks>,
 ) -> Option<Arc<dyn ProxyHooks>> {
-    let parts = parts?;
-    let hooks: Arc<dyn ProxyHooks> = Arc::new(assemble_hooks(parts, cache, alerts));
-    Some(hooks)
+    let hook_parts = parts?;
+    Some(Arc::new(assemble_hooks(hook_parts, cache, alerts)))
 }

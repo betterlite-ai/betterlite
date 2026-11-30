@@ -17,6 +17,10 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 // the stand-in a batch record's lone surrogate takes once it passes through serde_json
 const REPLACEMENT: char = '\u{FFFD}';
 
+// RaisedGuardrail comes from betterlite-core, so only a local type can carry the chain's error through it
+#[derive(Debug)]
+pub struct BatchHookError(pub ProxyHookError);
+
 pub trait GuardrailsOnlyPreCallPort: Send + Sync {
     fn has_pre_call_guardrails(&self) -> bool;
 
@@ -26,7 +30,7 @@ pub trait GuardrailsOnlyPreCallPort: Send + Sync {
         data: JsonMap,
         call_type: CallType,
         guardrails_only: bool,
-    ) -> BoxFuture<'call, Result<JsonMap, ProxyHookError>>;
+    ) -> BoxFuture<'call, Result<JsonMap, BatchHookError>>;
 }
 
 pub struct GuardrailsOnlyPreCallAdapter {
@@ -43,11 +47,10 @@ impl GuardrailsOnlyPreCallAdapter {
 
 #[async_trait]
 impl GuardrailsOnlyPreCall for GuardrailsOnlyPreCallAdapter {
-    type Failure = ProxyHookError;
+    type Failure = BatchHookError;
 
     async fn pre_call_hook(&self, input: PreCallInput<'_>) -> Result<RecordObject, Self::Failure> {
-        let original = input.data;
-        let body = object_to_json(&original)?;
+        let body = object_to_json(&input.data)?;
         let answered = self
             .port
             .pre_call(
@@ -59,33 +62,33 @@ impl GuardrailsOnlyPreCall for GuardrailsOnlyPreCallAdapter {
             .await?;
         // an untouched body keeps its own number literals and surrogate escapes
         if answered == body {
-            return Ok(original);
+            return Ok(input.data);
         }
-        let RecordJson::Object(members) = value_from_json(&answered) else {
-            return Err(ProxyHookError::Other(
-                "the guardrail chain returned a batch record that is not an object".to_owned(),
-            ));
+        let RecordJson::Object(members) = value_from_json(&JsonValue::Object(answered)) else {
+            let failure =
+                ProxyHookError::Other("the answer is not a batch record object".to_owned());
+            return Err(BatchHookError(failure));
         };
         Ok(members)
     }
 }
 
 // The PyJSON view the pre-call hook reads; a lone surrogate takes the replacement character
-fn object_to_json(record: &RecordObject) -> Result<JsonMap, ProxyHookError> {
+fn object_to_json(record: &RecordObject) -> Result<JsonMap, BatchHookError> {
     record
         .iter()
         .map(|(key, value)| Ok((key.replaced(REPLACEMENT), value_to_json(value)?)))
         .collect()
 }
 
-fn value_to_json(value: &RecordJson) -> Result<JsonValue, ProxyHookError> {
+fn value_to_json(value: &RecordJson) -> Result<JsonValue, BatchHookError> {
     match value {
         RecordJson::Null => Ok(JsonValue::Null),
         RecordJson::Bool(flag) => Ok(JsonValue::Bool(*flag)),
         RecordJson::Number(literal) => literal.parse::<JsonValue>().map_err(|_error| {
-            ProxyHookError::Other(format!(
+            BatchHookError(ProxyHookError::Other(format!(
                 "the batch record holds a number JSON cannot carry: {literal}"
-            ))
+            )))
         }),
         RecordJson::Text(text) => Ok(JsonValue::String(text.replaced(REPLACEMENT))),
         RecordJson::List(items) => Ok(JsonValue::Array(
@@ -113,11 +116,11 @@ fn value_from_json(value: &JsonValue) -> RecordJson {
     RecordJson::Object(object)
 }
 
-impl RaisedGuardrail for ProxyHookError {
+impl RaisedGuardrail for BatchHookError {
     fn blocked_content(&self) -> Option<bool> {
-        let Self::GuardrailRaised {
+        let ProxyHookError::GuardrailRaised {
             blocked_content, ..
-        } = self
+        } = &self.0
         else {
             return None;
         };
@@ -130,23 +133,26 @@ impl RaisedGuardrail for ProxyHookError {
     }
 
     fn is_intervention(&self) -> bool {
-        match self {
-            Self::Http { status, .. } => matches!(status, 400 | 403 | 422),
-            Self::GuardrailRaised { .. }
-            | Self::SensitiveDataRoute(_)
-            | Self::ModifyResponse(_) => true,
-            Self::Proxy(_) | Self::RejectedRequest { .. } | Self::Other(_) => false,
+        match &self.0 {
+            ProxyHookError::Http { status, .. } => matches!(status, 400 | 403 | 422),
+            ProxyHookError::GuardrailRaised { .. }
+            | ProxyHookError::SensitiveDataRoute(_)
+            | ProxyHookError::ModifyResponse(_) => true,
+            ProxyHookError::Proxy(_)
+            | ProxyHookError::RejectedRequest { .. }
+            | ProxyHookError::Other(_) => false,
         }
     }
 
     fn guardrail_name(&self) -> Option<&str> {
-        match self {
-            Self::GuardrailRaised { guardrail_name, .. } => guardrail_name.as_deref(),
-            Self::SensitiveDataRoute(route) => route.guardrail_name.as_deref(),
-            Self::ModifyResponse(error) => error.guardrail_name.as_deref(),
-            Self::Http { .. } | Self::Proxy(_) | Self::RejectedRequest { .. } | Self::Other(_) => {
-                None
-            }
+        match &self.0 {
+            ProxyHookError::GuardrailRaised { guardrail_name, .. } => guardrail_name.as_deref(),
+            ProxyHookError::SensitiveDataRoute(route) => route.guardrail_name.as_deref(),
+            ProxyHookError::ModifyResponse(error) => error.guardrail_name.as_deref(),
+            ProxyHookError::Http { .. }
+            | ProxyHookError::Proxy(_)
+            | ProxyHookError::RejectedRequest { .. }
+            | ProxyHookError::Other(_) => None,
         }
     }
 

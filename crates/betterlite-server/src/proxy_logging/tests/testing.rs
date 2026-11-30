@@ -242,9 +242,11 @@ pub fn proxy_logging() -> Result<TestProxyLogging, TestingError> {
         parts,
     )?);
     let hooks = Arc::new(RecordingProxyHooks::default());
-    logging.install_hooks_service(Arc::clone(&hooks));
+    let installed_hooks = Arc::clone(&hooks);
+    logging.install_hooks_service(installed_hooks);
     let statuses = Arc::new(RecordingStatusWriter::default());
-    logging.install_request_status_writer(Arc::clone(&statuses));
+    let installed_statuses = Arc::clone(&statuses);
+    logging.install_request_status_writer(installed_statuses);
     Ok(TestProxyLogging {
         logging,
         hooks,

@@ -32,7 +32,6 @@ use crate::guardrails::post_call_hooks::chunk::{A2aText, StreamTranslationSource
 use crate::guardrails::post_call_hooks::headers::response_headers_hook;
 use crate::guardrails::post_call_hooks::success::post_call_success_hook;
 use crate::guardrails::pre_call_hook::PreCallHook;
-use crate::guardrails::pre_call_hook::pipelines::PreCallPipelines;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::guardrails::pre_call_hook::walk::ports::{
     AlertHooks, PreCallMode, PreCallRequest, PreCallServiceLogging,
@@ -129,16 +128,14 @@ pub fn assemble_hooks(
         a2a_text: parts.a2a_text,
         stream_translation: parts.stream_translation,
     };
-    let pipelines: Arc<dyn PreCallPipelines> = Arc::clone(&parts.pipelines);
-    let pre_call = PreCallHook::new(
-        pipelines,
-        Arc::clone(&parts.execution),
-        alerts,
-        parts.service_logging,
-        cache,
-    );
     LiveProxyHooks {
-        pre_call: Arc::new(pre_call),
+        pre_call: Arc::new(PreCallHook::new(
+            parts.pipelines,
+            Arc::clone(&parts.execution),
+            alerts,
+            parts.service_logging,
+            cache,
+        )),
         execution: parts.execution,
         post_call: Arc::new(post_call),
         failure: parts.failure,
@@ -226,9 +223,8 @@ impl ProxyHooks for LiveProxyHooks {
         request_headers: Option<&'call BTreeMap<String, String>>,
         capabilities: &'call CallbackCapabilities,
     ) -> BoxFuture<'call, BTreeMap<String, String>> {
-        Box::pin(async move {
-            response_headers_hook(data, key, response, request_headers, capabilities)
-        })
+        let answered = response_headers_hook(data, key, response, request_headers, capabilities);
+        Box::pin(answered)
     }
 
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {

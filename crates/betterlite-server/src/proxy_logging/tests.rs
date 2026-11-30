@@ -296,7 +296,8 @@ fn startup_event_starts_the_scheduled_tasks_once_each() {
     let mut parts = default_parts();
     parts.runtime.alerting = Some(vec![AlertDestination::Slack]);
     parts.runtime.alert_types = vec![AlertType::DailyReports, AlertType::LlmRequestsHanging];
-    let port: Arc<dyn ScheduledAlertTasks> = Arc::clone(&schedule);
+    let concrete_port = Arc::clone(&schedule);
+    let port: Arc<dyn ScheduledAlertTasks> = concrete_port;
     parts.scheduled_alerts = Some(port);
     let logging = build(parts);
     logging
@@ -327,7 +328,8 @@ fn startup_event_without_alerting_skips_the_deprecation_check() {
     let schedule = Arc::new(ScheduleRecorder::default());
     let mut parts = default_parts();
     parts.runtime.alert_types = vec![AlertType::DailyReports];
-    let port: Arc<dyn ScheduledAlertTasks> = Arc::clone(&schedule);
+    let concrete_port = Arc::clone(&schedule);
+    let port: Arc<dyn ScheduledAlertTasks> = concrete_port;
     parts.scheduled_alerts = Some(port);
     let logging = build(parts);
     logging.startup_event(None, None).expect("the startup");
@@ -340,7 +342,8 @@ fn startup_event_without_alerting_skips_the_deprecation_check() {
 fn a_first_alerting_update_starts_the_deprecation_check_once() {
     let schedule = Arc::new(ScheduleRecorder::default());
     let mut parts = default_parts();
-    let port: Arc<dyn ScheduledAlertTasks> = Arc::clone(&schedule);
+    let concrete_port = Arc::clone(&schedule);
+    let port: Arc<dyn ScheduledAlertTasks> = concrete_port;
     parts.scheduled_alerts = Some(port);
     let logging = build(parts);
     assert!(logging.alerting().is_none());
@@ -366,7 +369,8 @@ fn a_threshold_update_with_stored_alerting_starts_the_deprecation_check() {
     let schedule = Arc::new(ScheduleRecorder::default());
     let mut parts = default_parts();
     parts.runtime.alerting = Some(vec![AlertDestination::Slack]);
-    let port: Arc<dyn ScheduledAlertTasks> = Arc::clone(&schedule);
+    let concrete_port = Arc::clone(&schedule);
+    let port: Arc<dyn ScheduledAlertTasks> = concrete_port;
     parts.scheduled_alerts = Some(port);
     let logging = build(parts);
     logging

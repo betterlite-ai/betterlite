@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_batch_guardrails::hook::{
-    GuardrailsOnlyPreCall as _, PreCallInput, is_content_block,
+    GuardrailsOnlyPreCall as _, PreCallInput, is_content_block, naming_guardrail,
 };
 use betterlite_core::api::file_batch_guardrails::record_json::text::RecordText;
 use betterlite_core::api::file_batch_guardrails::record_json::{RecordJson, RecordObject};
@@ -35,7 +35,9 @@ use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
 use crate::passthrough::EndpointType;
 use crate::proxy_logging::adapters::{LimiterCallbackFactory, LimiterCallbacks, LimiterHookSet};
-use crate::proxy_logging::ports::batch::{GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort};
+use crate::proxy_logging::ports::batch::{
+    BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
+};
 use crate::proxy_logging::ports::{LimiterReleasePort, LoggingPostCallFailure};
 use crate::proxy_logging::state::{FailureCall, ProxyCallbackSource};
 use crate::proxy_logging::testing;
@@ -197,14 +199,15 @@ fn set_prompt_templates_reaches_the_installed_service() {
 }
 
 struct GuardrailTestPort {
-    calls: Mutex<Vec<bool>>,
+    calls: Mutex<Vec<(bool, JsonMap)>>,
     mark: bool,
     failure: Option<ProxyHookError>,
+    guardrails: bool,
 }
 
 impl GuardrailsOnlyPreCallPort for GuardrailTestPort {
     fn has_pre_call_guardrails(&self) -> bool {
-        true
+        self.guardrails
     }
 
     fn pre_call<'call>(
@@ -213,16 +216,16 @@ impl GuardrailsOnlyPreCallPort for GuardrailTestPort {
         mut data: JsonMap,
         _call_type: CallType,
         guardrails_only: bool,
-    ) -> BoxFuture<'call, Result<JsonMap, ProxyHookError>> {
+    ) -> BoxFuture<'call, Result<JsonMap, BatchHookError>> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(guardrails_only);
+            .push((guardrails_only, data.clone()));
         let pending = self.failure.clone();
         let mark = self.mark;
         Box::pin(async move {
             if let Some(failure) = pending {
-                return Err(failure);
+                return Err(BatchHookError(failure));
             }
             if mark {
                 data.insert("checked".to_owned(), JsonValue::Bool(true));
@@ -244,8 +247,10 @@ async fn guardrails_only_port_answers_the_batch_scan() {
         calls: Mutex::new(Vec::new()),
         mark: false,
         failure: None,
+        guardrails: true,
     });
-    let adapter = GuardrailsOnlyPreCallAdapter { port: port.clone() };
+    let adapter_port = Arc::clone(&port);
+    let adapter = GuardrailsOnlyPreCallAdapter { port: adapter_port };
     assert!(adapter.has_pre_call_guardrails());
     let principal = key();
     let answered = adapter
@@ -261,13 +266,38 @@ async fn guardrails_only_port_answers_the_batch_scan() {
         answered.get(&RecordText::from("n")),
         Some(&RecordJson::Number("1.0".to_owned()))
     );
-    assert_eq!(
-        port.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone(),
-        vec![true]
-    );
+    let recorded = port
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(recorded.len(), 1);
+    let (guardrails_only, body) = recorded.first().expect("the port was asked");
+    assert!(*guardrails_only);
+    let parsed = "1.0".parse::<JsonValue>().expect("the literal parses");
+    assert_eq!(body.get("n"), Some(&parsed));
+}
+
+#[test]
+fn guardrails_only_port_reports_whether_a_guardrail_is_installed() {
+    let without = GuardrailsOnlyPreCallAdapter {
+        port: Arc::new(GuardrailTestPort {
+            calls: Mutex::new(Vec::new()),
+            mark: false,
+            failure: None,
+            guardrails: false,
+        }),
+    };
+    assert!(!without.has_pre_call_guardrails());
+    let installed = GuardrailsOnlyPreCallAdapter {
+        port: Arc::new(GuardrailTestPort {
+            calls: Mutex::new(Vec::new()),
+            mark: false,
+            failure: None,
+            guardrails: true,
+        }),
+    };
+    assert!(installed.has_pre_call_guardrails());
 }
 
 #[tokio::test]
@@ -276,6 +306,7 @@ async fn guardrails_only_port_returns_the_modified_record() {
         calls: Mutex::new(Vec::new()),
         mark: true,
         failure: None,
+        guardrails: true,
     });
     let adapter = GuardrailsOnlyPreCallAdapter { port };
     let principal = key();
@@ -301,6 +332,7 @@ async fn content_block_verdict(failure: ProxyHookError) -> bool {
             calls: Mutex::new(Vec::new()),
             mark: false,
             failure: Some(failure),
+            guardrails: true,
         }),
     };
     let principal = key();
@@ -415,6 +447,36 @@ async fn batch_port_raised_guardrail_keeps_its_blocked_content(
         blocked_content,
     };
     assert_eq!(content_block_verdict(failure).await, expected);
+}
+
+// LiteLLM's _naming_guardrail: the name the failure recorded, at the top or in a dict detail
+#[test]
+fn batch_port_names_the_guardrail_that_raised() {
+    let raised = ProxyHookError::GuardrailRaised {
+        message: "blocked".to_owned(),
+        guardrail_name: Some("content".to_owned()),
+        status: 400,
+        blocked_content: true,
+    };
+    assert_eq!(
+        naming_guardrail(&BatchHookError(raised)),
+        Some("content".to_owned())
+    );
+    assert_eq!(
+        naming_guardrail(&BatchHookError(batch_failure(
+            BatchFailure::SensitiveDataRoute
+        ))),
+        Some("routing".to_owned())
+    );
+    assert_eq!(
+        naming_guardrail(&BatchHookError(batch_failure(BatchFailure::ModifyResponse))),
+        Some("rewriter".to_owned())
+    );
+    let unnamed = ProxyHookError::Http {
+        status: 403,
+        detail: "blocked".to_owned(),
+    };
+    assert_eq!(naming_guardrail(&BatchHookError(unnamed)), None);
 }
 
 #[tokio::test]
@@ -540,7 +602,8 @@ async fn callback_sources_are_asked_on_every_listing() {
     let source = Arc::new(ToggleSource {
         enabled: AtomicBool::new(false),
     });
-    logging.add_proxy_callbacks(source.clone());
+    let registered_source = Arc::clone(&source);
+    logging.add_proxy_callbacks(registered_source);
     assert!(logging.callbacks().await.is_empty());
     source.enabled.store(true, Ordering::SeqCst);
     let listed = logging.callbacks().await;
