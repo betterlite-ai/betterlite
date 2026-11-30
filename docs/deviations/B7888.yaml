@@ -9,9 +9,9 @@ deviations:
   - what: A client or shared_session passed to ingest, aingest, query or aquery raises UnsupportedCallArgument.
     why: LiteLLM forwards both into litellm.acompletion; the wheel's calls run in Rust and cannot take a Python HTTP client, the same refusal every other native family makes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L324-L329
-  - what: A litellm_credential_name in ingest_options has no stored credential to resolve, so the caller's own aws_ or api_ fields are used.
-    why: LiteLLM resolves the stored credential from its database; the wheel's session carries only the credentials the Python caller passes, and the facade passes none.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/ingestion/base_ingestion.py
+  - what: rag_calls/ocr.rs builds its own client instead of calling search_ocr::ocr_client, rag_calls/deps.rs keeps its VertexExecutor instead of a shared vertex executor, rag_calls/cost.rs keeps its own price lookups instead of cost_extra::engine's, and rag_calls/convert.rs repeats the embeddings family's EmbeddingSettingsWire.
+    why: search_ocr.rs and cost_extra.rs sit outside this task's scope paths, the vertex executor in betterlite-server does too, betterlite-vertex ships no credential executor to reuse, and the embeddings module does not expose its wire types to another family; the comparison is recorded here instead of a cross-scope edit.
+    link: ""
   - what: rag_ingest and arag_ingest are ingest and aingest themselves, so their signatures show ingest's parameters where LiteLLM wraps them in (*args, **kwargs).
     why: The task asks the two names to call the same calls with the same arguments, and the alias keeps the typed signature without an untyped wrapper.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/__init__.py#L13-L21
