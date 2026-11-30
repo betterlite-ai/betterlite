@@ -85,7 +85,7 @@ pub(crate) async fn run_chunk(
 pub(crate) fn callbacks(fakes: &[Arc<Fake>]) -> CallbackList {
     let mut list: CallbackList = Vec::new();
     for held in fakes {
-        let callback: Arc<dyn ProxyCallback> = Arc::clone(held);
+        let callback: Arc<dyn ProxyCallback> = Arc::<Fake>::clone(held);
         list.push(callback);
     }
     list

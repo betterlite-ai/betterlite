@@ -5,7 +5,8 @@ use bytes::Bytes;
 
 use super::harness::Harness;
 use super::support::*;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
+use crate::guardrails::callback_caps::traits::GuardrailEvent;
 use crate::guardrails::pipeline_slots::streaming::StreamingSupport;
 use crate::guardrails::post_call_hooks::chunk::StreamTranslation;
 use crate::stream_chunks::{ChunkKind, StreamItem};
@@ -232,14 +233,14 @@ async fn post_call_streaming_chunk_gates_on_the_model_merge_once_per_chunk() {
     let first = keeper("FirstGuard", "a", &log);
     let second = keeper("SecondGuard", "b", &log);
     let fakes = [Arc::new(first), Arc::new(second)];
-    let capabilities = capabilities(&callbacks(&fakes));
+    let guard_capabilities = capabilities(&callbacks(&fakes));
     let services = harness.services();
     let data = map(r#"{"metadata":{"model_info":{"id":"dep-1"}}}"#);
     let item = chunk(
         ChunkKind::ModelStream,
         value(r#"{"choices":[{"delta":{"content":"there"}}]}"#),
     );
-    run_chunk(&services, &capabilities, &data, item.clone(), None)
+    run_chunk(&services, &guard_capabilities, &data, item.clone(), None)
         .await
         .unwrap();
     assert_eq!(harness.deployments.calls(), names(&["dep-1"]));
@@ -258,7 +259,7 @@ async fn post_call_streaming_chunk_gates_on_the_model_merge_once_per_chunk() {
         .unwrap();
     assert_eq!(harness.deployments.calls().len(), 1);
     let silent = chunk(ChunkKind::Event, value(r#"{"event":"ping"}"#));
-    run_chunk(&services, &capabilities, &data, silent, None)
+    run_chunk(&services, &guard_capabilities, &data, silent, None)
         .await
         .unwrap();
     assert_eq!(harness.deployments.calls().len(), 1);
@@ -411,5 +412,61 @@ async fn post_call_streaming_chunk_returns_early_without_chunk_hooks() {
         .await
         .unwrap();
     assert_eq!(result, item);
+    assert!(fakes[0].chunk_texts().is_empty());
+}
+
+#[tokio::test]
+async fn post_call_streaming_chunk_skips_a_guardrail_its_gate_refuses_and_runs_the_others() {
+    let harness = Harness::new(Vec::new());
+    let log = Arc::clone(&harness.log);
+    let mut knobs = guardrail(Some("skipped"));
+    knobs.knobs.gate = Gate::Skip;
+    let mut skipped = fake("SkipGuard", Some(knobs), &log);
+    skipped.overrides = overrides(Surface::Chunk);
+    let mut running = keeper("RunGuard", "run", &log);
+    running.overrides = overrides(Surface::Chunk);
+    let fakes = [Arc::new(skipped), Arc::new(running)];
+    let capabilities = capabilities(&callbacks(&fakes));
+    let services = harness.services();
+    let data = map("{}");
+    let item = chunk(
+        ChunkKind::ModelStream,
+        value(r#"{"choices":[{"delta":{"content":"there"}}]}"#),
+    );
+    let result = run_chunk(&services, &capabilities, &data, item.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(result, item);
+    assert!(fakes[0].chunk_texts().is_empty());
+    assert_eq!(
+        fakes[0].guardrail.as_ref().unwrap().events(),
+        vec![GuardrailEvent::PostCall]
+    );
+    assert_eq!(fakes[1].chunk_texts(), vec!["there".to_owned()]);
+}
+
+#[tokio::test]
+async fn post_call_streaming_chunk_propagates_a_gate_error() {
+    let harness = Harness::new(Vec::new());
+    let log = Arc::clone(&harness.log);
+    let mut knobs = guardrail(Some("broken"));
+    knobs.knobs.gate = Gate::Fail(GuardrailGateError::TagMode);
+    let mut broken = fake("BrokenGuard", Some(knobs), &log);
+    broken.overrides = overrides(Surface::Chunk);
+    let fakes = [Arc::new(broken)];
+    let capabilities = capabilities(&callbacks(&fakes));
+    let services = harness.services();
+    let data = map("{}");
+    let item = chunk(
+        ChunkKind::ModelStream,
+        value(r#"{"choices":[{"delta":{"content":"there"}}]}"#),
+    );
+    let outcome = run_chunk(&services, &capabilities, &data, item, None).await;
+    assert_eq!(
+        outcome,
+        Err(ProxyHookError::Other(
+            GuardrailGateError::TagMode.to_string()
+        ))
+    );
     assert!(fakes[0].chunk_texts().is_empty());
 }

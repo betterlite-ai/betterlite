@@ -169,7 +169,7 @@ async fn run_parallel(
     let selected: Vec<GuardrailPair<'_>> = guardrails_of(callbacks)
         .into_iter()
         .filter(|(_callback, guardrail)| {
-            guardrail.run_in_parallel() && !guardrail_listed_in(guardrail, run.pipeline_managed)
+            guardrail.run_in_parallel() && !guardrail_listed_in(*guardrail, run.pipeline_managed)
         })
         .collect();
     if selected.is_empty() {

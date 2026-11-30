@@ -595,39 +595,52 @@ impl Harness {
             .iter()
             .map(|held| RegisteredEntry(Arc::clone(held)))
             .collect();
+        let unified: Arc<dyn UnifiedHooks> = Arc::<FakeUnified>::clone(&self.unified);
+        let pipeline_unified: Arc<dyn PipelineUnifiedHooks> =
+            Arc::<FakeUnified>::clone(&self.unified);
+        let own_hooks: Arc<dyn OwnGuardrailHooks> = Arc::<FakeOwnHooks>::clone(&self.own);
+        let metrics: Arc<dyn GuardrailMetrics> = Arc::<FakeMetrics>::clone(&self.metrics);
         let executor = PipelineExecutor {
             lookup: Arc::new(RegisteredGuardrails(entries)),
-            unified: Arc::clone(&self.unified),
-            own_hooks: Arc::clone(&self.own),
+            unified: pipeline_unified,
+            own_hooks,
             pre_call_token: PreCallToken("tok".to_owned()),
             record_applied,
         };
         let hooks = HookExecution {
-            unified: Arc::clone(&self.unified),
+            unified,
             balancer: Arc::new(NoBalancer),
             bases: Arc::new(NoBases),
             recorder: Arc::new(MetadataGuardrailRecorder),
-            metrics: Some(Arc::clone(&self.metrics)),
+            metrics: Some(metrics),
             sensitive_routing: None,
             sink: Arc::new(NoSpanSink),
             clock: Arc::new(EpochClock),
         };
         let deployments: Option<Arc<dyn DeploymentGuardrails + Send + Sync>> = if with_router {
-            let finder: Arc<dyn DeploymentGuardrails + Send + Sync> = Arc::clone(&self.deployments);
+            let finder: Arc<dyn DeploymentGuardrails + Send + Sync> =
+                Arc::<FakeDeployments>::clone(&self.deployments);
             Some(finder)
         } else {
             None
         };
+        let deferral: Arc<dyn DeferralContext + Send + Sync> =
+            Arc::<FakeDeferral>::clone(&self.deferral);
+        let pipeline_callbacks: Arc<dyn PipelineCallbacks + Send + Sync> =
+            Arc::<FakePipelineCallbacks>::clone(&self.pipeline_callbacks);
+        let a2a_text: Arc<dyn A2aText> = Arc::<FakeA2a>::clone(&self.a2a);
+        let stream_translation: Arc<dyn StreamTranslationSource> =
+            Arc::<FakeTranslation>::clone(&self.translation);
         PostCallServices {
             pipelines: Arc::new(PipelineExecution {
                 executor: Arc::new(executor),
                 hooks: Arc::new(hooks),
             }),
-            deferral: Arc::clone(&self.deferral),
+            deferral,
             deployments,
-            pipeline_callbacks: Arc::clone(&self.pipeline_callbacks),
-            a2a_text: Arc::clone(&self.a2a),
-            stream_translation: Arc::clone(&self.translation),
+            pipeline_callbacks,
+            a2a_text,
+            stream_translation,
         }
     }
 }

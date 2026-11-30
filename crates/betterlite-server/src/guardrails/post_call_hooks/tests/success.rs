@@ -269,6 +269,93 @@ async fn post_call_reports_a_parallel_sensitive_route_error_when_it_is_the_only_
 }
 
 #[tokio::test]
+async fn post_call_prefers_a_later_ordinary_parallel_error_over_an_earlier_sensitive_route() {
+    let harness = Harness::new(Vec::new());
+    let log = Arc::clone(&harness.log);
+    let mut flow = parallel(replacing("FlowGuard", "flow", "flow", &log));
+    flow.answer = PostCallAnswer::Fail(sensitive_route_error());
+    let raised = ProxyHookError::GuardrailRaised {
+        message: "late".to_owned(),
+        guardrail_name: Some("late".to_owned()),
+        status: 400,
+        blocked_content: false,
+    };
+    let mut late = parallel(replacing("LateGuard", "late", "late", &log));
+    late.answer = PostCallAnswer::Fail(raised.clone());
+    let fakes = [Arc::new(flow), Arc::new(late)];
+    let capabilities = capabilities(&callbacks(&fakes));
+    let services = harness.services();
+    let mut data = map(r#"{"metadata":{}}"#);
+    let outcome = post_call_success_hook(
+        &services,
+        &mut data,
+        &auth(),
+        value(r#"{"ok":true}"#),
+        &capabilities,
+    )
+    .await;
+    assert_eq!(outcome, Err(raised));
+}
+
+#[tokio::test]
+async fn post_call_skips_a_parallel_guardrail_its_gate_refuses_and_runs_the_others() {
+    let harness = Harness::new(Vec::new());
+    let log = Arc::clone(&harness.log);
+    let mut knobs = guardrail(Some("skipped"));
+    knobs.knobs.gate = Gate::Skip;
+    let skipped = parallel(fake("SkipGuard", Some(knobs), &log));
+    let running = parallel(replacing("RunGuard", "run", "ran", &log));
+    let fakes = [Arc::new(skipped), Arc::new(running)];
+    let capabilities = capabilities(&callbacks(&fakes));
+    let services = harness.services();
+    let mut data = map(r#"{"metadata":{}}"#);
+    let response = post_call_success_hook(
+        &services,
+        &mut data,
+        &auth(),
+        value(r#"{"ok":true}"#),
+        &capabilities,
+    )
+    .await
+    .unwrap();
+    assert_eq!(response, value(r#"{"ok":true}"#));
+    assert!(fakes[0].seen().is_empty());
+    assert_eq!(
+        fakes[0].guardrail.as_ref().unwrap().events(),
+        vec![GuardrailEvent::PostCall]
+    );
+    assert_eq!(fakes[1].seen().len(), 1);
+}
+
+#[tokio::test]
+async fn post_call_propagates_a_parallel_gate_error() {
+    let harness = Harness::new(Vec::new());
+    let log = Arc::clone(&harness.log);
+    let mut knobs = guardrail(Some("broken"));
+    knobs.knobs.gate = Gate::Fail(GuardrailGateError::TagMode);
+    let broken = parallel(fake("BrokenGuard", Some(knobs), &log));
+    let fakes = [Arc::new(broken)];
+    let capabilities = capabilities(&callbacks(&fakes));
+    let services = harness.services();
+    let mut data = map(r#"{"metadata":{}}"#);
+    let outcome = post_call_success_hook(
+        &services,
+        &mut data,
+        &auth(),
+        value(r#"{"ok":true}"#),
+        &capabilities,
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        Err(ProxyHookError::Other(
+            GuardrailGateError::TagMode.to_string()
+        ))
+    );
+    assert!(fakes[0].seen().is_empty());
+}
+
+#[tokio::test]
 async fn post_call_runs_other_callbacks_only_when_they_override_the_hook() {
     let harness = Harness::new(Vec::new());
     let log = Arc::clone(&harness.log);
@@ -448,7 +535,8 @@ async fn post_call_gates_on_the_model_merged_data_and_keeps_the_live_data_alone(
         Some(&value(r#"["model-g"]"#))
     );
     assert_eq!(harness.deployments.calls(), names(&["dep-1"]));
-    let live_metadata = fakes[0].seen()[0]
+    let seen = fakes[0].seen();
+    let live_metadata = seen[0]
         .data
         .get("metadata")
         .and_then(JsonValue::as_object)
