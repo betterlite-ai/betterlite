@@ -49,6 +49,25 @@ expect_last_line() {
   [[ ${last} == "${expected}" ]] || fail "${problem}: the last ${keyword} line in ${file} is [${last}], expected [${expected}]"
 }
 
+expect_final_stage_last_line() {
+  local file=$1 keyword=$2 expected=$3 problem=$4
+  local -a lines=()
+  mapfile -t lines < "${file}"
+  local index start=0
+  for index in "${!lines[@]}"; do
+    if [[ ${lines[index]} == "FROM "* ]]; then
+      start=$((index + 1))
+    fi
+  done
+  local line last=
+  for line in "${lines[@]:start}"; do
+    if [[ ${line} == "${keyword}"* ]]; then
+      last=${line}
+    fi
+  done
+  [[ ${last} == "${expected}" ]] || fail "${problem}: the last ${keyword} line in the final stage of ${file} is [${last}], expected [${expected}]"
+}
+
 [[ -f "${root}" ]] || fail "missing file ${root}"
 [[ -f "${database}" ]] || fail "missing file ${database}"
 
@@ -66,8 +85,8 @@ for file in "${root}" "${database}"; do
   expect_text "${file}" './configure --prefix=/usr/local --with-openssl=/usr' "pgbouncer configure"
   expect_text "${file}" "make -j\"\$(nproc)\" pgbouncer" "pgbouncer build"
   expect_last_line "${file}" "FROM" "FROM \$LITELLM_RUNTIME_IMAGE AS runtime" "runtime stage"
-  expect_last_line "${file}" "USER" "USER root" "runtime user"
-  expect_last_line "${file}" "WORKDIR" "WORKDIR /app" "runtime workdir"
+  expect_final_stage_last_line "${file}" "USER" "USER root" "runtime user"
+  expect_final_stage_last_line "${file}" "WORKDIR" "WORKDIR /app" "runtime workdir"
   expect_line "${file}" "COPY --from=builder /usr/local/bin/betterlite /usr/local/bin/betterlite" "betterlite binary copy"
   expect_line "${file}" "COPY --from=builder /usr/local/bin/betterlite-db-admin /usr/local/bin/betterlite-db-admin" "betterlite-db-admin binary copy"
   expect_line "${file}" "COPY --from=builder /app/docker /app/docker" "docker scripts copy"
