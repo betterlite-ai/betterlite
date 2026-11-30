@@ -3,6 +3,7 @@ use std::future::Future;
 
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_file_contracts::records::Attributes;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -21,13 +22,7 @@ pub enum Operation {
     Create,
     List,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateArgs {
@@ -62,7 +57,7 @@ pub struct RunOptions {
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub vector_store_id: String,
     #[serde(default)]
     pub create: Option<CreateArgs>,
@@ -105,7 +100,7 @@ pub struct Call {
 #[serde(deny_unknown_fields)]
 pub struct RunOutcome {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub result: Option<Json>,
     pub failure: Option<Failure>,
 }

@@ -4,6 +4,7 @@ use std::future::Future;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::{Deserialize, Serialize};
 
 use super::OracleLimits;
@@ -15,14 +16,6 @@ use super::result::kinds::SdkResult;
 #[path = "transcription_http/fixtures/source.rs"]
 mod fixtures;
 mod native;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,7 +42,7 @@ pub struct Transform {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub model: String,
     #[serde(default)]
     pub api_key: Option<String>,

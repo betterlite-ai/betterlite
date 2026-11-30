@@ -1,10 +1,11 @@
 use betterlite_cache::handler::retrieve::AsyncSupport;
 use betterlite_core::caching::lookup::request::CacheLookup;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use chrono::DateTime;
 
 use super::handlers::FIXED_TIME;
-use super::input::{Operation, Scenario};
+use super::input::Scenario;
 
 pub(crate) fn lookup_request(scenario: &Scenario) -> Result<CacheLookup, Box<HelperError>> {
     Ok(CacheLookup {
@@ -19,9 +20,9 @@ pub(crate) fn lookup_request(scenario: &Scenario) -> Result<CacheLookup, Box<Hel
 }
 
 // The S3 cache excludes partial embedding writes, and the sync path always reads the backend directly
-pub(crate) const fn read_support(operation: Operation) -> AsyncSupport {
+pub(crate) const fn read_support(operation: EntryPoint) -> AsyncSupport {
     match operation {
-        Operation::Async => AsyncSupport::Supported,
-        Operation::Sync => AsyncSupport::Unsupported,
+        EntryPoint::Async => AsyncSupport::Supported,
+        EntryPoint::Sync => AsyncSupport::Unsupported,
     }
 }

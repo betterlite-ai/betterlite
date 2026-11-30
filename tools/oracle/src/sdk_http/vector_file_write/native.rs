@@ -24,6 +24,7 @@ use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PreP
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
@@ -32,7 +33,7 @@ use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
 use super::super::result::{Failure, Nullable};
 use super::support::{Sink, Source, logging_state, moment, source};
-use super::{Call, Mode, Operation, Outcome, Registry, Run, RunOutcome};
+use super::{Call, Operation, Outcome, Registry, Run, RunOutcome};
 
 // The production service over the mock's base: the same config sections and pooled client a request would build
 pub(super) async fn execute(
@@ -151,10 +152,10 @@ async fn write_run(
     };
     let writes = VectorFileWrites { service, deps };
     match (run.operation, run.mode) {
-        (Operation::Update, Mode::Sync) => writes.update(&update).await,
-        (Operation::Update, Mode::Asynchronous) => writes.aupdate(&update).await,
-        (Operation::Delete, Mode::Sync) => writes.delete(&write).await,
-        (Operation::Delete, Mode::Asynchronous) => writes.adelete(&write).await,
+        (Operation::Update, EntryPoint::Sync) => writes.update(&update).await,
+        (Operation::Update, EntryPoint::Async) => writes.aupdate(&update).await,
+        (Operation::Delete, EntryPoint::Sync) => writes.delete(&write).await,
+        (Operation::Delete, EntryPoint::Async) => writes.adelete(&write).await,
     }
 }
 

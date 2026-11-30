@@ -1,14 +1,6 @@
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::Deserialize;
-
-// wrapper() drives the sync stub named completion; wrapper_async() drives the coroutine named acompletion
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Mode {
-    #[default]
-    Sync,
-    Async,
-}
 
 // One stub answer: the value it returns or the exception it raises
 #[derive(Debug, Clone, Deserialize)]
@@ -57,7 +49,7 @@ pub(super) struct ObserveSpec {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
     #[serde(default)]
-    pub(super) mode: Mode,
+    pub(super) mode: EntryPoint,
     pub(super) request: Json,
     #[serde(default)]
     pub(super) outcomes: Vec<Step>,
