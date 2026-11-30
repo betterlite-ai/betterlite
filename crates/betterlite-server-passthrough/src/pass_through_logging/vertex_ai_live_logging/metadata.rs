@@ -78,15 +78,15 @@ pub(crate) fn count(
     snapshot: &IndexMap<String, Json>,
     name: &'static str,
 ) -> Result<i64, VertexAiLiveError> {
-    match snapshot.get(name) {
-        None => Ok(0),
-        Some(Json::Number(number)) => number
-            .as_i64()
-            .ok_or(VertexAiLiveError::CountNotInteger { field: name }),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-            Err(VertexAiLiveError::CountNotInteger { field: name })
-        }
-    }
+    let Some(raw) = snapshot.get(name) else {
+        return Ok(0);
+    };
+    let Json::Number(number) = raw else {
+        return Err(VertexAiLiveError::CountNotInteger { field: name });
+    };
+    number
+        .as_i64()
+        .ok_or(VertexAiLiveError::CountNotInteger { field: name })
 }
 
 fn modality_totals(

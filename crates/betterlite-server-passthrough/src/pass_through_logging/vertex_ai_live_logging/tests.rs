@@ -434,7 +434,7 @@ fn cost_each_turn_is_priced_with_its_own_grounding() {
 #[test]
 fn cost_the_session_total_subtracts_the_repeated_fixed_margin() {
     let fixture = live_fixture(TWO_TURNS);
-    let first = margin_only_breakdown();
+    let first = first_turn_breakdown();
     let recorder = FakeCost::new(vec![
         (Some(Decimal::new(31, 1)), Some(first.clone())),
         (Some(Decimal::new(31, 1)), Some(first)),
@@ -450,35 +450,11 @@ fn cost_the_session_total_subtracts_the_repeated_fixed_margin() {
     let stored = stored_breakdown(&fixture.logging_obj);
     assert_eq!(stored.input_cost, Some(Decimal::new(20, 1)));
     assert_eq!(stored.output_cost, Some(Decimal::new(40, 1)));
-    assert_eq!(stored.tool_usage_cost, Some(Decimal::ZERO));
+    assert_eq!(stored.tool_usage_cost, Some(Decimal::new(10, 1)));
     assert_eq!(stored.total_cost, Some(Decimal::new(61, 1)));
     assert_eq!(stored.margin_fixed_amount, Some(Decimal::new(1, 1)));
     assert_eq!(stored.margin_total_amount, Some(Decimal::new(1, 1)));
     assert_eq!(stored.additional_costs, None);
-}
-
-fn margin_only_breakdown() -> CostBreakdown {
-    CostBreakdown {
-        service_tier: None,
-        data_residency: None,
-        vertex_location: None,
-        input_cost: Some(Decimal::new(10, 1)),
-        cache_read_cost: None,
-        cache_creation_cost: None,
-        output_cost: Some(Decimal::new(20, 1)),
-        reasoning_cost: None,
-        total_cost: Some(Decimal::new(31, 1)),
-        tool_usage_cost: None,
-        guardrail_cost: None,
-        additional_costs: None,
-        original_cost: None,
-        discount_percent: None,
-        discount_amount: None,
-        margin_percent: None,
-        margin_fixed_amount: Some(Decimal::new(1, 1)),
-        margin_total_amount: Some(Decimal::new(1, 1)),
-        extra: BTreeMap::new(),
-    }
 }
 
 fn first_turn_breakdown() -> CostBreakdown {
@@ -505,34 +481,31 @@ fn first_turn_breakdown() -> CostBreakdown {
     }
 }
 
-fn second_turn_breakdown() -> CostBreakdown {
-    CostBreakdown {
-        service_tier: Some("standard".to_owned()),
-        data_residency: None,
-        vertex_location: None,
-        input_cost: Some(Decimal::new(20, 1)),
-        cache_read_cost: Some(Decimal::new(1, 1)),
-        cache_creation_cost: Some(Decimal::ZERO),
-        output_cost: Some(Decimal::new(10, 1)),
-        reasoning_cost: Some(Decimal::ZERO),
-        total_cost: None,
-        tool_usage_cost: Some(Decimal::new(3, 1)),
-        guardrail_cost: None,
-        additional_costs: None,
-        original_cost: Some(Decimal::new(10, 1)),
-        discount_percent: Some(Decimal::new(99, 0)),
-        discount_amount: Some(Decimal::new(2, 1)),
-        margin_percent: Some(Decimal::new(99, 0)),
-        margin_fixed_amount: Some(Decimal::new(1, 1)),
-        margin_total_amount: Some(Decimal::new(1, 1)),
-        extra: BTreeMap::new(),
-    }
+fn second_turn_breakdown(first: &CostBreakdown) -> CostBreakdown {
+    let mut second = first.clone();
+    second.service_tier = Some("standard".to_owned());
+    second.data_residency = None;
+    second.vertex_location = None;
+    second.input_cost = Some(Decimal::new(20, 1));
+    second.cache_read_cost = Some(Decimal::new(1, 1));
+    second.cache_creation_cost = Some(Decimal::ZERO);
+    second.output_cost = Some(Decimal::new(10, 1));
+    second.reasoning_cost = Some(Decimal::ZERO);
+    second.total_cost = None;
+    second.tool_usage_cost = Some(Decimal::new(3, 1));
+    second.original_cost = Some(Decimal::new(10, 1));
+    second.discount_percent = Some(Decimal::new(99, 0));
+    second.discount_amount = Some(Decimal::new(2, 1));
+    second.margin_percent = Some(Decimal::new(99, 0));
+    second
 }
 
 fn merged_recorder() -> Arc<FakeCost> {
+    let first = first_turn_breakdown();
+    let second = second_turn_breakdown(&first);
     FakeCost::new(vec![
-        (Some(Decimal::new(1, 0)), Some(first_turn_breakdown())),
-        (Some(Decimal::new(2, 0)), Some(second_turn_breakdown())),
+        (Some(Decimal::new(1, 0)), Some(first)),
+        (Some(Decimal::new(2, 0)), Some(second)),
     ])
 }
 
