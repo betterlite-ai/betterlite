@@ -47,14 +47,12 @@ impl FileAccess for LocalFiles {
     }
 
     fn directory_mode(&self, directory: &Path) -> io::Result<u32> {
+        let permissions = fs::metadata(directory)?.permissions();
         #[cfg(unix)]
-        let mode = fs::metadata(directory)?.permissions().mode() & 0o777;
+        let mode = permissions.mode() & 0o777;
         // os.stat on Windows has no permission bits, so Python reports a directory as read-only or fully open
         #[cfg(windows)]
-        let mode = {
-            let readonly = fs::metadata(directory)?.permissions().readonly();
-            if readonly { 0o555 } else { 0o777 }
-        };
+        let mode = if permissions.readonly() { 0o555 } else { 0o777 };
         Ok(mode)
     }
 
