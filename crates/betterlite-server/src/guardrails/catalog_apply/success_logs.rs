@@ -7,7 +7,7 @@ use betterlite_config::sections::guardrail_params::routes::{
     ApplyGuardrailRequest, ApplyGuardrailResponse,
 };
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 use super::ports::{ApplyHooks, ApplyLog, Body, SuccessPayload};
 

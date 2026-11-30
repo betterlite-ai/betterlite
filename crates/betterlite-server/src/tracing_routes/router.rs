@@ -7,11 +7,11 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use serde::{Deserialize, Serialize};
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::json_error;
+pub(crate) use crate::error_body::unauthenticated;
 use crate::tracing_routes::TraceRoutesState;
 use crate::tracing_routes::access::{AccessError, TraceAuth, provide_trace_access};
 use crate::tracing_routes::otlp::{otlp_encoded_response, otlp_retry_response};
@@ -136,19 +136,6 @@ async fn list_traces(
         Ok(page) => Json(page).into_response(),
         Err(error) => read_failure(&error),
     }
-}
-
-// LiteLLM's auth_error carries param "None" rather than null, which WireField::MISSING serializes
-pub(crate) fn unauthenticated() -> Response {
-    let body = ErrorResponse {
-        error: ErrorObject {
-            message: "the API key is not valid".to_owned(),
-            error_type: WireField::Text("auth_error".to_owned()),
-            param: WireField::MISSING,
-            code: WireField::Text("401".to_owned()),
-        },
-    };
-    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
 }
 
 pub(crate) fn access_failure(error: &AccessError) -> Response {

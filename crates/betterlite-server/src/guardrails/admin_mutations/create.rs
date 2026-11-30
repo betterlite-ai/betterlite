@@ -14,7 +14,7 @@ use super::error::{MANAGE_ADMIN_REQUIRED, MutationError, is_configuration_error,
 use super::response::CreatedGuardrail;
 use super::review_rows::ReviewRows;
 use super::{MutationDatabase, MutationState, authenticated, require_admin};
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 const DB_FAILED: &str = "Error adding guardrail to db";
 

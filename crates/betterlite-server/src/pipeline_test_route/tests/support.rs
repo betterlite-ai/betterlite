@@ -6,7 +6,7 @@ use axum::http::{Method, StatusCode, header};
 use betterlite_auth::auth_identity::records::Principal;
 use tower::ServiceExt as _;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 use crate::guardrails::pipeline_executor::tests::support::Harness;
 use crate::pipeline_test_route::router::{PipelineTestState, router};
 

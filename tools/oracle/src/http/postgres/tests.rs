@@ -33,7 +33,7 @@ use betterlite_server::api::genai_routes::ports::{
     TranslateContents,
 };
 use betterlite_server::api::genai_routes::routes;
-use betterlite_server::auth::auth_identity::AuthContext;
+use betterlite_server_base::auth_context::AuthContext;
 use futures_util::stream::{self, StreamExt as _};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;

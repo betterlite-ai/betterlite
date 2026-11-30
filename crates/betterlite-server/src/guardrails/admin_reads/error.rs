@@ -10,8 +10,8 @@ use betterlite_guardrails::guardrail_registry::error::RegistryError;
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::error_body::unauthenticated;
 use crate::guardrails::provider_forms::error::FormError;
-use crate::tracing_routes::router::unauthenticated;
 
 #[derive(Debug, Error)]
 pub(super) enum ReadError {

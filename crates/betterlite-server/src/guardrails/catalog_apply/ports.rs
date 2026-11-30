@@ -17,7 +17,7 @@ use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 
 use super::error::CatalogApplyError;
