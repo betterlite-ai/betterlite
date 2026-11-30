@@ -45,6 +45,15 @@ deviations:
       lock across an await, which the rules ban. The counter overflow is B4846's typed surface.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L193-L203
   - what: >-
+      `SyncSession::start`, `close`, `detach`, `stop` and `history` fail with `TurnRunning` while a stream owns the
+      session, where LiteLLM's `Session` runs them on the inner `AsyncSession` at any time; only `turn_events`
+      carries the busy guard.
+    why: >-
+      The session object is moved into the driver task while the stream runs and is only put back in its slot when
+      the turn ends, so there is no second handle to run these calls on. The same cause is recorded for `cost`,
+      `usage` and `results`.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L162-L190
+  - what: >-
       `SyncSession::stream` returns `TurnRunning` from the call when a turn already runs. Python's
       `Session.stream` builds the stream and the busy guard fires on the first `next()`, from
       `turn_events`.
