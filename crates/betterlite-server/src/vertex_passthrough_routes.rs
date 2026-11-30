@@ -57,19 +57,36 @@ async fn vertex_discovery_route(
     Path(endpoint): Path<String>,
     mut request: Request,
 ) -> Response {
-    match discovery_store(&deps, &endpoint).await {
-        Ok(router_credentials) => {
-            run_core(
-                &deps,
-                VertexBaseKind::Discovery,
-                &endpoint,
-                &mut request,
-                router_credentials,
-            )
-            .await
-        }
-        Err(error) => error.into_response(),
+    let Some(vector_store_id) = data_store_id(&endpoint) else {
+        return run_core(
+            &deps,
+            VertexBaseKind::Discovery,
+            &endpoint,
+            &mut request,
+            None,
+        )
+        .await;
+    };
+    debug!(vector_store_id, "Extracted vector store ID from endpoint");
+    let store = match deps.store_access.managed_store(vector_store_id).await {
+        Ok(store) => store,
+        Err(error) => return VertexRouteError::Store(error).into_response(),
+    };
+    match &store {
+        Some(_) => debug!(vector_store_id, "Found vector store credentials for ID"),
+        None => debug!(
+            vector_store_id,
+            "Vector store ID found in endpoint but no credentials found in registry"
+        ),
     }
+    run_core(
+        &deps,
+        VertexBaseKind::Discovery,
+        &endpoint,
+        &mut request,
+        store,
+    )
+    .await
 }
 
 // vertex_proxy_route: the normal auth dependency ran first, and the state it left proves it
@@ -107,25 +124,6 @@ async fn run_core(
         Ok(response) => response,
         Err(error) => error.into_response(),
     }
-}
-
-async fn discovery_store(
-    deps: &VertexRouteDeps,
-    endpoint: &str,
-) -> Result<Option<ManagedVectorStore>, VertexRouteError> {
-    let Some(vector_store_id) = data_store_id(endpoint) else {
-        return Ok(None);
-    };
-    debug!(vector_store_id, "Extracted vector store ID from endpoint");
-    let store = deps.store_access.managed_store(vector_store_id).await?;
-    match &store {
-        Some(_) => debug!(vector_store_id, "Found vector store credentials for ID"),
-        None => debug!(
-            vector_store_id,
-            "Vector store ID found in endpoint but no credentials found in registry"
-        ),
-    }
-    Ok(store)
 }
 
 // re.search(r"dataStores/([^/]+)", endpoint): the first match anywhere, and only a slash ends the id
