@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
 use rstest::rstest;
 use tracing::Level;
@@ -161,19 +161,10 @@ async fn an_unknown_model_takes_the_direct_record_without_a_model_key() {
         response: caller_response(),
         auth: &auth,
     };
-    let (response, lines) = capture_async_logs(async {
-        bedrock_llm_proxy_route(input, Some(catalog), &deps)
-            .await
-            .unwrap()
-    })
-    .await;
+    let response = bedrock_llm_proxy_route(input, Some(catalog), &deps)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
-    let expected = "Bedrock passthrough: Using direct Bedrock model 'direct-model' for endpoint '/model/direct-model/converse'";
-    assert!(
-        captured(&lines, Level::DEBUG)
-            .iter()
-            .any(|line| line.contains(expected))
-    );
     let calls = processor.take_calls();
     let keys: Vec<&str> = calls[0].record.keys().map(String::as_str).collect();
     assert_eq!(keys, ["method", "endpoint", "data", "custom_llm_provider"]);
@@ -186,17 +177,48 @@ async fn an_unknown_model_takes_the_direct_record_without_a_model_key() {
         calls[0].record.get("data"),
         Some(&json(r#"{"prompt":"hi"}"#))
     );
-    assert_eq!(calls[0].model.as_deref(), Some("direct-model"));
-    assert_eq!(
-        calls[0]
-            .response_headers
-            .get("x-caller")
-            .unwrap()
-            .to_str()
-            .unwrap(),
-        "yes"
-    );
     assert!(calls[0].router.is_some());
+    assert!(tokens.calls().is_empty());
+}
+
+#[tokio::test]
+async fn the_direct_path_logs_the_model_and_forwards_the_callers_response() {
+    let auth = auth(AUTH);
+    let processor = FakeProcessor::done();
+    let tokens = FakeTokens::answering(json("{}"));
+    let hop: Arc<dyn BedrockRouter> = Arc::new(FakeRouter::new(&["other-model"], Vec::new()));
+    let catalog: &dyn BedrockRouter = hop.as_ref();
+    let deps = deps(&processor, &tokens, Some(Arc::clone(&hop)));
+    let input = BedrockRouteInput {
+        endpoint: "/model/direct-model/converse",
+        request: request(
+            "POST",
+            "/bedrock/model/direct-model/converse",
+            r#"{"prompt":"hi"}"#,
+        ),
+        response: caller_response(),
+        auth: &auth,
+    };
+    let (response, lines) = capture_async_logs(async {
+        bedrock_llm_proxy_route(input, Some(catalog), &deps)
+            .await
+            .unwrap()
+    })
+    .await;
+    let expected = "Bedrock passthrough: Using direct Bedrock model 'direct-model' for endpoint '/model/direct-model/converse'";
+    assert!(
+        captured(&lines, Level::DEBUG)
+            .iter()
+            .any(|line| line.contains(expected))
+    );
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let calls = processor.take_calls();
+    assert_eq!(calls[0].model.as_deref(), Some("direct-model"));
+    let headers = &calls[0].response_headers;
+    assert_eq!(
+        headers.get("x-caller"),
+        Some(&HeaderValue::from_static("yes"))
+    );
     assert!(tokens.calls().is_empty());
 }
 
@@ -250,7 +272,7 @@ async fn a_buffered_read_keeps_the_callers_content_type() {
 }
 
 #[tokio::test]
-async fn a_cached_body_is_used_and_an_uncached_one_reads_the_stream() {
+async fn a_cached_body_is_used_instead_of_the_stream() {
     let auth = auth(AUTH);
     let processor = FakeProcessor::done();
     let tokens = FakeTokens::answering(json("{}"));
@@ -272,6 +294,20 @@ async fn a_cached_body_is_used_and_an_uncached_one_reads_the_stream() {
         auth: &auth,
     };
     bedrock_llm_proxy_route(input, None, &deps).await.unwrap();
+    let calls = processor.take_calls();
+    assert_eq!(
+        calls[0].record.get("data"),
+        Some(&json(r#"{"marker":"cached"}"#))
+    );
+}
+
+#[tokio::test]
+async fn an_uncached_body_is_read_from_the_stream() {
+    let auth = auth(AUTH);
+    let processor = FakeProcessor::done();
+    let tokens = FakeTokens::answering(json("{}"));
+    let hop: Arc<dyn BedrockRouter> = Arc::new(FakeRouter::new(&[], Vec::new()));
+    let deps = deps(&processor, &tokens, Some(hop));
     let mut stream_request = request(
         "POST",
         "/bedrock/model/direct-model/invoke",
@@ -288,10 +324,6 @@ async fn a_cached_body_is_used_and_an_uncached_one_reads_the_stream() {
     let calls = processor.take_calls();
     assert_eq!(
         calls[0].record.get("data"),
-        Some(&json(r#"{"marker":"cached"}"#))
-    );
-    assert_eq!(
-        calls[1].record.get("data"),
         Some(&json(r#"{"marker":"stream"}"#))
     );
 }
