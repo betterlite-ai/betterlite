@@ -386,10 +386,10 @@ def test_ingest_flag_calls() -> None:
                 returned = pending
                 assert inspect.iscoroutine(pending)
                 answer = asyncio.run(asyncio.wait_for(returned, None))
+                assert fake.entries == ["aingest"]
+                assert answer == COMPLETED_RESPONSE
             case object():
                 raise AssertionError("aingest=True answered a response, not a coroutine")
-        assert fake.entries == ["aingest"]
-        assert answer == COMPLETED_RESPONSE
 
 
 def test_query_flag_calls() -> None:
@@ -406,14 +406,14 @@ def test_query_flag_calls() -> None:
                 returned = pending
                 assert inspect.iscoroutine(pending)
                 answer = asyncio.run(asyncio.wait_for(returned, None))
+                assert fake.entries == ["aquery"]
+                match answer:
+                    case ModelResponse():
+                        assert answer.choices[0].message.content == ANSWER_TEXT
+                    case CustomStreamWrapper():
+                        pytest.fail("the flagged query streamed")
             case object():
                 raise AssertionError("aquery=True answered a response, not a coroutine")
-        assert fake.entries == ["aquery"]
-        match answer:
-            case ModelResponse():
-                assert answer.choices[0].message.content == ANSWER_TEXT
-            case CustomStreamWrapper():
-                pytest.fail("the flagged query streamed")
     with fake_session() as fake:
         fake.answer = {"kind": "response", "body": CHAT_BODY}
         _ = asyncio.run(

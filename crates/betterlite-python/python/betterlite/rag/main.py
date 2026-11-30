@@ -21,7 +21,7 @@ from betterlite._rerank.limits import rerank_settings
 from betterlite._settings.cost import cost_discount_config, cost_margin_config, model_cost
 from betterlite._text.stream import ChunkList
 from betterlite.evals._runs import CREDENTIALS, CredentialEntry
-from betterlite.rag.utils import get_ingestion_class
+from betterlite.rag.utils import get_ingestion_class as get_ingestion_class
 from betterlite.types.llms.openai import AllMessageValues
 from betterlite.types.rag import RAGIngestResponse, RAGRerankConfig, RAGRetrievalConfig
 from betterlite.types.utils import ModelResponse
