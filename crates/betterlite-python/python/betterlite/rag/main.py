@@ -7,16 +7,20 @@ from typing import Final, Literal, Protocol
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 
+import betterlite
 from betterlite._completion.arguments import MESSAGES, settings_snapshot
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._completion.stream import CustomStreamWrapper, response_from_wire
 from betterlite._completion.wire import RESPONSE
 from betterlite._cost.objects import private_fields
+from betterlite._embeddings.embedding import SETTINGS as EMBEDDING_SETTINGS
 from betterlite._endpoints import acall_native, call_native, read_settings, to_call_payload
 from betterlite._endpoints.payload import LOGGER, LOGGER_FN_DROPPED, CallValue
 from betterlite._native import NativeRagError, NativeRagSession
+from betterlite._rerank.limits import rerank_settings
 from betterlite._settings.cost import cost_discount_config, cost_margin_config, model_cost
 from betterlite._text.stream import ChunkList
+from betterlite.evals._runs import CREDENTIALS, CredentialEntry
 from betterlite.types.llms.openai import AllMessageValues
 from betterlite.types.rag import RAGIngestResponse, RAGRerankConfig, RAGRetrievalConfig
 from betterlite.types.utils import ModelResponse
@@ -101,7 +105,9 @@ def ingest(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob
     file_data: tuple[str, bytes, str] | None = None, file: Mapping[str, str] | None = None,
     file_url: str | None = None, file_id: str | None = None,
     timeout: float | None = None, **kwargs: CallValue,
-) -> RAGIngestResponse:
+) -> RAGIngestResponse | Awaitable[RAGIngestResponse]:
+    if kwargs.pop("aingest", None) is True:
+        return aingest(ingest_options, file_data, file, file_url, file_id, timeout, **kwargs)
     return asyncio.run(
         aingest(ingest_options, file_data, file, file_url, file_id, timeout, **kwargs)
     )
@@ -126,7 +132,11 @@ def query(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/
     rerank: RAGRerankConfig | None = None,
     stream: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L408
     vector_store_params: Mapping[str, JsonValue] | None = None, **kwargs: CallValue,
-) -> ModelResponse | CustomStreamWrapper:
+) -> ModelResponse | CustomStreamWrapper | Awaitable[ModelResponse | CustomStreamWrapper]:
+    if kwargs.pop("aquery", None) is True:
+        return aquery(
+            model, messages, retrieval_config, rerank, stream, vector_store_params, **kwargs
+        )
     options: Final[QueryOptions] = {
         "rerank": rerank,
         "stream": stream,
@@ -247,6 +257,8 @@ def query_request(
 # LiteLLM's Python clients, its router and its logger never cross into the Rust session.
 def extra_arguments(kwargs: Mapping[str, CallValue]) -> dict[str, CallValue]:
     values: Final = dict(kwargs)
+    for flag in ("aingest", "aquery"):
+        values.pop(flag, None)
     if values.pop("router", None) is not None:
         raise UnsupportedCallArgument("router")
     for name in ("client", "shared_session"):
@@ -279,22 +291,27 @@ def response_from_body(body: dict[str, JsonValue]) -> ModelResponse:
 # One session per call: the ports aingest needs, or the wheel sessions aquery borrows.
 def session_text(entry: Literal["ingest", "query"]) -> str:
     if entry == "ingest":
-        ingest_payload: Final[dict[str, JsonValue]] = {
-            "entry": "ingest",
-            "credentials": [],
-            "embedding": read_settings(("api_base", "api_key")),
+        credentials: Final[list[CredentialEntry]] = CREDENTIALS.validate_python(
+            betterlite.credential_list
+        )
+        return json.dumps(
+            {
+                "entry": "ingest",
+                "credentials": credentials,
+                "embedding": read_settings(EMBEDDING_SETTINGS),
+            }
+        )
+    return json.dumps(
+        {
+            "entry": "query",
+            "completion_session": {},
+            "completion_settings": settings_snapshot(),
+            "vector_store": read_settings(("api_base", "api_key", "openai_key", "organization")),
+            "rerank": rerank_settings(),
+            "cost": {
+                "model_cost": model_cost,
+                "cost_discount_config": FIELDS.validate_python(cost_discount_config),
+                "cost_margin_config": FIELDS.validate_python(cost_margin_config),
+            },
         }
-        return json.dumps(ingest_payload)
-    query_payload: Final[dict[str, JsonValue]] = {
-        "entry": "query",
-        "completion_session": {},
-        "completion_settings": settings_snapshot(),
-        "vector_store": read_settings(("api_base", "api_key", "openai_key", "organization")),
-        "rerank": {},
-        "cost": {
-            "model_cost": model_cost,
-            "cost_discount_config": FIELDS.validate_python(cost_discount_config),
-            "cost_margin_config": FIELDS.validate_python(cost_margin_config),
-        },
-    }
-    return json.dumps(query_payload)
+    )
