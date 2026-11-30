@@ -3,8 +3,9 @@
     reason = "pass-through records preserve provider JSON that betterlite does not model"
 )]
 
-use serde::{Deserialize, Serialize};
 use url::Url;
+
+pub(crate) use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 pub const CUSTOM_BODY_STATE_KEY: &str = "litellm_pass_through_custom_body";
 pub const RAW_BODY_STATE_KEY: &str = "litellm_pass_through_raw_body";
@@ -18,19 +19,6 @@ pub const CLOSE_REASON_MAX_BYTES: usize = 123;
 pub const SENDABLE_CLOSE_CODES: [u16; 12] = [
     1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014,
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum EndpointType {
-    VertexAi,
-    Gemini,
-    Anthropic,
-    #[serde(rename = "openai")]
-    OpenAi,
-    Tinyfish,
-    Generic,
-    Decisions,
-}
 
 pub mod callbacks;
 pub mod error_relay;

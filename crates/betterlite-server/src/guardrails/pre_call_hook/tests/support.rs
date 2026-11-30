@@ -22,6 +22,7 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::{PromptManagementClient, PromptParams};
 use betterlite_models::prompt_spec::{PromptInfo, PromptLiteLLMParams, PromptSpec};
@@ -57,7 +58,6 @@ use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::recorder::{
     AppliedGuardrailRecorder, MetadataGuardrailRecorder,
 };
-use crate::passthrough::EndpointType;
 
 #[derive(Default)]
 pub(crate) struct CallLog(Mutex<Vec<String>>);

@@ -9,6 +9,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::pipeline::PipelineMode;
 
@@ -25,7 +26,6 @@ use crate::guardrails::hook_execution::pre_call_runners::run_parallel;
 use crate::guardrails::hook_execution::sensitive_route::handle_sensitive_data_route;
 use crate::guardrails::pipeline_execution::PipelineCall;
 use crate::guardrails::pipeline_slots::slots::pipeline_managed_names;
-use crate::passthrough::EndpointType;
 
 pub struct PreCallWalk<'call> {
     pub hook: &'call PreCallHook,

@@ -4,11 +4,11 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::PreCallReturn;
-use crate::passthrough::EndpointType;
 
 // LiteLLM's guardrails_only and skip_guardrails flags; one enum makes their forbidden pair unrepresentable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

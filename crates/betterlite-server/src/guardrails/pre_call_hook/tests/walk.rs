@@ -6,6 +6,7 @@ use std::time::Duration;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use rstest::rstest;
 
 use super::support::{
@@ -18,7 +19,6 @@ use crate::guardrails::callback_caps::traits::{GuardrailEvent, ProxyCallback};
 use crate::guardrails::pre_call_hook::PreCallHook;
 use crate::guardrails::pre_call_hook::walk::PreCallWalk;
 use crate::guardrails::pre_call_hook::walk::ports::{EndpointPreCallHook, PreCallMode};
-use crate::passthrough::EndpointType;
 
 fn walking<'call>(
     hook: &'call PreCallHook,

@@ -22,7 +22,7 @@ use super::super::request_prep::types::{
 };
 use super::errors::HandlerFailure;
 use super::jobs::HandlerFailureHook;
-use super::logging::{failure_payload, logging_view, principal_facts, stream_endpoint_type};
+use super::logging::{failure_payload, logging_view, principal_facts};
 use super::ports::{SseByteStream, keepalive_seconds};
 use super::reply::{apply_header_map, body_json, index_map_of, json_map_of};
 use super::{PassThroughHandler, PassThroughReply, ReplyBody};
@@ -143,7 +143,7 @@ impl SseRelay<'_> {
         let call = ChunkProcessorCall {
             lifecycle: Arc::clone(&self.handler.deps.streaming),
             logging_obj: Arc::clone(&self.prepared.logging_obj.object),
-            endpoint_type: stream_endpoint_type(self.prepared.endpoint_type),
+            endpoint_type: self.prepared.endpoint_type,
             start_time: self.prepared.start_time,
             url_route: url_text,
             request_body: body_json(&self.prepared.body),
