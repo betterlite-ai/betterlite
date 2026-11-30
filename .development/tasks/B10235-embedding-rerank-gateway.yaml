@@ -180,6 +180,9 @@ description: >-
   authorization, plus a case own_base_kept where a cohere deployment with its own api_base and api_key keeps both.
 scope:
   paths:
+  - "tools/oracle/src/sdk_http/messages_chat_call.rs"
+  - "tools/oracle/src/sdk_http/messages_chat_call/fixtures/execution/port.rs"
+  - "tools/oracle/src/lib.rs"
   - "crates/betterlite-server/src/mcp/sampling_handler/tests/entry.rs"
   - "crates/betterlite-router/src/feedback_signals/state.rs"
   - "crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs"
