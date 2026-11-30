@@ -45,4 +45,11 @@ deviations:
       The project bans a function whose body is only a field read, and the crate's own callers
       read the field where they need it. A caller sees the same value.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L770-L776
+  - what: >-
+      usage_counters returns a UsageCounters struct holding a Usage and a Decimal cost, not
+      LiteLLM's (input_tokens, output_tokens, calls, cost) tuple with a float cost.
+    why: >-
+      Money is Decimal throughout betterlite because floats are banned for it, and the counts
+      ride along in the Usage struct B4830 already defines. The numbers are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L720-L727
 kept_bugs: []
