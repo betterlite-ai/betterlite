@@ -9,8 +9,8 @@ deviations:
   - what: The images exclude enterprise COPY directives present in the LiteLLM Dockerfile (root lines 75, 150; database lines 73, 141).
     why: betterlite has no enterprise directory or feature. The template does not reference enterprise.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L75
-  - what: The builder compiles the Rust workspace with cargo in rust:1.98.0-bookworm, and the runtime carries no venv, Python, uv, Node, Prisma CLI or query engine, schema.prisma, prisma_migration.py or /opt/prisma. LiteLLM syncs a uv venv and bakes the Prisma client into the image.
-    why: B003 builds betterlite and B1232 builds betterlite-db-admin as native binaries, and the server never loads a generated client.
+  - what: The builder compiles the Rust workspace with cargo in rust:1.98.0-bookworm, and the runtime carries no venv, Python, uv, Node, Prisma CLI or query engine, schema.prisma, prisma_migration.py, /opt/prisma or libsndfile. LiteLLM syncs a uv venv and bakes the Prisma client into the image.
+    why: B003 builds betterlite and B1232 builds betterlite-db-admin as native binaries, no crate in the workspace links libsndfile, and the server never loads a generated client.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L48-L115
   - what: The dashboard bundle is built outside the image by B9091's tools/dashboard/build.sh and copied from the BuildKit named context dashboard (--build-context dashboard=target/dashboard/dist) to /usr/local/bin/ui. LiteLLM builds the bundle inside the Dockerfile in a Node ui-builder stage, copies it into litellm/proxy/_experimental/out and runs docker/build_admin_ui.sh.
     why: B9091 owns the reproducible bundle, Node and npm never enter a builder or runtime stage of these images, and the build_admin_ui.sh hook is the enterprise no-op that B5070 keeps out of the UI path.
