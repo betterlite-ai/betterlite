@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::guardrails::responses_translation::stream_scan::{
+use betterlite_server_guardrails::guardrails::responses_translation::stream_scan::{
     streaming_scan_key, streaming_string_so_far,
 };
-use betterlite_server::guardrails::responses_translation::stream_sync;
-use betterlite_server::guardrails::tool_call_identity::ToolCallShape;
+use betterlite_server_guardrails::guardrails::responses_translation::stream_sync;
+use betterlite_server_guardrails::guardrails::tool_call_identity::ToolCallShape;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

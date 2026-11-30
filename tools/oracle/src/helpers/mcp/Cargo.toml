@@ -13,6 +13,7 @@ async-trait = "0.1.92"
 aws-lc-rs = "1.18.2"
 betterlite-auth = { path = "../../../../../crates/betterlite-auth" }
 betterlite-config = { path = "../../../../../crates/betterlite-config" }
+betterlite-core = { path = "../../../../../crates/betterlite-core" }
 betterlite-db = { path = "../../../../../crates/betterlite-db" }
 betterlite-http = { path = "../../../../../crates/betterlite-http" }
 betterlite-mcp = { path = "../../../../../crates/betterlite-mcp" }
@@ -26,6 +27,7 @@ betterlite-server = { path = "../../../../../crates/betterlite-server" }
 chrono.workspace = true
 hex = "0.4.3"
 http = "1.5.0"
+rust_decimal.workspace = true
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["arbitrary_precision", "raw_value"] }

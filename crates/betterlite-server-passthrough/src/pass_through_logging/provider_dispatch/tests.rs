@@ -53,6 +53,7 @@ use crate::pass_through_logging::gemini_passthrough_logging::GeminiPassthroughIn
 use crate::pass_through_logging::response_payload::ResponseLoggingKwargs;
 use crate::pass_through_logging::tinyfish::billing::BlockingRun;
 use crate::pass_through_logging::tinyfish::resolve_tinyfish_api_base;
+use crate::pass_through_logging::vertex_ai_live_logging::VertexAiLiveInput;
 use crate::pass_through_logging::vertex_passthrough_handler::VertexPassthroughInput;
 
 include!("tests/support.rs");

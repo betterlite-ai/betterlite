@@ -38,6 +38,7 @@ use crate::pass_through_logging::tinyfish::billing::{BlockingRun, TinyfishRunBil
 use crate::pass_through_logging::transcribe_logging::{
     TranscribeHandlerInput, transcribe_passthrough_handler,
 };
+use crate::pass_through_logging::vertex_ai_live_logging::{VertexAiLiveInput, VertexAiLiveLogger};
 use crate::pass_through_logging::vertex_passthrough_handler::VertexPassthroughInput;
 
 pub(crate) struct ProductionLeaves {
@@ -50,6 +51,7 @@ pub(crate) struct ProductionLeaves {
     comprehend_medical: ComprehendMedicalLogger,
     tinyfish: Arc<TinyfishRunBilling>,
     typesafe: TypesafePassthroughLogger,
+    vertex_ai_live: Arc<VertexAiLiveLogger>,
     payload_builder: Arc<dyn StandardPayloadBuilder>,
     catalog: Arc<ModelCatalog>,
     azure_lookup: Arc<dyn PriceLookup + Send + Sync>,
@@ -81,6 +83,7 @@ impl ProductionLeaves {
             comprehend_medical,
             tinyfish: services.tinyfish,
             typesafe,
+            vertex_ai_live: services.vertex_ai_live,
             payload_builder: services.payload_builder,
             catalog: services.catalog,
             azure_lookup: services.azure_lookup,
@@ -173,6 +176,12 @@ impl Leaves for ProductionLeaves {
     fn typesafe(&self, input: &TypesafePassthroughInput<'_>) -> LeafResult {
         Ok(ProviderLogOutcome::from(
             self.typesafe.typesafe_passthrough_handler(input),
+        ))
+    }
+    fn vertex_ai_live(&self, input: VertexAiLiveInput<'_>) -> LeafResult {
+        Ok(ProviderLogOutcome::from(
+            self.vertex_ai_live
+                .vertex_ai_live_passthrough_handler(input),
         ))
     }
     async fn deepgram_listen(&self, arguments: DeepgramArguments<'_>) -> LeafResult {

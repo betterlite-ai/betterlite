@@ -1,0 +1,34 @@
+name: completions-minimax-text-completion
+config: |
+  model_list:
+    - model_name: regional-minimax-text
+      litellm_params:
+        model: minimax/MiniMax-M2
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-minimax-text-key
+  router_settings: {num_retries: 0}
+env:
+  OPENAI_API_KEY: oracle-openai-key
+request:
+  method: POST
+  path: /v1/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: regional-minimax-text, prompt: Say hello over minimax., max_tokens: 20}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-minimax-text-1}
+    body:
+      id: chatcmpl-minimax-text-oracle
+      object: chat.completion
+      created: 1700000030
+      model: MiniMax-M2
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello over minimax}
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

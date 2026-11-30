@@ -1,6 +1,8 @@
-use betterlite_server::guardrails::provider_forms::core_tables::core_tables;
-use betterlite_server::guardrails::provider_forms::project::{project_model, with_friendly_name};
-use betterlite_server::guardrails::provider_forms::spec::{
+use betterlite_server_guardrails::guardrails::provider_forms::core_tables::core_tables;
+use betterlite_server_guardrails::guardrails::provider_forms::project::{
+    project_model, with_friendly_name,
+};
+use betterlite_server_guardrails::guardrails::provider_forms::spec::{
     FormExtra, FormField, FormModel, FormShape,
 };
 use serde::Deserialize;

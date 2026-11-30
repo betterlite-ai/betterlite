@@ -6,11 +6,11 @@ use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_server::guardrails::anthropic_translation::scan_targets::is_client_tool_use;
-use betterlite_server::guardrails::responses_translation::input_provenance::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::scan_targets::is_client_tool_use;
+use betterlite_server_guardrails::guardrails::responses_translation::input_provenance::{
     InputProvenance, input_item_provenance, item_rewrite_field, rewritten_input_item,
 };
-use betterlite_server::guardrails::tool_call_identity::{
+use betterlite_server_guardrails::guardrails::tool_call_identity::{
     ToolCallShape, UndeliverableRewriteInput, post_guardrail_shapes, tool_call_rewrite,
     tool_call_shapes, undeliverable_reason,
 };

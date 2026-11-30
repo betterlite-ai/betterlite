@@ -1,0 +1,24 @@
+task: B8393
+deviations:
+- what: guardrails_only and skip_guardrails are one enum, so asking for both cannot happen.
+  why: LiteLLM raises ValueError for a combination no caller sends; the type rules it out.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2397-L2398
+- what: The logging object reaches the hook as a LoggingState value, not as data["litellm_logging_obj"], so prompt templating runs only when the caller passes one.
+  why: A Rust logging state is not a JSON value, and the hook's data is the request map; B8399 hands the state over from the route that built it.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2400
+- what: A non-guardrail callback with its own pre-call hook and no caller key fails with an error naming the callback, instead of running with a None key.
+  why: The port's hook signature takes a real key; LiteLLM declares one too and only MCP calls can lack it, and those are skipped before the hook runs.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2514-L2528
+- what: Pre-call pipelines are skipped when the caller has no key.
+  why: B10160's runner takes a UserAPIKeyAuth and the hook has none to give; LiteLLM's pipeline call declares one as well.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2441-L2447
+- what: >-
+    A request object whose only key is "$serde_json::private::Number" and whose value spells a number reaches the
+    prompt compile, and is written back to the request, as that number; LiteLLM hands the compile the request and
+    prompt_variables dicts it received, so the object stays an object.
+  why: >-
+    serde_json's arbitrary_precision feature, on for the whole workspace, reads that one-key object back as the
+    number it spells when the hook moves the request through serde_json for the compile and writes it back.
+    Nothing in a working LiteLLM setup sends that key as data.
+  link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2119-L2135"
+kept_bugs: []
