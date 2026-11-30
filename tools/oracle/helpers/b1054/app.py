@@ -1,13 +1,29 @@
-from typing import TypeVar, overload
+from typing import Final, Protocol, TypeVar, cast, overload
 
 from fastapi import FastAPI
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.fine_tuning_endpoints import endpoints
+from pydantic import JsonValue
 from typing_extensions import override
 
 from .wire import AuthAnswer, AuthCheck
 
 _Default = TypeVar("_Default")
+
+
+# set_fine_tuning_config is untyped in LiteLLM, so the module's setter enters our types here
+class EndpointsConfig(Protocol):
+    def set_fine_tuning_config(self, config: JsonValue) -> None: ...
+
+
+FINE_TUNING: Final = cast(EndpointsConfig, endpoints)  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L32-L46
+
+
+# the module global the endpoint's lookup reads: cleared first so a previous call's list never leaks
+def apply_config(config: list[JsonValue] | None) -> None:
+    endpoints.fine_tuning_config = None
+    if config is not None:
+        FINE_TUNING.set_fine_tuning_config(config)
 
 
 # the key check every route declares, answered without knowing which callback was asked for

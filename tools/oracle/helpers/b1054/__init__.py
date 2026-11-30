@@ -6,8 +6,8 @@ from litellm.proxy._types import ProxyException
 from pydantic import JsonValue
 
 from .adapter import FakeLogging, Router, caller_of, install
-from .app import App
-from .wire import ERROR, JOB, JSON, Answer, Call, Input
+from .app import App, apply_config
+from .wire import JSON, JOB, Answer, Call, Input
 
 KEPT: Final = {
     "x-litellm-model-id",
@@ -21,7 +21,7 @@ KEPT: Final = {
 def url_for(call: Call) -> str:
     prefix = "/v1" if call.get("alias") is True else ""
     path = f"{prefix}/fine_tuning/jobs/{call['job_id']}/cancel"
-    query = call.get("query", "")
+    query = call.get("query")
     return path if not query else f"{path}?{query}"
 
 
@@ -38,25 +38,28 @@ def first(calls: list[JsonValue]) -> JsonValue | None:
     return calls[0] if calls else None
 
 
-def success(logging: FakeLogging) -> dict[str, JsonValue] | None:
-    return logging.successes[0] if logging.successes else None
+def success(hooks: FakeLogging) -> dict[str, JsonValue] | None:
+    return hooks.successes[0] if hooks.successes else None
 
 
-def failure(logging: FakeLogging) -> dict[str, JsonValue] | None:
-    return logging.failures[0] if logging.failures else None
+def failure(hooks: FakeLogging) -> dict[str, JsonValue] | None:
+    return hooks.failures[0] if hooks.failures else None
 
 
 def executor_of(router: Router | None) -> JsonValue | None:
     return None if router is None else first(router.calls)
 
 
+def body_of(call: Call) -> str:
+    body = call.get("body")
+    return "{}" if body is None else body
+
+
 def answer_for(call: Call) -> Answer:
-    logging, router, sdk = install(call)
+    hooks, router, sdk = install(call, apply_config)
     client = TestClient(App(caller_of(call)))
     try:
-        response = client.request(
-            "POST", url_for(call), content=call.get("body", "{}")
-        )
+        response = client.request("POST", url_for(call), content=body_of(call))
     except ProxyException as exc:
         return {
             "status": int(exc.code) if exc.code else 500,
@@ -65,8 +68,8 @@ def answer_for(call: Call) -> Answer:
             "headers": {},
             "sdk": first(sdk.calls),
             "executor": executor_of(router),
-            "success": success(logging),
-            "failure": failure(logging),
+            "success": success(hooks),
+            "failure": failure(hooks),
         }
     parsed = JOB.validate_json(response.content)
     return {
@@ -76,8 +79,8 @@ def answer_for(call: Call) -> Answer:
         "headers": filtered_headers(dict(response.headers)),
         "sdk": first(sdk.calls),
         "executor": executor_of(router),
-        "success": success(logging),
-        "failure": failure(logging),
+        "success": success(hooks),
+        "failure": failure(hooks),
     }
 
 

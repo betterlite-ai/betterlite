@@ -51,15 +51,7 @@ class JobAnswer(BaseModel):
     status: str
 
 
-class ErrorAnswer(BaseModel):
-    message: str
-    type: str
-    param: str | None
-    code: str
-
-
 JOB: Final = TypeAdapter(JobAnswer)
-ERROR: Final = TypeAdapter(ErrorAnswer)
 
 
 class Answer(TypedDict):
