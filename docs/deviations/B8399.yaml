@@ -1,0 +1,9 @@
+task: B8399
+deviations:
+  - what: The enterprise email logger is not created, so its email budget alerts never send. Legacy SMTP email stays reachable through B8891's bindings and B8400.
+    why: The enterprise email loggers ship only in litellm_enterprise; open-source LiteLLM leaves email_logging_instance None too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1215-L1220
+  - what: A batch record's lone surrogate reaches the guardrails-only pre-call chain as U+FFFD, while a record the chain leaves unchanged keeps its surrogate.
+    why: The pre-call chain reads serde_json values, which cannot carry a lone surrogate; Python's json.loads keeps it in the str the hook sees.
+    link: ""
+kept_bugs: []
