@@ -14,7 +14,7 @@ use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
 
-use self::failure::{Failure, refused_pre_call};
+use self::failure::{Failure, http, raised, refused_pre_call};
 use super::body::{self, RequestJson};
 use super::ports::{CancelError, CancelJob, CancelState, cancel_call, caught};
 use super::reply;
@@ -104,7 +104,15 @@ impl<K: PreCallKey> Flow<'_, K> {
     }
 
     async fn prepare(&mut self) -> Result<RequestJson, Failure> {
-        self.check_managed().await?;
+        validate_managed_id(
+            self.state.require_managed_files,
+            Some(self.job_id),
+            ResourceKind::FineTuningJob,
+            self.state.managed_files.as_deref(),
+            self.principal,
+        )
+        .await
+        .map_err(|error| Failure::Refused(http(error.status(), error.to_string())))?;
         self.pre_call().await?;
         let bytes = self.body_bytes().await?;
         body::request_json(
@@ -114,23 +122,6 @@ impl<K: PreCallKey> Flow<'_, K> {
             &self.state.limits,
         )
         .map_err(Failure::Response)
-    }
-
-    async fn check_managed(&self) -> Result<(), Failure> {
-        validate_managed_id(
-            self.state.require_managed_files,
-            Some(self.job_id),
-            ResourceKind::FineTuningJob,
-            self.state.managed_files.as_deref(),
-            self.principal,
-        )
-        .await
-        .map_err(|error| {
-            Failure::Refused(CancelError::Http {
-                status: error.status(),
-                detail: error.to_string(),
-            })
-        })
     }
 
     async fn pre_call(&mut self) -> Result<(), Failure> {
@@ -176,11 +167,10 @@ impl<K: PreCallKey> Flow<'_, K> {
                 .and_then(JsonValue::as_str)
                 .map(str::to_owned),
             RequestJson::NonObject(kind) => {
-                return Err(Failure::Refused(CancelError::Raised {
-                    class: ATTRIBUTE_ERROR,
-                    message: format!("'{kind}' object has no attribute 'get'"),
-                    status: None,
-                }));
+                return Err(Failure::Refused(raised(
+                    ATTRIBUTE_ERROR,
+                    format!("'{kind}' object has no attribute 'get'"),
+                )));
             }
         };
         let unified = is_base64_encoded_unified_id(self.job_id, MANAGED_FILE_ID_PREFIX);
@@ -210,31 +200,30 @@ impl<K: PreCallKey> Flow<'_, K> {
             .await
             .map_err(Failure::Refused)?
         else {
-            return Err(Failure::Refused(CancelError::Http {
-                status: 400_u16,
-                detail: String::from(INVALID_REQUEST),
-            }));
+            return Err(Failure::Refused(http(
+                400_u16,
+                String::from(INVALID_REQUEST),
+            )));
         };
         Ok(called)
     }
 
     async fn resolved_cancel(&self, unified_id: &str) -> Result<CancelJob, Failure> {
         let Some(executor) = self.state.resolved.as_deref() else {
-            return Err(Failure::Refused(CancelError::Http {
-                status: 500_u16,
-                detail: format!("{{'error': '{ROUTER_MISSING}'}}"),
-            }));
+            return Err(Failure::Refused(http(
+                500_u16,
+                format!("{{'error': '{ROUTER_MISSING}'}}"),
+            )));
         };
         let Some(mut called) = executor
             .cancel(&self.data, unified_id)
             .await
             .map_err(Failure::Refused)?
         else {
-            return Err(Failure::Refused(CancelError::Raised {
-                class: ATTRIBUTE_ERROR,
-                message: String::from(NONE_HIDDEN),
-                status: None,
-            }));
+            return Err(Failure::Refused(raised(
+                ATTRIBUTE_ERROR,
+                String::from(NONE_HIDDEN),
+            )));
         };
         called.hidden.insert(
             String::from(HIDDEN_UNIFIED),

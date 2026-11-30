@@ -9,6 +9,18 @@ pub(super) enum Failure {
     Refused(CancelError),
 }
 
+pub(super) fn http(status: u16, detail: String) -> CancelError {
+    CancelError::Http { status, detail }
+}
+
+pub(super) fn raised(class: &'static str, message: String) -> CancelError {
+    CancelError::Raised {
+        class,
+        message,
+        status: None,
+    }
+}
+
 pub(super) fn refused_pre_call(failure: PreCallFailure) -> CancelError {
     match failure {
         PreCallFailure::Proxy(failure) | PreCallFailure::RateLimited(failure) => {

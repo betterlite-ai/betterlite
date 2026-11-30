@@ -63,43 +63,31 @@ pub(crate) fn default_job(id: &str, model_id: &str) -> Result<CancelJob, Box<Hel
     })
 }
 
-fn sdk_fake(call: &Call) -> Arc<SdkFake> {
-    Arc::new(SdkFake {
+pub(crate) fn world(call: &Call) -> Result<World, Box<HelperError>> {
+    let settings = FineTuningSettings {
+        finetune_settings: call.config.clone(),
+    };
+    let sdk = Arc::new(SdkFake {
         reply: call.sdk,
         error: call.sdk_error.clone().unwrap_or(ErrorSpec {
             message: String::from("scripted failure"),
             status: 500,
         }),
         calls: Calls::default(),
-    })
-}
-
-fn hooks_fake(call: &Call) -> Arc<HooksFake> {
-    Arc::new(HooksFake {
+    });
+    let hooks = Arc::new(HooksFake {
         reply: call.hook,
         error: call.hook_error.clone(),
         successes: Calls::default(),
         failures: Calls::default(),
-    })
-}
-
-fn executor_fake(call: &Call) -> Option<Arc<ExecutorFake>> {
-    match call.router {
+    });
+    let executor = match call.router {
         RouterReply::Absent => None,
         RouterReply::Job | RouterReply::None => Some(Arc::new(ExecutorFake {
             reply: call.router,
             calls: Calls::default(),
         })),
-    }
-}
-
-pub(crate) fn world(call: &Call) -> Result<World, Box<HelperError>> {
-    let settings = FineTuningSettings {
-        finetune_settings: call.config.clone(),
     };
-    let sdk = sdk_fake(call);
-    let hooks = hooks_fake(call);
-    let executor = executor_fake(call);
     let state = Arc::new(cancel_state(
         call,
         &settings,
