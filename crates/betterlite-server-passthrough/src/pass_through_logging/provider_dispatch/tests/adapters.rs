@@ -48,22 +48,50 @@ fn adapter_branch_names_are_the_handler_slugs() {
 }
 
 #[tokio::test]
-async fn adapter_vertex_ai_live_reports_not_built() {
+async fn adapter_vertex_ai_live_receives_the_websocket_messages() {
+    let leaves = RecordingLeaves::new();
     let mut spec = InputSpec::base();
     spec.url_route = "https://proxy.example/vertex_ai/live".to_owned();
-    let mut inputs = Inputs::new(&spec);
-    let leaves = RecordingLeaves::new();
-    let adapter = handlers(&leaves).vertex_ai_live;
-    let error = adapter
-        .handle(inputs.input(&spec))
-        .await
-        .expect_err("the Vertex Live handler is not built");
-    assert!(matches!(
-        error,
-        ProviderLogError::NotBuilt {
-            branch: "vertex_ai_live"
-        }
+    spec.response_body = Some(body_list(
+        r#"[{"usageMetadata":{"promptTokenCount":3}},{"serverContent":{}}]"#,
     ));
+    spec.request_body = map_of(r#"{"model":"gemini-live"}"#);
+    spec.kwargs = kwargs_of(&[("model", Json::Text("gemini-live".to_owned()))]);
+    dispatch(&leaves, &spec).await;
+    assert_eq!(
+        leaves.seen(),
+        vec![Seen::VertexAiLive {
+            websocket_messages: vec![
+                decision_of(r#"{"usageMetadata":{"promptTokenCount":3}}"#),
+                decision_of(r#"{"serverContent":{}}"#),
+            ],
+            url_route: spec.url_route.clone(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
+            request_body: map_of(r#"{"model":"gemini-live"}"#),
+            kwargs: spec.kwargs.clone(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn adapter_vertex_ai_live_sends_no_messages_for_a_non_list_body() {
+    let leaves = RecordingLeaves::new();
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://proxy.example/vertex_ai/live".to_owned();
+    spec.response_body = Some(body_object(r#"{"usageMetadata":{"promptTokenCount":3}}"#));
+    dispatch(&leaves, &spec).await;
+    assert_eq!(
+        leaves.seen(),
+        vec![Seen::VertexAiLive {
+            websocket_messages: Vec::new(),
+            url_route: spec.url_route.clone(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
+            request_body: JsonMap::new(),
+            kwargs: PassThroughLoggingKwargs::default(),
+        }]
+    );
 }
 
 #[tokio::test]

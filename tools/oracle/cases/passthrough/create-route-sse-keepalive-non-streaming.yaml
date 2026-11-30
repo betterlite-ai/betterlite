@@ -1,0 +1,6 @@
+kind: helper
+name: passthrough-create-route-sse-keepalive-non-streaming
+call:
+  b3615: {operation: 'create_route', request_body: '{}', general_settings: {}, user_model: null, temperature: null, request_timeout: null, model_alias_map: {}, aliases: {}, model_names: [], default_deployment: false, deployment_names: [], recognized: [], answer: {id: 'resp-1'}, target: 'https://upstream.example/v1', adapter_resolves: false, custom_headers: {}, include_subpath: false, is_streaming_request: false, default_query_params: null, ping_seconds: 1.5, subpath: null, state_custom_body: null, state_raw_body: null}
+env: {}
+compare: {ignore: []}

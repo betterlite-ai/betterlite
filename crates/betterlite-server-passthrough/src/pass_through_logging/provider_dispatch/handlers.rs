@@ -17,6 +17,7 @@ use crate::pass_through_logging::cohere_passthrough_logging::CohereEmbeddingTool
 use crate::pass_through_logging::gemini_passthrough_logging::GeminiPassthroughLogger;
 use crate::pass_through_logging::openai_passthrough_logging::OpenAiPassthroughLogger;
 use crate::pass_through_logging::tinyfish::billing::TinyfishRunBilling;
+use crate::pass_through_logging::vertex_ai_live_logging::VertexAiLiveLogger;
 
 pub struct ProviderLogServices {
     pub gemini: Arc<GeminiPassthroughLogger>,
@@ -26,6 +27,7 @@ pub struct ProviderLogServices {
     pub cohere_embedding: Arc<dyn CohereEmbeddingTools>,
     pub openai: Arc<OpenAiPassthroughLogger>,
     pub tinyfish: Arc<TinyfishRunBilling>,
+    pub vertex_ai_live: Arc<VertexAiLiveLogger>,
     pub payload_builder: Arc<dyn StandardPayloadBuilder>,
     pub catalog: Arc<ModelCatalog>,
     pub azure_lookup: Arc<dyn PriceLookup + Send + Sync>,

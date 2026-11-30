@@ -2,6 +2,7 @@ use std::convert::Infallible;
 
 use betterlite_db::key_user_writes::KeyUserWriteError;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_secrets::error::SecretError;
 
 use crate::access_group_sync::key::KeySyncError;
@@ -15,7 +16,7 @@ use crate::router_weight_references::error::RouterWeightError;
 use super::saved_token::SavedTokenError;
 use super::writes::WriteError;
 
-// The failures inside LiteLLM's try block, each of which its catch turns into HTTP 500.
+// The failures inside LiteLLM's try block; its catch turns them into HTTP 500, except the rotation alias 400.
 #[derive(Debug, thiserror::Error)]
 pub enum GenerationFailure {
     #[error(transparent)]
@@ -53,12 +54,14 @@ pub enum KeyPersistenceError {
     Random(#[from] SecretError),
     #[error("{message}")]
     Http { status: u16, message: String },
+    #[error("{0}")]
+    RotationAlias(Box<ProxyException>),
     #[error("Internal Server Error.")]
     Raised(#[source] Box<GenerationFailure>),
 }
 
 impl KeyPersistenceError {
-    // An HTTPException passes through the catch; every other failure in the try becomes the 500 body.
+    // An HTTPException and the rotation ProxyException pass through the catch; every other failure becomes the 500 body.
     #[must_use]
     pub fn caught(error: GenerationFailure) -> Self {
         if let GenerationFailure::Write(write) = &error
@@ -68,6 +71,9 @@ impl KeyPersistenceError {
                 status,
                 message: write.to_string(),
             };
+        }
+        if let GenerationFailure::Rotation(RotationError::AliasRequired(exception)) = error {
+            return Self::RotationAlias(exception);
         }
         Self::Raised(Box::new(error))
     }
@@ -81,7 +87,8 @@ impl KeyPersistenceError {
             }
             Self::Http { status, .. } => (Some(*status), Some(DetailShape::Error)),
             Self::Raised(_) => (Some(500_u16), Some(DetailShape::Error)),
-            Self::NoDatabase
+            Self::RotationAlias(_)
+            | Self::NoDatabase
             | Self::ModelBudget(_)
             | Self::Clock(_)
             | Self::Windows(_)
