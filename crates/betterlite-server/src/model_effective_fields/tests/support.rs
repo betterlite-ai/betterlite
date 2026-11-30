@@ -44,8 +44,9 @@ pub(super) fn json(text: &str) -> Json {
 
 pub(super) struct Attribution(pub(super) bool);
 
+#[async_trait]
 impl PtuAttribution for Attribution {
-    fn enabled(&self) -> bool {
+    async fn enabled(&self) -> bool {
         self.0
     }
 }

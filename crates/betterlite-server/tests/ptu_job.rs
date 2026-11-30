@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
-use std::fs;
 use std::future::{Future, ready};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,6 +43,7 @@ use betterlite_server::failure_hook::ports::{
 use betterlite_server::jobs::ptu::attribution::PtuAttribution;
 use betterlite_server::jobs::ptu::snapshot::CatalogSnapshot;
 use betterlite_server::jobs::ptu::task::{PtuRollupInputs, ScheduledPtuRollup};
+use betterlite_test_ports::exited_process::exited_within;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use clap::Parser as _;
 use deadpool_postgres::{Client, Manager, Pool};
@@ -252,28 +252,12 @@ fn spawn_redis() -> (Child, TempDir, PathBuf) {
     (child, directory, socket)
 }
 
-fn redis_exited(pid: u32) -> bool {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return true;
-    };
-    stat.split_whitespace().nth(2) == Some("Z")
-}
-
-async fn wait_for_exit(pid: u32) {
-    let mut attempts = 0_u32;
-    while attempts < 500_u32 && !redis_exited(pid) {
-        attempts = attempts.saturating_add(1);
-        sleep(Duration::from_millis(10)).await;
-    }
-    assert!(redis_exited(pid), "redis-server {pid} outlived the fixture");
-}
-
 #[tokio::test]
 async fn a_dropped_redis_fixture_takes_its_server_with_it() {
     let redis = Redis::start().await;
     let pid = redis.pid();
     drop(redis);
-    wait_for_exit(pid).await;
+    assert!(exited_within(pid, Duration::from_secs(5)).await);
 }
 
 async fn wait_for_redis(socket: &Path) {
@@ -305,8 +289,9 @@ impl Sleeper for NoSleep {
 
 struct AlwaysOn;
 
+#[async_trait]
 impl PtuAttribution for AlwaysOn {
-    fn enabled(&self) -> bool {
+    async fn enabled(&self) -> bool {
         true
     }
 }

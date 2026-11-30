@@ -20,6 +20,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_test_ports::refused_port::RefusedPort;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use indexmap::IndexMap;
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -65,14 +66,6 @@ fn provider(error: SkillsHandlerError) -> (u16, String, bool) {
         panic!("a provider failure is what the transport reports");
     };
     (status_code, message, status_code_is_synthesized)
-}
-
-// A port nothing listens on any more: the connect is refused at once instead of waiting.
-fn unused_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
 }
 
 #[test]
@@ -217,7 +210,8 @@ fn an_error_without_a_timeout_status_is_a_server_error() {
 
 #[test]
 fn a_refused_connection_is_a_server_error() {
-    let port = unused_port();
+    let refused = RefusedPort::bind().unwrap();
+    let port = refused.address.port();
     let settings = config();
     let outcome = get_runtime().block_on(async {
         let http = HttpSkills { client: client() };
@@ -255,7 +249,6 @@ fn a_delete_deadline_is_the_handlers_timeout_error() {
         })
         .await
     });
-    drop(listener);
     let (status_code, message, synthesized) = provider(outcome.err().unwrap());
     assert_eq!(status_code, 408);
     assert!(!synthesized);

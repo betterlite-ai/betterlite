@@ -67,7 +67,7 @@ impl ResponsesProviderConfig for Fixture {
         Provider::OpenAi(OpenAi)
     }
 
-    fn complete_url(
+    async fn complete_url(
         &self,
         api_base: Option<&str>,
         _litellm_params: &Params,

@@ -12,6 +12,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::runtime::{Builder, Runtime};
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
@@ -143,33 +144,33 @@ fn file_create(data: &FileData) -> FileCreate {
     }
 }
 
-fn file_url_forwarding(input: &FileUrlInput) -> Result<Value, String> {
+fn file_url_forwarding(input: &FileUrlInput, runtime: &Runtime) -> Result<Value, String> {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let config = Config {
         complete_url: CompleteUrl::Recording(Arc::clone(&calls)),
     };
     let api_key = SecretString::from(input.api_key.clone());
     let data = file_create(&input.data);
-    let url = config
-        .get_complete_file_url(FileUrlRequest {
+    let url = runtime
+        .block_on(config.get_complete_file_url(FileUrlRequest {
             api_base: Some(input.api_base.as_str()),
             api_key: Some(&api_key),
             model: input.model.as_str(),
             optional_params: &input.optional_params,
             litellm_params: &input.litellm_params,
             data: &data,
-        })
+        }))
         .map_err(|error| error.to_string())?;
     let recorded = calls.lock().map_err(|error| error.to_string())?.clone();
     let default_config = Config::default();
-    let missing = match default_config.get_complete_file_url(FileUrlRequest {
+    let missing = match runtime.block_on(default_config.get_complete_file_url(FileUrlRequest {
         api_base: None,
         api_key: Some(&api_key),
         model: input.model.as_str(),
         optional_params: &input.optional_params,
         litellm_params: &input.litellm_params,
         data: &data,
-    }) {
+    })) {
         Ok(built) => Value::String(built),
         Err(error) => Value::String(error.to_string()),
     };
@@ -216,14 +217,14 @@ fn stream_passthrough(input: &StreamPassthroughInput) -> Result<Value, String> {
     }))
 }
 
-fn run_functions(input: &Input) -> Result<Value, String> {
+fn run_functions(input: &Input, runtime: &Runtime) -> Result<Value, String> {
     match input {
         Input::BatchExtractedPredicate { cases } => {
             Ok(predicate_results(cases, Predicate::Content))
         }
         Input::BatchMetadataPredicate { cases } => Ok(predicate_results(cases, Predicate::File)),
         Input::BaseDefaults(fields) => Ok(base_defaults(fields)),
-        Input::FileUrlForwarding(fields) => file_url_forwarding(fields),
+        Input::FileUrlForwarding(fields) => file_url_forwarding(fields, runtime),
         Input::StreamPassthroughAndReplay(fields) => stream_passthrough(fields),
     }
 }
@@ -234,7 +235,8 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        run_functions(input).map_err(|message| {
+        let runtime = Builder::new_current_thread().enable_all().build()?;
+        run_functions(input, &runtime).map_err(|message| {
             Box::new(HelperError {
                 class: String::from("InvalidInput"),
                 status: None,
