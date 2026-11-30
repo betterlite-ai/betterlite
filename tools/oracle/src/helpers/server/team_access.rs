@@ -11,10 +11,10 @@ use betterlite_db::team_rows::member::MemberRole;
 use betterlite_db::team_rows::team::TeamBase;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::team_access::access::{OrgRoles, TeamAccess, TeamRole, is_team_admin};
-use betterlite_server::team_access::caller::TeamCaller;
-use betterlite_server::team_access::error::TeamAccessError;
-use betterlite_server::team_access::permissions::{
+use betterlite_server_base::team_access::access::{OrgRoles, TeamAccess, TeamRole, is_team_admin};
+use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_base::team_access::error::TeamAccessError;
+use betterlite_server_base::team_access::permissions::{
     BASELINE_PERMISSIONS, enforce_group_assignment, member_permissions, member_route_allowed,
 };
 use serde::{Deserialize, Serialize};

@@ -9,8 +9,6 @@ use betterlite_db::identity_rows::key::LiteLLMVerificationToken as KeyRow;
 use betterlite_db::team_rows::team::LiteLLMTeamTable as TeamRow;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::key_fields::decode::TypedValue;
-use betterlite_server::key_fields::update::UpdateKeyRequest;
 use betterlite_server::team_admin_fields::error::Forbidden;
 use betterlite_server::team_admin_fields::key;
 use betterlite_server::team_admin_fields::key::TeamAdminKeyEditVerdict;
@@ -24,6 +22,8 @@ use betterlite_server::team_admin_fields::team::TeamAdminEditVerdict::{
 };
 use betterlite_server::team_request_contracts::shared::RequestProjection as _;
 use betterlite_server::team_request_contracts::update::UpdateTeamRequest;
+use betterlite_server_base::key_fields::decode::TypedValue;
+use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::from_value;

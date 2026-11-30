@@ -23,10 +23,10 @@ use betterlite_server::key_access::logging_metadata::check_key_logging_config;
 use betterlite_server::key_access::service_account::{
     TeamDirectory, validate_service_account_team,
 };
-use betterlite_server::key_fields::decode::TypedValue;
-use betterlite_server::key_fields::request::GenerateKeyRequest;
-use betterlite_server::key_fields::values::LiteLLMObjectPermissionBase;
-use betterlite_server::team_access::caller::TeamCaller;
+use betterlite_server_base::key_fields::decode::TypedValue;
+use betterlite_server_base::key_fields::request::GenerateKeyRequest;
+use betterlite_server_base::key_fields::values::LiteLLMObjectPermissionBase;
+use betterlite_server_base::team_access::caller::TeamCaller;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{Builder, Runtime};

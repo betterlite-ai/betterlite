@@ -5,7 +5,6 @@ use async_trait::async_trait;
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_semantic::{EmbedError, Embedder, SemanticTextIndex, Vector};
-use betterlite_server::management_rbac::{FeatureAccessError, FeatureName};
 use betterlite_server::mcp::search_handlers::ports::{
     RouterEmbedders, SearchPortError, SearchPorts, SearchSettings,
 };
@@ -16,6 +15,7 @@ use betterlite_server::mcp::search_handlers::types::{
 use betterlite_server::mcp::tool_search::settings::{
     MCPToolSearchSettings, MCPToolSearchSettingsError,
 };
+use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 use secrecy::SecretString;
 use serde_json::Value as JsonValue;
 use serde_json::json;

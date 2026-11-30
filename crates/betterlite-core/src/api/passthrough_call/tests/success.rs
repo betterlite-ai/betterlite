@@ -3,7 +3,7 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -16,7 +16,7 @@ use betterlite_openai::passthrough::transformation::types::PassthroughTarget;
 use indexmap::IndexMap;
 use tokio::sync::Mutex;
 
-use self::support::{BedrockPort, Calls, success_log};
+use self::support::{BedrockPort, Calls, fixture_body, success_log};
 use super::super::config::PassthroughCallConfig;
 use super::super::logging;
 use super::super::success::{PassthroughLog, RelayLogging};
@@ -28,7 +28,6 @@ use super::support::{
     ENDPOINT, MODEL, base_args, bedrock_args, empty_environment, failing_aws, logging_log, object,
     ports, proxy_client, test_environment, vllm_args,
 };
-use crate::api::passthrough_call::aws::AwsPassthrough;
 use crate::passthrough_stream::logging::SpendLogging as _;
 use crate::passthrough_stream::spend_collection::{BoxedCollector, OwnedProviderSpend, SpendSink};
 
@@ -613,10 +612,21 @@ async fn the_relay_reports_the_calls_target() {
 }
 
 #[tokio::test]
-async fn a_bedrock_full_reply_logs_an_unrecognized_result() {
-    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+async fn a_bedrock_reply_logs_the_port_answer_as_chat() {
+    let serving = serve(
+        reply(
+            "200 fixture",
+            &[("x-amzn-bedrock-input-token-count", "7")],
+            "pong",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
     let base = format!("http://{}", serving.address);
-    let port: Arc<dyn AwsPassthrough> = Arc::new(BedrockPort { base: base.clone() });
+    let port = Arc::new(BedrockPort {
+        base: base.clone(),
+        collected: Arc::new(StdMutex::new(Vec::new())),
+    });
     let (log, calls) = success_log();
     let answer = allm_passthrough_route(
         bedrock_args(&base),
@@ -628,15 +638,30 @@ async fn a_bedrock_full_reply_logs_an_unrecognized_result() {
     .await
     .expect("the upstream answers");
     assert_eq!(answer.status, 200);
-    assert_eq!(results(&calls), vec![SuccessResult::Other(Json::Null)]);
-    assert!(responses(&calls).is_empty());
+    let recorded = results(&calls);
+    let expected = SuccessResult::Chat(fixture_body("port-logged", "anthropic.claude"));
+    assert_eq!(recorded, vec![expected]);
+    assert_eq!(responses(&calls), vec![recorded[0].response().clone()]);
+    let logged = log.lock().await;
+    let port_headers = logged.state.model_call_details.get("port_headers").cloned();
+    drop(logged);
+    let Some(Json::List(headers)) = port_headers else {
+        panic!("the port records the reply headers");
+    };
+    assert!(headers.contains(&Json::Text(String::from(
+        "x-amzn-bedrock-input-token-count: 7"
+    ))));
 }
 
 #[tokio::test]
-async fn a_bedrock_stream_logs_nothing() {
+async fn a_bedrock_stream_flushes_the_port_collector_answer() {
     let serving = serve(reply("200 fixture", &[], "data: one\n\n"), Duration::ZERO).unwrap();
     let base = format!("http://{}", serving.address);
-    let port: Arc<dyn AwsPassthrough> = Arc::new(BedrockPort { base: base.clone() });
+    let port = Arc::new(BedrockPort {
+        base: base.clone(),
+        collected: Arc::new(StdMutex::new(Vec::new())),
+    });
+    let probe = Arc::clone(&port);
     let mut args = bedrock_args(&base);
     args.endpoint = String::from("invoke-with-response-stream");
     let (log, calls) = success_log();
@@ -654,7 +679,9 @@ async fn a_bedrock_stream_logs_nothing() {
         panic!("expected a stream");
     };
     assert_eq!(drain_relay(&mut relay).await, b"data: one\n\n".to_vec());
-    assert!(results(&calls).is_empty());
+    assert_eq!(probe.streamed_bytes(), b"data: one\n\n".to_vec());
+    let expected = SuccessResult::Chat(fixture_body("port-stream", "anthropic.claude"));
+    assert_eq!(results(&calls), vec![expected]);
     assert_eq!(log.lock().await.state.call_type, "passthrough");
 }
 

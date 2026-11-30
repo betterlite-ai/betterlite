@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # Moves top-level modules of crates/betterlite-server into crates/betterlite-server-<name>.
 # usage, from the repository root: perl .development/flow/server-move.pl <name> <module>...
-# env: SERVER_MOVE_CARGO is the command that runs cargo for `cargo update --workspace --offline` (default: cargo)
+# env: SERVER_MOVE_CARGO is the command that runs cargo for `cargo update --workspace --offline` and `cargo clippy --fix` on the new crate (default: cargo)
 use strict;
 use warnings;
 use File::Basename qw(dirname basename);
@@ -28,11 +28,12 @@ sub tracked { open my $p, "-|", "git", "ls-files", "--", @_ or die "git ls-files
 sub norm { my $k = shift; $k =~ tr/-/_/; return $k }
 
 # code with comments and string literals blanked, newlines kept; $keep leaves the strings
+# a serde attribute's path string (with = "serde_with::rust::double_option") stays as bare code, since it names a crate
 sub strip {
     my ($t, $keep) = @_;
-    $t =~ s{(r(\#*)".*?"\2|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)'|//[^\n]*|/\*.*?\*/)}{
-        my $x = $1;
-        $x =~ m{^/} ? join("", $x =~ /\n/g) : $keep ? $x : join("", $x =~ /\n/g)
+    $t =~ s{(\b(?:serialize_with|deserialize_with|with|default|skip_serializing_if|from|try_from|into)\s*=\s*)"([^"\\]*)"|(r(\#*)".*?"\4|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)'|//[^\n]*|/\*.*?\*/)}{
+        my $x = $3;
+        defined $1 ? ($keep ? "$1\"$2\"" : "$1$2") : $x =~ m{^/} ? join("", $x =~ /\n/g) : $keep ? $x : join("", $x =~ /\n/g)
     }gse;
     return $t;
 }
@@ -307,7 +308,7 @@ git("add", "--", "$C/Cargo.toml", "$C/src/lib.rs");
 
 # ---- betterlite-server ----
 my $lib = slurp("$S/src/lib.rs");
-$lib =~ s/^pub mod \Q$_\E;\n//mg for @mods;
+$lib =~ s/^(?:pub(?:\(crate\))? )?mod \Q$_\E;\n//mg for @mods;
 my %refd;
 my @kept = grep { !/^\Q$S\E\/fuzz\// } tracked("$S/src", "$S/tests", "$S/benches", "$S/examples");
 my @kept_rs = grep { /\.rs$/ && -f $_ } @kept;
@@ -374,14 +375,14 @@ for my $p (@kept_paths) {
         next if $seg eq 'self' || $seg eq '*';
         my $child = child_file($file, $seg);
         if ($child) {
-            publicize($file, qr/^(\s*)pub\((?:crate|super|in [^)]*)\)\s+(mod\s+\Q$seg\E\s*;)/, "mod $seg");
+            publicize($file, qr/^(\s*)pub\((?:crate|super|in [^)]*)\)\s+(mod\s+\Q$seg\E\s*;)/m, "mod $seg");
             $file = $child;
             next;
         }
         my $t = slurp($file);
         my $found = $t =~ /^\s*pub(?:\([^)]*\))?\s+(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|type|const|static|trait|union)\s+\Q$seg\E\b/m;
         if (!$found) { push @made_pub, "UNRESOLVED $key (a re-export, macro or inline module; check by hand)"; last }
-        publicize($file, qr/^(\s*)pub\((?:crate|super|in [^)]*)\)\s+((?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|type|const|static|trait|union)\s+\Q$seg\E\b)/, "item $seg");
+        publicize($file, qr/^(\s*)pub\((?:crate|super|in [^)]*)\)\s+((?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|type|const|static|trait|union)\s+\Q$seg\E\b)/m, "item $seg");
         # fields of a struct and methods of its impl blocks
         $t = slurp($file);
         my $n = 0;
@@ -475,10 +476,10 @@ for my $d (sort keys %pkgs) {
     my $toml_f = "$d/Cargo.toml";
     my $t = slurp($toml_f);
     my ($sec, $line);
-    for my $s ("dependencies", "dev-dependencies") { my $dl = dep_lines($t, $s); if ($dl->{"betterlite-server"}) { ($sec, $line) = ($s, $dl->{"betterlite-server"}) } }
+    for my $s ("dependencies", "dev-dependencies") { my $dl = dep_lines($t, $s); if ($dl->{"betterlite-server"}) { ($sec, $line) = ($s, $dl->{"betterlite-server"}); last } }
     die "$toml_f has no betterlite-server dependency line\n" unless $line;
     die "$toml_f names betterlite-server as a workspace dependency; edit it by hand\n" if $line =~ /workspace/;
-    my $new = $line =~ s/^betterlite-server\b/$PKG/r =~ s{(crates/)betterlite-server"}{$1$PKG"}r;
+    my $new = $line =~ s/^betterlite-server\b/$PKG/r =~ s{([/"])betterlite-server"}{$1$PKG"}r;
     $new =~ s/,\s*features = \["testing"\]// unless $has_testing;
     $t = add_dep($t, $sec, $new);
     my $still = 0;
@@ -487,8 +488,11 @@ for my $d (sort keys %pkgs) {
     spit($toml_f, $t);
     $changed_pkg{$d} = 1;
 }
-# the server's own integration tests
-for my $f (grep { /\.rs$/ && -f $_ } tracked("$S/tests", "$S/benches", "$S/examples")) {
+# the server's own integration tests, benches and examples, also a [[test]] whose path sits under src
+my %target_rs = map { $_ => 0 } grep { /\.rs$/ && -f $_ } tracked("$S/tests", "$S/benches", "$S/examples");
+my @target_roots = slurp("$S/Cargo.toml") =~ /^\[\[(?:test|bench|example)\]\]\n(?:[^\[\n][^\n]*\n)*?path = "([^"]+)"/mg;
+walk("$S/$_", 0, \%target_rs) for grep { -f "$S/$_" } @target_roots;
+for my $f (sort keys %target_rs) {
     my $t = slurp($f);
     my $n = ($t =~ s/\bbetterlite_server::(?=(?:$mod_re)\b)/${LIB}::/g);
     if ($n) { spit($f, $t); $outside += $n }
@@ -519,6 +523,14 @@ else {
     die "deny.toml has no betterlite-server wrapper entry\n" unless defined $last;
     splice @l, $last + 1, 0, $entry;
     $deny = join "", @l;
+}
+# a dependency that lists the crates allowed to use it (betterlite-router) gets the new crate on that list
+for my $d (sort keys %{{ %dep, %dev }}) {
+    $deny =~ s{^(  \{ crate = "\Q$d\E", wrappers = \[)([^\]]*)(\] \},)$}{
+        my ($pre, $body, $post) = ($1, $2, $3);
+        my %w = map { $_ => 1 } ($body =~ /"([^"]+)"/g), $PKG;
+        $pre . join(", ", map { "\"$_\"" } sort keys %w) . $post
+    }me;
 }
 spit("deny.toml", $deny);
 
@@ -572,7 +584,7 @@ for my $b (sort glob ".development/backlog/B*.yaml") {
     spit($tf, $t);
     push @task_changed, $tf;
 }
-for my $f (tracked("docs/deviations/*")) {
+for my $f (tracked("docs/deviations/*", ".ast-grep/rules/*.yml")) {
     my ($t, $n) = rewrite_text(slurp($f), 0);
     next unless $n;
     spit($f, $t);
@@ -580,11 +592,13 @@ for my $f (tracked("docs/deviations/*")) {
 }
 
 # ---- format and lock ----
-my @fmt = grep { -f $_ } (grep { /\.rs$/ } @moved_files), (map { "$C/fuzz/fuzz_targets/$_.rs" } @fuzz), @users, @kept_rs;
+my @fmt = grep { -f $_ } (grep { /\.rs$/ } @moved_files), (map { "$C/fuzz/fuzz_targets/$_.rs" } @fuzz), @users, @kept_rs, keys %target_rs;
 my @dirty = split /\n/, `git status --short`;
 @fmt = grep { my $f = $_; grep { / \Q$f\E$/ || / \Q$f\E / } @dirty } @fmt;
 system("rustfmt", "--edition", "2024", @fmt) == 0 or die "rustfmt failed\n" if @fmt;
 system("$cargo update --workspace --offline") == 0 or die "cargo update failed\n";
+# a fn widened to pub can draw a new lint (must_use_candidate); clippy's own fix settles it
+system("$cargo clippy --fix --allow-dirty --allow-staged --lib --locked -p $PKG") == 0 or die "clippy --fix failed\n" if grep { /^item / } @made_pub;
 
 print "moved to $C: @mods\n";
 print "files moved: " . scalar(@moved_files) . " (" . scalar(@rs) . " rust), lines moved: $lines_moved\n";
@@ -596,5 +610,5 @@ print "alias in betterlite-server: " . ($alias_line || "none") . "\n";
 print "outside packages changed: " . (join(", ", sort keys %changed_pkg) || "none") . "\n";
 print "running flows skipped (their task files still name moved paths): " . (join(" ", @skipped_running) || "none") . "\n";
 print "running flows: " . join(" ", sort keys %run) . "\n";
-print "task files changed: " . scalar(@task_changed) . "\n";
+print "task, deviation and lint rule files changed: " . scalar(@task_changed) . "\n";
 print "  $_\n" for @task_changed;

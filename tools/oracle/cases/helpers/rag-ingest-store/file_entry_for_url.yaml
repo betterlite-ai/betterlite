@@ -1,0 +1,16 @@
+kind: helper
+name: file_entry_for_url
+call:
+  b3464:
+    file_id: file-abc
+    file_url: "https://example.test/doc.pdf"
+calls:
+  # a response without a string file_id gives file_id null
+  - b3464: {file_id: 5, file_url: "https://example.test/doc.pdf"}
+  - b3464: {file_url: "https://example.test/doc.pdf"}
+  # an empty filename and content type are still written, and a zero byte length is written as 0
+  - b3464: {file_id: f2, file: {filename: "", size: 0, content_type: ""}}
+  # both a file and a url fill their own keys
+  - b3464: {file_id: f3, file: {filename: b.txt, size: 4, content_type: text/plain}, file_url: "https://example.test/b.txt"}
+env: {}
+compare: {ignore: []}
