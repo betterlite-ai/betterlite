@@ -1,3 +1,5 @@
+use std::{future::Future, pin::Pin};
+
 use betterlite_anthropic::count_tokens::counter::AnthropicTokenCounter;
 use betterlite_anthropic::count_tokens::counter::TokenCounter as _;
 use betterlite_bedrock::count_call::counter::BedrockTokenCounter;
@@ -21,6 +23,9 @@ use super::bedrock::bedrock_count;
 use super::gemini::gemini_count;
 use super::openai::openai_count;
 use crate::state::ServerState;
+
+type ProviderAnswer = Result<Option<TokenCountResponse>, UtilityRouteError>;
+type ProviderFuture<'call> = Pin<Box<dyn Future<Output = ProviderAnswer> + Send + 'call>>;
 
 pub(crate) enum ProviderCounter {
     OpenAi(OpenAiTokenCounter),
@@ -54,7 +59,10 @@ impl ProviderCounter {
                 anthropic_count(counter, deployment, model_to_use, request).await
             }
             Self::Bedrock(counter) => {
-                Box::pin(bedrock_count(counter, deployment, model_to_use, request)).await
+                // the boxed dyn future keeps the aws-sdk types out of the route's Send check
+                let counted: ProviderFuture<'_> =
+                    Box::pin(bedrock_count(counter, deployment, model_to_use, request));
+                counted.await
             }
             Self::Gemini(counter) => {
                 gemini_count(state, counter, deployment, model_to_use, request).await

@@ -550,3 +550,19 @@ async fn token_counter_keeps_the_prefixed_model_of_a_custom_provider() {
     assert_eq!(answer.request_model, "custom-anthropic");
     assert_eq!(answer.tokenizer_type, "openai_tokenizer");
 }
+
+#[tokio::test]
+async fn token_counter_keeps_the_cut_model_of_a_known_provider_without_a_counter() {
+    let config = config(
+        "model_list:\n  - model_name: known-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: mistral\n",
+    );
+    let state = state_for(&config);
+    let mut held = request("known-anthropic");
+    held.prompt = Some(String::from("hello"));
+    let answer = token_counter(&state, &held, true)
+        .await
+        .expect("the local tokenizer counts");
+    assert_eq!(answer.model_used, "claude-3");
+    assert_eq!(answer.request_model, "known-anthropic");
+    assert_eq!(answer.tokenizer_type, "openai_tokenizer");
+}

@@ -158,7 +158,7 @@ pub(super) fn pick_deployment<'state>(
 pub(super) fn resolve_group(config: &Config, model: &str) -> String {
     let aliases = from_config(&config.sections.deployment_catalog.model_group_alias);
     let target = aliases.get(model).and_then(AliasTarget::resolved);
-    target.map_or_else(|| model.to_owned(), Clone::clone)
+    target.unwrap_or(model).to_owned()
 }
 
 #[derive(Deserialize)]
