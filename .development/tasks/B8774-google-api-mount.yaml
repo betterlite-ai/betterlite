@@ -57,6 +57,8 @@ description: >-
   two-turn exchange through the booted proxy over this mount (B9694 leaves it here).
 
   Playground interactions tab. It sends POST /v1beta/interactions {model, input, stream:true, previous_interaction_id?} (B3507). Add tools/oracle/cases/ui/playground/interactions-two-turns.yaml, two turns where the second carries the first turn's interaction id, against a mock upstream, using B860's Postgres fixture with B9942's bootstrap.
+
+  Unmapped route guardrail case. B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml: a post_call `litellm_content_filter` guardrail (B3693) that blocks the word "forbidden", and a response holding that word that comes back unchanged because the unified guardrail has nothing to translate it with. It calls /v1/ocr, but at the pin /v1/ocr maps to aocr (litellm/types/utils.py L1075-L1076) and aocr has a translation (litellm/llms/mistral/ocr/guardrail_translation), so LiteLLM would scan the OCR text there. Point it at GET /v1beta/agents instead. LiteLLM's list_gemini_agents (google_endpoints/agents_endpoints.py L214-L268) goes through base_process_llm_request with route type alist_agents, so post_call_success_hook runs on the answer (common_request_processing.py L2859-L2863); UnifiedLLMGuardrails.async_post_call_success_hook (unified_guardrail.py L284-L380) finds no /v1beta/agents entry in API_ROUTE_TO_CALL_TYPES and no call type for the response, logs its warning and returns the response unchanged (L336-L343). B10199's GoogleAgents calls ProxyLogging's post_call_success_hook on that answer and this task mounts the route, so the case runs here. Keep the case's name, guardrail block, call id header and compare block; take the config and the mock Gemini upstream from list-basic.yaml, put the blocked word in an agent's description in the upstream answer so a guardrail that scanned it would block, and keep the rest of the case as it is.
 scope:
   paths:
     - crates/betterlite-server/src/server.rs
@@ -70,6 +72,7 @@ scope:
     - tools/oracle/cases/interactions/**
     - tools/oracle/cases/agents/collection-routes/**
     - tools/oracle/cases/ui/playground/interactions-two-turns.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L221-L460
@@ -78,6 +81,8 @@ references:
     why: The route types the three routers hand to the request pipeline.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/playground/llm_calls/interactions_api.tsx#L30-L48
     why: Interactions URL and body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L284-L380
+    why: The unified post-call hook, which returns the answer unchanged when it cannot resolve a call type for the route.
 dod:
   - text: The GenAI, interaction and agent collection routes answer inside the auth layers, each registered once.
     proof: [google-mount-tests, oracle]
@@ -86,6 +91,8 @@ dod:
   - text: Over HTTP, the moved GenAI, interaction and agent collection cases answer as LiteLLM does.
     proof: [google-cases, oracle]
   - text: "A two-turn playground interaction matches LiteLLM through the booted proxy."
+    proof: [oracle]
+  - text: A post_call content filter leaves a GET /v1beta/agents answer that holds its blocked word unchanged, as LiteLLM's unified guardrail skips a route it cannot map to a call type.
     proof: [oracle]
 checks:
   optional: []
@@ -129,6 +136,7 @@ oracle_cases:
   - tools/oracle/cases/agents/collection-routes/delete-by-name.yaml
   - tools/oracle/cases/agents/collection-routes/list-versions.yaml
   - tools/oracle/cases/ui/playground/interactions-two-turns.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml
 deviations: []
 out_of_scope:
   - "The handlers: B3506, B3507 and B3508. The create call and the port trait: B3499. The port implementation: B8660."
