@@ -1,0 +1,26 @@
+use axum::Error;
+use betterlite_core::api::api_boundaries::ApiLimitError;
+use betterlite_core::api::request_body::RequestBodyError;
+
+use crate::auth::body_buffering::BufferError;
+
+use super::super::body::{BodyReadError, buffer_error};
+
+#[test]
+fn body_errors_a_body_over_the_limit_carries_both_numbers() {
+    let error = buffer_error(BufferError::TooLarge { observed: 9 }, 4);
+    assert!(matches!(
+        error,
+        BodyReadError::Json(RequestBodyError::Limit(ApiLimitError::JsonTooLarge {
+            observed: 9,
+            limit: 4
+        }))
+    ));
+}
+
+#[test]
+fn body_errors_an_unreadable_stream_keeps_its_message() {
+    let source = Error::new(std::io::Error::other("boom"));
+    let error = buffer_error(BufferError::Unreadable(source), 4);
+    assert!(matches!(error, BodyReadError::Unreadable(message) if message == "boom"));
+}

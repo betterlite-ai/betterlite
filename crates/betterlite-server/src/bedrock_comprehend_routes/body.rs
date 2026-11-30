@@ -92,7 +92,7 @@ fn request_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
     copied
 }
 
-fn buffer_error(error: BufferError, limit: usize) -> BodyReadError {
+pub(super) fn buffer_error(error: BufferError, limit: usize) -> BodyReadError {
     match error {
         BufferError::TooLarge { observed } => {
             BodyReadError::Json(RequestBodyError::Limit(ApiLimitError::JsonTooLarge {
