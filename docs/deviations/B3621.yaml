@@ -1,8 +1,8 @@
 task: B3621
 deviations:
-  - what: Both routes read the body through B1100. The agent-runtime route answers B1100's own 400 for an unreadable body, and the Comprehend route puts that failure's message text in the 400 detail string.
-    why: LiteLLM's Bedrock branch puts the raw exception object in the detail of a 400, which FastAPI cannot encode as JSON, and its Comprehend detail carries Python's JSONDecodeError text. B3620 already takes B1100's 400 for the model path, and error message texts are betterlite's own.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1307-L1310
+  - what: Both routes read the body through B1100. On the agent-runtime route a body the read rejects answers B1100's own status and error envelope (400 for invalid JSON, a non-object or an undecodable form, 413 for one over the limit). On the Comprehend route every read failure answers 400 with the failure's message text as the plain detail string.
+    why: LiteLLM's Bedrock branch signs json.dumps of whatever request.json() returned, so a non-object body is forwarded, it has no size limit, and it puts the raw exception object in the detail of a 400 that FastAPI cannot encode as JSON. Its Comprehend detail carries Python's JSONDecodeError text. B3620 already takes B1100's answer for the model path, and error message texts are betterlite's own.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1307-L1318
   - what: An empty body is read as the empty JSON object and signed and forwarded on both routes. LiteLLM's request.json() raises on it, so the agent-runtime route answers its 400 and the Comprehend route a 400 with the decoder's text.
     why: B1100 reads an empty body as the empty object for every route that uses it, and the task reads both routes through B1100.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L197-L198

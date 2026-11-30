@@ -134,6 +134,21 @@ async fn agent_signing_a_body_error_is_the_reads_own_400() {
 }
 
 #[tokio::test]
+async fn agent_signing_a_non_object_body_is_the_reads_own_400() {
+    let harness = harness();
+    let response = send(&harness.app, request("POST", "/bedrock/agents/x", "[1,2]")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(|message| message.as_str()),
+        Some("the request body must be a JSON object")
+    );
+    assert!(harness.routes.seen().is_empty());
+}
+
+#[tokio::test]
 async fn agent_signing_reads_the_stream_when_no_body_was_cached() {
     let harness = harness();
     let request = with_body_input(
