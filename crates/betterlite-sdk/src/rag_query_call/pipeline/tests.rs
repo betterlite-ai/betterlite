@@ -684,7 +684,7 @@ async fn billing_null_hidden_cost_stays_null() {
 async fn completion_step_call_carries_the_request_router() {
     let scripted = steps(ANSWER);
     let mut request = request(LAST_MESSAGE);
-    request.router = Some(Arc::new(RouterUnused) as Arc<dyn RouterAnswers>);
+    request.router = Some(Arc::new(RouterUnused));
     run(&scripted, request).await;
     let recorded = lock(&scripted.recorded).clone();
     let completed = recorded.complete.as_ref().expect("the pipeline completed");

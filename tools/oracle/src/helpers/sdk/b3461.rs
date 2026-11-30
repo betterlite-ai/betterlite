@@ -2,7 +2,7 @@ use betterlite_core::api::response_synthetic_events::python_value::has_content;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
-use betterlite_oracle_helper_api::error::{HelperError, OrHelperError};
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_sdk::rag_query_call::chunks::{
     AnswerChoice, ContextChunk, ModelAnswer, add_search_results_to_response, build_context_message,

@@ -165,7 +165,7 @@ struct RouterStreamFake;
 #[async_trait]
 impl RouterAnswers for RouterStreamFake {
     async fn answer(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        Ok(AsyncAnswer::Stream(Box::new(RouterStreamFake)))
+        Ok(AsyncAnswer::Stream(Box::new(Self)))
     }
 }
 
@@ -340,7 +340,7 @@ async fn complete_answers_through_the_router_when_given() {
         messages: &messages,
         stream: false,
         extras: &extras,
-        router: Some(&router as &dyn RouterAnswers),
+        router: Some(&router),
         logging: None,
     };
     let answer = steps
@@ -350,10 +350,7 @@ async fn complete_answers_through_the_router_when_given() {
     let QueryAnswer::Response(parsed) = answer else {
         panic!("a response body is a model answer");
     };
-    let routed_message = parsed.choices[0]
-        .message
-        .as_ref()
-        .expect("the router answer keeps a message");
+    let routed_message = parsed.choices[0].message.as_ref().expect("a message");
     assert_eq!(
         routed_message.fields.get("content"),
         Some(&json(r#""routed""#))
@@ -383,7 +380,7 @@ async fn complete_returns_a_router_stream() {
         messages: &messages,
         stream: true,
         extras: &extras,
-        router: Some(&router as &dyn RouterAnswers),
+        router: Some(&router),
         logging: None,
     };
     let answer = steps
@@ -418,7 +415,7 @@ async fn complete_maps_a_router_error_to_a_step_error() {
         messages: &messages,
         stream: false,
         extras: &extras,
-        router: Some(&refusal as &dyn RouterAnswers),
+        router: Some(&refusal),
         logging: None,
     };
     let Err(error) = steps.complete(&context, &call).await else {
