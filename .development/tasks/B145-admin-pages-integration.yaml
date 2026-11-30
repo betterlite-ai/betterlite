@@ -11,7 +11,7 @@ description: >-
   and registering any management handler again is outside scope.
 
   The request inventory and ownership evidence live in the children's descriptions: B9730
-  keys (B055/B775/B777/B778/B780/B782/B783/B895), B9731 teams and members
+  keys (B055/B775/B777/B778/B780/B782/B783/B779), B9731 teams and members
   (B804/B806/B808/B809/B810/B811/B812/B813/B1207/B1208/B067), B9732 users and invitations
   (B056/B790/B791/B792/B795/B796/B797/B1203/B8599/B8670), B9733 organizations
   (B826/B827/B828/B1212/B2342), B9734 access groups (B821/B822) and the four absent project

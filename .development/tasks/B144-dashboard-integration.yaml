@@ -102,7 +102,7 @@ description: >-
   --test <binary> runs one test binary instead, and an unknown name fails. Put the shared
   lifecycle in tools/dashboard-browser/tests/support/mod.rs: a FixtureSeed and proxy config
   in, the base URL out, with owned process and database cleanup. dashboard_browser_boots uses
-  it, and the B145, B147 and B148 page tests reuse it through mod support without editing it. It must fail on absent tests, missing
+  it, and the B145, B147 and B9762 page tests reuse it through mod support without editing it. It must fail on absent tests, missing
   browser prerequisites or an unreachable configured Postgres server, never silently skip.
   HTTP oracle cases independently use the booted native and pinned Python proxies, B860's
   separate database fixtures and real public routes: both discovery aliases, scalar root/base

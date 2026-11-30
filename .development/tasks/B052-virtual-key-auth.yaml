@@ -64,7 +64,7 @@ description: >-
   exception, close1008 and raise HTTP403 str(error). Empty Bearer tokens reach ordinary auth failure.
 
   Internal jobs accept a server-owned persisted key hash through a separate typed API, never the
-  external bearer path. B870 resolves before B741 route and B744 pre-DB safety. B755 validates with
+  external bearer path. B870 resolves before B741 route and B744 pre-DB safety. B2326 validates with
   UTC now, no parent span/end-user object, end_user_id None and empty end_user_params. Clear reservation
   then B855 authorize with force_virtual_key_checks=true. Return recovered auth immediately; otherwise
   seed destinations, assign the raw route and project principal. Principal errors propagate here,
@@ -157,7 +157,7 @@ deviations: []
 out_of_scope:
   - B2326 owns master_and_database; B875/B876 own backend/cached-session stages.
   - B054 supplies the custom/post-check ports owned here; enterprise-only bearer replacement is absent.
-  - B855/B1221/B1225 own admission and reservation; B757 owns exception conversion and telemetry helpers.
+  - B855/B1225 own admission and reservation; B757 owns exception conversion and telemetry helpers.
 pitfalls:
   - Authentication still runs for malformed bodies, but authorization and reservation must not run.
   - The master cache key is its hash; downstream identity must remain the stable master alias.
