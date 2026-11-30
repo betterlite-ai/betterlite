@@ -19,8 +19,8 @@ async fn the_parsed_query_params_are_merged_under_the_route_params() {
         .await
         .unwrap();
     let args = support::first_relay_args(&scripted);
+    // a JSON body supplies only its query_params field; the URL query stays on the incoming request
     let expected = IndexMap::from([
-        ("from".to_owned(), "url".to_owned()),
         ("body".to_owned(), "b".to_owned()),
         ("shared".to_owned(), "route".to_owned()),
         ("route".to_owned(), "r".to_owned()),
