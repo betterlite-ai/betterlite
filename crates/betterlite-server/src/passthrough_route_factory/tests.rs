@@ -14,6 +14,7 @@ mod passthrough_request_parsing;
 mod passthrough_route_factory_basic;
 mod passthrough_routing_decision;
 mod passthrough_sse_keepalive;
+mod passthrough_sse_opener;
 mod passthrough_state_cleanup;
 mod passthrough_url_branch_logic;
 mod passthrough_url_branch_structure;

@@ -84,21 +84,33 @@ async fn the_state_custom_body_wins_over_the_parsed_one() {
 }
 
 #[tokio::test]
-async fn a_multipart_body_supplies_the_whole_body_as_the_custom_body() {
+async fn a_multipart_body_supplies_the_whole_body_unless_a_custom_body_is_given() {
     let scripted = support::scripted();
     let endpoint = support::url_endpoint(&scripted, support::params(support::TARGET));
-    let mut request = support::request_of(
+    let mut whole = support::request_of(
         "POST",
         "/custom",
         "multipart/form-data; boundary=x",
         r#"{"part": "value"}"#,
     );
-    support::call_default(&endpoint, &mut request)
+    support::call_default(&endpoint, &mut whole).await.unwrap();
+    let mut explicit = support::request_of(
+        "POST",
+        "/custom",
+        "multipart/form-data; boundary=x",
+        r#"{"custom_body": {"explicit": true}}"#,
+    );
+    support::call_default(&endpoint, &mut explicit)
         .await
         .unwrap();
+    let state = scripted.state();
     assert_eq!(
-        support::first_relay_args(&scripted).custom_body,
+        state.relayed[0].0.custom_body,
         Some(support::json_map(r#"{"part": "value"}"#))
+    );
+    assert_eq!(
+        state.relayed[1].0.custom_body,
+        Some(support::json_map(r#"{"explicit": true}"#))
     );
 }
 

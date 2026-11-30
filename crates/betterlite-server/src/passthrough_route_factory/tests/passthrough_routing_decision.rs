@@ -122,6 +122,28 @@ async fn a_model_in_the_model_names_without_a_default_is_not_routed() {
 }
 
 #[tokio::test]
+async fn a_model_the_routing_branches_exclude_is_not_routed() {
+    for (model_names, has_default_deployment) in [
+        (vec!["m".to_owned()], true),
+        (vec!["other".to_owned()], false),
+    ] {
+        let scripted = support::scripted();
+        let facts = RouterFacts {
+            model_names,
+            has_default_deployment,
+            pattern_count: 0,
+            deployment_names: Vec::new(),
+        };
+        let endpoint = endpoint_with(&scripted, Some(facts), None);
+        let mut request = support::request(r#"{"model": "m"}"#);
+        let error = support::call_default(&endpoint, &mut request)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "400");
+    }
+}
+
+#[tokio::test]
 async fn no_route_raises_the_model_not_found_error() {
     let scripted = support::scripted();
     let endpoint = endpoint_with(&scripted, None, None);

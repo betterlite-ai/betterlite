@@ -89,5 +89,25 @@ async fn the_incoming_request_carries_the_method_headers_query_and_body() {
         Some("url")
     );
     assert_eq!(incoming.body.bytes.as_ref(), br#"{"a": 1}"#.as_slice());
+    assert!(incoming.body.form.is_none());
     assert!(incoming.signed_raw_body.is_none());
+}
+
+#[tokio::test]
+async fn the_incoming_request_carries_the_decoded_multipart_form() {
+    let scripted = support::scripted();
+    let endpoint = support::url_endpoint(&scripted, support::params(support::TARGET));
+    let mut request = support::request_of(
+        "POST",
+        "/custom",
+        "multipart/form-data; boundary=b",
+        "--b\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--b--\r\n",
+    );
+    support::call_default(&endpoint, &mut request)
+        .await
+        .unwrap();
+    let incoming = support::first_incoming(&scripted);
+    let form = incoming.body.form.as_ref().unwrap();
+    assert_eq!(form.items.len(), 1);
+    assert_eq!(form.items[0].name, "field");
 }

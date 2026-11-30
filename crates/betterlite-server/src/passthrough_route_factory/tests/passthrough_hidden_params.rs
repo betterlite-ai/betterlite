@@ -86,3 +86,36 @@ async fn a_non_zero_response_cost_is_kept() {
         Some(support::json("1.25"))
     );
 }
+
+#[tokio::test]
+async fn response_cost_follows_python_truthiness_across_json_types() {
+    for (hidden, expected) in [
+        (
+            r#"{"response_cost": "0.5"}"#,
+            Some(support::json("\"0.5\"")),
+        ),
+        (r#"{"response_cost": [1]}"#, Some(support::json("[1]"))),
+        (
+            r#"{"response_cost": {"a": 1}}"#,
+            Some(support::json(r#"{"a": 1}"#)),
+        ),
+        (r#"{"response_cost": ""}"#, None),
+        (r#"{"response_cost": []}"#, None),
+        (r#"{"response_cost": {}}"#, None),
+    ] {
+        let scripted = support::scripted();
+        scripted.state().answer = AdapterAnswer {
+            hidden_params: Some(support::json_map(hidden)),
+            body: JsonValue::Null,
+        };
+        let (endpoint, _adapter_id) = support::adapter_endpoint(&scripted);
+        let mut request = support::request(r#"{"model": "gpt-4"}"#);
+        support::call_default(&endpoint, &mut request)
+            .await
+            .unwrap();
+        assert_eq!(
+            support::first_header_call(&scripted).response_cost,
+            expected
+        );
+    }
+}
