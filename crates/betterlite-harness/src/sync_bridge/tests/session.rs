@@ -169,6 +169,9 @@ fn calls_while_a_stream_owns_the_session_return_turn_running() {
     assert_turn_running(session.cost());
     assert_turn_running(session.usage());
     assert_turn_running(session.results());
+    assert_turn_running(session.detach());
+    assert_turn_running(session.stop());
+    assert_turn_running(session.history());
     stream.close().unwrap();
     let result = session.run("after".to_owned()).unwrap();
     assert_eq!(result.stop_reason, StopReason::Done);
