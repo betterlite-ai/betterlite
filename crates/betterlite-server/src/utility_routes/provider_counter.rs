@@ -77,16 +77,13 @@ pub(super) fn provider_token_counter(
         return anthropic_fallback(state, full, None);
     };
     let slug = resolved.provider.slug();
+    // an LlmProviders member outside the counter list has no model info, so no fallback runs
+    let no_fallback =
+        matches!(&resolved.provider, ProviderIdentity::Known(_)) && !REGISTRY_ONLY.contains(&slug);
     let counter = match counter_for(state, &metadata, slug) {
         CounterLookup::Counter(counter) => Some(*counter),
         CounterLookup::WithoutCounter => None,
-        // an LlmProviders member outside the counter list has no model info, so no fallback runs
-        CounterLookup::Unlisted
-            if matches!(&resolved.provider, ProviderIdentity::Known(_))
-                && !REGISTRY_ONLY.contains(&slug) =>
-        {
-            return ProviderChoice::default();
-        }
+        CounterLookup::Unlisted if no_fallback => return ProviderChoice::default(),
         CounterLookup::Unlisted => return anthropic_fallback(state, full, Some(resolved.model)),
     };
     ProviderChoice {
