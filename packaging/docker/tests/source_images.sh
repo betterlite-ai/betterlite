@@ -53,8 +53,16 @@ expect_last_line() {
 [[ -f "${database}" ]] || fail "missing file ${database}"
 
 for file in "${root}" "${database}"; do
+  expect_line "${file}" "ARG LITELLM_BUILD_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:1d95114038f76513a9ace6fca107d5582b08c65981f81f61cb56bf7fd2ef216d" "build image pin"
+  expect_line "${file}" "ARG LITELLM_RUNTIME_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:1d95114038f76513a9ace6fca107d5582b08c65981f81f61cb56bf7fd2ef216d" "runtime image pin"
+  expect_text "${file}" "ARG PGBOUNCER_VERSION=1.26.0" "pgbouncer version"
+  expect_text "${file}" "ARG PGBOUNCER_SHA256=afd25dd61ee6775d37b40629b87ce08736b3e6955f3057bb212e410fbf21c71d" "pgbouncer checksum"
   expect_line "${file}" "FROM rust:1.98.0-bookworm AS builder" "builder stage"
   expect_text "${file}" "cargo build --release --locked -p betterlite -p betterlite-db-admin" "rust build command"
+  expect_text "${file}" "curl -fsSL -o pgbouncer.tar.gz \"https://www.pgbouncer.org/downloads/files/\${PGBOUNCER_VERSION}/pgbouncer-\${PGBOUNCER_VERSION}.tar.gz\"" "pgbouncer download"
+  expect_text "${file}" "echo \"\${PGBOUNCER_SHA256}  pgbouncer.tar.gz\" | sha256sum -c -" "pgbouncer checksum verification"
+  expect_text "${file}" './configure --prefix=/usr/local --with-openssl=/usr' "pgbouncer configure"
+  expect_text "${file}" "make -j\"\$(nproc)\" pgbouncer" "pgbouncer build"
   expect_last_line "${file}" "FROM" "FROM \$LITELLM_RUNTIME_IMAGE AS runtime" "runtime stage"
   expect_line "${file}" "COPY --from=builder /usr/local/bin/betterlite /usr/local/bin/betterlite" "betterlite binary copy"
   expect_line "${file}" "COPY --from=builder /usr/local/bin/betterlite-db-admin /usr/local/bin/betterlite-db-admin" "betterlite-db-admin binary copy"
