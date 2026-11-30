@@ -11,6 +11,7 @@ use betterlite_bedrock::transcription::binding::{TranscriptionBinding, Transcrip
 use betterlite_bedrock::transcription::call::NativeTranscription;
 use betterlite_bedrock::transcription::error::CallError;
 use betterlite_bedrock::transcription::params::Params;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
@@ -23,7 +24,7 @@ use crate::bedrock_other_dispatch::BedrockOtherRequest;
 use crate::bedrock_other_dispatch::BedrockOtherResult;
 use crate::bedrock_other_dispatch::call::BedrockOtherOperation;
 use crate::bedrock_other_dispatch::error::BedrockOtherError;
-use crate::bedrock_other_dispatch::execute::{LogContext, Services, dispatch};
+use crate::bedrock_other_dispatch::execute::{Services, dispatch};
 use crate::bedrock_other_dispatch::test_support::client::{FixtureClient, Replies, Reply};
 use crate::bedrock_other_dispatch::test_support::factory::{ClientCall, Factory};
 use crate::bedrock_other_dispatch::test_support::record::{Recorded, Seen};

@@ -11,7 +11,7 @@ use serde_path_to_error::{Path, Segment};
 use thiserror::Error;
 
 use super::rows::SubmissionRowsError;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 const JSON_DECODE_ERROR: &str = "JSON decode error";
 const FIELD_REQUIRED: &str = "Field required";

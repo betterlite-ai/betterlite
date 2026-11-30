@@ -9,9 +9,8 @@ use std::str;
 use std::time::Duration;
 
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::image_generation::reply::ImageDatum;
 use http::header::HeaderValue;
@@ -38,11 +37,6 @@ pub struct GenerationCall<'text> {
     pub configured_key: Option<&'text SecretString>,
     pub configured_base: &'text str,
     pub now_seconds: i64,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct GenerationExecutor<'deps, P, C, S> {

@@ -1,7 +1,7 @@
 use std::fmt;
 
 use betterlite_anthropic::response::wire::ResponseEnvelope;
-use betterlite_anthropic::response::{Logging, RawResponse, ResponseRequest};
+use betterlite_anthropic::response::{RawResponse, ResponseRequest};
 use betterlite_anthropic::usage::ReasoningTokenCounter as AnthropicReasoningCounter;
 use betterlite_logging::logging_pre_post::args::RawBody;
 use betterlite_models::decisions::Json;
@@ -14,7 +14,6 @@ use crate::converse_response::request::{RawReply, ReplyRequest};
 use crate::converse_response::transform::TransformCall;
 use crate::converse_response::wire::ModelResponse as ConverseResponse;
 use crate::converse_usage::transform::ReasoningTokenCounter as ConverseReasoningCounter;
-use crate::image_call::plan::LogContext;
 use crate::invoke_response::error::{self, InvokeReplyError};
 use crate::invoke_response::usage;
 use crate::invoke_response::{InvokeReplyCall, RawInvokeReply};
@@ -58,15 +57,8 @@ where
     let mut envelope = ResponseEnvelope::new(response.id);
     envelope.object = response.object;
     envelope.system_fingerprint = response.system_fingerprint;
-    let LogContext { state, env } = call.log;
-    claude_transform_response(
-        &mut envelope,
-        &raw_response,
-        &request,
-        Logging { state, env },
-        reasoning,
-    )
-    .map_err(|source| error::processing_error(raw, &source))?;
+    claude_transform_response(&mut envelope, &raw_response, &request, call.log, reasoning)
+        .map_err(|source| error::processing_error(raw, &source))?;
     Ok(envelope)
 }
 
@@ -104,11 +96,10 @@ where
         headers: raw.headers,
         body: raw.body,
     };
-    let LogContext { state, env } = call.log;
     nova_transform_response(
         TransformCall {
             request,
-            log: LogContext { state, env },
+            log: call.log,
             now: usage::instant(call.now)?,
         },
         &reply,

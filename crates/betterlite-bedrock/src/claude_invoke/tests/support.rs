@@ -10,13 +10,14 @@ use betterlite_anthropic::anthropic_capability_catalog::{CatalogSources, DropPar
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_anthropic::response::wire::ResponseEnvelope;
-use betterlite_anthropic::response::{Logging, RawResponse, ResponseRequest};
+use betterlite_anthropic::response::{RawResponse, ResponseRequest};
 use betterlite_anthropic::usage::ReasoningTokenCounter;
 use betterlite_config::sections::anthropic_capability_catalog::Settings;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::api::anthropic_beta_config::matrix::{BetaMatrix, BetaNode};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -523,7 +524,7 @@ pub(super) fn response(raw: &str, messages: &[Json]) -> ResponseEnvelope {
         &mut envelope,
         &raw_response,
         &request,
-        Logging {
+        LogContext {
             state: &mut state,
             env: &env,
         },

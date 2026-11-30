@@ -3,10 +3,9 @@ use std::time::Duration;
 
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::PreCall;
 use betterlite_logging::logging_pre_post::pre_call::pre_call;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::files::records::FileContentRequest;
 use betterlite_openai::files::stream::flatten_headers;
@@ -78,11 +77,6 @@ pub trait ClientSource: Send + Sync {
 pub struct ContentDeps<'deps, C: FileContentConfig, S: ClientSource> {
     pub config: &'deps C,
     pub source: &'deps S,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 // The three handlers' inputs: the request, the litellm_params it reads, the caller's headers and the caller's timeout

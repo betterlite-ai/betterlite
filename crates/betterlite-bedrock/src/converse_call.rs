@@ -26,10 +26,10 @@ use crate::bedrock_model_capabilities::ModelInfoLookup;
 use crate::converse_request::{ConverseMedia, ConverseSettings};
 use crate::converse_response::wire::ModelResponse;
 use crate::credentials::CredentialSource;
-use crate::image_call::plan::LogContext;
 use crate::invoke_events::DecoderClock;
 use crate::model_routes::ParamMap;
 use crate::rerank::transport::RerankHttpReply;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub mod buffered;
 pub mod error;

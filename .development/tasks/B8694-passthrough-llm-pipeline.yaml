@@ -1,42 +1,87 @@
 id: B8694
-title: Passthrough LLM request pipeline and router hop wiring
+title: Passthrough reply shaping, exception mapping, LLM request pipeline and router hop wiring
 description: >-
-  The pass-through route tasks hand an LLM request to two ports and leave their production values open: B7324's `LlmRequestProcessor` and `ExceptionMapper` (behind `LlmPassthroughProcessor`), and B3618's `RouterPassthrough` (used by B3618's relay and B3627's vllm route). This task writes all three, so B8640 can fill the route deps. Code goes in crates/betterlite-server/src/app/pass_through/llm_pipeline.rs and llm_pipeline/** (pipeline.rs, router_hop.rs, views.rs, tests.rs). Every name stays at 30 characters or fewer.
-  `LlmPipelinePorts::new(state: &Arc<ServerState>) -> LlmPipelinePorts` takes `RouterCalls` from B8631's `router_calls(state)` and builds, once: the `LlmPassthroughProcessor` (B7324) over `LlmPipeline` and B8693's `PassthroughErrors`; one `RouterHop`; and the hooks adapter. It reads `shared.router` and `shared.router_views` (B8611), `shared.proxy_logging`, `shared.general_settings` (B8612), `shared.guardrails`, `shared.http` (B8610), `shared.proxy_config`, and B8631's `RouterCalls` for the router trait. With no router configured, the router trait and RouterHop are None. It also builds B10166's AWS port once, `BedrockSdkCall::from_environment` (betterlite-bedrock passthrough::sdk_call) over the same process environment map `DirectCall` gets, with a clone of `state.shared.aws_credentials` (B10175's AWS credential chain) and `SystemTime::now`, and wraps that `Arc<dyn AwsPassthrough>` with one `CollectedCounter::bundled()` in B10186's `PassthroughPorts` (a None stops startup naming the missing cl100k_base vocabulary). It hands the ports to `DirectCall`, and `DirectCall` passes `&ports` to the call after the map. SigV4 then resolves credentials as LiteLLM does, so no deviation row is needed.
+  The pass-through route tasks hand an LLM request to two ports and leave their production values open: B7324's `LlmRequestProcessor` and `ExceptionMapper` (behind `LlmPassthroughProcessor`), and B3618's `RouterPassthrough` (used by B3618's relay and B3627's vllm route). This task writes all three, so B8640 can fill the route deps. It also builds the parts of LiteLLM's ProxyBaseLLMRequestProcessing that only the passthrough route type runs after the upstream answers (reply shaping), and the exception mapping its callers wrap around it. Code goes in two places in crates/betterlite-server: the module `passthrough_reply` (crates/betterlite-server/src/passthrough_reply.rs and passthrough_reply/**) for reply shaping and exception mapping, and crates/betterlite-server/src/app/pass_through/llm_pipeline.rs with llm_pipeline/** (pipeline.rs, router_hop.rs, views.rs, tests.rs) for the pipeline, the router hop and the wiring. Every name stays at 30 characters or fewer.
+
+  Header merge. `merge_stream_headers(upstream: Option<&[(String, String)]>, custom: &[(String, String)]) -> Vec<(String, String)>` replaces _merge_passthrough_streaming_headers (L1698-L1725). Drop upstream headers whose lowercased name is transfer-encoding, content-encoding, set-cookie, connection, keep-alive, proxy-authenticate, proxy-authorization, te, trailer or upgrade, then lay the custom headers over the rest; a custom header wins on a case-sensitive name match, as a Python dict update does. No upstream headers gives the custom headers.
+
+  Event-stream dispatch. LiteLLM looks these up on LlmPassthroughRouteHandler (handler.py L262-L311). Only the "bedrock" provider has a handler that defines them, so each is a match on the provider text that calls B3678's Bedrock statics (read their merged names in guardrails::bedrock_passthrough) and answers the default for every other provider or none: `is_event_stream(provider, content_type) -> bool` (default false), `event_stream_media(provider) -> Option<&'static str>` (default None), `stream_rewritable(provider, endpoint) -> bool` (default false; a missing endpoint is ""), and `rewrite_event_stream(body, hook, key, data) -> Result<Bytes, ...>`, which calls B3678's `de_anonymize_event_stream` with the hook for bedrock and returns the body unchanged otherwise, after the debug log "LlmPassthroughRouteHandler: no event-stream handler for provider=%s, leaving stream unmodified". The hook is any B3678 `PostCallSuccessHook`; the pipeline passes B8656's `ProxyPostCallHook` (from the callbacks wiring; read where it is built), which runs ProxyLogging.post_call_success_hook, so de_anonymize_event_stream runs through ProxyLogging.post_call_success_hook. Convert the JSON key and data maps to B3678's value maps with the conversion the merged guardrail code offers.
+
+  Guardrail gate. `post_call_guardrail_runs(data, guardrails) -> bool` replaces _has_post_call_guardrails_for_passthrough (L3212-L3235): merge model-level guardrails into the data with B6370's _check_and_merge_model_level_guardrails, then true when any registered guardrail's should_run_guardrail (B3801) answers true for the post_call event. The registered guardrails come in as a slice of B3801's guardrail handle; the pipeline passes shared.guardrails.
+
+  Reply hooks. `ReplyHooks` is a trait declared here with the two ProxyLogging calls the reply module makes besides the de-anonymize hook: `response_headers(data, key, upstream: Option<&UpstreamView>, request_headers) -> Result<Option<Vec<(String, String)>>, HookFailure>` (post_call_response_headers_hook) and `success_json(data, key, body: Value) -> Result<Value, HookFailure>` (post_call_success_hook on a parsed JSON body). `ReplyHooksAdapter` implements it over shared.proxy_logging; tests use a recording fake. It has no failure method: the failure hook runs inside handle_llm_api_exception (see Exception mapping) and in the keepalive's late failure hook (see Pipeline).
+
+  Buffered reply. `buffered_reply(...)` replaces _handle_non_streaming_allm_passthrough_route (L3275-L3366) and returns `Option<Response>`; None means "go on with the normal path". Steps: no post-call guardrail runs (the gate above), give None. A status of 300 or more, None. Read content-type (missing is ""). Not an event stream for the provider and no "application/json" substring in the content type, None. Headers = betterlite-http's get_response_headers(upstream headers, custom headers) plus the response_headers hook's answer laid over them. An event stream: read the body, rewrite it, answer with the upstream status, the upstream content type and those headers. Otherwise read the body and parse it as JSON; a parse failure (or invalid UTF-8) answers the raw bytes as application/json; else call success_json, and a JSON object back is sent as compact JSON text (docs/compatibility.md), anything else sends the original bytes after the debug log "allm_passthrough_route: post_call_success_hook returned %s, leaving JSON response unmodified".
+
+  Stream reply. `stream_reply(...)` replaces the passthrough streaming branch (L2713-L2773). Streaming headers = merge_stream_headers(upstream headers, custom headers) when the upstream has headers, else the custom headers. For a streaming body: when the gate is true and stream_rewritable(provider, endpoint), collect every chunk, rewrite the bytes, and answer 200 with event_stream_media(provider) as media type and the custom headers minus content-length (case-insensitive). Otherwise relay the stream unchanged with the upstream status (200 when unknown), event_stream_media(provider) as media type when there is one, and the streaming headers. For a full body that reached the streaming path (stream requested but the upstream answered whole): try buffered_reply with the custom headers first, else stream the body with the upstream status and the streaming headers.
+  `full_reply(...)` replaces the non-streaming passthrough branch (L2833-L2857): with the custom headers the pipeline builds from get_custom_headers, return buffered_reply's answer when it has one; otherwise None, so the pipeline runs post_call_success_hook and hands the upstream reply back to B7324's processor as `ProcessedReply::Upstream`.
+
+  Exception mapping. `PassthroughFailure` is the error the pipeline returns: its `kind` is `Upstream { status, headers, body }` (httpx.HTTPStatusError), `Proxy { status, message, error_type, param, code, headers }` (a ProxyException), `Http { status, detail: Value, headers }` (an HTTPException), `Provider { status: Option<u16>, message, error_type, param, openai_code, provider_specific_fields, headers, cooldown_seconds: Option<f64>, has_attribute_error: bool }` or `Other(String)`, and its `context` carries what LiteLLM reads from `self.data`: the request data map, the call id, the model id, the version and the request headers. handle_llm_api_exception builds the failure custom headers itself (get_custom_headers with response_cost 0 and no timing), so the context carries none.
+  `PassthroughErrors` implements B7324's `ExceptionMapper` for `PassthroughFailure` over B10178's `api::llm_api_exception`, the only port of _handle_llm_api_exception with _apply_router_cooldown_retry_after (L3621-L3774). `PassthroughErrors::new(proxy_logging: Arc<ProxyLogging>, notices: Arc<BugReportNotices>, redactor)` takes the ProxyLogging read from `shared.proxy_logging` and B10218's notices from `state.proxy_diagnostics.notices`, the value B10178's FailureCall carries, and its Mapped type is B10178's `LlmApiAnswer`. It maps the failure's kind into `LlmApiFailure`: Upstream to Upstream, Proxy to a ProxyException in Proxy, Http to Http, Provider to Other with its fields, has_attribute_error as attribute_error and cooldown_seconds as they are, and Other(String) to Other with status 500 and that message. It builds the FailureCall from the context and the key and returns what `handle_llm_api_exception` answers. The log line, the failure hook, the header layering, the unsafe header drop, the retry-after ceiling and the branch answers all happen in that function, so this module writes none of them.
+
+  Wiring. `LlmPipelinePorts::new(state: &Arc<ServerState>) -> LlmPipelinePorts` takes `RouterCalls` from B8631's `router_calls(state)` and builds, once: the `LlmPassthroughProcessor` (B7324) over `LlmPipeline` and `PassthroughErrors`; one `RouterHop`; and the hooks adapter. It reads `shared.router` and `shared.router_views` (B8611), `shared.proxy_logging`, `shared.general_settings` (B8612), `shared.guardrails`, `shared.http` (B8610), `shared.proxy_config`, and B8631's `RouterCalls` for the router trait. With no router configured, the router trait and RouterHop are None. It also builds B10166's AWS port once, `BedrockSdkCall::from_environment` (betterlite-bedrock passthrough::sdk_call) over the same process environment map `DirectCall` gets, with a clone of `state.shared.aws_credentials` (B10175's AWS credential chain) and `SystemTime::now`, and wraps that `Arc<dyn AwsPassthrough>` with one `CollectedCounter::bundled()` in B10186's `PassthroughPorts` (a None stops startup naming the missing cl100k_base vocabulary). It hands the ports to `DirectCall`, and `DirectCall` passes `&ports` to the call after the map. SigV4 then resolves credentials as LiteLLM does, so no deviation row is needed.
 
   Router hop (router_hop.rs). `RouterHop` implements B3618's `RouterPassthrough`. It turns B3618's `RouterPassthroughCall` into B8690's `PassthroughCallArgs` (model, method, endpoint, request_query_params, request_headers, json, the None fields, and `stream` and `litellm_metadata` into `extra`) and calls B8691's `RouterPassthroughCalls` (built over B8631's `RouterCalls.generic`). A `PassthroughReply` with a full body becomes `Buffered`, a stream becomes `StatusStream` with the reply's status and headers. `UpstreamStatus` becomes B3618's `UpstreamStatus` with that response; any other error becomes `Other` with its text.
 
   Views (views.rs). `RouteViews` is public, with a public constructor from the shared router handles (`shared.router` and `shared.router_views`), because B093 builds the same type for video route injection. It implements B9944's `VideoRouteView` over `shared.router_views` and the router (is_recognized_model, map_team_model, team public names, model_names, pass_through_all_models, default deployment or patterns, deployment_names), and B8692's `BlockedModels` with B844's get_model_list(model_name, team_id) and the router's _are_all_deployments_blocked (read the merged owner). `DirectCall` implements B8692's direct trait over B8690's `allm_passthrough_route` with the logging state from the pipeline, `shared.http` and the environment map it was built with (B10164 adds that parameter; `LlmPipelinePorts::new` hands it the process environment from betterlite_config::loader::startup::process_environment()).
 
-  Pipeline (pipeline.rs). `LlmPipeline` implements B7324's `LlmRequestProcessor` for route type "allm_passthrough_route" and returns B8693's `PassthroughFailure` as its error. It replaces base_process_llm_request (L2461-L2524), the passthrough path of _process_llm_request (L2526-L2978) for this one route type, and runs B8801's shared step for common_processing_pre_call_logic (L1913-L2242). Steps, in LiteLLM's order; each names the task whose code it calls:
+  Pipeline (pipeline.rs). `LlmPipeline` implements B7324's `LlmRequestProcessor` for route type "allm_passthrough_route" and returns `PassthroughFailure` as its error. It replaces base_process_llm_request (L2461-L2524), the passthrough path of _process_llm_request (L2526-L2978) for this one route type, and runs B8801's shared step for common_processing_pre_call_logic (L1913-L2242). Steps, in LiteLLM's order; each names the task whose code it calls:
   1. Pre-call. Take the call's record as `data` and run the shared pre-call step on it: B8802's `app::inference::pre_call_step(state)`, built once in `LlmPipelinePorts::new`, called through B8801's `PreCall` with route type allm_passthrough_route, the request parts, the key, the version, the call's separate model as the input model and skip_guardrails false. Keep the returned data and B247 logging state for this call; a `PreCallError` becomes `PassthroughFailure` with its data. The step already does every pre-call action LiteLLM runs (add_litellm_data_to_request, the fallback errors flag, queue time, model resolution, CLI values, aliases, router settings, call id, logging state, model-level guardrails, pre_call_hook), so none is repeated here.
   2. GigaChat client. When the data's `custom_llm_provider` is "gigachat" and it has no `client`, set the call's client to a timeout of 600 seconds with a 5 second connect timeout (llm_passthrough_endpoints.py L3979-L3986); B3627 leaves this to the pipeline.
   3. Route. Start ProxyLogging.during_call_hook for the data with call type allm_passthrough_route, and in parallel run B8692's entry with the args built from the data (named keys to the named fields, the rest to `extra`, the call's separate model as `model` when the data has none) and the route input from the data and the key. Wait for both; the hook's failure fails the call. With general_settings `cancel_on_disconnect` truthy, a client disconnect cancels both.
-  4. Post-call. Mark the request status success (ProxyLogging.update_request_status). For a streaming reply, or a request with `stream` true: get the stream callback headers from the response headers hook, build custom headers with B9802's custom_headers, and return B8693's stream_reply as `ProcessedReply::Streaming`. Otherwise build custom headers with B9802's custom_headers (get_custom_headers with call id, model id, api base, version and response cost, plus B8994's logging_caching_headers, called and not copied) and return B8693's full_reply as `ProcessedReply::Direct` when it answers; else run ProxyLogging.post_call_success_hook and return `ProcessedReply::Upstream` with the status, headers and read body, and with those custom headers as the call's response headers.
+  4. Post-call. Mark the request status success (ProxyLogging.update_request_status). For a streaming reply, or a request with `stream` true: get the stream callback headers from the response headers hook, build custom headers with B9802's custom_headers, and return stream_reply as `ProcessedReply::Streaming`. Otherwise build custom headers with B9802's custom_headers (get_custom_headers with call id, model id, api base, version and response cost, plus B8994's logging_caching_headers, called and not copied) and return full_reply as `ProcessedReply::Direct` when it answers; else run ProxyLogging.post_call_success_hook and return `ProcessedReply::Upstream` with the status, headers and read body, and with those custom headers as the call's response headers.
   5. Keepalive. Wrap steps 1 to 4 with B7324's open_sse_before_first_byte, the interval from ttft_interval_for (B7324) over B8611's `RouterView` from `shared.router_views.current()`, passed as `view.as_ref()` through B7324's `DeploymentLookup` and `sse_keepalive_ping_interval_seconds`, and a `LateFailureHook` that runs post_call_failure_hook.
   Every failure is returned as `PassthroughFailure` with its context filled (data, call id, model id from the logging state, version, request headers, and failure headers from B004's failure headers code), so B7324's processor maps it through `PassthroughErrors`.
-  Hooks. `ReplyHooksAdapter` implements B8693's `ReplyHooks` over ProxyLogging's post_call_response_headers_hook, post_call_success_hook and post_call_failure_hook. The event-stream rewrite in B8693 gets B8656's `ProxyPostCallHook` (from the callbacks wiring; read where it is built) as its B3678 hook, so de_anonymize_event_stream runs through ProxyLogging.post_call_success_hook.
 
-  Tests in llm_pipeline/tests.rs (`app::pass_through::llm_pipeline::tests`) with a real Router built from a two-deployment config.yaml against a local mock upstream where a route needs the router, and recording fakes for ProxyLogging where the merged type is a trait. Groups: `hop_` (RouterHop arguments, the three reply shapes and the two error kinds), `views_` (each view method and the blocked check), `pipeline_` (pre-call order, the GigaChat client, route choice reaching the router and the SDK call, streaming and buffered replies, the failure context) and `ports_` (built once, absent without a router).
+  Tests. Reply shaping and errors in passthrough_reply/tests.rs with recording fakes for ReplyHooks and the de-anonymize hook and small real guardrail handles, and the recording ProxyLogging from B8399's proxy_logging::testing for the `errors_` group, which checks that each PassthroughFailure kind reaches handle_llm_api_exception as the matching LlmApiFailure. Groups: `merge_`, `dispatch_`, `buffered_`, `stream_`, `errors_`. Helper oracle cases cover merge_stream_headers, the one pure static in the reply code, with the operation b8694. The pipeline in llm_pipeline/tests.rs (`app::pass_through::llm_pipeline::tests`) with a real Router built from a two-deployment config.yaml against a local mock upstream where a route needs the router, and recording fakes for ProxyLogging where the merged type is a trait. Groups: `hop_` (RouterHop arguments, the three reply shapes and the two error kinds), `views_` (each view method and the blocked check), `pipeline_` (pre-call order, the GigaChat client, route choice reaching the router and the SDK call, streaming and buffered replies, the failure context) and `ports_` (built once, absent without a router).
 scope:
   paths:
+    - crates/betterlite-server/src/passthrough_reply.rs
+    - crates/betterlite-server/src/passthrough_reply/**
     - crates/betterlite-server/src/app/pass_through/llm_pipeline.rs
     - crates/betterlite-server/src/app/pass_through/llm_pipeline/**
+    - tools/oracle/cases/helpers/passthrough-reply/**
+    - tools/oracle/helpers/b8694.py
+    - tools/oracle/helpers/b8694/**
+    - tools/oracle/src/helpers/server/b8694.rs
+    - tools/oracle/src/helpers/server/b8694/**
   lint_tables: false
 references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1698-L1725
+    why: _merge_passthrough_streaming_headers and its ten dropped names.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1913-L2242
     why: common_processing_pre_call_logic, the pre-call order for every route type.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2461-L2524
     why: base_process_llm_request and its keepalive wrapper with the late failure hook.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2526-L2978
     why: _process_llm_request, the during-call hook, the route call, the passthrough branches and the success headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2713-L2773
+    why: The passthrough streaming branch, the buffered guardrail path and the unbuffered relay.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2833-L2857
+    why: The non-streaming passthrough branch with its custom headers.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3074-L3132
     why: base_passthrough_process_llm_request, the caller B7324 builds.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3212-L3383
+    why: The guardrail gate, the stream handler checks, the media type, the buffered reply and the event-stream rewrite.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/pass_through/guardrail_translation/handler.py#L262-L311
+    why: The four event-stream dispatchers and their defaults.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3774
+    why: _apply_router_cooldown_retry_after and _handle_llm_api_exception.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1972-L2072
     why: _relay_router_model, the arguments RouterHop receives.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3979-L3986
     why: The pooled GigaChat client with a 600 second timeout and a 5 second connect timeout.
 dod:
+  - text: merge_stream_headers drops the ten hop and cookie headers in any case and lets custom headers win.
+    proof: [merge-tests, oracle, helper-python]
+  - text: The event-stream dispatchers answer B3678's Bedrock statics for bedrock and the defaults for every other provider, and rewrite_event_stream calls de_anonymize_event_stream through the B3678 PostCallSuccessHook it is given (B8656's ProxyPostCallHook in production).
+    proof: [dispatch-tests]
+  - text: buffered_reply gives None without a running post-call guardrail, for a status of 300 or more and for a content type that is neither JSON nor an event stream, rewrites an event stream, runs success_json on JSON, and keeps the raw bytes for bad JSON or a non-object answer.
+    proof: [buffered-tests]
+  - text: stream_reply relays the stream with the merged headers and the provider media type, buffers and rewrites only a rewritable endpoint with a running guardrail, and full_reply answers only when buffered_reply does.
+    proof: [stream-tests]
+  - text: PassthroughErrors maps each PassthroughFailure kind into B10178's LlmApiFailure and answers what handle_llm_api_exception answers, with no failure step of its own.
+    proof: [errors-tests]
   - text: RouterHop sends the relay's arguments to the router trait and returns Buffered, StatusStream, UpstreamStatus or Other as the reply or error says.
     proof: [hop-tests]
   - text: The views answer each router question from the shared router and router views, and the blocked check uses the model list for the model and team.
@@ -50,6 +95,21 @@ dod:
 checks:
   optional: []
   commands:
+    - id: merge-tests
+      why: the streaming header merge keeps a hop header or loses a custom one
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::merge_/)'
+    - id: dispatch-tests
+      why: an event-stream dispatcher answers for the wrong provider or skips the de-anonymize hook
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::dispatch_/)'
+    - id: buffered-tests
+      why: the buffered reply runs when it should not, or rewrites the body wrongly
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::buffered_/)'
+    - id: stream-tests
+      why: the stream reply buffers a stream it should relay, or picks the wrong headers or media type
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::stream_/)'
+    - id: errors-tests
+      why: a failure kind reaches handle_llm_api_exception as the wrong LlmApiFailure, or the mapper adds a step of its own
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_reply::tests::errors_/)'
     - id: hop-tests
       why: the router hop sends wrong arguments or maps a reply or error wrongly
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::pass_through::llm_pipeline::tests::hop_/)'
@@ -62,20 +122,35 @@ checks:
     - id: ports-tests
       why: a port is built twice or exists without a router
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::pass_through::llm_pipeline::tests::ports_/)'
-oracle_cases: []
+    - id: helper-python
+      why: merge_stream_headers has no pinned LiteLLM comparison through the b8694 helper
+      run: test -f tools/oracle/helpers/b8694.py && grep -qE '^[[:space:]]+b8694:' tools/oracle/fuzz/corpus/helper_case/b8694-* && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+oracle_cases:
+  - tools/oracle/cases/helpers/passthrough-reply/merge-drops-hop-headers.yaml
+  - tools/oracle/cases/helpers/passthrough-reply/merge-custom-wins.yaml
 deviations:
   - what: The pre-call runs through B8801's shared step instead of a method on one shared request processing class.
     why: No task builds ProxyBaseLLMRequestProcessing as a whole; the pre-call steps and their order are LiteLLM's and live in B8801, shared by every route.
+  - what: The request data, call id and failure headers travel inside PassthroughFailure instead of being read from the processor object.
+    why: B7324's ExceptionMapper takes only the error and the key; what a client sees is the same.
 out_of_scope:
   - "The mount and the route deps: B8640 and B10026; B101 and B10026 prove these paths over HTTP. The other pass-through port adapters: B8641."
-  - "Reply shaping and exception mapping: B8693. The core entry and route choice: B8692. The SDK call: B8690. The router executor and trait: B8691."
+  - "The core entry and route choice: B8692. The SDK call: B8690. The router executor and trait: B8691."
   - "The shared pre-call step: B8801, with B8800's ports and B8802's production adapters. The hook functions: B8399 with its parts. B004's header code."
+  - "base_passthrough_process_llm_request: B7324."
+  - "The rest of ProxyBaseLLMRequestProcessing (the chat, Responses, Anthropic and container branches, the deferred logging closures, create_response and the SSE generators): their route tasks; no task builds the whole class."
+  - "The Bedrock event-stream statics and de_anonymize_event_stream: B3678. The ProxyPostCallHook value: B8656."
 pitfalls:
   - "The router_settings_override set in pre-call changes the route in B8692, so it must be set before the entry runs."
   - "The during-call hook and the route call run in parallel; the reply is taken only after both finish."
   - "A Bedrock direct-model request has no `model` in its record; the call's separate model fills it in pre-call, not the route task."
-  - "post_call_success_hook on the passthrough path gets the upstream reply object, not parsed JSON; only B8693's buffered path parses."
+  - "post_call_success_hook on the passthrough path gets the upstream reply object, not parsed JSON; only the buffered reply path parses."
+  - "The buffered rewrite answers 200 even when the upstream stream had another 2xx status; only the unbuffered relay keeps the upstream status."
+  - "The guardrail gate merges model-level guardrails first, so a guardrail set only on the deployment still buffers the reply."
+  - "A post_call_success_hook answer that is not a JSON object leaves the original bytes, not a re-serialized body."
+  - "An upstream status error's body is decoded as UTF-8 text into detail.error; it is not parsed as JSON."
+  - "The failure's own headers win the start; provider headers are projected only when the failure has none."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3000
   max_new_expects: 0

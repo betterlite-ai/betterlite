@@ -12,7 +12,7 @@ use betterlite_server::agent_endpoints::search::{
     AgentSearchError, AgentSearchHit, AgentSearchOutcome, AgentSearchRuntime, agent_search_result,
     agent_search_text, search_agents,
 };
-use betterlite_server::auth::auth_identity::AuthContext;
+use betterlite_server_base::auth_context::AuthContext;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 

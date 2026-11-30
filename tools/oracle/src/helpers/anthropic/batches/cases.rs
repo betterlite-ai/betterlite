@@ -8,8 +8,8 @@ use betterlite_anthropic::batches::decode::DecodeError;
 use betterlite_anthropic::batches::error::BatchesError;
 use betterlite_anthropic::batches::result::{BatchResponse, project_batch_results};
 use betterlite_anthropic::batches::timestamps::Clock;
-use betterlite_anthropic::response::Logging;
 use betterlite_anthropic::response::wire::ResponseEnvelope;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -139,7 +139,7 @@ pub(crate) fn result_response(case: &BodiesCase) -> HelperResult {
         let projected = project_batch_results(
             &mut envelope,
             response,
-            Logging {
+            LogContext {
                 state: &mut state,
                 env: &env,
             },

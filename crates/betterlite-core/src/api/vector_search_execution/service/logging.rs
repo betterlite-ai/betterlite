@@ -7,7 +7,7 @@ use secrecy::ExposeSecret as _;
 
 use super::super::config::{Params, SearchQuery};
 use super::super::error::SearchError;
-use crate::api::vector_store_http_write::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The pre-call carries the transformed body and the signed headers; the base URL is the one before the search path
 pub(super) fn log_http(

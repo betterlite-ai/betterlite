@@ -4,7 +4,7 @@ use std::time::Duration;
 use betterlite_core::api::video_content_call::handler::ContentTransportHandler;
 use betterlite_core::api::video_content_call::{VideoContentCaller, VideoContentRequest};
 use betterlite_core::api::video_generation_call::call::{
-    GenerationCallEnvironment, VideoGenerationCaller, mock_video_response,
+    VideoGenerationCaller, mock_video_response,
 };
 use betterlite_core::api::video_generation_call::error::{
     VideoGenerationCallError, failure as generation_failure,
@@ -14,6 +14,7 @@ use betterlite_core::api::video_generation_call::{DEFAULT_MODEL, VideoGeneration
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_status_call::{VideoStatusCaller, VideoStatusRequest};
 use betterlite_core::api::video_status_transport::handler::VideoStatusHandler;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
 use super::clients::{NativeSource, StatusConverter, StatusFactories};
@@ -101,8 +102,8 @@ pub(crate) async fn generate(
     let sink = SilentSink;
     let env = pre_post(&sink, &caller.redactor);
     let resolution = session.resolution();
-    let environment = GenerationCallEnvironment {
-        logging: &mut state,
+    let environment = LogContext {
+        state: &mut state,
         env: &env,
     };
     if matches!(mode, Mode::Sync)

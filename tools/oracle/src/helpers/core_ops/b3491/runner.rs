@@ -19,12 +19,13 @@ use betterlite_models::resolution::ResolutionContext;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
+use super::Input;
 use super::config::FixtureConfig;
 use super::fixtures::{
     ApiBaseContexts, DispatchOutput, FakeAsyncResponse, FakeSyncResponse, NoHooks,
     RecordingLogging, api_resolver,
 };
-use super::{Input, Mode};
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
 use tokio::runtime::Builder;
@@ -77,13 +78,13 @@ fn open_stream<'setup>(
     setup: Setup<'setup>,
 ) -> Result<Streams<'setup>, Box<HelperError>> {
     match input.mode {
-        Mode::Async => {
+        EntryPoint::Async => {
             let response = FakeAsyncResponse::new(&input.lines);
             InteractionsStreamIterator::new(response, setup)
                 .map(Streams::Async)
                 .map_err(|error| failure(&error))
         }
-        Mode::Sync => {
+        EntryPoint::Sync => {
             let response = FakeSyncResponse::new(&input.lines);
             SyncInteractionsStreamIterator::new(response, setup)
                 .map(Streams::Sync)

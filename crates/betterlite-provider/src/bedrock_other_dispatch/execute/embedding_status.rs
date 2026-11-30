@@ -6,7 +6,6 @@ use betterlite_bedrock::embedding_jobs::status::{
     AsyncInvokeStatusCall, StatusServices, get_async_invoke_status,
 };
 use betterlite_bedrock::embedding_jobs::transport::StatusTransport;
-use betterlite_bedrock::image_call::plan::LogContext as ImageLogContext;
 use betterlite_models::decisions::Json;
 
 use super::super::call::EmbeddingStatusOperation;
@@ -40,7 +39,7 @@ where
         signing: services.signing,
     };
     // LiteLLM passes its logging object here, so the dispatcher's own context records both phases
-    let mut family_log = ImageLogContext {
+    let mut family_log = LogContext {
         state: &mut *log.state,
         env: log.env,
     };

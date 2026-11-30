@@ -27,7 +27,7 @@ use self::patch::patch_guardrail;
 use self::replace::replace_guardrail;
 use self::review::{Decision, review_submission};
 use self::review_rows::ReviewRows;
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 pub struct MutationState<R: GuardrailRows, S: ReviewRows> {
     pub database: Option<MutationDatabase<R, S>>,

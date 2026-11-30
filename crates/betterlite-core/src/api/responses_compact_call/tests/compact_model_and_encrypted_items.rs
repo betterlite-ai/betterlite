@@ -7,7 +7,7 @@ use super::support::{
 };
 use crate::api::responses_compact_call::call::CompactResponsesCall;
 use crate::api::responses_compact_call::{acompact_responses, compact_responses};
-use crate::api::responses_compact_http::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 const ITEM_INPUT: &str = r#"[{"type":"message","role":"user","id":"encitem_bGl0ZWxsbTptb2RlbF9pZDpkZXBsb3ltZW50X2E7aXRlbV9pZDptc2dfYWJj","content":[{"type":"input_text","text":"hello"}],"encrypted_content":"litellm_enc:bW9kZWxfaWQ6ZGVwbG95bWVudF9h;gAAAA-secret"}]"#;
 const RESTORED_BODY: &str = r#"{"model":"gpt-4o","input":[{"type":"message","role":"user","id":"msg_abc","content":[{"type":"input_text","text":"hello"}],"encrypted_content":"gAAAA-secret"}],"instructions":"short","previous_response_id":"resp_previous"}"#;

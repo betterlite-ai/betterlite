@@ -5,9 +5,9 @@ use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-use super::RerankLogContext;
 use super::error::RerankHttpError;
 use crate::api::rerank_contracts::{Headers, Params};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The pre-call logs the query, or an empty input when the caller sent none, and the body the transformer built
 pub(super) fn log_pre_call<Failure>(
@@ -15,7 +15,7 @@ pub(super) fn log_pre_call<Failure>(
     headers: &Headers,
     data: &Params,
     optional_params: &Params,
-    log: &mut RerankLogContext<'_, '_>,
+    log: &mut LogContext<'_, '_>,
 ) -> Result<(), RerankHttpError<Failure>>
 where
     Failure: Error + Send + Sync + 'static,

@@ -6,8 +6,8 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::selected_client::Selected;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::files::records::FileCreate;
 use futures_util::Stream;
@@ -68,11 +68,6 @@ pub struct UploadDeps<'deps, C: FileUploadConfig, S: ClientSource> {
     pub tasks: &'deps TaskTracker,
     pub boundaries: &'deps (dyn Fn() -> String + Send + Sync),
     pub limits: ApiLimits,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct UploadCall<'call> {

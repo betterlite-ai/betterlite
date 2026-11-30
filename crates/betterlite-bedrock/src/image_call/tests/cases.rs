@@ -17,12 +17,11 @@ use super::fixture::{
 };
 use crate::image_call::error::ImageCallError;
 use crate::image_call::execute::{dispatch_request, transform_response};
-use crate::image_call::plan::{
-    ImageCall, ImageEnvironment, LogContext, prepare_request, resolve_target,
-};
+use crate::image_call::plan::{ImageCall, ImageEnvironment, prepare_request, resolve_target};
 use crate::image_call::transport::ImageRequest;
 use crate::image_models::params::{Field, Params};
 use crate::image_models::response::ModelResponse;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) fn params(pairs: Vec<(&str, Field)>) -> Params {
     pairs

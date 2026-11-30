@@ -11,10 +11,10 @@ use betterlite_core::api::realtime_http_calls::dispatch::{
 use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
 use betterlite_core::api::realtime_http_calls::provider::RealtimeHttpConfig;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_provider::api::realtime_http_transport::TransportDeps;
 use betterlite_provider::api::realtime_http_transport::calls::{CallsCall, calls_post};

@@ -8,7 +8,7 @@ use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use super::error::{MANAGE_ADMIN_REQUIRED, MutationError};
 use super::review_rows::ReviewRows;
 use super::{MutationState, authenticated, require_admin};
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 // LiteLLM logs 'Unknown' because the delete result holds only the message
 const DELETED_NAME: &str = "Unknown";

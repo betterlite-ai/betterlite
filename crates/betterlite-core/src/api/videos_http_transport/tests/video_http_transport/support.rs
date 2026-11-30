@@ -36,13 +36,14 @@ use crate::api::videos_http_transport::client::{
 use crate::api::videos_http_transport::content::{VideoContentCall, video_content_handler};
 use crate::api::videos_http_transport::error::VideoTransportError;
 use crate::api::videos_http_transport::generation::{
-    LogContext, VideoGenerationCall, video_generation_handler,
+    VideoGenerationCall, video_generation_handler,
 };
 use crate::api::videos_http_transport::video_config::{
     ErrorFacts, Headers, Params, RequestFile, RequestFiles, VideoEnvironment, VideoHttpConfig,
     VideoLogging, VideoReply, VideoRequestContext,
 };
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) const MODEL: &str = "video-model";
 pub(crate) const PROMPT: &str = "a cat on a skateboard";

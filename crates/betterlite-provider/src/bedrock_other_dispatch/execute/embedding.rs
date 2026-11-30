@@ -4,8 +4,7 @@ use betterlite_bedrock::bedrock_embedding_io::transport::ClientFactory as Embedd
 use betterlite_bedrock::credentials::CredentialSource;
 use betterlite_bedrock::embedding_call::error::EmbeddingCallError;
 use betterlite_bedrock::embedding_call::{
-    Dependencies, EmbeddingCall, EmbeddingCallResponse, LogContext as EmbeddingLogContext,
-    embeddings,
+    Dependencies, EmbeddingCall, EmbeddingCallResponse, embeddings,
 };
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
 
@@ -48,7 +47,7 @@ where
         signing: services.signing,
         clock: Arc::clone(&services.clock),
     };
-    let mut family_log = EmbeddingLogContext {
+    let mut family_log = LogContext {
         state: &mut *log.state,
         env: log.env,
     };

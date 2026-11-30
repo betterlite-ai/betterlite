@@ -8,9 +8,9 @@ use betterlite_anthropic::usage::ReasoningTokenCounter as AnthropicReasoningCoun
 use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_bedrock::converse_response::request::OptionalParams;
 use betterlite_bedrock::converse_usage::transform::ReasoningTokenCounter as ConverseReasoningCounter;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::invoke_response::{InvokeReplyCall, RawInvokeReply, decode_invoke_reply};
 use betterlite_bedrock::pegasus::counter::TokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

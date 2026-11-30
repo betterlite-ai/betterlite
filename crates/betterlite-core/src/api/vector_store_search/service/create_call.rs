@@ -17,10 +17,11 @@ use crate::api::vector_store_http_create_read::service::{
     prepare as prepare_create, send as send_create,
 };
 use crate::api::vector_store_http_write::config::WriteParams;
-use crate::api::vector_store_http_write::service::{ClientSource, LogContext, WriteTransport};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteTransport};
 use crate::api::vector_store_search::error::VectorStoreSearchError;
 use crate::api::vector_store_search::mock;
 use crate::api::vector_store_search::provider::{ResolvedProvider, resolve_provider};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // create/acreate: the mock, then the provider and its config, the filtered fields, the pre-call and B2485's create
 pub async fn create<S>(

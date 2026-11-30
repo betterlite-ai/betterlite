@@ -1,5 +1,6 @@
 mod scenario;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
@@ -33,24 +34,17 @@ pub enum Step {
     },
     Success {
         call_id: u32,
-        callback: Callback,
+        callback: EntryPoint,
     },
     Failure {
         call_id: u32,
-        callback: Callback,
+        callback: EntryPoint,
     },
     Select,
     SelectSync,
     Shared,
     Down,
     Up,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Callback {
-    Sync,
-    Async,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

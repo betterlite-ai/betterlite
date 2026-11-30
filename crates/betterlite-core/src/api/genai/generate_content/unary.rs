@@ -1,9 +1,9 @@
 use crate::api::genai::chat_call::CompletionExecutor;
 use crate::api::genai_http::config::GenerateContentHttpConfig;
 use crate::api::genai_http::service::ClientSource;
-use crate::api::vector_store_http_write::service::LogContext;
 use crate::genai_setup::logging::mark_async_entrypoint;
 use crate::genai_setup::params::GenerateContentLiteLLMParams;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::answered::answered;
 use super::caller::{ASYNC_ENTRY, Caller, flag_value, moved_config, string_mock};

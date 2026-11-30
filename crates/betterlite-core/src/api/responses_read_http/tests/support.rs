@@ -40,12 +40,13 @@ use crate::api::responses_read_http::config::{
 };
 use crate::api::responses_read_http::error::ReadError;
 use crate::api::responses_read_http::service::{
-    InputItemsCall, LogContext, PreparedRead, ReadCall, ReadDeps, ReadRequest, ReadTransport,
-    RetrieveCall, prepare,
+    InputItemsCall, PreparedRead, ReadCall, ReadDeps, ReadRequest, ReadTransport, RetrieveCall,
+    prepare,
 };
 use crate::api::vector_store_http_write::error::ClientError;
 use crate::api::vector_store_http_write::service::ClientSource;
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")

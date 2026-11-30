@@ -8,7 +8,7 @@ use crate::api::messages_responses_output::response::translate_response;
 use crate::api::messages_thinking::bridge::local_model_name;
 use crate::api::response_id_traversal::response_id::transcode;
 use crate::api::responses_create::error::CreateError;
-use crate::api::responses_create_http::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::error::MessagesResponseCallError;
 use super::forwarding::forwarded_provider;

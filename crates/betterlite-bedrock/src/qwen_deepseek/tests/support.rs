@@ -23,12 +23,12 @@ use tokio::runtime::Builder;
 use crate::agentcore_stream::UuidV4;
 use crate::bedrock_settings::BedrockError;
 use crate::converse_response::request::OptionalParams;
-use crate::image_call::plan::LogContext;
 use crate::invoke_primitives::config::Params;
 use crate::invoke_response::{InvokeReplyCall, RawInvokeReply};
 use crate::qwen_deepseek::error::{DeepseekReplyError, QwenReplyError};
 use crate::qwen_deepseek::reply::Reply;
 use crate::qwen_deepseek::{QwenProjection, decode_deepseek_reply, transform_qwen_response};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::counter::{CounterCall, FixtureCounter, NoReasoning};
 

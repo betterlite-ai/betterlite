@@ -15,7 +15,7 @@ use super::models::{
 };
 use super::rows::{ColumnJson, SubmissionRow, SubmissionRows, TeamFilter};
 use super::teams::{authenticated, caller, has_admin_view, user_team_ids};
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 use crate::guardrails::admin_reads::masking::mask_sensitive_values;
 
 const LIST_FAILED: &str = "Error listing guardrail submissions";

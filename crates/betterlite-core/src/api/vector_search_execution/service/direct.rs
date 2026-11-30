@@ -8,8 +8,8 @@ use super::super::config::{
 };
 use super::super::error::SearchError;
 use super::logging::log_direct;
-use crate::api::vector_store_http_write::service::LogContext;
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub struct DirectCall<'call> {
     pub provider: &'call str,
