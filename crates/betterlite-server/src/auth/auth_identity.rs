@@ -29,6 +29,7 @@ use crate::auth::jwt_keys::JwtKeyStageInput;
 use crate::auth::jwt_permissions;
 use crate::auth::jwt_team_selection::JwtTeamSelectionStageInput;
 use crate::auth::jwt_verification::JwtVerificationStageInput;
+use crate::auth::key_context::KeyContextStageInput;
 use crate::auth::model_grant_intersection::GrantStageInput;
 use crate::auth::organization_route_policy::OrganizationPolicyStageInput;
 use crate::auth::request_body_safety::RequestBodySafetyStageInput;
@@ -69,6 +70,7 @@ pub enum AuthBackend {
     ModelGrantIntersection,
     AuthContextSources,
     AuthCommonChecks,
+    KeyContext,
 }
 
 // B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM.
@@ -104,6 +106,7 @@ pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::AuthRoutePolicy,
     AuthBackend::AuthModelBudgets,
     AuthBackend::AuthCommonChecks,
+    AuthBackend::KeyContext,
 ];
 
 #[derive(Clone, Debug)]
@@ -141,6 +144,7 @@ pub enum StageInput {
     ModelGrantIntersection(Box<GrantStageInput>),
     AuthContextSources(Box<RequestModelStageInput>),
     AuthCommonChecks(Box<CommonChecksStageInput>),
+    KeyContext(Box<KeyContextStageInput>),
 }
 
 #[derive(Clone, Debug)]
