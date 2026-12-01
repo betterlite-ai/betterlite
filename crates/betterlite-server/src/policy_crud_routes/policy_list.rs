@@ -70,7 +70,7 @@ where
             .policies
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        append_config_rows(&mut policies, &registry)?;
+        append_config_rows::<Client>(&mut policies, &registry)?;
     }
     let total_count = i64::try_from(policies.len()).unwrap_or(i64::MAX);
     Ok(Json(PolicyListDBResponse {
