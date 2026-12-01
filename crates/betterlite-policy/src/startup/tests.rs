@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::fmt::Debug;
+use std::io;
 use std::sync::{Arc, Mutex};
 
 use indexmap::IndexMap;
@@ -187,11 +188,13 @@ fn init_fails_with_name_and_message_lines_and_loads_nothing() {
 
 #[test]
 fn init_skips_attachments_when_the_list_is_absent_or_empty() {
-    let startup = startup(&[]);
+    let without_attachments = startup(&[]);
     let config = policies_config(r#"{"plain":{}}"#);
-    let result = startup.init_policies(&config, None, WITHOUT_DB).unwrap();
+    let result = without_attachments
+        .init_policies(&config, None, WITHOUT_DB)
+        .unwrap();
     assert!(result.valid);
-    assert!(!startup.attachments.lock().unwrap().initialized);
+    assert!(!without_attachments.attachments.lock().unwrap().initialized);
     let empty = startup(&[]);
     let empty_result = empty.init_policies(&config, Some(&[]), WITHOUT_DB).unwrap();
     assert!(empty_result.valid);
@@ -239,8 +242,6 @@ fn render(policies: &str, attachments: Option<&[JsonValue]>) -> String {
     String::from_utf8(out).unwrap()
 }
 
-const WARNING: &str = "\n\x1b[93mWarning: No policy_attachments configured. Policies will not be applied to any requests.\x1b[0m\n";
-
 #[test]
 fn print_writes_the_header_and_the_no_attachments_warning() {
     assert_eq!(
@@ -255,7 +256,7 @@ fn print_writes_the_header_and_the_no_attachments_warning() {
         render("{}", Some(&[])),
         concat!(
             "\x1b[92m\nLiteLLM Policy Engine: Loaded 0 policies\x1b[0m\n\n",
-            WARNING,
+            "\n\x1b[93mWarning: No policy_attachments configured. Policies will not be applied to any requests.\x1b[0m\n",
             "\n"
         )
     );
@@ -277,7 +278,7 @@ fn print_writes_every_policy_line() {
             "      guardrails.remove: ['old']\n",
             "      condition.model: gpt-4\n",
             "\x1b[94m  - plain\x1b[0m\n",
-            WARNING,
+            "\n\x1b[93mWarning: No policy_attachments configured. Policies will not be applied to any requests.\x1b[0m\n",
             "\n"
         )
     );
@@ -352,17 +353,17 @@ fn print_writes_each_attachment_scope_part() {
 fn print_returns_the_write_error() {
     struct FailingWriter;
 
-    impl std::io::Write for FailingWriter {
-        fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::other("closed"))
+    impl io::Write for FailingWriter {
+        fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("closed"))
         }
 
-        fn flush(&mut self) -> std::io::Result<()> {
+        fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
 
     let error =
         print_policies_on_startup(&mut FailingWriter, &policies_config("{}"), None).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Other);
+    assert_eq!(error.kind(), io::ErrorKind::Other);
 }

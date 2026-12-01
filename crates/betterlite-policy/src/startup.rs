@@ -3,6 +3,7 @@ pub mod printer;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use indexmap::IndexMap;
@@ -48,7 +49,7 @@ pub enum PolicyStartupError {
     #[error("Failed to print policies on startup: {source}")]
     Print {
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
 }
 
@@ -86,7 +87,7 @@ where
     ) -> Result<PolicyValidationResponse, PolicyStartupError> {
         tracing::info!("Initializing {} policies...", policies_config.len());
         if let Err(source) = printer::print_policies_on_startup(
-            &mut std::io::stdout(),
+            &mut io::stdout(),
             policies_config,
             policy_attachments_config,
         ) {

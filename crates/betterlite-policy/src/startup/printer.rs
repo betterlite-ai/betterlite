@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{self, Write};
 
 use indexmap::IndexMap;
 
@@ -16,7 +16,7 @@ pub fn print_policies_on_startup<Writer>(
     out: &mut Writer,
     policies_config: &IndexMap<String, JsonValue>,
     policy_attachments_config: Option<&[JsonValue]>,
-) -> std::io::Result<()>
+) -> io::Result<()>
 where
     Writer: Write,
 {
@@ -38,11 +38,7 @@ where
     writeln!(out)
 }
 
-fn print_policy<Writer>(
-    out: &mut Writer,
-    policy_name: &str,
-    policy: &JsonValue,
-) -> std::io::Result<()>
+fn print_policy<Writer>(out: &mut Writer, policy_name: &str, policy: &JsonValue) -> io::Result<()>
 where
     Writer: Write,
 {
@@ -82,7 +78,7 @@ where
     Ok(())
 }
 
-fn print_attachments<Writer>(out: &mut Writer, attachments: &[JsonValue]) -> std::io::Result<()>
+fn print_attachments<Writer>(out: &mut Writer, attachments: &[JsonValue]) -> io::Result<()>
 where
     Writer: Write,
 {

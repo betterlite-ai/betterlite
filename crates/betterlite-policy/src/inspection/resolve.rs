@@ -29,11 +29,11 @@ pub fn resolve_context(
         .iter()
         .map(|attachment_match| attachment_match.policy_name.clone())
         .collect();
-    let applied = policies_matching_conditions(&names, context, policies);
+    let condition_matches = policies_matching_conditions(&names, context, policies);
     let mut guardrails = BTreeSet::new();
     let mut matched_policies = Vec::new();
     for attachment_match in matches {
-        if !applied.contains(&attachment_match.policy_name) {
+        if !condition_matches.contains(&attachment_match.policy_name) {
             continue;
         }
         let resolved = resolve_policy_guardrails(
