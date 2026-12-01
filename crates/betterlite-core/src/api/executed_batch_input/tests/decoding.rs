@@ -42,10 +42,11 @@ fn a_malformed_row_names_the_field() {
         &ApiLimits::default(),
     )
     .expect_err("the row has no url");
-    let DecodeError::Invalid { reason, .. } = missing_url else {
+    let DecodeError::Invalid { reason, source } = missing_url else {
         panic!("a schema failure is not a byte limit");
     };
     assert!(reason.contains("url"), "{reason}");
+    assert!(source.is_data(), "{source}");
     let mistyped = decode_executed_batch_input(
         br#"{"custom_id":5,"method":"POST","url":"/v1/chat/completions","body":{}}"#,
         &ApiLimits::default(),
