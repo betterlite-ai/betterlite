@@ -2,7 +2,7 @@ id: B125
 milestone: M8 platform
 title: Response caching core, in-memory and disk caches, cache API
 status: todo
-depends_on: [B9560, B080, B081, B926, B980, B4302, B4304, B4305]
+depends_on: [B9560, B080, B10246, B926, B980, B4302, B4304, B4305]
 file: tasks/B125-gateway-cache-messages-responses.yaml
 covers:
   - "litellm/caching/{__init__,_internal_lru_cache}.py"

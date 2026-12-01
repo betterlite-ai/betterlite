@@ -144,9 +144,10 @@ fn tool_message(passthrough: IndexMap<String, Value>) -> ChatMessage {
             id: String::from("call-1"),
             kind: String::from("function"),
             function: FunctionCall {
-                name: String::from("lookup"),
+                name: Some(String::from("lookup")),
                 arguments: String::from("{}"),
             },
+            passthrough: IndexMap::new(),
         }]),
         tool_call_id: None,
         passthrough,

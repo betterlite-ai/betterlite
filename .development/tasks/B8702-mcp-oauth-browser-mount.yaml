@@ -41,7 +41,7 @@ description: >-
 
 
   OauthRoutes (B4719) takes McpState's OauthFlows implementation (B7321's), McpState's tokens.sessions (B4718's
-  SessionStore built by B8622) and a RouteAuth over B855's _user_api_key_auth_builder with every provider header
+  SessionStore built by B8622) and a RouteAuth over B052's _user_api_key_auth_builder with every provider header
   argument empty, so only api_key and request_data matter. Its AuthFailure passes through with the status and body
   the builder defines.
 

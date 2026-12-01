@@ -5,6 +5,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use betterlite_error::envelope::{BARE_RATE_LIMIT_HEADERS, is_unsafe_header_name};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
+use betterlite_provider::provider::Adapter as _;
+use betterlite_provider::regional_host_dispatch::gateway::Regional;
 
 // LiteLLM's OPENAI_RESPONSE_HEADERS, repeated without the llm_provider- prefix on a success
 const RATE_LIMIT_HEADERS: [&str; 6] = [
@@ -42,6 +44,10 @@ pub(crate) fn success_headers(
         ("x-litellm-attempted-fallbacks", "0".to_owned()),
     ];
     insert_all(&mut headers, values);
+    // a regional deployment resolves its base from the environment at call time, so B10230's empty header stays (docs/deviations/B10230.yaml)
+    if deployment.api_base.is_empty() && is_regional_model(&deployment.litellm_model) {
+        headers.insert("x-litellm-model-api-base", HeaderValue::from_static(""));
+    }
     headers
 }
 
@@ -71,6 +77,7 @@ pub(crate) fn failure_headers(
     let provider_headers = error.and_then(|failure| match failure {
         ChatError::Provider { response } => Some(&response.headers),
         ChatError::UnknownModel { .. }
+        | ChatError::UnknownProvider { .. }
         | ChatError::Request { .. }
         | ChatError::Streaming
         | ChatError::UnsupportedProvider { .. }
@@ -144,6 +151,10 @@ where
     Values: IntoIterator<Item = (&'static str, String)>,
 {
     for (name, text) in values {
+        // get_custom_headers drops a header whose value is empty
+        if text.is_empty() {
+            continue;
+        }
         match HeaderValue::try_from(text) {
             Ok(value) => {
                 headers.insert(name, value);
@@ -153,6 +164,14 @@ where
             }
         }
     }
+}
+
+// The slugs main.py sends to a regional arm, whose base the environment names when the deployment has none
+fn is_regional_model(litellm_model: &str) -> bool {
+    let slug = litellm_model
+        .split_once('/')
+        .map_or(litellm_model, |(slug, _)| slug);
+    Regional::from_slug(slug).is_some()
 }
 
 fn milliseconds(duration: Duration) -> String {

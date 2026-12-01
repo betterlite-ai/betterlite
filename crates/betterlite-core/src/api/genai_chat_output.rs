@@ -194,11 +194,14 @@ fn message_parts(message: &AssistantMessage) -> Vec<Part> {
             serde_json::from_str::<Json>(arguments)
                 .unwrap_or_else(|_error| Json::Object(IndexMap::new()))
         };
-        let name = if tool_call.function.name.is_empty() {
-            UNDEFINED_TOOL_NAME.to_owned()
-        } else {
-            tool_call.function.name.clone()
-        };
+        // the genai adapter writes undefined_tool_name for a call with no name or an empty one
+        let name = tool_call
+            .function
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(UNDEFINED_TOOL_NAME)
+            .to_owned();
         parts.push(Part::FunctionCall {
             function_call: FunctionCall { name, args },
         });

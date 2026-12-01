@@ -90,6 +90,7 @@ impl ErrorLayer {
                 ChatError::Timeout => Class::Timeout,
                 ChatError::Http { .. } => Class::APIConnectionError,
                 ChatError::UnknownModel { .. }
+                | ChatError::UnknownProvider { .. }
                 | ChatError::Request { .. }
                 | ChatError::Streaming
                 | ChatError::UnsupportedProvider { .. }

@@ -32,8 +32,6 @@ description: >-
   Booted case from B036. Add providers/xai-mistral/batch-poll-cancel-content: a native batch of B036's providers created at /{provider}/v1/batches, /v1/batches or /batches, polled at /{batch_id:path}, cancelled at /{batch_id:path}/cancel and its output read at /files/{file_id:path}/content (B1033's content route), with B1139's ordered steps and the same upstream and error comparisons as B036's other cases.
 scope:
   paths:
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/batch.rs
   - crates/betterlite-server/src/routes/batch/**
   - crates/betterlite-server/src/api/batch_routes.rs

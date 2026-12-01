@@ -51,8 +51,7 @@ description: >-
   38 wiring; 318 total within the 400-line cap. The estimate includes tests and adapters, not just production code.
 
 
-  Direct inputs come from B003 (HTTP server, health routes and master key auth), B855 (Authenticated request admission
-  and budget handoff), B1035 (Batch records), B1129 (Batch provider list), B1112 (Batch route support), B171 (Direct
+  Direct inputs come from B003 (HTTP server, health routes and master key auth), B1035 (Batch records), B1129 (Batch provider list), B1112 (Batch route support), B171 (Direct
   helper oracle and URL path encoding), B1087 (Api boundaries), B1100 (Shared request body decoding), B1020 (File
   credentials), B1019 (File routing ids), B756 (Authentication header selection and mode dispatch), B1139 (Stateful
   HTTP oracle scenarios). These are callable/type/config owners, not provider-family umbrellas; the external B500-B859
@@ -82,8 +81,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/batch_list_route.rs
   - crates/betterlite-server/src/api/batch_list_route/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/batch_list.rs
   - crates/betterlite-server/src/routes/batch_list/**
   - crates/betterlite-core/Cargo.toml

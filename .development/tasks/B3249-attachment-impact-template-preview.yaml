@@ -6,7 +6,7 @@ description: >-
   against one text and reports what each would do. Neither route writes anything. B3242 gives the request and response records
   (`PolicyAttachmentCreateRequest`, `AttachmentImpactResponse`) in betterlite-policy. B722 and B724 give the key and team table handles in
   betterlite-db, built on B700's `find_many`. B882 gives the wildcard matcher `route_matches_wildcard_pattern`. B865 gives the
-  `management_endpoint_wrapper` equivalent and B2400 gives `handle_exception_on_proxy`. B732, B855 and B756 own auth. Use the names and
+  `management_endpoint_wrapper` equivalent and B2400 gives `handle_exception_on_proxy`. B732 and B756 own auth. Use the names and
   types as they exist when you start and re-implement none of them. B3250 owns `/policies/resolve` in the same LiteLLM file and B3252 owns
   the other `/policy/templates/...` routes; do not touch their code.
 
@@ -65,7 +65,7 @@ description: >-
      pattern field at all, returns zeros and empty samples after reading nothing.
 
   Route (route.rs). POST `/policies/attachments/estimate-impact`, tag `Policies`, response model `AttachmentImpactResponse`, in the
-  standard authenticated group (B855 and B756 own the auth; LiteLLM's read-only admin viewer list holds only `/policies/attachments/list`,
+  standard authenticated group (B003 and B756 own the auth; LiteLLM's read-only admin viewer list holds only `/policies/attachments/list`,
   so this route gets no special case). Order of answers: shared 422 for a body that fails the decoder, then, with no database, HTTP 500
   with `detail` `Database not connected` (this applies to a global-scope request too), then the estimate. Any other failure is HTTP 500
   with `detail` set to the error text, and the failure is logged at error level with the text `Error estimating attachment impact: <error>`.

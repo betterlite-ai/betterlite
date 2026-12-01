@@ -39,8 +39,6 @@ description: >-
   rerank-invalid cases are the HTTP proof. About 60 handler lines.
 scope:
   paths:
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/api/rerank_routes.rs
   - crates/betterlite-server/src/api/rerank_routes/**
   - crates/betterlite-server/src/routes/rerank.rs
