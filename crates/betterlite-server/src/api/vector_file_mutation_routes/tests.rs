@@ -109,6 +109,7 @@ async fn mutation_provider_precedence() {
     provider_chain_without_registry().await;
     provider_null_and_unknown_values().await;
     managed_id_restored_in_reply().await;
+    empty_file_id_is_not_restored().await;
 }
 
 // require_managed_files decides whether a raw id reaches the provider at all
@@ -364,6 +365,36 @@ async fn managed_id_restored_in_reply() {
         ))
     );
     assert_eq!(processor.calls().last().unwrap().data, object(ROUTED_DATA));
+}
+
+// a present but empty file_id still routes the model, and its falsey id never rewrites the reply ids
+async fn empty_file_id_is_not_restored() {
+    let processor = Arc::new(Processor::replying(ROUTED_REPLY));
+    let state = state_with(
+        Arc::clone(&processor),
+        Some(Catalog::with(&[("m1", r#"{"api_key":"sk-m1"}"#)])),
+        None,
+        false,
+        None,
+    );
+    let caller = context("{}");
+    let answer = call(
+        &state,
+        Some(&caller),
+        "POST",
+        "/v1/vector_stores/vs_a/files",
+        r#"{"file_id":"","model":"m1"}"#,
+        &[],
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body, json(ROUTED_REPLY));
+    assert_eq!(
+        processor.calls().last().unwrap().data,
+        object(
+            r#"{"vector_store_id":"vs_a","file_id":"","model":"m1","api_key":"sk-m1","custom_llm_provider":"openai"}"#
+        )
+    );
 }
 
 // the routed deployment's key goes upstream, not the proxy caller's

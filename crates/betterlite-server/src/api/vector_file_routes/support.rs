@@ -61,9 +61,9 @@ fn insert_headers(target: &mut HeaderMap, source: &HeaderMap) {
     }
 }
 
-// _replace_file_id_in_response over a dict reply, only when the request arrived as a managed id
+// _replace_file_id_in_response over a dict reply, only when the helper returned a truthy original id
 pub(crate) fn restore_reply(reply: &mut VectorFileReply, original: Option<String>) {
-    let Some(managed_id) = original else {
+    let Some(managed_id) = original.filter(|id| !id.is_empty()) else {
         return;
     };
     let Json::Object(fields) = &mut reply.body else {
