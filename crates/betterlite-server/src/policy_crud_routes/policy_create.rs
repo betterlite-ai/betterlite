@@ -10,7 +10,7 @@ use super::request::decode_policy_create;
 use super::routes::Caller;
 use super::{
     CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context, client_of,
+    caller_context,
 };
 
 pub(super) async fn create_policy<Client, Guardrails, Database, Router>(
@@ -26,7 +26,9 @@ where
 {
     let context = caller_context(caller)?;
     let request = decode_policy_create(&body)?;
-    let client = client_of(&state)?;
+    let Some(client) = state.database.as_deref() else {
+        return Err(PolicyCrudError::NoDatabase);
+    };
     let store = PolicyStore {
         client,
         registry: state.policies.as_ref(),

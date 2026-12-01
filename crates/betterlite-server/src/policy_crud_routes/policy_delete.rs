@@ -7,7 +7,7 @@ use super::error::{PolicyCrudError, logged};
 use super::routes::Caller;
 use super::{
     CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context, client_of, existing_policy,
+    caller_context, existing_policy,
 };
 
 pub(super) async fn delete_policy<Client, Guardrails, Database, Router>(
@@ -22,7 +22,9 @@ where
     Router: PolicyCrudRouter,
 {
     let _context = caller_context(caller)?;
-    let client = client_of(&state)?;
+    let Some(client) = state.database.as_deref() else {
+        return Err(PolicyCrudError::NoDatabase);
+    };
     existing_policy(client, &policy_id, "Error deleting policy").await?;
     let store = PolicyStore {
         client,

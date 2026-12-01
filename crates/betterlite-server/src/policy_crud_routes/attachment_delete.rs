@@ -8,7 +8,7 @@ use super::error::{PolicyCrudError, logged};
 use super::routes::Caller;
 use super::{
     CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context, client_of,
+    caller_context,
 };
 
 pub(super) async fn delete_attachment<Client, Guardrails, Database, Router>(
@@ -23,7 +23,9 @@ where
     Router: PolicyCrudRouter,
 {
     let _context = caller_context(caller)?;
-    let client = client_of(&state)?;
+    let Some(client) = state.database.as_deref() else {
+        return Err(PolicyCrudError::NoDatabase);
+    };
     let store = AttachmentStore {
         client,
         registry: state.attachments.as_ref(),

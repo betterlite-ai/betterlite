@@ -10,7 +10,7 @@ use super::request::decode_policy_update;
 use super::routes::Caller;
 use super::{
     CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context, client_of, existing_policy,
+    caller_context, existing_policy,
 };
 
 pub(super) async fn update_policy<Client, Guardrails, Database, Router>(
@@ -27,7 +27,9 @@ where
 {
     let context = caller_context(caller)?;
     let request = decode_policy_update(&body)?;
-    let client = client_of(&state)?;
+    let Some(client) = state.database.as_deref() else {
+        return Err(PolicyCrudError::NoDatabase);
+    };
     let existing = existing_policy(client, &policy_id, "Error updating policy").await?;
     if existing.version_status != "draft" {
         return Err(PolicyCrudError::NotDraft);

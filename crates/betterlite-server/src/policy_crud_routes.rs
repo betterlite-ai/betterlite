@@ -68,15 +68,6 @@ where
     Ok(context)
 }
 
-fn client_of<'a, Client, Guardrails, Database, Router>(
-    state: &'a PolicyCrudState<Client, Guardrails, Database, Router>,
-) -> Result<&'a Client, CrudError<Client>>
-where
-    Client: PolicyCrudClient,
-{
-    state.database.as_deref().ok_or(PolicyCrudError::NoDatabase)
-}
-
 async fn existing_policy<Client>(
     client: &Client,
     policy_id: &str,
