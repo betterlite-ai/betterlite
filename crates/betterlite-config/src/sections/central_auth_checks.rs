@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
@@ -29,7 +31,7 @@ struct RawEndpoint {
     #[serde(default)]
     auth: JsonValue,
     #[serde(flatten)]
-    _runtime: serde_json::Map<String, JsonValue>,
+    _runtime: BTreeMap<String, JsonValue>,
 }
 
 // a boolean or the text of an os.environ reference; every other JSON type fails the document
