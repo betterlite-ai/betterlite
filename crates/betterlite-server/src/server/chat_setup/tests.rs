@@ -272,6 +272,55 @@ fn a_litellm_proxy_deployment_keeps_the_openai_organization() {
     assert_eq!(deployment.organization.as_deref(), Some("org-env"));
 }
 
+// The module key comes from one GlobalCredentials::from over the config, ahead of the provider's environment variable.
+#[rstest]
+#[case::lemonade(
+    "  lemonade_key: cfg-key\n",
+    "      model: lemonade/lm\n",
+    "LEMONADE_API_KEY",
+    "cfg-key"
+)]
+#[case::xai(
+    "  xai_key: cfg-key\n",
+    "      model: xai/lm\n",
+    "XAI_API_KEY",
+    "cfg-key"
+)]
+#[case::inception(
+    "  inception_key: cfg-key\n",
+    "      model: inception/lm\n",
+    "INCEPTION_API_KEY",
+    "cfg-key"
+)]
+#[case::lemonade_own_base(
+    "  lemonade_key: cfg-key\n",
+    "      model: lemonade/lm\n      api_base: http://lemonade.example/api/v1\n",
+    "LEMONADE_API_KEY",
+    "lemonade"
+)]
+fn module_key_beats_env_key(
+    #[case] settings: &str,
+    #[case] params: &str,
+    #[case] env_var: &str,
+    #[case] expected: &str,
+) {
+    let yaml = format!(
+        "litellm_settings:\n{settings}model_list:\n  - model_name: g\n    litellm_params:\n{params}"
+    );
+    let environment = BTreeMap::from([(env_var.to_owned(), String::from("env-key"))]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&yaml)
+    .expect("config");
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).expect("executor");
+    let deployment = chat.deployments.first().expect("the deployment");
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some(expected)
+    );
+}
+
 #[rstest]
 #[case::aleph_alpha_prefix_without_api_key(
     "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: https://api.aleph-alpha.com/complete\n",
