@@ -209,6 +209,19 @@ fn summary_resolves_without_a_context() {
 }
 
 #[test]
+fn summary_condition_is_null_for_an_absent_or_empty_model() {
+    let mut bare = policy(&[]);
+    bare.condition = Some(PolicyCondition { model: None });
+    let policies = policy_map(vec![("bare", bare), ("plain", policy(&["pii"]))]);
+    let summary = get_policies_summary(&registry(policies), &AttachmentRegistry::default());
+    assert_eq!(
+        summary.policies["bare"].condition,
+        Some(JsonObject::from([("model".to_owned(), JsonValue::Null)]))
+    );
+    assert_eq!(summary.policies["plain"].condition, None);
+}
+
+#[test]
 fn resolve_context_without_matches_answers_empty_lists() {
     let response = resolve_context(
         &context(Some("team-a"), None),
