@@ -13,7 +13,7 @@ pub fn parse_variations_response(
         canonical_by_lower.insert(competitor.to_lowercase(), competitor.clone());
     }
     let mut variations: IndexMap<String, Vec<String>> = IndexMap::new();
-    for line in raw.trim().split('\n') {
+    for line in raw.lines() {
         let Some((name, listed)) = line.split_once(':') else {
             continue;
         };

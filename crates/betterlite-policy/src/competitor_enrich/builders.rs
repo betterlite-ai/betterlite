@@ -26,7 +26,7 @@ pub struct BlockedWordSets {
     pub comparisons: Vec<BlockedWord>,
 }
 
-fn blocked_word(keyword: String, description: String) -> BlockedWord {
+const fn blocked_word(keyword: String, description: String) -> BlockedWord {
     BlockedWord {
         keyword,
         action: BlockedAction::Block,

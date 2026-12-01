@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::slice;
+
 use indexmap::IndexMap;
 use rstest::rstest;
 
@@ -56,8 +58,11 @@ fn clean_drops_a_line_of_one_character() {
 
 #[test]
 fn clean_counts_characters_and_not_bytes() {
-    assert_eq!(clean_competitor_line("é"), None);
-    assert_eq!(clean_competitor_line("éé"), Some(String::from("éé")));
+    assert_eq!(clean_competitor_line("\u{e9}"), None);
+    assert_eq!(
+        clean_competitor_line("\u{e9}\u{e9}"),
+        Some(String::from("\u{e9}\u{e9}"))
+    );
 }
 
 #[test]
@@ -175,9 +180,13 @@ fn definitions_leave_a_named_guardrail_without_params_untouched() {
     let competitors = names(&["Acme"]);
     let source: TemplateRecord =
         serde_json::from_str(r#"{"guardrail_name":"competitor-name-blocker"}"#).unwrap();
-    let built =
-        build_guardrail_definitions(&[source.clone()], &competitors, "Brand", &IndexMap::new())
-            .unwrap();
+    let built = build_guardrail_definitions(
+        slice::from_ref(&source),
+        &competitors,
+        "Brand",
+        &IndexMap::new(),
+    )
+    .unwrap();
     assert_eq!(built[0], source);
 }
 
@@ -220,12 +229,12 @@ fn settings_reject_a_value_that_is_not_a_number() {
             value: String::from("many"),
         }
     );
-    let error = CompetitorSettings::from_vars(|name| {
+    let temperature_error = CompetitorSettings::from_vars(|name| {
         (name == TEMPERATURE_VARIABLE).then_some(String::from("hot"))
     })
     .unwrap_err();
     assert_eq!(
-        error,
+        temperature_error,
         CompetitorSettingsError::NotANumber {
             variable: TEMPERATURE_VARIABLE,
             value: String::from("hot"),

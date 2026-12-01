@@ -40,7 +40,7 @@ impl CompetitorSettings {
                 .parse()
                 .map_err(|_error| CompetitorSettingsError::NotANumber {
                     variable: MAX_COMPETITOR_NAMES_VARIABLE,
-                    value: text.to_owned(),
+                    value: text.clone(),
                 })?,
             None => defaults.max_competitor_names,
         };
@@ -49,7 +49,7 @@ impl CompetitorSettings {
                 .parse()
                 .map_err(|_error| CompetitorSettingsError::NotANumber {
                     variable: TEMPERATURE_VARIABLE,
-                    value: text.to_owned(),
+                    value: text.clone(),
                 })?,
             None => defaults.temperature,
         };
