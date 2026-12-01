@@ -71,11 +71,9 @@ where
             Err(response) => return *response,
         };
     // access is checked on the path store id before any managed-id resolution reads it
-    let store = match state
-        .files
-        .store_access(request.vector_store_id, request.caller.auth)
-        .await
-    {
+    let store_id = request.vector_store_id;
+    let auth = request.caller.auth;
+    let store = match state.files.store_access(store_id, auth).await {
         Ok(found) => found,
         Err(error) => return detail_response(error.status(), &error.detail()),
     };
@@ -93,17 +91,16 @@ where
     if apply_store_overlay(&mut data, request.vector_store_id, &deps).is_err() {
         return internal_error();
     }
-    let provider = match provider_and_index_permissions(
+    match provider_and_index_permissions(
         &data,
         request.vector_store_id,
         &facts,
         request.caller,
         state.files.tables.as_ref(),
     ) {
-        Ok(provider) => provider,
+        Ok(provider) => insert_provider(&mut data, provider),
         Err(error) => return endpoint_access_response(&error),
     };
-    insert_provider(&mut data, provider);
     let processing = state.files.processing.as_ref();
     run_processor(processing, &state.files.settings, &request, &data, original).await
 }
