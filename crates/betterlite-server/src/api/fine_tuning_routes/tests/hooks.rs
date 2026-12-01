@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 
 use super::support::{
     CREATE, Hooks, OPENAI_CONFIG, PreCallFake, Sdk, Setup, VERSION, assert_envelope, call, call_as,
@@ -162,6 +163,27 @@ async fn assert_pre_call_failures_are_reported() {
     assert_eq!(
         proxy_hooks.failures()[0].error,
         "proxy the pre-call refused invalid_request_error null 400"
+    );
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: JsonValue::String(String::from("slow down")),
+        headers: None,
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .expect("a string detail needs no header");
+    let limited_hooks = assert_pre_call_failure(
+        PreCallFailure::RateLimited(Box::new(limited)),
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limit_error",
+        "429",
+        "slow down",
+    )
+    .await;
+    assert_eq!(
+        limited_hooks.failures()[0].error,
+        "proxy slow down rate_limit_error null 429"
     );
 }
 

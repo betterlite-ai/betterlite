@@ -8,6 +8,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
@@ -342,6 +343,43 @@ async fn pre_call_proxy_failure_maps_through_the_converter() {
     assert_eq!(calls[0].version.as_deref(), Some(VERSION));
     assert!(calls[0].model.is_none());
     assert!(!calls[0].skip_guardrails);
+}
+
+#[tokio::test]
+async fn pre_call_rate_limited_failure_becomes_the_429_envelope() {
+    let sdk = cancelled();
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: JsonValue::String(String::from("slow down")),
+        headers: None,
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .expect("a string detail needs no header");
+    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::RateLimited(Box::new(
+        limited,
+    ))));
+    let hooks = Arc::new(Hooks::default());
+    let fixture = state(
+        Setup::new(Arc::clone(&sdk))
+            .with_pre_call(Arc::clone(&pre_call))
+            .with_hooks(Arc::clone(&hooks)),
+    );
+    let reply = call(
+        &fixture,
+        "/v1/fine_tuning/jobs/ft_a/cancel",
+        "{}",
+        &caller(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(text(&reply.body, "/error/message"), "slow down");
+    assert_eq!(text(&reply.body, "/error/type"), "rate_limit_error");
+    null_at(&reply, "/error/param");
+    assert_eq!(text(&reply.body, "/error/code"), "429");
+    assert!(sdk.calls().is_empty());
+    assert_eq!(hooks.failures().len(), 1);
 }
 
 #[tokio::test]
