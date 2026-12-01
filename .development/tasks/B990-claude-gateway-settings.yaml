@@ -75,6 +75,11 @@ description: >-
   B1100 registers routes/claude_gateway_settings.rs as a stub, so fill only crates/betterlite-server/src/routes/claude_gateway_settings.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+  - "crates/betterlite-server/src/auth/route_match.rs"
+  - "crates/betterlite-auth/src/route_match/classifier.rs"
+  - "crates/betterlite-auth/src/management_routes.rs"
+  - "crates/betterlite-auth/src/inference_routes/tests.rs"
+  - "crates/betterlite-auth/src/auxiliary_routes/self_managed.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/claude_gateway_settings.rs
   - crates/betterlite-server/src/api/claude_gateway_settings/**
