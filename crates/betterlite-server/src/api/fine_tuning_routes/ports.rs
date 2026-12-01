@@ -202,16 +202,12 @@ pub fn list_call(
 fn read_fields(data: &JsonMap) -> JsonMap {
     let mut fields = JsonMap::new();
     for (key, value) in data {
-        if READ_FIELDS.contains(&key.as_str()) {
+        if READ_FIELDS.contains(&key.as_str()) || READ_PARAMS.contains(&key.as_str()) {
             fields.insert(key.clone(), value.clone());
         }
     }
     if let Some(provider) = data.get("custom_llm_provider") {
         fields.insert(String::from("provider"), provider.clone());
-    }
-    let params = params_map(data, &READ_PARAMS);
-    if !params.is_empty() {
-        fields.insert(String::from("params"), JsonValue::Object(params));
     }
     fields
 }
