@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -65,6 +66,7 @@ fn echo_mock(
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     })
 }
 

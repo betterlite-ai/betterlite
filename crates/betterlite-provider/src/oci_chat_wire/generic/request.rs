@@ -137,7 +137,7 @@ fn tool_call_message(tool_calls: &[ToolCall]) -> Result<OciMessage, OciError> {
         adapted.push(OciToolCall {
             id: Some(tool_call.id.clone()),
             kind: OciFunctionType::Function,
-            name: tool_call.function.name.clone(),
+            name: tool_call.function.name.clone().unwrap_or_default(),
             arguments: tool_call.function.arguments.clone(),
         });
     }

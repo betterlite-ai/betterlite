@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -92,6 +93,7 @@ pub(super) fn response_from_wire(
             }),
         system_fingerprint: wire.system_fingerprint,
         service_tier: wire.service_tier,
+        extra: IndexMap::new(),
     })
 }
 

@@ -146,3 +146,15 @@ fn maps_betterlite_errors_to_litellm_codes(
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("built-in patterns compile");
     assert_eq!(error.failure(&redactor), expected(status, error_type, None));
 }
+
+#[test]
+fn an_unknown_provider_is_a_bad_request() {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("built-in patterns compile");
+    let error = ChatError::UnknownProvider {
+        provider: String::from("voyage"),
+    };
+    assert_eq!(
+        error.failure(&redactor),
+        expected(400, "invalid_request_error", None)
+    );
+}

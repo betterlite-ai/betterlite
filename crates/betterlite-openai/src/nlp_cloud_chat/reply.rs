@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::str;
 
@@ -89,6 +90,7 @@ fn chat_response(input: ReplyInput<'_>, generated_text: &str, usage: ChatUsage) 
         usage,
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 

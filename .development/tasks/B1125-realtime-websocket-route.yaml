@@ -57,8 +57,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/realtime_websocket_route.rs
   - crates/betterlite-server/src/api/realtime_websocket_route/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/realtime_websocket.rs
   - crates/betterlite-server/src/routes/realtime_websocket/**
   - crates/betterlite-core/Cargo.toml

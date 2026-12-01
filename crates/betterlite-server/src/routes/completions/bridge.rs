@@ -133,8 +133,10 @@ async fn streamed_answer(
     control: ControlOptions,
     runtimes: Runtimes<'_>,
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-    let provider = Provider::from_deployment(&call.deployment, runtimes.azure);
-    if !matches!(provider, Ok(Provider::Anthropic(_) | Provider::Regional(_))) {
+    if !matches!(
+        Provider::from_deployment(&call.deployment, runtimes.azure),
+        Ok(Provider::Anthropic(_) | Provider::Regional(_) | Provider::EmbeddingRerank(_))
+    ) {
         return streaming::streamed(calls, call, chat, control).await;
     }
     let executor = &calls.state.executor;
@@ -149,11 +151,8 @@ async fn streamed_answer(
     let (result, headers) = answered.map_err(|error| chat_call_failure(error, calls))?;
     // a MiniMax or compatible arm answers the provider's own OpenAI stream, read by the route's shared path
     if let OperationResult::Stream(stream) = result {
-        let usage = call
-            .request
-            .stream_options
-            .as_ref()
-            .is_some_and(|chosen| chosen.include_usage);
+        let options = call.request.stream_options.as_ref();
+        let usage = options.is_some_and(|flag| flag.include_usage);
         return Ok(chat_stream_answer(
             *stream,
             call.request.model.as_deref(),

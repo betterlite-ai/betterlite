@@ -34,7 +34,7 @@ pub fn prepare(
         request,
         non_default: &non_default,
     };
-    let call = match config {
+    let mut call = match config {
         EmbeddingConfig::Cohere => cohere(&leaf)?,
         EmbeddingConfig::Voyage
         | EmbeddingConfig::VoyageContextual
@@ -42,6 +42,8 @@ pub fn prepare(
         EmbeddingConfig::JinaAi => host::prepare(host::Kind::Jina, &leaf)?,
         EmbeddingConfig::Infinity => host::prepare(host::Kind::Infinity, &leaf)?,
     };
+    // _override_openai_response_model names the embedding answer after the model the client asked for
+    call.client_model.clone_from(&request.model);
     Ok(EmbeddingRerankPrepared(call))
 }
 
@@ -108,7 +110,7 @@ fn voyage(leaf: &Leaf<'_, '_>) -> Result<Call, FamilyError> {
     let endpoint = voyage_embedding::endpoint(leaf.common.api_base, variant);
     call(
         leaf.common,
-        ("voyage", &endpoint),
+        ("voyage", endpoint.as_str()),
         &headers,
         &body,
         Decode::VoyageEmbedding(variant),
