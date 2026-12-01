@@ -87,7 +87,7 @@ impl TypedValue {
 // get_api_key: x-litellm-api-key even empty, nonempty Authorization, the raw provider headers, a generateContent query key, then the last matching pass-through declaration.
 #[must_use]
 pub fn get_api_key(input: &CredentialInput<'_>) -> CredentialHeaders {
-    let mut api_key = input
+    let api_key = input
         .headers
         .get(AUTHORIZATION)
         .map(|value| SecretString::from(value.as_str()));
@@ -108,14 +108,15 @@ pub fn get_api_key(input: &CredentialInput<'_>) -> CredentialHeaders {
             passed_in_key: Some(secret),
         };
     }
-    let mut passed_in_key = None;
     if let Some(value) = pass_through_key(input) {
-        api_key = Some(value.clone());
-        passed_in_key = Some(value);
+        return CredentialHeaders {
+            api_key: Some(value.clone()),
+            passed_in_key: Some(value),
+        };
     }
     CredentialHeaders {
         api_key,
-        passed_in_key,
+        passed_in_key: None,
     }
 }
 
@@ -196,9 +197,9 @@ pub fn custom_key_header(headers: &BTreeMap<String, String>, name: &str) -> Secr
 pub fn check_pass_through(
     input: &CredentialInput<'_>,
     mut api_key: Option<SecretString>,
-    container: HeaderContainer<'_>,
+    container: &HeaderContainer<'_>,
 ) -> Result<CheckedCredential, CredentialError> {
-    if let Some(value) = mapped_prefix_key(input, &container) {
+    if let Some(value) = mapped_prefix_key(input, container) {
         api_key = Some(value);
     }
     let Some(endpoints) = input.pass_through_endpoints else {
@@ -212,18 +213,16 @@ pub fn check_pass_through(
             return Ok(CheckedCredential::Disabled);
         }
         if endpoint.custom_auth_parser.as_deref() == Some("langfuse") {
-            let Some(selected) = api_key.as_ref() else {
-                return Err(CredentialError::LangfuseMissing);
+            api_key = Some(langfuse_key(api_key.as_ref())?);
+        } else {
+            // the source reads a dict request's headers exactly; a Starlette Headers object never takes this branch
+            let Some(headers) = endpoint.headers.as_ref() else {
+                continue;
             };
-            api_key = Some(SecretString::from(langfuse_public_key(
-                selected.expose_secret(),
-            )?));
-        } else if let Some(headers) = endpoint.headers.as_ref() {
             let header_name = headers
                 .get(LITELLM_USER_API_KEY_HEADER)
                 .map_or("", String::as_str);
-            // the source reads a dict request's headers exactly; a Starlette Headers object never takes this branch
-            if let HeaderContainer::Dict(values) = &container
+            if let HeaderContainer::Dict(values) = container
                 && let Some(value) = values.get(header_name)
             {
                 api_key = Some(SecretString::from(value.as_str().to_owned()));
@@ -231,6 +230,16 @@ pub fn check_pass_through(
         }
     }
     Ok(CheckedCredential::Key(api_key))
+}
+
+// langfuse reads the public key from the Basic credential's user name; a missing credential is the source's error.
+fn langfuse_key(api_key: Option<&SecretString>) -> Result<SecretString, CredentialError> {
+    let Some(selected) = api_key else {
+        return Err(CredentialError::LangfuseMissing);
+    };
+    Ok(SecretString::from(langfuse_public_key(
+        selected.expose_secret(),
+    )?))
 }
 
 // A mapped pass-through prefix reads the one request header of that name, even empty.
@@ -263,7 +272,7 @@ pub fn select(input: &CredentialInput<'_>) -> Result<Selection, CredentialError>
     match check_pass_through(
         input,
         selected.api_key,
-        HeaderContainer::Headers(input.headers),
+        &HeaderContainer::Headers(input.headers),
     )? {
         CheckedCredential::Disabled => Ok(Selection::Disabled),
         CheckedCredential::Key(key) => Ok(Selection::Credential(key)),
@@ -274,8 +283,7 @@ impl<'input> HeaderContainer<'input> {
     // the map behind Headers already holds lowercased names; a dict keeps whatever names it was given
     fn get(&self, name: &str) -> Option<&'input str> {
         match self {
-            Self::Headers(values) => values.get(name).map(String::as_str),
-            Self::Dict(values) => values.get(name).map(String::as_str),
+            Self::Headers(values) | Self::Dict(values) => values.get(name).map(String::as_str),
         }
     }
 }

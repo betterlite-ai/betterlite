@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::auth_headers::credential;
 
-pub const MAX_CREDENTIAL_BYTES: usize = 1_048_576;
+pub const MAX_CREDENTIAL_BYTES: usize = 0x0010_0000;
 
 // The credential document the service writes and reads back through the one bounded decoder.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -17,6 +17,18 @@ fn padded(padding: usize) -> BTreeMap<String, String> {
     BTreeMap::from([(String::from("x-pad"), "a".repeat(padding))])
 }
 
+fn document_with(route: &str, headers: BTreeMap<String, String>) -> TypedValue {
+    TypedValue {
+        route: String::from(route),
+        headers,
+        query_key: None,
+        custom_key_header_name: None,
+        pass_through_endpoints: None,
+        server_root_path: String::new(),
+        metrics_required: true,
+    }
+}
+
 #[test]
 fn a_typed_document_defaults_to_metrics_required() {
     let document = decode_auth_headers(br#"{"route": "/v1/chat/completions"}"#).unwrap();
@@ -91,24 +103,15 @@ fn the_round_trip_keeps_every_selection_field() {
 
 #[test]
 fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso() {
-    let base = TypedValue {
-        route: String::from("/v1/chat/completions"),
-        headers: BTreeMap::new(),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: None,
-        server_root_path: String::new(),
-        metrics_required: true,
-    };
-    let mut fitted = base;
-    fitted.headers = padded(0_usize);
-    let padding = MAX_CREDENTIAL_BYTES - wire_bytes(&fitted).len();
-    fitted.headers = padded(padding);
-    let encoded = wire_bytes(&fitted);
+    let mut document = document_with("/v1/chat/completions", BTreeMap::new());
+    document.headers = padded(0_usize);
+    let padding = MAX_CREDENTIAL_BYTES - wire_bytes(&document).len();
+    document.headers = padded(padding);
+    let encoded = wire_bytes(&document);
     assert_eq!(encoded.len(), MAX_CREDENTIAL_BYTES);
-    assert_eq!(decode_auth_headers(&encoded).unwrap(), fitted);
+    assert_eq!(decode_auth_headers(&encoded).unwrap(), document);
 
-    let mut oversized = fitted;
+    let mut oversized = document;
     oversized.headers = padded(padding + 1_usize);
     let rejected = decode_auth_headers(&wire_bytes(&oversized));
     assert!(matches!(
@@ -123,15 +126,7 @@ fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso
         decode_auth_headers(nested.as_bytes()),
         Err(DecodeError::Json(_))
     ));
-    let document = TypedValue {
-        route: String::from("/a"),
-        headers: BTreeMap::from([(String::from("x-deep"), nested)]),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: None,
-        server_root_path: String::new(),
-        metrics_required: true,
-    };
+    let document = document_with("/a", BTreeMap::from([(String::from("x-deep"), nested)]));
     let text = decode_auth_headers(&wire_bytes(&document))
         .expect("a header is a string, not a nested document");
     assert_eq!(text.route, "/a");
@@ -141,15 +136,10 @@ fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso
 fn credential_size_limit_rejects_without_echo() {
     let secret = "SECRET-CREDENTIAL";
     let credential = format!("Bearer {secret}{}", "x".repeat(MAX_CREDENTIAL_BYTES));
-    let document = TypedValue {
-        route: String::from("/v1/chat/completions"),
-        headers: BTreeMap::from([(String::from("authorization"), credential)]),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: None,
-        server_root_path: String::new(),
-        metrics_required: true,
-    };
+    let document = document_with(
+        "/v1/chat/completions",
+        BTreeMap::from([(String::from("authorization"), credential)]),
+    );
     let encoded = wire_bytes(&document);
     assert!(encoded.len() > MAX_CREDENTIAL_BYTES);
 

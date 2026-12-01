@@ -34,13 +34,14 @@ fn decode_loose_base64(raw: &[u8]) -> Result<Vec<u8>, CredentialError> {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/'
         )
     };
-    let trailing_padding = raw.iter().rposition(is_symbol).map_or(0_usize, |index| {
-        raw.get(index..)
-            .unwrap_or_default()
-            .iter()
-            .filter(|byte| **byte == b'=')
-            .count()
-    });
+    let mut trailing_padding = 0_usize;
+    if let Some(index) = raw.iter().rposition(is_symbol) {
+        for byte in raw.get(index..).unwrap_or_default() {
+            if *byte == b'=' {
+                trailing_padding += 1_usize;
+            }
+        }
+    }
     let mut symbols: Vec<u8> = raw.iter().copied().filter(is_symbol).collect();
     let remainder = symbols.len() & 3_usize;
     if remainder == 1_usize {
