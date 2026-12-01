@@ -74,10 +74,10 @@ fn etag_response(status: StatusCode, etag: &str, body: Option<String>) -> Respon
     let Ok(value) = HeaderValue::from_str(etag) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let mut response = match body {
-        Some(text) => ([(CONTENT_TYPE, "application/json")], text).into_response(),
-        None => StatusCode::OK.into_response(),
-    };
+    let mut response = body.map_or_else(
+        || StatusCode::OK.into_response(),
+        |text| ([(CONTENT_TYPE, "application/json")], text).into_response(),
+    );
     *response.status_mut() = status;
     response.headers_mut().insert(ETAG, value);
     response
@@ -89,5 +89,5 @@ fn disabled_response(error: &ClaudeGatewayPolicyError) -> Response {
         detail,
     } = error;
     let status = StatusCode::from_u16(*status_code).unwrap_or(StatusCode::NOT_FOUND);
-    (status, Json(DisabledBody { detail: *detail })).into_response()
+    (status, Json(DisabledBody { detail })).into_response()
 }

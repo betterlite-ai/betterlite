@@ -8,6 +8,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::claude_gateway_policy::ClaudeGatewayPolicyInput;
 use rstest::rstest;
@@ -66,7 +67,7 @@ impl Reply {
     }
 }
 
-fn load_config(config_text: &str) -> betterlite_config::types::Config {
+fn load_config(config_text: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -103,13 +104,13 @@ async fn send(
         .await
         .expect("the router answers");
     let status = response.status();
-    let headers = response.headers().clone();
+    let response_headers = response.headers().clone();
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body");
     Reply {
         status,
-        headers,
+        headers: response_headers,
         text: String::from_utf8(bytes.to_vec()).expect("the response is UTF-8"),
     }
 }
