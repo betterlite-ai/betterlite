@@ -1,14 +1,14 @@
-mod failure;
-mod handlers;
+pub(crate) mod failure;
+pub(crate) mod handlers;
 mod headers;
 mod list_flow;
 pub mod processing;
 mod read_flow;
 mod read_handler;
 pub mod state;
-mod support;
+pub(crate) mod support;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
