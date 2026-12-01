@@ -1,0 +1,28 @@
+name: messages-token-count-internal-error
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_claude_code_gateway: true
+  model_list:
+    - model_name: local-gpt
+      litellm_params:
+        model: vllm/gpt-4o
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/messages/count_tokens
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: local-gpt
+    messages:
+      - {role: assistant, tool_calls: nope}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail/error, why: the exception text of a failed local token count is each implementation's own wording, while the 500 status and the FastAPI detail.error envelope are the contract}
