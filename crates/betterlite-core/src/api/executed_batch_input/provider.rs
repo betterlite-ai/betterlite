@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::api::model_credentials::CredentialSource;
 
@@ -131,10 +131,7 @@ pub async fn executed_provider_for(
 ) -> Option<&'static str> {
     let provider = executed_provider_of(credentials, context)?;
     let upstream = upstream_of(credentials, provider, context)?;
-    let api_key = upstream
-        .api_key
-        .as_ref()
-        .map(|key| key.expose_secret().as_str());
+    let api_key = upstream.api_key.as_ref().map(ExposeSecret::expose_secret);
     let lacks_files_api = probe.lacks_files_api(&upstream.api_base, api_key).await;
     lacks_files_api.then_some(provider)
 }
