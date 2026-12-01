@@ -1,4 +1,4 @@
-use std::error::Error as _;
+use std::error::Error;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -13,6 +13,8 @@ use super::routes::Caller;
 use super::{
     CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, Shared, caller_context,
 };
+
+const MAX_CHAIN_LINKS: usize = 32;
 
 pub(super) async fn create_policy<Client, Guardrails, Database, Router>(
     State(state): Shared<Client, Guardrails, Database, Router>,
@@ -41,8 +43,11 @@ where
         Err(error) => {
             let failure = logged("Error creating policy", PolicyCrudError::Policy(error));
             // the driver's Display is "db error"; the constraint text is in its source chain
-            let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&failure);
-            while let Some(current) = source {
+            let mut source: Option<&(dyn Error + 'static)> = Some(&failure);
+            for _ in 0..MAX_CHAIN_LINKS {
+                let Some(current) = source else {
+                    break;
+                };
                 if current
                     .to_string()
                     .to_lowercase()
