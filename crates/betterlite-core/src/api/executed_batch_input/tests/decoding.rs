@@ -36,6 +36,31 @@ fn a_row_must_match_the_declared_schema(#[case] raw: &str) {
 }
 
 #[test]
+fn a_malformed_row_names_the_field() {
+    let missing_url = decode_executed_batch_input(
+        br#"{"custom_id":"a","method":"POST","body":{}}"#,
+        &ApiLimits::default(),
+    )
+    .expect_err("the row has no url");
+    let DecodeError::Invalid { reason } = missing_url else {
+        panic!("a schema failure is not a byte limit");
+    };
+    assert!(reason.contains("url"), "{reason}");
+    let mistyped = decode_executed_batch_input(
+        br#"{"custom_id":5,"method":"POST","url":"/v1/chat/completions","body":{}}"#,
+        &ApiLimits::default(),
+    )
+    .expect_err("the custom id is a number");
+    let DecodeError::Invalid {
+        reason: mistyped_reason,
+    } = mistyped
+    else {
+        panic!("a schema failure is not a byte limit");
+    };
+    assert!(mistyped_reason.contains("custom_id"), "{mistyped_reason}");
+}
+
+#[test]
 fn a_carriage_return_counts_once() {
     let content = format!(
         "{}\r\n{}",
@@ -138,6 +163,10 @@ fn the_default_parser_admits_every_body() {
 )]
 #[case::a_truthy_stream(
     r#"{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","stream":true}}"#,
+    false
+)]
+#[case::a_truthy_object(
+    r#"{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","stream":{"include_usage":true}}}"#,
     false
 )]
 #[case::a_streaming_string(
