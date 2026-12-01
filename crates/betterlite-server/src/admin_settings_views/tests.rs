@@ -11,7 +11,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use self::support::{
-    Harness, default_args, entries, field, harness, harness_with_store_row,
+    Harness, default_args, entries, find, harness, harness_with_store_row,
     harness_without_database, json, key_caller, key_with, master, parsed, platform_admin,
     platform_viewer, send,
 };
@@ -98,7 +98,7 @@ async fn oneshot_model_settings_gives_the_databricks_field_list() {
     assert_eq!(status, StatusCode::OK);
     let providers = entries(&body);
     assert_eq!(
-        field(&providers, "databricks")["fields"],
+        find(&providers, "name", "databricks")["fields"],
         json!([
             {
                 "field_name": "api_key",
@@ -123,7 +123,7 @@ async fn oneshot_model_settings_gives_the_ollama_field_list() {
     assert_eq!(status, StatusCode::OK);
     let providers = entries(&body);
     assert_eq!(
-        field(&providers, "ollama")["fields"],
+        find(&providers, "name", "ollama")["fields"],
         json!([
             {
                 "field_name": "base_url",
@@ -142,7 +142,7 @@ async fn oneshot_model_settings_gives_the_azure_ai_field_list() {
     assert_eq!(status, StatusCode::OK);
     let providers = entries(&body);
     assert_eq!(
-        field(&providers, "azure_ai")["fields"],
+        find(&providers, "name", "azure_ai")["fields"],
         json!([
             {
                 "field_name": "api_key",
@@ -166,7 +166,7 @@ async fn oneshot_model_settings_gives_openai_an_empty_field_list() {
     let (status, body) = send(&harness, Some(master()), "/model/settings").await;
     assert_eq!(status, StatusCode::OK);
     let providers = entries(&body);
-    assert_eq!(field(&providers, "openai")["fields"], json!([]));
+    assert_eq!(find(&providers, "name", "openai")["fields"], json!([]));
 }
 
 #[tokio::test]
@@ -295,7 +295,7 @@ async fn oneshot_alerting_settings_reports_the_slack_alerting_field() {
     let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
-    let slack = field(&listed, "slack_alerting");
+    let slack = find(&listed, "field_name", "slack_alerting");
     assert_eq!(slack["field_type"], json!("Boolean"));
     assert_eq!(
         slack["field_description"],
@@ -321,7 +321,7 @@ async fn oneshot_alerting_settings_reports_the_integer_args_value_source_and_def
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
 
-    let daily = field(&listed, "daily_report_frequency");
+    let daily = find(&listed, "field_name", "daily_report_frequency");
     assert_eq!(daily["field_type"], json!("Integer"));
     assert_eq!(daily["field_value"], json!(43200));
     assert_eq!(daily["stored_in_db"], json!(false));
@@ -329,20 +329,20 @@ async fn oneshot_alerting_settings_reports_the_integer_args_value_source_and_def
     assert_eq!(daily["source"], json!("default"));
     assert_eq!(daily["premium_field"], json!(false));
 
-    let report = field(&listed, "report_check_interval");
+    let report = find(&listed, "field_name", "report_check_interval");
     assert_eq!(report["field_type"], json!("Integer"));
     assert_eq!(report["field_value"], json!(77));
     assert_eq!(report["stored_in_db"], json!(true));
     assert_eq!(report["field_default_value"], json!(300));
     assert_eq!(report["source"], json!("config"));
 
-    let budget = field(&listed, "budget_alert_ttl");
+    let budget = find(&listed, "field_name", "budget_alert_ttl");
     assert_eq!(budget["field_value"], json!(999));
     assert_eq!(budget["field_default_value"], json!(86400));
     assert_eq!(budget["stored_in_db"], json!(true));
     assert_eq!(budget["source"], json!("default"));
 
-    let outage = field(&listed, "outage_alert_ttl");
+    let outage = find(&listed, "field_name", "outage_alert_ttl");
     assert_eq!(outage["field_value"], json!(60));
     assert_eq!(outage["stored_in_db"], json!(false));
     assert_eq!(outage["source"], json!("default"));
@@ -355,12 +355,12 @@ async fn oneshot_alerting_settings_reports_the_float_args_and_their_defaults() {
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
 
-    let region = field(&listed, "region_outage_alert_ttl");
+    let region = find(&listed, "field_name", "region_outage_alert_ttl");
     assert_eq!(region["field_type"], json!("Integer"));
     assert_eq!(region["premium_field"], json!(true));
     assert_eq!(region["source"], json!("default"));
 
-    let major = field(&listed, "major_outage_alert_threshold");
+    let major = find(&listed, "field_name", "major_outage_alert_threshold");
     assert_eq!(
         major["field_description"],
         json!(
@@ -369,12 +369,12 @@ async fn oneshot_alerting_settings_reports_the_float_args_and_their_defaults() {
     );
     assert_eq!(major["field_default_value"], json!(10));
 
-    let multiplier = field(&listed, "spend_anomaly_multiplier");
+    let multiplier = find(&listed, "field_name", "spend_anomaly_multiplier");
     assert_eq!(multiplier["field_type"], json!("Float"));
     assert_eq!(multiplier["field_value"], json!(2.5));
     assert_eq!(multiplier["field_default_value"], json!(3.0));
 
-    let minor = field(&listed, "minor_outage_alert_threshold");
+    let minor = find(&listed, "field_name", "minor_outage_alert_threshold");
     assert_eq!(minor["field_value"], json!(5));
     assert_eq!(minor["premium_field"], json!(false));
 }
@@ -386,7 +386,7 @@ async fn oneshot_alerting_settings_reports_the_unset_spend_thresholds_as_unset()
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
 
-    let daily_spend = field(&listed, "daily_spend_per_user_threshold");
+    let daily_spend = find(&listed, "field_name", "daily_spend_per_user_threshold");
     assert_eq!(daily_spend["field_type"], json!("Float"));
     assert_eq!(daily_spend["field_value"], json!(null));
     assert_eq!(daily_spend["field_default_value"], json!(null));
@@ -394,7 +394,7 @@ async fn oneshot_alerting_settings_reports_the_unset_spend_thresholds_as_unset()
     assert_eq!(daily_spend["source"], json!("unset"));
 
     assert_eq!(
-        field(&listed, "monthly_spend_per_user_threshold")["source"],
+        find(&listed, "field_name", "monthly_spend_per_user_threshold")["source"],
         json!("unset")
     );
 }
@@ -424,7 +424,7 @@ async fn oneshot_alerting_settings_reports_every_allowed_arg_with_its_table_row(
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
     let (name, field_type, description, value, default, stored, source, premium) = expected;
-    let arg = field(&listed, name);
+    let arg = find(&listed, "field_name", name);
     assert_eq!(arg["field_type"], JsonValue::from(field_type));
     assert_eq!(arg["field_description"], JsonValue::from(description));
     assert_eq!(arg["field_value"].to_string(), value);
@@ -443,18 +443,18 @@ async fn oneshot_alerting_settings_reads_the_row_when_the_file_does_not_own_the_
     let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
-    let slack = field(&listed, "slack_alerting");
+    let slack = find(&listed, "field_name", "slack_alerting");
     assert_eq!(slack["field_value"], json!(false));
     assert_eq!(slack["source"], json!("db"));
     assert_eq!(slack["stored_in_db"], json!(true));
 
-    let report = field(&listed, "report_check_interval");
+    let report = find(&listed, "field_name", "report_check_interval");
     assert_eq!(report["field_value"], json!(300));
     assert_eq!(report["stored_in_db"], json!(true));
     assert_eq!(report["field_default_value"], json!(300));
     assert_eq!(report["source"], json!("db"));
 
-    let budget = field(&listed, "budget_alert_ttl");
+    let budget = find(&listed, "field_name", "budget_alert_ttl");
     assert_eq!(budget["field_value"], json!(86400));
     assert_eq!(budget["stored_in_db"], json!(false));
     assert_eq!(budget["source"], json!("default"));
@@ -469,12 +469,12 @@ async fn oneshot_alerting_settings_prefers_the_file_when_alerting_args_is_not_a_
     let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
-    let slack = field(&listed, "slack_alerting");
+    let slack = find(&listed, "field_name", "slack_alerting");
     assert_eq!(slack["field_value"], json!(false));
     assert_eq!(slack["source"], json!("config"));
     assert_eq!(slack["stored_in_db"], json!(true));
 
-    let report = field(&listed, "report_check_interval");
+    let report = find(&listed, "field_name", "report_check_interval");
     assert_eq!(report["field_value"], json!(300));
     assert_eq!(report["stored_in_db"], json!(true));
     assert_eq!(report["source"], json!("default"));
@@ -489,12 +489,12 @@ async fn oneshot_alerting_settings_answers_a_non_mapping_alerting_args() {
     let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
-    let slack = field(&listed, "slack_alerting");
+    let slack = find(&listed, "field_name", "slack_alerting");
     assert_eq!(slack["field_value"], json!(false));
     assert_eq!(slack["source"], json!("unset"));
     assert_eq!(slack["stored_in_db"], json!(true));
 
-    let report = field(&listed, "report_check_interval");
+    let report = find(&listed, "field_name", "report_check_interval");
     assert_eq!(report["stored_in_db"], json!(false));
     assert_eq!(report["source"], json!("default"));
 }
@@ -507,12 +507,12 @@ async fn oneshot_alerting_settings_answers_a_null_row() {
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
     assert_eq!(listed.len(), 15_usize);
-    let slack = field(&listed, "slack_alerting");
+    let slack = find(&listed, "field_name", "slack_alerting");
     assert_eq!(slack["field_value"], json!(false));
     assert_eq!(slack["source"], json!("unset"));
     assert_eq!(slack["stored_in_db"], json!(false));
 
-    let report = field(&listed, "report_check_interval");
+    let report = find(&listed, "field_name", "report_check_interval");
     assert_eq!(report["source"], json!("default"));
     assert_eq!(report["stored_in_db"], json!(false));
 }
@@ -555,7 +555,7 @@ async fn oneshot_alerting_settings_reads_a_null_alerting_as_not_stored() {
     let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
     assert_eq!(status, StatusCode::OK);
     let listed = entries(&body);
-    let slack = field(&listed, "slack_alerting");
+    let slack = find(&listed, "field_name", "slack_alerting");
     assert_eq!(slack["field_value"], json!(false));
     assert_eq!(slack["stored_in_db"], json!(false));
     assert_eq!(slack["source"], json!("unset"));

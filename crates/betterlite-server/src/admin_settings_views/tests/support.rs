@@ -193,11 +193,12 @@ pub(crate) fn entries(text: &str) -> Vec<JsonValue> {
     serde_json::from_str(text).expect("a JSON list")
 }
 
-pub(crate) fn field<'list>(entries: &'list [JsonValue], name: &str) -> &'list JsonValue {
+// the entry whose key equals name: a provider list keys on name, a field list on field_name
+pub(crate) fn find<'list>(entries: &'list [JsonValue], key: &str, name: &str) -> &'list JsonValue {
     entries
         .iter()
-        .find(|entry| entry["field_name"].as_str() == Some(name))
-        .unwrap_or_else(|| panic!("no field named {name}"))
+        .find(|entry| entry[key].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("no entry with {key} = {name}"))
 }
 
 pub(crate) async fn send(
