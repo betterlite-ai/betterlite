@@ -120,25 +120,32 @@ general_settings:
 #[test]
 fn auth_state_serializes_for_the_credential_document() {
     let enforced = PassThroughEndpoint {
+        path: None,
         auth: PassThroughAuth::Enforced,
-        ..PassThroughEndpoint::default()
+        headers: None,
+        custom_auth_parser: None,
     };
     assert_eq!(
         serde_json::to_string(&enforced).unwrap(),
         r#"{"auth":true}"#
     );
     let disabled = PassThroughEndpoint {
+        path: None,
         auth: PassThroughAuth::Disabled,
-        ..PassThroughEndpoint::default()
+        headers: None,
+        custom_auth_parser: None,
     };
     assert_eq!(
         serde_json::to_string(&disabled).unwrap(),
         r#"{"auth":false}"#
     );
-    assert_eq!(
-        serde_json::to_string(&PassThroughEndpoint::default()).unwrap(),
-        "{}"
-    );
+    let absent = PassThroughEndpoint {
+        path: None,
+        auth: PassThroughAuth::Missing,
+        headers: None,
+        custom_auth_parser: None,
+    };
+    assert_eq!(serde_json::to_string(&absent).unwrap(), "{}");
 }
 
 #[test]
