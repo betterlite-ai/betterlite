@@ -24,7 +24,7 @@ description: >-
   Add booted-proxy HTTP fixtures for POST /v1/chat/completions and /chat/completions with
   vertex_ai/claude-sonnet-4-6, vertex_ai/meta/llama-3.3-70b-instruct-maas, vertex_ai/jamba-1.5-large,
   vertex_ai/gemma/gemma-3-12b-it-1222199011122 and a vertex_ai/openai/123 endpoint. Native
-  POST /v1/messages and /claude_code_gateway/v1/messages use B081 with its gateway flag enabled.
+  POST /v1/messages and /claude_code_gateway/v1/messages use B081's routes and B10246's dispatch with B081's gateway flag enabled.
   Assert captured upstream URL/body/auth, caller header immutability, status/type/param/code and
   response headers, including a failed partner call. Rust unsupported_operation and
   codestral_fim_selection tests cover the dispatch contract separately. Core's

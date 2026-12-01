@@ -2,7 +2,7 @@ id: B8993
 milestone: M6 guardrails
 title: Responses and Anthropic guardrail stream HTTP parity
 status: todo
-depends_on: [B080, B081, B8636, B8632, B8804, B6370, B3246, B3247, B8399, B3771, B8990, B8666, B10169, B7980]
+depends_on: [B080, B10246, B8636, B8632, B8804, B6370, B3246, B3247, B8399, B3771, B8990, B8666, B10169, B7980]
 file: tasks/B8993-native-stream-guardrail-http.yaml
 covers: []
 parent: B104

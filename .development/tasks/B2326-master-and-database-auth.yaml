@@ -2,7 +2,7 @@ id: B2326
 title: Virtual key validation and session expiry, master identity and uncached virtual-key resolution
 description: >-
   Split user_api_key_auth.py builder master_and_database L2078-L2196 into
-  betterlite-auth::master_database_auth, called by B052 after B876 has compared the master credential,
+  betterlite-auth::master_database_auth, called by B052 after its cached-session slot has compared the master credential,
   and implement VirtualKeyValidation (validate_resolved_virtual_key, L2211-L2622; 333 source lines) in
   betterlite-auth::auth_key_validation over a resolved principal, cloning cached rows before
   request-local updates. Composition: master_database_auth accepts typed request, selected credential,

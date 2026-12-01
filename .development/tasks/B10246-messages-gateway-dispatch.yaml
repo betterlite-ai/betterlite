@@ -1,0 +1,136 @@
+id: B10246
+title: The /v1/messages route gets its production dispatch over B1118's entry, B1134's public dispatch and the native and chat ports
+description: >-
+  B081 mounts POST /v1/messages and /claude_code_gateway/v1/messages with B9800's call steps, but its route state hands them `UnbuiltDispatch`, a `MessagesDispatch` that answers every call with status 500 and the text of core's DispatchError::NotBuilt for entry anthropic_messages. Nothing on main can do better: B1134's public dispatch takes a `NativeMessagesPort` (crates/betterlite-core/src/api/messages_native_call/seams.rs L48-L55) whose only implementation is the Python session's, B974's chat bridge takes a `ChatCompletion` port (crates/betterlite-core/src/api/messages_chat_call/seams.rs L94-L107) nobody implements, no production code runs B1118's entry pipeline, and the only selector is B8580's `MessagesHostSelector` for DeepSeek, Tencent, MiniMax and Eden AI, whose steps end before any transport. This task builds the production `MessagesDispatch` and swaps it into B081's route state. Every name stays at 30 characters or fewer.
+
+
+  Module `routes::anthropic_messages::gateway` (crates/betterlite-server/src/routes/anthropic_messages/gateway.rs and gateway/), declared with `pub(crate) mod gateway;` in B081's routes/anthropic_messages.rs, where B081's plan first put this dispatch. It stays a child of the route file so no shared module list changes, and it is pub(crate) because the router's anthropic_messages executor (B6021, assembled by B8631's router_calls) needs the same native port, chat port and selector; when the inference crate splits off (.development/decisions/2026-11-29-server-split.md), the architect moves it with messages_call. `GatewayMessagesDispatch::new(..)` takes its collaborators as typed constructor arguments, including the interceptor slice `Arc<[Arc<dyn MessagesInterceptor>]>`; this task passes an empty slice, and B987 puts the advisor in it from the route state.
+
+
+  The call, `MessagesDispatch::dispatch(data)` (crates/betterlite-server/src/messages_call/outcome.rs L31-L35), in the order litellm.anthropic_messages runs at the pin (pass_through/messages/handler.py anthropic_messages L229-L408, then anthropic_messages_handler L423-L675):
+
+  1. Project the data B9800's call steps hand over (the client body plus what standalone routing writes, messages_call/standalone.rs L149-L190: the deployment's model, api_base, api_key, timeout and litellm_metadata.model_info.id) into B1118's `MessagesEntryRequest` (crates/betterlite-core/src/api/messages_native_execute/entry.rs L10-L30): each named argument from its key, the api_key as a SecretString, client None, and every other key in kwargs in the data's order.
+
+  2. Run B1118's `pipeline::execute` (messages_native_execute/pipeline.rs L60) with `MessagesEntrySeams` (seams.rs L129-L136): the cache hook below, B10247's host as provider_resolution, no pre-request hooks and no search short-circuits (no production impl of either exists on main), the interceptor slice from the constructor and the Redactor. `Returned` goes to rendering. `Dispatch(continuation)` continues.
+
+  3. Build B1134's `MessagesDispatchInput` (crates/betterlite-core/src/api/messages_dispatch/records.rs) from the continuation's MessagesDispatchRequest. MessagesNativeRequest denies unknown fields and skips api_key in serde, so build it field by field, put the kwargs in `forwarded`, and carry the api_key across by hand as the Python session's lend_credentials does (crates/betterlite-python/src/messages/convert.rs L119-L128). CallSettings come from the config sections that load them: messages_dispatch (DEFAULT_MAX_TOKENS), messages_native_call (use_chat_completions_url_for_anthropic_messages) and messages_thinking (reasoning_auto_summary), and drop_params from litellm_settings as the server already reads it.
+
+  4. Run `MessagesPublicDispatch { native: &seams }.dispatch(&input, &port)` (crates/betterlite-core/src/api/messages_dispatch.rs L20-L53) with the native seams and port below, then act on its MessagesNativeCallResult (messages_native_call/records.rs L149-L155): Mock becomes the mock message's JSON; Native is the port's result; Chat runs the chat bridge below; Responses answers the not-built failure for entry anthropic_messages_responses, since the Responses execution on main is core's dispatch::responses stub (crates/betterlite-core/src/dispatch/responses.rs L9-L16) until B080 replaces it; Mcp answers the not-built failure for entry anthropic_messages_mcp until B988 builds the MCP loop. Hand the outcome to `continuation.resume` (messages_native_execute/dispatch.rs L95) so a BaseLLMException is classified as LiteLLM does.
+
+  5. Render. A Response becomes `MessagesOutcome::Message { body, hidden }` with an empty hidden map (standalone routing adds model_id and api_base); a Stream becomes `MessagesOutcome::Stream` whose SharedSource yields the provider's bytes as server-base StreamItem::Bytes (crates/betterlite-server-base/src/stream_chunks.rs L29-L33), and the chat bridge's Anthropic events are encoded with encode_item (crates/betterlite-core/src/api/messages_chat_stream/sse.rs L19) first; None is a failure with the text "the anthropic messages call answered with no response". A failure anywhere goes through B10247's FailureContext (dispatch, execute and call) and becomes `MessagesCallError::Call` with that class's status, message and type, except B972's AnthropicContextManagementError, which becomes `MessagesCallError::Context` with its status and message.
+
+
+  Native seams and port (B982's MessagesNativeCallSeams, seams.rs L63-L70):
+
+  - Selector. `GatewayMessagesConfig` is `Anthropic`, `Host(MessagesHostConfig)` or `Unbuilt(&'static str)`. `GatewaySelector` implements MessagesConfigSelector in LiteLLM's order (utils.py L8937-L9010): provider anthropic gives Anthropic for every model; minimax, deepseek, tencent and edenai ask B8580's select_messages_host (crates/betterlite-core/src/messages_host_binding.rs L32-L53). The arms LiteLLM answers natively but no production port sends yet give `Unbuilt` with the entry name `anthropic_messages_<provider>`, so they fail loudly instead of taking a bridge LiteLLM would not take: bedrock when betterlite-bedrock's named_route (crates/betterlite-bedrock/src/model_routes.rs L214) is ClaudePlatform or Mantle, or is not Converse and the model contains "claude" (bedrock/common_utils.py L1518-L1560); bedrock_mantle, vertex_ai, azure_ai and github_copilot when the lowercased model contains "claude"; and any other provider B1440's messages_api_policy (crates/betterlite-models/src/compatible_api_selection.rs L64) gives a Json policy for. Everything else answers None and goes on to the bridges. B8634's chain replaces the Unbuilt arms as their provider tasks land.
+
+  - Port. `GatewayNativePort` implements `NativeMessagesPort<GatewayMessagesConfig>`. Unbuilt(entry) answers the not-built failure for that entry with status 500 and sends nothing. Anthropic calls B10247's `AnthropicMessagesHost::send`. Host(config) runs B8580's steps (messages_host_binding/steps.rs L59-L203: validate_environment, complete_url, transform_request, then transform_response for a body and the inherited Anthropic SSE relay for a stream, with error_class for a failed status) and sends through the same request helpers B10247 moved, so neither arm writes its own HTTP code. The host is built once from the server state: the outbound client of the chat executor, the anthropic_credentials and anthropic_capability_catalog sections, the bundled catalog the state already loaded, and the process environment snapshot the config loader keeps.
+
+  - The rest: provider resolution is B10247's host; BridgePolicy is a thin impl over B5651's responses_api_bridge_check (crates/betterlite-core/src/responses_bridge.rs L60) that answers its model_info mode; CacheControlHook calls B4125's maybe_inject_cache_control (crates/betterlite-prompts/src/cache_defaults/messages.rs L40); McpExpansion answers false until B988 (the Python session does the same, session.rs L251-L257); the catalogs are the host's.
+
+
+  Chat bridge (LiteLLMMessagesToCompletionTransformationHandler, adapters/handler.py L604-L690). Run B974's `messages_handler` (crates/betterlite-core/src/api/messages_chat_call/handler.rs L35) with MessagesChatDeps (records.rs L67-L72): the policies from the same settings and seams, a PolyfillDispatch over B972's apply_context_management (crates/betterlite-core/src/api/messages_compaction/dispatch.rs L137), B2432's ExecutorCompletion (crates/betterlite-core/src/api/summary_execution/completion.rs L45) as the proxy router, B967's AnthropicAdapter as the translation, the catalog's capability predicates and betterlite-anthropic's UuidV4 ids. `GatewayChatCompletion` implements ChatCompletion over the server's existing chat call, the `ChatCalls` of crates/betterlite-server/src/routes/chat/streaming.rs L50-L80 built the way server.rs L192-L198 builds it: complete turns the CompletionArguments into a ChatRequest, finds the ChatDeployment by the kwargs' litellm_metadata.model_info.id in the executor's deployments (else the first whose litellm_model equals the kwargs' model, else the router's not-found failure), calls ChatCall::complete and decodes the body into a ResponseRecord; stream calls ChatCall::stream and yields its SSE data frames as StreamChunk values through betterlite-streaming's provider_chunk_decode wrapper (crates/betterlite-streaming/src/provider_chunk_decode/wrapper.rs L78). It calls ChatCall directly, not core's Dispatch, since litellm.acompletion inside the messages call is not a second proxy request.
+
+
+  Swap. In crates/betterlite-server/src/routes/anthropic_messages.rs change only the construction of the dispatch value to `GatewayMessagesDispatch::new(..)` and delete B081's UnbuiltDispatch: routes/anthropic_messages/unbuilt.rs, its mod line and its tests under routes::anthropic_messages::tests go. The handlers and the api::anthropic_messages_routes tests stay as B081 wrote them. B7980, B8804, B987 and B9825 edit the same file later for their own constructions.
+
+
+  Tests. routes::anthropic_messages::gateway::tests drive GatewayMessagesDispatch against a local betterlite-http-fixture upstream: an anthropic deployment answers the upstream's message and its stream bytes in order; a minimax deployment goes through B8580's steps to the MiniMax URL; an openai deployment with use_chat_completions_url_for_anthropic_messages true reaches /v1/chat/completions and answers an Anthropic message, streaming included; the same deployment without the setting and an MCP tool request answer the two not-built failures with status 500; a vertex_ai claude deployment and a bedrock claude invoke deployment answer the not-built failure for their entries with no upstream request, while GatewaySelector answers None for a bedrock converse model and a vertex_ai gemini model; a mock_response answers the mock; an upstream 500 becomes MessagesCallError::Call with status 500; a compaction error becomes MessagesCallError::Context; the interceptor slice is consulted before the provider. The HTTP oracle cases below boot both proxies with general_settings.master_key sk-route-test and send model messages-test, max_tokens 16 and messages [{role: user, content: hello}], as B081's cases do; messages-test is anthropic/claude-3-haiku-20240307 at {{upstream}} with api_key oracle-key unless the case says otherwise.
+scope:
+  paths:
+  - crates/betterlite-server/src/routes/anthropic_messages.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/**
+  - crates/betterlite-server/Cargo.toml
+  - Cargo.lock
+  - tools/oracle/cases/api/anthropic-messages-routes/routes-share-authenticated-processing.yaml
+  - tools/oracle/cases/api/anthropic-messages-routes/strips-only-dictionary-usage.yaml
+  - tools/oracle/cases/api/anthropic-messages-routes/stream-answers-with-sse-headers.yaml
+  - tools/oracle/cases/api/anthropic-messages-routes/upstream-errors-use-shared-header-projection.yaml
+  - tools/oracle/cases/api/anthropic-messages-routes/chat-bridge-deployment.yaml
+  - tools/oracle/cases/api/anthropic-messages-routes/host-provider-messages.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L229-L408
+  why: anthropic_messages, the entry B1118 ports, which runs the pre-request hooks, the cache hook, the search short-circuits and the interceptors before the dispatcher.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L423-L675
+  why: anthropic_messages_handler, the mock, MCP, config selection, Responses and chat bridges and the native call, in that order.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L8937-L9010
+  why: get_provider_anthropic_messages_config, the anthropic arm this task adds, the four host arms B8580 selects and the arms this task answers Unbuilt.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/common_utils.py#L1518-L1560
+  why: get_bedrock_provider_config_for_messages_api, which bedrock models LiteLLM answers natively and which go through litellm.completion.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/adapters/handler.py#L604-L690
+  why: The chat bridge's async handler and its litellm.acompletion call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/messages/dispatch.py#L119-L127
+  why: anthropic_messages, the public entry the proxy calls with the router's data.
+dod:
+- text: >-
+    routes_share_authenticated_processing (moved from B081) sends the normal request with x-api-key sk-route-test and anthropic-version 2023-06-01 to each alias, enabling the gateway explicitly.
+    Both return 200 with type message, role assistant, content [{type: text, text: hello}], stop_reason end_turn and usage 2 input and 1 output, one matching provider request and
+    x-litellm-call-id on each response. Query foo=bar does not change the provider request. With the gateway setting omitted, the ordinary route still succeeds.
+  proof: [dispatch-tests, oracle]
+- text: >-
+    strips_only_dictionary_usage (moved from B081) over HTTP: with strip_anthropic_total_tokens omitted or false the response keeps usage.total_tokens and nested iterations; with true
+    only the root total_tokens goes, and a streamed request yields the same message_start and message_delta events under either setting.
+  proof: [oracle]
+- text: >-
+    stream_answers_with_sse_headers (moved from B081): a streamed request answers 200 text/event-stream with Cache-Control no-cache, X-Accel-Buffering no and the custom headers, and
+    carries the upstream's message_start to message_stop events.
+  proof: [dispatch-tests, oracle]
+- text: >-
+    upstream_errors_use_shared_header_projection (moved from B081): an upstream 500 answers 500 api_error with x-litellm-call-id, x-litellm-key-spend and x-litellm-response-cost "0".
+  proof: [dispatch-tests, oracle]
+- text: >-
+    chat_bridge_deployment: an openai deployment with litellm_settings.use_chat_completions_url_for_anthropic_messages true sends one /v1/chat/completions request and answers the
+    translated Anthropic message; host_provider_messages: a minimax deployment sends MiniMax's /v1/messages request and answers its body.
+  proof: [dispatch-tests, oracle]
+- text: The Responses and MCP outcomes and the Unbuilt selector arms answer status 500 with the not-built text for their entries, never an invented answer or a bridge LiteLLM would not take, and the interceptor slice runs before any provider call.
+  proof: [dispatch-tests]
+- text: GatewayMessagesDispatch, GatewaySelector, GatewayNativePort and GatewayChatCompletion are production impls, and routes/anthropic_messages.rs builds the dispatch with no UnbuiltDispatch left.
+  proof: [production-impl, swapped]
+- text: B081's route tests still pass with the production dispatch in the route state.
+  proof: [route-tests]
+- text: The module holds none of the send code B10247 moved and none of B8580's step logic.
+  proof: [no-copies]
+checks:
+  optional: []
+  commands:
+  - id: dispatch-tests
+    why: a branch of the dispatch, the native port, the chat bridge or a not-built answer is missing or wrong
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::/)'
+  - id: route-tests
+    why: the swap broke the /v1/messages handler tests B081 wrote
+    run: grep -q 'GatewayMessagesDispatch' crates/betterlite-server/src/routes/anthropic_messages.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::anthropic_messages_routes::/)'
+  - id: production-impl
+    why: a port still has no production impl
+    run: test -n "$(grep -rlE --exclude-dir=tests 'impl.* MessagesDispatch for' crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway)" && test -n "$(grep -rlE --exclude-dir=tests 'impl.* NativeMessagesPort<' crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway)" && test -n "$(grep -rlE --exclude-dir=tests 'impl.* ChatCompletion for' crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway)"
+  - id: swapped
+    why: the route still builds the stand-in dispatch
+    run: grep -q 'GatewayMessagesDispatch' crates/betterlite-server/src/routes/anthropic_messages.rs && test -z "$(grep -rl 'UnbuiltDispatch' crates/betterlite-server/src/routes)"
+  - id: no-copies
+    why: the module rebuilt the send code B10247 moved or a step B8580 owns
+    run: test -n "$(grep -rl --exclude-dir=tests 'anthropic_send' crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway)" && test -z "$(grep -rnE --exclude-dir=tests 'fn (forwarded_headers|provider_headers|outbound|deadline|stream_answer|complete_url|validate_environment)\b|OutboundRequest \{' crates/betterlite-server/src/routes/anthropic_messages/gateway.rs crates/betterlite-server/src/routes/anthropic_messages/gateway)"
+oracle_cases:
+- tools/oracle/cases/api/anthropic-messages-routes/routes-share-authenticated-processing.yaml
+- tools/oracle/cases/api/anthropic-messages-routes/strips-only-dictionary-usage.yaml
+- tools/oracle/cases/api/anthropic-messages-routes/stream-answers-with-sse-headers.yaml
+- tools/oracle/cases/api/anthropic-messages-routes/upstream-errors-use-shared-header-projection.yaml
+- tools/oracle/cases/api/anthropic-messages-routes/chat-bridge-deployment.yaml
+- tools/oracle/cases/api/anthropic-messages-routes/host-provider-messages.yaml
+deviations: []
+out_of_scope:
+- "The route, its pipeline, error answers, hooks port, config section and the shared response tail: B081. The send code and its failure classification: B10247."
+- "The Responses bridge execution behind the Responses outcome: core's dispatch::responses stays NotBuilt until B080 assembles B932's executor; the port over it and the openai Responses-deployment case wait for it."
+- "The MCP loop behind the Mcp outcome and the real McpExpansion predicate: B988."
+- "The advisor in the interceptor slice: B987. Production pre-request hooks and search short-circuits: the logging and B4115 wiring that install them."
+- "The native ports behind the Unbuilt arms (bedrock, bedrock_mantle, vertex_ai, azure_ai, github_copilot and B1440's JSON providers) and the selector chain that replaces them: B8634 and the provider tasks it names."
+- "The production hooks, router routing and model read-through in the same route state: B8804. The production stream generator: B7980."
+pitfalls:
+- "MessagesNativeRequest has deny_unknown_fields, so serializing the router's data into it fails on the first extra key; the declared fields go in by name and every other key goes in forwarded."
+- "The router writes the deployment's api_key into the data, and MessagesNativeRequest skips api_key in serde, so a projection through serde silently sends the call with no key."
+- "openai is the one provider _should_route_to_responses_api always bridges, so an openai deployment reaches the Responses outcome unless use_chat_completions_url_for_anthropic_messages is true; the chat bridge case must set it."
+- "The anthropic arm matches every model, while the bedrock_mantle, vertex_ai, azure_ai and github_copilot arms match only claude models, so a non-claude model on those four answers None and reaches the bridges as in LiteLLM; only the claude ones are Unbuilt."
+- "continuation.resume classifies only a BaseLLMException; an exception the port already raised passes through untouched, as LiteLLM re-raises it."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
