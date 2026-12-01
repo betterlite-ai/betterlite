@@ -1,7 +1,7 @@
 id: B3244
 milestone: M6 guardrails
 title: Policy version lifecycle and routes
-status: todo
+status: done
 depends_on: [B003, B732, B756, B3240, B3241, B3242, B726]
 file: tasks/B3244-policy-version-lifecycle.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/policy_engine/policy_endpoints.py"
 parent: B079
 split_from: B079
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3653
