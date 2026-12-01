@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
@@ -9,7 +9,6 @@ use crate::sections::settings::JsonValue;
 
 mod tests;
 
-const METRICS_PATH: &str = "litellm_settings.require_auth_for_metrics_endpoint";
 const CUSTOM_HEADER_PATH: &str = "general_settings.litellm_key_header_name";
 const PASSTHROUGH_PATH: &str = "general_settings.pass_through_endpoints";
 
@@ -23,8 +22,8 @@ pub struct Raw {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawLitellm {
-    #[serde(default)]
-    require_auth_for_metrics_endpoint: JsonValue,
+    #[serde(default, rename = "require_auth_for_metrics_endpoint")]
+    metrics_required: JsonValue,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -54,7 +53,7 @@ struct RawEndpoint {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    pub require_auth_for_metrics_endpoint: bool,
+    pub metrics_required: bool,
     pub custom_key_header_name: Option<String>,
     pub enable_jwt_auth: bool,
     pub enable_oauth2_auth: bool,
@@ -65,7 +64,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            require_auth_for_metrics_endpoint: true,
+            metrics_required: true,
             custom_key_header_name: None,
             enable_jwt_auth: false,
             enable_oauth2_auth: false,
@@ -90,7 +89,8 @@ pub struct PassThroughEndpoint {
 }
 
 // Three states, because LiteLLM's `endpoint.get("auth", True) is not True` tells an absent key from a null one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "JsonValue", into = "JsonValue")]
 pub enum PassThroughAuth {
     #[default]
     Missing,
@@ -101,35 +101,25 @@ pub enum PassThroughAuth {
 impl PassThroughAuth {
     #[must_use]
     pub const fn is_missing(&self) -> bool {
-        matches!(self, Self::Missing)
-    }
-
-    #[must_use]
-    pub const fn is_enforced(&self) -> bool {
-        !matches!(self, Self::Disabled)
+        if matches!(self, Self::Missing) {
+            return true;
+        }
+        false
     }
 }
 
-impl Serialize for PassThroughAuth {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_bool(self.is_enforced())
+impl From<JsonValue> for PassThroughAuth {
+    fn from(value: JsonValue) -> Self {
+        if value == JsonValue::Bool(true) {
+            return Self::Enforced;
+        }
+        Self::Disabled
     }
 }
 
-impl<'de> Deserialize<'de> for PassThroughAuth {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = JsonValue::deserialize(deserializer)?;
-        Ok(if value == JsonValue::Bool(true) {
-            Self::Enforced
-        } else {
-            Self::Disabled
-        })
+impl From<PassThroughAuth> for JsonValue {
+    fn from(auth: PassThroughAuth) -> Self {
+        JsonValue::Bool(!matches!(auth, PassThroughAuth::Disabled))
     }
 }
 
@@ -142,26 +132,24 @@ impl Section for Raw {
     {
         let general_settings = self.general_settings;
         Ok(Settings {
-            require_auth_for_metrics_endpoint: self
-                .litellm_settings
-                .require_auth_for_metrics_endpoint
-                != JsonValue::Bool(false),
+            metrics_required: self.litellm_settings.metrics_required != JsonValue::Bool(false),
             custom_key_header_name: resolve_optional(
                 general_settings.litellm_key_header_name,
                 CUSTOM_HEADER_PATH,
                 lookup,
             )?,
-            enable_jwt_auth: is_true(general_settings.enable_jwt_auth),
-            enable_oauth2_auth: is_true(general_settings.enable_oauth2_auth),
-            enable_oauth2_proxy_auth: is_true(general_settings.enable_oauth2_proxy_auth),
+            enable_jwt_auth: matches!(general_settings.enable_jwt_auth, JsonValue::Bool(true)),
+            enable_oauth2_auth: matches!(
+                general_settings.enable_oauth2_auth,
+                JsonValue::Bool(true)
+            ),
+            enable_oauth2_proxy_auth: matches!(
+                general_settings.enable_oauth2_proxy_auth,
+                JsonValue::Bool(true)
+            ),
             pass_through_endpoints: endpoints(general_settings.pass_through_endpoints, lookup)?,
         })
     }
-}
-
-// Python's `is True` is identity, so only the boolean true enables a switch
-fn is_true(value: JsonValue) -> bool {
-    matches!(value, JsonValue::Bool(true))
 }
 
 fn resolve_optional<L>(
@@ -193,7 +181,7 @@ where
         endpoints.push(PassThroughEndpoint {
             path: resolve_optional(entry.path, &format!("{prefix}.path"), lookup)?,
             // `is not True` keeps an absent declaration enforced and turns every other value off
-            auth: if entry.auth.is_missing() {
+            auth: if matches!(entry.auth, PassThroughAuth::Missing) {
                 PassThroughAuth::Enforced
             } else {
                 entry.auth

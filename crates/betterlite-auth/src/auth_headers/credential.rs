@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_config::sections::auth_headers::PassThroughEndpoint;
+use betterlite_config::sections::auth_headers::{PassThroughAuth, PassThroughEndpoint};
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
@@ -38,8 +38,7 @@ pub struct CredentialHeaders {
     pub passed_in_key: Option<SecretString>,
 }
 
-// Starlette's Headers lowercases names and a Python dict keeps them exactly, which is the distinction the source
-// check_api_key_for_custom_headers_or_pass_through_endpoints makes with its isinstance(request.headers, dict).
+// Starlette's Headers lowercases names and a Python dict keeps them exactly, the distinction the source's isinstance(request.headers, dict) makes.
 pub enum HeaderContainer<'input> {
     Headers(&'input BTreeMap<String, String>),
     Dict(&'input BTreeMap<String, String>),
@@ -85,8 +84,7 @@ impl TypedValue {
     }
 }
 
-// get_api_key: x-litellm-api-key even empty, then nonempty Authorization, then the raw provider headers even empty,
-// then a generateContent query key, then the last matching pass-through declaration in list order.
+// get_api_key: x-litellm-api-key even empty, nonempty Authorization, the raw provider headers, a generateContent query key, then the last matching pass-through declaration.
 #[must_use]
 pub fn get_api_key(input: &CredentialInput<'_>) -> CredentialHeaders {
     if let Some(value) = input.headers.get(X_LITELLM_API_KEY) {
@@ -148,8 +146,7 @@ pub fn get_api_key(input: &CredentialInput<'_>) -> CredentialHeaders {
     }
 }
 
-// get_api_key_from_custom_header: a truthy configured header parses strictly, anything else returns an empty key.
-// Unlike the source, the debug line names the header and never the received map.
+// get_api_key_from_custom_header: a truthy configured header parses strictly and anything else gives an empty key; the debug line never names the received map.
 #[must_use]
 pub fn custom_key_header(headers: &BTreeMap<String, String>, name: &str) -> SecretString {
     let header_name = name.to_lowercase();
@@ -192,7 +189,7 @@ pub fn check_pass_through(
         if endpoint.path.as_deref().unwrap_or_default() != input.route {
             continue;
         }
-        if !endpoint.auth.is_enforced() {
+        if matches!(endpoint.auth, PassThroughAuth::Disabled) {
             return Ok(CheckedCredential::Disabled);
         }
         if endpoint.custom_auth_parser.as_deref() == Some("langfuse") {

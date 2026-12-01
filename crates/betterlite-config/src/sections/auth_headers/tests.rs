@@ -21,14 +21,14 @@ fn loaded(source: &str) -> Settings {
 
 #[test]
 fn metrics_default_true_and_explicit_false() {
-    assert!(loaded("litellm_settings: {}\n").require_auth_for_metrics_endpoint);
+    assert!(loaded("litellm_settings: {}\n").metrics_required);
     let source = "litellm_settings:\n  require_auth_for_metrics_endpoint: false\n";
-    assert!(!loaded(source).require_auth_for_metrics_endpoint);
+    assert!(!loaded(source).metrics_required);
     // LiteLLM reads `is not False`, so a string that spells false keeps the endpoint protected
     let source = "litellm_settings:\n  require_auth_for_metrics_endpoint: \"false\"\n";
-    assert!(loaded(source).require_auth_for_metrics_endpoint);
+    assert!(loaded(source).metrics_required);
     let source = "litellm_settings:\n  require_auth_for_metrics_endpoint: null\n";
-    assert!(loaded(source).require_auth_for_metrics_endpoint);
+    assert!(loaded(source).metrics_required);
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn general_settings_metrics_is_not_read_here() {
     );
     // the same value under litellm_settings is the one this section reads
     let consumed = "litellm_settings:\n  require_auth_for_metrics_endpoint: false\n";
-    assert!(!loaded(consumed).require_auth_for_metrics_endpoint);
+    assert!(!loaded(consumed).metrics_required);
 }
 
 #[test]

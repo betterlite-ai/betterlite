@@ -5,9 +5,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request};
 use betterlite_auth::auth_errors::conversion::other_message_exception;
 use betterlite_auth::auth_headers::credential::{self, CredentialError, Selection};
-use betterlite_auth::auth_headers::decode::{
-    DecodeError, TypedValue, auth_error, decode_auth_headers, encode_auth_headers,
-};
+use betterlite_auth::auth_headers::decode::{DecodeError, TypedValue, decode_auth_headers};
 use betterlite_auth::auth_headers::mode;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::AuthMethod;
@@ -38,9 +36,19 @@ pub struct AuthHeadersStageInput {
     pub routing_overrides: Option<Vec<RoutingOverride>>,
 }
 
-// The request becomes the credential document this stage decodes; the configured values come from the B732 slot.
-// The credential check is synchronous, so the stage performs it while its input is built and hands the accepted
-// context back through the authenticated input every later stage already reads.
+impl From<DecodeError> for StageFailure {
+    fn from(error: DecodeError) -> Self {
+        Self::AuthHeaders(Box::new(other_message_exception(&error.to_string())))
+    }
+}
+
+impl From<CredentialError> for StageFailure {
+    fn from(error: CredentialError) -> Self {
+        Self::AuthHeaders(Box::new(other_message_exception(&error.to_string())))
+    }
+}
+
+// The request becomes the credential document this stage decodes; the configured values come from the B732 slot and the check runs while the input is built.
 pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
@@ -66,7 +74,7 @@ pub(crate) fn stage_input(
         server_root_path: slot
             .as_ref()
             .map_or_else(String::new, |entry| entry.server_root_path.clone()),
-        require_auth_for_metrics_endpoint: settings.require_auth_for_metrics_endpoint,
+        metrics_required: settings.metrics_required,
     };
     let stage = AuthHeadersStageInput {
         context,
@@ -82,16 +90,14 @@ pub(crate) fn stage_input(
     Ok(StageInput::Authenticated(Box::new(accepted)))
 }
 
-// The selected credential must be the one the earlier key stages authenticated, and the chosen validator is only
-// recorded: an unverified token selector never becomes a grant here.
+// The selected credential must be the one the earlier key stages authenticated, and the chosen validator is only recorded: an unverified token selector never becomes a grant.
 fn run_stage(
     stage: &AuthHeadersStageInput,
     master_key: Option<&SecretString>,
 ) -> Result<AuthContext, StageFailure> {
-    let bytes = encode_auth_headers(&stage.document).map_err(|error| decode_failure(&error))?;
-    let document = decode_auth_headers(&bytes).map_err(|error| decode_failure(&error))?;
-    let selection = credential::select(&document.credential_input())
-        .map_err(|error| credential_failure(&error))?;
+    let bytes = serde_json::to_vec(&stage.document).map_err(DecodeError::Write)?;
+    let document = decode_auth_headers(&bytes)?;
+    let selection = credential::select(&document.credential_input())?;
     match selection {
         Selection::Disabled => Ok(stage.context.clone()),
         Selection::Credential(selected) => {
@@ -132,8 +138,7 @@ fn query_key(query: Option<&str>) -> Option<String> {
         .map(|(_name, value)| value.into_owned())
 }
 
-// Betterlite authenticated with the credential B003 extracted; when this task's selector names a different
-// credential, LiteLLM would have looked up a key this proxy never saw, so the request fails closed.
+// Betterlite authenticated with the credential B003 extracted; when this task's selector names another credential, LiteLLM would have looked up a key this proxy never saw, so the request fails closed.
 fn agreement(
     principal: &Principal,
     selected: &SecretString,
@@ -167,12 +172,4 @@ fn agreement(
             "the credential headers select a key other than the authenticated key",
         ),
     )))
-}
-
-fn decode_failure(error: &DecodeError) -> StageFailure {
-    StageFailure::AuthHeaders(Box::new(auth_error(error)))
-}
-
-fn credential_failure(error: &CredentialError) -> StageFailure {
-    StageFailure::AuthHeaders(Box::new(other_message_exception(&error.to_string())))
 }

@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::auth_headers::PassThroughEndpoint;
-use betterlite_error::proxy_exception::ProxyException;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::auth_errors::conversion::other_message_exception;
 use crate::auth_headers::credential;
 
 pub const MAX_CREDENTIAL_BYTES: usize = 1_048_576;
@@ -25,8 +23,8 @@ pub struct TypedValue {
     pub pass_through_endpoints: Option<Vec<PassThroughEndpoint>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub server_root_path: String,
-    #[serde(default = "metrics_required")]
-    pub require_auth_for_metrics_endpoint: bool,
+    #[serde(default = "default_metrics_required")]
+    pub metrics_required: bool,
 }
 
 // The struct default and the wire default agree: a credential document without the flag requires auth.
@@ -39,12 +37,12 @@ impl Default for TypedValue {
             custom_key_header_name: None,
             pass_through_endpoints: None,
             server_root_path: String::new(),
-            require_auth_for_metrics_endpoint: metrics_required(),
+            metrics_required: default_metrics_required(),
         }
     }
 }
 
-const fn metrics_required() -> bool {
+const fn default_metrics_required() -> bool {
     true
 }
 
@@ -70,15 +68,4 @@ pub fn decode_auth_headers(bytes: &[u8]) -> Result<TypedValue, DecodeError> {
     // The policy selects this credential again, so the fuzzer and the corpus replay reach the same selection here.
     let _selection = credential::select(&document.credential_input());
     Ok(document)
-}
-
-pub fn encode_auth_headers(document: &TypedValue) -> Result<Vec<u8>, DecodeError> {
-    serde_json::to_vec(document).map_err(DecodeError::Write)
-}
-
-// auth_exception_handler._as_proxy_exception: a failure in this path becomes this public 401.
-// The message names the size or the parser, never a credential value.
-#[must_use]
-pub fn auth_error(error: &DecodeError) -> ProxyException {
-    other_message_exception(&error.to_string())
 }

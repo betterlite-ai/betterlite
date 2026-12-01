@@ -20,13 +20,11 @@ use super::credential::{
     CheckedCredential, CredentialError, CredentialInput, HeaderContainer, Selection,
     check_pass_through, custom_key_header, get_api_key, select,
 };
-use super::decode::{
-    DecodeError, MAX_CREDENTIAL_BYTES, TypedValue, auth_error, decode_auth_headers,
-    encode_auth_headers,
-};
+use super::decode::{DecodeError, MAX_CREDENTIAL_BYTES, TypedValue, decode_auth_headers};
 use super::langfuse::langfuse_public_key;
 use super::mode::{SelectedValidator, flags, rbac_role, select_mode};
 use super::public_route::{normalize_public_auth_route, requires_auth_despite_public};
+use crate::auth_errors::conversion::other_message_exception;
 use crate::dev_auth_mode::AuthModeFlags;
 
 fn headers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -34,6 +32,10 @@ fn headers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .iter()
         .map(|(name, value)| (String::from(*name), String::from(*value)))
         .collect()
+}
+
+fn wire_bytes(document: &TypedValue) -> Vec<u8> {
+    serde_json::to_vec(document).expect("the credential document serializes")
 }
 
 fn input<'input>(
@@ -115,10 +117,12 @@ fn padded(padding: usize) -> BTreeMap<String, String> {
 
 fn modes(jwt: bool, oauth2: bool, proxy: bool) -> AuthModeFlags {
     flags(&Settings {
+        metrics_required: true,
+        custom_key_header_name: None,
         enable_jwt_auth: jwt,
         enable_oauth2_auth: oauth2,
         enable_oauth2_proxy_auth: proxy,
-        ..Settings::default()
+        pass_through_endpoints: None,
     })
 }
 
@@ -205,22 +209,19 @@ fn header_precedence_including_empty_strings() {
     assert_eq!(passed_in_key(&request), None);
 }
 
-#[test]
-fn passed_in_key_keeps_original() {
-    for (raw, parsed) in [
-        ("Bearer sk-abc", "sk-abc"),
-        ("bearer sk-lower", "sk-lower"),
-        ("Basic YWJj", "YWJj"),
-        (
-            "AWS4-HMAC-SHA256 Credential=Bearer sk-aws/2024-01-01/region/service/aws4_request, SignedHeaders=host, Signature=sig",
-            "sk-aws",
-        ),
-    ] {
-        let map = headers(&[("authorization", raw)]);
-        let request = input("/v1/chat/completions", &map);
-        assert_eq!(api_key(&request).as_deref(), Some(parsed));
-        assert_eq!(passed_in_key(&request).as_deref(), Some(raw));
-    }
+#[rstest]
+#[case::bearer("Bearer sk-abc", "sk-abc")]
+#[case::lowercase_bearer("bearer sk-lower", "sk-lower")]
+#[case::basic("Basic YWJj", "YWJj")]
+#[case::aws_signature(
+    "AWS4-HMAC-SHA256 Credential=Bearer sk-aws/2024-01-01/region/service/aws4_request, SignedHeaders=host, Signature=sig",
+    "sk-aws"
+)]
+fn passed_in_key_keeps_original(#[case] raw: &str, #[case] parsed: &str) {
+    let map = headers(&[("authorization", raw)]);
+    let request = input("/v1/chat/completions", &map);
+    assert_eq!(api_key(&request).as_deref(), Some(parsed));
+    assert_eq!(passed_in_key(&request).as_deref(), Some(raw));
 
     // the custom header is permissive, so its raw text is both keys
     let map = headers(&[("x-litellm-api-key", "raw-key")]);
@@ -416,31 +417,31 @@ fn passthrough_auth_exact_true_default() {
     assert!(matches!(select(&request).unwrap(), Selection::Disabled));
 }
 
-#[test]
-fn langfuse_base64_colons_padding_and_invalid_utf8() {
-    for (credential, public_key) in [
-        ("dXNlcjpwYXNz", "user"),
-        ("Basic dXNlcjpwYXNz", "user"),
-        ("Basic Basic dXNlcjpwYXNz", "user"),
-        (" dXNlcjpwYXNz ", "user"),
-        ("\u{1c}dXNlcjpwYXNz\u{1f}", "user"),
-        ("\u{a0}dXNlcjpwYXNz", "user"),
-        ("dXNlcjpwYXNzZA==", "user"),
-        ("YQ==", "a"),
-        ("YQ===", "a"),
-        ("Y Q = =", "a"),
-        ("", ""),
-        ("YTpiOmM=", "a"),
-        ("YWJj", "abc"),
-        ("YWJjZGU=", "abcde"),
-        ("YWJjZGU==", "abcde"),
-    ] {
-        assert_eq!(
-            langfuse_public_key(credential).unwrap(),
-            public_key,
-            "{credential}"
-        );
-    }
+#[rstest]
+#[case::plain("dXNlcjpwYXNz", "user")]
+#[case::basic_marker("Basic dXNlcjpwYXNz", "user")]
+#[case::double_basic("Basic Basic dXNlcjpwYXNz", "user")]
+#[case::surrounding_space(" dXNlcjpwYXNz ", "user")]
+#[case::record_separators("\u{1c}dXNlcjpwYXNz\u{1f}", "user")]
+#[case::non_breaking_space("\u{a0}dXNlcjpwYXNz", "user")]
+#[case::padded_group("dXNlcjpwYXNzZA==", "user")]
+#[case::single_letter("YQ==", "a")]
+#[case::excess_padding("YQ===", "a")]
+#[case::spaced_padding("Y Q = =", "a")]
+#[case::empty("", "")]
+#[case::first_colon("YTpiOmM=", "a")]
+#[case::unpadded_abc("YWJj", "abc")]
+#[case::padded_five("YWJjZGU=", "abcde")]
+#[case::overpadded_five("YWJjZGU==", "abcde")]
+fn langfuse_base64_colons_padding_and_invalid_utf8(
+    #[case] credential: &str,
+    #[case] public_key: &str,
+) {
+    assert_eq!(
+        langfuse_public_key(credential).unwrap(),
+        public_key,
+        "{credential}"
+    );
 
     assert!(matches!(
         langfuse_public_key("YQ"),
@@ -575,19 +576,16 @@ fn custom_header_casefold_missing_empty_and_strict_parse() {
     );
 }
 
-#[test]
-fn metrics_trailing_slashes_exact_false() {
-    for (route, normalized) in [
-        ("/", "/"),
-        ("/metrics", "/metrics"),
-        ("/metrics/", "/metrics"),
-        ("/metrics//", "/metrics"),
-        ("/v1/chat/", "/v1/chat"),
-        ("", ""),
-        ("//", ""),
-    ] {
-        assert_eq!(normalize_public_auth_route(route), normalized, "{route}");
-    }
+#[rstest]
+#[case::root("/", "/")]
+#[case::exact("/metrics", "/metrics")]
+#[case::one_slash("/metrics/", "/metrics")]
+#[case::two_slashes("/metrics//", "/metrics")]
+#[case::other_route("/v1/chat/", "/v1/chat")]
+#[case::empty("", "")]
+#[case::only_slashes("//", "")]
+fn metrics_trailing_slashes_exact_false(#[case] route: &str, #[case] normalized: &str) {
+    assert_eq!(normalize_public_auth_route(route), normalized, "{route}");
 
     assert!(requires_auth_despite_public("/metrics", true));
     assert!(requires_auth_despite_public("/metrics/", true));
@@ -613,9 +611,12 @@ fn admin_scope_role_mapping() {
 
     // the three config booleans become the mode flags the selector reads
     let settings = Settings {
+        metrics_required: true,
+        custom_key_header_name: None,
         enable_jwt_auth: true,
+        enable_oauth2_auth: false,
         enable_oauth2_proxy_auth: true,
-        ..Settings::default()
+        pass_through_endpoints: None,
     };
     let built = flags(&settings);
     assert!(built.enable_jwt_auth.0);
@@ -706,46 +707,58 @@ fn mode_selection_records_the_validator() {
 }
 
 #[test]
-fn decoder_accepts_only_typed_documents() {
+fn a_typed_document_defaults_to_metrics_required() {
     let document = decode_auth_headers(br#"{"route": "/v1/chat/completions"}"#).unwrap();
     assert_eq!(document.route, "/v1/chat/completions");
-    assert!(document.require_auth_for_metrics_endpoint);
+    assert!(document.metrics_required);
     assert!(document.headers.is_empty());
+}
 
-    for malformed in [
-        "{}",
-        r#"{"route": "/a", "unexpected": 1}"#,
-        r#"{"route": "/a", "route": "/b"}"#,
-        r#"{"route": "/a""#,
-        r#"{"route": 7}"#,
-        "not json",
-    ] {
-        assert!(
-            matches!(
-                decode_auth_headers(malformed.as_bytes()),
-                Err(DecodeError::Json(_))
-            ),
-            "{malformed}"
-        );
-    }
+#[rstest]
+#[case::missing_route("{}")]
+#[case::unknown_field(r#"{"route": "/a", "unexpected": 1}"#)]
+#[case::duplicate_route(r#"{"route": "/a", "route": "/b"}"#)]
+#[case::truncated(r#"{"route": "/a""#)]
+#[case::wrong_type(r#"{"route": 7}"#)]
+#[case::not_json("not json")]
+fn decoder_accepts_only_typed_documents(#[case] malformed: &str) {
+    assert!(
+        matches!(
+            decode_auth_headers(malformed.as_bytes()),
+            Err(DecodeError::Json(_))
+        ),
+        "{malformed}"
+    );
+}
 
+#[test]
+fn the_round_trip_keeps_every_selection_field() {
     // the round trip keeps every field the selection reads, including a policy failure the parser sees
     let document = TypedValue {
         route: String::from("/langfuse"),
         headers: headers(&[("authorization", "Basic YWJjZ=")]),
+        query_key: None,
+        custom_key_header_name: None,
         pass_through_endpoints: Some(vec![langfuse("/langfuse", PassThroughAuth::Enforced)]),
-        ..TypedValue::default()
+        server_root_path: String::new(),
+        metrics_required: true,
     };
-    let encoded = encode_auth_headers(&document).unwrap();
-    assert_eq!(decode_auth_headers(&encoded).unwrap(), document);
+    assert_eq!(
+        decode_auth_headers(&wire_bytes(&document)).unwrap(),
+        document
+    );
 
     let document = TypedValue {
         route: String::from("/metrics"),
-        require_auth_for_metrics_endpoint: false,
-        ..TypedValue::default()
+        headers: BTreeMap::new(),
+        query_key: None,
+        custom_key_header_name: None,
+        pass_through_endpoints: None,
+        server_root_path: String::new(),
+        metrics_required: false,
     };
     assert_eq!(
-        decode_auth_headers(&encode_auth_headers(&document).unwrap()).unwrap(),
+        decode_auth_headers(&wire_bytes(&document)).unwrap(),
         document
     );
 }
@@ -754,19 +767,24 @@ fn decoder_accepts_only_typed_documents() {
 fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso() {
     let base = TypedValue {
         route: String::from("/v1/chat/completions"),
-        ..TypedValue::default()
+        headers: BTreeMap::new(),
+        query_key: None,
+        custom_key_header_name: None,
+        pass_through_endpoints: None,
+        server_root_path: String::new(),
+        metrics_required: true,
     };
     let mut fitted = base;
     fitted.headers = padded(0_usize);
-    let padding = MAX_CREDENTIAL_BYTES - encode_auth_headers(&fitted).unwrap().len();
+    let padding = MAX_CREDENTIAL_BYTES - wire_bytes(&fitted).len();
     fitted.headers = padded(padding);
-    let encoded = encode_auth_headers(&fitted).unwrap();
+    let encoded = wire_bytes(&fitted);
     assert_eq!(encoded.len(), MAX_CREDENTIAL_BYTES);
     assert_eq!(decode_auth_headers(&encoded).unwrap(), fitted);
 
     let mut oversized = fitted;
     oversized.headers = padded(padding + 1_usize);
-    let rejected = decode_auth_headers(&encode_auth_headers(&oversized).unwrap());
+    let rejected = decode_auth_headers(&wire_bytes(&oversized));
     assert!(matches!(
         rejected,
         Err(DecodeError::TooLarge { size, limit })
@@ -782,9 +800,13 @@ fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso
     let document = TypedValue {
         route: String::from("/a"),
         headers: BTreeMap::from([(String::from("x-deep"), nested)]),
-        ..TypedValue::default()
+        query_key: None,
+        custom_key_header_name: None,
+        pass_through_endpoints: None,
+        server_root_path: String::new(),
+        metrics_required: true,
     };
-    let text = decode_auth_headers(&encode_auth_headers(&document).unwrap())
+    let text = decode_auth_headers(&wire_bytes(&document))
         .expect("a header is a string, not a nested document");
     assert_eq!(text.route, "/a");
 }
@@ -796,13 +818,17 @@ fn credential_size_limit_rejects_without_echo() {
     let document = TypedValue {
         route: String::from("/v1/chat/completions"),
         headers: BTreeMap::from([(String::from("authorization"), credential)]),
-        ..TypedValue::default()
+        query_key: None,
+        custom_key_header_name: None,
+        pass_through_endpoints: None,
+        server_root_path: String::new(),
+        metrics_required: true,
     };
-    let encoded = encode_auth_headers(&document).unwrap();
+    let encoded = wire_bytes(&document);
     assert!(encoded.len() > MAX_CREDENTIAL_BYTES);
 
     let rejected = decode_auth_headers(&encoded).expect_err("the oversize document is refused");
-    let exception = auth_error(&rejected);
+    let exception = other_message_exception(&rejected.to_string());
     assert_eq!(exception.error_type, "auth_error");
     assert_eq!(exception.param.as_deref(), Some("None"));
     assert_eq!(exception.code, "401");

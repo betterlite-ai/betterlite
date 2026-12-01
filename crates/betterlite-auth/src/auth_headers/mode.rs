@@ -4,6 +4,7 @@ use betterlite_config::sections::jwt_settings::records::RoutingOverride;
 
 use crate::auxiliary_routes::INFO_ROUTES;
 use crate::dev_auth_mode::{AuthModeFlags, AuthModeSwitch};
+// ast-grep-ignore: no-long-names - B10161 keeps LiteLLM's selector name
 use crate::jwt_oauth_routing::should_route_jwt_to_oauth2_override;
 use crate::resolved_key::credential::is_jwt;
 use crate::route_match::classifier::is_llm_api_route;
@@ -27,9 +28,7 @@ pub const fn flags(settings: &Settings) -> AuthModeFlags {
     }
 }
 
-// backend_dispatch's selection: OAuth2 for a global switch or a matched routing override on LLM and info routes,
-// then the OAuth2 proxy, then JWT for a token that looks like one, then the virtual key path.
-// Unverified claims only pick a validator; the selected validator still authenticates.
+// backend_dispatch's selection: OAuth2, then the OAuth2 proxy, then JWT, then the key path; unverified claims only pick a validator.
 #[must_use]
 pub fn select_mode(
     token: &str,
@@ -41,6 +40,7 @@ pub fn select_mode(
     let is_llm_route = is_llm_api_route(&RouteValue::Text(route));
     let jwt_token = flags.enable_jwt_auth.0 && is_jwt(Some(token));
     let route_jwt_to_oauth2 =
+        // ast-grep-ignore: no-long-names - the selector name belongs to B10161
         jwt_token && should_route_jwt_to_oauth2_override(token, routing_overrides);
     let override_oauth2 = route_jwt_to_oauth2 && (is_llm_route || is_info_route);
     let global_oauth2 = flags.enable_oauth2_auth.0 && (is_llm_route || is_info_route);

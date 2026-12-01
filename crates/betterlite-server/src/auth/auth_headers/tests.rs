@@ -171,22 +171,13 @@ fn stage_is_registered() {
     // the metrics override travels through the B732 constructor into the typed slot
     let metrics = config("litellm_settings:\n  require_auth_for_metrics_endpoint: false\n");
     let state = state_for(&metrics);
-    assert!(
-        !state
-            .auth_headers
-            .settings
-            .require_auth_for_metrics_endpoint
-    );
+    assert!(!state.auth_headers.settings.metrics_required);
     assert!(!requires_auth_despite_public(
         "/metrics/",
-        state
-            .auth_headers
-            .settings
-            .require_auth_for_metrics_endpoint,
+        state.auth_headers.settings.metrics_required,
     ));
 
-    // the same constructor feeds the production stage, which accepts the presented master key through the
-    // custom header it configured
+    // the same constructor feeds the production stage, which accepts the presented master key through the custom header it configured
     let config = master_config();
     let master_key = SecretString::from(MASTER_KEY.to_owned());
     assert!(accepts(
