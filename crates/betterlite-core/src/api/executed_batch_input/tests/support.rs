@@ -226,17 +226,17 @@ impl Fixture {
         match self.call(call).expect("a provider decision cannot fail") {
             ExecutedBatchInputResult::Provider { provider }
             | ExecutedBatchInputResult::ProviderFor { provider } => provider,
-            _other @ ExecutedBatchInputResult::Upstream { .. }
-            | _other @ ExecutedBatchInputResult::ResolveProvider { .. }
-            | _other @ ExecutedBatchInputResult::Decoded { .. }
-            | _other @ ExecutedBatchInputResult::DecodeRefused
-            | _other @ ExecutedBatchInputResult::ParseLines { .. }
-            | _other @ ExecutedBatchInputResult::ParseInvalid { .. }
-            | _other @ ExecutedBatchInputResult::Transition { .. }
-            | _other @ ExecutedBatchInputResult::RunnerLost { .. }
-            | _other @ ExecutedBatchInputResult::StopWatch { .. }
-            | _other @ ExecutedBatchInputResult::BatchError { .. }
-            | _other @ ExecutedBatchInputResult::RowError { .. } => {
+            _other @ (ExecutedBatchInputResult::Upstream { .. }
+            | ExecutedBatchInputResult::ResolveProvider { .. }
+            | ExecutedBatchInputResult::Decoded { .. }
+            | ExecutedBatchInputResult::DecodeRefused
+            | ExecutedBatchInputResult::ParseLines { .. }
+            | ExecutedBatchInputResult::ParseInvalid { .. }
+            | ExecutedBatchInputResult::Transition { .. }
+            | ExecutedBatchInputResult::RunnerLost { .. }
+            | ExecutedBatchInputResult::StopWatch { .. }
+            | ExecutedBatchInputResult::BatchError { .. }
+            | ExecutedBatchInputResult::RowError { .. }) => {
                 panic!("a provider call answers a provider decision")
             }
         }
@@ -280,17 +280,17 @@ impl Fixture {
         match result {
             ExecutedBatchInputResult::Decoded { line } => Some(line),
             ExecutedBatchInputResult::DecodeRefused => None,
-            _other @ ExecutedBatchInputResult::Provider { .. }
-            | _other @ ExecutedBatchInputResult::Upstream { .. }
-            | _other @ ExecutedBatchInputResult::ProviderFor { .. }
-            | _other @ ExecutedBatchInputResult::ResolveProvider { .. }
-            | _other @ ExecutedBatchInputResult::ParseLines { .. }
-            | _other @ ExecutedBatchInputResult::ParseInvalid { .. }
-            | _other @ ExecutedBatchInputResult::Transition { .. }
-            | _other @ ExecutedBatchInputResult::RunnerLost { .. }
-            | _other @ ExecutedBatchInputResult::StopWatch { .. }
-            | _other @ ExecutedBatchInputResult::BatchError { .. }
-            | _other @ ExecutedBatchInputResult::RowError { .. } => {
+            _other @ (ExecutedBatchInputResult::Provider { .. }
+            | ExecutedBatchInputResult::Upstream { .. }
+            | ExecutedBatchInputResult::ProviderFor { .. }
+            | ExecutedBatchInputResult::ResolveProvider { .. }
+            | ExecutedBatchInputResult::ParseLines { .. }
+            | ExecutedBatchInputResult::ParseInvalid { .. }
+            | ExecutedBatchInputResult::Transition { .. }
+            | ExecutedBatchInputResult::RunnerLost { .. }
+            | ExecutedBatchInputResult::StopWatch { .. }
+            | ExecutedBatchInputResult::BatchError { .. }
+            | ExecutedBatchInputResult::RowError { .. }) => {
                 panic!("a decode call answers its own tag")
             }
         }
