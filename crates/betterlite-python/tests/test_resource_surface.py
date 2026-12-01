@@ -376,7 +376,7 @@ def test_calls_share_one_process() -> None:
     assert call_sandbox() == test_decisions.SANDBOX_ID
 
 
-def test_files_streaming_calls_answer_with_a_stream() -> None:
+def test_streaming_calls_chunks() -> None:
     with file_server.FileServer() as server:
         made = file_content_streaming(
             file_id=file_server.FILE_ID,
@@ -406,7 +406,7 @@ def test_files_streaming_calls_answer_with_a_stream() -> None:
     assert sent["x-caller"] == "file-test"
 
 
-def test_files_streaming_calls_buffer_other_providers() -> None:
+def test_streaming_calls_buffer() -> None:
     with file_server.FileServer() as server:
         made = file_content_streaming(
             file_id=file_server.FILE_ID,
