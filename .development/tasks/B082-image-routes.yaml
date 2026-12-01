@@ -36,8 +36,6 @@ description: >-
   B1100 registers routes/image.rs as a stub, so fill only crates/betterlite-server/src/routes/image.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/api/image_routes.rs
   - crates/betterlite-server/src/api/image_routes/**
   - crates/betterlite-server/src/routes/image.rs

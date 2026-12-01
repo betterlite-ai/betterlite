@@ -153,8 +153,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/responses_ws_auth.rs
   - crates/betterlite-server/src/api/responses_ws_auth/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/responses_ws_auth.rs
   - crates/betterlite-server/src/routes/responses_ws_auth/**
   - crates/betterlite-core/Cargo.toml

@@ -72,8 +72,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/request_setup.rs
   - crates/betterlite-server/src/api/request_setup/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/chat.rs
   - crates/betterlite-server/src/routes/chat/**
   - crates/betterlite-server/src/state/request_setup.rs
