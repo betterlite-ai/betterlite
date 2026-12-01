@@ -247,6 +247,33 @@ fn live_alerting_harness() -> Harness {
     harness
 }
 
+// every live field gets its own value, unlike its default and unlike every other field's, so a swapped arg mapping shows
+fn distinct_alerting_harness() -> Harness {
+    let harness = harness(
+        r#"{"alerting": ["slack"], "alerting_args": {"report_check_interval": 60, "outage_alert_ttl": 30, "spend_anomaly_baseline_days": 3}}"#,
+    );
+    harness.rows.set_row(
+        json!({"alerting": ["slack"], "alerting_args": {"budget_alert_ttl": 120, "max_outage_alert_list_size": 2}}),
+    );
+    let mut live = default_args();
+    live.daily_report_frequency = 11_111;
+    live.report_check_interval = 222;
+    live.budget_alert_ttl = 33_333;
+    live.outage_alert_ttl = 444;
+    live.region_outage_alert_ttl = 555;
+    live.minor_outage_alert_threshold = 66;
+    live.major_outage_alert_threshold = 77;
+    live.max_outage_alert_list_size = 88;
+    live.daily_user_spend_threshold = Some(Decimal::new(125, 2));
+    live.monthly_user_spend_threshold = Some(Decimal::new(225, 2));
+    live.spend_anomaly_multiplier = Decimal::new(45, 1);
+    live.spend_anomaly_baseline_days = 9;
+    live.spend_anomaly_min_spend = Decimal::new(115, 1);
+    live.user_spend_check_interval = 7_200;
+    harness.alerting.set(live);
+    harness
+}
+
 #[tokio::test]
 async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() {
     let harness = live_alerting_harness();
@@ -370,6 +397,41 @@ async fn oneshot_alerting_settings_reports_the_unset_spend_thresholds_as_unset()
         field(&listed, "monthly_spend_per_user_threshold")["source"],
         json!("unset")
     );
+}
+
+// LiteLLM's allowed_args row for each field: name, type, description, live value, default, stored, source, premium
+#[rstest]
+#[case::daily_report_frequency(("daily_report_frequency", "Integer", "Frequency of receiving deployment latency/failure reports. Default is 12hours. Value is in seconds.", "11111", "43200", false, "default", false))]
+#[case::report_check_interval(("report_check_interval", "Integer", "Frequency of checking cache if report should be sent. Background process. Default is once per hour. Value is in seconds.", "222", "300", false, "config", false))]
+#[case::budget_alert_ttl(("budget_alert_ttl", "Integer", "Cache ttl for budgets alerts. Prevents spamming same alert, each time budget is crossed. Value is in seconds.", "33333", "86400", true, "default", false))]
+#[case::outage_alert_ttl(("outage_alert_ttl", "Integer", "Cache ttl for model outage alerts. Sets time-window for errors. Default is 1 minute. Value is in seconds.", "444", "60", false, "config", false))]
+#[case::region_outage_alert_ttl(("region_outage_alert_ttl", "Integer", "Cache ttl for provider-region based outage alerts. Alert sent if 2+ models in same region report errors. Sets time-window for errors. Default is 1 minute. Value is in seconds.", "555", "60", false, "default", true))]
+#[case::minor_outage_alert_threshold(("minor_outage_alert_threshold", "Integer", "The number of errors that count as a model/region minor outage. ('400' error code is not counted).", "66", "5", false, "default", false))]
+#[case::major_outage_alert_threshold(("major_outage_alert_threshold", "Integer", "The number of errors that countas a model/region major outage. ('400' error code is not counted).", "77", "10", false, "default", false))]
+#[case::max_outage_alert_list_size(("max_outage_alert_list_size", "Integer", "Maximum number of errors to store in cache. For a given model/region. Prevents memory leaks.", "88", "10", true, "default", false))]
+#[case::daily_spend_per_user_threshold(("daily_spend_per_user_threshold", "Float", "Alert when a user's spend for the current day (UTC) crosses this USD amount. Off by default.", "1.25", "null", false, "unset", false))]
+#[case::monthly_spend_per_user_threshold(("monthly_spend_per_user_threshold", "Float", "Alert when a user's spend for the current calendar month (UTC) crosses this USD amount. Off by default.", "2.25", "null", false, "unset", false))]
+#[case::spend_anomaly_multiplier(("spend_anomaly_multiplier", "Float", "Flag a user's spend as anomalous when today's spend exceeds this multiple of their trailing daily average.", "4.5", "3.0", false, "default", false))]
+#[case::spend_anomaly_baseline_days(("spend_anomaly_baseline_days", "Integer", "Number of trailing days used to compute a user's daily average spend for anomaly detection.", "9", "7", false, "config", false))]
+#[case::spend_anomaly_min_spend(("spend_anomaly_min_spend", "Float", "Minimum spend (USD) a user must reach today before an anomaly alert can fire. Reduces false positives.", "11.5", "10.0", false, "default", false))]
+#[case::user_spend_check_interval(("user_spend_check_interval", "Integer", "How often (in seconds) to check per-user spend thresholds and anomalies. Default is hourly.", "7200", "3600", false, "default", false))]
+#[tokio::test]
+async fn oneshot_alerting_settings_reports_every_allowed_arg_with_its_table_row(
+    #[case] expected: (&str, &str, &str, &str, &str, bool, &str, bool),
+) {
+    let harness = distinct_alerting_harness();
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
+    let (name, field_type, description, value, default, stored, source, premium) = expected;
+    let arg = field(&listed, name);
+    assert_eq!(arg["field_type"], JsonValue::from(field_type));
+    assert_eq!(arg["field_description"], JsonValue::from(description));
+    assert_eq!(arg["field_value"].to_string(), value);
+    assert_eq!(arg["field_default_value"].to_string(), default);
+    assert_eq!(arg["stored_in_db"], JsonValue::from(stored));
+    assert_eq!(arg["source"], JsonValue::from(source));
+    assert_eq!(arg["premium_field"], JsonValue::from(premium));
 }
 
 #[tokio::test]
