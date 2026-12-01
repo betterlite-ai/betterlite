@@ -482,6 +482,6 @@ pitfalls:
   B10230, B10232 and B10235 add to several of them first, so each takes only the lines named here and the gateway's
   code goes into its own child modules (chat.rs, stream.rs, reply.rs, embedding.rs).
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0
 review_level: security
