@@ -38,7 +38,7 @@ fn decode_loose_base64(raw: &[u8]) -> Result<Vec<u8>, CredentialError> {
     if let Some(index) = raw.iter().rposition(is_symbol) {
         for byte in raw.get(index..).unwrap_or_default() {
             if *byte == b'=' {
-                trailing_padding += 1_usize;
+                trailing_padding = trailing_padding.saturating_add(1_usize);
             }
         }
     }

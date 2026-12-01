@@ -532,14 +532,14 @@ fn normal_headers_skip_dict_only_branch() {
     let starlette_check = check_pass_through(
         &hook_request,
         Some(SecretString::from(String::from("api"))),
-        HeaderContainer::Headers(&hook_map),
+        &HeaderContainer::Headers(&hook_map),
     )
     .unwrap();
     assert_eq!(checked_key(starlette_check).as_deref(), Some("api"));
 
     // a plain dict request does
     let dict_check =
-        check_pass_through(&hook_request, None, HeaderContainer::Dict(&hook_map)).unwrap();
+        check_pass_through(&hook_request, None, &HeaderContainer::Dict(&hook_map)).unwrap();
     assert_eq!(checked_key(dict_check).as_deref(), Some("hooked"));
 
     // the dict lookup uses the configured name exactly
@@ -548,12 +548,12 @@ fn normal_headers_skip_dict_only_branch() {
     let mut upper_request = input("/hook", &upper);
     upper_request.pass_through_endpoints = Some(&upper_entries);
     let upper_check =
-        check_pass_through(&upper_request, None, HeaderContainer::Dict(&upper)).unwrap();
+        check_pass_through(&upper_request, None, &HeaderContainer::Dict(&upper)).unwrap();
     assert_eq!(checked_key(upper_check).as_deref(), Some("hooked"));
 
     let lower = headers(&[("x-hook", "hooked")]);
     let lower_check =
-        check_pass_through(&upper_request, None, HeaderContainer::Dict(&lower)).unwrap();
+        check_pass_through(&upper_request, None, &HeaderContainer::Dict(&lower)).unwrap();
     assert_eq!(checked_key(lower_check), None);
 }
 
