@@ -78,7 +78,7 @@ pub(super) async fn provider_error_frame_falls_back() {
         .fallback_model(FALLBACK_MODEL)
         .primary(vec![
             Ok(start()),
-            Err(provider_error("overloaded_error", "busy")),
+            Ok(provider_error("overloaded_error", "busy")),
         ])
         .fallback(steps);
     let outcome = run(&scene).await;

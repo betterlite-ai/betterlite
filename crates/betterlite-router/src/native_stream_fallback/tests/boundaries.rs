@@ -135,6 +135,19 @@ pub(super) async fn committed_provider_error_is_forwarded() {
     assert!(outcome.launches.is_empty());
 }
 
+// After content committed the primary, a plain raise propagates and what already reached the client stays delivered.
+pub(super) async fn plain_raise_after_content_propagates() {
+    let scene = Scene::new().primary(vec![
+        Ok(content_delta("hi")),
+        Err(plain(api_error("bad", 400))),
+    ]);
+    let outcome = run(&scene).await;
+    assert_eq!(outcome.texts(), [text(&content_delta("hi"))]);
+    assert_eq!(class_of(&outcome), &api_error("bad", 400));
+    assert!(outcome.launches.is_empty());
+    assert_eq!(outcome.closes, ["primary"]);
+}
+
 // A bridge envelope that never reached its first chunk flushes the held lifecycle; after content it only raises.
 pub(super) async fn decline_raises_the_original_before_or_after_content() {
     let before = Scene::new().primary(vec![
@@ -422,6 +435,7 @@ pub(super) async fn empty_primary_ends_the_walk() {
     a_verdict_or_post_content_refusal_is_forwarded()
 )]
 #[case::committed_provider_error_is_forwarded(committed_provider_error_is_forwarded())]
+#[case::plain_raise_after_content_propagates(plain_raise_after_content_propagates())]
 #[case::decline_raises_the_original_before_or_after_content(
     decline_raises_the_original_before_or_after_content()
 )]
