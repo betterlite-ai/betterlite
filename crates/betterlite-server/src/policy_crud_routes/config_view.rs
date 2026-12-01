@@ -41,6 +41,7 @@ pub fn config_policy_response(
     })
 }
 
+#[must_use]
 pub fn config_attachment_response(
     index: usize,
     attachment: &PolicyAttachment,

@@ -63,6 +63,7 @@ struct DetailBody {
 }
 
 // LiteLLM's verbose_proxy_logger.exception(<context>: %s, e) before the 500 that carries str(e)
+#[must_use]
 pub fn logged<PolicyFailure, AttachmentFailure>(
     context: &str,
     error: PolicyCrudError<PolicyFailure, AttachmentFailure>,
