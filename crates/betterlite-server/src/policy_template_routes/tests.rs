@@ -424,6 +424,29 @@ async fn enrich_discovers_competitors_when_the_list_is_absent_or_empty() {
 }
 
 #[tokio::test]
+async fn enrich_caps_discovered_names_at_the_maximum() {
+    let fake = FakeClient {
+        discovery: Ok(String::from("Acme\nGlobex\nInitech")),
+        ..FakeClient::default()
+    };
+    let payload = body_for(
+        "competitor-mention-detection",
+        json!({"brand_name": "Acme"}),
+        None,
+        None,
+    );
+    let request = Request::post(ENRICH_PATH)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload))
+        .unwrap();
+    let response = routes(state(fake, 2, None)).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let answer = parsed(&String::from_utf8(bytes.to_vec()).unwrap());
+    assert_eq!(answer["competitors"], json!(["Acme", "Globex"]));
+}
+
+#[tokio::test]
 async fn enrich_swallows_a_discovery_error_into_an_empty_list() {
     let fake = FakeClient {
         discovery: Err(ModelClientError::new("LLM router not initialized")),
