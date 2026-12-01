@@ -20,6 +20,7 @@ use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_error::proxy_exception::model_access_denied::ModelAccessDeniedProxyException;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json as DecisionJson;
+use betterlite_reporting::bug_report::notice::NOTICE_PREFIX;
 use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -915,6 +916,7 @@ fn unhandled_error_response_logs_the_outage_and_the_stripped_exception_type() {
         .with_writer(Arc::new(log.reopen().expect("the log handle")))
         .finish();
     let notices = bug_report_notices(false);
+    let reporting = bug_report_notices(true);
     let method = Method::POST;
     let headers = HeaderMap::new();
     let failure = UnhandledFailure {
@@ -929,14 +931,19 @@ fn unhandled_error_response_logs_the_outage_and_the_stripped_exception_type() {
         cause: Some(&database),
     };
 
-    let (plain, unavailable) = with_default(subscriber, || {
+    let (plain, unavailable, reported) = with_default(subscriber, || {
         (
             unhandled_error_response(request(&method, "/v1/models", &headers, &notices), &failure),
             unhandled_error_response(request(&method, "/v1/models", &headers, &notices), &outage),
+            unhandled_error_response(
+                request(&method, "/v1/models", &headers, &reporting),
+                &failure,
+            ),
         )
     });
 
     assert_eq!(plain.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reported.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(unavailable.status().as_u16(), SERVICE_UNAVAILABLE_STATUS);
     let text = fs::read_to_string(log.path()).expect("the log text");
     assert!(
@@ -947,6 +954,7 @@ fn unhandled_error_response_logs_the_outage_and_the_stripped_exception_type() {
         text.contains("Database unavailable during request: DBAPIError"),
         "the log text: {text}"
     );
+    assert!(text.contains(NOTICE_PREFIX), "the log text: {text}");
 }
 
 #[test]
