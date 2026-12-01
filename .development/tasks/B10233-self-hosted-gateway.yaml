@@ -596,6 +596,6 @@ pitfalls:
   self_hosted_dispatch.rs keeps only the enum, slug, from_slug, the delegating impl and SelfHostedPrepared, and the
   gateway splits into child modules (credentials, chat, embedding) when it nears the limit.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0
 review_level: security
