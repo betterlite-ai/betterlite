@@ -102,8 +102,18 @@ fn cost(value: Option<JsonValue>) -> Option<f64> {
     "{}",
     None
 )]
-#[case::guardrail_outside_the_metadata_bucket(
+#[case::guardrail_in_the_litellm_metadata_bucket(
     r#"{"litellm_metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0.25}]}}"#,
+    "{}",
+    Some(0.25)
+)]
+#[case::metadata_ignored_when_litellm_metadata_is_present(
+    r#"{"metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0.25}]}, "litellm_metadata": {}}"#,
+    "{}",
+    None
+)]
+#[case::litellm_metadata_is_not_a_mapping(
+    r#"{"metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0.25}]}, "litellm_metadata": "x"}"#,
     "{}",
     None
 )]

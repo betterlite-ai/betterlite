@@ -102,9 +102,15 @@ fn additional_headers(hidden: &JsonMap) -> Vec<(String, JsonValue)> {
         .collect()
 }
 
-// get_or_create_metadata_bucket(self.data).get("standard_logging_guardrail_information")
+// get_or_create_metadata_bucket(self.data).get("standard_logging_guardrail_information"):
+// litellm_metadata wins whenever the key is present, even when it is not a mapping
 fn guardrail_cost(data: &JsonMap) -> Decimal {
-    let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
+    let name = if data.contains_key("litellm_metadata") {
+        "litellm_metadata"
+    } else {
+        "metadata"
+    };
+    let Some(JsonValue::Object(metadata)) = data.get(name) else {
         return Decimal::ZERO;
     };
     let Some(raw) = metadata.get(GUARDRAIL_INFORMATION) else {
