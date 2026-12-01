@@ -103,29 +103,21 @@ fn client() -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).expect("the client")
 }
 
-fn chat(request_model: Option<&str>) -> OperationRequest {
+fn chat(request_model: Option<&str>, streamed: bool) -> OperationRequest {
     let mut request = ChatRequest::parse(
         br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.25}"#,
     )
     .expect("the chat request");
     request.model = request_model.map(str::to_owned);
-    OperationRequest::Chat(Box::new(ChatOperation {
+    let operation = ChatOperation {
         model: String::from("up-model"),
         request,
         control: ControlOptions::default(),
-    }))
-}
-
-fn stream_chat(request_model: Option<&str>) -> OperationRequest {
-    let mut request =
-        ChatRequest::parse(br#"{"model":"g","messages":[{"role":"user","content":"hi"}]}"#)
-            .expect("the chat request");
-    request.model = request_model.map(str::to_owned);
-    OperationRequest::Stream(Box::new(ChatOperation {
-        model: String::from("up-model"),
-        request,
-        control: ControlOptions::default(),
-    }))
+    };
+    if streamed {
+        return OperationRequest::Stream(Box::new(operation));
+    }
+    OperationRequest::Chat(Box::new(operation))
 }
 
 fn embedding() -> OperationRequest {
@@ -219,7 +211,7 @@ fn native_members_wait(#[case] member: SelfHosted) {
     let runtime = server_runtime(NO_SETTINGS, &[]);
     let built = deployment("http://host:8000", Some("sk-key"), Some(&runtime));
     let chat_error = Provider::SelfHosted(member)
-        .prepare(&chat(None), &built, &catalog())
+        .prepare(&chat(None, false), &built, &catalog())
         .expect_err("the native member waits");
     assert_unavailable(&chat_error, member.slug());
     let embedding_error = Provider::SelfHosted(member)
@@ -236,7 +228,7 @@ fn native_members_wait(#[case] member: SelfHosted) {
 fn no_runtime(#[case] member: SelfHosted) {
     let unprepared = deployment("http://host:8000", Some("sk-key"), None);
     let error = Provider::SelfHosted(member)
-        .prepare(&chat(None), &unprepared, &catalog())
+        .prepare(&chat(None, false), &unprepared, &catalog())
         .expect_err("a deployment without a runtime");
     assert_unavailable(&error, member.slug());
 }
@@ -315,7 +307,7 @@ fn credentials(#[case] case: CredentialCase<'_>) {
     let runtime = server_runtime(case.source, case.environment);
     let built = deployment(case.api_base, case.api_key, Some(&runtime));
     let prepared = Provider::SelfHosted(case.member)
-        .prepare(&chat(None), &built, &catalog())
+        .prepare(&chat(None, false), &built, &catalog())
         .expect("the prepared call");
     let http = http_of(&prepared);
     assert_eq!(http.url.as_str(), case.url);
@@ -405,9 +397,9 @@ fn chat_requests(#[case] case: ChatCase<'_>) {
     let runtime = server_runtime(NO_SETTINGS, &[]);
     let built = deployment(case.api_base, case.api_key, Some(&runtime));
     let request = if case.streamed {
-        stream_chat(Some("g"))
+        chat(Some("g"), true)
     } else {
-        chat(Some("g"))
+        chat(Some("g"), false)
     };
     let prepared = Provider::SelfHosted(case.member)
         .prepare(&request, &built, &catalog())
@@ -458,7 +450,7 @@ async fn streamed_reply(member: SelfHosted, runtime: &Arc<SelfHostedRuntime>) {
     serving.spawn(serve_reply(listener, "text/event-stream", CHAT_STREAM));
     let built = deployment(&base, Some("sk-reply"), Some(runtime));
     let prepared = Provider::SelfHosted(member)
-        .prepare(&stream_chat(Some("g")), &built, &catalog())
+        .prepare(&chat(Some("g"), true), &built, &catalog())
         .expect("the prepared stream");
     let provider = Provider::SelfHosted(member);
     let client = client();
@@ -495,7 +487,7 @@ async fn streamed_reply(member: SelfHosted, runtime: &Arc<SelfHostedRuntime>) {
 fn buffered_reply(member: SelfHosted, runtime: &Arc<SelfHostedRuntime>) {
     let built = deployment("http://host:8000", Some("sk-reply"), Some(runtime));
     let prepared = Provider::SelfHosted(member)
-        .prepare(&chat(None), &built, &catalog())
+        .prepare(&chat(None, false), &built, &catalog())
         .expect("the prepared call");
     let upstream = Upstream::Buffered(UpstreamResponse {
         status: 200,
@@ -716,7 +708,7 @@ fn refusals(#[case] refusal: Refusal) {
 fn vllm_engine(runtime: &Arc<SelfHostedRuntime>) {
     let built = deployment("http://host:8000", Some("sk-key"), Some(runtime));
     let error = Provider::SelfHosted(SelfHosted::Vllm)
-        .prepare(&chat(None), &built, &catalog())
+        .prepare(&chat(None, false), &built, &catalog())
         .expect_err("the engine cannot run");
     let (status, message) = provider_error(&error);
     assert_eq!(status, ENGINE_ERROR.status().unwrap_or_default());
@@ -726,7 +718,7 @@ fn vllm_engine(runtime: &Arc<SelfHostedRuntime>) {
 fn missing_base(runtime: &Arc<SelfHostedRuntime>) {
     let built = deployment("", None, Some(runtime));
     let error = Provider::SelfHosted(SelfHosted::HostedVllm)
-        .prepare(&chat(None), &built, &catalog())
+        .prepare(&chat(None, false), &built, &catalog())
         .expect_err("no base builds no request");
     let (status, message) = provider_error(&error);
     assert_eq!(status, 400);
@@ -739,7 +731,7 @@ fn missing_base(runtime: &Arc<SelfHostedRuntime>) {
 fn oobabooga_stream(runtime: &Arc<SelfHostedRuntime>) {
     let built = deployment("http://host:5000", Some("sk-key"), Some(runtime));
     let error = Provider::SelfHosted(SelfHosted::Oobabooga)
-        .prepare(&stream_chat(None), &built, &catalog())
+        .prepare(&chat(None, true), &built, &catalog())
         .expect_err("the raw stream waits for another task");
     assert_unavailable(&error, "oobabooga");
 }
