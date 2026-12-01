@@ -12,7 +12,9 @@ use betterlite_core::api::messages_token_route::{
     DetailBody, ErrorDetail, MessagesTokenRouteError, MessagesTokenRouteResult, project,
     proxy_exception_detail,
 };
+use betterlite_core::api::request_body::JsonObject as RequestBody;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
 
 use super::MessagesTokenRouteState;
@@ -60,7 +62,18 @@ async fn count(state: &MessagesTokenRouteState, request: &mut Request) -> Respon
         Ok(decoded) => decoded,
         Err(error) => return failure_response(&error),
     };
-    let call = match project(decoded, call_id).and_then(|input| input.required()) {
+    let fields = match typed_body(decoded) {
+        Ok(fields) => fields,
+        Err(error) => {
+            tracing::error!(
+                call_id = call_id.as_deref().unwrap_or("-"),
+                error = %error,
+                "the messages token request body could not be typed"
+            );
+            return internal_failure(&error.to_string());
+        }
+    };
+    let call = match project(fields, call_id).and_then(|input| input.required()) {
         Ok(call) => call,
         Err(error) => return bad_request(&error),
     };
@@ -79,6 +92,15 @@ async fn count(state: &MessagesTokenRouteState, request: &mut Request) -> Respon
         .into_response(),
         Err(error) => count_failure(error, call.call_id.as_deref(), state.limits),
     }
+}
+
+// B1100's map in the body's key order and the typed values project reads; every JSON value has a Json shape
+fn typed_body(body: RequestBody) -> Result<JsonObject, serde_json::Error> {
+    let mut fields = JsonObject::with_capacity(body.len());
+    for (name, value) in body {
+        fields.insert(name, serde_json::from_value(value)?);
+    }
+    Ok(fields)
 }
 
 pub(super) fn client_call_id(request: &Request) -> Option<String> {

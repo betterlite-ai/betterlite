@@ -53,7 +53,7 @@ struct ProviderCall {
 
 fn config(yaml: &str) -> Config {
     ConfigLoader {
-        lookup: BTreeMap::new(),
+        lookup: BTreeMap::<String, String>::new(),
     }
     .load(yaml)
     .expect("the test config parses")
