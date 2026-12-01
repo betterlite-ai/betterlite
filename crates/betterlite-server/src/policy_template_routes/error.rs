@@ -27,7 +27,7 @@ pub enum EnrichError {
     #[error("the management default auth could not be built")]
     DefaultAuth(#[source] AuthError),
     #[error("the local policy templates could not be read")]
-    Catalog(#[source] TemplateCatalogError),
+    Catalog(#[from] TemplateCatalogError),
     #[error("the template's llm_enrichment is not usable")]
     Enrichment(#[source] EnrichmentError),
     #[error("{message}")]

@@ -314,7 +314,7 @@ fn validate_accepts_exactly_the_maximum_competitors() {
 }
 
 #[rstest]
-#[case::absent(r#"{}"#)]
+#[case::absent("{}")]
 #[case::null(r#"{"brand_name":null}"#)]
 #[case::false_value(r#"{"brand_name":false}"#)]
 #[case::zero(r#"{"brand_name":0}"#)]
