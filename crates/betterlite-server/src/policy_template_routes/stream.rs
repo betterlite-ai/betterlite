@@ -233,11 +233,12 @@ fn event(enrich_event: &EnrichEvent) -> Emitted {
     )))
 }
 
-pub fn sse_response<S>(events: S, ping_interval: Option<PingSetting>) -> Response
+#[must_use]
+pub fn sse_response<S>(events: S, ping_interval: Option<&PingSetting>) -> Response
 where
     S: Stream<Item = Result<Emitted, StreamAbort>> + Send + 'static,
 {
-    let paced = with_sse_pings(events.boxed(), ping_interval.as_ref(), SSE_COMMENT_PING);
+    let paced = with_sse_pings(events.boxed(), ping_interval, SSE_COMMENT_PING);
     let body = paced.filter_map(|item| async move {
         match item {
             Ok(item) => Some(Ok::<Bytes, Infallible>(item.into_bytes())),

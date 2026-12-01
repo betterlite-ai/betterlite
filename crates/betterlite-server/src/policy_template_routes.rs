@@ -119,5 +119,5 @@ where
     let validated = validate_enrichment_request(&request, state.settings.max_competitor_names)?;
     let ping_interval = state.ping_interval.clone();
     let events = stream::events(state, request, validated);
-    Ok(stream::sse_response(events, ping_interval))
+    Ok(stream::sse_response(events, ping_interval.as_ref()))
 }
