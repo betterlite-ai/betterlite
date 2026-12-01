@@ -51,8 +51,7 @@ fn check_route(
         .map_err(AdmissionFailure::Route)
 }
 
-// The try block: admit, gate the managed route, build the authorized body, prepare its invocation,
-// then run the common checks once over the body they read.
+// The try block: admit, gate the managed route, build the authorized body, prepare the invocation, run the checks once.
 async fn guarded<Ports>(
     input: &mut AuthorizeInput<'_>,
     deps: &AdmissionDeps<'_, Ports>,
