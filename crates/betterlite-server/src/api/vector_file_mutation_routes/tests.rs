@@ -341,7 +341,7 @@ async fn provider_null_and_unknown_values() {
     );
 }
 
-// a routed id comes back as the caller sent it, in both response id fields
+// a routed id comes back as the caller sent it, in both response id fields, on update and delete
 async fn managed_id_restored_in_reply() {
     let unified = encoded(UNIFIED_FILE);
     let processor = Arc::new(Processor::replying(ROUTED_REPLY));
@@ -356,15 +356,22 @@ async fn managed_id_restored_in_reply() {
     );
     let caller = context("{}");
     let uri = format!("/v1/vector_stores/vs_a/files/{unified}");
-    let answer = call(&state, Some(&caller), "POST", &uri, "{}", &[]).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(
-        answer.body,
-        json(&format!(
-            r#"{{"id":"{unified}","file_id":"{unified}","object":"vector_store.file","vector_store_id":"vs_a"}}"#
-        ))
-    );
-    assert_eq!(processor.calls().last().unwrap().data, object(ROUTED_DATA));
+    for (method, payload) in [("POST", "{}"), ("DELETE", "")] {
+        let answer = call(&state, Some(&caller), method, &uri, payload, &[]).await;
+        assert_eq!(answer.status, StatusCode::OK, "{method}");
+        assert_eq!(
+            answer.body,
+            json(&format!(
+                r#"{{"id":"{unified}","file_id":"{unified}","object":"vector_store.file","vector_store_id":"vs_a"}}"#
+            )),
+            "{method}"
+        );
+        assert_eq!(
+            processor.calls().last().unwrap().data,
+            object(ROUTED_DATA),
+            "{method}"
+        );
+    }
 }
 
 // a present but empty file_id still routes the model, and its falsey id never rewrites the reply ids
