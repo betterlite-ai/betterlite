@@ -11,6 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::routing::get;
+use rstest::rstest;
 use tempfile::TempDir;
 use tower::ServiceExt as _;
 
@@ -21,8 +22,8 @@ use super::ui_content::{
     restructure_ui_folder_with, restructure_ui_html, rewrite_root_path, rewrite_root_path_with,
 };
 use super::ui_folder::{
-    NON_ROOT_ENV, UI_PATH_ENV, is_ui_restructured, packaged_invalid_message, runtime_ui_path,
-    select_ui_folder, selected_invalid_message, try_populate_ui_folder, validate_ui_folder,
+    NON_ROOT_ENV, UI_PATH_ENV, UiFolderRole, invalid_ui_message, is_ui_restructured,
+    runtime_ui_path, select_ui_folder, try_populate_ui_folder, validate_ui_folder,
 };
 
 const EXPOSED_HEADERS: &str = "x-litellm-semantic-filter,x-litellm-semantic-filter-tools,x-litellm-adaptive-router-model,x-litellm-applied-guardrails,x-litellm-guardrail-scan-id,x-litellm-guardrail-scan-metadata,x-litellm-cache-key";
@@ -99,13 +100,14 @@ fn cors_unset_origins_are_a_wildcard_without_credentials() {
     assert!(!config.allow_credentials);
 }
 
-#[test]
-fn cors_blank_origins_are_a_wildcard() {
-    for raw in ["", "   ", "\t"] {
-        let config = cors_config(Some(raw), None);
+#[rstest]
+#[case::empty("")]
+#[case::spaces("   ")]
+#[case::tab("\t")]
+fn cors_blank_origins_are_a_wildcard(#[case] raw: &str) {
+    let config = cors_config(Some(raw), None);
 
-        assert_eq!(config.origins, vec!["*".to_owned()], "origins {raw:?}");
-    }
+    assert_eq!(config.origins, vec!["*".to_owned()], "origins {raw:?}");
 }
 
 #[test]
@@ -130,18 +132,22 @@ fn cors_only_separators_give_an_empty_origin_list() {
     );
 }
 
-#[test]
-fn cors_explicit_credentials_win_over_the_wildcard_default() {
-    for raw in ["true", "TRUE", " true "] {
-        let config = cors_config(Some("*"), Some(raw));
+#[rstest]
+#[case::true_word("*", "true", true)]
+#[case::uppercase("*", "TRUE", true)]
+#[case::padded("*", " true ", true)]
+#[case::false_word("https://a.test", "false", false)]
+#[case::one("https://a.test", "1", false)]
+#[case::empty("https://a.test", "", false)]
+#[case::spaces("https://a.test", "  ", false)]
+fn cors_explicit_credentials_win_over_the_wildcard_default(
+    #[case] origins: &str,
+    #[case] raw: &str,
+    #[case] expected: bool,
+) {
+    let config = cors_config(Some(origins), Some(raw));
 
-        assert!(config.allow_credentials, "credentials {raw:?}");
-    }
-    for raw in ["false", "1", "", "  "] {
-        let config = cors_config(Some("https://a.test"), Some(raw));
-
-        assert!(!config.allow_credentials, "credentials {raw:?}");
-    }
+    assert_eq!(config.allow_credentials, expected, "credentials {raw:?}");
 }
 
 #[tokio::test]
@@ -358,15 +364,16 @@ fn non_root_true_moves_the_default_runtime_folder() {
     );
 }
 
-#[test]
-fn non_root_false_and_absent_keep_the_packaged_default() {
+#[rstest]
+#[case::false_word("false")]
+#[case::one("1")]
+#[case::empty("")]
+#[case::other(" yes ")]
+fn non_root_false_and_absent_keep_the_packaged_default(#[case] raw: &str) {
     let packaged = PathBuf::from("/srv/packaged/ui");
+    let env = env_of(&[(NON_ROOT_ENV, raw)]);
 
-    for raw in ["false", "1", "", " yes "] {
-        let env = env_of(&[(NON_ROOT_ENV, raw)]);
-
-        assert_eq!(runtime_ui_path(&env, &packaged), packaged, "value {raw:?}");
-    }
+    assert_eq!(runtime_ui_path(&env, &packaged), packaged, "value {raw:?}");
     assert_eq!(runtime_ui_path(&BTreeMap::new(), &packaged), packaged);
 }
 
@@ -457,10 +464,10 @@ fn packaged_ui_message_names_an_invalid_folder() {
     let path = PathBuf::from("/srv/ui");
 
     assert_eq!(
-        packaged_invalid_message(&path, false).as_deref(),
+        invalid_ui_message(UiFolderRole::Packaged, &path, false).as_deref(),
         Some("Packaged UI at /srv/ui is invalid or incomplete. UI may not function correctly.")
     );
-    assert!(packaged_invalid_message(&path, true).is_none());
+    assert!(invalid_ui_message(UiFolderRole::Packaged, &path, true).is_none());
 }
 
 #[test]
@@ -468,10 +475,10 @@ fn selected_ui_message_names_an_invalid_folder() {
     let path = PathBuf::from("/srv/ui");
 
     assert_eq!(
-        selected_invalid_message(&path, false).as_deref(),
+        invalid_ui_message(UiFolderRole::Selected, &path, false).as_deref(),
         Some("Selected UI path /srv/ui is invalid or incomplete. UI may not work correctly.")
     );
-    assert!(selected_invalid_message(&path, true).is_none());
+    assert!(invalid_ui_message(UiFolderRole::Selected, &path, true).is_none());
 }
 
 #[test]

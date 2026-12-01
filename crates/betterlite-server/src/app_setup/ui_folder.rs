@@ -69,32 +69,41 @@ pub fn is_ui_restructured(ui_dir: &Path) -> bool {
 #[must_use]
 pub fn select_ui_folder(env: &BTreeMap<String, String>, packaged: &Path) -> PathBuf {
     let runtime = runtime_ui_path(env, packaged);
-    if let Some(message) = packaged_invalid_message(packaged, validate_ui_folder(packaged)) {
+    if let Some(message) = invalid_ui_message(
+        UiFolderRole::Packaged,
+        packaged,
+        validate_ui_folder(packaged),
+    ) {
         tracing::error!("{message}");
     }
     let chosen = choose_ui_path(packaged, &runtime);
-    if let Some(message) = selected_invalid_message(&chosen, validate_ui_folder(&chosen)) {
+    if let Some(message) =
+        invalid_ui_message(UiFolderRole::Selected, &chosen, validate_ui_folder(&chosen))
+    {
         tracing::error!("{message}");
     }
     chosen
 }
 
-pub(super) fn packaged_invalid_message(ui_path: &Path, valid: bool) -> Option<String> {
-    if valid {
-        return None;
-    }
-    Some(format!(
-        "Packaged UI at {} is invalid or incomplete. UI may not function correctly.",
-        ui_path.display()
-    ))
+pub(super) enum UiFolderRole {
+    Packaged,
+    Selected,
 }
 
-pub(super) fn selected_invalid_message(ui_path: &Path, valid: bool) -> Option<String> {
+pub(super) fn invalid_ui_message(
+    role: UiFolderRole,
+    ui_path: &Path,
+    valid: bool,
+) -> Option<String> {
     if valid {
         return None;
     }
+    let (name, joiner, ending) = match role {
+        UiFolderRole::Packaged => ("Packaged", "at", "function"),
+        UiFolderRole::Selected => ("Selected", "path", "work"),
+    };
     Some(format!(
-        "Selected UI path {} is invalid or incomplete. UI may not work correctly.",
+        "{name} UI {joiner} {} is invalid or incomplete. UI may not {ending} correctly.",
         ui_path.display()
     ))
 }
@@ -113,9 +122,7 @@ pub(super) fn runtime_ui_path(env: &BTreeMap<String, String>, packaged: &Path) -
         .map_or(default_runtime_path, |value| PathBuf::from(value.as_str()))
 }
 
-// The runtime folder is used as is when it holds content, filled from the packaged folder when
-// empty, and the packaged folder answers when the copy fails
-// both sides of the equality return the same folder, so only the log line changes when it flips
+// both sides of the equality answer the same folder, so only the log line changes when it flips
 #[cfg_attr(test, mutants::skip)]
 fn choose_ui_path(packaged: &Path, runtime: &Path) -> PathBuf {
     if runtime.as_os_str() == packaged.as_os_str() {

@@ -63,8 +63,7 @@ pub fn cors_config(origins_env: Option<&str>, credentials_env: Option<&str>) -> 
 pub fn cors_layer(config: &CorsConfig) -> CorsLayer {
     let wildcard = config.origins.iter().any(|origin| origin == WILDCARD);
     let allow_origin = if wildcard {
-        // tower-http refuses a wildcard origin together with credentials; the wildcard admits every
-        // origin, so mirroring the request origin is the explicit-origin form Starlette answers with
+        // tower-http refuses wildcard plus credentials, so mirror the request origin
         if config.allow_credentials {
             AllowOrigin::mirror_request()
         } else {

@@ -4,7 +4,6 @@ mod otel;
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fmt;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -23,6 +22,7 @@ use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_reporting::bug_report::notice::NOTICE_PREFIX;
 use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
 use indexmap::IndexMap;
+use rstest::rstest;
 use serde::Deserialize;
 use tempfile::NamedTempFile;
 use tracing::Level;
@@ -102,29 +102,14 @@ fn database_error(error_type: ErrorType, message: &str) -> DbError {
     }
 }
 
-#[derive(Debug)]
-struct ChainError {
-    inner: Option<Box<dyn Error + 'static>>,
-}
-
-impl fmt::Display for ChainError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "link")
-    }
-}
-
-impl Error for ChainError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.inner.as_deref()
-    }
-}
+#[derive(Debug, thiserror::Error)]
+#[error("link")]
+struct ChainError(#[source] Box<dyn Error + 'static>);
 
 fn wrapped_chain(links: usize, inner: Box<dyn Error + 'static>) -> Box<dyn Error + 'static> {
     let mut current = inner;
     for _ in 0..links {
-        current = Box::new(ChainError {
-            inner: Some(current),
-        });
+        current = Box::new(ChainError(current));
     }
     current
 }
@@ -216,16 +201,6 @@ fn conflict_problem() -> ProblemDetail {
     }
 }
 
-fn conflict_view() -> ProblemView {
-    ProblemView {
-        problem_type: "urn:litellm:error:conflict".to_owned(),
-        title: "Conflict".to_owned(),
-        status: 409,
-        detail: "the row already exists".to_owned(),
-        allowed: Some(vec!["GET".to_owned()]),
-    }
-}
-
 fn validation_errors() -> Vec<ValidationIssue> {
     vec![
         ValidationIssue {
@@ -245,26 +220,6 @@ fn validation_errors() -> Vec<ValidationIssue> {
             msg: "Invalid input".to_owned(),
         },
     ]
-}
-
-fn body_validation_view() -> ProblemView {
-    ProblemView {
-        problem_type: "urn:litellm:error:invalid-request-body".to_owned(),
-        title: "Invalid request body".to_owned(),
-        status: 422,
-        detail: "model: Field required; 0: Invalid input".to_owned(),
-        allowed: None,
-    }
-}
-
-fn query_validation_view() -> ProblemView {
-    ProblemView {
-        problem_type: "urn:litellm:error:invalid-query-parameter".to_owned(),
-        title: "Invalid query parameter".to_owned(),
-        status: 400,
-        detail: "page: Invalid input".to_owned(),
-        allowed: None,
-    }
 }
 
 #[tokio::test]
@@ -551,30 +506,27 @@ async fn http_exception_response_keeps_a_json_detail() {
     );
 }
 
+#[rstest]
+#[case::no_content(StatusCode::NO_CONTENT)]
+#[case::reset_content(StatusCode::RESET_CONTENT)]
+#[case::not_modified(StatusCode::NOT_MODIFIED)]
 #[tokio::test]
-async fn http_exception_response_writes_no_body_for_204_205_and_304() {
+async fn http_exception_response_writes_no_body_for_204_205_and_304(#[case] status: StatusCode) {
     let notices = bug_report_notices(false);
     let method = Method::POST;
+    let exception = HttpException {
+        status,
+        detail: DecisionJson::Text("hidden".to_owned()),
+        headers: HeaderMap::new(),
+    };
+    let response = http_exception_response(
+        request(&method, "/v1/models", &HeaderMap::new(), &notices),
+        &exception,
+    );
+    let (returned, _, body) = response_parts(response).await;
 
-    for status in [
-        StatusCode::NO_CONTENT,
-        StatusCode::RESET_CONTENT,
-        StatusCode::NOT_MODIFIED,
-    ] {
-        let exception = HttpException {
-            status,
-            detail: DecisionJson::Text("hidden".to_owned()),
-            headers: HeaderMap::new(),
-        };
-        let response = http_exception_response(
-            request(&method, "/v1/models", &HeaderMap::new(), &notices),
-            &exception,
-        );
-        let (returned, _, body) = response_parts(response).await;
-
-        assert_eq!(returned, status);
-        assert!(body.is_empty(), "status {status} carries no body");
-    }
+    assert_eq!(returned, status);
+    assert!(body.is_empty(), "status {status} carries no body");
 }
 
 #[tokio::test]
@@ -634,7 +586,16 @@ async fn management_problem_response_answers_problem_json() {
         header_value(&response_headers, header::CONTENT_TYPE.as_str()),
         Some(PROBLEM_CONTENT_TYPE)
     );
-    assert_eq!(problem_view(&body), conflict_view());
+    assert_eq!(
+        problem_view(&body),
+        ProblemView {
+            problem_type: "urn:litellm:error:conflict".to_owned(),
+            title: "Conflict".to_owned(),
+            status: 409,
+            detail: "the row already exists".to_owned(),
+            allowed: Some(vec!["GET".to_owned()]),
+        }
+    );
 }
 
 #[tokio::test]
@@ -678,7 +639,16 @@ async fn validation_error_response_answers_the_body_problem_under_management() {
         header_value(&response_headers, header::CONTENT_TYPE.as_str()),
         Some(PROBLEM_CONTENT_TYPE)
     );
-    assert_eq!(problem_view(&body), body_validation_view());
+    assert_eq!(
+        problem_view(&body),
+        ProblemView {
+            problem_type: "urn:litellm:error:invalid-request-body".to_owned(),
+            title: "Invalid request body".to_owned(),
+            status: 422,
+            detail: "model: Field required; 0: Invalid input".to_owned(),
+            allowed: None,
+        }
+    );
 }
 
 #[tokio::test]
@@ -706,7 +676,16 @@ async fn validation_error_response_answers_the_query_problem_under_management() 
 
     let (status, _, body) = response_parts(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(problem_view(&body), query_validation_view());
+    assert_eq!(
+        problem_view(&body),
+        ProblemView {
+            problem_type: "urn:litellm:error:invalid-query-parameter".to_owned(),
+            title: "Invalid query parameter".to_owned(),
+            status: 400,
+            detail: "page: Invalid input".to_owned(),
+            allowed: None,
+        }
+    );
 }
 
 #[tokio::test]
