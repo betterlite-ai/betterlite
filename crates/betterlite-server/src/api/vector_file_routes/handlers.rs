@@ -25,13 +25,13 @@ pub(super) enum ReadRoute {
 }
 
 // the caller every attached-file route runs as, checked before the handler sees the request
-pub(super) struct Authenticated {
+pub(crate) struct Authenticated {
     identity: AuthContext,
     auth: UserAPIKeyAuth,
 }
 
 impl Authenticated {
-    pub(super) const fn caller(&self) -> Caller<'_> {
+    pub(crate) const fn caller(&self) -> Caller<'_> {
         Caller {
             principal: &self.identity.principal,
             auth: &self.auth,

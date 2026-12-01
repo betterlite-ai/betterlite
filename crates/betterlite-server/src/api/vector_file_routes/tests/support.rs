@@ -54,30 +54,30 @@ use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
 use crate::pre_call::route_type::RouteType;
 
-pub(super) fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
+pub(crate) fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
     match slot.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
 }
 
-pub(super) fn object(text: &str) -> JsonObject {
+pub(crate) fn object(text: &str) -> JsonObject {
     serde_json::from_str(text).unwrap()
 }
 
-pub(super) fn json(text: &str) -> Json {
+pub(crate) fn json(text: &str) -> Json {
     serde_json::from_str(text).unwrap()
 }
 
-pub(super) fn encoded(text: &str) -> String {
+pub(crate) fn encoded(text: &str) -> String {
     URL_SAFE_NO_PAD.encode(text)
 }
 
-pub(super) fn store(text: &str) -> LiteLlmManagedVectorStore {
+pub(crate) fn store(text: &str) -> LiteLlmManagedVectorStore {
     serde_json::from_str(text).unwrap()
 }
 
-pub(super) fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
+pub(crate) fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in pairs {
         headers.insert(name.parse::<HeaderName>().unwrap(), value.parse().unwrap());
@@ -86,7 +86,7 @@ pub(super) fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
 }
 
 // A caller whose key carries the fields the test names, the way the auth stage hands one to a route
-pub(super) fn context(fields: &str) -> AuthContext {
+pub(crate) fn context(fields: &str) -> AuthContext {
     let decoded: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).unwrap();
     let mut principal: Principal = serde_json::from_str(
@@ -98,7 +98,7 @@ pub(super) fn context(fields: &str) -> AuthContext {
 }
 
 // the six processor settings the route passes through unchanged
-pub(super) fn settings() -> ProcessorSettings {
+pub(crate) fn settings() -> ProcessorSettings {
     ProcessorSettings {
         user_model: Some(String::from("settings-model")),
         user_temperature: Some(0.25),
@@ -110,12 +110,12 @@ pub(super) fn settings() -> ProcessorSettings {
 }
 
 #[derive(Default)]
-pub(super) struct Catalog {
+pub(crate) struct Catalog {
     credentials: IndexMap<String, JsonObject>,
 }
 
 impl Catalog {
-    pub(super) fn with(pairs: &[(&str, &str)]) -> Self {
+    pub(crate) fn with(pairs: &[(&str, &str)]) -> Self {
         let mut catalog = Self::default();
         for (model_id, text) in pairs {
             catalog
@@ -157,20 +157,20 @@ impl CredentialCatalog for Catalog {
 }
 
 #[derive(Default)]
-pub(super) struct Grants {
+pub(crate) struct Grants {
     denial: Option<ProxyException>,
     asked: Mutex<Vec<String>>,
 }
 
 impl Grants {
-    pub(super) fn denying(exception: ProxyException) -> Self {
+    pub(crate) fn denying(exception: ProxyException) -> Self {
         Self {
             denial: Some(exception),
             asked: Mutex::new(Vec::new()),
         }
     }
 
-    pub(super) fn asked(&self) -> Vec<String> {
+    pub(crate) fn asked(&self) -> Vec<String> {
         locked(&self.asked).clone()
     }
 }
@@ -185,8 +185,8 @@ impl ModelGrant<Catalog> for Grants {
     }
 }
 
-pub(super) struct Checker {
-    pub(super) allow: bool,
+pub(crate) struct Checker {
+    pub(crate) allow: bool,
 }
 
 #[async_trait]
@@ -208,7 +208,7 @@ impl ManagedResourceAccessChecker for Checker {
     }
 }
 
-pub(super) struct Tables;
+pub(crate) struct Tables;
 
 impl VectorEndpointTables for Tables {
     fn store_endpoints(&self, _config: VectorStoresConfigTag) -> VectorStoreIndexEndpoints {
@@ -221,7 +221,7 @@ impl VectorEndpointTables for Tables {
 }
 
 // the grant lookups never run in these routes when the store is teamless, so nothing loads
-pub(super) struct World;
+pub(crate) struct World;
 
 #[async_trait]
 impl ObjectPermissionLookup for World {
@@ -264,7 +264,7 @@ impl UiSessionTeams for World {
     }
 }
 
-pub(super) struct NoCache;
+pub(crate) struct NoCache;
 
 #[async_trait]
 impl ManagedVectorStoreCache for NoCache {
@@ -286,7 +286,7 @@ impl ManagedVectorStoreCache for NoCache {
     }
 }
 
-pub(super) struct NoRows;
+pub(crate) struct NoRows;
 
 #[async_trait]
 impl ManagedVectorStoreRows for NoRows {
@@ -299,14 +299,14 @@ impl ManagedVectorStoreRows for NoRows {
 }
 
 #[derive(Clone)]
-pub(super) struct RecordedCall {
-    pub(super) data: JsonObject,
-    pub(super) route_type: RouteType,
-    pub(super) model: Option<String>,
-    pub(super) settings: ProcessorSettings,
+pub(crate) struct RecordedCall {
+    pub(crate) data: JsonObject,
+    pub(crate) route_type: RouteType,
+    pub(crate) model: Option<String>,
+    pub(crate) settings: ProcessorSettings,
 }
 
-pub(super) struct Processor {
+pub(crate) struct Processor {
     reply: Json,
     reply_headers: HeaderMap,
     failure: Option<PreCallFailure>,
@@ -315,7 +315,7 @@ pub(super) struct Processor {
 }
 
 impl Processor {
-    pub(super) fn replying(text: &str) -> Self {
+    pub(crate) fn replying(text: &str) -> Self {
         Self {
             reply: json(text),
             reply_headers: HeaderMap::new(),
@@ -325,7 +325,7 @@ impl Processor {
         }
     }
 
-    pub(super) fn failing(failure: PreCallFailure) -> Self {
+    pub(crate) fn failing(failure: PreCallFailure) -> Self {
         Self {
             reply: Json::Null,
             reply_headers: HeaderMap::new(),
@@ -335,12 +335,12 @@ impl Processor {
         }
     }
 
-    pub(super) fn with_headers(mut self, pairs: &[(&str, &str)]) -> Self {
+    pub(crate) fn with_headers(mut self, pairs: &[(&str, &str)]) -> Self {
         self.reply_headers = header_map(pairs);
         self
     }
 
-    pub(super) fn with_failure_headers(mut self, pairs: &[(&str, &str)]) -> Self {
+    pub(crate) fn with_failure_headers(mut self, pairs: &[(&str, &str)]) -> Self {
         for (name, value) in pairs {
             self.failure_headers
                 .insert((*name).to_owned(), (*value).to_owned());
@@ -348,7 +348,7 @@ impl Processor {
         self
     }
 
-    pub(super) fn calls(&self) -> Vec<RecordedCall> {
+    pub(crate) fn calls(&self) -> Vec<RecordedCall> {
         locked(&self.calls).clone()
     }
 }
@@ -406,7 +406,7 @@ impl VectorFileProcessing for Processor {
     }
 }
 
-pub(super) fn proxy_failure(message: &str, error_type: &str, code: u16) -> ProxyFailure {
+pub(crate) fn proxy_failure(message: &str, error_type: &str, code: u16) -> ProxyFailure {
     ProxyFailure {
         message: message.to_owned(),
         error_type: error_type.to_owned(),
@@ -415,13 +415,13 @@ pub(super) fn proxy_failure(message: &str, error_type: &str, code: u16) -> Proxy
     }
 }
 
-pub(super) struct Setup {
-    pub(super) catalog: Option<Catalog>,
-    pub(super) grants: Grants,
-    pub(super) checker: Option<Arc<dyn ManagedResourceAccessChecker>>,
-    pub(super) require_managed_files: bool,
-    pub(super) registry: Option<Vec<LiteLlmManagedVectorStore>>,
-    pub(super) processor: Arc<Processor>,
+pub(crate) struct Setup {
+    pub(crate) catalog: Option<Catalog>,
+    pub(crate) grants: Grants,
+    pub(crate) checker: Option<Arc<dyn ManagedResourceAccessChecker>>,
+    pub(crate) require_managed_files: bool,
+    pub(crate) registry: Option<Vec<LiteLlmManagedVectorStore>>,
+    pub(crate) processor: Arc<Processor>,
 }
 
 impl Default for Setup {
@@ -439,7 +439,7 @@ impl Default for Setup {
 
 impl Setup {
     // every field named, since a ..Default::default() update hides which field gets what
-    pub(super) fn plain(processor: Arc<Processor>) -> Self {
+    pub(crate) fn plain(processor: Arc<Processor>) -> Self {
         Self {
             catalog: None,
             grants: Grants::default(),
@@ -451,7 +451,7 @@ impl Setup {
     }
 }
 
-pub(super) fn build(setup: Setup) -> Arc<VectorFileRoutesState<Catalog, Grants>> {
+pub(crate) fn build(setup: Setup) -> Arc<VectorFileRoutesState<Catalog, Grants>> {
     let permissions: Arc<dyn ObjectPermissionLookup> = Arc::new(World);
     let teams: Arc<dyn TeamLoader> = Arc::new(World);
     let session_teams: Arc<dyn UiSessionTeams> = Arc::new(World);
@@ -479,13 +479,13 @@ pub(super) fn build(setup: Setup) -> Arc<VectorFileRoutesState<Catalog, Grants>>
     })
 }
 
-pub(super) struct Reply {
-    pub(super) status: StatusCode,
-    pub(super) headers: HeaderMap,
-    pub(super) body: Json,
+pub(crate) struct Reply {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Json,
 }
 
-pub(super) fn header(reply: &Reply, name: &str) -> String {
+pub(crate) fn header(reply: &Reply, name: &str) -> String {
     reply
         .headers
         .get(name)
@@ -495,7 +495,7 @@ pub(super) fn header(reply: &Reply, name: &str) -> String {
         .to_owned()
 }
 
-pub(super) async fn call(
+pub(crate) async fn call(
     state: &Arc<VectorFileRoutesState<Catalog, Grants>>,
     caller: Option<&AuthContext>,
     uri: &str,
@@ -503,7 +503,7 @@ pub(super) async fn call(
     call_with(state, caller, uri, "", &[]).await
 }
 
-pub(super) async fn call_with(
+pub(crate) async fn call_with(
     state: &Arc<VectorFileRoutesState<Catalog, Grants>>,
     caller: Option<&AuthContext>,
     uri: &str,

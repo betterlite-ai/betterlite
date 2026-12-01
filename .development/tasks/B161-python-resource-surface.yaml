@@ -19,6 +19,11 @@ description: >-
   there is one per part family. If the architect has not added a line, the test names the missing family.
 scope:
   paths:
+  - "crates/betterlite-python/python/betterlite/files/main.py"
+  - "crates/betterlite-python/python/betterlite/files/_content.py"
+  - "crates/betterlite-python/python/betterlite/vector_stores/main.py"
+  - "crates/betterlite-python/python/betterlite/vector_stores/_create_search.py"
+  - "crates/betterlite-python/python/betterlite/__init__.py"
   - crates/betterlite-python/tests/test_resource_surface.py
   lint_tables: false
 references:
