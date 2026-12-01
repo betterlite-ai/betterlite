@@ -188,6 +188,28 @@ async fn status_promote_replaces_the_registry_entry_with_the_database_policy() {
 }
 
 #[tokio::test]
+async fn status_promote_leaves_an_empty_condition_out_of_the_registry() {
+    let case = Case::start().await;
+    let mut stored = row("v1", "shared", 1, "published", false);
+    stored.insert(
+        String::from("condition"),
+        JsonValue::Object(JsonObject::new()),
+    );
+    case.insert(stored).await;
+
+    case.service()
+        .update_version_status("v1", "production", Some("alice"))
+        .await
+        .expect("the row is promoted");
+
+    let registry = case.registry();
+    let policy = registry.policies.get("shared").expect("the db policy");
+    assert_eq!(policy.condition, None);
+    drop(registry);
+    case.close().await;
+}
+
+#[tokio::test]
 async fn status_promote_refuses_a_draft_row() {
     let case = Case::start().await;
     case.insert(row("v1", "shared", 1, "draft", true)).await;

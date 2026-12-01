@@ -63,6 +63,28 @@ async fn create_route_accepts_a_null_source_id() {
 }
 
 #[tokio::test]
+async fn create_route_ignores_extra_body_fields() {
+    let harness = Harness::start().await;
+    harness
+        .insert(version_row("v1", "shared", 1, "production", true))
+        .await;
+
+    let response = send(
+        harness.router(),
+        Method::POST,
+        LIST,
+        Some(&caller("alice")),
+        Some(r#"{"source_policy_id": "v1", "unexpected": 1}"#),
+    )
+    .await;
+
+    assert_eq!(response.status, StatusCode::OK);
+    let body: PolicyDBResponse = response.json();
+    assert_eq!(body.parent_version_id.as_deref(), Some("v1"));
+    harness.close().await;
+}
+
+#[tokio::test]
 async fn create_route_maps_a_missing_source_to_404() {
     let harness = Harness::start().await;
 
