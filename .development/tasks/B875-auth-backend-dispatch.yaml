@@ -66,7 +66,7 @@ description: >-
   from there. The auth_backend_dispatch section does not parse it again.
 
 
-  Drive backend dispatch through B732's installed stage and an actual inference route. Native JWT/OAuth
+  Drive backend dispatch through the stage B052 installed and B10245 wired into the B732 pipeline, and an actual inference route. Native JWT/OAuth
   cases prove the license deviation; the MIT corpus contains only branches reachable without enterprise.
   Provision its auth rows through B860 using POSTGRES_TEST_URL, or testcontainers when absent.
 
@@ -90,21 +90,14 @@ description: >-
   stage; the failure test asserts its public error translation and that the downstream handler was not
   called. These tests are part of the behavior-test allowance already budgeted above.
   B1100 registers state/auth_backend_dispatch.rs as a stub slot, so fill only crates/betterlite-server/src/state/auth_backend_dispatch.rs and leave state.rs as it is.
+  B10245 already wires this stage into the shared auth files as `AuthBackend::Credential(CredentialStage::BackendDispatch)`, with B052's slot as the body of BackendDispatchStep in crates/betterlite-server/src/auth/auth_backend_dispatch.rs. Fill BackendDispatchStep's CredentialStep methods (stage_input, prefetched, run_stage), its rule.rs and its tests.rs, keep the input and rule type names B052 and B10245 gave it with their Clone and Debug derives (CredentialInput names them), take the route, method, headers, query and body from StageRequest::read in auth/stage_request.rs when the stage needs them, and return failures as `StageFailure::Credential(CredentialStage::BackendDispatch, exception)`; the shared error mapping already answers them. Leave auth.rs, auth_identity.rs, auth_identity/stage_dispatch.rs, carried_context.rs, failures.rs, auth_errors.rs and auth_request_models/tests.rs as they are.
 scope:
   paths:
     - crates/betterlite-auth/src/auth_backend_dispatch.rs
     - crates/betterlite-auth/src/auth_backend_dispatch/**
-    - crates/betterlite-auth/Cargo.toml
-    - crates/betterlite-server/src/auth.rs
-    - crates/betterlite-server/src/auth/auth_identity.rs
-    - crates/betterlite-server/src/auth/auth_identity/stage_dispatch.rs
-    - crates/betterlite-server/src/auth/auth_errors.rs
-    - crates/betterlite-server/src/auth/failures.rs
-    - crates/betterlite-server/src/auth/auth_request_models/tests.rs
     - crates/betterlite-server/src/state/auth_backend_dispatch.rs
     - crates/betterlite-server/src/state/auth_backend_dispatch/**
     - tools/oracle/cases/auth/auth-backend-dispatch/**
-    - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/auth-backend-dispatch-*
     - crates/betterlite-server/src/auth/auth_backend_dispatch.rs
     - crates/betterlite-server/src/auth/auth_backend_dispatch/**
@@ -171,7 +164,7 @@ checks:
         && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
     - id: stage-wiring-tests
       why: The server does not register this production auth stage or discards its failure.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_backend_dispatch::tests::/)
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_backend_dispatch::tests::(stage_is_registered|failure_stops_downstream)$/)
         - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/auth/auth-backend-dispatch/disabled-backends.yaml
