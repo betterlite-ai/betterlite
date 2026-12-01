@@ -30,7 +30,7 @@ pub(super) async fn rebuilt(
     service: &CompletionService,
     key: &UserAPIKeyAuth,
     call_id: &str,
-    error: Box<ProxyException>,
+    error: ProxyException,
     data: &JsonMap,
 ) -> Box<ProxyException> {
     service
@@ -42,7 +42,7 @@ pub(super) async fn rebuilt(
 }
 
 // getattr(e, "message", str(e)), openai_error_type(e, status), openai_error_param(e) and litellm_call_id_headers
-fn with_call_id(error: Box<ProxyException>, call_id: &str) -> Box<ProxyException> {
+fn with_call_id(error: ProxyException, call_id: &str) -> Box<ProxyException> {
     let status = error.code.parse::<u16>().unwrap_or(500_u16);
     let ProxyException {
         message,
@@ -52,7 +52,7 @@ fn with_call_id(error: Box<ProxyException>, call_id: &str) -> Box<ProxyException
         headers: _headers,
         openai_code: _openai_code,
         provider_specific_fields: _provider_specific_fields,
-    } = *error;
+    } = error;
     let mapped = if error_type.is_empty() {
         openai_error_type_for(status).to_owned()
     } else {

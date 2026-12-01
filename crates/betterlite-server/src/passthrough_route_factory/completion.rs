@@ -46,7 +46,7 @@ pub(super) async fn chat_completion_endpoint(
     let outcome = complete(service, adapter_id, request, key, &mut data).await;
     match outcome {
         Ok(answer) => with_body(call.response, answer),
-        Err(error) => Err(failure::rebuilt(service, key, &call_id, error, &data).await),
+        Err(error) => Err(failure::rebuilt(service, key, &call_id, *error, &data).await),
     }
 }
 

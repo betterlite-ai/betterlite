@@ -229,12 +229,12 @@ fn proxy_exception_from_failure_falls_back_to_the_given_code() {
         ExceptionCode::Absent,
     );
     assert_eq!(rebuilt.code, "None");
-    let rebuilt = exception_from_sse(
+    let explicit_status = exception_from_sse(
         &failure("{}"),
         "internal_server_error",
         ExceptionCode::Status(500),
     );
-    assert_eq!(rebuilt.code, "500");
+    assert_eq!(explicit_status.code, "500");
 }
 
 #[test]

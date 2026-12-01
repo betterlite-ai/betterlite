@@ -29,6 +29,7 @@ async fn tuning_route_hooks_and_errors() {
     assert_hook_failure_uses_the_failure_hook().await;
     assert_sdk_failure_keeps_its_status().await;
     assert_pre_call_failures_are_reported().await;
+    assert_pre_call_rate_limited_failure_is_reported().await;
     assert_list_never_calls_success().await;
     assert_routes_require_a_key().await;
     assert_success_is_json_with_region_header().await;
@@ -164,6 +165,9 @@ async fn assert_pre_call_failures_are_reported() {
         proxy_hooks.failures()[0].error,
         "proxy the pre-call refused invalid_request_error null 400"
     );
+}
+
+async fn assert_pre_call_rate_limited_failure_is_reported() {
     let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
         detail: JsonValue::String(String::from("slow down")),
         headers: None,
