@@ -1,0 +1,420 @@
+#![cfg(test)]
+
+mod denial;
+mod support;
+
+use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use rstest::rstest;
+use rust_decimal::Decimal;
+use serde_json::json;
+
+use self::support::{
+    default_args, entries, field, harness, harness_with_store_row, harness_without_database,
+    key_caller, key_with, master, parsed, platform_admin, platform_viewer, send,
+};
+use crate::auth::auth_identity::AuthContext;
+use crate::config_fields::records::GENERAL_SETTINGS;
+
+const UNAUTHORIZED_BODY: &str = r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#;
+const INTERNAL_BODY: &str =
+    r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#;
+const ARG_NAMES: [&str; 15] = [
+    "slack_alerting",
+    "daily_report_frequency",
+    "report_check_interval",
+    "budget_alert_ttl",
+    "outage_alert_ttl",
+    "region_outage_alert_ttl",
+    "minor_outage_alert_threshold",
+    "major_outage_alert_threshold",
+    "max_outage_alert_list_size",
+    "daily_spend_per_user_threshold",
+    "monthly_spend_per_user_threshold",
+    "spend_anomaly_multiplier",
+    "spend_anomaly_baseline_days",
+    "spend_anomaly_min_spend",
+    "user_spend_check_interval",
+];
+
+#[tokio::test]
+async fn oneshot_model_settings_requires_authentication() {
+    let harness = harness("{}");
+    let (status, body) = send(&harness, None, "/model/settings").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body, UNAUTHORIZED_BODY);
+}
+
+#[tokio::test]
+async fn oneshot_model_settings_lists_every_provider_in_litellm_order() {
+    let harness = harness("{}");
+    let (status, body) = send(&harness, Some(master()), "/model/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let providers = entries(&body);
+    assert_eq!(providers.len(), 165_usize);
+    let names: Vec<&str> = providers
+        .iter()
+        .map(|provider| provider["name"].as_str().expect("a provider name"))
+        .collect();
+    assert_eq!(
+        names[..8].to_vec(),
+        vec![
+            "openai",
+            "chatgpt",
+            "openai_like",
+            "jina_ai",
+            "xai",
+            "zai",
+            "custom_openai",
+            "text-completion-openai",
+        ]
+    );
+    assert_eq!(names.last().copied(), Some("gdc"));
+    assert!(
+        [
+            "abliteration",
+            "llamagate",
+            "gmi",
+            "sarvam",
+            "aihubmix",
+            "crusoe",
+            "empiriolabs",
+            "veniceai",
+        ]
+        .iter()
+        .all(|excluded| !names.contains(excluded))
+    );
+}
+
+#[tokio::test]
+async fn oneshot_model_settings_gives_the_three_provider_field_lists() {
+    let harness = harness("{}");
+    let (status, body) = send(&harness, Some(master()), "/model/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let providers = entries(&body);
+    assert_eq!(
+        field(&providers, "databricks")["fields"],
+        json!([
+            {
+                "field_name": "api_key",
+                "field_type": "string",
+                "field_description": "Your Databricks API Key.",
+                "field_value": "dapi..."
+            },
+            {
+                "field_name": "api_base",
+                "field_type": "string",
+                "field_description": "Your Databricks API Base.",
+                "field_value": "https://adb-.."
+            }
+        ])
+    );
+    assert_eq!(
+        field(&providers, "ollama")["fields"],
+        json!([
+            {
+                "field_name": "base_url",
+                "field_type": "string",
+                "field_description": "Your Ollama API Base",
+                "field_value": "http://10.10.11.249:11434"
+            }
+        ])
+    );
+    assert_eq!(
+        field(&providers, "azure_ai")["fields"],
+        json!([
+            {
+                "field_name": "api_key",
+                "field_type": "string",
+                "field_description": "Your Azure AI Studio API Key.",
+                "field_value": "zEJ..."
+            },
+            {
+                "field_name": "api_base",
+                "field_type": "string",
+                "field_description": "Your Azure AI Studio API Base.",
+                "field_value": "https://Mistral-serverless."
+            }
+        ])
+    );
+    assert_eq!(field(&providers, "openai")["fields"], json!([]));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_requires_authentication() {
+    let harness = harness_without_database("{}");
+    let (status, body) = send(&harness, None, "/alerting/settings").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body, UNAUTHORIZED_BODY);
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_refuses_without_a_database() {
+    let harness = harness_without_database("{}");
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        parsed(&body)["detail"]["error"],
+        json!(CommonProxyErrors::DbNotConnectedError.as_str())
+    );
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_refuses_the_database_before_the_admin_view() {
+    let harness = harness_without_database("{}");
+    let (status, body) = send(
+        &harness,
+        Some(key_with("internal_user")),
+        "/alerting/settings",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        parsed(&body)["detail"]["error"],
+        json!(CommonProxyErrors::DbNotConnectedError.as_str())
+    );
+}
+
+#[rstest]
+#[case::key_role(key_with("internal_user"))]
+#[case::fallback_role(key_caller("{}"))]
+#[tokio::test]
+async fn oneshot_alerting_settings_refuses_a_caller_without_admin_view(#[case] who: AuthContext) {
+    let harness = harness("{}");
+    harness.rows.set_row(json!({"alerting": ["slack"]}));
+    let (status, body) = send(&harness, Some(who), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        parsed(&body)["detail"]["error"],
+        json!("Admin-only endpoint. Not allowed to access this., your role=internal_user")
+    );
+    assert!(harness.rows.requested().is_empty());
+}
+
+#[rstest]
+#[case::master(master())]
+#[case::platform_admin(platform_admin())]
+#[case::platform_viewer(platform_viewer())]
+#[case::proxy_admin_key(key_with("proxy_admin"))]
+#[case::proxy_admin_viewer_key(key_with("proxy_admin_viewer"))]
+#[tokio::test]
+async fn oneshot_alerting_settings_allows_the_admin_view_roles(#[case] who: AuthContext) {
+    let harness = harness("{}");
+    let (status, body) = send(&harness, Some(who), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() {
+    let harness =
+        harness(r#"{"alerting": ["slack"], "alerting_args": {"report_check_interval": 60}}"#);
+    harness.rows.set_row(
+        json!({"alerting": ["slack"], "alerting_args": {"report_check_interval": 60, "budget_alert_ttl": 120}}),
+    );
+    let mut live = default_args();
+    live.report_check_interval = 77;
+    live.budget_alert_ttl = 999;
+    live.spend_anomaly_multiplier = Decimal::new(25, 1);
+    harness.alerting.set(live);
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(harness.rows.requested(), vec![GENERAL_SETTINGS.to_owned()]);
+    let listed = entries(&body);
+    assert_eq!(listed.len(), 15_usize);
+    let names: Vec<&str> = listed
+        .iter()
+        .map(|item| item["field_name"].as_str().expect("a field name"))
+        .collect();
+    assert_eq!(names, ARG_NAMES);
+
+    let slack = field(&listed, "slack_alerting");
+    assert_eq!(slack["field_type"], json!("Boolean"));
+    assert_eq!(
+        slack["field_description"],
+        json!(
+            "Enable slack alerting for monitoring proxy in production: llm outages, budgets, spend tracking failures."
+        )
+    );
+    assert_eq!(slack["field_value"], json!(true));
+    assert_eq!(slack["stored_in_db"], json!(true));
+    assert_eq!(slack["field_default_value"], json!(null));
+    assert_eq!(slack["premium_field"], json!(false));
+    assert_eq!(slack["nested_fields"], json!(null));
+    assert_eq!(slack["field_options"], json!(null));
+    assert_eq!(slack["field_tab"], json!(null));
+    assert_eq!(slack["source"], json!("config"));
+    assert_eq!(slack["editable"], json!(true));
+
+    let daily = field(&listed, "daily_report_frequency");
+    assert_eq!(daily["field_type"], json!("Integer"));
+    assert_eq!(daily["field_value"], json!(43_200));
+    assert_eq!(daily["stored_in_db"], json!(false));
+    assert_eq!(daily["field_default_value"], json!(43_200));
+    assert_eq!(daily["source"], json!("default"));
+    assert_eq!(daily["premium_field"], json!(false));
+
+    let report = field(&listed, "report_check_interval");
+    assert_eq!(report["field_type"], json!("Integer"));
+    assert_eq!(report["field_value"], json!(77));
+    assert_eq!(report["stored_in_db"], json!(true));
+    assert_eq!(report["field_default_value"], json!(300));
+    assert_eq!(report["source"], json!("config"));
+
+    let budget = field(&listed, "budget_alert_ttl");
+    assert_eq!(budget["field_value"], json!(999));
+    assert_eq!(budget["field_default_value"], json!(86_400));
+    assert_eq!(budget["stored_in_db"], json!(true));
+    assert_eq!(budget["source"], json!("default"));
+
+    let outage = field(&listed, "outage_alert_ttl");
+    assert_eq!(outage["field_value"], json!(60));
+    assert_eq!(outage["stored_in_db"], json!(false));
+    assert_eq!(outage["source"], json!("default"));
+
+    let region = field(&listed, "region_outage_alert_ttl");
+    assert_eq!(region["field_type"], json!("Integer"));
+    assert_eq!(region["premium_field"], json!(true));
+    assert_eq!(region["source"], json!("default"));
+
+    let major = field(&listed, "major_outage_alert_threshold");
+    assert_eq!(
+        major["field_description"],
+        json!(
+            "The number of errors that countas a model/region major outage. ('400' error code is not counted)."
+        )
+    );
+    assert_eq!(major["field_default_value"], json!(10));
+
+    let multiplier = field(&listed, "spend_anomaly_multiplier");
+    assert_eq!(multiplier["field_type"], json!("Float"));
+    assert_eq!(multiplier["field_value"], json!(2.5));
+    assert_eq!(multiplier["field_default_value"], json!(3.0));
+
+    let daily_spend = field(&listed, "daily_spend_per_user_threshold");
+    assert_eq!(daily_spend["field_type"], json!("Float"));
+    assert_eq!(daily_spend["field_value"], json!(null));
+    assert_eq!(daily_spend["field_default_value"], json!(null));
+    assert_eq!(daily_spend["stored_in_db"], json!(false));
+    assert_eq!(daily_spend["source"], json!("unset"));
+
+    let monthly_spend = field(&listed, "monthly_spend_per_user_threshold");
+    assert_eq!(monthly_spend["source"], json!("unset"));
+
+    let minor = field(&listed, "minor_outage_alert_threshold");
+    assert_eq!(minor["field_value"], json!(5));
+    assert_eq!(minor["premium_field"], json!(false));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_reads_the_row_when_the_file_does_not_own_the_parent() {
+    let harness = harness_with_store_row("{}", r#"{"alerting": ["webhook"]}"#);
+    harness
+        .rows
+        .set_row(json!({"alerting": "slack", "alerting_args": {"report_check_interval": 60}}));
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
+    let slack = field(&listed, "slack_alerting");
+    assert_eq!(slack["field_value"], json!(false));
+    assert_eq!(slack["source"], json!("db"));
+    assert_eq!(slack["stored_in_db"], json!(true));
+
+    let report = field(&listed, "report_check_interval");
+    assert_eq!(report["field_value"], json!(300));
+    assert_eq!(report["stored_in_db"], json!(true));
+    assert_eq!(report["field_default_value"], json!(300));
+    assert_eq!(report["source"], json!("db"));
+
+    let budget = field(&listed, "budget_alert_ttl");
+    assert_eq!(budget["field_value"], json!(86_400));
+    assert_eq!(budget["stored_in_db"], json!(false));
+    assert_eq!(budget["source"], json!("default"));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_prefers_the_file_when_alerting_args_is_not_a_mapping() {
+    let harness = harness(r#"{"alerting": "slack", "alerting_args": null}"#);
+    harness
+        .rows
+        .set_row(json!({"alerting": ["slack"], "alerting_args": {"report_check_interval": 60}}));
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
+    let slack = field(&listed, "slack_alerting");
+    assert_eq!(slack["field_value"], json!(false));
+    assert_eq!(slack["source"], json!("config"));
+    assert_eq!(slack["stored_in_db"], json!(true));
+
+    let report = field(&listed, "report_check_interval");
+    assert_eq!(report["field_value"], json!(300));
+    assert_eq!(report["stored_in_db"], json!(true));
+    assert_eq!(report["source"], json!("default"));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_answers_a_non_mapping_alerting_args() {
+    let harness = harness("{}");
+    harness
+        .rows
+        .set_row(json!({"alerting": {"slack": true}, "alerting_args": ["not", "a", "mapping"]}));
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
+    let slack = field(&listed, "slack_alerting");
+    assert_eq!(slack["field_value"], json!(false));
+    assert_eq!(slack["source"], json!("unset"));
+    assert_eq!(slack["stored_in_db"], json!(true));
+
+    let report = field(&listed, "report_check_interval");
+    assert_eq!(report["stored_in_db"], json!(false));
+    assert_eq!(report["source"], json!("default"));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_answers_a_null_row() {
+    let harness = harness("{}");
+    harness.rows.set_row(JsonValue::Null);
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
+    assert_eq!(listed.len(), 15_usize);
+    let slack = field(&listed, "slack_alerting");
+    assert_eq!(slack["field_value"], json!(false));
+    assert_eq!(slack["source"], json!("unset"));
+    assert_eq!(slack["stored_in_db"], json!(false));
+
+    let report = field(&listed, "report_check_interval");
+    assert_eq!(report["source"], json!("default"));
+    assert_eq!(report["stored_in_db"], json!(false));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_answers_a_read_failure_with_the_internal_error() {
+    let harness = harness("{}");
+    harness.rows.fail_read();
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, INTERNAL_BODY);
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_answers_an_unavailable_database_with_a_no_db_connection() {
+    let harness = harness("{}");
+    harness.rows.fail_unavailable();
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let response = parsed(&body);
+    assert_eq!(response["error"]["type"], json!("no_db_connection"));
+    assert_eq!(response["error"]["param"], json!("None"));
+    assert_eq!(response["error"]["code"], json!("503"));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_answers_a_non_object_row_with_the_internal_error() {
+    let harness = harness("{}");
+    harness.rows.set_row(json!(["not", "an", "object"]));
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body, INTERNAL_BODY);
+}
