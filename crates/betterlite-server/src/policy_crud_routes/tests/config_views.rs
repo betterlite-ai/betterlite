@@ -141,17 +141,10 @@ async fn config_policy_row_is_listed_beside_a_draft_database_row() {
 
 #[tokio::test]
 async fn config_attachment_rows_use_config_index_ids() {
-    let detailed = PolicyAttachment {
-        policy: "p1".to_owned(),
-        scope: Some("team-a".to_owned()),
-        teams: Some(vec!["team-a".to_owned()]),
-        keys: Some(vec!["key-a".to_owned()]),
-        models: Some(vec!["model-a".to_owned()]),
-        tags: Some(vec!["tag-a".to_owned()]),
-        priority: Some(8),
-        default: false,
-    };
-    let attachments = config_attachments(vec![detailed, config_attachment("p2", None)]);
+    let attachments = config_attachments(vec![
+        config_attachment("p1", Some(vec!["team-a".to_owned()])),
+        config_attachment("p2", None),
+    ]);
     let state = pg_state_without_database(PolicyRegistry::default(), attachments);
     let (status, body): (StatusCode, PolicyAttachmentListResponse) =
         call(state, get("/policies/attachments/list"), Some("user-1")).await;
@@ -163,21 +156,6 @@ async fn config_attachment_rows_use_config_index_ids() {
         .map(|attachment| attachment.attachment_id.as_str())
         .collect::<Vec<_>>();
     assert_eq!(ids, ["config-0", "config-1"]);
-    let first = &body.attachments[0];
-    assert_eq!(first.attachment_id, "config-0");
-    assert_eq!(first.policy_name, "p1");
-    assert_eq!(first.scope.as_deref(), Some("team-a"));
-    assert_eq!(first.teams, ["team-a"]);
-    assert_eq!(first.keys, ["key-a"]);
-    assert_eq!(first.models, ["model-a"]);
-    assert_eq!(first.tags, ["tag-a"]);
-    assert_eq!(first.priority, Some(8));
-    assert!(!first.default);
-    assert_eq!(first.definition_location, PolicySource::Config);
-    assert_eq!(first.created_at, None);
-    assert_eq!(first.updated_at, None);
-    assert_eq!(first.created_by, None);
-    assert_eq!(first.updated_by, None);
     let second = &body.attachments[1];
     assert_eq!(second.attachment_id, "config-1");
     assert_eq!(second.scope, None);
@@ -187,6 +165,42 @@ async fn config_attachment_rows_use_config_index_ids() {
     assert!(second.tags.is_empty());
     assert_eq!(second.priority, Some(7));
     assert!(second.default);
+    assert_eq!(second.definition_location, PolicySource::Config);
+}
+
+#[tokio::test]
+async fn config_attachment_row_copies_every_configured_field() {
+    let detailed = PolicyAttachment {
+        policy: "p1".to_owned(),
+        scope: Some("team-a".to_owned()),
+        teams: Some(vec!["team-a".to_owned()]),
+        keys: Some(vec!["key-a".to_owned()]),
+        models: Some(vec!["model-a".to_owned()]),
+        tags: Some(vec!["tag-a".to_owned()]),
+        priority: Some(8),
+        default: false,
+    };
+    let attachments = config_attachments(vec![detailed]);
+    let state = pg_state_without_database(PolicyRegistry::default(), attachments);
+    let (status, body): (StatusCode, PolicyAttachmentListResponse) =
+        call(state, get("/policies/attachments/list"), Some("user-1")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.total_count, 1);
+    let row = &body.attachments[0];
+    assert_eq!(row.attachment_id, "config-0");
+    assert_eq!(row.policy_name, "p1");
+    assert_eq!(row.scope.as_deref(), Some("team-a"));
+    assert_eq!(row.teams, ["team-a"]);
+    assert_eq!(row.keys, ["key-a"]);
+    assert_eq!(row.models, ["model-a"]);
+    assert_eq!(row.tags, ["tag-a"]);
+    assert_eq!(row.priority, Some(8));
+    assert!(!row.default);
+    assert_eq!(row.definition_location, PolicySource::Config);
+    assert_eq!(row.created_at, None);
+    assert_eq!(row.updated_at, None);
+    assert_eq!(row.created_by, None);
+    assert_eq!(row.updated_by, None);
 }
 
 #[tokio::test]
