@@ -47,48 +47,55 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let document = TypedValue {
-            route: input.route.clone(),
-            headers: input.headers.clone(),
-            query_key: input.query_key.clone(),
-            custom_key_header_name: input.custom_key_header_name.clone(),
-            pass_through_endpoints: input.pass_through_endpoints.clone(),
-            server_root_path: input.server_root_path.clone(),
-            metrics_required: input.metrics_required,
-        };
-        match input.scenario {
-            Scenario::GetApiKey => Ok(credentials(&credential::get_api_key(
-                &document.credential_input(),
-            ))),
-            Scenario::CustomHeader => {
-                let name = input.custom_key_header_name.as_deref().unwrap_or_default();
-                let key = credential::custom_key_header(&input.headers, name);
-                Ok(json!({"api_key": key.expose_secret()}))
-            }
-            Scenario::Select => {
-                let selection =
-                    credential::select(&document.credential_input()).map_err(|error| {
-                        Box::new(HelperError {
-                            class: "CredentialError".to_owned(),
-                            status: None,
-                            error_type: None,
-                            param: None,
-                            code: None,
-                            message: error.to_string(),
-                        })
-                    })?;
-                Ok(match selection {
-                    Selection::Disabled => json!({"kind": "disabled", "api_key": null}),
-                    Selection::Credential(selected) => json!({
-                        "kind": "credential",
-                        "api_key": selected.as_ref().map(|key| key.expose_secret()),
-                    }),
-                })
-            }
-            Scenario::PublicRoute => Ok(json!({
-                "normalized": normalize_public_auth_route(&input.route),
-                "requires_auth": requires_auth_despite_public(&input.route, input.metrics_required),
-            })),
+        let document = credential_document(input);
+        respond(input, &document)
+    }
+}
+
+fn credential_document(input: &Input) -> TypedValue {
+    TypedValue {
+        route: input.route.clone(),
+        headers: input.headers.clone(),
+        query_key: input.query_key.clone(),
+        custom_key_header_name: input.custom_key_header_name.clone(),
+        pass_through_endpoints: input.pass_through_endpoints.clone(),
+        server_root_path: input.server_root_path.clone(),
+        metrics_required: input.metrics_required,
+    }
+}
+
+fn respond(input: &Input, document: &TypedValue) -> HelperResult {
+    match input.scenario {
+        Scenario::GetApiKey => Ok(credentials(&credential::get_api_key(
+            &document.credential_input(),
+        ))),
+        Scenario::CustomHeader => {
+            let name = input.custom_key_header_name.as_deref().unwrap_or_default();
+            let key = credential::custom_key_header(&input.headers, name);
+            Ok(json!({"api_key": key.expose_secret()}))
         }
+        Scenario::Select => {
+            let selection = credential::select(&document.credential_input()).map_err(|error| {
+                Box::new(HelperError {
+                    class: "CredentialError".to_owned(),
+                    status: None,
+                    error_type: None,
+                    param: None,
+                    code: None,
+                    message: error.to_string(),
+                })
+            })?;
+            Ok(match selection {
+                Selection::Disabled => json!({"kind": "disabled", "api_key": null}),
+                Selection::Credential(selected) => json!({
+                    "kind": "credential",
+                    "api_key": selected.as_ref().map(|key| key.expose_secret()),
+                }),
+            })
+        }
+        Scenario::PublicRoute => Ok(json!({
+            "normalized": normalize_public_auth_route(&input.route),
+            "requires_auth": requires_auth_despite_public(&input.route, input.metrics_required),
+        })),
     }
 }
