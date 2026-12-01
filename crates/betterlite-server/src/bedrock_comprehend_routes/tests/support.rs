@@ -55,7 +55,9 @@ pub(super) fn compact(text: &str) -> String {
 }
 
 pub(super) fn frozen_now() -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(FROZEN_UNIX_SECONDS)
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(FROZEN_UNIX_SECONDS))
+        .unwrap()
 }
 
 pub(super) fn test_credentials() -> Credentials {
@@ -233,7 +235,8 @@ impl PassThroughRoutes for FakeRoutes {
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
     ) -> Result<Response, ProxyException> {
-        if let Some(exception) = self.failure.lock().unwrap().clone() {
+        let failure = self.failure.lock().unwrap().clone();
+        if let Some(exception) = failure {
             return Err(exception);
         }
         let EndpointCall {

@@ -41,7 +41,7 @@ pub(super) async fn relay_to_routes(
         subpath: None,
     };
     match routes.call_route(params, call).await {
-        Ok(response) => response,
+        Ok(relayed) => relayed,
         Err(exception) => exception_response(&exception),
     }
 }

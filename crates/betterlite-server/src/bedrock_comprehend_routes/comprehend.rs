@@ -35,7 +35,7 @@ const SDK_TARGET: &str =
 // Both Comprehend paths: the caller's key, then the path operation or the SDK header route
 pub(super) async fn comprehend_handler<Failure>(
     State(deps): State<Arc<BedrockComprehendDeps<Failure>>>,
-    operation: Option<Path<String>>,
+    operation_path: Option<Path<String>>,
     request: Request,
 ) -> Result<Response, Failure>
 where
@@ -46,7 +46,7 @@ where
         Err(error) => return Ok(caller_failure(&error)),
     };
     let response = Response::new(Body::empty());
-    if let Some(Path(operation)) = operation {
+    if let Some(Path(operation)) = operation_path {
         return comprehend_medical_route(&operation, request, response, &auth, &deps).await;
     }
     comprehend_sdk_route(request, response, &auth, &deps).await
@@ -162,7 +162,7 @@ async fn sign_comprehend<Failure>(
         ),
         (
             String::from(TARGET_HEADER),
-            format!("{}.{}", COMPREHEND_TARGET_PREFIX, operation),
+            format!("{COMPREHEND_TARGET_PREFIX}.{operation}"),
         ),
     ];
     let target_url = comprehend_target(region);

@@ -52,7 +52,6 @@ impl Clock for SystemClock {
 }
 
 // the key the global auth stage put in the extensions, or LiteLLM's bare UserAPIKeyAuth()
-#[must_use]
 pub(super) fn request_auth(request: &Request) -> Result<UserAPIKeyAuth, AuthError> {
     let source = request
         .extensions()
