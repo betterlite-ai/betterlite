@@ -38,7 +38,7 @@ impl ManagedSettingsRecord {
         out.push_str(",\"checksum\":");
         out.push_str(&python_json::dumps(&Json::Text(self.checksum.clone())));
         out.push_str(",\"settings\":");
-        push_body_object(&mut out, &self.settings);
+        Render::Body.object(&mut out, &self.settings);
         out.push('}');
         out
     }
@@ -71,75 +71,63 @@ impl ClaudeGatewaySettingsInput<'_> {
 // json.dumps(settings, sort_keys=True, separators=(",", ":")): the text hashlib.sha256 hashes
 fn checksum_text(settings: &ManagedSettings) -> String {
     let mut canonical = String::new();
-    push_sorted_object(&mut canonical, settings);
+    Render::Canonical.object(&mut canonical, settings);
     let digest = Sha256::digest(canonical.as_bytes());
     format!("{CHECKSUM_PREFIX}{}", hex::encode(digest))
 }
 
-fn push_sorted_object(out: &mut String, fields: &ManagedSettings) {
-    let mut ordered: Vec<(&String, &Json)> = fields.iter().collect();
-    ordered.sort_unstable_by(|left, right| left.0.cmp(right.0));
-    out.push('{');
-    for (position, (key, value)) in ordered.into_iter().enumerate() {
-        if position != 0_usize {
-            out.push(',');
-        }
-        out.push_str(&python_json::dumps(&Json::Text(key.clone())));
-        out.push(':');
-        push_sorted_value(out, value);
-    }
-    out.push('}');
+// one traversal renders both spellings: Canonical sorts each object and ascii-escapes text, Body keeps configured order and raw UTF-8
+#[derive(Clone, Copy)]
+enum Render {
+    Canonical,
+    Body,
 }
 
-fn push_sorted_value(out: &mut String, value: &Json) {
-    match value {
-        Json::Object(fields) => push_sorted_object(out, fields),
-        Json::List(items) => push_sorted_list(out, items),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => {
-            out.push_str(&python_json::dumps(value));
+impl Render {
+    fn text(self, out: &mut String, text: &str) {
+        match self {
+            Render::Canonical => out.push_str(&python_json::dumps(&Json::Text(text.to_owned()))),
+            Render::Body => push_raw_text(out, text),
         }
     }
-}
 
-fn push_sorted_list(out: &mut String, items: &[Json]) {
-    out.push('[');
-    for (position, item) in items.iter().enumerate() {
-        if position != 0_usize {
-            out.push(',');
+    fn object(self, out: &mut String, fields: &ManagedSettings) {
+        let mut ordered: Vec<(&String, &Json)> = fields.iter().collect();
+        if let Render::Canonical = self {
+            ordered.sort_unstable_by(|left, right| left.0.cmp(right.0));
         }
-        push_sorted_value(out, item);
-    }
-    out.push(']');
-}
-
-fn push_body_object(out: &mut String, fields: &ManagedSettings) {
-    out.push('{');
-    for (position, (key, value)) in fields.iter().enumerate() {
-        if position != 0_usize {
-            out.push(',');
-        }
-        push_raw_text(out, key);
-        out.push(':');
-        push_body_value(out, value);
-    }
-    out.push('}');
-}
-
-fn push_body_value(out: &mut String, value: &Json) {
-    match value {
-        Json::Object(fields) => push_body_object(out, fields),
-        Json::List(items) => {
-            out.push('[');
-            for (position, item) in items.iter().enumerate() {
-                if position != 0_usize {
-                    out.push(',');
-                }
-                push_body_value(out, item);
+        out.push('{');
+        for (position, (key, value)) in ordered.into_iter().enumerate() {
+            if position != 0_usize {
+                out.push(',');
             }
-            out.push(']');
+            self.text(out, key);
+            out.push(':');
+            self.value(out, value);
         }
-        Json::Text(text) => push_raw_text(out, text),
-        Json::Null | Json::Bool(_) | Json::Number(_) => out.push_str(&python_json::dumps(value)),
+        out.push('}');
+    }
+
+    fn value(self, out: &mut String, value: &Json) {
+        match value {
+            Json::Object(fields) => self.object(out, fields),
+            Json::List(items) => self.list(out, items),
+            Json::Text(text) => self.text(out, text),
+            Json::Null | Json::Bool(_) | Json::Number(_) => {
+                out.push_str(&python_json::dumps(value))
+            }
+        }
+    }
+
+    fn list(self, out: &mut String, items: &[Json]) {
+        out.push('[');
+        for (position, item) in items.iter().enumerate() {
+            if position != 0_usize {
+                out.push(',');
+            }
+            self.value(out, item);
+        }
+        out.push(']');
     }
 }
 
