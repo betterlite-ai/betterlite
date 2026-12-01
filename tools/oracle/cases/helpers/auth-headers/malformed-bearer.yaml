@@ -10,7 +10,7 @@ call:
     custom_key_header_name: null
     pass_through_endpoints: null
     server_root_path: ""
-    require_auth_for_metrics_endpoint: true
+    metrics_required: true
 env: {}
 compare:
   ignore: []
