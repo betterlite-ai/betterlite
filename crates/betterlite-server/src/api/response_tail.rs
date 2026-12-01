@@ -1,5 +1,5 @@
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::compliance_redaction::{RedactionKeys, redact_nested_match_and_regex_keys};
+use betterlite_db::compliance_redaction::{self, RedactionKeys};
 use betterlite_models::decisions::Json;
 use betterlite_models::guardrail_pricing::entries::{
     GuardrailInformation, guardrail_information_cost,
@@ -37,8 +37,14 @@ pub fn header_input(
             .and_then(JsonValue::as_str)
             .map(str::to_owned)
             .or_else(|| request_model_id(data).map(str::to_owned)),
-        cache_key: text_field(hidden, "cache_key"),
-        api_base: text_field(hidden, "api_base"),
+        cache_key: hidden
+            .get("cache_key")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        api_base: hidden
+            .get("api_base")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
         version: None,
         model_region,
         response_cost,
@@ -80,10 +86,6 @@ pub fn finish_body(body: &mut JsonMap, data: &JsonMap) {
     body.insert(GUARDRAIL_RESPONSE.to_owned(), JsonValue::Array(entries));
 }
 
-fn text_field(map: &JsonMap, name: &str) -> Option<String> {
-    map.get(name).and_then(JsonValue::as_str).map(str::to_owned)
-}
-
 fn request_model_id(data: &JsonMap) -> Option<&str> {
     data.get("litellm_metadata")?
         .get("model_info")?
@@ -102,8 +104,7 @@ fn additional_headers(hidden: &JsonMap) -> Vec<(String, JsonValue)> {
         .collect()
 }
 
-// get_or_create_metadata_bucket(self.data).get("standard_logging_guardrail_information"):
-// litellm_metadata wins whenever the key is present, even when it is not a mapping
+// get_or_create_metadata_bucket(self.data): litellm_metadata wins whenever the key is present, even when it is not a mapping
 fn guardrail_cost(data: &JsonMap) -> Decimal {
     let name = if data.contains_key("litellm_metadata") {
         "litellm_metadata"
@@ -168,6 +169,7 @@ fn redacted_entry(entry: JsonValue) -> Option<JsonValue> {
     let keys = RedactionKeys {
         names: REDACTED_KEYS.iter().map(|key| (*key).to_owned()).collect(),
     };
-    let redacted = redact_nested_match_and_regex_keys(&parsed, &keys);
+    // ast-grep-ignore: no-long-names - B3688 owns this shared walker under its 34-character name
+    let redacted = compliance_redaction::redact_nested_match_and_regex_keys(&parsed, &keys);
     Some(serde_json::to_value(redacted).unwrap_or(value))
 }

@@ -16,8 +16,11 @@ fn object(text: &str) -> JsonMap {
 
 fn key(region: Option<&str>) -> KeyHeaderView {
     KeyHeaderView {
+        tpm_limit: None,
+        rpm_limit: None,
+        max_budget: None,
+        spend: None,
         allowed_model_region: region.map(str::to_owned),
-        ..KeyHeaderView::default()
     }
 }
 
@@ -160,12 +163,22 @@ fn finish_body_attaches_the_redacted_entries() {
         entry.get("action"),
         Some(&JsonValue::String("BLOCK".to_owned()))
     );
-    for name in ["keyword", "snippet", "match", "regex"] {
-        assert_eq!(
-            entry.get(name),
-            Some(&JsonValue::String("[REDACTED]".to_owned()))
-        );
-    }
+    assert_eq!(
+        entry.get("keyword"),
+        Some(&JsonValue::String("[REDACTED]".to_owned()))
+    );
+    assert_eq!(
+        entry.get("snippet"),
+        Some(&JsonValue::String("[REDACTED]".to_owned()))
+    );
+    assert_eq!(
+        entry.get("match"),
+        Some(&JsonValue::String("[REDACTED]".to_owned()))
+    );
+    assert_eq!(
+        entry.get("regex"),
+        Some(&JsonValue::String("[REDACTED]".to_owned()))
+    );
 }
 
 #[test]
