@@ -94,12 +94,12 @@ pub(crate) async fn prefetch(
         query: &stage.query,
         request_data: &mut stage.body,
         token: &mut token,
-        force_virtual_key_checks: rule.force_virtual_key_checks.0,
+        force_virtual_key_checks: rule.force_virtual_key_checks,
         settings: &stage.settings,
         database: stage.database,
-        custom_auth_configured: rule.custom_auth_configured.0,
-        no_auth_dev_mode: rule.no_auth_dev_mode.0,
-        additional_public_route: rule.additional_public_route.0,
+        custom_auth_configured: rule.custom_auth_configured,
+        no_auth_dev_mode: rule.no_auth_dev_mode,
+        additional_public_route: rule.additional_public_route,
     };
     run_centralized_common_checks(&mut input, &deps).await?;
     *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(token);
