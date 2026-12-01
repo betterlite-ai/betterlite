@@ -9,8 +9,8 @@ use betterlite_core::api::claude_gateway_policy::{
     ClaudeGatewayPolicyError, ensure_gateway_enabled,
 };
 use betterlite_core::api::messages_token_route::{
-    DetailBody, ErrorDetail, MessagesTokenRouteError, MessagesTokenRouteResult, project,
-    proxy_exception_detail,
+    DetailBody, ErrorDetail, MessagesTokenRouteError, MessagesTokenRouteInput,
+    MessagesTokenRouteResult, project, proxy_exception_detail,
 };
 use betterlite_core::api::request_body::JsonObject as RequestBody;
 use betterlite_error::proxy_exception::ProxyException;
@@ -42,7 +42,7 @@ pub(super) async fn count_tokens(
             return internal_failure(&error.to_string());
         }
     };
-    let call = match project(fields, call_id).and_then(|input| input.required()) {
+    let call = match project(fields, call_id).and_then(MessagesTokenRouteInput::required) {
         Ok(call) => call,
         Err(error) => return bad_request(&error),
     };
@@ -66,7 +66,7 @@ pub(super) async fn count_tokens(
 // the gateway alias answers its enable guard before the handler reads the body
 pub(super) async fn gateway_count_tokens(
     State(state): State<Arc<MessagesTokenRouteState>>,
-    mut request: Request,
+    request: Request,
 ) -> Response {
     match ensure_gateway_enabled(&state.gateway) {
         Ok(_result) => count_tokens(State(state), request).await,

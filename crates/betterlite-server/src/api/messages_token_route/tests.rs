@@ -157,7 +157,7 @@ fn request_head(bytes: &[u8]) -> Option<usize> {
     bytes
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .map(|position| position + 4)
+        .map(|position| position.saturating_add(4))
 }
 
 fn request_length(head: &str) -> usize {
@@ -191,7 +191,7 @@ async fn accept_request(listener: TcpListener) -> (TcpStream, String, String) {
     };
     let head = String::from_utf8(received[..head_end].to_vec()).expect("the request head is UTF-8");
     let length = request_length(&head);
-    while received.len() < head_end + length {
+    while received.len() < head_end.saturating_add(length) {
         let read = socket
             .read(&mut chunk)
             .await
@@ -199,7 +199,7 @@ async fn accept_request(listener: TcpListener) -> (TcpStream, String, String) {
         assert!(read > 0, "the provider closes before the request body ends");
         received.extend_from_slice(&chunk[..read]);
     }
-    let body = String::from_utf8(received[head_end..head_end + length].to_vec())
+    let body = String::from_utf8(received[head_end..head_end.saturating_add(length)].to_vec())
         .expect("the request body is UTF-8");
     (socket, head, body)
 }
