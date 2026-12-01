@@ -383,6 +383,22 @@ async fn db_error_without_the_outage_setting_is_rejected() {
 }
 
 #[test]
+fn forwarded_for_reaches_the_provenance() {
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    let context = master_context(&master_key);
+    let request = Request::builder()
+        .method("POST")
+        .uri(CHAT_ROUTE)
+        .header("x-forwarded-for", "203.0.113.9")
+        .body(Body::empty())
+        .expect("the request builds");
+    let Ok(StageInput::AuthAdmission(stage)) = stage_input(&request, Some(&context), None) else {
+        panic!("the B732 constructor builds the admission stage input");
+    };
+    assert_eq!(stage.forwarded_for.as_deref(), Some("203.0.113.9"));
+}
+
+#[test]
 fn debug_lists_the_rule_fields() {
     let state = state_for(&config());
     let rendered = format!("{:?}", rule(state, Arc::new(Gate::passing())));

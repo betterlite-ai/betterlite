@@ -11,6 +11,7 @@ use crate::auth_team_lookup::error::TeamLookupError;
 use crate::budget_primitives::carried::carry_team_and_user;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
+use super::fetch::{SlotFailure, TeamSlotFailure};
 use super::order::run_centralized_common_checks;
 
 mod support;
@@ -674,6 +675,25 @@ async fn reservation_after_checks() {
     let reservation = event_index(&events, |event| event.starts_with("reservation:"));
     let release = event_index(&events, |event| event == "release");
     assert!(reservation < release);
+}
+
+#[test]
+fn slot_failure_display_and_auth_flag() {
+    let raised = SlotFailure::Raised(Box::new(proxy("raised by the lookup")));
+    assert_eq!(raised.to_string(), "raised by the lookup");
+    assert!(raised.is_auth_failure());
+    let swallowed = SlotFailure::Swallowed(String::from("a swallowed lookup"));
+    assert_eq!(swallowed.to_string(), "a swallowed lookup");
+    assert!(!swallowed.is_auth_failure());
+
+    let missing = TeamSlotFailure::Lookup(Box::new(missing_team()));
+    assert_eq!(missing.to_string(), missing_team().to_string());
+    assert!(!missing.is_auth_failure());
+    let unavailable = TeamSlotFailure::Lookup(Box::new(unavailable_team()));
+    assert!(!unavailable.is_auth_failure());
+    let team_raised = TeamSlotFailure::Raised(Box::new(proxy("raised by the team lookup")));
+    assert_eq!(team_raised.to_string(), "raised by the team lookup");
+    assert!(team_raised.is_auth_failure());
 }
 
 #[tokio::test]
