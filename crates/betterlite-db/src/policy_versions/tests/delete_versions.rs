@@ -1,4 +1,6 @@
+use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::registry::PolicySource;
+use betterlite_policy::row_adapter::{PolicyClause, PolicyTable as _, PolicyTableSource as _};
 
 use super::support::{Case, config_policy, row};
 
@@ -98,6 +100,32 @@ async fn delete_keeps_the_draft_and_published_map() {
     let registry = case.registry();
     assert!(registry.policies_by_id.contains_key("policy_1"));
     drop(registry);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn delete_row_returns_the_removed_row() {
+    let case = Case::start().await;
+    case.insert(row("v1", "shared", 1, "production", false))
+        .await;
+    case.insert(row("v2", "shared", 2, "draft", true)).await;
+    let filter = PolicyClause::from([(
+        String::from("policy_id"),
+        JsonValue::String(String::from("v1")),
+    )]);
+
+    let removed = case
+        .tables
+        .policy_table()
+        .delete(filter)
+        .await
+        .expect("the row deletes")
+        .expect("the row was there");
+
+    assert_eq!(removed.policy_id, "v1");
+    let remaining = case.rows("shared").await;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].policy_id, "v2");
     case.close().await;
 }
 
