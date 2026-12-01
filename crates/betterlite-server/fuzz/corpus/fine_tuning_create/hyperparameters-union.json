@@ -1,0 +1,1 @@
+{"model":"m","training_file":"f","hyperparameters":{"n_epochs":1.5,"batch_size":"auto","learning_rate_multiplier":0.5}}
