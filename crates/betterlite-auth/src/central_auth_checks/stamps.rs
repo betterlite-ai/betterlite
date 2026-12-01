@@ -90,17 +90,17 @@ fn admin_row(user_id: String, spend: Decimal) -> LiteLLMUserTable {
 
 // user_api_key_auth_obj.project_metadata/project_alias = project_object.metadata/project_alias
 pub fn copy_project(token: &mut UserAPIKeyAuth, project: Option<&CachedProject>) {
-    let Some(project) = project else {
+    let Some(row) = project else {
         return;
     };
     token
         .view
         .project_metadata
-        .clone_from(&project.project.metadata);
+        .clone_from(&row.project.metadata);
     token
         .view
         .project_alias
-        .clone_from(&project.project.project_alias);
+        .clone_from(&row.project.project_alias);
 }
 
 // _apply_key_end_user_default_budget_to_token, only where end_user_id, the key budget id and the database all exist
@@ -111,7 +111,7 @@ pub async fn overlay_budget(
     database: bool,
     source: &dyn KeyDefaultBudgetSource,
 ) -> Result<(), CentralChecksError> {
-    if !end_user_id.is_some_and(|id| !id.is_empty()) || !database {
+    if end_user_id.is_none_or(|id| id.is_empty()) || !database {
         return Ok(());
     }
     let Some(gate) = key_default_budget_gate(token) else {

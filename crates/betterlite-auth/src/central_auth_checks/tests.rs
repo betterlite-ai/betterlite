@@ -7,6 +7,7 @@ use betterlite_config::sections::central_auth_checks::PassThroughEndpoint;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 
+use crate::auth_policy_support::fetch::FetchFailure as _;
 use crate::auth_team_lookup::error::TeamLookupError;
 use crate::budget_primitives::carried::carry_team_and_user;
 use crate::resolved_key::auth::UserAPIKeyAuth;

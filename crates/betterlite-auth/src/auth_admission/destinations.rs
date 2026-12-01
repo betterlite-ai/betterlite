@@ -23,10 +23,10 @@ pub fn seed_request_destinations(
 // The request's headers as a lowercase-name map, empty without a request; the port reads the disable-callbacks flag.
 #[must_use]
 pub fn safe_headers(headers: Option<&HeaderMap>) -> IndexMap<String, String> {
-    let Some(headers) = headers else {
+    let Some(request_headers) = headers else {
         return IndexMap::new();
     };
-    headers
+    request_headers
         .iter()
         .map(|(name, value)| (name.as_str().to_owned(), latin1(value)))
         .collect()

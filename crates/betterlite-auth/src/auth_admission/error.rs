@@ -25,7 +25,7 @@ pub enum AdmissionFailure {
 
 // the HTTPException the managed route gate raises, and the one B8544's admission failures become
 #[must_use]
-pub fn http_failure(detail: String, status_code: u16) -> AuthFailure {
+pub const fn http_failure(detail: String, status_code: u16) -> AuthFailure {
     AuthFailure::Http {
         detail,
         param: None,

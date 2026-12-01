@@ -22,26 +22,25 @@ pub const BILLABLE_METHODS: [&str; 4] = [
 pub async fn admit_actor(
     auth: &mut UserAPIKeyAuth,
     port: &dyn ManagedAdmission,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     if auth.view.token.agent_id.is_none() {
         return Ok(());
     }
     port.admit(auth)
         .await
-        .map_err(|error| http_failure(error.detail, error.status))
+        .map_err(|error| Box::new(http_failure(error.detail, error.status)))
 }
 
-#[must_use]
 pub fn managed_route_gate(
     route: &str,
     method: Option<&str>,
     auth: &UserAPIKeyAuth,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     if auth.extra.managed_agent_policy.is_some() && !managed_agent_route_allowed(route, method) {
-        return Err(http_failure(
+        return Err(Box::new(http_failure(
             MANAGED_ROUTE_DENIED.to_owned(),
             MANAGED_ROUTE_DENIED_STATUS,
-        ));
+        )));
     }
     Ok(())
 }
@@ -57,11 +56,10 @@ pub struct AuthorizedBody<'request> {
     pub resolve_model: &'request SharedModelResolver<'request>,
 }
 
-#[must_use]
 pub fn authorized_body(
     request: &AuthorizedBody<'_>,
     managed: bool,
-) -> Result<Option<JsonObject>, AuthFailure> {
+) -> Result<Option<JsonObject>, Box<AuthFailure>> {
     if !managed {
         return Ok(None);
     }
@@ -80,7 +78,7 @@ pub fn authorized_body(
         request.resolve_model,
     )
     .map(Some)
-    .map_err(|error| http_failure(error.message, error.status))
+    .map_err(|error| Box::new(http_failure(error.message, error.status)))
 }
 
 // `billable=request_data.get("method") in (None, ...)`: an absent or JSON-null method is billable
@@ -107,8 +105,8 @@ pub async fn prepare_invocation(
     target_name: &str,
     billable: bool,
     port: &dyn ManagedAdmission,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     port.prepare(auth, target_name, billable)
         .await
-        .map_err(|error| http_failure(error.detail, error.status))
+        .map_err(|error| Box::new(http_failure(error.detail, error.status)))
 }

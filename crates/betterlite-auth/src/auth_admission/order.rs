@@ -16,13 +16,13 @@ use super::managed::{
 
 // The route check and both model rewrites sit outside the protected block B757 answers.
 pub async fn authorize_request<Ports>(
-    input: AuthorizeInput<'_>,
+    request: AuthorizeInput<'_>,
     deps: &AdmissionDeps<'_, Ports>,
 ) -> Result<AdmissionOutcome, AdmissionFailure>
 where
     Ports: AuthErrorPorts + ?Sized,
 {
-    let mut input = input;
+    let mut input = request;
     check_route(&input, deps.registry)?;
     deps.names
         .normalize(&mut *input.request_data)
@@ -33,7 +33,7 @@ where
         .await
         .map_err(|error| AdmissionFailure::Model(Box::new(error)))?;
     if let Err(failure) = guarded(&mut input, deps).await {
-        return recover(failure, &input, deps).await;
+        return recover(*failure, &input, deps).await;
     }
     fallback_end_user(&mut input, deps.end_users).await?;
     Ok(AdmissionOutcome::Proceed)
@@ -55,7 +55,7 @@ fn check_route(
 async fn guarded<Ports>(
     input: &mut AuthorizeInput<'_>,
     deps: &AdmissionDeps<'_, Ports>,
-) -> Result<(), AuthFailure>
+) -> Result<(), Box<AuthFailure>>
 where
     Ports: AuthErrorPorts + ?Sized,
 {
@@ -94,7 +94,8 @@ where
         body: body.as_mut().unwrap_or(&mut *input.request_data),
         force_virtual_key_checks: input.force_virtual_key_checks,
     };
-    deps.checks.run(request).await.map_err(from_central)
+    deps.checks.run(request).await.map_err(from_central)?;
+    Ok(())
 }
 
 async fn recover<Ports>(
@@ -115,7 +116,7 @@ where
         scope_headers: input.scope_headers,
     };
     match deps.handler.handle(failure, failed).await {
-        Ok(recovered) => Ok(AdmissionOutcome::Recovered(recovered)),
+        Ok(recovered) => Ok(AdmissionOutcome::Recovered(Box::new(recovered))),
         Err(error) => Err(AdmissionFailure::Handled(error)),
     }
 }

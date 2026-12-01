@@ -100,7 +100,7 @@ pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), 
     let outcome = authorize_request(authorize_input(&rule, stage, &mut token), &deps).await?;
     let applied = match outcome {
         AdmissionOutcome::Proceed => token,
-        AdmissionOutcome::Recovered(identity) => identity,
+        AdmissionOutcome::Recovered(identity) => *identity,
     };
     *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(applied);
     Ok(())

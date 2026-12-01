@@ -1,4 +1,4 @@
-use http::HeaderMap;
+use http::header::{HOST, HeaderMap};
 use secrecy::ExposeSecret as _;
 
 use crate::auth_identity::records::{CredentialRef, Principal};
@@ -28,7 +28,7 @@ pub fn resolve_request_principal(
 ) -> Principal {
     let forwarded_for = header_text(request.headers, X_FORWARDED_FOR);
     let forwarded_proto = header_text(request.headers, X_FORWARDED_PROTO);
-    let host = header_text(request.headers, http::header::HOST.as_str());
+    let host = header_text(request.headers, HOST.as_str());
     let network_request = NetworkRequest {
         peer: request.peer,
         x_forwarded_for: forwarded_for.as_deref(),

@@ -67,5 +67,5 @@ pub trait CentralChecksGate: Send + Sync {
 // None in LiteLLM means the caller keeps the object it already had; Some is the identity B757 recovered.
 pub enum AdmissionOutcome {
     Proceed,
-    Recovered(UserAPIKeyAuth),
+    Recovered(Box<UserAPIKeyAuth>),
 }

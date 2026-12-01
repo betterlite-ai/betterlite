@@ -235,7 +235,7 @@ fn fallback_team(
     }
     team_obj_from_token(token)
         .map(Some)
-        .map_err(|error| CentralChecksError::other(error.to_string()))
+        .map_err(|cause| CentralChecksError::other(cause.to_string()))
 }
 
 fn lookup_failure(error: &TeamLookupError) -> CentralChecksError {

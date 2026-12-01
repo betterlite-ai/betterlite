@@ -587,7 +587,7 @@ pub(super) fn deps<'deps>(world: &'deps World, org: &'deps OrgLookup) -> Central
 }
 
 fn org_lookup_with(world: &Arc<World>, store: Option<Arc<dyn OrgStore>>) -> OrgLookup {
-    let cache: Arc<dyn OrgCache> = Arc::clone(world);
+    let cache = Arc::clone(world);
     OrgLookup {
         store,
         cache,
