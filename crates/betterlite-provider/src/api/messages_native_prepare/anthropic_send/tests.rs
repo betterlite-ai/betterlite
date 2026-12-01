@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,6 +38,7 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_test_ports::refused_port::RefusedPort;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -271,10 +272,8 @@ async fn send_maps_a_4xx_reply_to_its_class() {
 // A connection nothing answers is the synthesized 500 LiteLLM's post helper raises.
 #[tokio::test]
 async fn send_maps_a_refused_connection_to_internal_server_error() {
-    let address = {
-        let probe = TcpListener::bind("127.0.0.1:0").expect("a free port");
-        probe.local_addr().expect("the address")
-    };
+    let refused = RefusedPort::bind().expect("a refused port");
+    let address = refused.address;
     let host = host(&format!("http://{address}"));
     let Err(failure) = host.send(call(false)).await else {
         panic!("a refused connection is a failure");
