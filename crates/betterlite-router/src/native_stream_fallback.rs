@@ -176,7 +176,7 @@ impl NativeStreamFallback {
 
     // A ping passes live behind held lifecycle frames; content, the cap, or a finished error flushes them.
     fn classify(&mut self, chunk: Vec<u8>) -> ChunkOutcome {
-        if !self.has_generated_content && events::is_ping_chunk(&chunk) {
+        if events::is_ping_chunk(&chunk) && !self.has_generated_content {
             return ChunkOutcome::Forward(chunk);
         }
         if events::commits_now(&chunk, self.has_generated_content, self.held.len()) {

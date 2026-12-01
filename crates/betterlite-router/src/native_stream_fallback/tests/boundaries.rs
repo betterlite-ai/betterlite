@@ -2,12 +2,13 @@ use std::future::Future;
 
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
 use super::support::{
     MODEL, Scene, api_error, class_of, content_delta, content_policy, content_start, failure,
-    gateway_verdict, kwargs, list, message_stop, ok, ping, plain, provider_error, rate_limit,
-    refusal, refusal_without_details, run, start, text, wrapped,
+    gateway_verdict, hidden, kwargs, list, message_stop, ok, ping, plain, provider_error,
+    rate_limit, refusal, refusal_without_details, run, start, text, wrapped,
 };
 use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_observations::error_info::fallback_error_info;
@@ -67,6 +68,25 @@ pub(super) async fn error_frame_status_edges_forward_or_fall_back() {
         panic!("the detected error frame is wrapped for the walk");
     };
     assert_eq!(details.original_status.0, 429);
+}
+
+// A forwarded client error leaves no trace in the buffer: the next error frame is judged on its own.
+pub(super) async fn a_forwarded_client_error_does_not_poison_the_next_error() {
+    let client = provider_error("invalid_request_error", "bad");
+    let limited = provider_error("overloaded_error", "busy");
+    let scene = Scene::new()
+        .primary(ok(vec![start(), client.clone(), limited]))
+        .fallback(ok(vec![message_stop()]));
+    let outcome = run(&scene).await;
+    assert_eq!(
+        outcome.texts(),
+        [text(&start()), text(&client), text(&message_stop())]
+    );
+    assert_eq!(outcome.launches.len(), 1);
+    let ErrorClass::MidStreamFallback(details) = &outcome.launches[0].failure else {
+        panic!("the retriable frame alone is wrapped for the walk");
+    };
+    assert_eq!(details.original_status.0, 503);
 }
 
 // The gateway's own verdict frame is not a provider failure: it reaches the client byte for byte.
@@ -321,6 +341,35 @@ pub(super) async fn null_request_chain_overrides_the_configured_one() {
     assert_eq!(outcome.launches[0].content_policy_fallbacks, Json::Null);
 }
 
+// merge_fallback_hidden_params keeps a header value the string rewrite never sees.
+pub(super) async fn non_text_fallback_headers_survive_the_merge() {
+    let fallback_hidden: JsonObject = serde_json::from_str(
+        r#"{"model_id": "dep-fallback", "additional_headers": {"x-fallback": "2", "x-retries": 3}}"#,
+    )
+    .unwrap();
+    let scene = Scene::new()
+        .wrapper_hidden(hidden("dep-primary", &[("x-primary", "1")]))
+        .fallback_hidden(fallback_hidden)
+        .primary(vec![Err(failure(rate_limit("busy"), "", true))])
+        .fallback(ok(vec![message_stop()]));
+    let outcome = run(&scene).await;
+    let Some(Json::Object(headers)) = outcome.identity.hidden.get("additional_headers") else {
+        panic!("the merge keeps an additional_headers object");
+    };
+    assert_eq!(
+        headers.get("x-primary"),
+        Some(&Json::Text(String::from("1")))
+    );
+    assert_eq!(
+        headers.get("x-fallback"),
+        Some(&Json::Text(String::from("2")))
+    );
+    assert!(matches!(
+        headers.get("x-retries"),
+        Some(Json::Number(number)) if number.as_u64() == Some(3)
+    ));
+}
+
 // The content-policy dispatch branch matches the trigger's own type, so the refusal envelope is unwrapped.
 pub(super) async fn content_policy_envelope_is_unwrapped_for_the_walk() {
     let scene = Scene::new()
@@ -371,6 +420,9 @@ pub(super) async fn without_line_breaks_flattens_log_text() {
 #[case::error_frame_status_edges_forward_or_fall_back(
     error_frame_status_edges_forward_or_fall_back()
 )]
+#[case::a_forwarded_client_error_does_not_poison_the_next_error(
+    a_forwarded_client_error_does_not_poison_the_next_error()
+)]
 #[case::gateway_verdict_is_forwarded_verbatim(gateway_verdict_is_forwarded_verbatim())]
 #[case::committed_provider_error_is_forwarded(committed_provider_error_is_forwarded())]
 #[case::refusal_after_content_is_forwarded(refusal_after_content_is_forwarded())]
@@ -399,6 +451,7 @@ pub(super) async fn without_line_breaks_flattens_log_text() {
 #[case::null_request_chain_overrides_the_configured_one(
     null_request_chain_overrides_the_configured_one()
 )]
+#[case::non_text_fallback_headers_survive_the_merge(non_text_fallback_headers_survive_the_merge())]
 #[case::content_policy_envelope_is_unwrapped_for_the_walk(
     content_policy_envelope_is_unwrapped_for_the_walk()
 )]

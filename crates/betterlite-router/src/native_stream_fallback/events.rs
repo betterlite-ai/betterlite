@@ -35,9 +35,11 @@ pub fn is_content_delta_chunk(chunk: &[u8]) -> bool {
 // _anthropic_stream_commits_now: content, or the pre-content buffer already at its cap, commits the primary.
 #[must_use]
 pub fn commits_now(chunk: &[u8], has_generated_content: bool, buffered_chunk_count: usize) -> bool {
-    !has_generated_content
-        && (is_content_delta_chunk(chunk)
-            || buffered_chunk_count >= MAX_BUFFERED_PRE_CONTENT_ANTHROPIC_CHUNKS)
+    if has_generated_content {
+        return false;
+    }
+    is_content_delta_chunk(chunk)
+        || buffered_chunk_count >= MAX_BUFFERED_PRE_CONTENT_ANTHROPIC_CHUNKS
 }
 
 // parse_anthropic_error_event over the accumulated window; an unreadable window carries no error event.
