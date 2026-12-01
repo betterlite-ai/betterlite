@@ -198,19 +198,18 @@ async fn create_copies_the_condition_and_the_pipeline_when_present() {
         .await
         .expect("the draft is created");
 
-    assert_eq!(created.condition, Some(source_condition()));
+    assert_eq!(
+        created.condition,
+        Some(JsonObject::from([(
+            String::from("model"),
+            JsonValue::Array(vec![
+                JsonValue::String(String::from("gpt-4o")),
+                JsonValue::String(String::from("gpt-4")),
+            ]),
+        )]))
+    );
     assert_eq!(created.pipeline, Some(pipeline()));
     case.close().await;
-}
-
-fn source_condition() -> JsonObject {
-    JsonObject::from([(
-        String::from("model"),
-        JsonValue::Array(vec![
-            JsonValue::String(String::from("gpt-4o")),
-            JsonValue::String(String::from("gpt-4")),
-        ]),
-    )])
 }
 
 #[tokio::test]

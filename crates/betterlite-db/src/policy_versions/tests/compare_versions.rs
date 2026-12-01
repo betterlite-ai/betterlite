@@ -50,7 +50,7 @@ fn changed_row() -> JsonObject {
     changed
 }
 
-fn assert_text_diffs(diffs: &BTreeMap<String, JsonObject>) {
+fn assert_content_diffs(diffs: &BTreeMap<String, JsonObject>) {
     assert_eq!(
         diffs.get("inherit"),
         Some(&diff(text("base-model"), text("other-model")))
@@ -59,9 +59,6 @@ fn assert_text_diffs(diffs: &BTreeMap<String, JsonObject>) {
         diffs.get("description"),
         Some(&diff(text("the base policy"), text("the other policy")))
     );
-}
-
-fn assert_guardrail_diffs(diffs: &BTreeMap<String, JsonObject>) {
     assert_eq!(
         diffs.get("guardrails_add"),
         Some(&diff(array(&["guard-a"]), array(&["guard-c"])))
@@ -70,9 +67,6 @@ fn assert_guardrail_diffs(diffs: &BTreeMap<String, JsonObject>) {
         diffs.get("guardrails_remove"),
         Some(&diff(array(&["guard-b"]), array(&["guard-d"])))
     );
-}
-
-fn assert_object_diffs(diffs: &BTreeMap<String, JsonObject>) {
     assert_eq!(
         diffs.get("condition"),
         Some(&diff(
@@ -102,9 +96,7 @@ async fn compare_reports_each_differing_content_field() {
     assert_eq!(response.version_a.policy_id, "v1");
     assert_eq!(response.version_b.policy_id, "v2");
     assert_eq!(response.field_diffs.len(), 6);
-    assert_text_diffs(&response.field_diffs);
-    assert_guardrail_diffs(&response.field_diffs);
-    assert_object_diffs(&response.field_diffs);
+    assert_content_diffs(&response.field_diffs);
     case.close().await;
 }
 
