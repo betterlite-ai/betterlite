@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::http::header::ALLOW;
 use axum::routing::get;
 use betterlite_auth::pass_through_registry::PassThroughRouteType;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::query_merge::QueryValue;
 use indexmap::IndexMap;
@@ -12,7 +13,6 @@ use rust_decimal::Decimal;
 use tower::ServiceExt as _;
 
 use crate::app::pass_through::configured::configured_fallback;
-use crate::guardrails::callback_caps::errors::ProxyException;
 
 use super::support;
 
@@ -427,7 +427,9 @@ async fn a_handler_failure_answers_the_proxy_exception() {
         error_type: "internal_server_error".to_owned(),
         param: None,
         code: "502".to_owned(),
+        openai_code: Some("502".to_owned()),
         headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-9".to_owned())]),
+        provider_specific_fields: BTreeMap::new(),
     });
     let response = support::call(&harness, support::request("GET", "/relay")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);

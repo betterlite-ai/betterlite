@@ -3,6 +3,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::responses_input_content::is_truthy;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::compatible_wire::header_map;
 
 use super::body::{read_failure, read_form_body, request_json_body};
@@ -10,7 +11,6 @@ use super::provider_info::{ProviderInfo, ProviderInfoLookup};
 use super::routes::PassThroughRoutes;
 use super::streaming::{content_type, form_body_value};
 use super::target_url::provider_target_url;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::saml_entrypoints::error::internal_error;
@@ -34,7 +34,7 @@ pub struct ProviderRouteCall<'call> {
 pub async fn provider_factory_route(
     deps: &ProviderRouteDeps<'_>,
     call: ProviderRouteCall<'_>,
-) -> Result<Response, ProxyException> {
+) -> Result<Response, Box<ProxyException>> {
     let provider = call.custom_llm_provider;
     let prepared = match prepare_route(deps, provider, call.endpoint) {
         Ok(prepared) => prepared,

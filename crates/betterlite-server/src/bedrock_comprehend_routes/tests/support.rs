@@ -21,6 +21,7 @@ use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::{JsonObject, ParsedBody, RequestBodyInput};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use indexmap::IndexMap;
@@ -30,7 +31,6 @@ use tower::ServiceExt as _;
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
 use crate::auth_context::testing::master_caller;
 use crate::bedrock_llm_route::{BedrockRouter, CountTokensBackend, CountTokensFailure};
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use crate::passthrough_route_factory::state::PassThroughState;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
@@ -234,10 +234,10 @@ impl PassThroughRoutes for FakeRoutes {
         &self,
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
-    ) -> Result<Response, ProxyException> {
+    ) -> Result<Response, Box<ProxyException>> {
         let failure = self.failure.lock().unwrap().clone();
         if let Some(exception) = failure {
-            return Err(exception);
+            return Err(Box::new(exception));
         }
         let EndpointCall {
             request,
