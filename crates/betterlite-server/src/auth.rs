@@ -75,7 +75,6 @@ use crate::auth::auth_request_models::{CoreDecoders, resolve};
 use crate::auth::failures::request_model_failure;
 use crate::auth::route_match::PUBLIC_HEALTH_PATHS;
 use crate::error_body::AuthenticationFailure;
-use crate::error_body::AuthenticationFailure::Missing;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{Request, header};
@@ -184,7 +183,9 @@ pub(crate) fn resolver_stage_input(
     authenticated: Option<&AuthContext>,
     resolver: &Arc<RequestModelResolver>,
 ) -> Result<StageInput, StageFailure> {
-    let context = authenticated.cloned().ok_or(Missing)?;
+    let context = authenticated
+        .cloned()
+        .ok_or(AuthenticationFailure::Missing)?;
     let stage = model_stage_input(request, context.clone(), resolver);
     // the request model stage only resolves, so it runs in the shared input builder
     let requested = resolve(&stage).map_err(|error| request_model_failure(&error))?;
@@ -225,7 +226,7 @@ fn master_key_stage(
     let found = auth_key_lookup::master_key_context(presented, master_key).unwrap_or_default();
     found.ok_or_else(|| match presented {
         Some(key) if !key.expose_secret().is_empty() => AuthenticationFailure::Invalid,
-        Some(_) | None => Missing,
+        Some(_) | None => AuthenticationFailure::Missing,
     })
 }
 
