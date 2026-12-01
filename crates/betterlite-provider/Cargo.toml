@@ -36,7 +36,7 @@ betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 chrono.workspace = true
-futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "std"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "executor", "std"] }
 hex.workspace = true
 http = "1.5.0"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "dds", "ff", "hdr", "ico", "jpeg", "png", "pnm", "tga"] }

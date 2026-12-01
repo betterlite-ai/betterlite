@@ -1,1 +1,189 @@
+use std::sync::Arc;
 
+use betterlite_config::sections::hosted_platform_keys::Settings as SectionSettings;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::Json;
+
+use crate::operation::{OperationError, OperationRequest, OperationResult, RequestKind};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
+use crate::provider::Adapter;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+
+mod chat;
+mod chat_call;
+mod embedding;
+mod params;
+mod reply;
+mod stream;
+mod tests;
+
+// The six platforms main.py serves through its hosted chat and embedding arms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostedPlatform {
+    FireworksAi,
+    TogetherAi,
+    Groq,
+    Cloudflare,
+    Perplexity,
+    NvidiaNim,
+}
+
+impl HostedPlatform {
+    // The deployment's own base, else get_llm_provider's public host; Cloudflare builds its base from the account id.
+    #[must_use]
+    pub const fn default_base(self) -> Option<&'static str> {
+        match self {
+            Self::FireworksAi => Some("https://api.fireworks.ai/inference/v1"),
+            Self::TogetherAi => Some("https://api.together.ai/v1"),
+            Self::Groq => Some("https://api.groq.com/openai/v1"),
+            Self::Cloudflare => None,
+            Self::Perplexity => Some("https://api.perplexity.ai"),
+            Self::NvidiaNim => Some("https://integrate.api.nvidia.com/v1"),
+        }
+    }
+
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::FireworksAi => "fireworks_ai",
+            Self::TogetherAi => "together_ai",
+            Self::Groq => "groq",
+            Self::Cloudflare => "cloudflare",
+            Self::Perplexity => "perplexity",
+            Self::NvidiaNim => "nvidia_nim",
+        }
+    }
+}
+
+// what RegionalRuntime keeps for the hosted arms: the key section, the handler flag and the one cost map
+#[derive(Debug, Clone)]
+pub struct HostedSettings {
+    pub keys: SectionSettings,
+    pub experimental_handler: bool,
+    pub catalog: Arc<ModelCatalog>,
+    // LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT, read by embedding()'s OpenAI branch
+    pub embedding_format: Option<String>,
+}
+
+// The prepared hosted call: the HTTP request, the platform, and what only decode still reads.
+#[derive(Debug, Clone)]
+pub struct HostedPlatformPrepared {
+    pub(crate) chat: PreparedChat,
+    pub(crate) platform: HostedPlatform,
+    // the deployment's model, which the stream frames name in every chunk
+    pub(crate) model: String,
+    pub(crate) stream: bool,
+    pub(crate) answer: HostedAnswer,
+    pub(crate) experimental_handler: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum HostedAnswer {
+    Chat {
+        request: ChatRequest,
+        tools: Option<Json>,
+    },
+    Embedding,
+}
+
+impl Adapter for HostedPlatform {
+    const NAME: &'static str = "hosted_platform";
+
+    fn from_slug(slug: &str) -> Option<Self> {
+        match slug.parse::<ProviderId>().ok()? {
+            ProviderId::FireworksAi => Some(Self::FireworksAi),
+            ProviderId::TogetherAi => Some(Self::TogetherAi),
+            ProviderId::Groq => Some(Self::Groq),
+            ProviderId::Cloudflare => Some(Self::Cloudflare),
+            ProviderId::Perplexity => Some(Self::Perplexity),
+            ProviderId::NvidiaNim => Some(Self::NvidiaNim),
+            _other => None,
+        }
+    }
+
+    fn prepare(
+        &self,
+        request: &OperationRequest,
+        deployment: &Deployment,
+        catalog: &CatalogCapabilities,
+    ) -> Result<PreparedRequest, OperationError> {
+        match request.kind() {
+            RequestKind::Chat(operation) => {
+                chat::prepare(*self, operation, deployment, catalog, false)
+            }
+            RequestKind::Stream(operation) => {
+                chat::prepare(*self, operation, deployment, catalog, true)
+            }
+            RequestKind::Embedding(operation) => embedding::prepare(*self, operation, deployment),
+            RequestKind::Other => Err(unsupported(*self)),
+        }
+    }
+
+    async fn execute(
+        &self,
+        client: &ProxiedClient,
+        prepared: &PreparedRequest,
+        _deployment: &Deployment,
+    ) -> Result<Upstream, OperationError> {
+        match prepared {
+            PreparedRequest::HostedPlatform(sent) => sent.chat.send(client, sent.stream).await,
+            PreparedRequest::Embedding(chat) => chat.send(client, false).await,
+            _other => Err(unsupported(*self)),
+        }
+    }
+
+    fn decode(
+        &self,
+        prepared: &PreparedRequest,
+        upstream: Upstream,
+    ) -> Result<OperationResult, OperationError> {
+        match prepared {
+            PreparedRequest::HostedPlatform(sent) => match (&sent.answer, upstream) {
+                (HostedAnswer::Embedding, upstream) => embedding::decode(sent, upstream),
+                (HostedAnswer::Chat { .. }, Upstream::Buffered(response)) => {
+                    reply::decode(sent, response)
+                }
+                (HostedAnswer::Chat { request, .. }, Upstream::Streaming(response)) => {
+                    Ok(stream::answer(sent, request, response))
+                }
+                (HostedAnswer::Chat { .. }, Upstream::Anthropic(_upstream)) => {
+                    Err(unsupported(*self))
+                }
+            },
+            // a Perplexity embedding keeps its own prepare without the gateway runtime
+            PreparedRequest::Embedding(_) => {
+                super::perplexity::adapter::decode_embedding(prepared, upstream)
+            }
+            _other => Err(unsupported(*self)),
+        }
+    }
+}
+
+pub(super) fn unsupported(platform: HostedPlatform) -> OperationError {
+    OperationError::UnsupportedOperation {
+        provider: platform.slug().to_owned(),
+        operation: String::from("provider endpoint"),
+    }
+}
+
+pub(super) fn unavailable(platform: HostedPlatform) -> OperationError {
+    OperationError::UnavailableAdapter {
+        provider: platform.slug().to_owned(),
+    }
+}
+
+// Every request but a Perplexity embedding needs the gateway runtime the proxy sets on the deployment.
+pub(super) fn runtime_for(
+    platform: HostedPlatform,
+    deployment: &Deployment,
+) -> Result<&RegionalRuntime, OperationError> {
+    deployment
+        .regional
+        .as_deref()
+        .ok_or_else(|| unavailable(platform))
+}
