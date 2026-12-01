@@ -86,14 +86,14 @@ enum Render {
 impl Render {
     fn text(self, out: &mut String, text: &str) {
         match self {
-            Render::Canonical => out.push_str(&python_json::dumps(&Json::Text(text.to_owned()))),
-            Render::Body => push_raw_text(out, text),
+            Self::Canonical => out.push_str(&python_json::dumps(&Json::Text(text.to_owned()))),
+            Self::Body => push_raw_text(out, text),
         }
     }
 
     fn object(self, out: &mut String, fields: &ManagedSettings) {
         let mut ordered: Vec<(&String, &Json)> = fields.iter().collect();
-        if let Render::Canonical = self {
+        if matches!(self, Self::Canonical) {
             ordered.sort_unstable_by(|left, right| left.0.cmp(right.0));
         }
         out.push('{');
@@ -114,7 +114,7 @@ impl Render {
             Json::List(items) => self.list(out, items),
             Json::Text(text) => self.text(out, text),
             Json::Null | Json::Bool(_) | Json::Number(_) => {
-                out.push_str(&python_json::dumps(value))
+                out.push_str(&python_json::dumps(value));
             }
         }
     }

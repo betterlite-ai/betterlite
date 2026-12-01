@@ -60,8 +60,8 @@ fn settings_from_yaml(yaml: &str) -> ManagedSettings {
 fn unicode_settings() -> ManagedSettings {
     let mut settings = ManagedSettings::new();
     settings.insert("z".to_owned(), Json::Text("\u{7f}".to_owned()));
-    settings.insert("é".to_owned(), Json::Text("é".to_owned()));
-    settings.insert("🙂".to_owned(), Json::Text("🙂".to_owned()));
+    settings.insert("\u{e9}".to_owned(), Json::Text("\u{e9}".to_owned()));
+    settings.insert("\u{1f642}".to_owned(), Json::Text("\u{1f642}".to_owned()));
     settings.insert("ctrl".to_owned(), Json::Text("\u{1}".to_owned()));
     settings
 }
@@ -97,7 +97,7 @@ fn record_body_keeps_configured_order_and_raw_utf8() {
     };
     assert_eq!(
         unicode.json_text(),
-        "{\"uuid\":\"u\",\"checksum\":\"u\",\"settings\":{\"z\":\"\u{7f}\",\"é\":\"é\",\"🙂\":\"🙂\",\"ctrl\":\"\\u0001\"}}"
+        "{\"uuid\":\"u\",\"checksum\":\"u\",\"settings\":{\"z\":\"\u{7f}\",\"\u{e9}\":\"\u{e9}\",\"\u{1f642}\":\"\u{1f642}\",\"ctrl\":\"\\u0001\"}}"
     );
 }
 
@@ -106,7 +106,7 @@ fn record_body_escapes_like_python_without_ascii_escapes() {
     let mut settings = ManagedSettings::new();
     settings.insert(
         "escape".to_owned(),
-        Json::Text("\"\\\n\r\t\u{8}\u{c}\u{1}\u{1f}\u{7f}é and space".to_owned()),
+        Json::Text("\"\\\n\r\t\u{8}\u{c}\u{1}\u{1f}\u{7f}\u{e9} and space".to_owned()),
     );
     let record = ManagedSettingsRecord {
         uuid: "u".to_owned(),
@@ -115,7 +115,7 @@ fn record_body_escapes_like_python_without_ascii_escapes() {
     };
     let expected = format!(
         "{{\"uuid\":\"u\",\"checksum\":\"u\",\"settings\":{{\"escape\":\"{}\"}}}}",
-        "\\\"\\\\\\n\\r\\t\\b\\f\\u0001\\u001f\u{7f}é and space"
+        "\\\"\\\\\\n\\r\\t\\b\\f\\u0001\\u001f\u{7f}\u{e9} and space"
     );
     assert_eq!(record.json_text(), expected);
 }
