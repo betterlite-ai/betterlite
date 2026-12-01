@@ -50,12 +50,14 @@ deviations:
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L551-L561
   - what: >-
       A JSON payload posted to an OTLP alias whose top-level keys include a banned request field (model_list, a
-      client-side credential, a fallback destination) answers 400 from betterlite's shared request-body safety stage,
-      where LiteLLM's _skip_otlp_body_parsing dependency leaves request_data empty and _accept_otlp answers 200.
+      client-side credential, a fallback destination) answers 401 with the shared auth_error envelope from
+      betterlite's request-body safety stages, where LiteLLM's _skip_otlp_body_parsing dependency leaves request_data
+      empty and _accept_otlp answers 200.
     why: >-
       LiteLLM selects the skip per route with a FastAPI dependency; betterlite's equivalent scan runs in the shared
-      auth stage that every protected route uses, and a route module cannot switch it off per path. Claude Code sends
+      auth stages that every protected route uses, and a route module cannot switch it off per path. Claude Code sends
       protobuf and the named cases send protobuf or {}, so a working setup never meets the difference.
+      json_otlp_body_is_scanned_by_the_shared_stage proves the 401 envelope.
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L373-L382
 kept_bugs:
