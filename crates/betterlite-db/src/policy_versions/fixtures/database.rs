@@ -143,7 +143,7 @@ where
         order: Option<PolicyOrder>,
     ) -> Result<Vec<Row>, SqlFailure> {
         let (where_sql, binds) = match &filter {
-            Some(filter) => filter_sql(filter, 0)?,
+            Some(clause) => filter_sql(clause, 0)?,
             None => (String::new(), Vec::new()),
         };
         let ordering = order_sql(order.as_ref());
@@ -273,11 +273,11 @@ fn assignments(data: &PolicyClause) -> String {
 }
 
 fn order_sql(order: Option<&PolicyOrder>) -> String {
-    let Some(order) = order else {
+    let Some(ordering) = order else {
         return String::new();
     };
     let mut parts = Vec::new();
-    for (column, sort) in order {
+    for (column, sort) in ordering {
         let direction = match sort {
             PolicySort::Asc => "ASC",
             PolicySort::Desc => "DESC",

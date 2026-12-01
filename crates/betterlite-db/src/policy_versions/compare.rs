@@ -11,50 +11,44 @@ use betterlite_policy::row_adapter::{
 use super::error::{PolicyVersionError, TableFailure, VersionOperation};
 use super::{PolicyVersions, VersionError};
 
-impl<Client> PolicyVersions<Client>
+pub(super) async fn compare_versions<Client>(
+    versions: &PolicyVersions<Client>,
+    policy_id_a: &str,
+    policy_id_b: &str,
+) -> Result<PolicyVersionCompareResponse, VersionError<Client>>
 where
     Client: PolicyTableSource + PolicyVersionTableSource,
 {
-    pub async fn compare_versions(
-        &self,
-        policy_id_a: &str,
-        policy_id_b: &str,
-    ) -> Result<PolicyVersionCompareResponse, VersionError<Client>> {
-        let operation = VersionOperation::CompareVersions;
-        let table = self.client.policy_table();
-        let filter_a = PolicyClause::from([(
-            String::from("policy_id"),
-            JsonValue::String(policy_id_a.to_owned()),
-        )]);
-        let filter_b = PolicyClause::from([(
-            String::from("policy_id"),
-            JsonValue::String(policy_id_b.to_owned()),
-        )]);
-        let found_a = table.find_unique(filter_a).await.map_err(|failure| {
-            PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
-        })?;
-        let found_b = table.find_unique(filter_b).await.map_err(|failure| {
-            PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
-        })?;
-        let Some(row_a) = found_a else {
-            return Err(
-                PolicyVersionError::PolicyNotFound(operation, policy_id_a.to_owned()).logged(),
-            );
-        };
-        let Some(row_b) = found_b else {
-            return Err(
-                PolicyVersionError::PolicyNotFound(operation, policy_id_b.to_owned()).logged(),
-            );
-        };
-        let version_a = policy_db_response(&row_a);
-        let version_b = policy_db_response(&row_b);
-        let diffs = field_diffs(&version_a, &version_b);
-        Ok(PolicyVersionCompareResponse {
-            version_a,
-            version_b,
-            field_diffs: diffs,
-        })
-    }
+    let operation = VersionOperation::CompareVersions;
+    let table = versions.client.policy_table();
+    let filter_a = PolicyClause::from([(
+        String::from("policy_id"),
+        JsonValue::String(policy_id_a.to_owned()),
+    )]);
+    let filter_b = PolicyClause::from([(
+        String::from("policy_id"),
+        JsonValue::String(policy_id_b.to_owned()),
+    )]);
+    let found_a = table.find_unique(filter_a).await.map_err(|failure| {
+        PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
+    })?;
+    let found_b = table.find_unique(filter_b).await.map_err(|failure| {
+        PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
+    })?;
+    let Some(row_a) = found_a else {
+        return Err(PolicyVersionError::PolicyNotFound(operation, policy_id_a.to_owned()).logged());
+    };
+    let Some(row_b) = found_b else {
+        return Err(PolicyVersionError::PolicyNotFound(operation, policy_id_b.to_owned()).logged());
+    };
+    let version_a = policy_db_response(&row_a);
+    let version_b = policy_db_response(&row_b);
+    let diffs = field_diffs(&version_a, &version_b);
+    Ok(PolicyVersionCompareResponse {
+        version_a,
+        version_b,
+        field_diffs: diffs,
+    })
 }
 
 fn field_diffs(
@@ -112,36 +106,32 @@ fn insert_diff<Value>(
     if value_a != value_b {
         diffs.insert(
             String::from(field),
-            diff(value_a.to_json(), value_b.to_json()),
+            diff(value_a.into_json(), value_b.into_json()),
         );
     }
 }
 
 trait DiffValue {
-    fn to_json(&self) -> JsonValue;
+    fn into_json(self) -> JsonValue;
 }
 
 impl DiffValue for Option<&str> {
-    fn to_json(&self) -> JsonValue {
-        match self {
-            Some(text) => JsonValue::String(String::from(*text)),
-            None => JsonValue::Null,
-        }
+    fn into_json(self) -> JsonValue {
+        self.map_or(JsonValue::Null, |text| {
+            JsonValue::String(String::from(text))
+        })
     }
 }
 
 impl DiffValue for &[String] {
-    fn to_json(&self) -> JsonValue {
+    fn into_json(self) -> JsonValue {
         JsonValue::Array(self.iter().cloned().map(JsonValue::String).collect())
     }
 }
 
 impl DiffValue for Option<&JsonObject> {
-    fn to_json(&self) -> JsonValue {
-        match self {
-            Some(fields) => JsonValue::Object((*fields).clone()),
-            None => JsonValue::Null,
-        }
+    fn into_json(self) -> JsonValue {
+        self.map_or(JsonValue::Null, |fields| JsonValue::Object(fields.clone()))
     }
 }
 

@@ -53,7 +53,7 @@ struct PromotedVersion<'request> {
 }
 
 impl<'request> StatusChange<'request> {
-    fn published_update(&self, now: DateTime<Utc>) -> PublishedUpdate<'request> {
+    const fn published_update(&self, now: DateTime<Utc>) -> PublishedUpdate<'request> {
         PublishedUpdate {
             version_status: PUBLISHED,
             published_at: now,
@@ -63,53 +63,49 @@ impl<'request> StatusChange<'request> {
     }
 }
 
-impl<Client> PolicyVersions<Client>
+pub(super) async fn update_version_status<Client>(
+    versions: &PolicyVersions<Client>,
+    policy_id: &str,
+    new_status: &str,
+    updated_by: Option<&str>,
+) -> Result<PolicyDBResponse, VersionError<Client>>
 where
     Client: PolicyTableSource + PolicyVersionTableSource,
 {
-    pub async fn update_version_status(
-        &self,
-        policy_id: &str,
-        new_status: &str,
-        updated_by: Option<&str>,
-    ) -> Result<PolicyDBResponse, VersionError<Client>> {
-        let operation = VersionOperation::UpdateStatus;
-        if !matches!(new_status, PUBLISHED | PRODUCTION) {
-            return Err(
-                PolicyVersionError::InvalidStatus(operation, new_status.to_owned()).logged(),
-            );
-        }
-        let filter = PolicyClause::from([(
-            String::from("policy_id"),
-            JsonValue::String(policy_id.to_owned()),
-        )]);
-        let found = self
-            .client
-            .policy_table()
-            .find_unique(filter)
-            .await
-            .map_err(|failure| {
-                PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
-            })?;
-        let row = found.ok_or_else(|| {
-            PolicyVersionError::PolicyNotFound(operation, policy_id.to_owned()).logged()
-        })?;
-        let current = row
-            .version_status
-            .clone()
-            .unwrap_or_else(|| String::from(PRODUCTION));
-        let change = StatusChange {
-            policy_id,
-            policy_name: &row.policy_name,
-            current: &current,
-            updated_by,
-            operation,
-        };
-        if new_status == PUBLISHED {
-            return publish(self, &change).await;
-        }
-        promote(self, &change).await
+    let operation = VersionOperation::UpdateStatus;
+    if !matches!(new_status, PUBLISHED | PRODUCTION) {
+        return Err(PolicyVersionError::InvalidStatus(operation, new_status.to_owned()).logged());
     }
+    let filter = PolicyClause::from([(
+        String::from("policy_id"),
+        JsonValue::String(policy_id.to_owned()),
+    )]);
+    let found = versions
+        .client
+        .policy_table()
+        .find_unique(filter)
+        .await
+        .map_err(|failure| {
+            PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
+        })?;
+    let row = found.ok_or_else(|| {
+        PolicyVersionError::PolicyNotFound(operation, policy_id.to_owned()).logged()
+    })?;
+    let current = row
+        .version_status
+        .clone()
+        .unwrap_or_else(|| String::from(PRODUCTION));
+    let change = StatusChange {
+        policy_id,
+        policy_name: &row.policy_name,
+        current: &current,
+        updated_by,
+        operation,
+    };
+    if new_status == PUBLISHED {
+        return publish(versions, &change).await;
+    }
+    promote(versions, &change).await
 }
 
 async fn publish<Client>(
@@ -203,7 +199,7 @@ async fn update_row<Client, Changes>(
 ) -> Result<PolicyDBResponse, VersionError<Client>>
 where
     Client: PolicyTableSource + PolicyVersionTableSource,
-    Changes: Serialize,
+    Changes: Serialize + Sync,
 {
     let data = operation.clause(changes)?;
     let updated = versions
@@ -242,6 +238,7 @@ where
     let policy = parse_policy(policy_name, raw)
         .map_err(|failure| PolicyVersionError::RegistryParse(operation, failure).logged())?;
     registry.add_policy(policy_name, policy, PolicySource::Db);
+    drop(registry);
     Ok(())
 }
 

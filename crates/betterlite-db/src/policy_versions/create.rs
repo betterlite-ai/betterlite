@@ -34,52 +34,50 @@ struct DraftVersion<'request> {
     pipeline: Option<&'request JsonObject>,
 }
 
-impl<Client> PolicyVersions<Client>
+pub(super) async fn create_new_version<Client>(
+    versions: &PolicyVersions<Client>,
+    policy_name: &str,
+    source_policy_id: Option<&str>,
+    created_by: Option<&str>,
+) -> Result<PolicyDBResponse, VersionError<Client>>
 where
     Client: PolicyTableSource + PolicyVersionTableSource,
 {
-    pub async fn create_new_version(
-        &self,
-        policy_name: &str,
-        source_policy_id: Option<&str>,
-        created_by: Option<&str>,
-    ) -> Result<PolicyDBResponse, VersionError<Client>> {
-        let operation = VersionOperation::CreateVersion;
-        let source = source_row(self, policy_name, source_policy_id, operation).await?;
-        let next_number = prepare_draft(self, policy_name, operation).await?;
-        let now = (self.now)();
-        let (condition, pipeline) = version_objects(&source)
-            .map_err(|failure| PolicyVersionError::Json(operation, failure).logged())?;
-        let draft = DraftVersion {
-            policy_name,
-            version_number: next_number,
-            version_status: "draft",
-            parent_version_id: &source.policy_id,
-            is_latest: true,
-            published_at: None,
-            production_at: None,
-            inherit: source.inherit.as_deref(),
-            description: source.description.as_deref(),
-            guardrails_add: source.guardrails_add.as_deref().unwrap_or_default(),
-            guardrails_remove: source.guardrails_remove.as_deref().unwrap_or_default(),
-            created_at: now,
-            updated_at: now,
-            created_by,
-            updated_by: created_by,
-            condition: condition.as_ref(),
-            pipeline: pipeline.as_ref(),
-        };
-        let data = operation.clause(&draft)?;
-        let created = self
-            .client
-            .policy_table()
-            .create(data)
-            .await
-            .map_err(|failure| {
-                PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
-            })?;
-        Ok(policy_db_response(&created))
-    }
+    let operation = VersionOperation::CreateVersion;
+    let source = source_row(versions, policy_name, source_policy_id, operation).await?;
+    let next_number = prepare_draft(versions, policy_name, operation).await?;
+    let now = (versions.now)();
+    let (condition, pipeline) = version_objects(&source)
+        .map_err(|failure| PolicyVersionError::Json(operation, failure).logged())?;
+    let draft = DraftVersion {
+        policy_name,
+        version_number: next_number,
+        version_status: "draft",
+        parent_version_id: &source.policy_id,
+        is_latest: true,
+        published_at: None,
+        production_at: None,
+        inherit: source.inherit.as_deref(),
+        description: source.description.as_deref(),
+        guardrails_add: source.guardrails_add.as_deref().unwrap_or_default(),
+        guardrails_remove: source.guardrails_remove.as_deref().unwrap_or_default(),
+        created_at: now,
+        updated_at: now,
+        created_by,
+        updated_by: created_by,
+        condition: condition.as_ref(),
+        pipeline: pipeline.as_ref(),
+    };
+    let data = operation.clause(&draft)?;
+    let created = versions
+        .client
+        .policy_table()
+        .create(data)
+        .await
+        .map_err(|failure| {
+            PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
+        })?;
+    Ok(policy_db_response(&created))
 }
 
 async fn source_row<Client>(
@@ -125,22 +123,26 @@ where
 }
 
 fn source_filter(policy_name: &str, source_policy_id: Option<&str>) -> PolicyClause {
-    match source_policy_id {
-        Some(policy_id) => PolicyClause::from([(
-            String::from("policy_id"),
-            JsonValue::String(policy_id.to_owned()),
-        )]),
-        None => PolicyClause::from([
-            (
-                String::from("policy_name"),
-                JsonValue::String(policy_name.to_owned()),
-            ),
-            (
-                String::from("version_status"),
-                JsonValue::String(String::from("production")),
-            ),
-        ]),
-    }
+    source_policy_id.map_or_else(
+        || {
+            PolicyClause::from([
+                (
+                    String::from("policy_name"),
+                    JsonValue::String(policy_name.to_owned()),
+                ),
+                (
+                    String::from("version_status"),
+                    JsonValue::String(String::from("production")),
+                ),
+            ])
+        },
+        |policy_id| {
+            PolicyClause::from([(
+                String::from("policy_id"),
+                JsonValue::String(policy_id.to_owned()),
+            )])
+        },
+    )
 }
 
 async fn prepare_draft<Client>(
@@ -166,7 +168,7 @@ where
         })?;
     let next = latest
         .first()
-        .map_or(1, |row| row.version_number.saturating_add(1));
+        .map_or(1_i32, |row| row.version_number.saturating_add(1));
     let clear = PolicyClause::from([(String::from("is_latest"), JsonValue::Bool(false))]);
     versions
         .client
