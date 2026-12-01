@@ -104,14 +104,8 @@ where
         Err(error) => return endpoint_access_response(&error),
     };
     insert_provider(&mut data, provider);
-    run_processor(
-        state.files.processing.as_ref(),
-        &state.files.settings,
-        &request,
-        &data,
-        original,
-    )
-    .await
+    let processing = state.files.processing.as_ref();
+    run_processor(processing, &state.files.settings, &request, &data, original).await
 }
 
 // B004's processing, then the managed-id restore and the reply headers
