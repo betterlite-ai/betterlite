@@ -67,7 +67,7 @@ fn number_value(
             NumberKind::Count => number.as_i64().is_some(),
             NumberKind::Rate => true,
         },
-        _other => false,
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Array(_) | JsonValue::Object(_) => false,
     };
     if accepted {
         return Some(value.clone());

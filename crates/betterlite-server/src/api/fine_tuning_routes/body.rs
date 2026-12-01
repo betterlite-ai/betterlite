@@ -63,7 +63,7 @@ pub fn decode_fine_tuning_create(
         return Err(CreateRequestError::TooLarge { observed, limit });
     }
     match parse_json_bytes(bytes) {
-        ParsedJson::Object(fields) => job::build(fields.into_iter().collect()),
+        ParsedJson::Object(fields) => job::build(&fields.into_iter().collect()),
         ParsedJson::NotObject => Err(CreateRequestError::NotAnObject),
         ParsedJson::Invalid => Err(CreateRequestError::InvalidJson),
     }

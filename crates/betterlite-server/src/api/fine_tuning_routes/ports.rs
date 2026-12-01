@@ -164,8 +164,8 @@ pub fn create_call(data: &JsonMap) -> Result<CreateFineTuningJobCall, TuningErro
     if !params.is_empty() {
         fields.insert(String::from("params"), JsonValue::Object(params));
     }
-    let mut call: CreateFineTuningJobCall =
-        serde_json::from_value(JsonValue::Object(fields)).map_err(validation_error)?;
+    let mut call: CreateFineTuningJobCall = serde_json::from_value(JsonValue::Object(fields))
+        .map_err(|error| validation_error(&error))?;
     call.is_async = true;
     Ok(call)
 }
@@ -175,7 +175,7 @@ pub fn retrieve_call(data: &JsonMap) -> Result<FineTuningRetrieveCall, TuningErr
     if let Some(job_id) = data.get("fine_tuning_job_id") {
         fields.insert(String::from("fine_tuning_job_id"), job_id.clone());
     }
-    serde_json::from_value(JsonValue::Object(fields)).map_err(validation_error)
+    serde_json::from_value(JsonValue::Object(fields)).map_err(|error| validation_error(&error))
 }
 
 pub fn list_call(
@@ -184,16 +184,19 @@ pub fn list_call(
     limit: Option<i64>,
 ) -> Result<FineTuningListCall, TuningError> {
     let mut fields = read_fields(data);
-    if let Some(after) = after {
-        fields.insert(String::from("after"), JsonValue::String(after.to_owned()));
-    }
-    if let Some(limit) = limit {
+    if let Some(after_value) = after {
         fields.insert(
-            String::from("limit"),
-            JsonValue::Number(serde_json::Number::from(limit)),
+            String::from("after"),
+            JsonValue::String(after_value.to_owned()),
         );
     }
-    serde_json::from_value(JsonValue::Object(fields)).map_err(validation_error)
+    if let Some(limit_value) = limit {
+        fields.insert(
+            String::from("limit"),
+            JsonValue::Number(serde_json::Number::from(limit_value)),
+        );
+    }
+    serde_json::from_value(JsonValue::Object(fields)).map_err(|error| validation_error(&error))
 }
 
 fn read_fields(data: &JsonMap) -> JsonMap {
@@ -223,7 +226,7 @@ fn params_map(data: &JsonMap, names: &[&str]) -> JsonMap {
     params
 }
 
-fn validation_error(error: serde_json::Error) -> TuningError {
+fn validation_error(error: &serde_json::Error) -> TuningError {
     TuningError::Raised {
         class: "ValidationError",
         message: error.to_string(),

@@ -41,7 +41,7 @@ where
         parts,
         data: initial_data(job_id),
     };
-    match flow.retrieve(job_id, query_provider, incoming).await {
+    match retrieve(&mut flow, job_id, query_provider, incoming).await {
         Ok(response) => response,
         Err(failure) => flow.refuse(failure).await,
     }
@@ -77,83 +77,90 @@ fn selector(
     Ok(body_provider.or_else(|| query_provider.map(|provider| provider.as_str().to_owned())))
 }
 
-impl<K: PreCallKey> Flow<'_, K> {
-    async fn retrieve(
-        &mut self,
-        job_id: &str,
-        query_provider: Option<ReadProvider>,
-        incoming: Body,
-    ) -> Result<Response, Failure> {
-        validate_managed(
-            self.state,
-            self.principal,
-            Some(job_id),
-            ResourceKind::FineTuningJob,
-        )
-        .await?;
-        self.pre_call(RouteType::RetrieveFineTuningJob).await?;
-        let bytes = match incoming_body(self.state.limits.max_json_bytes, incoming).await {
-            Ok(bytes) => bytes,
-            Err(response) => return Err(Failure::Response(Box::new(response))),
-        };
-        let request = request_json(
-            self.parts,
-            &bytes,
-            &self.state.request_body,
-            &self.state.limits,
-        )
-        .map_err(Failure::Response)?;
-        let selector = selector(&request, query_provider)?;
-        let unified = is_base64_encoded_unified_id(job_id, MANAGED_FILE_ID_PREFIX);
-        if let Some(unified_id) = unified {
-            let job = self.resolved_job(&unified_id).await?;
-            return self.job_response(job).await;
-        }
-        let Some(selector) = selector else {
-            return Err(Failure::Refused(invalid_request()));
-        };
-        let job = self.sdk_job(&selector).await?;
-        self.job_response(job).await
+async fn retrieve<K>(
+    flow: &mut Flow<'_, K>,
+    job_id: &str,
+    query_provider: Option<ReadProvider>,
+    incoming: Body,
+) -> Result<Response, Failure>
+where
+    K: PreCallKey,
+{
+    validate_managed(
+        flow.state,
+        flow.principal,
+        Some(job_id),
+        ResourceKind::FineTuningJob,
+    )
+    .await?;
+    flow.pre_call(RouteType::RetrieveFineTuningJob).await?;
+    let bytes = match incoming_body(flow.state.limits.max_json_bytes, incoming).await {
+        Ok(bytes) => bytes,
+        Err(response) => return Err(Failure::Response(response)),
+    };
+    let request = request_json(
+        flow.parts,
+        &bytes,
+        &flow.state.request_body,
+        &flow.state.limits,
+    )
+    .map_err(Failure::Response)?;
+    let selected = selector(&request, query_provider)?;
+    let unified = is_base64_encoded_unified_id(job_id, MANAGED_FILE_ID_PREFIX);
+    if let Some(unified_id) = unified {
+        let job = resolved_job(flow, &unified_id).await?;
+        return flow.job_response(job).await;
     }
+    let Some(provider_name) = selected else {
+        return Err(Failure::Refused(invalid_request()));
+    };
+    let job = sdk_job(flow, &provider_name).await?;
+    flow.job_response(job).await
+}
 
-    async fn resolved_job(&mut self, unified_id: &str) -> Result<TuningJob, Failure> {
-        let Some(executor) = self.state.resolved.as_deref() else {
-            return Err(router_missing());
-        };
-        let Some(mut job) = executor
-            .retrieve(&self.data, unified_id)
-            .await
-            .map_err(Failure::Refused)?
-        else {
-            return Err(Failure::Refused(raised(
-                ATTRIBUTE_ERROR,
-                String::from(NONE_HIDDEN),
-            )));
-        };
-        job.hidden.insert(
-            String::from(HIDDEN_UNIFIED_JOB),
-            JsonValue::String(unified_id.to_owned()),
-        );
-        Ok(job)
-    }
+async fn resolved_job<K>(flow: &Flow<'_, K>, unified_id: &str) -> Result<TuningJob, Failure>
+where
+    K: PreCallKey,
+{
+    let Some(executor) = flow.state.resolved.as_deref() else {
+        return Err(router_missing());
+    };
+    let Some(mut job) = executor
+        .retrieve(&flow.data, unified_id)
+        .await
+        .map_err(Failure::Refused)?
+    else {
+        return Err(Failure::Refused(raised(
+            ATTRIBUTE_ERROR,
+            String::from(NONE_HIDDEN),
+        )));
+    };
+    job.hidden.insert(
+        String::from(HIDDEN_UNIFIED_JOB),
+        JsonValue::String(unified_id.to_owned()),
+    );
+    Ok(job)
+}
 
-    async fn sdk_job(&mut self, selector: &str) -> Result<TuningJob, Failure> {
-        providers::overlay(
-            self.state.providers.as_ref(),
-            Some(selector),
-            &mut self.data,
-        )
-        .map_err(Failure::Refused)?;
-        let call = retrieve_call(&self.data).map_err(Failure::Refused)?;
-        let Some(job) = self
-            .state
-            .sdk
-            .retrieve(&call)
-            .await
-            .map_err(Failure::Refused)?
-        else {
-            return Err(Failure::Refused(invalid_request()));
-        };
-        Ok(job)
-    }
+async fn sdk_job<K>(flow: &mut Flow<'_, K>, selector: &str) -> Result<TuningJob, Failure>
+where
+    K: PreCallKey,
+{
+    providers::overlay(
+        flow.state.providers.as_ref(),
+        Some(selector),
+        &mut flow.data,
+    )
+    .map_err(Failure::Refused)?;
+    let call = retrieve_call(&flow.data).map_err(Failure::Refused)?;
+    let Some(job) = flow
+        .state
+        .sdk
+        .retrieve(&call)
+        .await
+        .map_err(Failure::Refused)?
+    else {
+        return Err(Failure::Refused(invalid_request()));
+    };
+    Ok(job)
 }

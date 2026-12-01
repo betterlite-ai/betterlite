@@ -110,13 +110,13 @@ where
     T: Parameter,
 {
     let text = raw?;
-    match T::from_text(text) {
-        Some(value) => Some(value),
-        None => {
+    T::from_text(text).map_or_else(
+        || {
             issues.push(issue(T::KIND, &["query", T::NAME], T::MESSAGE));
             None
-        }
-    }
+        },
+        Some,
+    )
 }
 
 impl IntoResponse for QueryError {

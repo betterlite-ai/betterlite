@@ -80,12 +80,12 @@ where
             issues.push(issue("missing", &["body", name], FIELD_REQUIRED));
             None
         }
-        (Some(value), _presence) => match T::from_json(value, name, issues) {
-            Some(narrowed) => Some(narrowed),
-            None => {
+        (Some(value), _presence) => T::from_json(value, name, issues).map_or_else(
+            || {
                 issues.push(issue(T::KIND, &["body", name], T::MESSAGE));
                 None
-            }
-        },
+            },
+            Some,
+        ),
     }
 }

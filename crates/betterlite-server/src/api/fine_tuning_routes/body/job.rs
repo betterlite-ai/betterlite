@@ -79,29 +79,26 @@ impl FineTuningJobCreate {
 }
 
 fn integrations_value(names: Option<&[String]>) -> JsonValue {
-    match names {
-        Some(names) => JsonValue::Array(
-            names
+    names.map_or(JsonValue::Null, |values| {
+        JsonValue::Array(
+            values
                 .iter()
                 .map(|name| JsonValue::String(name.clone()))
                 .collect(),
-        ),
-        None => JsonValue::Null,
-    }
+        )
+    })
 }
 
 fn seed_value(seed: Option<i64>) -> JsonValue {
-    match seed {
-        Some(seed) => JsonValue::Number(serde_json::Number::from(seed)),
-        None => JsonValue::Null,
-    }
+    seed.map_or(JsonValue::Null, |value| {
+        JsonValue::Number(serde_json::Number::from(value))
+    })
 }
 
 fn provider_value(provider: Option<CreateProvider>) -> JsonValue {
-    match provider {
-        Some(provider) => JsonValue::String(provider.as_str().to_owned()),
-        None => JsonValue::Null,
-    }
+    provider.map_or(JsonValue::Null, |value| {
+        JsonValue::String(value.as_str().to_owned())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,19 +160,19 @@ impl IntoResponse for CreateRequestError {
     }
 }
 
-pub(super) fn build(fields: JsonMap) -> Result<FineTuningJobCreate, CreateRequestError> {
+pub(super) fn build(fields: &JsonMap) -> Result<FineTuningJobCreate, CreateRequestError> {
     let mut issues: Vec<Issue> = Vec::new();
-    let model = narrow::<String>(&fields, "model", Presence::Required, &mut issues);
-    let training_file = narrow::<String>(&fields, "training_file", Presence::Required, &mut issues);
-    let hyperparameters = optional_hyperparameters(&fields, &mut issues);
-    let suffix = narrow::<String>(&fields, "suffix", Presence::Optional, &mut issues);
+    let model = narrow::<String>(fields, "model", Presence::Required, &mut issues);
+    let training_file = narrow::<String>(fields, "training_file", Presence::Required, &mut issues);
+    let hyperparameters = optional_hyperparameters(fields, &mut issues);
+    let suffix = narrow::<String>(fields, "suffix", Presence::Optional, &mut issues);
     let validation_file =
-        narrow::<String>(&fields, "validation_file", Presence::Optional, &mut issues);
+        narrow::<String>(fields, "validation_file", Presence::Optional, &mut issues);
     let integrations =
-        narrow::<Vec<String>>(&fields, "integrations", Presence::Optional, &mut issues);
-    let seed = narrow::<i64>(&fields, "seed", Presence::Optional, &mut issues);
+        narrow::<Vec<String>>(fields, "integrations", Presence::Optional, &mut issues);
+    let seed = narrow::<i64>(fields, "seed", Presence::Optional, &mut issues);
     let provider = narrow::<CreateProvider>(
-        &fields,
+        fields,
         "custom_llm_provider",
         Presence::Optional,
         &mut issues,
@@ -183,22 +180,22 @@ pub(super) fn build(fields: JsonMap) -> Result<FineTuningJobCreate, CreateReques
     if !issues.is_empty() {
         return Err(CreateRequestError::Invalid(issues));
     }
-    let Some(model) = model else {
+    let Some(checked_model) = model else {
         return Err(CreateRequestError::Invalid(Vec::new()));
     };
-    let Some(training_file) = training_file else {
+    let Some(checked_training_file) = training_file else {
         return Err(CreateRequestError::Invalid(Vec::new()));
     };
     Ok(FineTuningJobCreate {
-        model,
-        training_file,
+        model: checked_model,
+        training_file: checked_training_file,
         hyperparameters,
         suffix,
         validation_file,
         integrations,
         seed,
         provider,
-        extra: extras(&fields),
+        extra: extras(fields),
     })
 }
 
