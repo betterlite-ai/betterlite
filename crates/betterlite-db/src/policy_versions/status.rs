@@ -270,9 +270,10 @@ fn condition_from(fields: &JsonObject) -> Result<Option<PolicyCondition>, serde_
     if fields.is_empty() {
         return Ok(None);
     }
+    // LiteLLM passes condition_data.get("model") straight through, and PolicyCondition takes None
     let model = match fields.get("model") {
+        Some(JsonValue::Null) | None => None,
         Some(value) => Some(stored_value::<ModelPatterns, _>(value)?),
-        None => None,
     };
     Ok(Some(PolicyCondition { model }))
 }

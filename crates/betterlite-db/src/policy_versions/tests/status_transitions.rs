@@ -253,6 +253,12 @@ async fn status_promote_refuses_a_production_row() {
 #[tokio::test]
 async fn status_promote_keeps_the_database_write_when_the_registry_parse_fails() {
     let case = Case::start().await;
+    case.with_config_policy("shared", config_policy("from config"));
+    case.registry().add_policy(
+        "shared",
+        config_policy("from the database"),
+        PolicySource::Db,
+    );
     case.insert(row("v1", "shared", 1, "production", false))
         .await;
     let mut broken = row("v2", "shared", 2, "published", true);
@@ -288,7 +294,37 @@ async fn status_promote_keeps_the_database_write_when_the_registry_parse_fails()
         case.row("v1").await.version_status.as_deref(),
         Some("published")
     );
-    assert!(case.registry().policies.is_empty());
+    {
+        let registry = case.registry();
+        // The database entry is removed before the parse runs, so the config policy is back
+        assert_eq!(
+            registry.policies.get("shared"),
+            Some(&config_policy("from config"))
+        );
+        assert_eq!(registry.sources.get("shared"), Some(&PolicySource::Config));
+    }
+    case.close().await;
+}
+
+#[tokio::test]
+async fn status_promote_keeps_a_condition_whose_model_is_null() {
+    let case = Case::start().await;
+    let mut stored = row("v1", "shared", 1, "published", false);
+    stored.insert(
+        String::from("condition"),
+        JsonValue::Object(JsonObject::from([(String::from("model"), JsonValue::Null)])),
+    );
+    case.insert(stored).await;
+
+    case.service()
+        .update_version_status("v1", "production", Some("alice"))
+        .await
+        .expect("the row is promoted");
+
+    let registry = case.registry();
+    let policy = registry.policies.get("shared").expect("the db policy");
+    assert_eq!(policy.condition, Some(PolicyCondition { model: None }));
+    drop(registry);
     case.close().await;
 }
 
