@@ -51,10 +51,13 @@ pub(crate) async fn call(
     payload: &str,
     headers: &[(&str, &str)],
 ) -> Reply {
-    let mut builder = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("content-type", "application/json");
+    let mut builder = Request::builder().method(method).uri(uri);
+    if !headers
+        .iter()
+        .any(|(name, _value)| name.eq_ignore_ascii_case("content-type"))
+    {
+        builder = builder.header("content-type", "application/json");
+    }
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }

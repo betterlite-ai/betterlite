@@ -127,6 +127,7 @@ async fn mutation_managed_requirement() {
 async fn mutation_auth_body_and_provider_errors() {
     auth_rejects_every_alias().await;
     malformed_body_is_a_request_body_error().await;
+    form_body_reaches_the_processor().await;
     provider_failures_keep_status_and_headers().await;
     success_keeps_processor_headers().await;
     routed_credentials_reach_provider().await;
@@ -526,6 +527,31 @@ async fn malformed_body_is_a_request_body_error() {
         assert_eq!(answer.body, json(INVALID_BODY), "{uri}");
     }
     assert!(processor.calls().is_empty());
+}
+
+// the content-type header picks the decoder: a urlencoded body reaches the processor as its fields
+async fn form_body_reaches_the_processor() {
+    let processor = Arc::new(Processor::replying("{}"));
+    let state = build(Setup::plain(Arc::clone(&processor)));
+    let caller = context("{}");
+    let payload = "file_id=file_a&attributes=tag";
+    let headers = [("content-type", "application/x-www-form-urlencoded")];
+    let answer = call(
+        &state,
+        Some(&caller),
+        "POST",
+        "/v1/vector_stores/vs_a/files",
+        payload,
+        &headers,
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        processor.calls().last().unwrap().data,
+        object(
+            r#"{"vector_store_id":"vs_a","file_id":"file_a","attributes":"tag","custom_llm_provider":"openai"}"#
+        )
+    );
 }
 
 // provider failures keep their status, type, code and headers
