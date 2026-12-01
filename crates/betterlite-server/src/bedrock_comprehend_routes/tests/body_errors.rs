@@ -1,3 +1,4 @@
+use std::error::Error as StdError;
 use std::io::Error as IoError;
 
 use axum::Error;
@@ -21,8 +22,10 @@ fn body_errors_a_body_over_the_limit_carries_both_numbers() {
 }
 
 #[test]
-fn body_errors_an_unreadable_stream_keeps_its_message() {
+fn body_errors_an_unreadable_stream_keeps_its_source() {
     let source = Error::new(IoError::other("boom"));
     let error = buffer_error(BufferError::Unreadable(source), 4);
-    assert!(matches!(error, BodyReadError::Unreadable(message) if message == "boom"));
+    let cause = StdError::source(&error).unwrap();
+    assert_eq!(cause.to_string(), "boom");
+    assert_eq!(error.comprehend_detail(), "boom");
 }

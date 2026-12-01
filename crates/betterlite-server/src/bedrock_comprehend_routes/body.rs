@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
 
+use axum::Error;
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
@@ -14,7 +14,8 @@ use crate::api::request_body::read_request_body;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::error_body::json_error;
 use crate::mcp::oauth_routes::body_failure;
-use crate::mcp::oauth_routes::wire::{header_text, query_parameters};
+use crate::mcp::oauth_routes::wire::query_parameters;
+use crate::passthrough_route_helpers::request_facts::create_request_copy;
 use crate::state::ServerState;
 
 const NOT_AN_OBJECT: &str = "Request body must be a JSON object";
@@ -24,7 +25,7 @@ pub(super) enum BodyReadError {
     #[error(transparent)]
     Json(#[from] RequestBodyError),
     #[error("the request body could not be read: {0}")]
-    Unreadable(String),
+    Unreadable(#[source] Error),
 }
 
 // B1100's body read over the bytes the auth stage already parsed, or over one read that puts the body back
@@ -71,7 +72,8 @@ fn body_input(request: &Request, bytes: &[u8]) -> RequestBodyInput {
     RequestBodyInput {
         method: request.method().as_str().to_owned(),
         route_path: request.uri().path().to_owned(),
-        headers: request_headers(request.headers()),
+        // B3618's public copy is what builds Starlette's dict(request.headers)
+        headers: create_request_copy(request).headers.into_iter().collect(),
         query_params: query_parameters(request.uri().query())
             .into_iter()
             .collect(),
@@ -82,16 +84,6 @@ fn body_input(request: &Request, bytes: &[u8]) -> RequestBodyInput {
     }
 }
 
-fn request_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
-    let mut copied = BTreeMap::new();
-    for name in headers.keys() {
-        if let Some(text) = header_text(headers, name.as_str()) {
-            copied.insert(name.as_str().to_owned(), text);
-        }
-    }
-    copied
-}
-
 pub(super) fn buffer_error(error: BufferError, limit: usize) -> BodyReadError {
     match error {
         BufferError::TooLarge { observed } => {
@@ -100,7 +92,7 @@ pub(super) fn buffer_error(error: BufferError, limit: usize) -> BodyReadError {
                 limit,
             }))
         }
-        BufferError::Unreadable(source) => BodyReadError::Unreadable(source.to_string()),
+        BufferError::Unreadable(source) => BodyReadError::Unreadable(source),
     }
 }
 
@@ -109,9 +101,9 @@ pub(super) fn buffer_error(error: BufferError, limit: usize) -> BodyReadError {
 pub(super) fn bedrock_failure(error: &BodyReadError) -> Response {
     match error {
         BodyReadError::Json(source) => body_failure(source),
-        BodyReadError::Unreadable(message) => json_error(
+        BodyReadError::Unreadable(source) => json_error(
             StatusCode::BAD_REQUEST,
-            message,
+            &source.to_string(),
             "invalid_request_error",
             "400",
         ),
@@ -124,7 +116,7 @@ impl BodyReadError {
         match self {
             Self::Json(RequestBodyError::NotAnObject) => String::from(NOT_AN_OBJECT),
             Self::Json(source) => source.to_string(),
-            Self::Unreadable(message) => message.clone(),
+            Self::Unreadable(source) => source.to_string(),
         }
     }
 }

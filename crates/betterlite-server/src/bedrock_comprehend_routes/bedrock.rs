@@ -13,8 +13,6 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_context::aws_partition::get_aws_partition;
 use betterlite_core::api::request_body::JsonObject;
 use betterlite_models::model_registration::JsonObject as EndpointHeaders;
-use indexmap::IndexMap;
-use secrecy::SecretString;
 
 use crate::bedrock_llm_route::{
     BedrockRouteDeps, BedrockRouteInput, agent_runtime_disabled, bedrock_llm_proxy_route,
@@ -247,7 +245,7 @@ fn agent_headers(
         litellm_key_header_name: filters.litellm_key_header_name.as_deref(),
         endpoint_headers: &endpoint_headers,
     };
-    let signed_headers: IndexMap<String, SecretString> = secret_headers(&signed.headers);
+    let signed_headers = secret_headers(&signed.headers);
     let forwarded = bedrock_runtime_headers(headers, auth, &signed_headers, &settings);
     Ok(header_map(&forwarded)?)
 }
