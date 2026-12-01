@@ -78,7 +78,7 @@ async fn wrapped_enrich<C>(
 where
     C: CompetitorModelClient + Clone + Send + Sync + 'static,
 {
-    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0.clone());
+    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let default_auth =
         default_management_auth(source_key.as_ref()).map_err(EnrichError::DefaultAuth)?;
     let limits = ApiLimits::default();

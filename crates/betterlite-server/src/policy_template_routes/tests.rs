@@ -100,20 +100,21 @@ fn delta_stream(
 fn state(
     client: FakeClient,
     maximum: usize,
+    temperature: f64,
     ping_interval: Option<PingSetting>,
 ) -> PolicyTemplateState<FakeClient> {
     PolicyTemplateState {
         client,
         settings: CompetitorSettings {
             max_competitor_names: maximum,
-            temperature: 0.3_f64,
+            temperature,
         },
         ping_interval,
     }
 }
 
 fn app(client: FakeClient) -> Router {
-    routes(state(client, 100, None))
+    routes(state(client, 100, 0.3_f64, None))
 }
 
 fn body_for(
@@ -140,6 +141,15 @@ async fn post(client: FakeClient, path: &str, body: String) -> (StatusCode, Stri
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+async fn send(router: Router, path: &str, body: String) {
+    let request = Request::post(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    to_bytes(response.into_body(), usize::MAX).await.unwrap();
 }
 
 fn parsed(text: &str) -> TemplateRecord {
@@ -456,7 +466,10 @@ async fn enrich_caps_discovered_names_at_the_maximum() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(payload))
         .unwrap();
-    let response = routes(state(fake, 2, None)).oneshot(request).await.unwrap();
+    let response = routes(state(fake, 2, 0.3_f64, None))
+        .oneshot(request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let answer = parsed(&String::from_utf8(bytes.to_vec()).unwrap());
@@ -554,6 +567,11 @@ async fn stream_emits_given_competitors_without_a_model_when_no_instruction() {
     assert_eq!(
         events[3]["competitor_variations"],
         json!({"Acme": ["Akme"]})
+    );
+    let words = guardrail(&events[3], "competitor-input-blocker");
+    assert_eq!(
+        keywords(&words["litellm_params"]["blocked_words"]),
+        ["Acme", "Akme"]
     );
 }
 
@@ -679,7 +697,10 @@ async fn stream_dedupes_and_caps_names() {
             Some("add more"),
         )))
         .unwrap();
-    let response = routes(state(fake, 2, None)).oneshot(request).await.unwrap();
+    let response = routes(state(fake, 2, 0.3_f64, None))
+        .oneshot(request)
+        .await
+        .unwrap();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     let events = event_list(&text);
@@ -710,10 +731,15 @@ async fn stream_sends_the_event_stream_headers_and_keepalive_pings() {
             None,
         )))
         .unwrap();
-    let response = routes(state(fake, 100, Some(PingSetting::Seconds(0.05_f64))))
-        .oneshot(request)
-        .await
-        .unwrap();
+    let response = routes(state(
+        fake,
+        100,
+        0.3_f64,
+        Some(PingSetting::Seconds(0.05_f64)),
+    ))
+    .oneshot(request)
+    .await
+    .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let headers = response.headers();
     assert!(
@@ -750,34 +776,35 @@ async fn enrich_and_stream_send_the_request_model_or_the_default() {
         delay: None,
         seen: Arc::clone(&seen),
     };
+    let router = routes(state(fake, 100, 0.7_f64, None));
     let with_competitors = json!({
         "template_id": "competitor-mention-detection",
         "parameters": {"brand_name": "Acme"},
         "model": "gpt-4o",
         "competitors": ["Acme"],
     });
-    post(fake.clone(), ENRICH_PATH, with_competitors.to_string()).await;
+    send(router.clone(), ENRICH_PATH, with_competitors.to_string()).await;
     let without_competitors = json!({
         "template_id": "competitor-mention-detection",
         "parameters": {"brand_name": "Acme"},
         "model": "gpt-4o",
     });
-    post(fake.clone(), ENRICH_PATH, without_competitors.to_string()).await;
+    send(router.clone(), ENRICH_PATH, without_competitors.to_string()).await;
     let defaulted = body_for(
         "competitor-mention-detection",
         json!({"brand_name": "Acme"}),
         None,
         None,
     );
-    post(fake.clone(), ENRICH_PATH, defaulted.clone()).await;
-    post(fake, STREAM_PATH, defaulted).await;
+    send(router.clone(), ENRICH_PATH, defaulted.clone()).await;
+    send(router, STREAM_PATH, defaulted).await;
     assert_eq!(
         *seen.lock().unwrap(),
         [
-            "gpt-4o@0.3",
-            "gpt-4o@0.3",
-            "gpt-4o-mini@0.3",
-            "gpt-4o-mini@0.3"
+            "gpt-4o@0.7",
+            "gpt-4o@0.7",
+            "gpt-4o-mini@0.7",
+            "gpt-4o-mini@0.7"
         ]
     );
 }
