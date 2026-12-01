@@ -1,0 +1,63 @@
+kind: helper
+name: mutation-managed-requirement
+call:
+  b1081:
+    calls:
+      # the gate is off by default, so a raw provider id is forwarded
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {}
+        reply: {}
+      # on, a raw update id is refused before processing
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        require_managed_files: true
+        body: {}
+        reply: {}
+      # a raw create id comes from the body and is refused the same way
+      - route: create
+        vector_store_id: vs_a
+        file_id: ""
+        require_managed_files: true
+        body: {file_id: file_a}
+        reply: {}
+      # a raw delete id is refused too
+      - route: delete
+        vector_store_id: vs_a
+        file_id: file_a
+        require_managed_files: true
+        reply: {}
+      # a create without a file_id key never enters the gate
+      - route: create
+        vector_store_id: vs_a
+        file_id: ""
+        require_managed_files: true
+        body: {vector_store_id: wrong}
+        reply: {}
+      # a present null file_id enters it and is a falsey-id no-op
+      - route: create
+        vector_store_id: vs_a
+        file_id: ""
+        require_managed_files: true
+        body: {file_id: null}
+        reply: {}
+      # a unified id without the ownership hook is a 500
+      - route: update
+        vector_store_id: vs_a
+        file_id: bGl0ZWxsbV9wcm94eTpmaWxlO3VuaWZpZWRfaWQsdTE7dGFyZ2V0X21vZGVsX25hbWVzLG0xLG0yO2xsbV9vdXRwdXRfZmlsZV9pZCwgZmlsZV9hIDtsbG1fb3V0cHV0X2ZpbGVfbW9kZWxfaWQsb3BlbmFpL2dwdC00bw
+        require_managed_files: true
+        body: {}
+        reply: {}
+      # the store access check runs before the managed-file gate
+      - route: delete
+        vector_store_id: vs_a
+        file_id: file_a
+        require_managed_files: true
+        registry:
+          - vector_store_id: vs_a
+            team_id: t1
+        reply: {}
+env: {}
+compare: {ignore: []}

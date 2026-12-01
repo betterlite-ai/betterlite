@@ -40,7 +40,7 @@ struct InternalError {
     error_type: &'static str,
 }
 
-pub(super) fn detail_response(status: u16, detail: &str) -> Response {
+pub(crate) fn detail_response(status: u16, detail: &str) -> Response {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = Json(DetailBody {
         detail: detail.to_owned(),
@@ -56,7 +56,7 @@ fn nested_detail_response(status: u16, detail: &str) -> Response {
     (code, Json(NestedDetailBody { detail: nested })).into_response()
 }
 
-pub(super) fn internal_error() -> Response {
+pub(crate) fn internal_error() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(InternalBody {
@@ -70,7 +70,7 @@ pub(super) fn internal_error() -> Response {
 }
 
 // openai_exception_handler: the code becomes the status and the exception's headers ride along
-pub(super) fn exception_response(exception: &ProxyException) -> Response {
+pub(crate) fn exception_response(exception: &ProxyException) -> Response {
     let mut response = denial_response(exception);
     for (name, value) in &exception.headers {
         let (Ok(header_name), Ok(header_value)) = (
@@ -85,7 +85,7 @@ pub(super) fn exception_response(exception: &ProxyException) -> Response {
 }
 
 // B1021's managed-id answer, B1075's grant and credential answers
-pub(super) fn resolution_response(
+pub(crate) fn resolution_response(
     error: &VectorFileResolutionError<ProxyException, ProxyException>,
 ) -> Response {
     match error {
@@ -116,7 +116,7 @@ fn lookup_response(source: &CredentialLookupError<ProxyException>) -> Response {
 }
 
 // B1061's 403 keeps its detail; a grant-document failure is an unhandled 500
-pub(super) fn endpoint_access_response(error: &VectorEndpointAccessError) -> Response {
+pub(crate) fn endpoint_access_response(error: &VectorEndpointAccessError) -> Response {
     if matches!(error, VectorEndpointAccessError::Grants(_)) {
         return internal_error();
     }
