@@ -229,8 +229,13 @@ def file_content_streaming(
     chunk_size: int = 1024 * 1024,
     **kwargs: CallValue,
 ) -> FileContentOutcome | Awaitable[FileContentOutcome]:
+    if file_content_request is not None and file_content_request.get("file_id") is not None:
+        raise UnsupportedCallArgument("file_id")
     headers = None if file_content_request is None else file_content_request.get("extra_headers")
     body = None if file_content_request is None else file_content_request.get("extra_body")
+    timeout = None if file_content_request is None else file_content_request.get("timeout")
+    if timeout is not None:
+        kwargs["timeout"] = timeout
     return file_content(
         file_id=file_id,
         model=model,

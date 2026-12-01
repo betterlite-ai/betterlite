@@ -34,6 +34,7 @@ from betterlite.batches.main import acreate_batch, create_batch
 from betterlite.containers.main import acreate_container
 from betterlite.decisions.main import decisions
 from betterlite.evals.main import alist_evals, create_eval
+from betterlite.exceptions import APIConnectionError
 from betterlite.files._content import HttpxBinaryResponseContent
 from betterlite.files.main import (
     FileContentStreamingResponse,
@@ -86,11 +87,19 @@ FAMILIES: Final[tuple[str, ...]] = (
     "sandbox",
 )
 PACKAGE: Final = Path(inspect.getfile(betterlite)).parent
+# litellm.sandbox's lazy __getattr__ exports, which inspect.getmembers never sees
+SANDBOX_LAZY_EXPORTS: Final[tuple[str, ...]] = ("local", "docker")
+SANDBOX_HARNESS_GAP: Final = (
+    "the harness sandbox lives in betterlite-harness, which B3519 and B4833 own, "
+    "and the Python package does not re-export it"
+)
 NOT_PORTED: Final[dict[str, str]] = {
     "realtime_api.main: vertex_access_token_resolver": (
         "only LiteLLM's proxy websocket relay and proxy health check call it, "
         "and the wheel has no proxy"
     ),
+    "sandbox: local": SANDBOX_HARNESS_GAP,
+    "sandbox: docker": SANDBOX_HARNESS_GAP,
 }
 SEARCH_RESULT_URL: Final = "https://example.test/first"
 OCR_MARKDOWN: Final = "native OCR response"
@@ -152,7 +161,15 @@ def own_functions(module: ModuleType) -> dict[str, FunctionType]:
 def level_pairs(family: str) -> list[SurfacePair]:
     reference = importlib.import_module(f"litellm.{family}")
     ours = importlib.import_module(f"betterlite.{family}")
-    pairs: list[SurfacePair] = [(family, public_functions(reference), public_functions(ours))]
+    reference_functions = public_functions(reference)
+    if family == "sandbox":
+        harness = importlib.import_module("litellm.harness.sandbox")
+        reference_functions |= {
+            name: value
+            for name, value in public_functions(harness).items()
+            if name in SANDBOX_LAZY_EXPORTS
+        }
+    pairs: list[SurfacePair] = [(family, reference_functions, public_functions(ours))]
     if importlib.util.find_spec(f"litellm.{family}.main") is not None:
         reference_main = importlib.import_module(f"litellm.{family}.main")
         ours_main = importlib.import_module(f"betterlite.{family}.main")
@@ -420,6 +437,28 @@ def test_streaming_calls_buffer() -> None:
             assert made.content == file_server.BODY
         case object():
             raise AssertionError("a provider outside the streaming set answered with a stream")
+
+
+def test_calls_request_timeout() -> None:
+    with file_server.FileServer(body_delay=0.2) as server:
+        with pytest.raises(APIConnectionError):
+            file_content_streaming(
+                file_id=file_server.FILE_ID,
+                custom_llm_provider="azure",
+                file_content_request={"timeout": 0.05},
+                api_base=server.url,
+                api_version="2024-05-01-preview",
+                azure_ad_token=file_server.GOOD_KEY,
+                max_retries=0,
+            )
+
+
+def test_calls_refuse_request_id() -> None:
+    with pytest.raises(UnsupportedCallArgument, match="file_id"):
+        file_content_streaming(
+            file_id=file_server.FILE_ID,
+            file_content_request={"file_id": file_server.FILE_ID},
+        )
 
 
 def test_client_refused_everywhere() -> None:

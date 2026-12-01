@@ -9,7 +9,16 @@ deviations:
   - what: betterlite's file_content_streaming takes the call's own arguments (file_id, model, custom_llm_provider, file_content_request, chunk_size and the session keywords), where LiteLLM's takes the internal plumbing its file_content builds (optional_params, litellm_params, timeout, logging_obj, _is_async and client).
     why: The native session resolves credentials, logging and the sync or async entry in Rust, and a Python client stays out of the call, so the entry keeps the public call values and delegates to file_content with stream=True.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L1034
-  - what: A direct call to file_content_streaming for a provider outside openai, hosted_vllm, litellm_proxy and vertex_ai answers with the buffered HttpxBinaryResponseContent where LiteLLM's function raises BadRequestError.
-    why: The native session owns LiteLLM's file-content streaming predicate, so the Python entry delegates to file_content, which keeps LiteLLM's file_content behavior of returning buffered content for those providers.
+  - what: A direct call to file_content_streaming for azure answers with the buffered HttpxBinaryResponseContent where LiteLLM's function raises BadRequestError for every provider outside openai, hosted_vllm, litellm_proxy and vertex_ai.
+    why: Azure is outside LiteLLM's file-content streaming set and has no files config, so the Python entry delegates to file_content, whose azure handler answers with the buffered content.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L1119-L1129
+  - what: A direct call to file_content_streaming for anthropic, gemini, bedrock, manus, mistral or xai raises NotImplementedError naming the unbuilt files config, where LiteLLM's function raises BadRequestError before any provider handler runs.
+    why: Those providers are outside the streaming set too, so the entry delegates to file_content, whose dispatch refuses an unbuilt files config; B7871 owns that underlying row, and the streaming function's own 400 branch never runs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L1119-L1129
+  - what: A file_content_request carrying file_id is refused with UnsupportedCallArgument, where LiteLLM spreads the whole request into the OpenAI SDK content call and fetches the request's file id.
+    why: The entry delegates to file_content with its own file_id argument and cannot label the stream with a second id, so the request field is refused by name instead of silently dropped; the request's timeout is forwarded as the call timeout.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1864
+  - what: betterlite.sandbox does not answer local and docker, the harness sandbox functions LiteLLM's package re-exports lazily through __getattr__.
+    why: The harness lives in betterlite-harness, which B3519 and B4833 own, and the Python package does not re-export it yet, so the surface test lists both names as not ported with this reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/sandbox/__init__.py#L24-L27
 kept_bugs: []
