@@ -14,6 +14,7 @@ from betterlite._native import NativeFileContentError, NativeFileContentSession,
 from betterlite.exceptions._http import Response
 from betterlite.files.streaming import FileContentStreamingResponse
 from betterlite.files.types import FileContentProvider, FileContentStreamingResult
+from betterlite.types.llms.openai.core.files import FileContentRequest
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 MODEL: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
@@ -218,3 +219,30 @@ async def afile_content(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI
         stream=stream,
     )
     return await async_content(arguments, kwargs)
+
+
+def file_content_streaming(
+    file_id: str,
+    model: str | None = None,
+    custom_llm_provider: FileContentProvider | str | None = None,
+    file_content_request: FileContentRequest | None = None,
+    chunk_size: int = 1024 * 1024,
+    **kwargs: CallValue,
+) -> FileContentOutcome | Awaitable[FileContentOutcome]:
+    if file_content_request is not None and file_content_request.get("file_id") is not None:
+        raise UnsupportedCallArgument("file_id")
+    headers = None if file_content_request is None else file_content_request.get("extra_headers")
+    body = None if file_content_request is None else file_content_request.get("extra_body")
+    timeout = None if file_content_request is None else file_content_request.get("timeout")
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    return file_content(
+        file_id=file_id,
+        model=model,
+        custom_llm_provider=custom_llm_provider,
+        extra_headers=headers,
+        extra_body=body,
+        chunk_size=chunk_size,
+        stream=True,
+        **kwargs,
+    )

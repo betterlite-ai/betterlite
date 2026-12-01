@@ -1,4 +1,15 @@
-from betterlite.vector_stores._create_search import acreate, asearch, create, search
+from betterlite.vector_stores._create_search import (
+    acreate,
+    asearch,
+    create,
+    search,
+)
+from betterlite.vector_stores._create_search import (
+    mock_vector_store_create_response as _mock_create_response,
+)
+from betterlite.vector_stores._create_search import (
+    mock_vector_store_search_response as _mock_search_response,
+)
 from betterlite.vector_stores._manage import (
     adelete,
     alist,
@@ -14,3 +25,7 @@ __all__ = [
     "acreate", "adelete", "alist", "aretrieve", "asearch", "aupdate",
     "create", "delete", "list", "retrieve", "search", "update",
 ]
+
+# LiteLLM's main exposes these mocks and the wheel keeps them out of __all__ to hold twelve calls
+mock_vector_store_create_response = _mock_create_response  # ast-grep-ignore: no-long-names
+mock_vector_store_search_response = _mock_search_response  # ast-grep-ignore: no-long-names
