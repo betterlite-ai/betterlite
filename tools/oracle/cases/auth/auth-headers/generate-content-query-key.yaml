@@ -1,18 +1,20 @@
 name: auth-headers-generate-content-query-key
 config: |
+  model_list:
+    - {model_name: team-public, litellm_params: {model: openai/team-public-upstream}}
+    - {model_name: team-internal, litellm_params: {model: openai/team-internal-upstream}}
   general_settings:
     master_key: oracle-master
 env: {}
 request:
   method: GET
-  path: /v1/models?key=oracle-master
-  headers: {}
+  path: /v1/models?key=oracle-other
+  headers:
+    authorization: Bearer oracle-master
   body: null
 upstream: []
 compare:
   headers: []
   headers_present: []
   upstream_headers: []
-  ignore:
-    - pointer: ""
-      why: LiteLLM returns an unstructured internal-server-error body for the missing-key exception
+  ignore: []
