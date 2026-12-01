@@ -86,9 +86,9 @@ where
                 return;
             }
         };
-        let mut seen: BTreeSet<String> =
-            existing.iter().map(|name| name.to_lowercase()).collect();
         let mut count = existing.len();
+        let mut seen: BTreeSet<String> =
+            existing.into_iter().map(|name| name.to_lowercase()).collect();
         let mut buffer = String::new();
         while let Some(item) = deltas.next().await {
             let delta = match item {
