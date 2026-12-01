@@ -600,4 +600,3 @@ path = "fuzz_targets/executed_batch_input.rs"
 test = false
 doc = false
 bench = false
-
