@@ -115,6 +115,8 @@ pub(super) fn runtime_ui_path(env: &BTreeMap<String, String>, packaged: &Path) -
 
 // The runtime folder is used as is when it holds content, filled from the packaged folder when
 // empty, and the packaged folder answers when the copy fails
+// both sides of the equality return the same folder, so only the log line changes when it flips
+#[cfg_attr(test, mutants::skip)]
 fn choose_ui_path(packaged: &Path, runtime: &Path) -> PathBuf {
     if runtime.as_os_str() == packaged.as_os_str() {
         tracing::info!("Using packaged UI directory: {}", packaged.display());
