@@ -50,7 +50,7 @@ fn brand_name(parameters: &Object, parameter: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-fn definitions(template: &TemplateRecord) -> Result<Vec<TemplateRecord>, EnrichError> {
+pub(super) fn definitions(template: &TemplateRecord) -> Result<Vec<TemplateRecord>, EnrichError> {
     match template.get("guardrailDefinitions") {
         None => Ok(Vec::new()),
         Some(value) if value.is_null() => Ok(Vec::new()),

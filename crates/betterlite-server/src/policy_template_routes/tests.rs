@@ -23,7 +23,7 @@ use super::error::EnrichError;
 use super::model::{CompetitorModelClient, ModelClientError};
 use super::request::{EnrichRequestError, EnrichTemplateRequest, decode_enrich_request};
 use super::routes;
-use super::validate::validate_enrichment_request;
+use super::validate::{definitions, validate_enrichment_request};
 use super::{ENRICH_PATH, PolicyTemplateState, STREAM_PATH};
 
 #[derive(Clone)]
@@ -238,6 +238,13 @@ fn decode_rejects_more_than_the_maximum_competitors() {
 }
 
 #[test]
+fn decode_accepts_exactly_the_maximum_competitors() {
+    let raw = br#"{"template_id":"x","parameters":{},"competitors":["a","b"]}"#;
+    let request = decode_enrich_request(raw, 2).unwrap();
+    assert_eq!(request.competitors.unwrap().len(), 2);
+}
+
+#[test]
 fn validate_rejects_an_unknown_template() {
     let request = request_for("no-such-template", r#"{"brand_name":"Acme"}"#);
     let error = validate_enrichment_request(&request, 100).unwrap_err();
@@ -276,6 +283,14 @@ fn validate_rejects_too_many_competitors_with_its_own_400() {
 }
 
 #[test]
+fn validate_accepts_exactly_the_maximum_competitors() {
+    let mut request = request_for("aviation-operations-security", r#"{"brand_name":"Acme"}"#);
+    request.competitors = Some(vec![String::from("a"), String::from("b")]);
+    let validated = validate_enrichment_request(&request, 2).unwrap();
+    assert_eq!(validated.brand_name, "Acme");
+}
+
+#[test]
 fn validate_requires_a_truthy_brand_parameter() {
     for parameters in [
         r#"{}"#,
@@ -306,6 +321,40 @@ fn validate_accepts_a_brand_name_and_returns_the_template_parts() {
     assert_eq!(validated.parameter, "brand_name");
     assert!(validated.prompt.contains("{{brand_name}}"));
     assert!(!validated.definitions.is_empty());
+}
+
+#[test]
+fn validate_treats_a_null_guardrail_definitions_as_empty() {
+    let template: TemplateRecord =
+        serde_json::from_str(r#"{"guardrailDefinitions":null}"#).unwrap();
+    assert!(definitions(&template).unwrap().is_empty());
+    let broken: TemplateRecord = serde_json::from_str(r#"{"guardrailDefinitions":{}}"#).unwrap();
+    let error = definitions(&broken).unwrap_err();
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[test]
+fn enrich_errors_carry_the_http_exception_facts() {
+    let facts = EnrichError::not_found("missing").facts();
+    assert_eq!(facts.class_name, "HTTPException");
+    assert_eq!(
+        facts.message.as_deref(),
+        Some("Template 'missing' not found")
+    );
+    assert_eq!(facts.status_code, Some(404));
+    assert_eq!(facts.response_status_code, Some(404));
+}
+
+#[test]
+fn internal_enrich_errors_answer_with_the_shared_internal_body() {
+    let response = EnrichError::internal("boom").into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/plain")
+    );
 }
 
 #[tokio::test]
