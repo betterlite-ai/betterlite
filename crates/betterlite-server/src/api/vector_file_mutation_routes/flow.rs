@@ -99,8 +99,18 @@ where
         Err(error) => return endpoint_access_response(&error),
     };
     insert_provider(&mut data, provider);
+    run_processor(state, &request, &data, original).await
+}
+
+// B004's processing, then the managed-id restore and the reply headers
+async fn run_processor<Catalog, Grants>(
+    state: &VectorFileMutationRoutesState<Catalog, Grants>,
+    request: &MutationRequest<'_>,
+    data: &JsonObject,
+    original: Option<String>,
+) -> Response {
     let call = VectorFileCall {
-        data: &data,
+        data,
         request: request.parts,
         key: request.caller.auth,
         route_type: request.kind.route_type(),
@@ -116,7 +126,7 @@ where
             let exception = state
                 .files
                 .processing
-                .handle_exception(failure, &data, request.caller.auth)
+                .handle_exception(failure, data, request.caller.auth)
                 .await;
             exception_response(&exception)
         }
