@@ -251,6 +251,23 @@ pub(super) async fn refusal_without_stop_details_is_held() {
     assert!(outcome.launches.is_empty());
 }
 
+// An error event in the window wins over a refusal frame: the refusal gate is skipped once an error was parsed.
+pub(super) async fn an_error_event_precedes_a_refusal_in_the_window() {
+    let mut combined = refusal();
+    combined.extend_from_slice(&provider_error("overloaded_error", "busy"));
+    let scene = Scene::new()
+        .refusal_available()
+        .primary(ok(vec![combined]))
+        .fallback(ok(vec![message_stop()]));
+    let outcome = run(&scene).await;
+    assert_eq!(outcome.texts(), [text(&message_stop())]);
+    assert_eq!(outcome.launches.len(), 1);
+    let ErrorClass::MidStreamFallback(details) = &outcome.launches[0].failure else {
+        panic!("the provider error decides the walk, not the refusal frame beside it");
+    };
+    assert_eq!(details.original_status.0, 503);
+}
+
 // A transport can split one data line, so the error is detected on the held frames plus the current chunk.
 pub(super) async fn a_split_error_frame_is_detected_across_chunks() {
     let first =
@@ -439,6 +456,9 @@ pub(super) async fn without_line_breaks_flattens_log_text() {
 #[case::live_pings_never_consume_the_buffer_cap(live_pings_never_consume_the_buffer_cap())]
 #[case::refusal_without_availability_is_held(refusal_without_availability_is_held())]
 #[case::refusal_without_stop_details_is_held(refusal_without_stop_details_is_held())]
+#[case::an_error_event_precedes_a_refusal_in_the_window(
+    an_error_event_precedes_a_refusal_in_the_window()
+)]
 #[case::a_split_error_frame_is_detected_across_chunks(
     a_split_error_frame_is_detected_across_chunks()
 )]
