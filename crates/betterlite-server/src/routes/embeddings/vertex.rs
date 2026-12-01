@@ -21,6 +21,7 @@ struct EmbeddingCalls {
     azure: Arc<Composition>,
     regional: Option<Arc<RegionalRuntime>>,
     self_hosted: Option<Arc<SelfHostedRuntime>>,
+    vertex: Option<Arc<dyn EmbeddingCall>>,
 }
 
 #[async_trait]
@@ -31,6 +32,9 @@ impl EmbeddingCall for EmbeddingCalls {
     ) -> Result<EmbeddingResult, EmbeddingFailure> {
         let mocked = embedding_mocks_resolve(&self.executor, &call.deployment, call.request)
             .map_err(EmbeddingFailure::Route)?;
+        if let Some(installed) = self.vertex_call(&call, mocked) {
+            return installed.embed(call).await;
+        }
         let answered = if mocked {
             provider_embed(
                 &self.executor,
@@ -64,10 +68,22 @@ impl EmbeddingCall for EmbeddingCalls {
     }
 }
 
-// a vertex_ai deployment reaches the installed Vertex call unless a configured mock answers first, as on every other provider
-struct VertexFirst {
-    installed: Arc<dyn EmbeddingCall>,
-    plain: EmbeddingCalls,
+impl EmbeddingCalls {
+    // a vertex_ai deployment reaches the installed Vertex call unless a configured mock answers first, as on every other provider
+    fn vertex_call<'source>(
+        &'source self,
+        call: &EmbeddingCallInput<'_>,
+        mocked: bool,
+    ) -> Option<&'source Arc<dyn EmbeddingCall>> {
+        let vertex_wire = matches!(
+            &call.deployment.provider,
+            DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/")
+        );
+        if mocked || !vertex_wire {
+            return None;
+        }
+        self.vertex.as_ref()
+    }
 }
 
 pub(super) fn calls(
@@ -75,31 +91,11 @@ pub(super) fn calls(
     vertex: Option<Arc<dyn EmbeddingCall>>,
     runtimes: Runtimes<'_>,
 ) -> Arc<dyn EmbeddingCall> {
-    let plain = EmbeddingCalls {
+    Arc::new(EmbeddingCalls {
         executor,
         azure: Arc::clone(runtimes.azure),
         regional: runtimes.regional.cloned(),
         self_hosted: runtimes.self_hosted.cloned(),
-    };
-    match vertex {
-        Some(installed) => Arc::new(VertexFirst { installed, plain }),
-        None => Arc::new(plain),
-    }
-}
-
-#[async_trait]
-impl EmbeddingCall for VertexFirst {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let executor = &self.plain.executor;
-        if matches!(&call.deployment.provider, DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/"))
-            && !embedding_mocks_resolve(executor, &call.deployment, call.request)
-                .map_err(EmbeddingFailure::Route)?
-        {
-            return self.installed.embed(call).await;
-        }
-        self.plain.embed(call).await
-    }
+        vertex,
+    })
 }
