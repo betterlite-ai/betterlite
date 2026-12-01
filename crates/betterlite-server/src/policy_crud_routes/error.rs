@@ -86,7 +86,17 @@ where
         match self {
             Self::Body(error) => error.into_response(),
             Self::Unauthenticated => unauthenticated(),
-            other => {
+            other @ (Self::NoDatabase
+            | Self::PolicyNotFound { .. }
+            | Self::PolicyMissing { .. }
+            | Self::AttachmentNotFound { .. }
+            | Self::PolicyNameExists { .. }
+            | Self::NotDraft
+            | Self::InvalidScope { .. }
+            | Self::Policy(_)
+            | Self::Attachment(_)
+            | Self::Lookup(_)
+            | Self::Config(_)) => {
                 let status = if matches!(
                     &other,
                     Self::PolicyNotFound { .. }

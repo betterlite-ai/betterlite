@@ -27,7 +27,7 @@ async fn config_policy_list_row_carries_description_and_guardrail_lists() {
     let row = &body.policies[0];
     assert_eq!(row.policy_id, "cfg");
     assert_eq!(row.policy_name, "cfg");
-    assert_eq!(row.version_number, 1);
+    assert_eq!(row.version_number, 1_i32);
     assert_eq!(row.version_status, "production");
     assert!(row.is_latest);
     assert_eq!(row.inherit.as_deref(), Some("base"));
@@ -163,7 +163,7 @@ async fn config_attachment_rows_use_config_index_ids() {
     assert!(second.keys.is_empty());
     assert!(second.models.is_empty());
     assert!(second.tags.is_empty());
-    assert_eq!(second.priority, Some(7));
+    assert_eq!(second.priority, Some(7_i32));
     assert!(second.default);
     assert_eq!(second.definition_location, PolicySource::Config);
 }
@@ -177,7 +177,7 @@ async fn config_attachment_row_copies_every_configured_field() {
         keys: Some(vec!["key-a".to_owned()]),
         models: Some(vec!["model-a".to_owned()]),
         tags: Some(vec!["tag-a".to_owned()]),
-        priority: Some(8),
+        priority: Some(8_i32),
         default: false,
     };
     let attachments = config_attachments(vec![detailed]);
@@ -194,7 +194,7 @@ async fn config_attachment_row_copies_every_configured_field() {
     assert_eq!(row.keys, ["key-a"]);
     assert_eq!(row.models, ["model-a"]);
     assert_eq!(row.tags, ["tag-a"]);
-    assert_eq!(row.priority, Some(8));
+    assert_eq!(row.priority, Some(8_i32));
     assert!(!row.default);
     assert_eq!(row.definition_location, PolicySource::Config);
     assert_eq!(row.created_at, None);

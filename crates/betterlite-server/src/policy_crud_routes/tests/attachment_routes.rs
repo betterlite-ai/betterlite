@@ -41,7 +41,7 @@ async fn attachment_create_attachment_returns_the_stored_row() {
         assert!(body.keys.is_empty());
         assert!(body.models.is_empty());
         assert!(body.tags.is_empty());
-        assert_eq!(body.priority, Some(5));
+        assert_eq!(body.priority, Some(5_i32));
         assert!(body.default);
         assert_eq!(body.created_by.as_deref(), Some("user-1"));
         assert_eq!(body.updated_by.as_deref(), Some("user-1"));
@@ -217,7 +217,7 @@ async fn attachment_get_attachment_returns_the_stored_row() {
     with_database(|database| async move {
         let mut seed = attachment_seed("att-1", "p1");
         seed.teams = &["team-a"];
-        seed.priority = Some(7);
+        seed.priority = Some(7_i32);
         seed.default = true;
         insert_attachment_row(&database, &seed).await;
         let state = pg_state(
@@ -232,7 +232,7 @@ async fn attachment_get_attachment_returns_the_stored_row() {
         assert_eq!(body.policy_name, "p1");
         assert_eq!(body.scope, None);
         assert_eq!(body.teams, ["team-a"]);
-        assert_eq!(body.priority, Some(7));
+        assert_eq!(body.priority, Some(7_i32));
         assert!(body.default);
         assert_eq!(body.definition_location, PolicySource::Db);
     })
@@ -292,15 +292,19 @@ async fn attachment_delete_attachment_returns_the_message() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body.message, "Attachment att-1 deleted successfully");
         assert_eq!(body.warning, None);
-        let state = pg_state(
+        let second_state = pg_state(
             &database,
             PolicyRegistry::default(),
             AttachmentRegistry::default(),
         );
-        let (status, body): (StatusCode, ErrorDetail) =
-            call(state, get("/policies/attachments/att-1"), Some("user-1")).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body.detail, "Attachment with ID att-1 not found");
+        let (second_status, second_body): (StatusCode, ErrorDetail) = call(
+            second_state,
+            get("/policies/attachments/att-1"),
+            Some("user-1"),
+        )
+        .await;
+        assert_eq!(second_status, StatusCode::NOT_FOUND);
+        assert_eq!(second_body.detail, "Attachment with ID att-1 not found");
     })
     .await;
 }

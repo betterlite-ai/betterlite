@@ -15,7 +15,8 @@ use super::{
 pub(super) struct ResolvedGuardrails {
     policy_id: String,
     policy_name: String,
-    resolved_guardrails: Vec<String>,
+    #[serde(rename = "resolved_guardrails")]
+    guardrails: Vec<String>,
 }
 
 pub(super) async fn resolved_guardrails<Client, Guardrails, Database, Router>(
@@ -45,6 +46,6 @@ where
     Ok(Json(ResolvedGuardrails {
         policy_id: policy.policy_id,
         policy_name: policy.policy_name,
-        resolved_guardrails: resolved,
+        guardrails: resolved,
     }))
 }

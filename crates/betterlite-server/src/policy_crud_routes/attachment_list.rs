@@ -33,6 +33,8 @@ where
     for (index, attachment) in registry.config_attachments.iter().enumerate() {
         attachments.push(config_attachment_response(index, attachment));
     }
+    // significant_drop_tightening cannot see that the loop needs the guard
+    drop(registry);
     let total_count = i64::try_from(attachments.len()).unwrap_or(i64::MAX);
     Ok(Json(PolicyAttachmentListResponse {
         attachments,

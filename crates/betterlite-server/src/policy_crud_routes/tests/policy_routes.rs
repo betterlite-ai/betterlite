@@ -34,7 +34,7 @@ async fn policy_create_policy_returns_the_stored_row() {
         assert_eq!(status, StatusCode::OK);
         assert!(!body.policy_id.is_empty());
         assert_eq!(body.policy_name, "p1");
-        assert_eq!(body.version_number, 1);
+        assert_eq!(body.version_number, 1_i32);
         assert_eq!(body.version_status, "production");
         assert!(body.is_latest);
         assert_eq!(body.description.as_deref(), Some("first"));

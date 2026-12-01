@@ -189,15 +189,15 @@ fn sql_text(value: &str) -> String {
 }
 
 fn value_expression(cast: &str, value: Option<&str>) -> String {
-    let Some(value) = value else {
+    let Some(literal) = value else {
         return "NULL".to_owned();
     };
     match cast {
         "text[]" => format!(
             "ARRAY(SELECT jsonb_array_elements_text('{}'::jsonb))",
-            sql_text(value)
+            sql_text(literal)
         ),
-        other => format!("('{}'::{other})", sql_text(value)),
+        other => format!("('{}'::{other})", sql_text(literal)),
     }
 }
 
@@ -324,10 +324,6 @@ fn optional_text(row: &tokio_postgres::Row, column: &str) -> Result<Option<Strin
     Ok(row.try_get(column)?)
 }
 
-fn integer(row: &tokio_postgres::Row, column: &str) -> Result<i32, TestDbError> {
-    Ok(row.try_get(column)?)
-}
-
 fn optional_integer(row: &tokio_postgres::Row, column: &str) -> Result<Option<i32>, TestDbError> {
     Ok(row.try_get(column)?)
 }
@@ -435,7 +431,7 @@ pub(crate) struct PgTable<Row> {
     created_at: fn(&Row) -> DateTime<Utc>,
 }
 
-trait StoredRow: Serialize + DeserializeOwned + Send + Sync + 'static {
+pub(crate) trait StoredRow: Serialize + DeserializeOwned + Send + Sync + 'static {
     const TABLE: &'static str;
     const SELECT: &'static str;
     const COLUMNS: &'static [(&'static str, &'static str)];
@@ -521,7 +517,7 @@ impl<Row: StoredRow> PgTable<Row> {
     async fn create_row(&self, mut data: PolicyClause) -> Result<Row, TestDbError> {
         let id = uuid::Uuid::new_v4().to_string();
         data.entry(Row::ID_FIELD.to_owned())
-            .or_insert(JsonValue::String(id.clone()));
+            .or_insert_with(|| JsonValue::String(id.clone()));
         let sql = insert_statement(Row::TABLE, &data, Row::COLUMNS)?;
         pg_execute(&self.pool, &sql).await?;
         // Prisma reads back the stored row, so column defaults show up in the answer
@@ -542,11 +538,11 @@ impl<Row: StoredRow> PgTable<Row> {
         order: Option<PolicyOrder>,
     ) -> Result<Vec<Row>, TestDbError> {
         let mut rows = pg_read(&self.pool, Row::SELECT, self.decode).await?;
-        if let Some(filter) = &filter {
-            rows.retain(|row| row_matches(row, filter));
+        if let Some(active_filter) = filter.as_ref() {
+            rows.retain(|row| row_matches(row, active_filter));
         }
-        if let Some(order) = &order {
-            sort_rows(&mut rows, order, self.created_at);
+        if let Some(active_order) = order.as_ref() {
+            sort_rows(&mut rows, active_order, self.created_at);
         }
         Ok(rows)
     }
@@ -783,8 +779,8 @@ where
     Router: PolicyCrudRouter,
     Reply: DeserializeOwned,
 {
-    if let Some(user_id) = user_id {
-        request.extensions_mut().insert(caller(user_id));
+    if let Some(identity) = user_id {
+        request.extensions_mut().insert(caller(identity));
     }
     let response = routes(state)
         .oneshot(request)

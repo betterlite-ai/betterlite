@@ -131,19 +131,16 @@ fn body_attachment_create_enforces_the_int32_priority_bounds(
 ) {
     let body = format!(r#"{{"policy_name":"p1","priority":{priority}}}"#);
     let decoded = decode_attachment_create(body.as_bytes());
-    match expected {
-        Some(priority) => {
-            let request = decoded.expect("a valid body");
-            assert_eq!(request.priority, Some(priority));
-        }
-        None => {
-            let error = decoded.expect_err("a rejected body");
-            assert!(
-                error.to_string().starts_with("invalid value: integer"),
-                "{error}"
-            );
-        }
-    }
+    let Some(expected_priority) = expected else {
+        let rejected = decoded.expect_err("a rejected body");
+        assert!(
+            rejected.to_string().starts_with("invalid value: integer"),
+            "{rejected}"
+        );
+        return;
+    };
+    let request = decoded.expect("a valid body");
+    assert_eq!(request.priority, Some(expected_priority));
 }
 
 #[test]
@@ -172,10 +169,25 @@ fn body_attachment_create_rejects_a_non_string_list() {
 
 #[test]
 fn body_decoders_answer_422_for_invalid_bytes() {
-    let response = decode_policy_create(b"").unwrap_err().into_response();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let response = decode_policy_update(b"").unwrap_err().into_response();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let response = decode_attachment_create(b"").unwrap_err().into_response();
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        decode_policy_create(b"")
+            .unwrap_err()
+            .into_response()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        decode_policy_update(b"")
+            .unwrap_err()
+            .into_response()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        decode_attachment_create(b"")
+            .unwrap_err()
+            .into_response()
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }
