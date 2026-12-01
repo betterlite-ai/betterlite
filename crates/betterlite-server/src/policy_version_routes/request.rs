@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use betterlite_policy::records::version::{
-    PolicyVersionCreateRequest, PolicyVersionStatusUpdateRequest,
+    PolicyVersionCreateRequest,
+    // ast-grep-ignore: no-long-names
+    PolicyVersionStatusUpdateRequest as StatusUpdate,
 };
 use serde::Deserialize;
 use serde::Serialize;
@@ -40,17 +42,15 @@ struct StatusBody {
 pub fn decode_version_create(
     bytes: &[u8],
 ) -> Result<PolicyVersionCreateRequest, PolicyVersionRequestError> {
-    let body = decode_body::<CreateBody>(bytes, "source_policy_id")?;
+    let body: CreateBody = decode_body(bytes, "source_policy_id")?;
     Ok(PolicyVersionCreateRequest {
         source_policy_id: body.source_policy_id,
     })
 }
 
-pub fn decode_version_status(
-    bytes: &[u8],
-) -> Result<PolicyVersionStatusUpdateRequest, PolicyVersionRequestError> {
-    let body = decode_body::<StatusBody>(bytes, "version_status")?;
-    Ok(PolicyVersionStatusUpdateRequest {
+pub fn decode_version_status(bytes: &[u8]) -> Result<StatusUpdate, PolicyVersionRequestError> {
+    let body: StatusBody = decode_body(bytes, "version_status")?;
+    Ok(StatusUpdate {
         version_status: body.version_status,
     })
 }
