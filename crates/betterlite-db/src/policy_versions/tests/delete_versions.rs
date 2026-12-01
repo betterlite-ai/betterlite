@@ -3,6 +3,7 @@ use betterlite_policy::registry::PolicySource;
 use betterlite_policy::row_adapter::{PolicyClause, PolicyTable as _, PolicyTableSource as _};
 
 use super::support::{Case, config_policy, row};
+use crate::policy_versions::delete;
 
 const CONFIG_RESTORED: &str =
     "All DB versions were deleted. The config-defined policy with the same name is active again.";
@@ -18,9 +19,7 @@ async fn delete_removes_every_version_of_the_name() {
     case.insert(row("other", "other", 1, "production", true))
         .await;
 
-    let deletion = case
-        .service()
-        .delete_all_versions("shared")
+    let deletion = delete::delete_all_versions(&case.service(), "shared")
         .await
         .expect("the versions are deleted");
 
@@ -46,9 +45,7 @@ async fn delete_restores_the_config_policy_with_the_warning() {
     case.insert(row("v1", "shared", 1, "production", true))
         .await;
 
-    let deletion = case
-        .service()
-        .delete_all_versions("shared")
+    let deletion = delete::delete_all_versions(&case.service(), "shared")
         .await
         .expect("the versions are deleted");
 
@@ -71,9 +68,7 @@ async fn delete_restores_the_config_policy_with_the_warning() {
 async fn delete_of_an_unknown_name_succeeds_without_a_warning() {
     let case = Case::start().await;
 
-    let deletion = case
-        .service()
-        .delete_all_versions("absent")
+    let deletion = delete::delete_all_versions(&case.service(), "absent")
         .await
         .expect("an unknown name is fine");
 
@@ -95,9 +90,7 @@ async fn delete_keeps_the_draft_and_published_map() {
     assert_eq!(replaced, None);
     case.insert(row("v1", "shared", 1, "draft", true)).await;
 
-    let deletion = case
-        .service()
-        .delete_all_versions("shared")
+    let deletion = delete::delete_all_versions(&case.service(), "shared")
         .await
         .expect("the versions are deleted");
     assert_eq!(deletion.warning, None);
@@ -139,9 +132,7 @@ async fn delete_reports_a_database_failure_with_its_prefix() {
     let case = Case::start().await;
     case.drop_policy_table().await;
 
-    let error = case
-        .service()
-        .delete_all_versions("shared")
+    let error = delete::delete_all_versions(&case.service(), "shared")
         .await
         .expect_err("the table is gone");
 

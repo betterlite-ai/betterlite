@@ -13,7 +13,7 @@ use crate::policy_persistence::Deletion;
 const CONFIG_RESTORED: &str =
     "All DB versions were deleted. The config-defined policy with the same name is active again.";
 
-pub(super) async fn delete_all_versions<Client>(
+pub async fn delete_all_versions<Client>(
     versions: &PolicyVersions<Client>,
     policy_name: &str,
 ) -> Result<Deletion, VersionError<Client>>

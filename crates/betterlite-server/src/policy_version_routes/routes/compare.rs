@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::extract::{Extension, Query, State};
 use axum::response::Response;
+use betterlite_db::policy_versions::compare;
 use betterlite_policy::row_adapter::{PolicyTableSource, PolicyVersionTableSource};
 
 use super::PolicyVersionRoutesState;
@@ -30,5 +31,5 @@ where
     let Some(versions) = state.versions else {
         return database_missing();
     };
-    service_response(versions.compare_versions(&version_a, &version_b).await)
+    service_response(compare::compare_versions(&versions, &version_a, &version_b).await)
 }

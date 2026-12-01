@@ -4,6 +4,7 @@ use betterlite_policy::registry::PolicySource;
 use betterlite_policy::values::{ModelPatterns, Policy, PolicyCondition};
 
 use super::support::{Case, config_policy, fixed_now, row, with_dates};
+use crate::policy_versions::status;
 
 const PUBLISHED_AT: &str = "2026-01-15T08:00:00Z";
 const PRODUCTION_AT: &str = "2026-01-20T08:00:00Z";
@@ -56,9 +57,7 @@ async fn status_publishes_a_draft_and_leaves_the_registry_alone() {
         .await;
     case.insert(row("v2", "shared", 2, "draft", true)).await;
 
-    let updated = case
-        .service()
-        .update_version_status("v2", "published", Some("alice"))
+    let updated = status::update_version_status(&case.service(), "v2", "published", Some("alice"))
         .await
         .expect("the draft is published");
 
@@ -82,9 +81,7 @@ async fn status_publish_refuses_a_production_row() {
     case.insert(row("v1", "shared", 1, "production", true))
         .await;
 
-    let error = case
-        .service()
-        .update_version_status("v1", "published", Some("alice"))
+    let error = status::update_version_status(&case.service(), "v1", "published", Some("alice"))
         .await
         .expect_err("a production row cannot be published");
 
@@ -100,9 +97,7 @@ async fn status_publish_refuses_a_published_row() {
     let case = Case::start().await;
     case.insert(row("v1", "shared", 1, "published", true)).await;
 
-    let error = case
-        .service()
-        .update_version_status("v1", "published", Some("alice"))
+    let error = status::update_version_status(&case.service(), "v1", "published", Some("alice"))
         .await
         .expect_err("a published row cannot be published again");
 
@@ -117,9 +112,7 @@ async fn status_publish_refuses_a_published_row() {
 async fn status_rejects_an_unknown_target_before_reading_the_row() {
     let case = Case::start().await;
 
-    let error = case
-        .service()
-        .update_version_status("absent", "archived", Some("alice"))
+    let error = status::update_version_status(&case.service(), "absent", "archived", Some("alice"))
         .await
         .expect_err("the status is not a target");
 
@@ -134,11 +127,10 @@ async fn status_rejects_an_unknown_target_before_reading_the_row() {
 async fn status_reports_a_missing_row() {
     let case = Case::start().await;
 
-    let error = case
-        .service()
-        .update_version_status("absent", "published", Some("alice"))
-        .await
-        .expect_err("the row is gone");
+    let error =
+        status::update_version_status(&case.service(), "absent", "published", Some("alice"))
+            .await
+            .expect_err("the row is gone");
 
     assert_eq!(
         error.to_string(),
@@ -155,9 +147,7 @@ async fn status_promote_demotes_the_old_production_row() {
     case.insert(old).await;
     case.insert(row("v2", "shared", 2, "published", true)).await;
 
-    let updated = case
-        .service()
-        .update_version_status("v2", "production", Some("alice"))
+    let updated = status::update_version_status(&case.service(), "v2", "production", Some("alice"))
         .await
         .expect("the published row is promoted");
 
@@ -189,9 +179,7 @@ async fn status_promote_replaces_the_registry_entry_with_the_database_policy() {
     case.insert(row("v1", "shared", 1, "published", false))
         .await;
 
-    let updated = case
-        .service()
-        .update_version_status("v1", "production", Some("alice"))
+    let updated = status::update_version_status(&case.service(), "v1", "production", Some("alice"))
         .await
         .expect("the published row is promoted");
 
@@ -225,8 +213,7 @@ async fn status_promote_leaves_an_empty_condition_out_of_the_registry() {
     );
     case.insert(stored).await;
 
-    case.service()
-        .update_version_status("v1", "production", Some("alice"))
+    status::update_version_status(&case.service(), "v1", "production", Some("alice"))
         .await
         .expect("the row is promoted");
 
@@ -242,9 +229,7 @@ async fn status_promote_refuses_a_draft_row() {
     let case = Case::start().await;
     case.insert(row("v1", "shared", 1, "draft", true)).await;
 
-    let error = case
-        .service()
-        .update_version_status("v1", "production", Some("alice"))
+    let error = status::update_version_status(&case.service(), "v1", "production", Some("alice"))
         .await
         .expect_err("a draft cannot be promoted");
 
@@ -261,9 +246,7 @@ async fn status_promote_refuses_a_production_row() {
     case.insert(row("v1", "shared", 1, "production", true))
         .await;
 
-    let error = case
-        .service()
-        .update_version_status("v1", "production", Some("alice"))
+    let error = status::update_version_status(&case.service(), "v1", "production", Some("alice"))
         .await
         .expect_err("a production row cannot be promoted");
 
@@ -282,9 +265,7 @@ async fn status_promote_keeps_the_database_write_when_the_registry_parse_fails()
         .await;
     case.insert(broken_pipeline_row()).await;
 
-    let error = case
-        .service()
-        .update_version_status("v2", "production", Some("alice"))
+    let error = status::update_version_status(&case.service(), "v2", "production", Some("alice"))
         .await
         .expect_err("the stored pipeline has no steps");
 
@@ -324,8 +305,7 @@ async fn status_promote_keeps_a_condition_whose_model_is_null() {
     );
     case.insert(stored).await;
 
-    case.service()
-        .update_version_status("v1", "production", Some("alice"))
+    status::update_version_status(&case.service(), "v1", "production", Some("alice"))
         .await
         .expect("the row is promoted");
 
@@ -341,9 +321,7 @@ async fn status_reports_a_database_failure_with_its_prefix() {
     let case = Case::start().await;
     case.drop_policy_table().await;
 
-    let error = case
-        .service()
-        .update_version_status("v1", "published", Some("alice"))
+    let error = status::update_version_status(&case.service(), "v1", "published", Some("alice"))
         .await
         .expect_err("the table is gone");
 

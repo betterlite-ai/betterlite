@@ -11,7 +11,7 @@ use betterlite_policy::row_adapter::{
 use super::error::{PolicyVersionError, TableFailure, VersionOperation};
 use super::{PolicyVersions, VersionError};
 
-pub(super) async fn compare_versions<Client>(
+pub async fn compare_versions<Client>(
     versions: &PolicyVersions<Client>,
     policy_id_a: &str,
     policy_id_b: &str,

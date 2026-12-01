@@ -1,5 +1,6 @@
 use axum::extract::{Extension, Path, State};
 use axum::response::Response;
+use betterlite_db::policy_versions::list;
 use betterlite_policy::row_adapter::{PolicyTableSource, PolicyVersionTableSource};
 
 use super::PolicyVersionRoutesState;
@@ -21,5 +22,5 @@ where
     let Some(versions) = state.versions else {
         return database_missing();
     };
-    service_response(versions.get_versions_by_policy_name(&policy_name).await)
+    service_response(list::get_versions_by_policy_name(&versions, &policy_name).await)
 }

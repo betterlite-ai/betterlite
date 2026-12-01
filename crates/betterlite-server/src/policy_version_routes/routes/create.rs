@@ -1,6 +1,7 @@
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::response::Response;
+use betterlite_db::policy_versions::create;
 use betterlite_policy::row_adapter::{PolicyTableSource, PolicyVersionTableSource};
 
 use super::PolicyVersionRoutesState;
@@ -32,12 +33,12 @@ where
     };
     let created_by = caller_user(&context.0);
     service_response(
-        versions
-            .create_new_version(
-                &policy_name,
-                request.source_policy_id.as_deref(),
-                created_by.as_deref(),
-            )
-            .await,
+        create::create_new_version(
+            &versions,
+            &policy_name,
+            request.source_policy_id.as_deref(),
+            created_by.as_deref(),
+        )
+        .await,
     )
 }

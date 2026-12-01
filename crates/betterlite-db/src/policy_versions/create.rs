@@ -34,7 +34,7 @@ struct DraftVersion<'request> {
     pipeline: Option<&'request JsonObject>,
 }
 
-pub(super) async fn create_new_version<Client>(
+pub async fn create_new_version<Client>(
     versions: &PolicyVersions<Client>,
     policy_name: &str,
     source_policy_id: Option<&str>,

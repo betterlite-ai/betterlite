@@ -4,6 +4,7 @@ use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::records::JsonObject;
 
 use super::support::{Case, condition, row};
+use crate::policy_versions::compare;
 
 fn diff(version_a: JsonValue, version_b: JsonValue) -> JsonObject {
     JsonObject::from([
@@ -87,9 +88,7 @@ async fn compare_reports_each_differing_content_field() {
         .await;
     case.insert(changed_row()).await;
 
-    let response = case
-        .service()
-        .compare_versions("v1", "v2")
+    let response = compare::compare_versions(&case.service(), "v1", "v2")
         .await
         .expect("the versions compare");
 
@@ -107,9 +106,7 @@ async fn compare_ignores_metadata_and_equal_guardrails() {
         .await;
     case.insert(row("v2", "shared", 2, "draft", false)).await;
 
-    let response = case
-        .service()
-        .compare_versions("v1", "v2")
+    let response = compare::compare_versions(&case.service(), "v1", "v2")
         .await
         .expect("the versions compare");
 
@@ -136,9 +133,7 @@ async fn compare_keeps_the_guardrail_list_order() {
     );
     case.insert(reordered).await;
 
-    let response = case
-        .service()
-        .compare_versions("v1", "v2")
+    let response = compare::compare_versions(&case.service(), "v1", "v2")
         .await
         .expect("the versions compare");
 
@@ -161,9 +156,7 @@ async fn compare_reports_a_missing_first_version() {
     let case = Case::start().await;
     case.insert(row("v2", "shared", 2, "draft", false)).await;
 
-    let error = case
-        .service()
-        .compare_versions("absent", "v2")
+    let error = compare::compare_versions(&case.service(), "absent", "v2")
         .await
         .expect_err("the first version is gone");
 
@@ -180,9 +173,7 @@ async fn compare_reports_a_missing_second_version() {
     case.insert(row("v1", "shared", 1, "production", true))
         .await;
 
-    let error = case
-        .service()
-        .compare_versions("v1", "absent")
+    let error = compare::compare_versions(&case.service(), "v1", "absent")
         .await
         .expect_err("the second version is gone");
 
@@ -197,9 +188,7 @@ async fn compare_reports_a_missing_second_version() {
 async fn compare_names_the_first_missing_version() {
     let case = Case::start().await;
 
-    let error = case
-        .service()
-        .compare_versions("first", "second")
+    let error = compare::compare_versions(&case.service(), "first", "second")
         .await
         .expect_err("both versions are gone");
 

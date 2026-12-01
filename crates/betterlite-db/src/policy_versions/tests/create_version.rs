@@ -3,6 +3,7 @@ use betterlite_policy::records::JsonObject;
 use betterlite_policy::registry::PolicySource;
 
 use super::support::{Case, condition, fixed_now, row};
+use crate::policy_versions::create;
 
 fn pipeline() -> JsonObject {
     JsonObject::from([
@@ -26,9 +27,7 @@ async fn create_clones_the_production_version_into_a_draft() {
     case.insert(row("v1", "shared", 1, "production", true))
         .await;
 
-    let created = case
-        .service()
-        .create_new_version("shared", None, Some("alice"))
+    let created = create::create_new_version(&case.service(), "shared", None, Some("alice"))
         .await
         .expect("the draft is created");
 
@@ -66,9 +65,7 @@ async fn create_moves_is_latest_to_the_new_draft() {
         .await;
     case.insert(row("v2", "shared", 2, "published", true)).await;
 
-    let created = case
-        .service()
-        .create_new_version("shared", None, Some("alice"))
+    let created = create::create_new_version(&case.service(), "shared", None, Some("alice"))
         .await
         .expect("the draft is created");
 
@@ -92,9 +89,7 @@ async fn create_uses_the_next_number_after_the_highest_row() {
         .await;
     case.insert(row("v3", "shared", 3, "draft", true)).await;
 
-    let created = case
-        .service()
-        .create_new_version("shared", Some("v1"), Some("alice"))
+    let created = create::create_new_version(&case.service(), "shared", Some("v1"), Some("alice"))
         .await
         .expect("the draft is created");
 
@@ -110,9 +105,7 @@ async fn create_from_an_explicit_source_needs_no_production_row() {
         .await;
     case.insert(row("v2", "shared", 2, "draft", true)).await;
 
-    let created = case
-        .service()
-        .create_new_version("shared", Some("v1"), Some("alice"))
+    let created = create::create_new_version(&case.service(), "shared", Some("v1"), Some("alice"))
         .await
         .expect("the draft is created");
 
@@ -125,11 +118,10 @@ async fn create_from_an_explicit_source_needs_no_production_row() {
 async fn create_reports_a_missing_source() {
     let case = Case::start().await;
 
-    let error = case
-        .service()
-        .create_new_version("shared", Some("missing"), Some("alice"))
-        .await
-        .expect_err("the source is gone");
+    let error =
+        create::create_new_version(&case.service(), "shared", Some("missing"), Some("alice"))
+            .await
+            .expect_err("the source is gone");
 
     assert_eq!(
         error.to_string(),
@@ -144,9 +136,7 @@ async fn create_reports_a_source_of_another_name() {
     case.insert(row("other", "other", 1, "production", true))
         .await;
 
-    let error = case
-        .service()
-        .create_new_version("shared", Some("other"), Some("alice"))
+    let error = create::create_new_version(&case.service(), "shared", Some("other"), Some("alice"))
         .await
         .expect_err("the source names another policy");
 
@@ -162,9 +152,7 @@ async fn create_reports_a_name_without_a_production_row() {
     let case = Case::start().await;
     case.insert(row("d1", "shared", 1, "draft", true)).await;
 
-    let error = case
-        .service()
-        .create_new_version("shared", None, Some("alice"))
+    let error = create::create_new_version(&case.service(), "shared", None, Some("alice"))
         .await
         .expect_err("the name has no production row");
 
@@ -192,9 +180,7 @@ async fn create_copies_the_condition_and_the_pipeline_when_present() {
     source.insert(String::from("pipeline"), JsonValue::Object(pipeline()));
     case.insert(source).await;
 
-    let created = case
-        .service()
-        .create_new_version("shared", None, Some("alice"))
+    let created = create::create_new_version(&case.service(), "shared", None, Some("alice"))
         .await
         .expect("the draft is created");
 
@@ -219,9 +205,7 @@ async fn create_stores_the_default_condition_when_the_source_has_none() {
     source.insert(String::from("condition"), JsonValue::Null);
     case.insert(source).await;
 
-    let created = case
-        .service()
-        .create_new_version("shared", None, Some("alice"))
+    let created = create::create_new_version(&case.service(), "shared", None, Some("alice"))
         .await
         .expect("the draft is created");
 
@@ -235,9 +219,7 @@ async fn create_reports_a_database_failure_with_its_prefix() {
     let case = Case::start().await;
     case.drop_policy_table().await;
 
-    let error = case
-        .service()
-        .create_new_version("shared", None, Some("alice"))
+    let error = create::create_new_version(&case.service(), "shared", None, Some("alice"))
         .await
         .expect_err("the table is gone");
 

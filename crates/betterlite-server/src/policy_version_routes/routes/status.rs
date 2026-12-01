@@ -1,6 +1,7 @@
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::response::Response;
+use betterlite_db::policy_versions::status;
 use betterlite_policy::row_adapter::{PolicyTableSource, PolicyVersionTableSource};
 
 use super::PolicyVersionRoutesState;
@@ -31,13 +32,13 @@ where
             };
             let updated_by = caller_user(&context.0);
             service_response(
-                versions
-                    .update_version_status(
-                        &policy_id,
-                        &request.version_status,
-                        updated_by.as_deref(),
-                    )
-                    .await,
+                status::update_version_status(
+                    &versions,
+                    &policy_id,
+                    &request.version_status,
+                    updated_by.as_deref(),
+                )
+                .await,
             )
         }
     }

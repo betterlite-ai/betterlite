@@ -2,6 +2,7 @@ use betterlite_policy::records::db::PolicyDBResponse;
 use betterlite_policy::registry::PolicySource;
 
 use super::support::{Case, condition, row, start};
+use crate::policy_versions::list;
 
 fn assert_newest_version(newest: &PolicyDBResponse) {
     assert_eq!(newest.version_number, 3);
@@ -34,9 +35,7 @@ async fn list_returns_the_versions_of_a_name_newest_first() {
     case.insert(row("other", "other", 1, "production", true))
         .await;
 
-    let response = case
-        .service()
-        .get_versions_by_policy_name("shared")
+    let response = list::get_versions_by_policy_name(&case.service(), "shared")
         .await
         .expect("the versions list");
 
@@ -58,9 +57,7 @@ async fn list_of_an_unknown_name_is_empty() {
     case.insert(row("v1", "shared", 1, "production", true))
         .await;
 
-    let response = case
-        .service()
-        .get_versions_by_policy_name("absent")
+    let response = list::get_versions_by_policy_name(&case.service(), "absent")
         .await
         .expect("the versions list");
 
@@ -75,9 +72,7 @@ async fn list_reports_a_database_failure_with_its_prefix() {
     let case = Case::start().await;
     case.drop_policy_table().await;
 
-    let error = case
-        .service()
-        .get_versions_by_policy_name("shared")
+    let error = list::get_versions_by_policy_name(&case.service(), "shared")
         .await
         .expect_err("the table is gone");
 

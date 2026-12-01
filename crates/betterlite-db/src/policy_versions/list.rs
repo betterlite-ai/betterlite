@@ -8,7 +8,7 @@ use betterlite_policy::row_adapter::{
 use super::error::{PolicyVersionError, TableFailure, VersionOperation};
 use super::{PolicyVersions, VersionError};
 
-pub(super) async fn get_versions_by_policy_name<Client>(
+pub async fn get_versions_by_policy_name<Client>(
     versions: &PolicyVersions<Client>,
     policy_name: &str,
 ) -> Result<PolicyVersionListResponse, VersionError<Client>>

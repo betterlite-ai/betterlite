@@ -63,7 +63,7 @@ impl<'request> StatusChange<'request> {
     }
 }
 
-pub(super) async fn update_version_status<Client>(
+pub async fn update_version_status<Client>(
     versions: &PolicyVersions<Client>,
     policy_id: &str,
     new_status: &str,
