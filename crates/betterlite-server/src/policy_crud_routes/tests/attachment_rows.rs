@@ -1,18 +1,18 @@
 use super::support::{TestDatabase, sql_array};
 
-pub(crate) struct AttachmentSeed<'a> {
-    pub(crate) attachment_id: &'a str,
-    pub(crate) policy_name: &'a str,
-    pub(crate) created_at: &'a str,
-    pub(crate) teams: &'a [&'a str],
+pub(crate) struct AttachmentSeed<'seed> {
+    pub(crate) attachment_id: &'seed str,
+    pub(crate) policy_name: &'seed str,
+    pub(crate) created_at: &'seed str,
+    pub(crate) teams: &'seed [&'seed str],
     pub(crate) priority: Option<i32>,
     pub(crate) default: bool,
 }
 
-pub(crate) const fn attachment_seed<'a>(
-    attachment_id: &'a str,
-    policy_name: &'a str,
-) -> AttachmentSeed<'a> {
+pub(crate) const fn attachment_seed<'seed>(
+    attachment_id: &'seed str,
+    policy_name: &'seed str,
+) -> AttachmentSeed<'seed> {
     AttachmentSeed {
         attachment_id,
         policy_name,

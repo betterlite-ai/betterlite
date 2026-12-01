@@ -8,8 +8,7 @@ use super::attachment_routes::database_attachments;
 use super::config_view::config_attachment_response;
 use super::routes::Caller;
 use super::{
-    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context,
+    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, Shared, caller_context,
 };
 
 pub(super) async fn list_attachments<Client, Guardrails, Database, Router>(
@@ -22,7 +21,7 @@ where
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    let _context = caller_context(caller)?;
+    let _context = caller_context::<Client>(caller)?;
     let mut attachments = match state.database.as_deref() {
         Some(client) => database_attachments(client, state.attachments.as_ref(), state.now).await?,
         None => Vec::new(),

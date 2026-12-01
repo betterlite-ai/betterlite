@@ -118,6 +118,25 @@ async fn policy_get_policy_returns_the_stored_row() {
 }
 
 #[tokio::test]
+async fn policy_get_policy_answers_500_when_the_policy_table_is_missing() {
+    with_database(|database| async move {
+        database
+            .execute(r#"DROP TABLE "LiteLLM_PolicyTable""#)
+            .await;
+        let state = pg_state(
+            &database,
+            PolicyRegistry::default(),
+            AttachmentRegistry::default(),
+        );
+        let (status, body): (StatusCode, ErrorDetail) =
+            call(state, get("/policies/pol-1"), Some("user-1")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.detail, "Error getting policy from DB: db error");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn policy_get_policy_answers_404_for_a_missing_row() {
     with_database(|database| async move {
         let state = pg_state(
@@ -480,6 +499,31 @@ async fn policy_invalid_body_answers_422_before_the_database_check() {
         [
             LocationPart::Field("body".to_owned()),
             LocationPart::Field("policy_name".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn policy_put_invalid_body_answers_422_before_the_database_check() {
+    let state = pg_state_without_database(PolicyRegistry::default(), AttachmentRegistry::default());
+    let (status, reply): (StatusCode, ValidationDetail) = call(
+        state,
+        send(Method::PUT, "/policies/pol-1", r#"{"guardrails_add":"g1"}"#),
+        Some("user-1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(reply.detail.len(), 1);
+    assert_eq!(reply.detail[0].issue_type, "value_error");
+    assert_eq!(
+        reply.detail[0].msg,
+        "invalid type: string \"g1\", expected a sequence"
+    );
+    assert_eq!(
+        reply.detail[0].loc,
+        [
+            LocationPart::Field("body".to_owned()),
+            LocationPart::Field("guardrails_add".to_owned()),
         ]
     );
 }

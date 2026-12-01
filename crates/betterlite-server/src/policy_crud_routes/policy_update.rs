@@ -9,8 +9,8 @@ use super::error::{PolicyCrudError, logged};
 use super::request::decode_policy_update;
 use super::routes::Caller;
 use super::{
-    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context, existing_policy,
+    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, Shared, caller_context,
+    existing_policy,
 };
 
 pub(super) async fn update_policy<Client, Guardrails, Database, Router>(
@@ -25,7 +25,7 @@ where
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    let context = caller_context(caller)?;
+    let context = caller_context::<Client>(caller)?;
     let request = decode_policy_update(&body)?;
     let Some(client) = state.database.as_deref() else {
         return Err(PolicyCrudError::NoDatabase);

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError};
 
 use axum::Json;
-use axum::Router;
+use axum::Router as AxumRouter;
 use axum::extract::{Extension, Query, State};
 use axum::routing::get;
 use betterlite_db::policy_persistence::PolicyStore;
@@ -25,14 +25,14 @@ struct PolicyListQuery {
 }
 
 pub(super) fn policy_list_router<Client, Guardrails, Database, Router>()
--> Router<Arc<PolicyCrudState<Client, Guardrails, Database, Router>>>
+-> AxumRouter<Arc<PolicyCrudState<Client, Guardrails, Database, Router>>>
 where
     Client: PolicyCrudClient,
     Guardrails: Send + Sync + 'static,
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    Router::new().route(
+    AxumRouter::new().route(
         "/policies/list",
         get(list_policies::<Client, Guardrails, Database, Router>),
     )
@@ -86,10 +86,10 @@ fn append_config_rows<Client>(
 where
     Client: PolicyCrudClient,
 {
-    let hidden: BTreeSet<&str> = policies
+    let hidden: BTreeSet<String> = policies
         .iter()
         .filter(|policy| policy.version_status == "production")
-        .map(|policy| policy.policy_name.as_str())
+        .map(|policy| policy.policy_name.clone())
         .collect();
     for (name, policy) in &registry.config_policies {
         if hidden.contains(name.as_str()) {

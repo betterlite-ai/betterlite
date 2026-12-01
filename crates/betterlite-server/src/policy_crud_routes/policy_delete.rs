@@ -6,8 +6,8 @@ use betterlite_db::policy_persistence::{Deletion, PolicyStore};
 use super::error::{PolicyCrudError, logged};
 use super::routes::Caller;
 use super::{
-    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context, existing_policy,
+    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, Shared, caller_context,
+    existing_policy,
 };
 
 pub(super) async fn delete_policy<Client, Guardrails, Database, Router>(
@@ -21,7 +21,7 @@ where
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    let _context = caller_context(caller)?;
+    let _context = caller_context::<Client>(caller)?;
     let Some(client) = state.database.as_deref() else {
         return Err(PolicyCrudError::NoDatabase);
     };

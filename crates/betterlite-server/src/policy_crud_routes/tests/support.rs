@@ -350,7 +350,7 @@ fn optional_timestamp(
 ) -> Result<Option<DateTime<Utc>>, TestDbError> {
     Ok(row
         .try_get::<_, Option<NaiveDateTime>>(column)?
-        .map(NaiveDateTime::and_utc))
+        .map(|value| value.and_utc()))
 }
 
 fn text_array(row: &tokio_postgres::Row, column: &str) -> Result<Vec<String>, TestDbError> {
@@ -730,7 +730,7 @@ pub(crate) fn pg_state(
     attachments: AttachmentRegistry,
 ) -> PgState {
     state(
-        database_client(database),
+        Some(database_client(database)),
         policies,
         attachments,
         quiet_validator(),

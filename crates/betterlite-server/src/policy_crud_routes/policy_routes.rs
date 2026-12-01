@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::Router;
+use axum::Router as AxumRouter;
 use axum::routing::{get, post};
 
 use super::policy_create::create_policy;
@@ -11,14 +11,14 @@ use super::policy_update::update_policy;
 use super::{PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState};
 
 pub(super) fn policy_router<Client, Guardrails, Database, Router>()
--> Router<Arc<PolicyCrudState<Client, Guardrails, Database, Router>>>
+-> AxumRouter<Arc<PolicyCrudState<Client, Guardrails, Database, Router>>>
 where
     Client: PolicyCrudClient,
     Guardrails: Send + Sync + 'static,
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    Router::new()
+    AxumRouter::new()
         .route(
             "/policies",
             post(create_policy::<Client, Guardrails, Database, Router>),

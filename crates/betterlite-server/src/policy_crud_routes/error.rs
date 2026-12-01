@@ -3,7 +3,7 @@ use std::error::Error;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use betterlite_db::policy_persistence::PersistenceError;
+use betterlite_db::policy_persistence::error::PersistenceError;
 use betterlite_policy::lookup::PolicyLookupError;
 use serde::Serialize;
 use thiserror::Error;

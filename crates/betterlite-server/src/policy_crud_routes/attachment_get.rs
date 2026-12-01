@@ -7,8 +7,7 @@ use super::attachment_routes::existing_attachment;
 use super::error::PolicyCrudError;
 use super::routes::Caller;
 use super::{
-    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context,
+    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, Shared, caller_context,
 };
 
 pub(super) async fn get_attachment<Client, Guardrails, Database, Router>(
@@ -22,7 +21,7 @@ where
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    let _context = caller_context(caller)?;
+    let _context = caller_context::<Client>(caller)?;
     let Some(client) = state.database.as_deref() else {
         return Err(PolicyCrudError::NoDatabase);
     };

@@ -1,17 +1,20 @@
 use super::support::{TestDatabase, sql_array};
 
-pub(crate) struct PolicySeed<'a> {
-    pub(crate) policy_id: &'a str,
-    pub(crate) policy_name: &'a str,
-    pub(crate) version_status: &'a str,
-    pub(crate) created_at: &'a str,
-    pub(crate) inherit: Option<&'a str>,
-    pub(crate) guardrails_add: &'a [&'a str],
-    pub(crate) guardrails_remove: &'a [&'a str],
-    pub(crate) pipeline: Option<&'a str>,
+pub(crate) struct PolicySeed<'seed> {
+    pub(crate) policy_id: &'seed str,
+    pub(crate) policy_name: &'seed str,
+    pub(crate) version_status: &'seed str,
+    pub(crate) created_at: &'seed str,
+    pub(crate) inherit: Option<&'seed str>,
+    pub(crate) guardrails_add: &'seed [&'seed str],
+    pub(crate) guardrails_remove: &'seed [&'seed str],
+    pub(crate) pipeline: Option<&'seed str>,
 }
 
-pub(crate) const fn policy_seed<'a>(policy_id: &'a str, policy_name: &'a str) -> PolicySeed<'a> {
+pub(crate) const fn policy_seed<'seed>(
+    policy_id: &'seed str,
+    policy_name: &'seed str,
+) -> PolicySeed<'seed> {
     PolicySeed {
         policy_id,
         policy_name,

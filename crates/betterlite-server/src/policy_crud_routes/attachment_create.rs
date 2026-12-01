@@ -10,8 +10,7 @@ use super::error::{PolicyCrudError, logged};
 use super::request::decode_attachment_create;
 use super::routes::Caller;
 use super::{
-    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context,
+    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, Shared, caller_context,
 };
 
 pub(super) async fn create_attachment<Client, Guardrails, Database, Router>(
@@ -25,7 +24,7 @@ where
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    let context = caller_context(caller)?;
+    let context = caller_context::<Client>(caller)?;
     let request = decode_attachment_create(&body)?;
     let Some(client) = state.database.as_deref() else {
         return Err(PolicyCrudError::NoDatabase);

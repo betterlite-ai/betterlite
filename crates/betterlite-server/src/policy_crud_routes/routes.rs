@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::Router;
+use axum::Router as AxumRouter;
 use axum::extract::Extension;
 
 use super::attachment_routes::attachment_router;
@@ -13,7 +13,7 @@ pub(super) type Caller = Option<Extension<AuthContext>>;
 
 pub fn routes<Client, Guardrails, Database, Router>(
     state: PolicyCrudState<Client, Guardrails, Database, Router>,
-) -> Router
+) -> AxumRouter
 where
     Client: PolicyCrudClient,
     Guardrails: Send + Sync + 'static,

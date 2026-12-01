@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use axum::Router;
+use axum::Router as AxumRouter;
 use axum::routing::{get, post};
 use betterlite_db::policy_persistence::attachment_list::get_all_attachments_from_db;
 use betterlite_db::policy_persistence::attachment_retrieval::get_attachment_by_id_from_db;
@@ -24,14 +24,14 @@ use super::error::{PolicyCrudError, logged};
 use super::{CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState};
 
 pub(super) fn attachment_router<Client, Guardrails, Database, Router>()
--> Router<Arc<PolicyCrudState<Client, Guardrails, Database, Router>>>
+-> AxumRouter<Arc<PolicyCrudState<Client, Guardrails, Database, Router>>>
 where
     Client: PolicyCrudClient,
     Guardrails: Send + Sync + 'static,
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    Router::new()
+    AxumRouter::new()
         .route(
             "/policies/attachments/list",
             get(list_attachments::<Client, Guardrails, Database, Router>),

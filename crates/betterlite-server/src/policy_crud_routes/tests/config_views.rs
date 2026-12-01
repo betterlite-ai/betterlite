@@ -4,6 +4,7 @@ use betterlite_policy::records::JsonObject;
 use betterlite_policy::records::attachment::PolicyAttachmentListResponse;
 use betterlite_policy::records::db::PolicyListDBResponse;
 use betterlite_policy::registry::{PolicyRegistry, PolicySource};
+use betterlite_policy::values::PolicyAttachment;
 use rstest::rstest;
 
 use super::attachment_rows::{attachment_seed, insert_attachment_row};
@@ -15,7 +16,9 @@ use super::support::{
 
 #[tokio::test]
 async fn config_policy_list_row_carries_description_and_guardrail_lists() {
-    let registry = config_registry(vec![("cfg", raw_policy("desc", &["g1"], &["g2"]))]);
+    let mut policy = raw_policy("inherits from base", &["g1"], &["g2"]);
+    policy.inherit = Some("base".to_owned());
+    let registry = config_registry(vec![("cfg", policy)]);
     let state = pg_state_without_database(registry, AttachmentRegistry::default());
     let (status, body): (StatusCode, PolicyListDBResponse) =
         call(state, get("/policies/list"), Some("user-1")).await;
@@ -27,8 +30,8 @@ async fn config_policy_list_row_carries_description_and_guardrail_lists() {
     assert_eq!(row.version_number, 1);
     assert_eq!(row.version_status, "production");
     assert!(row.is_latest);
-    assert_eq!(row.inherit, None);
-    assert_eq!(row.description.as_deref(), Some("desc"));
+    assert_eq!(row.inherit.as_deref(), Some("base"));
+    assert_eq!(row.description.as_deref(), Some("inherits from base"));
     assert_eq!(row.guardrails_add, ["g1"]);
     assert_eq!(row.guardrails_remove, ["g2"]);
     assert_eq!(row.condition, None);
@@ -79,6 +82,7 @@ async fn config_policy_rows_are_listed_for_a_production_query() {
 #[rstest]
 #[case::draft("draft")]
 #[case::published("published")]
+#[case::unknown("bogus")]
 #[tokio::test]
 async fn config_policy_rows_are_omitted_for_another_status(#[case] version_status: &str) {
     let registry = config_registry(vec![("cfg", raw_policy("desc", &[], &[]))]);
@@ -137,10 +141,17 @@ async fn config_policy_row_is_listed_beside_a_draft_database_row() {
 
 #[tokio::test]
 async fn config_attachment_rows_use_config_index_ids() {
-    let attachments = config_attachments(vec![
-        config_attachment("p1", Some(vec!["team-a".to_owned()])),
-        config_attachment("p2", None),
-    ]);
+    let detailed = PolicyAttachment {
+        policy: "p1".to_owned(),
+        scope: Some("team-a".to_owned()),
+        teams: Some(vec!["team-a".to_owned()]),
+        keys: Some(vec!["key-a".to_owned()]),
+        models: Some(vec!["model-a".to_owned()]),
+        tags: Some(vec!["tag-a".to_owned()]),
+        priority: Some(8),
+        default: false,
+    };
+    let attachments = config_attachments(vec![detailed, config_attachment("p2", None)]);
     let state = pg_state_without_database(PolicyRegistry::default(), attachments);
     let (status, body): (StatusCode, PolicyAttachmentListResponse) =
         call(state, get("/policies/attachments/list"), Some("user-1")).await;
@@ -153,15 +164,29 @@ async fn config_attachment_rows_use_config_index_ids() {
         .collect::<Vec<_>>();
     assert_eq!(ids, ["config-0", "config-1"]);
     let first = &body.attachments[0];
+    assert_eq!(first.attachment_id, "config-0");
     assert_eq!(first.policy_name, "p1");
+    assert_eq!(first.scope.as_deref(), Some("team-a"));
     assert_eq!(first.teams, ["team-a"]);
-    assert!(first.keys.is_empty());
-    assert!(first.models.is_empty());
-    assert!(first.tags.is_empty());
-    assert_eq!(first.priority, Some(7));
-    assert!(first.default);
+    assert_eq!(first.keys, ["key-a"]);
+    assert_eq!(first.models, ["model-a"]);
+    assert_eq!(first.tags, ["tag-a"]);
+    assert_eq!(first.priority, Some(8));
+    assert!(!first.default);
     assert_eq!(first.definition_location, PolicySource::Config);
-    assert!(body.attachments[1].teams.is_empty());
+    assert_eq!(first.created_at, None);
+    assert_eq!(first.updated_at, None);
+    assert_eq!(first.created_by, None);
+    assert_eq!(first.updated_by, None);
+    let second = &body.attachments[1];
+    assert_eq!(second.attachment_id, "config-1");
+    assert_eq!(second.scope, None);
+    assert!(second.teams.is_empty());
+    assert!(second.keys.is_empty());
+    assert!(second.models.is_empty());
+    assert!(second.tags.is_empty());
+    assert_eq!(second.priority, Some(7));
+    assert!(second.default);
 }
 
 #[tokio::test]

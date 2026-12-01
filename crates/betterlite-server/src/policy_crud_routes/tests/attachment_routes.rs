@@ -240,6 +240,25 @@ async fn attachment_get_attachment_returns_the_stored_row() {
 }
 
 #[tokio::test]
+async fn attachment_get_attachment_answers_500_when_the_attachment_table_is_missing() {
+    with_database(|database| async move {
+        database
+            .execute(r#"DROP TABLE "LiteLLM_PolicyAttachmentTable""#)
+            .await;
+        let state = pg_state(
+            &database,
+            PolicyRegistry::default(),
+            AttachmentRegistry::default(),
+        );
+        let (status, body): (StatusCode, ErrorDetail) =
+            call(state, get("/policies/attachments/att-1"), Some("user-1")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.detail, "Error getting attachment from DB: db error");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn attachment_get_attachment_answers_404_for_a_missing_row() {
     with_database(|database| async move {
         let state = pg_state(

@@ -5,8 +5,8 @@ use betterlite_policy::records::db::PolicyDBResponse;
 use super::error::PolicyCrudError;
 use super::routes::Caller;
 use super::{
-    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, PolicyCrudState, Shared,
-    caller_context, existing_policy,
+    CrudError, PolicyCrudClient, PolicyCrudDatabase, PolicyCrudRouter, Shared, caller_context,
+    existing_policy,
 };
 
 pub(super) async fn get_policy<Client, Guardrails, Database, Router>(
@@ -20,7 +20,7 @@ where
     Database: PolicyCrudDatabase,
     Router: PolicyCrudRouter,
 {
-    let _context = caller_context(caller)?;
+    let _context = caller_context::<Client>(caller)?;
     let Some(client) = state.database.as_deref() else {
         return Err(PolicyCrudError::NoDatabase);
     };

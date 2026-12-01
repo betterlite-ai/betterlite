@@ -109,7 +109,7 @@ fn body_attachment_create_accepts_a_full_body() {
     assert_eq!(request.keys, Some(vec!["k".to_owned()]));
     assert_eq!(request.models, Some(vec!["m".to_owned()]));
     assert_eq!(request.tags, Some(vec!["g".to_owned()]));
-    assert_eq!(request.priority, Some(-2_147_483_648));
+    assert_eq!(request.priority, Some(i32::MIN));
     assert!(request.default);
 }
 
@@ -120,8 +120,8 @@ fn body_attachment_create_requires_a_policy_name() {
 }
 
 #[rstest]
-#[case::minimum("-2147483648", Some(-2_147_483_648))]
-#[case::maximum("2147483647", Some(2_147_483_647))]
+#[case::minimum("-2147483648", Some(i32::MIN))]
+#[case::maximum("2147483647", Some(i32::MAX))]
 #[case::too_high("2147483648", None)]
 #[case::too_low("-2147483649", None)]
 #[test]
