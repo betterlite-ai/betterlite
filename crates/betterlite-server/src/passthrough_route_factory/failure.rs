@@ -2,23 +2,27 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::{
+    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
+};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::ports::CompletionService;
-use crate::guardrails::callback_caps::errors::ProxyException;
 
 pub(super) const CALL_ID_FIELD: &str = "litellm_call_id";
 pub(super) const CALL_ID_HEADER: &str = "x-litellm-call-id";
 
 // openai_error_type(e, status) and the status as the ProxyException code, for the errors this module raises itself
-pub(super) fn with_status(message: String, status: u16) -> ProxyException {
-    ProxyException {
+pub(super) fn with_status(message: String, status: u16) -> Box<ProxyException> {
+    Box::new(ProxyException::new(ProxyExceptionInit {
         message,
         error_type: openai_error_type_for(status).to_owned(),
         param: None,
-        code: status.to_string(),
+        code: ExceptionCode::Status(i64::from(status)),
         headers: BTreeMap::new(),
-    }
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    }))
 }
 
 // the handler's except block: post_call_failure_hook, the log line, and a ProxyException carrying the call id
@@ -26,9 +30,9 @@ pub(super) async fn rebuilt(
     service: &CompletionService,
     key: &UserAPIKeyAuth,
     call_id: &str,
-    error: ProxyException,
+    error: Box<ProxyException>,
     data: &JsonMap,
-) -> ProxyException {
+) -> Box<ProxyException> {
     service
         .runtime
         .post_call_failure_hook(key, &error, data)
@@ -38,30 +42,31 @@ pub(super) async fn rebuilt(
 }
 
 // getattr(e, "message", str(e)), openai_error_type(e, status), openai_error_param(e) and litellm_call_id_headers
-fn with_call_id(error: ProxyException, call_id: &str) -> ProxyException {
+fn with_call_id(error: Box<ProxyException>, call_id: &str) -> Box<ProxyException> {
     let status = error.code.parse::<u16>().unwrap_or(500_u16);
-    let mapped = if error.error_type.is_empty() {
+    let ProxyException {
+        message,
+        error_type,
+        param,
+        code: _code,
+        headers: _headers,
+        openai_code: _openai_code,
+        provider_specific_fields: _provider_specific_fields,
+    } = *error;
+    let mapped = if error_type.is_empty() {
         openai_error_type_for(status).to_owned()
     } else {
-        error.error_type
+        error_type
     };
-    ProxyException {
-        message: error.message,
+    Box::new(ProxyException::new(ProxyExceptionInit {
+        message,
         error_type: mapped,
-        param: error.param,
-        code: status.to_string(),
+        param,
+        code: ExceptionCode::Status(i64::from(status)),
         headers: BTreeMap::from([(CALL_ID_HEADER.to_owned(), call_id.to_owned())]),
-    }
-}
-
-pub(super) const fn openai_error_type_for(status: u16) -> &'static str {
-    match status {
-        401 => "authentication_error",
-        403 => "permission_error",
-        429 => "rate_limit_error",
-        below_500 if below_500 < 500 => "invalid_request_error",
-        _ => "internal_server_error",
-    }
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    }))
 }
 
 // `hidden.get(name, None) or ""` over the declared string type

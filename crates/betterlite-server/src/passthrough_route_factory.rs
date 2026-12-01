@@ -7,6 +7,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::query_merge::QueryParameters;
 use bytes::Bytes;
@@ -16,7 +17,6 @@ use uuid::Uuid;
 
 use self::ports::{Adapters, CompletionService, PassThroughRelay, SseOpener};
 use crate::auth::body_buffering::max_body_bytes;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_lifecycle::handler::PassThroughHandler;
 use crate::passthrough::ENDPOINT_MARKER;
 
@@ -146,7 +146,7 @@ pub fn create_endpoint(deps: EndpointDeps, params: PassThroughRouteParams) -> Pa
 }
 
 impl PassThroughEndpoint {
-    pub async fn call(&self, call: EndpointCall<'_>) -> Result<Response, ProxyException> {
+    pub async fn call(&self, call: EndpointCall<'_>) -> Result<Response, Box<ProxyException>> {
         match &self.kind {
             EndpointKind::Adapter {
                 adapter_id,
@@ -158,7 +158,7 @@ impl PassThroughEndpoint {
 }
 
 // await request.body(): the one read of the body both branches share
-pub(crate) async fn read_request_body(request: &mut Request) -> Result<Bytes, ProxyException> {
+pub(crate) async fn read_request_body(request: &mut Request) -> Result<Bytes, Box<ProxyException>> {
     let limit = max_body_bytes(request);
     let body = mem::take(request.body_mut());
     to_bytes(body, limit).await.map_err(|source| {

@@ -9,7 +9,8 @@ use axum::http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::proxy_exception::ProxyException;
+use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_error::proxy_exception::ExceptionCode;
 use betterlite_http::error::HttpError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::request_scheduler::service::RequestScheduler;
@@ -19,7 +20,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
 use self::hooks::QueueHooks;
-use self::late::{QueueLateFailure, exception_from_sse};
+use self::late::QueueLateFailure;
 use super::super::state::{QueueCompletion, QueueFailureHook, QueueRouter, timeout_plan};
 use super::request::QueueRequest;
 use super::scheduled::{QueueError, QueuedCompletion, report, scheduler_item};
@@ -33,7 +34,7 @@ use crate::sse_data_generator::types::{
     CleanupOutcome, ErrorStateSource, SseDataGenerator, StreamCleanup, StreamErrorState,
     StreamFailure, StreamSource,
 };
-use crate::sse_error_frames::SseFailure;
+use crate::sse_error_frames::{SseFailure, exception_from_sse};
 use crate::stream_chunks::StreamItem;
 
 mod tests;
@@ -72,7 +73,11 @@ pub(super) async fn streamed(
             failure.as_deref(),
             &caller,
             &request_data,
-            exception_from_sse(&error),
+            exception_from_sse(
+                &error,
+                &ProxyErrorTypes::AuthError.to_string(),
+                ExceptionCode::Absent,
+            ),
         )
         .await),
     }
@@ -114,15 +119,15 @@ async fn open_source(input: &StreamedQueue) -> Result<StreamSource, SseFailure> 
         source: Mutex::new(None),
     };
     let item = scheduler_item(input.scheduler.as_ref(), &input.data)
-        .map_err(|error| sse_failure(&error.exception()))?;
+        .map_err(|error| SseFailure::from(&error.exception()))?;
     let plan = timeout_plan(&input.timeouts, true)
-        .map_err(|error| sse_failure(&QueueError::Timeout(error).exception()))?;
+        .map_err(|error| SseFailure::from(&QueueError::Timeout(error).exception()))?;
     if let Err(error) = input.scheduler.schedule(&item, &adapter, &plan).await {
-        return Err(sse_failure(&QueueError::Scheduler(error).exception()));
+        return Err(SseFailure::from(&QueueError::Scheduler(error).exception()));
     }
     adapter
         .take_source()
-        .ok_or_else(|| sse_failure(&QueueError::EmptyAnswer.exception()))
+        .ok_or_else(|| SseFailure::from(&QueueError::EmptyAnswer.exception()))
 }
 
 fn streaming_answer(input: &StreamedQueue, source: StreamSource) -> ProducedResponse {
@@ -197,15 +202,4 @@ impl StreamErrorState for NoQueueStream {
 
 impl StreamCleanup<Principal> for NoQueueStream {
     fn finalize(&self, _outcome: CleanupOutcome<Principal>) {}
-}
-
-fn sse_failure(exception: &ProxyException) -> SseFailure {
-    SseFailure {
-        status_code: exception.code.parse::<u16>().ok(),
-        code: Some(exception.code.clone()),
-        error_type: Some(exception.error_type.clone()),
-        param: exception.param.clone(),
-        detail: Some(Box::new(JsonValue::String(exception.message.clone()))),
-        provider_specific_fields: None,
-    }
 }

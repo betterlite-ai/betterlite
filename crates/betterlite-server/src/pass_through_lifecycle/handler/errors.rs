@@ -1,10 +1,13 @@
 use std::{collections::BTreeMap, error::Error, sync::Arc};
 
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_error::proxy_exception::{
+    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
+};
 
 use super::super::request_prep::errors::{PassThroughError, PrepareFailure};
 use super::super::request_prep::types::{FailureCause, FailureContext, PreparedRequest};
-use crate::guardrails::callback_caps::errors::{HttpException, ProxyException, ProxyHookError};
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 
 const MAXIMUM_TRACEBACK_LINES_TO_LOG: usize = 100;
 
@@ -87,30 +90,21 @@ pub(super) const fn is_guardrail_intervention(cause: &FailureCause) -> bool {
     }
 }
 
-// openai_error_type's fallback: the type a status code stands for when the error carries none
-pub(super) const fn openai_error_type_for(status: u16) -> &'static str {
-    match status {
-        401 => "authentication_error",
-        403 => "permission_error",
-        429 => "rate_limit_error",
-        below_500 if below_500 < 500 => "invalid_request_error",
-        _ => "internal_server_error",
-    }
-}
-
 // openai_error_type, openai_error_param and error_status_code over the status the failure carries
 pub(super) fn mapped_proxy_exception(
     message: &str,
     status: u16,
     headers: BTreeMap<String, String>,
-) -> ProxyException {
-    ProxyException {
+) -> Box<ProxyException> {
+    Box::new(ProxyException::new(ProxyExceptionInit {
         message: message.to_owned(),
         error_type: openai_error_type_for(status).to_owned(),
         param: None,
-        code: status.to_string(),
+        code: ExceptionCode::Status(i64::from(status)),
         headers,
-    }
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    }))
 }
 
 // the failure hook port takes the merged exception; the pass-through hooks take the typed cause

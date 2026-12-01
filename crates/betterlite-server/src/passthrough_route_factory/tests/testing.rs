@@ -7,6 +7,7 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
@@ -17,7 +18,6 @@ use super::ports::{
     CustomHeaderCall, EnrichCall, PassThroughRelay, RouterFacts, SseOpener,
 };
 use crate::first_byte_sse::ProducedResponse;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_lifecycle::handler::{PassThroughReply, ReplyBody};
 use crate::pass_through_lifecycle::request_prep::types::{IncomingRequest, PassThroughArgs};
 
@@ -73,7 +73,7 @@ impl Scripted {
 
 #[async_trait]
 impl CompletionRuntime for Scripted {
-    async fn add_litellm_data(&self, call: EnrichCall<'_>) -> Result<JsonMap, ProxyException> {
+    async fn add_litellm_data(&self, call: EnrichCall<'_>) -> Result<JsonMap, Box<ProxyException>> {
         let mut data = call.data;
         data.insert("scripted_enrichment".to_owned(), JsonValue::Bool(true));
         self.state().enriched_calls.push((
@@ -88,13 +88,13 @@ impl CompletionRuntime for Scripted {
         _key: &UserAPIKeyAuth,
         mut data: JsonMap,
         call_type: &str,
-    ) -> Result<JsonMap, ProxyException> {
+    ) -> Result<JsonMap, Box<ProxyException>> {
         self.state()
             .pre_call_calls
             .push((call_type.to_owned(), data.clone()));
         let pre_call_failure = self.state().pre_call_failure.clone();
         if let Some(failure) = pre_call_failure {
-            return Err(failure);
+            return Err(Box::new(failure));
         }
         data.insert(
             "scripted_pre_call".to_owned(),
@@ -131,16 +131,16 @@ impl CompletionRuntime for Scripted {
     async fn adapter_completion(
         &self,
         call: AdapterCall<'_>,
-    ) -> Result<AdapterAnswer, ProxyException> {
+    ) -> Result<AdapterAnswer, Box<ProxyException>> {
         let mut state = self.state();
         state.adapter_called.push((call.route, call.data.clone()));
         if let Some(failure) = state.failure.clone() {
-            return Err(failure);
+            return Err(Box::new(failure));
         }
         Ok(state.answer.clone())
     }
 
-    fn custom_headers(&self, call: CustomHeaderCall<'_>) -> Result<HeaderMap, ProxyException> {
+    fn custom_headers(&self, call: CustomHeaderCall<'_>) -> Result<HeaderMap, Box<ProxyException>> {
         let mut state = self.state();
         state.header_calls.push(HeaderCallRecord {
             model_id: call.model_id.map(str::to_owned),
@@ -177,9 +177,9 @@ impl Adapters for Scripted {
 impl SseOpener for Scripted {
     async fn open(
         &self,
-        produced: BoxFuture<'static, Result<ProducedResponse, ProxyException>>,
+        produced: BoxFuture<'static, Result<ProducedResponse, Box<ProxyException>>>,
         ping_interval_seconds: Option<PingSetting>,
-    ) -> Result<Response, ProxyException> {
+    ) -> Result<Response, Box<ProxyException>> {
         self.state().pings.push(ping_interval_seconds);
         match produced.await? {
             ProducedResponse::Plain(response) => Ok(response),
@@ -200,11 +200,11 @@ impl PassThroughRelay for Scripted {
         args: &PassThroughArgs,
         req: &IncomingRequest,
         _auth: &UserAPIKeyAuth,
-    ) -> Result<PassThroughReply, ProxyException> {
+    ) -> Result<PassThroughReply, Box<ProxyException>> {
         let mut state = self.state();
         state.relayed.push((args.clone(), req.clone()));
         if let Some(failure) = state.relay_failure.clone() {
-            return Err(failure);
+            return Err(Box::new(failure));
         }
         Ok(state.reply.take().unwrap_or_else(empty_reply))
     }
