@@ -524,6 +524,19 @@ fn assert_bridged_stream(raw: &str) {
     assert!(raw.ends_with("data: [DONE]\n\n"), "{raw:?}");
 }
 
+// The adapter dumps its Messages body with Python's json.dumps spacing, so the stream flag is read back as JSON.
+#[derive(serde::Deserialize)]
+struct SentStream {
+    stream: Option<bool>,
+}
+
+fn assert_bridged_request(sent: &str) {
+    assert!(sent.starts_with("POST /v1/messages"), "{sent}");
+    let body = sent.split_once("\r\n\r\n").expect("the request body").1;
+    let parsed: SentStream = serde_json::from_str(body).expect("the sent Messages request");
+    assert_eq!(parsed.stream, Some(true));
+}
+
 // Only the bridged path hands the adapter its runtime, so an Anthropic completion stream must take it and end with [DONE].
 #[tokio::test]
 async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route() {
@@ -541,8 +554,7 @@ async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route
     let (sent, answered) = tokio::join!(serve_bridged_events(listener), app.oneshot(request));
     let response = answered.unwrap();
     assert_bridged_response(&response);
-    assert!(sent.starts_with("POST /v1/messages"), "{sent}");
-    assert!(sent.contains(r#""stream":true"#), "{sent}");
+    assert_bridged_request(&sent);
     let raw = String::from_utf8(
         to_bytes(response.into_body(), usize::MAX)
             .await
