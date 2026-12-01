@@ -72,8 +72,7 @@ where
     }
     let condition = fields
         .and_then(|object| object.get("condition"))
-        .and_then(object_fields)
-        .filter(|object| !object.is_empty());
+        .and_then(object_fields);
     if let Some(model) = condition
         .and_then(|object| object.get("model"))
         .and_then(model_text)
