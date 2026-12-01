@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -266,6 +266,21 @@ async fn send_maps_a_4xx_reply_to_its_class() {
     assert_eq!(failure.provider.as_deref(), Some("anthropic"));
     assert_eq!(failure.model.as_deref(), Some("claude-sonnet-4-5"));
     serving.finish().expect("the fixture reads the request");
+}
+
+// A connection nothing answers is the synthesized 500 LiteLLM's post helper raises.
+#[tokio::test]
+async fn send_maps_a_refused_connection_to_internal_server_error() {
+    let address = {
+        let probe = TcpListener::bind("127.0.0.1:0").expect("a free port");
+        probe.local_addr().expect("the address")
+    };
+    let host = host(&format!("http://{address}"));
+    let Err(failure) = host.send(call(false)).await else {
+        panic!("a refused connection is a failure");
+    };
+    assert_eq!(failure.class, "InternalServerError");
+    assert_eq!(failure.status, Some(500));
 }
 
 // LiteLLM's post helper strips the thinking blocks and retries a 400 invalid thinking signature; the moved send keeps one attempt.
