@@ -752,6 +752,43 @@ fn lemonade_embedding(runtime: &Arc<SelfHostedRuntime>) {
     assert_eq!(operation, "embedding");
 }
 
+// The runtime's Debug names the struct and keeps the configured key out of it.
+#[test]
+fn runtime_debug_hides_its_settings() {
+    let runtime = server_runtime(LITELLM_KEY, &[]);
+    let text = format!("{runtime:?}");
+    assert!(text.starts_with("SelfHostedRuntime"), "{text}");
+    assert!(!text.contains("litellm-key"), "{text}");
+}
+
+// hosted_vllm embeddings keep the four names get_optional_params_embeddings advertises.
+#[test]
+fn embedding_requests_carry_the_advertised_optional_params() {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:8000/v1", Some("sk-emb"), Some(&runtime));
+    let request = EmbeddingRequest::parse(
+        br#"{"model":"emb","input":"hello","user":"u","dimensions":2,"encoding_format":"base64"}"#,
+    )
+    .expect("the embedding request");
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("emb"),
+        request,
+    }));
+    let prepared = Provider::SelfHosted(SelfHosted::HostedVllm)
+        .prepare(&operation, &built, &catalog())
+        .expect("the prepared embedding");
+    let body = body_of(&prepared);
+    assert_eq!(body.get("user"), Some(&Json::Text(String::from("u"))));
+    assert_eq!(
+        body.get("dimensions"),
+        Some(&Json::Number(Number::from(2_u32)))
+    );
+    assert_eq!(
+        body.get("encoding_format"),
+        Some(&Json::Text(String::from("base64")))
+    );
+}
+
 fn provider_error(error: &OperationError) -> (u16, String) {
     let OperationError::Provider { response } = error else {
         panic!("the arm raises a provider error, got {error}");
