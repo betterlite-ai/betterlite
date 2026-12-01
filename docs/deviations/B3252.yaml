@@ -1,0 +1,12 @@
+task: B3252
+deviations:
+  - what: The local records come from 18 embedded fragment files and not from a policy_templates_backup.json read at run time.
+    why: A binary has no source tree next to it. The fragments are the same records in the same order, and the helper cases compare the ids and the records with LiteLLM's file.
+    link: ""
+  - what: serde_json's preserve_order feature is enabled in betterlite-policy, and because Cargo unifies features across one build, every crate built with it now keeps JSON object keys in insertion order instead of the sorted order a BTreeMap gives. This supersedes the sorted-order notes in docs/deviations/B10058.yaml and docs/deviations/B4584.yaml.
+    why: The local template records must keep the key order of LiteLLM's backup file, so a record returned by local_templates matches the file a client reads from LiteLLM. Switching the feature on changes key order in JSON that other crates emit, and JSON objects carry no order a client may rely on.
+    link: ""
+  - what: The definitions builder leaves a guardrail definition untouched when its guardrail_name is one of the 11 competitor names but the definition has no litellm_params object. LiteLLM indexes litellm_params without checking and raises.
+    why: The local templates always carry litellm_params on those definitions, so a working setup never reaches the difference. Raising would turn a template that list_policies can still load into a 500 on enrich.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L1018-L1023
+kept_bugs: []
