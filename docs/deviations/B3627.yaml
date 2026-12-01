@@ -1,0 +1,30 @@
+task: B3627
+deviations:
+  - what: The GigaChat direct route fetches the access token before it reads the streaming flag, so a token failure answers 500 even when the body read would fail first.
+    why: The task fixes the order, every request asks the token provider, and the token header is needed before the relay either way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3879-L3884
+  - what: The GigaChat router branch adds Content-Type text/event-stream; charset=utf-8 when the request body's stream value is truthy and the processed response has no Content-Type, where LiteLLM adds it when the processor returns a StreamingResponse.
+    why: B7324's PassthroughProcessor returns one Response type with no streaming mark, so the request's stream flag is the only signal the route has.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L4018-L4021
+  - what: The GigaChat router record has no client key; LiteLLM puts an async httpx client under client before it hands the record to the common processor.
+    why: B7324's PassthroughProcessor takes no client and builds the clients it needs, so the record the route passes carries only the request fields.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3987
+  - what: A Watsonx POST whose JSON body is not an object is not streaming; LiteLLM calls .get on the parsed value, which raises AttributeError for a list or scalar and answers a plain-text 500.
+    why: A list or scalar is a valid JSON body that carries no stream field, so a 500 for it is a bug no working setup relies on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L4081-L4085
+  - what: The vllm and GigaChat routes answer 400 for an invalid JSON body and for an unsupported POST content type; LiteLLM's get_request_body raises JSONDecodeError or ValueError and FastAPI answers a plain-text 500.
+    why: betterlite has one body decoder and a 400 tells the client what is wrong, the same choice B3618's deviations record for the generic provider route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L515-L527
+  - what: The Watsonx route answers B1100's 400 for an invalid JSON body; LiteLLM calls request.json() and lets the JSONDecodeError escape as a plain-text 500.
+    why: betterlite has one body decoder, and a 400 names the field the client got wrong.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L4081
+  - what: A provider error raised before the relay starts (a GigaChat token failure, Watsonx's missing-URL 401, or an IAM failure) answers 500 with a JSON detail whose only key is error and whose value is the message.
+    why: LiteLLM lets the exception escape the route and the framework answers a plain-text 500; betterlite keeps the status and gives the message in the proxy's normal error shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3884
+  - what: A router 4xx or 5xx on the vllm router branch is relayed with the upstream status and body through B3618's relay_upstream_response.
+    why: LiteLLM does not catch the router's HTTP status error on this branch, so the client sees a plain 500; relaying matches B3618's router relay and loses nothing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L503-L539
+  - what: The vllm, GigaChat and Watsonx routes carry their own body readers, header copy and content-type predicates in passthrough_vgw_routes/body.rs and passthrough_vgw_routes/request.rs instead of calling B3618's request_json_body, read_form_body, form_body_value, request_headers, content_type and is_json_content_type.
+    why: those B3618 items are pub(super) to passthrough_route_helpers (body.rs lines 30 and 59, request_facts.rs line 37, streaming.rs lines 33, 38 and 48) and the restored_body, body_input, buffer_error and form_value helpers behind them are private (body.rs lines 74, 84, 99 and streaming.rs line 57), so naming them from the sibling passthrough_vgw_routes module needs them widened to pub(crate); every changed path outside the task's scope.paths, which at .development/tasks/B3627-passthrough-vllm-gigachat-watsonx.yaml lines 40-46 lists only crates/betterlite-server/src/passthrough_vgw_routes* and the b3627 oracle paths, is reported by the scope check at .development/gate/src/builtins/scope.rs lines 24-31, so the widening is refused and the copies stand; they keep B3618's decoding, limits, header lowering and truthiness so both callers accept and reject the same bodies.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L515-L527
+kept_bugs: []

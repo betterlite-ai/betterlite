@@ -102,9 +102,7 @@ fn master_context(master_key: &SecretString) -> AuthContext {
     let input = StageInput::MasterKey(Some(master_key.clone()));
     match dispatch(AuthBackend::MasterKey, &input, master_key) {
         Ok(context) => context,
-        Err(StageFailure::Authentication(_)) => {
-            panic!("the master key stage authenticates")
-        }
+        Err(StageFailure::Authentication(_)) => panic!("the master key stage authenticates"),
         Err(
             StageFailure::ModelAccess(_)
             | StageFailure::EntityModelAccess(_)
@@ -136,7 +134,8 @@ fn master_context(master_key: &SecretString) -> AuthContext {
             | StageFailure::JwtDbTeams(_)
             | StageFailure::OauthTokens(_)
             | StageFailure::AuthCommonChecks(_)
-            | StageFailure::KeyContext(_),
+            | StageFailure::KeyContext(_)
+            | StageFailure::BudgetAdmissionHandoff(_),
         ) => panic!("the master key stage runs no other auth check"),
     }
 }
