@@ -52,7 +52,7 @@ pub(crate) struct ExecutorFake {
 
 impl ExecutorFake {
     // create and retrieve record the same call and answer from the same reply
-    async fn answered(
+    fn answered(
         &self,
         operation: &str,
         data: &JsonMap,
@@ -79,7 +79,7 @@ impl ResolvedModelExecutor for ExecutorFake {
         data: &JsonMap,
         unified_id: &str,
     ) -> Result<Option<TuningJob>, TuningError> {
-        self.answered("create", data, unified_id).await
+        self.answered("create", data, unified_id)
     }
 
     async fn retrieve(
@@ -87,7 +87,7 @@ impl ResolvedModelExecutor for ExecutorFake {
         data: &JsonMap,
         unified_id: &str,
     ) -> Result<Option<TuningJob>, TuningError> {
-        self.answered("retrieve", data, unified_id).await
+        self.answered("retrieve", data, unified_id)
     }
 
     async fn list(

@@ -70,8 +70,8 @@ pub(crate) struct Call {
     pub(crate) sdk_error: Option<ErrorSpec>,
     #[serde(default)]
     pub(crate) router: RouterReply,
-    #[serde(default)]
-    pub(crate) call_id: Option<String>,
+    #[serde(default, rename = "call_id")]
+    pub(crate) id: Option<String>,
     #[serde(default)]
     pub(crate) hook: HookReply,
     #[serde(default)]

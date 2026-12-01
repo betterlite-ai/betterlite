@@ -59,7 +59,7 @@ pub(super) fn job_reply(
 ) -> Result<Option<TuningJob>, TuningError> {
     match reply {
         SdkReply::Job => Ok(Some(
-            default_job("ft_a", "m1").map_err(|error| helper_failure(*error))?,
+            default_job("ft_a", "m1").map_err(|failure| helper_failure(*failure))?,
         )),
         SdkReply::None => Ok(None),
         SdkReply::Error => Err(raised(error)),
@@ -71,16 +71,16 @@ pub(super) fn page_reply(
     reply: SdkReply,
     error: &ErrorSpec,
 ) -> Result<Option<TuningPage>, TuningError> {
-    if let SdkReply::Error = reply {
+    if matches!(reply, SdkReply::Error) {
         return Err(raised(error));
     }
-    if let SdkReply::Job = reply {
+    if matches!(reply, SdkReply::Job) {
         return Err(misuse("job", "list"));
     }
-    if let SdkReply::None = reply {
+    if matches!(reply, SdkReply::None) {
         return Ok(None);
     }
-    let page = default_page().map_err(|error| helper_failure(*error))?;
+    let page = default_page().map_err(|failure| helper_failure(*failure))?;
     Ok(Some(page))
 }
 
@@ -107,8 +107,8 @@ pub(super) fn create_record(call: &CreateFineTuningJobCall) -> Value {
 // the provider and the read params both read calls carry beside their own fields
 fn read_fields(provider: Option<&ReadProvider>, params: &FineTuningReadParams) -> JsonMap {
     let mut fields = JsonMap::new();
-    let provider = provider.map_or(Value::Null, |provider| Value::String(provider.0.clone()));
-    fields.insert(String::from("custom_llm_provider"), provider);
+    let provider_value = provider.map_or(Value::Null, |name| Value::String(name.0.clone()));
+    fields.insert(String::from("custom_llm_provider"), provider_value);
     fields.insert(String::from("api_base"), json!(params.api_base));
     fields.insert(
         String::from("api_key"),

@@ -187,6 +187,12 @@ fn assert_created(reply: &Reply, sdk: &Sdk, hooks: &Hooks, call_id: &str) {
     assert_eq!(header(reply, "x-litellm-model-id"), "m1");
     assert_eq!(header(reply, "x-litellm-cache-key"), "cache-1");
     assert_eq!(header(reply, "x-litellm-version"), super::support::VERSION);
+    assert_sdk_created(sdk);
+    assert_eq!(hooks.statuses(), vec![call_id]);
+    assert_eq!(hooks.successes().len(), 1);
+}
+
+fn assert_sdk_created(sdk: &Sdk) {
     let records = sdk.create_calls();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].model, "gpt-4o-mini");
@@ -195,8 +201,6 @@ fn assert_created(reply: &Reply, sdk: &Sdk, hooks: &Hooks, call_id: &str) {
     assert_eq!(records[0].api_base.as_deref(), Some("https://openai.mock"));
     assert_eq!(records[0].api_key.as_deref(), Some("sk-oa"));
     assert!(records[0].is_async);
-    assert_eq!(hooks.statuses(), vec![call_id]);
-    assert_eq!(hooks.successes().len(), 1);
 }
 
 async fn assert_validation_cases() {

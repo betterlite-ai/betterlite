@@ -127,7 +127,7 @@ fn tuning_state(
     .map_err(|error| failure(error.to_string()))?;
     Ok(TuningState {
         pre_call: Arc::new(PreCallFake {
-            call_id: call.call_id.clone(),
+            call_id: call.id.clone(),
         }),
         sdk: sdk_handle,
         resolved,
