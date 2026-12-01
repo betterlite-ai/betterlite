@@ -84,12 +84,12 @@ where
     match serde_json::from_slice::<Body>(bytes) {
         Ok(body) => Ok(body),
         Err(error) => Err(PolicyVersionRequestError {
-            issue: decode_issue(error, field),
+            issue: decode_issue(&error, field),
         }),
     }
 }
 
-fn decode_issue(error: serde_json::Error, field: &'static str) -> Issue {
+fn decode_issue(error: &serde_json::Error, field: &'static str) -> Issue {
     match error.classify() {
         Category::Data => Issue {
             kind: "string_type",

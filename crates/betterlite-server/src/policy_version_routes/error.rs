@@ -72,7 +72,7 @@ pub(super) fn caller_user(caller: &AuthContext) -> Option<String> {
 }
 
 // Each operation only builds its own variants, so one table matches every route's status mapping
-pub(super) fn failure_status<Failure>(error: &PolicyVersionError<Failure>) -> StatusCode
+pub(super) const fn failure_status<Failure>(error: &PolicyVersionError<Failure>) -> StatusCode
 where
     Failure: Error + Send + Sync + 'static,
 {

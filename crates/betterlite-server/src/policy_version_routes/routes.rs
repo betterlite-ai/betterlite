@@ -17,7 +17,7 @@ pub struct PolicyVersionRoutesState<Client> {
 impl<Client> PolicyVersionRoutesState<Client> {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B8669 composes the router and builds its state through this constructor
-    pub fn new(versions: Option<PolicyVersions<Client>>) -> Self {
+    pub const fn new(versions: Option<PolicyVersions<Client>>) -> Self {
         Self { versions }
     }
 }
