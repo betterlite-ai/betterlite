@@ -25,9 +25,8 @@ pub struct ErrorRequest<'request> {
 
 impl ErrorRequest<'_> {
     pub(super) fn content_type(&self) -> Option<&str> {
-        self.headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
+        let value = self.headers.get(header::CONTENT_TYPE)?;
+        value.to_str().ok()
     }
 }
 

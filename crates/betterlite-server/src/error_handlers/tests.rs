@@ -134,7 +134,8 @@ async fn response_parts(response: Response) -> (StatusCode, HeaderMap, String) {
 }
 
 fn header_value<'headers>(headers: &'headers HeaderMap, name: &str) -> Option<&'headers str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
+    let value = headers.get(name)?;
+    value.to_str().ok()
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq)]
@@ -887,7 +888,7 @@ async fn unhandled_error_response_answers_the_otlp_request() {
 }
 
 #[test]
-fn unhandled_error_response_logs_the_outage_and_the_stripped_exception_type() {
+fn unhandled_error_response_logs_the_stripped_exception_type() {
     let log = NamedTempFile::new().expect("the log file");
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
@@ -903,17 +904,10 @@ fn unhandled_error_response_logs_the_outage_and_the_stripped_exception_type() {
         message: "boom",
         cause: None,
     };
-    let database = database_error(ErrorType::Connect, "connection refused");
-    let outage = UnhandledFailure {
-        exception_type: "DBAPIError",
-        message: "wrapped",
-        cause: Some(&database),
-    };
 
-    let (plain, unavailable, reported) = with_default(subscriber, || {
+    let (plain, reported) = with_default(subscriber, || {
         (
             unhandled_error_response(request(&method, "/v1/models", &headers, &notices), &failure),
-            unhandled_error_response(request(&method, "/v1/models", &headers, &notices), &outage),
             unhandled_error_response(
                 request(&method, "/v1/models", &headers, &reporting),
                 &failure,
@@ -923,17 +917,42 @@ fn unhandled_error_response_logs_the_outage_and_the_stripped_exception_type() {
 
     assert_eq!(plain.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(reported.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(unavailable.status().as_u16(), SERVICE_UNAVAILABLE_STATUS);
     let text = fs::read_to_string(log.path()).expect("the log text");
     assert!(
         text.contains("Unhandled exception in request: RuntimeErrorsecond line"),
         "the log text: {text}"
     );
+    assert!(text.contains(NOTICE_PREFIX), "the log text: {text}");
+}
+
+#[test]
+fn unhandled_error_response_logs_the_outage_warning() {
+    let log = NamedTempFile::new().expect("the log file");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(Level::DEBUG)
+        .with_writer(Arc::new(log.reopen().expect("the log handle")))
+        .finish();
+    let notices = bug_report_notices(false);
+    let method = Method::POST;
+    let headers = HeaderMap::new();
+    let database = database_error(ErrorType::Connect, "connection refused");
+    let outage = UnhandledFailure {
+        exception_type: "DBAPIError",
+        message: "wrapped",
+        cause: Some(&database),
+    };
+
+    let response = with_default(subscriber, || {
+        unhandled_error_response(request(&method, "/v1/models", &headers, &notices), &outage)
+    });
+
+    assert_eq!(response.status().as_u16(), SERVICE_UNAVAILABLE_STATUS);
+    let text = fs::read_to_string(log.path()).expect("the log text");
     assert!(
         text.contains("Database unavailable during request: DBAPIError"),
         "the log text: {text}"
     );
-    assert!(text.contains(NOTICE_PREFIX), "the log text: {text}");
 }
 
 #[test]

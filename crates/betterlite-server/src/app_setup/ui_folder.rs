@@ -85,6 +85,7 @@ pub fn select_ui_folder(env: &BTreeMap<String, String>, packaged: &Path) -> Path
     chosen
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum UiFolderRole {
     Packaged,
     Selected,
@@ -186,8 +187,8 @@ pub(super) fn try_populate_ui_folder(source: &Path, target: &Path) -> Result<(),
 // shutil.copytree(source, target, dirs_exist_ok=True), which follows symlinks
 fn copy_folder(source: &Path, target: &Path) -> io::Result<()> {
     fs::create_dir_all(target)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
+    for scanned in fs::read_dir(source)? {
+        let entry = scanned?;
         let path = entry.path();
         let destination = target.join(entry.file_name());
         if path.is_dir() {

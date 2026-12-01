@@ -71,6 +71,11 @@ pub fn unhandled_error_response(
         STATUS_SERVER_ERROR,
         Some(&span_facts),
     );
+    internal_error_response(&request)
+}
+
+// the OTLP answer for an OTLP request, otherwise the 500 envelope
+fn internal_error_response(request: &ErrorRequest<'_>) -> Response {
     if let Some(response) = otlp_error_response(
         request.method.as_str(),
         request.path,

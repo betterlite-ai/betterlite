@@ -72,9 +72,8 @@ fn restructure_directory(ui_root: &Path, current: &Path) -> Result<(), AppSetupE
     if skipped_directory(ui_root, current) {
         return Ok(());
     }
-    let entries = match fs::read_dir(current) {
-        Ok(entries) => entries,
-        Err(_) => return Ok(()),
+    let Ok(entries) = fs::read_dir(current) else {
+        return Ok(());
     };
     let mut directories: Vec<PathBuf> = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
@@ -149,9 +148,8 @@ pub(super) fn rewrite_root_path_with(ui_path: &Path, server_root_path: &str, acc
 }
 
 fn rewrite_folder(root: &Path, server_root_path: &str) {
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
     };
     for entry in entries.flatten() {
         let path = entry.path();

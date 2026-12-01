@@ -48,10 +48,10 @@ pub fn cors_config(origins_env: Option<&str>, credentials_env: Option<&str>) -> 
             .collect(),
         _ => vec![WILDCARD.to_owned()],
     };
-    let allow_credentials = match credentials_env {
-        Some(raw) => raw.trim().to_lowercase() == "true",
-        None => !origins.iter().any(|origin| origin == WILDCARD),
-    };
+    let allow_credentials = credentials_env.map_or_else(
+        || !origins.iter().any(|origin| origin == WILDCARD),
+        |raw| raw.trim().to_lowercase() == "true",
+    );
     CorsConfig {
         origins,
         allow_credentials,
@@ -59,7 +59,6 @@ pub fn cors_config(origins_env: Option<&str>, credentials_env: Option<&str>) -> 
 }
 
 // litellm.proxy.proxy_server CORSMiddleware(allow_origins=.., allow_credentials=.., allow_methods=["*"], allow_headers=["*"], expose_headers=LITELLM_UI_ALLOW_HEADERS)
-#[must_use]
 pub fn cors_layer(config: &CorsConfig) -> CorsLayer {
     let wildcard = config.origins.iter().any(|origin| origin == WILDCARD);
     let allow_origin = if wildcard {
