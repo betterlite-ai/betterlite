@@ -102,7 +102,8 @@ fn oobabooga_chat_reply(
             prompt_tokens: reply.usage.prompt_tokens,
             completion_tokens: reply.usage.completion_tokens,
             total_tokens: reply.usage.total_tokens,
-            ..ChatUsage::default()
+            prompt_tokens_details: None,
+            completion_tokens_details: None,
         },
         system_fingerprint: None,
         service_tier: None,

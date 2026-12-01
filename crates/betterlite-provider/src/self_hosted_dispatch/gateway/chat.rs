@@ -72,7 +72,8 @@ pub(super) fn prepare(
     let litellm_params = Object::new();
     let context = DispatchContext {
         acompletion: true,
-        api_base: deployment_base(prepare.deployment),
+        // the adapter reads only the Deployment's own value; an empty base is None
+        api_base: Some(prepare.deployment.api_base.as_str()).filter(|base| !base.is_empty()),
         api_key: prepare.deployment.api_key.as_ref(),
         custom_llm_provider: member.slug(),
         headers: None,
@@ -90,7 +91,8 @@ pub(super) fn prepare(
     let prepared = PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
-            url: parse_url(url)?,
+            url: Url::parse(&url)
+                .map_err(|source| failure(format!("the {url} is not a URL: {source}")))?,
             headers,
             body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
             deadline: prepare.deployment.timeout,
@@ -104,11 +106,6 @@ pub(super) fn prepare(
     } else {
         PreparedRequest::Chat(Box::new(prepared))
     })
-}
-
-// The adapter reads only the Deployment's own value; an empty base is None.
-fn deployment_base(deployment: &Deployment) -> Option<&str> {
-    Some(deployment.api_base.as_str()).filter(|base| !base.is_empty())
 }
 
 impl ChatPrepare<'_> {
@@ -267,8 +264,4 @@ impl ChatCompletionHandler for Capture {
     fn complete(&self, call: &CompletionCall) -> Result<CompletionCall, HandlerError> {
         Ok(call.clone())
     }
-}
-
-fn parse_url(text: String) -> Result<Url, OperationError> {
-    Url::parse(&text).map_err(|source| failure(format!("the {text} is not a URL: {source}")))
 }
