@@ -1,0 +1,55 @@
+# An end user the database knows resolves and is kept on the auth object, and the request reaches
+# the provider on both proxies. An already assigned end_user_id skips the fallback entirely, which
+# auth_admission::tests::existing_end_user_skips and central_auth_checks::tests::reuse_end_user_id
+# prove, along with the key-budget-id stamping reuse_end_user_id checks.
+name: auth-admission-end-user-existing-retained
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    validate_end_user_id_in_db: true
+  model_list:
+    - model_name: retained-end-user-model
+      litellm_params:
+        model: openai/retained-end-user-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-admission-retained-end-user
+  body:
+    model: retained-end-user-model
+    messages:
+      - {role: user, content: Say hello.}
+    user: known-user
+    stream: false
+database:
+  seed:
+    users: [{user_id: known-user}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-admission-retained-end-user}
+    body:
+      id: chatcmpl-admission-retained-end-user
+      object: chat.completion
+      created: 1700000023
+      model: gpt-admission-retained-end-user-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
