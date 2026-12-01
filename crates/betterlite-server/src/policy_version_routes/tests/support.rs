@@ -18,7 +18,7 @@ use betterlite_db::policy_versions::fixtures::database::TestPolicyTables;
 use betterlite_db::policy_versions::fixtures::rows::{SEED_NOW, SEED_START};
 use betterlite_policy::records::JsonObject;
 use betterlite_policy::registry::PolicyRegistry;
-use betterlite_policy::row_adapter::{PolicyTable as _, PolicyTableSource};
+use betterlite_policy::row_adapter::{PolicyTable as _, PolicyTableSource as _};
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{DateTime, Utc};
 use clap::Parser;

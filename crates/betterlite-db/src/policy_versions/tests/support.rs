@@ -6,7 +6,7 @@ use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::records::JsonObject;
 use betterlite_policy::registry::{PolicyRegistry, PolicySource};
 use betterlite_policy::row_adapter::{
-    PolicyClause, PolicyOrder, PolicyRow, PolicySort, PolicyTable as _, PolicyTableSource,
+    PolicyClause, PolicyOrder, PolicyRow, PolicySort, PolicyTable as _, PolicyTableSource as _,
 };
 use betterlite_policy::values::{Policy, PolicyGuardrails};
 use betterlite_postgres_fixture::connection::PostgresFixture;
