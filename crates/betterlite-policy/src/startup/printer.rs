@@ -48,18 +48,18 @@ where
 {
     let fields = object_fields(policy);
     let inherit = fields
-        .and_then(|fields| text_field(fields, "inherit"))
+        .and_then(|object| text_field(object, "inherit"))
         .filter(|parent| !parent.is_empty());
     let suffix = inherit.map_or_else(String::new, |parent| format!(" (inherits: {parent})"));
     writeln!(out, "{BLUE}  - {policy_name}{suffix}{RESET}")?;
     let description = fields
-        .and_then(|fields| text_field(fields, "description"))
+        .and_then(|object| text_field(object, "description"))
         .filter(|text| !text.is_empty());
-    if let Some(description) = description {
-        writeln!(out, "      description: {description}")?;
+    if let Some(text) = description {
+        writeln!(out, "      description: {text}")?;
     }
     if let Some(guardrails) = fields
-        .and_then(|fields| fields.get("guardrails"))
+        .and_then(|object| object.get("guardrails"))
         .and_then(object_fields)
     {
         for (label, name) in [("guardrails.add", "add"), ("guardrails.remove", "remove")] {
@@ -71,11 +71,11 @@ where
         }
     }
     let condition = fields
-        .and_then(|fields| fields.get("condition"))
+        .and_then(|object| object.get("condition"))
         .and_then(object_fields)
-        .filter(|condition| !condition.is_empty());
+        .filter(|object| !object.is_empty());
     if let Some(model) = condition
-        .and_then(|condition| condition.get("model"))
+        .and_then(|object| object.get("model"))
         .and_then(model_text)
     {
         writeln!(out, "      condition.model: {model}")?;
@@ -95,15 +95,15 @@ where
     for attachment in attachments {
         let fields = object_fields(attachment);
         let policy = fields
-            .and_then(|fields| text_field(fields, "policy"))
+            .and_then(|object| text_field(object, "policy"))
             .unwrap_or(UNKNOWN_POLICY);
         let mut parts = Vec::new();
-        if fields.and_then(|fields| text_field(fields, "scope")) == Some("*") {
+        if fields.and_then(|object| text_field(object, "scope")) == Some("*") {
             parts.push("scope=* (global)".to_owned());
         }
         for name in ["teams", "keys", "models"] {
             if let Some(items) = fields
-                .and_then(|fields| fields.get(name))
+                .and_then(|object| object.get(name))
                 .and_then(string_array)
                 .filter(|items| !items.is_empty())
             {
@@ -120,7 +120,7 @@ where
     Ok(())
 }
 
-fn object_fields(value: &JsonValue) -> Option<&JsonObject> {
+const fn object_fields(value: &JsonValue) -> Option<&JsonObject> {
     match value {
         JsonValue::Object(fields) => Some(fields),
         JsonValue::Null
@@ -156,7 +156,7 @@ fn string_array(value: &JsonValue) -> Option<Vec<&str>> {
     }
 }
 
-fn string_item(value: &JsonValue) -> Option<&str> {
+const fn string_item(value: &JsonValue) -> Option<&str> {
     match value {
         JsonValue::String(text) => Some(text),
         JsonValue::Null

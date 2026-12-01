@@ -191,10 +191,10 @@ fn init_skips_attachments_when_the_list_is_absent_or_empty() {
     assert!(result.valid);
     assert!(!startup.attachments.lock().unwrap().initialized);
     let empty = startup(&[]);
-    let result = empty
+    let empty_result = empty
         .init_policies(&config, Some(&[]), options(false, true))
         .unwrap();
-    assert!(result.valid);
+    assert!(empty_result.valid);
     assert!(!empty.attachments.lock().unwrap().initialized);
 }
 

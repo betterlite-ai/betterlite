@@ -362,12 +362,12 @@ async fn validate_returns_the_result_with_and_without_a_database_handle() {
         None,
     );
     let application_without_database = routes(without);
-    let (status, _text) = send(
+    let (without_status, _without_text) = send(
         &application_without_database,
         post("/policy/validate", body),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(without_status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -631,10 +631,10 @@ async fn resolve_does_not_sync_without_force_sync() {
         Some(FakeDatabase),
         Some(port(&fake)),
     ));
-    let (first_status, _text) = send(&application, post("/policies/resolve", "{}")).await;
+    let (first_status, _first_text) = send(&application, post("/policies/resolve", "{}")).await;
     assert_eq!(first_status, StatusCode::OK);
     assert!(fake.calls().is_empty());
-    let (second_status, _text) =
+    let (second_status, _second_text) =
         send(&application, post("/policies/resolve?force_sync=0", "{}")).await;
     assert_eq!(second_status, StatusCode::OK);
     assert!(fake.calls().is_empty());
