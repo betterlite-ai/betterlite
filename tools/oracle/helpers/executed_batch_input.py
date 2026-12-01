@@ -7,12 +7,17 @@ from functools import partial
 from types import SimpleNamespace
 from typing import ClassVar, Final, Literal, Self, TypeAlias, TypedDict, assert_never, cast
 
-from litellm.proxy.auth.auth_utils import is_request_body_safe
+from litellm.proxy.auth.auth_utils import is_request_body_safe  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L477-L477
 from litellm.proxy.batches_endpoints import litellm_executed_batches as executed_batches
 from litellm.proxy.batches_endpoints.litellm_executed_batches import (
     BatchInputLine,
     BodyRejection,
     InvalidBatchInput,
+    _error_body,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L340-L344
+    _resolve_transition,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L381-L384
+    _status_code_of,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L335-L337
+    _StopWatch,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L393-L408
+    _upstream_of,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L228-L243
     batch_error,
     executed_batch_runner_lost,
     litellm_executed_provider_for,
@@ -20,11 +25,6 @@ from litellm.proxy.batches_endpoints.litellm_executed_batches import (
     parse_batch_input,
     resolve_litellm_executed_provider,
 )
-from litellm.proxy.batches_endpoints.litellm_executed_batches import _StopWatch  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L393-L408
-from litellm.proxy.batches_endpoints.litellm_executed_batches import _error_body  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L340-L344
-from litellm.proxy.batches_endpoints.litellm_executed_batches import _resolve_transition  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L381-L384
-from litellm.proxy.batches_endpoints.litellm_executed_batches import _status_code_of  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L335-L337
-from litellm.proxy.batches_endpoints.litellm_executed_batches import _upstream_of  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L228-L243
 from litellm.router import Router
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from typing_extensions import override
@@ -163,10 +163,12 @@ class Gate:
             self._settings["allow_client_side_credentials"] = True
 
     def __call__(self, body: Mapping[str, JsonValue]) -> str | None:
+        request_body: dict[str, JsonValue] = dict(body)
+        general_settings: dict[str, JsonValue] = dict(self._settings)
         try:
             is_request_body_safe(
-                request_body=dict(body),
-                general_settings=dict(self._settings),
+                request_body=request_body,
+                general_settings=general_settings,
                 llm_router=None,
                 model=self._model,
             )
@@ -184,7 +186,7 @@ class FrozenDatetime(datetime):
         return cls.fromtimestamp(cls.instant.timestamp(), tz)
 
 
-class RowFailure(Exception):
+class RowFailureError(Exception):
     def __init__(self, status_code: int | None, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -225,7 +227,7 @@ def parse_answer(call: ParseCall) -> JsonValue:
 async def stop_watch_answer(call: StopWatchCall, script: Script) -> JsonValue:
     script.statuses = list(call["statuses"])
     watch = _StopWatch(script.load, call["interval_seconds"])
-    stopped: list[bool] = []
+    stopped: list[JsonValue] = []
     for tick in call["ticks"]:
         time.monotonic = partial(float, tick)
         stopped.append(await watch.stopped())
@@ -273,7 +275,7 @@ async def answer(call: Call, script: Script) -> JsonValue:  # noqa: C901, PLR091
                 "code": exception.code,
             }
         case "row_error":
-            failure = RowFailure(call["status_code"], call["message"])
+            failure = RowFailureError(call["status_code"], call["message"])
             body = JSON.validate_python(_error_body(failure))
             return {"op": "row_error", "status_code": _status_code_of(failure), "body": body}
     assert_never(call)

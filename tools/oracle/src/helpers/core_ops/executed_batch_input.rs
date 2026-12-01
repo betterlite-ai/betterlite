@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::request_body_safety::{FormMetadataExtractor, ModelGrantLookup, ModelGrants};
@@ -26,8 +26,7 @@ use tokio::runtime::Builder;
 
 pub(crate) struct Op;
 
-// One executed-batch call plus the dependencies the case scripts: the resolved environment, the
-// Files API answers and the router's deployment credentials, consumed in order.
+// One executed-batch call plus the dependencies the case scripts, each consumed in order
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
@@ -53,7 +52,7 @@ enum Event {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct Output {
     result: ExecutedBatchInputResult,
     events: Vec<Event>,
@@ -110,13 +109,8 @@ async fn run_call(input: &Input) -> HelperResult {
         })
         .await
         .or_value_error()?;
-    let events = locked(&log).clone();
+    let events = log.lock().unwrap_or_else(PoisonError::into_inner).clone();
     serde_json::to_value(Output { result, events }).or_value_error()
-}
-
-fn locked<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
-    let guard = mutex.lock();
-    guard.unwrap_or_else(PoisonError::into_inner)
 }
 
 struct ScriptedSource {
@@ -132,11 +126,19 @@ impl CredentialSource for ScriptedSource {
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Self::Error> {
-        locked(&self.log).push(Event::Credentials {
-            model: model_id.to_owned(),
-            team_id: team_id.map(str::to_owned),
-        });
-        Ok(locked(&self.credentials).pop_front().flatten())
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Event::Credentials {
+                model: model_id.to_owned(),
+                team_id: team_id.map(str::to_owned),
+            });
+        Ok(self
+            .credentials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .flatten())
     }
 }
 
@@ -148,11 +150,18 @@ struct ScriptedProbe {
 #[async_trait]
 impl FilesApiProbe for ScriptedProbe {
     async fn lacks_files_api(&self, api_base: &str, api_key: Option<&str>) -> bool {
-        locked(&self.log).push(Event::Probe {
-            api_base: api_base.to_owned(),
-            api_key: api_key.map(str::to_owned),
-        });
-        locked(&self.answers).pop_front().unwrap_or(false)
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Event::Probe {
+                api_base: api_base.to_owned(),
+                api_key: api_key.map(str::to_owned),
+            });
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or(false)
     }
 }
 

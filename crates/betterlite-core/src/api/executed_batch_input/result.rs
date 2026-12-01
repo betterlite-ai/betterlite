@@ -4,7 +4,7 @@ use super::BatchInputLine;
 use super::row::RowErrorEnvelope;
 use super::transition::BatchStatus;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ExecutedBatchInputResult {
     Provider {
@@ -52,7 +52,7 @@ pub enum ExecutedBatchInputResult {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct UpstreamValue {
     pub api_base: String,
     pub api_key: Option<String>,

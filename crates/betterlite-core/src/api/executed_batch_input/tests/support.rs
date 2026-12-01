@@ -123,6 +123,13 @@ pub(super) struct Envelope {
     pub code: String,
 }
 
+pub(super) struct ParseInput<'text> {
+    pub content: &'text str,
+    pub endpoint: BatchEndpoint,
+    pub model: &'text str,
+    pub allow: bool,
+}
+
 pub(super) struct Fixture {
     catalog: Arc<ModelCatalog>,
     environment: BTreeMap<String, String>,
@@ -196,27 +203,23 @@ impl Fixture {
     }
 
     pub(super) fn provider(&self, credentials: &JsonObject) -> Option<String> {
-        let result = self
-            .call(ExecutedBatchInputCall::Provider {
-                credentials: credentials.clone(),
-            })
-            .expect("provider selection cannot fail");
-        let ExecutedBatchInputResult::Provider { provider } = result else {
-            panic!("the provider call answers its own tag");
-        };
-        provider
+        self.provider_decision(ExecutedBatchInputCall::Provider {
+            credentials: credentials.clone(),
+        })
     }
 
     pub(super) fn provider_for(&self, credentials: &JsonObject) -> Option<String> {
-        let result = self
-            .call(ExecutedBatchInputCall::ProviderFor {
-                credentials: credentials.clone(),
-            })
-            .expect("a provider decision cannot fail");
-        let ExecutedBatchInputResult::ProviderFor { provider } = result else {
-            panic!("the provider decision answers its own tag");
-        };
-        provider
+        self.provider_decision(ExecutedBatchInputCall::ProviderFor {
+            credentials: credentials.clone(),
+        })
+    }
+
+    fn provider_decision(&self, call: ExecutedBatchInputCall) -> Option<String> {
+        match self.call(call).expect("a provider decision cannot fail") {
+            ExecutedBatchInputResult::Provider { provider }
+            | ExecutedBatchInputResult::ProviderFor { provider } => provider,
+            _other => panic!("a provider call answers a provider decision"),
+        }
     }
 
     pub(super) fn upstream(
@@ -260,49 +263,29 @@ impl Fixture {
         match result {
             ExecutedBatchInputResult::Decoded { line } => Some(line),
             ExecutedBatchInputResult::DecodeRefused => None,
-            other => panic!("a decode call answers its own tag, got {other:?}"),
+            _other => panic!("a decode call answers its own tag"),
         }
     }
 
-    fn parse_content(
-        &self,
-        content: &str,
-        endpoint: BatchEndpoint,
-        model: &str,
-        allow: bool,
-    ) -> ExecutedBatchInputResult {
+    fn parse(&self, input: ParseInput<'_>) -> ExecutedBatchInputResult {
         self.call(ExecutedBatchInputCall::Parse {
-            content: content.to_owned(),
-            endpoint,
-            model: model.to_owned(),
-            allow_client_side_credentials: allow,
+            content: input.content.to_owned(),
+            endpoint: input.endpoint,
+            model: input.model.to_owned(),
+            allow_client_side_credentials: input.allow,
         })
         .expect("parsing cannot hit a byte limit here")
     }
 
-    pub(super) fn parse_invalid(
-        &self,
-        content: &str,
-        endpoint: BatchEndpoint,
-        model: &str,
-        allow: bool,
-    ) -> Option<usize> {
-        let result = self.parse_content(content, endpoint, model, allow);
-        let ExecutedBatchInputResult::ParseInvalid { line_number } = result else {
+    pub(super) fn parse_invalid(&self, input: ParseInput<'_>) -> Option<usize> {
+        let ExecutedBatchInputResult::ParseInvalid { line_number } = self.parse(input) else {
             panic!("the fixture content is invalid");
         };
         line_number
     }
 
-    pub(super) fn parse_lines(
-        &self,
-        content: &str,
-        endpoint: BatchEndpoint,
-        model: &str,
-        allow: bool,
-    ) -> Vec<BatchInputLine> {
-        let result = self.parse_content(content, endpoint, model, allow);
-        let ExecutedBatchInputResult::ParseLines { lines } = result else {
+    pub(super) fn parse_lines(&self, input: ParseInput<'_>) -> Vec<BatchInputLine> {
+        let ExecutedBatchInputResult::ParseLines { lines } = self.parse(input) else {
             panic!("the fixture content is valid");
         };
         lines

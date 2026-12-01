@@ -27,7 +27,7 @@ use super::row::{RowFailure, batch_error, proxy_exception_status, row_error};
 use super::transition::{BatchStatusLoader, StopWatch, resolve_transition, runner_lost};
 
 // The class name a scripted row failure reports; the runner supplies its own router error class instead
-const SCRIPTED_FAILURE_TYPE: &str = "RowFailure";
+const SCRIPTED_FAILURE_TYPE: &str = "RowFailureError";
 
 #[derive(Debug, Error)]
 pub enum ExecutedBatchInputError<SourceError>

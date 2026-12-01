@@ -14,7 +14,7 @@ use rstest::rstest;
 
 use crate::api::api_boundaries::ApiLimits;
 
-use self::support::{CHAT, CHAT_ROW, Fixture, body, row_json};
+use self::support::{CHAT, CHAT_ROW, Fixture, ParseInput, body, row_json};
 
 use super::BatchInputLine;
 use super::PostMethod;
@@ -87,7 +87,12 @@ fn unsupported_row_url() {
     );
     let fixture = Fixture::new(&[], None, &[], false);
     assert_eq!(
-        fixture.parse_invalid(&content, BatchEndpoint::ChatCompletions, "m", false),
+        fixture.parse_invalid(ParseInput {
+            content: &content,
+            endpoint: BatchEndpoint::ChatCompletions,
+            model: "m",
+            allow: false,
+        }),
         Some(4)
     );
     let parsed = parse_batch_input(
@@ -116,20 +121,20 @@ fn unsafe_row_body() {
         r#"{"model": "hosted_vllm/llama", "workspace_id": "ws-1"}"#,
     );
     assert_eq!(
-        fixture.parse_invalid(
-            &content,
-            BatchEndpoint::ChatCompletions,
-            "hosted_vllm/llama",
-            false
-        ),
+        fixture.parse_invalid(ParseInput {
+            content: &content,
+            endpoint: BatchEndpoint::ChatCompletions,
+            model: "hosted_vllm/llama",
+            allow: false,
+        }),
         Some(1)
     );
-    let lines = fixture.parse_lines(
-        &content,
-        BatchEndpoint::ChatCompletions,
-        "hosted_vllm/llama",
-        true,
-    );
+    let lines = fixture.parse_lines(ParseInput {
+        content: &content,
+        endpoint: BatchEndpoint::ChatCompletions,
+        model: "hosted_vllm/llama",
+        allow: true,
+    });
     assert_eq!(lines.len(), 1);
     assert_eq!(lines.first().map(|line| line.custom_id.as_str()), Some("a"));
 }
@@ -175,7 +180,7 @@ fn row_error_envelope() {
         RowErrorEnvelope {
             error: RowErrorDetail {
                 message: "row failed".to_owned(),
-                error_type: "RowFailure".to_owned(),
+                error_type: "RowFailureError".to_owned(),
                 param: None,
                 code: None,
             },
