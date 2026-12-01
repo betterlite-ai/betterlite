@@ -62,10 +62,6 @@ impl Kind {
 }
 
 impl Call {
-    pub(super) fn method(&self) -> &'static str {
-        self.route.method()
-    }
-
     // both aliases; create names the store, update and delete name the file too
     pub(super) fn uri(&self) -> String {
         let prefix = if self.alias { "/v1" } else { "" };

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 
 use self::support::{build, call, state_with};
 use crate::api::vector_file_routes::tests::support::{
@@ -48,56 +49,55 @@ fn detail_body(detail: &str) -> Json {
 }
 
 // both create aliases read the body, put the path store id on top and reach the provider unchanged
+#[rstest]
+#[case::v1("/v1/vector_stores/vs_a/files")]
+#[case::plain("/vector_stores/vs_a/files")]
 #[tokio::test]
-async fn attach_file_aliases() {
+async fn attach_file_aliases(#[case] uri: &str) {
     let processor = Arc::new(Processor::replying(FILE_REPLY));
     let state = build(Setup::plain(Arc::clone(&processor)));
     let caller = context("{}");
     let payload = r#"{"vector_store_id":"wrong","file_id":"file_a","attributes":{"tag":"x"},"chunking_strategy":{"type":"auto"}}"#;
     let provider_data = object(CREATE_DATA);
-    for uri in ["/v1/vector_stores/vs_a/files", "/vector_stores/vs_a/files"] {
-        let answer = call(&state, Some(&caller), "POST", uri, payload, &[]).await;
-        assert_eq!(answer.status, StatusCode::OK, "{uri}");
-        assert_eq!(answer.body, json(FILE_REPLY), "{uri}");
-        assert!(!answer.headers.contains_key("content-disposition"), "{uri}");
-        let recorded = processor.calls().last().unwrap().clone();
-        assert_eq!(recorded.data, provider_data, "{uri}");
-        assert_eq!(
-            recorded.route_type,
-            RouteType::VectorStoreFileCreate,
-            "{uri}"
-        );
-        assert_eq!(recorded.model, None, "{uri}");
-        assert_eq!(recorded.settings, settings(), "{uri}");
-    }
+    let answer = call(&state, Some(&caller), "POST", uri, payload, &[]).await;
+    assert_eq!(answer.status, StatusCode::OK, "{uri}");
+    assert_eq!(answer.body, json(FILE_REPLY), "{uri}");
+    assert!(!answer.headers.contains_key("content-disposition"), "{uri}");
+    let recorded = processor.calls().last().unwrap().clone();
+    assert_eq!(recorded.data, provider_data, "{uri}");
+    assert_eq!(
+        recorded.route_type,
+        RouteType::VectorStoreFileCreate,
+        "{uri}"
+    );
+    assert_eq!(recorded.model, None, "{uri}");
+    assert_eq!(recorded.settings, settings(), "{uri}");
     absent_and_null_file_ids_skip_the_requirement().await;
     create_overlays_access_store_after_routing().await;
 }
 
 // update takes both ids from the path; delete starts from the two path ids and never reads a body
+#[rstest]
+#[case::v1("/v1/vector_stores/vs_a/files/file_a")]
+#[case::plain("/vector_stores/vs_a/files/file_a")]
 #[tokio::test]
-async fn update_and_delete_path_ids() {
+async fn update_and_delete_path_ids(#[case] uri: &str) {
     let processor = Arc::new(Processor::replying(FILE_REPLY));
     let state = build(Setup::plain(Arc::clone(&processor)));
     let caller = context("{}");
     let payload = r#"{"file_id":"wrong","vector_store_id":"wrong","attributes":{"tag":"x"}}"#;
     let provider_data = object(UPDATE_DATA);
-    for uri in [
-        "/v1/vector_stores/vs_a/files/file_a",
-        "/vector_stores/vs_a/files/file_a",
-    ] {
-        let answer = call(&state, Some(&caller), "POST", uri, payload, &[]).await;
-        assert_eq!(answer.status, StatusCode::OK, "{uri}");
-        assert_eq!(answer.body, json(FILE_REPLY), "{uri}");
-        assert!(!answer.headers.contains_key("content-disposition"), "{uri}");
-        let recorded = processor.calls().last().unwrap().clone();
-        assert_eq!(recorded.data, provider_data, "{uri}");
-        assert_eq!(
-            recorded.route_type,
-            RouteType::VectorStoreFileUpdate,
-            "{uri}"
-        );
-    }
+    let answer = call(&state, Some(&caller), "POST", uri, payload, &[]).await;
+    assert_eq!(answer.status, StatusCode::OK, "{uri}");
+    assert_eq!(answer.body, json(FILE_REPLY), "{uri}");
+    assert!(!answer.headers.contains_key("content-disposition"), "{uri}");
+    let recorded = processor.calls().last().unwrap().clone();
+    assert_eq!(recorded.data, provider_data, "{uri}");
+    assert_eq!(
+        recorded.route_type,
+        RouteType::VectorStoreFileUpdate,
+        "{uri}"
+    );
     update_attributes_arrive_unchanged().await;
     delete_ignores_body_and_query().await;
 }

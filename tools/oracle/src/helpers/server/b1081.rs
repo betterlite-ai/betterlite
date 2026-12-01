@@ -120,7 +120,9 @@ fn processor_settings() -> ProcessorSettings {
 }
 
 fn request_for(call: &Call) -> Result<Request<Body>, Box<HelperError>> {
-    let mut builder = Request::builder().method(call.method()).uri(call.uri());
+    let mut builder = Request::builder()
+        .method(call.route.method())
+        .uri(call.uri());
     for (name, value) in &call.headers {
         builder = builder.header(name.as_str(), value.as_str());
     }

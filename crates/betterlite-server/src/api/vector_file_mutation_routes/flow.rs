@@ -150,7 +150,8 @@ async fn prepare<Catalog, Grants>(
             Ok(body) => body,
             Err(response) => return Err(Box::new(response)),
         };
-    let mut data = match object_from(&body) {
+    // the body's every key reaches the processor, nulls included
+    let mut data = match serde_json::to_value(&body).and_then(serde_json::from_value) {
         Ok(data) => data,
         Err(_error) => return Err(Box::new(internal_error())),
     };
@@ -162,11 +163,6 @@ async fn prepare<Catalog, Grants>(
         data.insert("file_id".to_owned(), Json::Text(request.file_id.to_owned()));
     }
     Ok((data, body))
-}
-
-// The body's every key reaches the processor, nulls included
-fn object_from(body: &RequestBody) -> Result<JsonObject, serde_json::Error> {
-    serde_json::to_value(body).and_then(serde_json::from_value)
 }
 
 fn path_data(vector_store_id: &str, file_id: &str) -> JsonObject {

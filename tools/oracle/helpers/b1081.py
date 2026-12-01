@@ -5,14 +5,15 @@ from typing import Final, Literal, Required, TypedDict
 import litellm
 from fastapi import Request
 from fastapi.testclient import TestClient
-from httpx import Response
 from litellm.vector_stores.vector_store_registry import VectorStoreRegistry
 from pydantic import JsonValue, TypeAdapter
 
 from b1076 import LIST_PATH, filtered_headers, with_query
 from b1076.adapter import PROCESSED, SCRIPT, FakePrisma, ProxyServer, caller_of
 from b1076.app import App
-from b1076.wire import JSON, PROXY_MODULE, Answer, Call as ReadCall, Caller as ReadCaller
+from b1076.wire import JSON, PROXY_MODULE, Answer
+from b1076.wire import Call as ReadCall
+from b1076.wire import Caller as ReadCaller
 
 OBJECT: Final = TypeAdapter(dict[str, JsonValue])
 
@@ -115,16 +116,14 @@ def client_for(call: Call) -> TestClient:
     return client
 
 
-def send(client: TestClient, call: Call) -> Response:
-    return client.request(
+def answer_for(call: Call) -> Answer:
+    install(call)
+    response = client_for(call).request(
         method_of(call["route"]),
         url_for(call),
         headers=dict(header_pairs(call.get("headers"))),
         json=call.get("body"),
     )
-
-
-def answered(response: Response) -> Answer:
     entry: Answer = {
         "status": response.status_code,
         "body": JSON.validate_json(response.content),
@@ -132,11 +131,6 @@ def answered(response: Response) -> Answer:
         "processed": list(PROCESSED),
     }
     return entry
-
-
-def answer_for(call: Call) -> Answer:
-    install(call)
-    return answered(send(client_for(call), call))
 
 
 def run(input_value: Input) -> JsonValue:
