@@ -311,12 +311,16 @@ async fn otlp_payload_is_bounded_at_the_limit() {
     );
 }
 
+#[rstest]
+#[case::metrics(METRICS_PATH)]
+#[case::logs(LOGS_PATH)]
+#[case::traces(TRACES_PATH)]
 #[tokio::test]
-async fn otlp_on_a_disabled_gateway_answers_not_enabled() {
+async fn otlp_on_a_disabled_gateway_answers_not_enabled(#[case] path: &str) {
     let reply = send(
         booted(DISABLED_CONFIG),
         "POST",
-        METRICS_PATH,
+        path,
         &[PROTOBUF, AUTHORIZATION],
         Some(OPAQUE_BODY.to_vec()),
     )
