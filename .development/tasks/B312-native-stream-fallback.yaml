@@ -1,9 +1,9 @@
 id: B312
 title: Responses and Messages stream fallback boundaries
-description: 'Adapt B311 commitment and B310 fallback ownership to B081 typed Messages events, using B370
+description: 'Adapt B311 commitment and B310 fallback ownership to the typed Messages stream events in betterlite-core (api::messages_agentic_stream and api::messages_chat_stream, done), using B370
   only for the shared native usage projection API. Forward allowed pings, distinguish gateway verdict
   errors, hold uncommitted content and transfer final usage to the surviving stream. Implement in the
-  server endpoint adapter and reuse B081 parsing; no provider resources cross authorized groups. Keep
+  server endpoint adapter and reuse betterlite-core''s Messages SSE parsing (api::messages_agentic_stream::events::parse_sse_events); no provider resources cross authorized groups. Keep
   the integration adapter in betterlite-server in this task module; consume predecessor public interfaces
   without editing their implementation crates. MAX_BUFFERED_PRE_CONTENT_ANTHROPIC_CHUNKS=200; reaching
   the limit commits the buffered stream as in the pin, rather than failing the request. Implement the
@@ -261,7 +261,7 @@ out_of_scope:
 - 'litellm/router.py: Licensing-only behavior is omitted under the accepted no-paid-tier decision; B343
   records the deviation: Router.auto_router_capability_violation (L9155-L9169).'
 pitfalls:
-- This task waits for B080 and B081; do not invent their future wire crate names.
+- Do not invent wire crate names for Responses or Messages types; use the ones already in betterlite-core.
 - Opaque provider resource identifiers must not be reissued to another provider.
 - Warnings preserve the pinned fallback path; an unavailable optional observation must not silently become
   a hard request error.
