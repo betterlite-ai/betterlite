@@ -149,6 +149,26 @@ fn distinct_custom_ids_keep_every_row() {
 }
 
 #[test]
+fn the_first_invalid_row_is_the_one_reported() {
+    let content = format!(
+        "{}\n{}",
+        row_json("a", "/v1/embeddings", r#"{"model":"m"}"#),
+        row_json("b", "/v1/completions", r#"{"model":"m"}"#),
+    );
+    let parsed = parse_batch_input(
+        content.as_bytes(),
+        BatchEndpoint::ChatCompletions,
+        &AcceptEveryBody,
+        &ApiLimits::default(),
+    )
+    .expect("the parser cannot hit a limit here");
+    let ParsedBatchInput::Invalid(invalid) = parsed else {
+        panic!("both rows name another endpoint");
+    };
+    assert_eq!(invalid.line_number, Some(1));
+}
+
+#[test]
 fn duplicate_custom_ids_are_refused() {
     let row = row_json("a", CHAT, r#"{"model":"m"}"#);
     let content = format!("{row}\n{row}");
