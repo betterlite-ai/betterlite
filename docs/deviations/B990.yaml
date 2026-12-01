@@ -28,6 +28,27 @@ deviations:
     link: >-
       https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2125-L2133
   - what: >-
+      A request with no credentials on these four routes answers 401 {"error": {"message": "the API key is not
+      valid", "type": "auth_error", "param": "None", "code": "401"}}, where LiteLLM answers the same envelope with
+      the message "Authentication Error, No api key passed in.".
+    why: >-
+      Status 401, type auth_error, param "None" and code "401" match; the message comes from betterlite's shared
+      unauth envelope (B003), which every dependency 401 uses, so this slice does not reword it for these routes.
+      gateway-auth-required and auth-missing assert the shared envelope, and the auth-missing oracle case ignores
+      /error/message.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L75-L80
+  - what: >-
+      betterlite's anthropic route table carries /claude_code_gateway/managed/settings and the three OTLP aliases,
+      which LiteLLM's LiteLLMRoutes.anthropic_routes leaves out; the table feeds both key route permissions and
+      betterlite's shared route-match gate, and an unrecognized path answers 404 there before routing, so those
+      four paths must appear in the table to reach the handlers mounted for them.
+    why: >-
+      LiteLLM relies on FastAPI routing to serve these four paths, and its permission table never needed them.
+      route-aliases proves each path reaches its handler through the booted proxy.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L551-L561
+  - what: >-
       A JSON payload posted to an OTLP alias whose top-level keys include a banned request field (model_list, a
       client-side credential, a fallback destination) answers 400 from betterlite's shared request-body safety stage,
       where LiteLLM's _skip_otlp_body_parsing dependency leaves request_data empty and _accept_otlp answers 200.
