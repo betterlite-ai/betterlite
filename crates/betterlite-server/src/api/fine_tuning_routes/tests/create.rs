@@ -63,6 +63,23 @@ async fn create_model_dump_fields() {
 }
 
 #[tokio::test]
+async fn create_provider_reaches_the_sdk_without_a_config_entry() {
+    let body = r#"{"model":"m","training_file":"f","custom_llm_provider":"azure"}"#;
+    let sdk = Arc::new(Sdk::replying(job("ft_a")));
+    let reply = call(
+        &state(Setup::new(sdk.clone()).with_config("[]")),
+        "POST",
+        V1_JOBS_PATH,
+        body,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let record = &sdk.create_calls()[0];
+    assert_eq!(record.provider, "azure");
+    assert!(record.api_base.is_none());
+}
+
+#[tokio::test]
 async fn create_config_overlays_caller_fields() {
     let body = r#"{"model":"caller-model","training_file":"f","custom_llm_provider":"openai"}"#;
     let config = r#"[{"custom_llm_provider":"openai","model":"config-model","api_base":"https://cfg.mock"}]"#;
@@ -180,6 +197,16 @@ async fn assert_validation_cases() {
     )
     .await;
     assert_validation(r#"{"model":5,"training_file":"f"}"#, "string_type").await;
+    assert_validation(
+        r#"{"model":"m","training_file":"f","integrations":"not-a-list"}"#,
+        "list_type",
+    )
+    .await;
+    assert_validation(
+        r#"{"model":"m","training_file":"f","seed":"abc"}"#,
+        "int_type",
+    )
+    .await;
 }
 
 async fn assert_validation(body: &str, kind: &str) {

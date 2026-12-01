@@ -9,7 +9,7 @@ use super::support::{
 };
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::fine_tuning_routes::{JOBS_PATH, V1_JOBS_PATH};
-use crate::pre_call::failure::PreCallFailure;
+use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
 
 const REPLACEMENT: &[(&str, &str)] = &[
     ("model_id", "m9"),
@@ -24,7 +24,7 @@ async fn tuning_route_hooks_and_errors() {
     assert_replacement_drives_retrieve().await;
     assert_hook_failure_uses_the_failure_hook().await;
     assert_sdk_failure_keeps_its_status().await;
-    assert_pre_call_failure_is_http().await;
+    assert_pre_call_failures_are_reported().await;
     assert_list_never_calls_success().await;
     assert_routes_require_a_key().await;
     assert_success_is_json_with_region_header().await;
@@ -115,7 +115,7 @@ async fn assert_sdk_failure_keeps_its_status() {
     );
 }
 
-async fn assert_pre_call_failure_is_http() {
+async fn assert_pre_call_failures_are_reported() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let hooks = Arc::new(Hooks::default());
     let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Http {
@@ -137,6 +137,32 @@ async fn assert_pre_call_failure_is_http() {
     assert!(sdk.create_calls().is_empty());
     assert!(hooks.successes().is_empty());
     assert_eq!(hooks.failures().len(), 1);
+    let proxy = PreCallFailure::Proxy(ProxyFailure {
+        message: String::from("the pre-call refused"),
+        error_type: String::from("invalid_request_error"),
+        param: Some(String::from("None")),
+        code: 400,
+    });
+    let proxy_hooks = Arc::new(Hooks::default());
+    let proxy_setup = Setup::new(Arc::new(Sdk::replying(job("ft_a"))))
+        .with_pre_call(Arc::new(PreCallFake::failing(proxy)))
+        .with_hooks(proxy_hooks.clone())
+        .with_config(OPENAI_CONFIG);
+    let proxy_reply = call(&state(proxy_setup), "POST", V1_JOBS_PATH, CREATE).await;
+    assert_envelope(
+        &proxy_reply,
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        "400",
+    );
+    assert_eq!(
+        text(&proxy_reply.body, "/error/message"),
+        "the pre-call refused"
+    );
+    assert_eq!(
+        proxy_hooks.failures()[0].error,
+        "proxy the pre-call refused invalid_request_error null 400"
+    );
 }
 
 async fn assert_list_never_calls_success() {
