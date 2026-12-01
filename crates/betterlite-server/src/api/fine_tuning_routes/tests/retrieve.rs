@@ -14,12 +14,75 @@ const V1_JOB: &str = "/v1/fine_tuning/jobs/ft_a";
 const PLAIN_JOB: &str = "/fine_tuning/jobs/ft_a";
 const AZURE_BODY: &str = r#"{"custom_llm_provider":"azure"}"#;
 const UNSET_CONFIG: &str = "fine_tuning_config is not set, set it on your config.yaml file.";
+type ProviderCase = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+const PROVIDER_CASES: [ProviderCase; 6] = [
+    (
+        V1_JOB,
+        "custom_llm_provider=openai",
+        AZURE_BODY,
+        Some(BOTH_CONFIGS),
+        "azure",
+        "https://azure.mock",
+        "sk-az",
+    ),
+    (
+        PLAIN_JOB,
+        "custom_llm_provider=openai",
+        AZURE_BODY,
+        Some(BOTH_CONFIGS),
+        "azure",
+        "https://azure.mock",
+        "sk-az",
+    ),
+    (
+        V1_JOB,
+        "custom_llm_provider=openai",
+        r#"{"custom_llm_provider":""}"#,
+        Some(BOTH_CONFIGS),
+        "openai",
+        "https://openai.mock",
+        "sk-oa",
+    ),
+    (
+        V1_JOB,
+        "custom_llm_provider=openai",
+        r#"{"custom_llm_provider":null}"#,
+        Some(BOTH_CONFIGS),
+        "openai",
+        "https://openai.mock",
+        "sk-oa",
+    ),
+    (
+        V1_JOB,
+        "custom_llm_provider=openai",
+        "{bad",
+        Some(OPENAI_CONFIG),
+        "openai",
+        "https://openai.mock",
+        "sk-oa",
+    ),
+    (
+        V1_JOB,
+        "custom_llm_provider=openai",
+        "",
+        Some(OPENAI_CONFIG),
+        "openai",
+        "https://openai.mock",
+        "sk-oa",
+    ),
+];
 
 #[tokio::test]
 async fn retrieve_provider_body_over_query() {
-    assert_body_over_query_aliases().await;
-    assert_falsy_body_falls_back_to_query().await;
-    assert_invalid_body_is_ignored().await;
+    assert_body_provider_selection().await;
     assert_non_object_body_fails_get().await;
     assert_query_validation_runs_before_handler().await;
     assert_body_name_is_unconstrained().await;
@@ -54,58 +117,22 @@ async fn retrieve(
     (reply, sdk, pre_call)
 }
 
-async fn assert_body_over_query_aliases() {
-    for uri in [V1_JOB, PLAIN_JOB] {
-        let (reply, sdk, _) = retrieve(
-            uri,
-            "custom_llm_provider=openai",
-            AZURE_BODY,
-            Some(BOTH_CONFIGS),
-        )
-        .await;
-        assert_job_reply(&reply, "ft_a");
-        assert_litellm_headers(&reply);
-        let records = sdk.retrieve_calls();
-        assert_eq!(records[0].job_id, "ft_a");
-        assert_eq!(records[0].provider.as_deref(), Some("azure"));
-        assert_eq!(records[0].api_base.as_deref(), Some("https://azure.mock"));
-        assert_eq!(records[0].api_key.as_deref(), Some("sk-az"));
+async fn assert_body_provider_selection() {
+    for case in PROVIDER_CASES {
+        assert_provider_case(case).await;
     }
 }
 
-async fn assert_falsy_body_falls_back_to_query() {
-    for body in [
-        r#"{"custom_llm_provider":""}"#,
-        r#"{"custom_llm_provider":null}"#,
-    ] {
-        let (reply, sdk, _) = retrieve(
-            V1_JOB,
-            "custom_llm_provider=openai",
-            body,
-            Some(BOTH_CONFIGS),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(sdk.retrieve_calls()[0].provider.as_deref(), Some("openai"));
-        assert_eq!(
-            sdk.retrieve_calls()[0].api_base.as_deref(),
-            Some("https://openai.mock")
-        );
-    }
-}
-
-async fn assert_invalid_body_is_ignored() {
-    for body in ["{bad", ""] {
-        let (reply, sdk, _) = retrieve(
-            V1_JOB,
-            "custom_llm_provider=openai",
-            body,
-            Some(OPENAI_CONFIG),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(sdk.retrieve_calls()[0].provider.as_deref(), Some("openai"));
-    }
+async fn assert_provider_case(case: ProviderCase) {
+    let (uri, query, body, config, provider, api_base, api_key) = case;
+    let (reply, sdk, _) = retrieve(uri, query, body, config).await;
+    assert_job_reply(&reply, "ft_a");
+    assert_litellm_headers(&reply);
+    let record = &sdk.retrieve_calls()[0];
+    assert_eq!(record.job_id, "ft_a");
+    assert_eq!(record.provider.as_deref(), Some(provider));
+    assert_eq!(record.api_base.as_deref(), Some(api_base));
+    assert_eq!(record.api_key.as_deref(), Some(api_key));
 }
 
 async fn assert_non_object_body_fails_get() {

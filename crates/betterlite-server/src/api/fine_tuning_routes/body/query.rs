@@ -29,6 +29,35 @@ impl ReadProvider {
     }
 }
 
+// each declared query parameter, with the pydantic issue text that doesn't fit it reports
+trait Parameter: Sized {
+    const NAME: &'static str;
+    const KIND: &'static str;
+    const MESSAGE: &'static str;
+
+    fn from_text(text: &str) -> Option<Self>;
+}
+
+impl Parameter for ReadProvider {
+    const NAME: &'static str = "custom_llm_provider";
+    const KIND: &'static str = "literal_error";
+    const MESSAGE: &'static str = READ_LITERAL_MESSAGE;
+
+    fn from_text(text: &str) -> Option<Self> {
+        Self::parse(text)
+    }
+}
+
+impl Parameter for i64 {
+    const NAME: &'static str = "limit";
+    const KIND: &'static str = "int_parsing";
+    const MESSAGE: &'static str = INTEGER_PARSING_MESSAGE;
+
+    fn from_text(text: &str) -> Option<Self> {
+        text.parse().ok()
+    }
+}
+
 #[derive(Debug, Error)]
 #[error("a query parameter failed validation")]
 pub(crate) struct QueryError {
@@ -42,14 +71,23 @@ pub(crate) struct ListQuery {
     pub(crate) limit: Option<i64>,
 }
 
-pub(crate) fn list_query(uri: &Uri) -> Result<ListQuery, QueryError> {
+#[derive(Clone, Copy)]
+pub(crate) enum Scope {
+    List,
+    Retrieve,
+}
+
+pub(crate) fn decode_query(uri: &Uri, scope: Scope) -> Result<ListQuery, QueryError> {
     let values = uri_values(uri);
     let mut issues: Vec<Issue> = Vec::new();
-    let custom_llm_provider = provider_value(
+    let custom_llm_provider = parameter_value::<ReadProvider>(
         values.get("custom_llm_provider").map(String::as_str),
         &mut issues,
     );
-    let limit = limit_value(values.get("limit").map(String::as_str), &mut issues);
+    let limit = match scope {
+        Scope::List => parameter_value::<i64>(values.get("limit").map(String::as_str), &mut issues),
+        Scope::Retrieve => None,
+    };
     if !issues.is_empty() {
         return Err(QueryError { issues });
     }
@@ -61,54 +99,18 @@ pub(crate) fn list_query(uri: &Uri) -> Result<ListQuery, QueryError> {
     })
 }
 
-pub(crate) fn retrieve_query(uri: &Uri) -> Result<Option<ReadProvider>, QueryError> {
-    let values = uri_values(uri);
-    let mut issues: Vec<Issue> = Vec::new();
-    let provider = provider_value(
-        values.get("custom_llm_provider").map(String::as_str),
-        &mut issues,
-    );
-    if !issues.is_empty() {
-        return Err(QueryError { issues });
-    }
-    Ok(provider)
-}
-
 fn uri_values(uri: &Uri) -> BTreeMap<String, String> {
     form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
         .into_owned()
         .collect()
 }
 
-fn provider_value(raw: Option<&str>, issues: &mut Vec<Issue>) -> Option<ReadProvider> {
-    let Some(text) = raw else {
-        return None;
-    };
-    match ReadProvider::parse(text) {
-        Some(provider) => Some(provider),
+fn parameter_value<T: Parameter>(raw: Option<&str>, issues: &mut Vec<Issue>) -> Option<T> {
+    let text = raw?;
+    match T::from_text(text) {
+        Some(value) => Some(value),
         None => {
-            issues.push(issue(
-                "literal_error",
-                &["query", "custom_llm_provider"],
-                READ_LITERAL_MESSAGE,
-            ));
-            None
-        }
-    }
-}
-
-fn limit_value(raw: Option<&str>, issues: &mut Vec<Issue>) -> Option<i64> {
-    let Some(text) = raw else {
-        return None;
-    };
-    match text.parse::<i64>() {
-        Ok(limit) => Some(limit),
-        Err(_invalid) => {
-            issues.push(issue(
-                "int_parsing",
-                &["query", "limit"],
-                INTEGER_PARSING_MESSAGE,
-            ));
+            issues.push(issue(T::KIND, &["query", T::NAME], T::MESSAGE));
             None
         }
     }

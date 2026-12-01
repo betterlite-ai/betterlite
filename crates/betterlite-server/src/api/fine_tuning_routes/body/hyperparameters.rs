@@ -10,11 +10,9 @@ pub(super) fn optional_hyperparameters(
     issues: &mut Vec<Issue>,
 ) -> Option<JsonMap> {
     match fields.get("hyperparameters") {
-        None | Some(JsonValue::Null) => None,
         Some(JsonValue::Object(entries)) => Some(validated_entries(entries, issues)),
-        Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Array(_),
-        ) => {
+        Some(JsonValue::Null) | None => None,
+        Some(_other) => {
             issues.push(issue(
                 "model_attributes_type",
                 &["body", "hyperparameters"],
@@ -44,51 +42,52 @@ fn checked_hyperparameter(
     issues: &mut Vec<Issue>,
 ) -> Option<JsonValue> {
     match name {
-        "batch_size" | "n_epochs" => count_value(name, value, issues),
-        "learning_rate_multiplier" => rate_value(name, value, issues),
+        "batch_size" | "n_epochs" => number_value(name, value, NumberKind::Count, issues),
+        "learning_rate_multiplier" => number_value(name, value, NumberKind::Rate, issues),
         _other => Some(value.clone()),
     }
 }
 
-fn count_value(name: &str, value: &JsonValue, issues: &mut Vec<Issue>) -> Option<JsonValue> {
-    match value {
-        JsonValue::String(_) => Some(value.clone()),
-        JsonValue::Number(number) if number.as_i64().is_some() => Some(value.clone()),
-        JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::Array(_)
-        | JsonValue::Object(_) => {
-            issues.push(issue(
-                "string_type",
-                &["body", "hyperparameters", name, "str"],
-                STRING_MESSAGE,
-            ));
-            issues.push(issue(
-                "int_type",
-                &["body", "hyperparameters", name, "int"],
-                INTEGER_MESSAGE,
-            ));
-            None
-        }
-    }
+#[derive(Clone, Copy)]
+enum NumberKind {
+    Count,
+    Rate,
 }
 
-fn rate_value(name: &str, value: &JsonValue, issues: &mut Vec<Issue>) -> Option<JsonValue> {
-    match value {
-        JsonValue::String(_) | JsonValue::Number(_) => Some(value.clone()),
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
-            issues.push(issue(
-                "string_type",
-                &["body", "hyperparameters", name, "str"],
-                STRING_MESSAGE,
-            ));
-            issues.push(issue(
-                "float_type",
-                &["body", "hyperparameters", name, "float"],
-                FLOAT_MESSAGE,
-            ));
-            None
-        }
+// both counts and rates accept their text form, and a count must be a whole number
+fn number_value(
+    name: &str,
+    value: &JsonValue,
+    kind: NumberKind,
+    issues: &mut Vec<Issue>,
+) -> Option<JsonValue> {
+    let accepted = match value {
+        JsonValue::String(_) => true,
+        JsonValue::Number(number) => match kind {
+            NumberKind::Count => number.as_i64().is_some(),
+            NumberKind::Rate => true,
+        },
+        _other => false,
+    };
+    if accepted {
+        return Some(value.clone());
     }
+    issues.push(issue(
+        "string_type",
+        &["body", "hyperparameters", name, "str"],
+        STRING_MESSAGE,
+    ));
+    match kind {
+        NumberKind::Count => issues.push(issue(
+            "int_type",
+            &["body", "hyperparameters", name, "int"],
+            INTEGER_MESSAGE,
+        )),
+        NumberKind::Rate => issues.push(issue(
+            "float_type",
+            &["body", "hyperparameters", name, "float"],
+            FLOAT_MESSAGE,
+        )),
+    }
+    None
 }

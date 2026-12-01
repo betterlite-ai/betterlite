@@ -5,9 +5,7 @@ use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use thiserror::Error;
 
-use super::fields::{
-    optional_integer, optional_integrations, optional_provider, optional_text, required_text,
-};
+use super::fields::{Presence, narrow};
 use super::hyperparameters::optional_hyperparameters;
 use super::{
     DECLARED_FIELDS, Issue, JSON_DECODE_MESSAGE, OBJECT_MESSAGE, issue, validation_response,
@@ -37,7 +35,21 @@ impl FineTuningJobCreate {
             String::from("training_file"),
             JsonValue::String(self.training_file.clone()),
         );
-        let declared = [
+        for (key, value) in self.declared() {
+            if !value.is_null() {
+                data.insert(String::from(key), value);
+            }
+        }
+        for (key, value) in &self.extra {
+            if !value.is_null() {
+                data.insert(key.clone(), value.clone());
+            }
+        }
+        data
+    }
+
+    fn declared(&self) -> [(&'static str, JsonValue); 6] {
+        [
             (
                 "hyperparameters",
                 self.hyperparameters
@@ -62,18 +74,7 @@ impl FineTuningJobCreate {
             ),
             ("seed", seed_value(self.seed)),
             ("custom_llm_provider", provider_value(self.provider)),
-        ];
-        for (key, value) in declared {
-            if !value.is_null() {
-                data.insert(String::from(key), value);
-            }
-        }
-        for (key, value) in &self.extra {
-            if !value.is_null() {
-                data.insert(key.clone(), value.clone());
-            }
-        }
-        data
+        ]
     }
 }
 
@@ -164,14 +165,21 @@ impl IntoResponse for CreateRequestError {
 
 pub(super) fn build(fields: JsonMap) -> Result<FineTuningJobCreate, CreateRequestError> {
     let mut issues: Vec<Issue> = Vec::new();
-    let model = required_text(&fields, "model", &mut issues);
-    let training_file = required_text(&fields, "training_file", &mut issues);
+    let model = narrow::<String>(&fields, "model", Presence::Required, &mut issues);
+    let training_file = narrow::<String>(&fields, "training_file", Presence::Required, &mut issues);
     let hyperparameters = optional_hyperparameters(&fields, &mut issues);
-    let suffix = optional_text(&fields, "suffix", &mut issues);
-    let validation_file = optional_text(&fields, "validation_file", &mut issues);
-    let integrations = optional_integrations(&fields, &mut issues);
-    let seed = optional_integer(&fields, "seed", &mut issues);
-    let provider = optional_provider(&fields, &mut issues);
+    let suffix = narrow::<String>(&fields, "suffix", Presence::Optional, &mut issues);
+    let validation_file =
+        narrow::<String>(&fields, "validation_file", Presence::Optional, &mut issues);
+    let integrations =
+        narrow::<Vec<String>>(&fields, "integrations", Presence::Optional, &mut issues);
+    let seed = narrow::<i64>(&fields, "seed", Presence::Optional, &mut issues);
+    let provider = narrow::<CreateProvider>(
+        &fields,
+        "custom_llm_provider",
+        Presence::Optional,
+        &mut issues,
+    );
     if !issues.is_empty() {
         return Err(CreateRequestError::Invalid(issues));
     }

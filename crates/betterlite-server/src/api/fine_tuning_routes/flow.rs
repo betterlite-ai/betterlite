@@ -6,11 +6,13 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_upload_options::error::ResourceKind;
+use betterlite_core::api::file_upload_options::managed::validate_managed_id;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
 
 use self::failure::{Failure, refused_pre_call};
-use super::ports::{TuningError, TuningJob, TuningPage, TuningState, caught};
+use super::ports::{TuningError, TuningJob, TuningState, caught};
 use super::reply;
 use crate::api::proxy_endpoint_support::handle_exception_on_proxy;
 use crate::auth::body_buffering::{BufferError, read_body};
@@ -105,11 +107,6 @@ impl<K: PreCallKey> Flow<'_, K> {
         Ok((headers, Json(job.job)).into_response())
     }
 
-    fn page_response(&self, page: &TuningPage) -> Result<Response, TuningError> {
-        let headers = reply::success_headers(self.state, self.auth, &page.hidden)?;
-        Ok((headers, Json(page.page.clone())).into_response())
-    }
-
     async fn fail(&self, error: TuningError) -> Response {
         self.state
             .hooks
@@ -130,6 +127,28 @@ impl<K: PreCallKey> Flow<'_, K> {
             Failure::Refused(error) => self.fail(error).await,
         }
     }
+}
+
+pub(super) async fn validate_managed<K: PreCallKey>(
+    state: &TuningState<K>,
+    principal: &Principal,
+    resource_id: Option<&str>,
+    kind: ResourceKind,
+) -> Result<(), Failure> {
+    let checked = validate_managed_id(
+        state.require_managed_files,
+        resource_id,
+        kind,
+        state.managed_files.as_deref(),
+        principal,
+    )
+    .await;
+    checked.map_err(|error| {
+        Failure::Refused(TuningError::Http {
+            status: error.status(),
+            detail: error.to_string(),
+        })
+    })
 }
 
 async fn incoming_body(limit: usize, incoming: Body) -> Result<Bytes, Response> {

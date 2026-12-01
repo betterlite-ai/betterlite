@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Extension, Path, Request, State};
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -31,16 +32,18 @@ where
     K: PreCallKey + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .route(JOBS_PATH, get(list_jobs::<K>).post(create_job::<K>))
-        .route(V1_JOBS_PATH, get(list_jobs::<K>).post(create_job::<K>))
-        .route(JOB_PATH, get(retrieve_job::<K>))
-        .route(V1_JOB_PATH, get(retrieve_job::<K>))
+        .route(JOBS_PATH, get(serve::<K>).post(serve::<K>))
+        .route(V1_JOBS_PATH, get(serve::<K>).post(serve::<K>))
+        .route(JOB_PATH, get(serve::<K>))
+        .route(V1_JOB_PATH, get(serve::<K>))
         .with_state(state)
 }
 
-async fn create_job<K>(
+// the jobs collection takes GET list and POST create; a job id path takes GET retrieve
+async fn serve<K>(
     State(state): State<Arc<TuningState<K>>>,
     Extension(key): Extension<K>,
+    job_id: Option<Path<String>>,
     request: Request,
 ) -> Response
 where
@@ -49,75 +52,25 @@ where
     let Some((principal, auth)) = authorize(&request) else {
         return reply::unauthenticated();
     };
+    let (parts, body) = request.into_parts();
+    let method = parts.method.as_str();
     let caller = Caller {
         principal: &principal,
         auth: &auth,
     };
-    let (parts, body) = request.into_parts();
-    flow::create::run(Start {
+    let start = Start {
         state: state.as_ref(),
         caller: &caller,
         key: &key,
         parts: &parts,
         body,
-    })
-    .await
-}
-
-async fn retrieve_job<K>(
-    State(state): State<Arc<TuningState<K>>>,
-    Extension(key): Extension<K>,
-    Path(job_id): Path<String>,
-    request: Request,
-) -> Response
-where
-    K: PreCallKey + Clone + Send + Sync + 'static,
-{
-    let Some((principal, auth)) = authorize(&request) else {
-        return reply::unauthenticated();
     };
-    let caller = Caller {
-        principal: &principal,
-        auth: &auth,
-    };
-    let (parts, body) = request.into_parts();
-    flow::retrieve::run(
-        Start {
-            state: state.as_ref(),
-            caller: &caller,
-            key: &key,
-            parts: &parts,
-            body,
-        },
-        &job_id,
-    )
-    .await
-}
-
-async fn list_jobs<K>(
-    State(state): State<Arc<TuningState<K>>>,
-    Extension(key): Extension<K>,
-    request: Request,
-) -> Response
-where
-    K: PreCallKey + Clone + Send + Sync + 'static,
-{
-    let Some((principal, auth)) = authorize(&request) else {
-        return reply::unauthenticated();
-    };
-    let caller = Caller {
-        principal: &principal,
-        auth: &auth,
-    };
-    let (parts, body) = request.into_parts();
-    flow::list::run(Start {
-        state: state.as_ref(),
-        caller: &caller,
-        key: &key,
-        parts: &parts,
-        body,
-    })
-    .await
+    match (method, job_id) {
+        ("POST", _collection) => flow::create::run(start).await,
+        ("GET" | "HEAD", Some(Path(job_id))) => flow::retrieve::run(start, &job_id).await,
+        ("GET" | "HEAD", None) => flow::list::run(start).await,
+        _other => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+    }
 }
 
 fn authorize(request: &Request) -> Option<(Principal, UserAPIKeyAuth)> {

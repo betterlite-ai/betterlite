@@ -2,27 +2,25 @@ use axum::body::Body;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_upload_options::error::ResourceKind;
-use betterlite_core::api::file_upload_options::managed::{
-    MANAGED_FILE_ID_PREFIX, validate_managed_id,
-};
+use betterlite_core::api::file_upload_options::managed::MANAGED_FILE_ID_PREFIX;
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::super::body::query::{ReadProvider, retrieve_query};
-use super::super::ports::{TuningError, TuningJob, retrieve_call};
+use super::super::body::query::{ReadProvider, Scope, decode_query};
+use super::super::ports::{TuningJob, retrieve_call};
 use super::failure::{Failure, raised};
 use super::providers;
 use super::{
     ATTRIBUTE_ERROR, Flow, HIDDEN_UNIFIED_JOB, NONE_HIDDEN, Start, incoming_body, invalid_request,
-    router_missing,
+    router_missing, validate_managed,
 };
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 
 pub(crate) async fn run<K: PreCallKey>(start: Start<'_, K>, job_id: &str) -> Response {
-    let query_provider = match retrieve_query(start.parts.uri) {
-        Ok(provider) => provider,
+    let query_provider = match decode_query(start.parts.uri, Scope::Retrieve) {
+        Ok(query) => query.custom_llm_provider,
         Err(error) => return error.into_response(),
     };
     let Start {
@@ -83,7 +81,13 @@ impl<K: PreCallKey> Flow<'_, K> {
         query_provider: Option<ReadProvider>,
         incoming: Body,
     ) -> Result<Response, Failure> {
-        self.validate_job(job_id).await?;
+        validate_managed(
+            self.state,
+            self.principal,
+            Some(job_id),
+            ResourceKind::FineTuningJob,
+        )
+        .await?;
         self.pre_call(RouteType::RetrieveFineTuningJob).await?;
         let bytes = match incoming_body(self.state.limits.max_json_bytes, incoming).await {
             Ok(bytes) => bytes,
@@ -107,23 +111,6 @@ impl<K: PreCallKey> Flow<'_, K> {
         };
         let job = self.sdk_job(&selector).await?;
         self.job_response(job).await
-    }
-
-    async fn validate_job(&mut self, job_id: &str) -> Result<(), Failure> {
-        let checked = validate_managed_id(
-            self.state.require_managed_files,
-            Some(job_id),
-            ResourceKind::FineTuningJob,
-            self.state.managed_files.as_deref(),
-            self.principal,
-        )
-        .await;
-        checked.map_err(|error| {
-            Failure::Refused(TuningError::Http {
-                status: error.status(),
-                detail: error.to_string(),
-            })
-        })
     }
 
     async fn resolved_job(&mut self, unified_id: &str) -> Result<TuningJob, Failure> {

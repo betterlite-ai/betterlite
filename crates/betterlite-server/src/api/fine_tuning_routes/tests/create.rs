@@ -108,8 +108,10 @@ async fn assert_missing_provider(body: &str) {
 async fn create_managed_file_order() {
     assert_raw_training_file_rejected().await;
     assert_training_file_checked_before_validation().await;
-    assert_unified_without_checker_is_500().await;
-    assert_unified_without_router_is_500().await;
+    let checker_setup = Setup::new(Arc::new(Sdk::replying(job("ft_a")))).requiring_managed_files();
+    assert_unified_without(checker_setup, OWNERSHIP_UNAVAILABLE).await;
+    let router_setup = Setup::new(Arc::new(Sdk::replying(job("ft_a"))));
+    assert_unified_without(router_setup, ROUTER_MISSING_DETAIL).await;
     assert_unified_routing_rewrites_training_file().await;
 }
 
@@ -220,11 +222,9 @@ async fn assert_training_file_checked_before_validation() {
     );
 }
 
-async fn assert_unified_without_checker_is_500() {
+async fn assert_unified_without(setup: Setup, message: &str) {
     let encoded = unified("litellm_proxy:model:file:abc");
     let body = json!({"model": "m", "training_file": encoded}).to_string();
-    let sdk = Arc::new(Sdk::replying(job("ft_a")));
-    let setup = Setup::new(sdk).requiring_managed_files();
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, &body).await;
     assert_envelope(
         &reply,
@@ -232,21 +232,7 @@ async fn assert_unified_without_checker_is_500() {
         "internal_server_error",
         "500",
     );
-    assert_eq!(text(&reply.body, "/error/message"), OWNERSHIP_UNAVAILABLE);
-}
-
-async fn assert_unified_without_router_is_500() {
-    let encoded = unified("litellm_proxy:model:file:abc");
-    let body = json!({"model": "m", "training_file": encoded}).to_string();
-    let sdk = Arc::new(Sdk::replying(job("ft_a")));
-    let reply = call(&state(Setup::new(sdk)), "POST", V1_JOBS_PATH, &body).await;
-    assert_envelope(
-        &reply,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal_server_error",
-        "500",
-    );
-    assert_eq!(text(&reply.body, "/error/message"), ROUTER_MISSING_DETAIL);
+    assert_eq!(text(&reply.body, "/error/message"), message);
 }
 
 async fn assert_unified_routing_rewrites_training_file() {

@@ -4,7 +4,7 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::super::body::query::{ListQuery, ReadProvider, list_query};
+use super::super::body::query::{ListQuery, ReadProvider, Scope, decode_query};
 use super::super::ports::{TuningError, list_call};
 use super::failure::Failure;
 use super::providers;
@@ -13,7 +13,7 @@ use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 
 pub(crate) async fn run<K: PreCallKey>(start: Start<'_, K>) -> Response {
-    let query = match list_query(start.parts.uri) {
+    let query = match decode_query(start.parts.uri, Scope::List) {
         Ok(query) => query,
         Err(error) => return error.into_response(),
     };
@@ -99,6 +99,8 @@ impl<K: PreCallKey> Flow<'_, K> {
         let Some(page) = self.state.sdk.list(&call).await.map_err(Failure::Refused)? else {
             return Err(Failure::Refused(invalid_request()));
         };
-        self.page_response(&page).map_err(Failure::Refused)
+        let headers = super::super::reply::success_headers(self.state, self.auth, &page.hidden)
+            .map_err(Failure::Refused)?;
+        Ok((headers, Json(page.page.clone())).into_response())
     }
 }

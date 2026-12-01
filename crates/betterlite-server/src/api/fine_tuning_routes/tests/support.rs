@@ -300,8 +300,19 @@ pub(super) struct ListRecord {
     pub api_base: Option<String>,
 }
 
-type JobReply = Mutex<Option<Result<Option<TuningJob>, TuningError>>>;
-type PageReply = Mutex<Option<Result<Option<TuningPage>, TuningError>>>;
+type JobResult = Result<Option<TuningJob>, TuningError>;
+type PageResult = Result<Option<TuningPage>, TuningError>;
+type JobReply = Mutex<Option<JobResult>>;
+type PageReply = Mutex<Option<PageResult>>;
+
+fn take_reply<T>(
+    reply: &Mutex<Option<Result<T, TuningError>>>,
+    label: &str,
+) -> Result<T, TuningError> {
+    locked(reply)
+        .take()
+        .unwrap_or_else(|| panic!("{label} is scripted once"))
+}
 
 fn create_record(call: &CreateFineTuningJobCall) -> CreateRecord {
     CreateRecord {
@@ -399,31 +410,19 @@ impl Sdk {
 
 #[async_trait]
 impl TuningSdk for Sdk {
-    async fn create(
-        &self,
-        call: &CreateFineTuningJobCall,
-    ) -> Result<Option<TuningJob>, TuningError> {
+    async fn create(&self, call: &CreateFineTuningJobCall) -> JobResult {
         locked(&self.create_calls).push(create_record(call));
-        locked(&self.create_reply)
-            .take()
-            .expect("the create SDK is scripted once")
+        take_reply(&self.create_reply, "the create SDK")
     }
 
-    async fn retrieve(
-        &self,
-        call: &FineTuningRetrieveCall,
-    ) -> Result<Option<TuningJob>, TuningError> {
+    async fn retrieve(&self, call: &FineTuningRetrieveCall) -> JobResult {
         locked(&self.retrieve_calls).push(retrieve_record(call));
-        locked(&self.retrieve_reply)
-            .take()
-            .expect("the retrieve SDK is scripted once")
+        take_reply(&self.retrieve_reply, "the retrieve SDK")
     }
 
-    async fn list(&self, call: &FineTuningListCall) -> Result<Option<TuningPage>, TuningError> {
+    async fn list(&self, call: &FineTuningListCall) -> PageResult {
         locked(&self.list_calls).push(list_record(call));
-        locked(&self.list_reply)
-            .take()
-            .expect("the list SDK is scripted once")
+        take_reply(&self.list_reply, "the list SDK")
     }
 }
 
@@ -434,6 +433,20 @@ pub(super) struct ExecutorRecord {
     pub unified_id: Option<String>,
     pub after: Option<String>,
     pub limit: Option<i64>,
+}
+
+fn executor_record(
+    operation: &'static str,
+    data: &JsonMap,
+    unified_id: Option<&str>,
+) -> ExecutorRecord {
+    ExecutorRecord {
+        operation,
+        data: data.clone(),
+        unified_id: unified_id.map(str::to_owned),
+        after: None,
+        limit: None,
+    }
 }
 
 #[derive(Default)]
@@ -480,38 +493,14 @@ impl Executor {
 
 #[async_trait]
 impl ResolvedModelExecutor for Executor {
-    async fn create(
-        &self,
-        data: &JsonMap,
-        unified_id: &str,
-    ) -> Result<Option<TuningJob>, TuningError> {
-        self.record(ExecutorRecord {
-            operation: "create",
-            data: data.clone(),
-            unified_id: Some(unified_id.to_owned()),
-            after: None,
-            limit: None,
-        });
-        locked(&self.create_reply)
-            .take()
-            .expect("the create executor is scripted once")
+    async fn create(&self, data: &JsonMap, unified_id: &str) -> JobResult {
+        self.record(executor_record("create", data, Some(unified_id)));
+        take_reply(&self.create_reply, "the create executor")
     }
 
-    async fn retrieve(
-        &self,
-        data: &JsonMap,
-        unified_id: &str,
-    ) -> Result<Option<TuningJob>, TuningError> {
-        self.record(ExecutorRecord {
-            operation: "retrieve",
-            data: data.clone(),
-            unified_id: Some(unified_id.to_owned()),
-            after: None,
-            limit: None,
-        });
-        locked(&self.retrieve_reply)
-            .take()
-            .expect("the retrieve executor is scripted once")
+    async fn retrieve(&self, data: &JsonMap, unified_id: &str) -> JobResult {
+        self.record(executor_record("retrieve", data, Some(unified_id)));
+        take_reply(&self.retrieve_reply, "the retrieve executor")
     }
 
     async fn list(
@@ -527,9 +516,7 @@ impl ResolvedModelExecutor for Executor {
             after: after.map(str::to_owned),
             limit,
         });
-        locked(&self.list_reply)
-            .take()
-            .expect("the list executor is scripted once")
+        take_reply(&self.list_reply, "the list executor")
     }
 }
 
@@ -788,20 +775,10 @@ pub(super) async fn call(
     uri: &str,
     body: &str,
 ) -> Reply {
-    call_with(state, method, uri, body, Some(&caller())).await
+    call_as(state, method, uri, body, Some(&caller())).await
 }
 
 pub(super) async fn call_as(
-    state: &Arc<TuningState<TestKey>>,
-    method: &str,
-    uri: &str,
-    body: &str,
-    caller: Option<&AuthContext>,
-) -> Reply {
-    call_with(state, method, uri, body, caller).await
-}
-
-async fn call_with(
     state: &Arc<TuningState<TestKey>>,
     method: &str,
     uri: &str,
