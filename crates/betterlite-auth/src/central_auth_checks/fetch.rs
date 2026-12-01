@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use async_trait::async_trait;
 use betterlite_db::database_availability::policy::AllowRequestsOnOutage;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
@@ -94,105 +96,85 @@ pub async fn gather(
     end_user_id: Option<&str>,
     outage: &AllowRequestsOnOutage,
 ) -> Result<Fetched, CentralChecksError> {
-    let hashed = token
-        .view
-        .token
-        .token
-        .as_ref()
-        .map_or_else(String::new, |secret| secret.expose_secret().to_owned());
-    let (team_result, user_result, project_result, end_user_result, global_spend_result) = join5(
-        team_slot(fetches, token),
-        user_slot(fetches, token),
-        project_slot(fetches, token),
-        end_user_slot(fetches, token, end_user_id),
-        spend_slot(fetches, &hashed),
-    )
-    .await;
+    let slots = fetch_slots(fetches, token, end_user_id).await;
     raise_first(
-        &team_result,
-        &user_result,
-        &project_result,
-        &end_user_result,
-        &global_spend_result,
+        &slots.team,
+        &slots.user,
+        &slots.project,
+        &slots.end_user,
+        &slots.global_spend,
     )?;
     Ok(Fetched {
-        team: team_object(token, team_result, outage)?,
-        user: user_result.unwrap_or_default(),
-        project: project_result.unwrap_or_default(),
-        end_user: end_user_result.unwrap_or_default(),
-        global_spend: global_spend_result.unwrap_or_default(),
+        team: team_object(token, slots.team, outage)?,
+        user: slots.user.unwrap_or_default(),
+        project: slots.project.unwrap_or_default(),
+        end_user: slots.end_user.unwrap_or_default(),
+        global_spend: slots.global_spend.unwrap_or_default(),
     })
 }
 
-async fn user_slot(
-    fetches: &dyn CentralFetches,
-    token: &UserAPIKeyAuth,
-) -> Result<Option<LiteLLMUserTable>, SlotFailure> {
-    match token.view.token.user_id.as_deref() {
-        Some(id) => safe_fetch(
-            "user",
-            fetches.user(UserFetch {
-                user_id: id,
-                upsert: false,
-            }),
-        )
-        .await
-        .map(Option::flatten),
-        None => Ok(None),
-    }
+// The five fetch results in their positional order, before the team fallback and the missing-row defaults.
+struct Slots {
+    team: Result<Option<LiteLLMTeamTableCachedObj>, TeamSlotFailure>,
+    user: Result<Option<LiteLLMUserTable>, SlotFailure>,
+    project: Result<Option<CachedProject>, SlotFailure>,
+    end_user: Result<Option<LiteLLMEndUserTable>, SlotFailure>,
+    global_spend: Result<Option<Decimal>, SlotFailure>,
 }
 
-async fn project_slot(
-    fetches: &dyn CentralFetches,
-    token: &UserAPIKeyAuth,
-) -> Result<Option<CachedProject>, SlotFailure> {
-    match token.view.token.project_id.as_deref() {
-        Some(id) => safe_fetch("project", fetches.project(id))
-            .await
-            .map(Option::flatten),
-        None => Ok(None),
-    }
-}
-
-async fn end_user_slot(
+// The five fetches run together; an absent id skips its fetch and reads as a missing row.
+async fn fetch_slots(
     fetches: &dyn CentralFetches,
     token: &UserAPIKeyAuth,
     end_user_id: Option<&str>,
-) -> Result<Option<LiteLLMEndUserTable>, SlotFailure> {
-    let key_budget_id = key_end_user_budget_id(Some(&token.view.token.metadata)).map(str::to_owned);
-    match end_user_id.filter(|id| !id.is_empty()) {
-        Some(id) => safe_fetch(
-            "end_user",
-            fetches.end_user(EndUserFetch {
-                end_user_id: id,
-                token_end_user_max_budget: token.view.end_user_max_budget,
-                key_end_user_budget_id: key_budget_id.as_deref(),
-            }),
-        )
-        .await
-        .map(Option::flatten),
-        None => Ok(None),
+) -> Slots {
+    let key = &token.view.token;
+    let secret = key.token.as_ref();
+    let hashed = secret.map_or_else(String::new, |value| value.expose_secret().to_owned());
+    let key_budget_id = key_end_user_budget_id(Some(&key.metadata)).map(str::to_owned);
+    let end_user = end_user_id.filter(|id| !id.is_empty());
+    let team = key.team_id.as_deref().filter(|id| *id != UI_TEAM_ID);
+    let user = key.user_id.as_deref();
+    let project = key.project_id.as_deref();
+    let user_fetch = user.map(|id| {
+        fetches.user(UserFetch {
+            user_id: id,
+            upsert: false,
+        })
+    });
+    let end_user_fetch = end_user.map(|id| {
+        fetches.end_user(EndUserFetch {
+            end_user_id: id,
+            token_end_user_max_budget: token.view.end_user_max_budget,
+            key_end_user_budget_id: key_budget_id.as_deref(),
+        })
+    });
+    let (team_row, user_row, project_row, end_user_row, spend_row) = join5(
+        optional_row("team", team.map(|id| fetches.team(id))),
+        optional_row("user", user_fetch),
+        optional_row("project", project.map(|id| fetches.project(id))),
+        optional_row("end_user", end_user_fetch),
+        optional_row("global_spend", Some(fetches.global_spend(&hashed))),
+    )
+    .await;
+    Slots {
+        team: team_row,
+        user: user_row,
+        project: project_row,
+        end_user: end_user_row,
+        global_spend: spend_row,
     }
 }
 
-async fn spend_slot(
-    fetches: &dyn CentralFetches,
-    hashed: &str,
-) -> Result<Option<Decimal>, SlotFailure> {
-    safe_fetch("global_spend", fetches.global_spend(hashed))
-        .await
-        .map(Option::flatten)
-}
-
-async fn team_slot(
-    fetches: &dyn CentralFetches,
-    token: &UserAPIKeyAuth,
-) -> Result<Option<LiteLLMTeamTableCachedObj>, TeamSlotFailure> {
-    match token.view.token.team_id.as_deref() {
-        Some(id) if id != UI_TEAM_ID => safe_fetch("team", fetches.team(id))
-            .await
-            .map(Option::flatten),
-        Some(_) | None => Ok(None),
+// A slot fetches only when its id is present; safe_fetch already turns a swallowed lookup into a missing row.
+async fn optional_row<T, E, Fut>(label: &str, future: Option<Fut>) -> Result<Option<T>, E>
+where
+    E: FetchFailure,
+    Fut: Future<Output = Result<Option<T>, E>>,
+{
+    match future {
+        Some(pending) => safe_fetch(label, pending).await.map(Option::flatten),
+        None => Ok(None),
     }
 }
 
