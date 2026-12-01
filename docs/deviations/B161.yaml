@@ -21,4 +21,7 @@ deviations:
   - what: betterlite.sandbox does not answer local and docker, the harness sandbox functions LiteLLM's package re-exports lazily through __getattr__.
     why: The harness lives in betterlite-harness, which B3519 and B4833 own, and the Python package does not re-export it yet, so the surface test lists both names as not ported with this reason.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/sandbox/__init__.py#L24-L27
+  - what: betterlite/__init__.py binds aocr and ocr, the two passthrough routes, and asearch and search by name, where LiteLLM star-imports litellm.ocr.dispatch and litellm.search.main at its top level and names the passthrough routes; the root also drops the type names the replaced ocr and search star lines bound, which stay on the packages and belong to B167, and the surface test counts an import line per family rather than a star-import line.
+    why: betterlite.ocr.dispatch, betterlite.passthrough.main and betterlite.search.main each export a public Final JSON that strict basedpyright refuses to rebind on a second star import, and starring their packages would break test_package.py's module-list check on the wheel jobs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L1470-L1538
 kept_bugs: []

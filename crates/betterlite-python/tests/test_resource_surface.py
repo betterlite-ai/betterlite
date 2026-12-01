@@ -355,22 +355,26 @@ def test_names_async_kind_agrees() -> None:
     assert disagreements == []
 
 
-def test_names_star_imports() -> None:
+def test_names_import_each_family() -> None:
     text = (PACKAGE / "__init__.py").read_text(encoding="utf-8")
-    starred = [
-        line.removeprefix("from ").removesuffix(" import *")
+    # three families import by name: a second star import of their Final JSON fails pyright
+    modules = [
+        line.removeprefix("from ").split(" import ")[0]
         for line in text.splitlines()
-        if line.startswith("from betterlite") and line.endswith(" import *")
+        if line.startswith("from betterlite")
     ]
     missing = [
         family
         for family in FAMILIES
         if not any(
             module == f"betterlite.{family}" or module.startswith(f"betterlite.{family}.")
-            for module in starred
+            for module in modules
         )
     ]
     assert missing == []
+    assert betterlite.aocr is aocr
+    assert betterlite.asearch is asearch
+    assert betterlite.llm_passthrough_route is llm_passthrough_route
 
 
 def test_calls_share_one_process() -> None:

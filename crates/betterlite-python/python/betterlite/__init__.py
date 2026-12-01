@@ -45,12 +45,19 @@ from betterlite.evals.main import *
 from betterlite.files._content import file_content_streaming as file_content_streaming
 from betterlite.files.main import *
 from betterlite.fine_tuning.main import *
-from betterlite.ocr.dispatch import *
-from betterlite.passthrough.main import *
+from betterlite.ocr.dispatch import aocr as aocr
+from betterlite.ocr.dispatch import ocr as ocr
+from betterlite.passthrough import (
+    allm_passthrough_route as allm_passthrough_route,
+)
+from betterlite.passthrough import (
+    llm_passthrough_route as llm_passthrough_route,
+)
 from betterlite.rag.main import *
 from betterlite.realtime_api.main import *
 from betterlite.sandbox.main import *
-from betterlite.search.main import *
+from betterlite.search.main import asearch as asearch
+from betterlite.search.main import search as search
 from betterlite.skills.main import *
 from betterlite.systemone.main import *
 from betterlite.utils import *
