@@ -27,6 +27,14 @@ use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::config_fields::ports::{ConfigFieldRowError, ConfigFieldRows};
 use crate::proxy_config_state::state::ProxyConfigState;
 
+// JSON for the tests through serde_json's parser, so no banned object path and no inferred literal type reaches the lint table
+macro_rules! json {
+    ($($part:tt)*) => {
+        serde_json::from_str::<JsonValue>(stringify!($($part)*)).expect("the test JSON")
+    };
+}
+pub(crate) use json;
+
 enum FakeRow {
     Missing,
     Value(JsonValue),

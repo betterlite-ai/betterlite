@@ -9,16 +9,17 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use serde_json::json;
 
 use self::support::{
-    default_args, entries, field, harness, harness_with_store_row, harness_without_database,
-    key_caller, key_with, master, parsed, platform_admin, platform_viewer, send,
+    Harness, default_args, entries, field, harness, harness_with_store_row,
+    harness_without_database, json, key_caller, key_with, master, parsed, platform_admin,
+    platform_viewer, send,
 };
 use super::ports::AlertingArgsSource as _;
 use crate::auth::auth_identity::AuthContext;
 use crate::config_fields::records::GENERAL_SETTINGS;
 use crate::proxy_logging::state::{ProxyLoggingUpdate, values};
+use crate::proxy_logging::testing::proxy_logging;
 
 const UNAUTHORIZED_BODY: &str = r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#;
 const INTERNAL_BODY: &str =
@@ -91,7 +92,7 @@ async fn oneshot_model_settings_lists_every_provider_in_litellm_order() {
 }
 
 #[tokio::test]
-async fn oneshot_model_settings_gives_the_three_provider_field_lists() {
+async fn oneshot_model_settings_gives_the_databricks_field_list() {
     let harness = harness("{}");
     let (status, body) = send(&harness, Some(master()), "/model/settings").await;
     assert_eq!(status, StatusCode::OK);
@@ -113,6 +114,14 @@ async fn oneshot_model_settings_gives_the_three_provider_field_lists() {
             }
         ])
     );
+}
+
+#[tokio::test]
+async fn oneshot_model_settings_gives_the_ollama_field_list() {
+    let harness = harness("{}");
+    let (status, body) = send(&harness, Some(master()), "/model/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let providers = entries(&body);
     assert_eq!(
         field(&providers, "ollama")["fields"],
         json!([
@@ -124,6 +133,14 @@ async fn oneshot_model_settings_gives_the_three_provider_field_lists() {
             }
         ])
     );
+}
+
+#[tokio::test]
+async fn oneshot_model_settings_gives_the_azure_ai_field_list() {
+    let harness = harness("{}");
+    let (status, body) = send(&harness, Some(master()), "/model/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let providers = entries(&body);
     assert_eq!(
         field(&providers, "azure_ai")["fields"],
         json!([
@@ -141,7 +158,14 @@ async fn oneshot_model_settings_gives_the_three_provider_field_lists() {
             }
         ])
     );
-    assert_eq!(field(&providers, "openai")["fields"], json!([]));
+}
+
+#[tokio::test]
+async fn oneshot_model_settings_gives_openai_an_empty_field_list() {
+    let harness = harness("{}");
+    let (status, body) = send(&harness, Some(master()), "/model/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(field(&entries(&body), "openai")["fields"], json!([]));
 }
 
 #[tokio::test]
@@ -158,8 +182,8 @@ async fn oneshot_alerting_settings_refuses_without_a_database() {
     let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        parsed(&body)["detail"]["error"],
-        json!(CommonProxyErrors::DbNotConnectedError.as_str())
+        parsed(&body)["detail"]["error"].as_str(),
+        Some(CommonProxyErrors::DbNotConnectedError.as_str())
     );
 }
 
@@ -174,8 +198,8 @@ async fn oneshot_alerting_settings_refuses_the_database_before_the_admin_view() 
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        parsed(&body)["detail"]["error"],
-        json!(CommonProxyErrors::DbNotConnectedError.as_str())
+        parsed(&body)["detail"]["error"].as_str(),
+        Some(CommonProxyErrors::DbNotConnectedError.as_str())
     );
 }
 
@@ -208,8 +232,7 @@ async fn oneshot_alerting_settings_allows_the_admin_view_roles(#[case] who: Auth
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-#[tokio::test]
-async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() {
+fn live_alerting_harness() -> Harness {
     let harness =
         harness(r#"{"alerting": ["slack"], "alerting_args": {"report_check_interval": 60}}"#);
     harness.rows.set_row(
@@ -220,6 +243,12 @@ async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() 
     live.budget_alert_ttl = 999;
     live.spend_anomaly_multiplier = Decimal::new(25, 1);
     harness.alerting.set(live);
+    harness
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() {
+    let harness = live_alerting_harness();
     let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(harness.rows.requested(), vec![GENERAL_SETTINGS.to_owned()]);
@@ -230,7 +259,14 @@ async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() 
         .map(|item| item["field_name"].as_str().expect("a field name"))
         .collect();
     assert_eq!(names, ARG_NAMES);
+}
 
+#[tokio::test]
+async fn oneshot_alerting_settings_reports_the_slack_alerting_field() {
+    let harness = live_alerting_harness();
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
     let slack = field(&listed, "slack_alerting");
     assert_eq!(slack["field_type"], json!("Boolean"));
     assert_eq!(
@@ -248,12 +284,20 @@ async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() 
     assert_eq!(slack["field_tab"], json!(null));
     assert_eq!(slack["source"], json!("config"));
     assert_eq!(slack["editable"], json!(true));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_reports_the_integer_args_value_source_and_default() {
+    let harness = live_alerting_harness();
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
 
     let daily = field(&listed, "daily_report_frequency");
     assert_eq!(daily["field_type"], json!("Integer"));
-    assert_eq!(daily["field_value"], json!(43_200));
+    assert_eq!(daily["field_value"], json!(43200));
     assert_eq!(daily["stored_in_db"], json!(false));
-    assert_eq!(daily["field_default_value"], json!(43_200));
+    assert_eq!(daily["field_default_value"], json!(43200));
     assert_eq!(daily["source"], json!("default"));
     assert_eq!(daily["premium_field"], json!(false));
 
@@ -266,7 +310,7 @@ async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() 
 
     let budget = field(&listed, "budget_alert_ttl");
     assert_eq!(budget["field_value"], json!(999));
-    assert_eq!(budget["field_default_value"], json!(86_400));
+    assert_eq!(budget["field_default_value"], json!(86400));
     assert_eq!(budget["stored_in_db"], json!(true));
     assert_eq!(budget["source"], json!("default"));
 
@@ -274,6 +318,14 @@ async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() 
     assert_eq!(outage["field_value"], json!(60));
     assert_eq!(outage["stored_in_db"], json!(false));
     assert_eq!(outage["source"], json!("default"));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_reports_the_float_args_and_their_defaults() {
+    let harness = live_alerting_harness();
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
 
     let region = field(&listed, "region_outage_alert_ttl");
     assert_eq!(region["field_type"], json!("Integer"));
@@ -294,6 +346,18 @@ async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() 
     assert_eq!(multiplier["field_value"], json!(2.5));
     assert_eq!(multiplier["field_default_value"], json!(3.0));
 
+    let minor = field(&listed, "minor_outage_alert_threshold");
+    assert_eq!(minor["field_value"], json!(5));
+    assert_eq!(minor["premium_field"], json!(false));
+}
+
+#[tokio::test]
+async fn oneshot_alerting_settings_reports_the_unset_spend_thresholds_as_unset() {
+    let harness = live_alerting_harness();
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
+
     let daily_spend = field(&listed, "daily_spend_per_user_threshold");
     assert_eq!(daily_spend["field_type"], json!("Float"));
     assert_eq!(daily_spend["field_value"], json!(null));
@@ -301,12 +365,10 @@ async fn oneshot_alerting_settings_lists_slack_alerting_then_the_allowed_args() 
     assert_eq!(daily_spend["stored_in_db"], json!(false));
     assert_eq!(daily_spend["source"], json!("unset"));
 
-    let monthly_spend = field(&listed, "monthly_spend_per_user_threshold");
-    assert_eq!(monthly_spend["source"], json!("unset"));
-
-    let minor = field(&listed, "minor_outage_alert_threshold");
-    assert_eq!(minor["field_value"], json!(5));
-    assert_eq!(minor["premium_field"], json!(false));
+    assert_eq!(
+        field(&listed, "monthly_spend_per_user_threshold")["source"],
+        json!("unset")
+    );
 }
 
 #[tokio::test]
@@ -330,7 +392,7 @@ async fn oneshot_alerting_settings_reads_the_row_when_the_file_does_not_own_the_
     assert_eq!(report["source"], json!("db"));
 
     let budget = field(&listed, "budget_alert_ttl");
-    assert_eq!(budget["field_value"], json!(86_400));
+    assert_eq!(budget["field_value"], json!(86400));
     assert_eq!(budget["stored_in_db"], json!(false));
     assert_eq!(budget["source"], json!("default"));
 }
@@ -439,8 +501,8 @@ async fn oneshot_alerting_settings_reads_a_null_alerting_as_not_stored() {
 // the port hands the route the running proxy's arguments, not the compiled defaults
 #[tokio::test]
 async fn alerting_args_source_reads_the_live_arguments() {
-    let built = crate::proxy_logging::testing::proxy_logging().expect("the test logging builds");
-    let args: RawAlertingArgs = serde_json::from_value(json!({"report_check_interval": 60_u32}))
+    let built = proxy_logging().expect("the test logging builds");
+    let args: RawAlertingArgs = serde_json::from_value(json!({"report_check_interval": 60}))
         .expect("the raw alerting args");
     values::update_values(
         &built.logging,
