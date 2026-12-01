@@ -130,12 +130,15 @@ impl<K: PreCallKey> Flow<'_, K> {
     }
 }
 
-pub(super) async fn validate_managed<K: PreCallKey>(
+pub(super) async fn validate_managed<K>(
     state: &TuningState<K>,
     principal: &Principal,
     resource_id: Option<&str>,
     kind: ResourceKind,
-) -> Result<(), Failure> {
+) -> Result<(), Failure>
+where
+    K: PreCallKey,
+{
     let checked = validate_managed_id(
         state.require_managed_files,
         resource_id,

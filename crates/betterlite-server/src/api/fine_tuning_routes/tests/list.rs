@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
 use serde_json::json;
 
 use super::support::{
@@ -128,7 +129,10 @@ async fn assert_target_uses_router_page() {
     assert_eq!(text(&reply.body, "/object"), "list");
     let record = &executor.calls()[0];
     assert_eq!(record.operation, "list");
-    assert_eq!(text(&record.data, "/model"), " a ");
+    assert_eq!(
+        record.data.get("model").and_then(JsonValue::as_str),
+        Some(" a ")
+    );
     assert_eq!(record.after.as_deref(), Some("ft_prev"));
     assert_eq!(record.limit, Some(7));
     // the router branch answers before the headers, hooks and status update
@@ -194,7 +198,10 @@ async fn assert_no_selection_is_400() {
     assert_eq!(text(&listed.reply.body, "/error/message"), INVALID_REQUEST);
     assert!(listed.sdk.list_calls().is_empty());
     assert_eq!(
-        text(&listed.hooks.failures()[0].data, "/litellm_call_id"),
-        "call-1"
+        listed.hooks.failures()[0]
+            .data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str),
+        Some("call-1")
     );
 }

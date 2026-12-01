@@ -20,7 +20,7 @@ impl ReadProvider {
         }
     }
 
-    const fn parse(text: &str) -> Option<Self> {
+    fn parse(text: &str) -> Option<Self> {
         match text {
             "openai" => Some(Self::OpenAi),
             "azure" => Some(Self::Azure),
@@ -105,7 +105,10 @@ fn uri_values(uri: &Uri) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn parameter_value<T: Parameter>(raw: Option<&str>, issues: &mut Vec<Issue>) -> Option<T> {
+fn parameter_value<T>(raw: Option<&str>, issues: &mut Vec<Issue>) -> Option<T>
+where
+    T: Parameter,
+{
     let text = raw?;
     match T::from_text(text) {
         Some(value) => Some(value),

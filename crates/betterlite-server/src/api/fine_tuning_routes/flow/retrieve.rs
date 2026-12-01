@@ -18,8 +18,11 @@ use crate::api::request_payload::{RequestJson, request_json};
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 
-pub(crate) async fn run<K: PreCallKey>(start: Start<'_, K>, job_id: &str) -> Response {
-    let query_provider = match decode_query(start.parts.uri, Scope::Retrieve) {
+pub(crate) async fn run<K>(start: Start<'_, K>, job_id: &str) -> Response
+where
+    K: PreCallKey,
+{
+    let query_provider = match decode_query(&start.parts.uri, Scope::Retrieve) {
         Ok(query) => query.custom_llm_provider,
         Err(error) => return error.into_response(),
     };

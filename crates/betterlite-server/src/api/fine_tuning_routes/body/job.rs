@@ -121,7 +121,7 @@ impl CreateProvider {
         }
     }
 
-    pub(super) const fn parse(text: &str) -> Option<Self> {
+    pub(super) fn parse(text: &str) -> Option<Self> {
         match text {
             "openai" => Some(Self::OpenAi),
             "azure" => Some(Self::Azure),

@@ -65,12 +65,15 @@ impl FieldValue for Vec<String> {
     }
 }
 
-pub(super) fn narrow<T: FieldValue>(
+pub(super) fn narrow<T>(
     fields: &JsonMap,
     name: &'static str,
     presence: Presence,
     issues: &mut Vec<Issue>,
-) -> Option<T> {
+) -> Option<T>
+where
+    T: FieldValue,
+{
     match (fields.get(name), presence) {
         (None | Some(JsonValue::Null), Presence::Optional) => None,
         (None, Presence::Required) => {

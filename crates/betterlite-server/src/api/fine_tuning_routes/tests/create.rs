@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
 use serde_json::json;
 
@@ -240,8 +241,11 @@ async fn assert_raw_training_file_rejected() {
     assert_eq!(pre_call.calls().len(), 1);
     assert!(sdk.create_calls().is_empty());
     assert_eq!(
-        text(&hooks.failures()[0].data, "/litellm_call_id"),
-        "call-1"
+        hooks.failures()[0]
+            .data
+            .get("litellm_call_id")
+            .and_then(JsonValue::as_str),
+        Some("call-1")
     );
 }
 

@@ -12,8 +12,11 @@ use super::{Flow, ROUTER_MISSING, Start, TARGET_NAMES, invalid_request};
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 
-pub(crate) async fn run<K: PreCallKey>(start: Start<'_, K>) -> Response {
-    let query = match decode_query(start.parts.uri, Scope::List) {
+pub(crate) async fn run<K>(start: Start<'_, K>) -> Response
+where
+    K: PreCallKey,
+{
+    let query = match decode_query(&start.parts.uri, Scope::List) {
         Ok(query) => query,
         Err(error) => return error.into_response(),
     };
