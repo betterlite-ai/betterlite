@@ -1,0 +1,65 @@
+kind: helper
+name: create-managed-file-order
+call:
+  b088:
+    calls:
+      # require_managed_files checks training_file first: the unified validation_file below would answer 403
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_raw","validation_file":"bGl0ZWxsbV9wcm94eTptb2RlbDpmaWxlOmFiYw","custom_llm_provider":"openai"}'
+        require_managed_files: true
+        managed: false
+        config: []
+      # a raw validation_file is rejected after the unified training_file passes
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"bGl0ZWxsbV9wcm94eTptb2RlbDpmaWxlOmFiYw","validation_file":"file_raw","custom_llm_provider":"openai"}'
+        require_managed_files: true
+        managed: true
+        config: []
+      # an encoded training file with no ownership checker
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"bGl0ZWxsbV9wcm94eTptb2RlbDpmaWxlOmFiYw"}'
+        require_managed_files: true
+        config: []
+      # the checker denies the encoded file
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"bGl0ZWxsbV9wcm94eTptb2RlbDpmaWxlOmFiYw"}'
+        require_managed_files: true
+        managed: false
+        config: []
+      # the checker allows it and the router answers the decoded job
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"bGl0ZWxsbV9wcm94eTptb2RlbDpmaWxlOmFiYw"}'
+        require_managed_files: true
+        managed: true
+        router: job
+        call_id: call-m
+      # the encoded id takes precedence over the provider branch, so no finetune_settings are needed
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"bGl0ZWxsbV9wcm94eTptb2RlbDpmaWxlOmFiYw","custom_llm_provider":"openai"}'
+        router: job
+        call_id: call-p
+      # a router that answers nothing
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"bGl0ZWxsbV9wcm94eTptb2RlbDpmaWxlOmFiYw"}'
+        router: none
+      # an encoded id with no router
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"bGl0ZWxsbV9wcm94eTptb2RlbDpmaWxlOmFiYw"}'
+      # the default accepts native ids and sends them to the provider unchanged
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","validation_file":"file_val","custom_llm_provider":"openai"}'
+        config: &openai
+          - custom_llm_provider: openai
+            api_base: https://openai.mock
+            api_key: sk-oa
+env: {}
+compare: {ignore: []}

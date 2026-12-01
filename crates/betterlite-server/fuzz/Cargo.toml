@@ -640,3 +640,10 @@ path = "fuzz_targets/tinyfish_body_fields.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fine_tuning_create"
+path = "fuzz_targets/fine_tuning_create.rs"
+test = false
+doc = false
+bench = false
