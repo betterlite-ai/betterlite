@@ -399,12 +399,15 @@ impl Harness {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
-        let deps = BedrockComprehendDeps {
-            processor: processor.clone(),
+        let processor_port = Arc::clone(&processor);
+        let routes_port = Arc::clone(&routes);
+        let credentials_port = Arc::clone(&credentials);
+        let deps: BedrockComprehendDeps<String> = BedrockComprehendDeps {
+            processor: processor_port,
             router: Some(Arc::new(FakeRouter)),
             tokens: Arc::new(FakeTokens),
-            routes: routes.clone(),
-            credentials: credentials.clone(),
+            routes: routes_port,
+            credentials: credentials_port,
             signing: Arc::new(AwsSigningExecutor::default()),
             clock: Arc::new(FrozenClock),
             environment: Arc::new(environment_map),
