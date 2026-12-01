@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::future::{Future, ready};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -33,15 +34,20 @@ struct FakeClient {
     deltas: Vec<Result<String, ModelClientError>>,
     stream_error: Option<ModelClientError>,
     delay: Option<Duration>,
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 impl CompetitorModelClient for FakeClient {
     fn complete(
         &self,
-        _model: &str,
+        model: &str,
         prompt: &str,
-        _temperature: f64,
+        temperature: f64,
     ) -> impl Future<Output = Result<String, ModelClientError>> + Send {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(format!("{model}@{temperature}"));
         let reply = if prompt.starts_with("For each company/brand name below") {
             self.variations.clone()
         } else {
@@ -52,15 +58,19 @@ impl CompetitorModelClient for FakeClient {
 
     fn stream_text(
         &self,
-        _model: &str,
+        model: &str,
         _prompt: &str,
-        _temperature: f64,
+        temperature: f64,
     ) -> impl Future<
         Output = Result<
             impl Stream<Item = Result<String, ModelClientError>> + Send,
             ModelClientError,
         >,
     > + Send {
+        self.seen
+            .lock()
+            .unwrap()
+            .push(format!("{model}@{temperature}"));
         let deltas = self.deltas.clone();
         let failure = self.stream_error.clone();
         let delay = self.delay;
@@ -358,6 +368,7 @@ async fn enrich_returns_the_three_keys_for_given_competitors() {
         deltas: Vec::new(),
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "aviation-operations-security",
@@ -407,6 +418,7 @@ async fn enrich_discovers_competitors_when_the_list_is_absent_or_empty(
         deltas: Vec::new(),
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -432,6 +444,7 @@ async fn enrich_caps_discovered_names_at_the_maximum() {
         deltas: Vec::new(),
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let payload = body_for(
         "competitor-mention-detection",
@@ -458,6 +471,7 @@ async fn enrich_swallows_a_discovery_error_into_an_empty_list() {
         deltas: Vec::new(),
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "aviation-operations-security",
@@ -485,6 +499,7 @@ async fn enrich_swallows_a_variation_error_into_an_empty_map() {
         deltas: Vec::new(),
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "aviation-operations-security",
@@ -511,6 +526,7 @@ async fn stream_emits_given_competitors_without_a_model_when_no_instruction() {
         deltas: Vec::new(),
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -549,6 +565,7 @@ async fn stream_streams_new_refinement_names_in_arrival_order() {
         deltas: vec![Ok(String::from("Globex\n")), Ok(String::from("Inite"))],
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -578,6 +595,7 @@ async fn stream_discovers_names_when_no_competitors_are_given() {
         deltas: vec![Ok(String::from("Umbrella\n")), Ok(String::from("Wayne"))],
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -604,6 +622,7 @@ async fn stream_emits_an_error_event_without_done_on_a_streaming_failure() {
         deltas: Vec::new(),
         stream_error: Some(ModelClientError::new("LLM router not initialized")),
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -626,6 +645,7 @@ async fn stream_emits_an_error_event_without_done_on_a_refinement_failure() {
         deltas: Vec::new(),
         stream_error: Some(ModelClientError::new("refinement broke")),
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -648,6 +668,7 @@ async fn stream_dedupes_and_caps_names() {
         deltas: vec![Ok(String::from("acme\nGlobex\nInitech\n"))],
         stream_error: None,
         delay: None,
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let request = Request::post(STREAM_PATH)
         .header(header::CONTENT_TYPE, "application/json")
@@ -678,6 +699,7 @@ async fn stream_sends_the_event_stream_headers_and_keepalive_pings() {
         deltas: vec![Ok(String::from("Acme\n"))],
         stream_error: None,
         delay: Some(Duration::from_millis(60)),
+        seen: Arc::new(Mutex::new(Vec::new())),
     };
     let request = Request::post(STREAM_PATH)
         .header(header::CONTENT_TYPE, "application/json")
@@ -714,6 +736,37 @@ async fn stream_sends_the_event_stream_headers_and_keepalive_pings() {
         event_list(&text)
             .iter()
             .any(|event| event["type"] == "done")
+    );
+}
+
+#[tokio::test]
+async fn enrich_and_stream_send_the_request_model_or_the_default() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let fake = FakeClient {
+        discovery: Ok(String::new()),
+        variations: Ok(String::new()),
+        deltas: Vec::new(),
+        stream_error: None,
+        delay: None,
+        seen: Arc::clone(&seen),
+    };
+    let given = json!({
+        "template_id": "competitor-mention-detection",
+        "parameters": {"brand_name": "Acme"},
+        "model": "gpt-4o",
+    });
+    post(fake.clone(), ENRICH_PATH, given.to_string()).await;
+    let defaulted = body_for(
+        "competitor-mention-detection",
+        json!({"brand_name": "Acme"}),
+        None,
+        None,
+    );
+    post(fake.clone(), ENRICH_PATH, defaulted.clone()).await;
+    post(fake, STREAM_PATH, defaulted).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["gpt-4o@0.3", "gpt-4o-mini@0.3", "gpt-4o-mini@0.3"]
     );
 }
 
