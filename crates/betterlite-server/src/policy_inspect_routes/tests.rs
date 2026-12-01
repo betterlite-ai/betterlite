@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -87,7 +87,10 @@ struct FakeSync {
 
 impl FakeSync {
     fn call(&self, name: &'static str) -> Result<(), PolicySyncError> {
-        self.calls.lock().unwrap().push(name);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name);
         if self.fail_on == Some(name) {
             return Err(PolicySyncError {
                 source: Box::new(SyncFailure),
@@ -499,7 +502,7 @@ async fn info_returns_the_policy_with_its_own_lists_and_chain() {
 }
 
 #[tokio::test]
-async fn test_returns_the_not_initialized_message_and_all_four_context_keys() {
+async fn returns_the_not_initialized_message_and_all_four_context_keys() {
     let application = routes(state(
         PolicyRegistry::default(),
         AttachmentRegistry::default(),
@@ -517,7 +520,7 @@ async fn test_returns_the_not_initialized_message_and_all_four_context_keys() {
 }
 
 #[tokio::test]
-async fn test_returns_matching_policies_and_sorted_guardrails() {
+async fn returns_matching_policies_and_sorted_guardrails() {
     let mut scoped = attachment("team");
     scoped.teams = Some(texts(&["team-a"]));
     let application = routes(state(
@@ -546,7 +549,7 @@ async fn test_returns_matching_policies_and_sorted_guardrails() {
 }
 
 #[tokio::test]
-async fn test_answers_422_for_an_unknown_context_field() {
+async fn answers_422_for_an_unknown_context_field() {
     let application = routes(state(registry(Vec::new()), AttachmentRegistry::default()));
     let (status, text) = send(
         &application,
@@ -560,7 +563,7 @@ async fn test_answers_422_for_an_unknown_context_field() {
 }
 
 #[tokio::test]
-async fn test_answers_422_for_a_wrong_typed_tags_list() {
+async fn answers_422_for_a_wrong_typed_tags_list() {
     let application = routes(state(registry(Vec::new()), AttachmentRegistry::default()));
     let (status, text) = send(&application, post("/policy/test", r#"{"tags":[1,2]}"#)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -790,6 +793,7 @@ async fn validate_logs_the_policy_count_at_debug() {
         *level == Level::DEBUG
             && message.as_str() == "Validating policy configuration with 2 policies"
     }));
+    drop(captured);
 }
 
 #[test]
