@@ -15,7 +15,6 @@ use betterlite_auth::auth_headers::public_route::requires_auth_despite_public;
 use betterlite_auth::auth_identity::records::CredentialRef;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_models::key_digest::hashing::hash_token;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
@@ -54,7 +53,7 @@ fn master_context(master_key: &SecretString) -> AuthContext {
     context
 }
 
-// the identity a virtual key lookup projects, with the token id the agreement reads
+// the identity a virtual key lookup projects; the stage agrees on the presented key, not this stored token id
 fn key_context(master_key: &SecretString, token_id: &str) -> AuthContext {
     let mut context = master_context(master_key);
     context.principal.subject = "user-1".to_owned();
@@ -193,11 +192,11 @@ fn stage_is_registered() {
 }
 
 #[test]
-fn the_selected_key_must_match_the_authenticated_identity() {
+fn the_selected_key_must_match_the_presented_key() {
     let configured = master_config();
     let master_key = SecretString::from(MASTER_KEY.to_owned());
     let custom = ("x-custom", "Bearer key-a");
-    // a virtual key selected through the custom header, with the same key in Authorization
+    // the custom header selects the credential the key lookup authenticated
     assert!(accepts(
         &configured,
         &key_context(&master_key, "key-a"),
@@ -205,7 +204,7 @@ fn the_selected_key_must_match_the_authenticated_identity() {
         MODEL_ROUTE,
         &[(header::AUTHORIZATION.as_str(), "Bearer key-a"), custom],
     ));
-    // a different virtual key in the custom header than the one looked up
+    // the custom header selects another credential than the one the lookup authenticated
     assert!(!accepts(
         &configured,
         &key_context(&master_key, "key-a"),
@@ -216,12 +215,11 @@ fn the_selected_key_must_match_the_authenticated_identity() {
             ("x-custom", "Bearer key-b")
         ],
     ));
-    // the sk- prefix is hashed before the token comparison, as the key lookup stores it
+    // the agreement reads the presented key, not the lookup's token id, which a key store may hold in another form
     let plain = config("general_settings:\n  master_key: secret-master-key\n");
-    let hashed = hash_token("sk-abc");
     assert!(accepts(
         &plain,
-        &key_context(&master_key, &hashed),
+        &key_context(&master_key, "stored-token-id"),
         &master_key,
         MODEL_ROUTE,
         &[(header::AUTHORIZATION.as_str(), "Bearer sk-abc")],
@@ -239,11 +237,12 @@ fn the_selected_key_must_match_the_authenticated_identity() {
     ));
 }
 
+// The key lookup reads headers only, so a query-only generateContent credential was never authenticated; the stage refuses it instead of recording a key the lookup did not verify.
 #[test]
-fn the_generate_content_query_key_is_the_selected_credential() {
+fn a_query_only_generate_content_credential_fails_closed() {
     let config = config("general_settings:\n  master_key: secret-master-key\n");
     let master_key = SecretString::from(MASTER_KEY.to_owned());
-    assert!(accepts(
+    assert!(!accepts(
         &config,
         &master_context(&master_key),
         &master_key,
@@ -252,26 +251,18 @@ fn the_generate_content_query_key_is_the_selected_credential() {
     ));
 }
 
+// Starlette's QueryParams keeps the last value of a repeated name, which dict(request.query_params) returns
 #[test]
 fn the_query_key_keeps_the_last_repeated_value() {
-    let config = config("general_settings:\n  master_key: secret-master-key\n");
-    let master_key = SecretString::from(MASTER_KEY.to_owned());
-    // dict(request.query_params) reads the last value of a repeated name, so this key is the credential
-    assert!(accepts(
-        &config,
-        &master_context(&master_key),
-        &master_key,
-        "/v1beta/models/gemini-pro:generateContent?key=other-key&key=secret-master-key",
-        &[],
-    ));
-    // a later empty value is the last one, so the query names no credential
-    assert!(!accepts(
-        &config,
-        &master_context(&master_key),
-        &master_key,
-        "/v1beta/models/gemini-pro:generateContent?key=secret-master-key&key=",
-        &[],
-    ));
+    assert_eq!(
+        super::query_key(Some("key=other-key&key=secret-master-key")),
+        Some("secret-master-key".to_owned())
+    );
+    assert_eq!(
+        super::query_key(Some("key=secret-master-key&key=")),
+        Some(String::new())
+    );
+    assert_eq!(super::query_key(Some("other=value")), None);
 }
 
 // the master stage forwards the lookup's authenticated input, and the header stage accepts only that input

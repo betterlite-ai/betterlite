@@ -12,19 +12,16 @@ use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::dev_auth_mode::AuthModeFlags;
 use betterlite_config::sections::auth_headers::Settings;
 use betterlite_config::sections::jwt_settings::records::RoutingOverride;
-use betterlite_server_base::auth_context::master_key_context;
-use betterlite_server_base::key_fields::shared::hash_token_if_needed;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
-use crate::auth::auth_key_lookup::ConfiguredMasterKey;
+use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
 mod tests;
 
-const MASTER_KEY_SUBJECT: &str = "master_key";
 // the server's own message for an empty selection, as LiteLLM raises it when the master key is configured
 const MALFORMED_KEY_MESSAGE: &str = "Malformed API Key passed in. Ensure Key has `Bearer ` prefix.";
 
@@ -82,18 +79,14 @@ pub(crate) fn stage_input(
         flags: mode::flags(settings),
         routing_overrides: slot.and_then(|entry| entry.routing_overrides),
     };
-    let master_key = request
-        .extensions()
-        .get::<ConfiguredMasterKey>()
-        .map(|configured| configured.0.clone());
-    let accepted = run_stage(&stage, master_key.as_ref())?;
+    let accepted = run_stage(&stage, extract_key(request.headers()).as_ref())?;
     Ok(StageInput::Authenticated(Box::new(accepted)))
 }
 
 // The selected credential must be the one the earlier key stages authenticated, and the chosen validator is only recorded: an unverified token selector never becomes a grant.
 fn run_stage(
     stage: &AuthHeadersStageInput,
-    master_key: Option<&SecretString>,
+    presented: Option<&SecretString>,
 ) -> Result<AuthContext, StageFailure> {
     let bytes = serde_json::to_vec(&stage.document).map_err(DecodeError::Write)?;
     let document = decode_auth_headers(&bytes)?;
@@ -102,7 +95,7 @@ fn run_stage(
         Selection::Disabled => Ok(stage.context.clone()),
         Selection::Credential(selected) => {
             let key = selected.unwrap_or_else(|| SecretString::from(String::new()));
-            agreement(&stage.context.principal, &key, master_key)?;
+            agreement(&stage.context.principal, &key, presented)?;
             let validator = mode::select_mode(
                 key.expose_secret(),
                 &document.route,
@@ -140,11 +133,11 @@ fn query_key(query: Option<&str>) -> Option<String> {
         .last()
 }
 
-// Betterlite authenticated with the credential B003 extracted; when this task's selector names another credential, LiteLLM would have looked up a key this proxy never saw, so the request fails closed.
+// Betterlite authenticated with the credential B003 extracted from these headers; when this task's selector names another credential, LiteLLM would have looked up a key this proxy never saw, so the request fails closed.
 fn agreement(
     principal: &Principal,
     selected: &SecretString,
-    master_key: Option<&SecretString>,
+    presented: Option<&SecretString>,
 ) -> Result<(), StageFailure> {
     if principal.auth_method != AuthMethod::ApiKey {
         return Ok(());
@@ -155,18 +148,7 @@ fn agreement(
             other_message_exception(MALFORMED_KEY_MESSAGE),
         )));
     }
-    let matched = if principal.subject == MASTER_KEY_SUBJECT {
-        master_key.is_some_and(|configured| {
-            master_key_context(Some(selected), configured)
-                .ok()
-                .flatten()
-                .is_some()
-        })
-    } else {
-        principal.credential_ref.token_id.as_deref()
-            == Some(hash_token_if_needed(selected_text).as_str())
-    };
-    if matched {
+    if presented.is_some_and(|key| key.expose_secret() == selected_text) {
         return Ok(());
     }
     Err(StageFailure::AuthHeaders(Box::new(
