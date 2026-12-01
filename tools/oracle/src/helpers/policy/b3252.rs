@@ -1,7 +1,5 @@
 mod tests;
 
-use std::collections::BTreeMap;
-
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperError, HelperResult};
 use betterlite_policy::competitor_enrich::builders::build_guardrail_definitions;
@@ -27,7 +25,7 @@ pub(crate) enum Input {
         template_id: String,
         competitors: Vec<String>,
         brand_name: String,
-        variations: BTreeMap<String, Vec<String>>,
+        variations: IndexMap<String, Vec<String>>,
     },
     RefinementPrompt {
         instruction: String,
@@ -57,28 +55,7 @@ impl Helper for Op {
                 competitors,
                 brand_name,
                 variations,
-            } => {
-                let template = find_local_template(template_id)
-                    .or_value_error()?
-                    .ok_or_else(|| value_error(format!("template not found: {template_id}")))?;
-                let definitions: Vec<TemplateRecord> = match template.get("guardrailDefinitions") {
-                    None => Vec::new(),
-                    Some(value) if value.is_null() => Vec::new(),
-                    Some(value) => value.as_array().cloned().ok_or_else(|| {
-                        value_error(String::from(
-                            "the template's guardrailDefinitions is not a list",
-                        ))
-                    })?,
-                };
-                let variations: IndexMap<String, Vec<String>> = variations
-                    .iter()
-                    .map(|(name, names)| (name.clone(), names.clone()))
-                    .collect();
-                let enriched =
-                    build_guardrail_definitions(&definitions, competitors, brand_name, &variations)
-                        .or_value_error()?;
-                Ok(json!({ "definitions": enriched }))
-            }
+            } => build_definitions(template_id, competitors, brand_name, variations),
             Input::RefinementPrompt {
                 instruction,
                 existing_competitors,
@@ -99,6 +76,29 @@ impl Helper for Op {
             })),
         }
     }
+}
+
+fn build_definitions(
+    template_id: &str,
+    competitors: &[String],
+    brand_name: &str,
+    variations: &IndexMap<String, Vec<String>>,
+) -> HelperResult {
+    let template = find_local_template(template_id)
+        .or_value_error()?
+        .ok_or_else(|| value_error(format!("template not found: {template_id}")))?;
+    let definitions: Vec<TemplateRecord> = match template.get("guardrailDefinitions") {
+        None => Vec::new(),
+        Some(value) if value.is_null() => Vec::new(),
+        Some(value) => value.as_array().cloned().ok_or_else(|| {
+            value_error(String::from(
+                "the template's guardrailDefinitions is not a list",
+            ))
+        })?,
+    };
+    let enriched = build_guardrail_definitions(&definitions, competitors, brand_name, variations)
+        .or_value_error()?;
+    Ok(json!({ "definitions": enriched }))
 }
 
 fn value_error(message: String) -> Box<HelperError> {
