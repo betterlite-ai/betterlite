@@ -148,14 +148,26 @@ fn body(request: &Request) -> Json {
     serde_json::from_str(&request.body).expect("the request body is JSON")
 }
 
-fn chunked(parts: &[&[u8]]) -> Vec<u8> {
+fn streamed(parts: &[&[u8]]) -> Vec<u8> {
     let mut answer = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n".to_vec();
     for part in parts {
         answer.extend_from_slice(format!("{:x}\r\n", part.len()).as_bytes());
         answer.extend_from_slice(part);
         answer.extend_from_slice(b"\r\n");
     }
+    answer
+}
+
+fn chunked(parts: &[&[u8]]) -> Vec<u8> {
+    let mut answer = streamed(parts);
     answer.extend_from_slice(b"0\r\n\r\n");
+    answer
+}
+
+// the first chunks arrive, then a chunk size hyper cannot read ends the body with an error
+fn broken(parts: &[&[u8]]) -> Vec<u8> {
+    let mut answer = streamed(parts);
+    answer.extend_from_slice(b"zz\r\n");
     answer
 }
 
@@ -201,6 +213,37 @@ async fn send_carries_the_caller_and_provider_scoped_headers() {
     assert_eq!(header(&request, "x-extra").as_deref(), Some("extra"));
     assert_eq!(header(&request, "x-org").as_deref(), Some("1"));
     assert_eq!(header(&request, "x-other"), None);
+}
+
+#[tokio::test]
+async fn send_accepts_a_caller_supplied_api_key_header() {
+    let serving = serve(reply("200 OK", &[], "{}"), Duration::ZERO).expect("the fixture serves");
+    let host = host(&base(serving.address));
+    let mut call = call(false);
+    call.api_key = None;
+    call.kwargs = serde_json::from_str(r#"{"headers":{"x-api-key":"from-header"}}"#)
+        .expect("the kwargs parse");
+    host.send(call).await.expect("the caller header stands in");
+    let request = serving.finish().expect("the fixture reads the request");
+    assert_eq!(
+        header(&request, "x-api-key").as_deref(),
+        Some("from-header")
+    );
+}
+
+#[tokio::test]
+async fn send_refuses_a_call_without_any_anthropic_credential() {
+    let host = host("http://127.0.0.1:9");
+    let mut call = call(false);
+    call.api_key = None;
+    let Err(failure) = host.send(call).await else {
+        panic!("a call without a credential is refused");
+    };
+    assert_eq!(failure.class, "AuthenticationError");
+    assert_eq!(failure.status, Some(401));
+    assert!(failure.message.contains("Missing Anthropic API Key"));
+    assert_eq!(failure.provider.as_deref(), Some("anthropic"));
+    assert_eq!(failure.model.as_deref(), Some("claude-sonnet-4-5"));
 }
 
 #[tokio::test]
@@ -257,6 +300,31 @@ async fn send_streams_the_upstream_bytes_in_order() {
     let joined: Vec<u8> = chunks.concat();
     let expected: Vec<u8> = [first.as_slice(), second.as_slice()].concat();
     assert_eq!(joined, expected);
+    serving.finish().expect("the fixture reads the request");
+}
+
+#[tokio::test]
+async fn send_raises_a_mid_stream_body_failure_as_internal_server_error() {
+    let first = b"event: message_start\ndata: {}\n\n";
+    let serving = serve(broken(&[first]), Duration::ZERO).expect("the fixture serves");
+    let host = host(&base(serving.address));
+    let Ok(MessagesEntryResult::Stream(mut stream)) = host.send(call(true)).await else {
+        panic!("a 200 stream answers with its bytes");
+    };
+    let mut chunks = Vec::new();
+    let error = loop {
+        match stream.next_chunk().await {
+            Ok(Some(bytes)) => chunks.push(bytes),
+            Ok(None) => panic!("a body that breaks mid-stream does not end cleanly"),
+            Err(error) => break error,
+        }
+    };
+    let MessagesExecuteError::Raised(raised) = error else {
+        panic!("a body failure becomes the stream's raised exception");
+    };
+    assert_eq!(raised.class, "InternalServerError");
+    assert_eq!(raised.status, Some(500));
+    assert_eq!(chunks.concat(), first.as_slice());
     serving.finish().expect("the fixture reads the request");
 }
 
