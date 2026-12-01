@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use rstest::rstest;
 use serde_json::json;
 
 use super::support::{
@@ -11,33 +12,24 @@ use super::support::{
 use crate::api::fine_tuning_routes::{JOBS_PATH, V1_JOBS_PATH};
 use crate::pre_call::route_type::RouteType;
 
+#[rstest]
+#[case::without_v1(JOBS_PATH)]
+#[case::with_v1(V1_JOBS_PATH)]
 #[tokio::test]
-async fn create_job_aliases_and_validation() {
-    for uri in [V1_JOBS_PATH, JOBS_PATH] {
-        let sdk = Arc::new(Sdk::replying(job("ft_a")));
-        let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
-        let hooks = Arc::new(Hooks::default());
-        let setup = Setup::new(sdk.clone())
-            .with_pre_call(pre_call.clone())
-            .with_hooks(hooks.clone())
-            .with_config(OPENAI_CONFIG);
-        let reply = call(&state(setup), "POST", uri, CREATE).await;
-        assert_created(&reply, &sdk, &hooks, "call-1");
-        let records = pre_call.calls();
-        assert_eq!(records[0].route_type, RouteType::CreateFineTuningJob);
-        assert_eq!(records[0].version.as_deref(), Some(super::support::VERSION));
-    }
-    for (body, kind) in [
-        (r#"{"training_file":"file_train"}"#, "missing"),
-        (r#"{"model":"m"}"#, "missing"),
-        (
-            r#"{"model":"m","training_file":"f","custom_llm_provider":"unknown"}"#,
-            "literal_error",
-        ),
-        (r#"{"model":5,"training_file":"f"}"#, "string_type"),
-    ] {
-        assert_validation(body, kind).await;
-    }
+async fn create_job_aliases_and_validation(#[case] uri: &str) {
+    let sdk = Arc::new(Sdk::replying(job("ft_a")));
+    let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
+    let hooks = Arc::new(Hooks::default());
+    let setup = Setup::new(sdk.clone())
+        .with_pre_call(pre_call.clone())
+        .with_hooks(hooks.clone())
+        .with_config(OPENAI_CONFIG);
+    let reply = call(&state(setup), "POST", uri, CREATE).await;
+    assert_created(&reply, &sdk, &hooks, "call-1");
+    let records = pre_call.calls();
+    assert_eq!(records[0].route_type, RouteType::CreateFineTuningJob);
+    assert_eq!(records[0].version.as_deref(), Some(super::support::VERSION));
+    assert_validation_cases().await;
 }
 
 #[tokio::test]
@@ -85,28 +77,31 @@ async fn create_config_overlays_caller_fields() {
 
 #[tokio::test]
 async fn create_without_provider_is_500() {
-    for body in [
-        r#"{"model":"m","training_file":"file_train"}"#,
+    assert_missing_provider(r#"{"model":"m","training_file":"file_train"}"#).await;
+    assert_missing_provider(
         r#"{"model":"m","training_file":"file_train","custom_llm_provider":null}"#,
-    ] {
-        let sdk = Arc::new(Sdk::replying(job("ft_a")));
-        let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
-        let hooks = Arc::new(Hooks::default());
-        let setup = Setup::new(sdk.clone())
-            .with_pre_call(pre_call.clone())
-            .with_hooks(hooks.clone());
-        let reply = call(&state(setup), "POST", V1_JOBS_PATH, body).await;
-        assert_envelope(
-            &reply,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_server_error",
-            "500",
-        );
-        assert_eq!(text(&reply.body, "/error/message"), INVALID_REQUEST);
-        assert!(sdk.create_calls().is_empty());
-        assert_eq!(pre_call.calls().len(), 1);
-        assert_eq!(hooks.failures().len(), 1);
-    }
+    )
+    .await;
+}
+
+async fn assert_missing_provider(body: &str) {
+    let sdk = Arc::new(Sdk::replying(job("ft_a")));
+    let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
+    let hooks = Arc::new(Hooks::default());
+    let setup = Setup::new(sdk.clone())
+        .with_pre_call(pre_call.clone())
+        .with_hooks(hooks.clone());
+    let reply = call(&state(setup), "POST", V1_JOBS_PATH, body).await;
+    assert_envelope(
+        &reply,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_server_error",
+        "500",
+    );
+    assert_eq!(text(&reply.body, "/error/message"), INVALID_REQUEST);
+    assert!(sdk.create_calls().is_empty());
+    assert_eq!(pre_call.calls().len(), 1);
+    assert_eq!(hooks.failures().len(), 1);
 }
 
 #[tokio::test]
@@ -153,6 +148,17 @@ fn assert_created(reply: &Reply, sdk: &Sdk, hooks: &Hooks, call_id: &str) {
     assert!(records[0].is_async);
     assert_eq!(hooks.statuses(), vec![call_id]);
     assert_eq!(hooks.successes().len(), 1);
+}
+
+async fn assert_validation_cases() {
+    assert_validation(r#"{"training_file":"file_train"}"#, "missing").await;
+    assert_validation(r#"{"model":"m"}"#, "missing").await;
+    assert_validation(
+        r#"{"model":"m","training_file":"f","custom_llm_provider":"unknown"}"#,
+        "literal_error",
+    )
+    .await;
+    assert_validation(r#"{"model":5,"training_file":"f"}"#, "string_type").await;
 }
 
 async fn assert_validation(body: &str, kind: &str) {
