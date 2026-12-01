@@ -133,7 +133,7 @@ const fn object_fields(value: &JsonValue) -> Option<&JsonObject> {
 
 fn text_field<'fields>(fields: &'fields JsonObject, name: &str) -> Option<&'fields str> {
     match fields.get(name) {
-        Some(JsonValue::String(text)) => Some(text),
+        Some(JsonValue::String(text)) => Some(text.as_str()),
         Some(
             JsonValue::Null
             | JsonValue::Bool(_)
@@ -158,7 +158,7 @@ fn string_array(value: &JsonValue) -> Option<Vec<&str>> {
 
 const fn string_item(value: &JsonValue) -> Option<&str> {
     match value {
-        JsonValue::String(text) => Some(text),
+        JsonValue::String(text) => Some(text.as_str()),
         JsonValue::Null
         | JsonValue::Bool(_)
         | JsonValue::Number(_)
