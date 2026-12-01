@@ -190,6 +190,9 @@ scope:
     - tools/oracle/src/helpers/auth/b855/**
     - crates/betterlite-auth/src/central_auth_checks.rs
     - crates/betterlite-auth/src/central_auth_checks/**
+    - crates/betterlite-auth/src/lib.rs
+    - crates/betterlite-auth/src/test_support.rs
+    - crates/betterlite-auth/src/auth_prefetch/tests/adapters.rs
     - crates/betterlite-server/src/state/central_auth_checks.rs
     - crates/betterlite-server/src/state/central_auth_checks/**
     - tools/oracle/cases/auth/central-auth-checks/**
