@@ -26,24 +26,15 @@ pub(super) fn merged(existing: &JsonObject, prepared: &PreparedHidden) -> JsonOb
     for (key, value) in &prepared.hidden {
         hidden.insert(key.clone(), value.clone());
     }
+    // replace_complexity_router_headers names the wrapper's surviving headers; their values stay as sent
     let mut merged_headers = JsonObject::new();
     for key in kept.keys() {
-        match text_headers.get(key) {
-            Some(text) => {
-                merged_headers.insert(key.clone(), Json::Text(text.clone()));
-            }
-            None => {
-                if let Some(value) = raw_headers.get(key) {
-                    merged_headers.insert(key.clone(), value.clone());
-                }
-            }
-        }
-    }
-    // replace_complexity_router_headers keeps every new header, not only the string-valued ones
-    for (key, value) in &prepared.headers {
-        if !matches!(value, Json::Text(_)) {
+        if let Some(value) = raw_headers.get(key) {
             merged_headers.insert(key.clone(), value.clone());
         }
+    }
+    for (key, value) in &prepared.headers {
+        merged_headers.insert(key.clone(), value.clone());
     }
     hidden.insert(
         String::from("additional_headers"),
