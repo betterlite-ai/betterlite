@@ -45,7 +45,7 @@ from betterlite.files.main import (
 from betterlite.files.types import FileContentStreamingResult
 from betterlite.fine_tuning.main import acreate_fine_tuning_job, create_fine_tuning_job
 from betterlite.ocr.dispatch import aocr, ocr
-from betterlite.passthrough.main import llm_passthrough_route
+from betterlite.passthrough.main import allm_passthrough_route, llm_passthrough_route
 from betterlite.rag.main import aingest, aquery
 from betterlite.realtime_api.main import acreate_realtime_client_secret
 from betterlite.sandbox.main import acreate_sandbox
@@ -373,7 +373,10 @@ def test_names_import_each_family() -> None:
     ]
     assert missing == []
     assert betterlite.aocr is aocr
+    assert betterlite.ocr is ocr
     assert betterlite.asearch is asearch
+    assert betterlite.search is search
+    assert betterlite.allm_passthrough_route is allm_passthrough_route
     assert betterlite.llm_passthrough_route is llm_passthrough_route
 
 
