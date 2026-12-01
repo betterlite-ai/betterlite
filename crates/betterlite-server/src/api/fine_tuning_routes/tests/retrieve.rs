@@ -127,8 +127,8 @@ async fn retrieve(
 ) -> (Reply, Arc<Sdk>, Arc<PreCallFake>) {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
-    let setup = Setup::new(sdk.clone())
-        .with_pre_call(pre_call.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_pre_call(Arc::clone(&pre_call))
         .with_optional_config(config);
     let url = format!("{uri}?{query}");
     let reply = call(&state(setup), "GET", &url, body).await;
@@ -217,8 +217,8 @@ async fn assert_path_id_is_authoritative() {
     let target = format!("{V1_JOBS_PATH}/{}", unified(decoded));
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let executor = Arc::new(Executor::replying(job("ft_public")));
-    let setup = Setup::new(sdk.clone())
-        .with_executor(executor.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_executor(Arc::clone(&executor))
         .with_config(BOTH_CONFIGS);
     let reply = call(
         &state(setup),
@@ -253,8 +253,8 @@ async fn assert_unset_config_is_500() {
 async fn assert_raw_job_checked_before_pre_call() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::default());
-    let setup = Setup::new(sdk.clone())
-        .with_pre_call(pre_call.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_pre_call(Arc::clone(&pre_call))
         .with_checker(Arc::new(Checker { allow: true }), true)
         .with_config(OPENAI_CONFIG);
     let reply = call(
@@ -280,7 +280,7 @@ async fn assert_unified_without_checker_is_500() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::default());
     let setup = Setup::new(sdk)
-        .with_pre_call(pre_call.clone())
+        .with_pre_call(Arc::clone(&pre_call))
         .requiring_managed_files();
     let reply = call(&state(setup), "GET", &target, "").await;
     assert_envelope(
@@ -312,9 +312,9 @@ async fn assert_resolved_job_keeps_public_id() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let executor = Arc::new(Executor::replying(job("ft_public")));
     let hooks = Arc::new(Hooks::default());
-    let setup = Setup::new(sdk.clone())
-        .with_hooks(hooks.clone())
-        .with_executor(executor.clone());
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_hooks(Arc::clone(&hooks))
+        .with_executor(Arc::clone(&executor));
     let reply = call(&state(setup), "GET", &target, "").await;
     assert_job_reply(&reply, "ft_public");
     assert_litellm_headers(&reply);

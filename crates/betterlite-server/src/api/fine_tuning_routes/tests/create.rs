@@ -3,12 +3,11 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use rstest::rstest;
-use serde_json::json;
 
 use super::support::{
     CREATE, Checker, Hooks, INVALID_REQUEST, OPENAI_CONFIG, OWNERSHIP_UNAVAILABLE, PreCallFake,
-    RAW_FILE, ROUTER_MISSING_DETAIL, Reply, Sdk, Setup, assert_envelope, call, header, job, state,
-    text, unified,
+    RAW_FILE, ROUTER_MISSING_DETAIL, Reply, Sdk, Setup, assert_envelope, call, header, job,
+    object_of, state, text, unified,
 };
 use crate::api::fine_tuning_routes::{JOBS_PATH, V1_JOBS_PATH};
 use crate::pre_call::route_type::RouteType;
@@ -21,15 +20,17 @@ async fn create_job_aliases_and_validation(#[case] uri: &str) {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
     let hooks = Arc::new(Hooks::default());
-    let setup = Setup::new(sdk.clone())
-        .with_pre_call(pre_call.clone())
-        .with_hooks(hooks.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_pre_call(Arc::clone(&pre_call))
+        .with_hooks(Arc::clone(&hooks))
         .with_config(OPENAI_CONFIG);
     let reply = call(&state(setup), "POST", uri, CREATE).await;
     assert_created(&reply, &sdk, &hooks, "call-1");
     let records = pre_call.calls();
     assert_eq!(records[0].route_type, RouteType::CreateFineTuningJob);
     assert_eq!(records[0].version.as_deref(), Some(super::support::VERSION));
+    assert!(records[0].model.is_none());
+    assert!(!records[0].skip_guardrails);
     assert_validation_cases().await;
 }
 
@@ -43,8 +44,8 @@ async fn create_model_dump_fields() {
     );
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
-    let setup = Setup::new(sdk.clone())
-        .with_pre_call(pre_call.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_pre_call(Arc::clone(&pre_call))
         .with_config(OPENAI_CONFIG);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, body).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -52,14 +53,18 @@ async fn create_model_dump_fields() {
     assert_eq!(record.seed, Some(0));
     assert_eq!(record.suffix.as_deref(), Some(""));
     assert_eq!(record.validation_file.as_deref(), Some(""));
-    assert_eq!(record.integrations, json!([]));
-    assert_eq!(
-        record.hyperparameters,
-        json!({"batch_size": "auto", "extra_h": 1})
-    );
+    assert_eq!(record.integrations, JsonValue::Array(Vec::new()));
+    let expected_hyperparameters = object_of(&[
+        ("batch_size", JsonValue::from("auto")),
+        ("extra_h", JsonValue::from(1_i64)),
+    ]);
+    assert_eq!(record.hyperparameters, expected_hyperparameters);
     let data = &pre_call.calls()[0].data;
-    assert_eq!(data.get("extra_field").cloned(), Some(json!({"a": 1})));
-    assert_eq!(data.get("seed").cloned(), Some(json!(0)));
+    assert_eq!(
+        data.get("extra_field").cloned(),
+        Some(object_of(&[("a", JsonValue::from(1_i64))]))
+    );
+    assert_eq!(data.get("seed").cloned(), Some(JsonValue::from(0_i64)));
     assert!(!data.contains_key("null_extra"));
 }
 
@@ -68,7 +73,7 @@ async fn create_provider_reaches_the_sdk_without_a_config_entry() {
     let body = r#"{"model":"m","training_file":"f","custom_llm_provider":"azure"}"#;
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let reply = call(
-        &state(Setup::new(sdk.clone()).with_config("[]")),
+        &state(Setup::new(Arc::clone(&sdk)).with_config("[]")),
         "POST",
         V1_JOBS_PATH,
         body,
@@ -85,7 +90,7 @@ async fn create_config_overlays_caller_fields() {
     let body = r#"{"model":"caller-model","training_file":"f","custom_llm_provider":"openai"}"#;
     let config = r#"[{"custom_llm_provider":"openai","model":"config-model","api_base":"https://cfg.mock"}]"#;
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
-    let setup = Setup::new(sdk.clone()).with_config(config);
+    let setup = Setup::new(Arc::clone(&sdk)).with_config(config);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, body).await;
     assert_eq!(reply.status, StatusCode::OK);
     let record = &sdk.create_calls()[0];
@@ -106,9 +111,9 @@ async fn assert_missing_provider(body: &str) {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
     let hooks = Arc::new(Hooks::default());
-    let setup = Setup::new(sdk.clone())
-        .with_pre_call(pre_call.clone())
-        .with_hooks(hooks.clone());
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_pre_call(Arc::clone(&pre_call))
+        .with_hooks(Arc::clone(&hooks));
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, body).await;
     assert_envelope(
         &reply,
@@ -155,7 +160,11 @@ async fn create_sdk_none_is_the_invalid_request_error() {
 #[tokio::test]
 async fn create_resolved_none_reports_the_training_file_attribute_error() {
     let encoded = unified("litellm_proxy:model:file:abc");
-    let body = json!({"model": "m", "training_file": encoded}).to_string();
+    let body = object_of(&[
+        ("model", JsonValue::from("m")),
+        ("training_file", JsonValue::String(encoded)),
+    ])
+    .to_string();
     let executor = Arc::new(super::support::Executor::returning_none());
     let setup = Setup::new(Arc::new(Sdk::returning_none())).with_executor(executor);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, &body).await;
@@ -181,6 +190,7 @@ fn assert_created(reply: &Reply, sdk: &Sdk, hooks: &Hooks, call_id: &str) {
     let records = sdk.create_calls();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].model, "gpt-4o-mini");
+    assert_eq!(records[0].training_file, "file_train");
     assert_eq!(records[0].provider, "openai");
     assert_eq!(records[0].api_base.as_deref(), Some("https://openai.mock"));
     assert_eq!(records[0].api_key.as_deref(), Some("sk-oa"));
@@ -213,7 +223,7 @@ async fn assert_validation_cases() {
 async fn assert_validation(body: &str, kind: &str) {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::default());
-    let setup = Setup::new(sdk.clone()).with_pre_call(pre_call.clone());
+    let setup = Setup::new(Arc::clone(&sdk)).with_pre_call(Arc::clone(&pre_call));
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, body).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(text(&reply.body, "/detail/0/type"), kind);
@@ -226,9 +236,9 @@ async fn assert_raw_training_file_rejected() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
     let hooks = Arc::new(Hooks::default());
-    let setup = Setup::new(sdk.clone())
-        .with_pre_call(pre_call.clone())
-        .with_hooks(hooks.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_pre_call(Arc::clone(&pre_call))
+        .with_hooks(Arc::clone(&hooks))
         .with_checker(Arc::new(Checker { allow: true }), true);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, CREATE).await;
     assert_envelope(
@@ -251,11 +261,11 @@ async fn assert_raw_training_file_rejected() {
 
 async fn assert_training_file_checked_before_validation() {
     let encoded = unified("litellm_proxy:model:file:abc");
-    let body = json!({
-        "model": "m",
-        "training_file": encoded,
-        "validation_file": "file_val",
-    })
+    let body = object_of(&[
+        ("model", JsonValue::from("m")),
+        ("training_file", JsonValue::String(encoded)),
+        ("validation_file", JsonValue::from("file_val")),
+    ])
     .to_string();
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let setup = Setup::new(sdk).with_checker(Arc::new(Checker { allow: false }), true);
@@ -274,7 +284,11 @@ async fn assert_training_file_checked_before_validation() {
 
 async fn assert_unified_without(setup: Setup, message: &str) {
     let encoded = unified("litellm_proxy:model:file:abc");
-    let body = json!({"model": "m", "training_file": encoded}).to_string();
+    let body = object_of(&[
+        ("model", JsonValue::from("m")),
+        ("training_file", JsonValue::String(encoded)),
+    ])
+    .to_string();
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, &body).await;
     assert_envelope(
         &reply,
@@ -288,20 +302,20 @@ async fn assert_unified_without(setup: Setup, message: &str) {
 async fn assert_unified_routing_rewrites_training_file() {
     let decoded = "litellm_proxy:model:file:abc";
     let encoded = unified(decoded);
-    let body = json!({
-        "model": "m",
-        "training_file": encoded,
-        "custom_llm_provider": "openai",
-        "validation_file": null,
-    })
+    let body = object_of(&[
+        ("model", JsonValue::from("m")),
+        ("training_file", JsonValue::String(encoded)),
+        ("custom_llm_provider", JsonValue::from("openai")),
+        ("validation_file", JsonValue::Null),
+    ])
     .to_string();
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let executor = Arc::new(super::support::Executor::replying(job("ft_public")));
     let hooks = Arc::new(Hooks::default());
-    let setup = Setup::new(sdk.clone())
-        .with_hooks(hooks.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_hooks(Arc::clone(&hooks))
         .with_checker(Arc::new(Checker { allow: true }), true)
-        .with_executor(executor.clone())
+        .with_executor(Arc::clone(&executor))
         .with_config(OPENAI_CONFIG);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, &body).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -312,5 +326,8 @@ async fn assert_unified_routing_rewrites_training_file() {
     assert_eq!(calls[0].unified_id.as_deref(), Some(decoded));
     assert!(sdk.create_calls().is_empty());
     let hidden = &hooks.successes()[0].hidden;
-    assert_eq!(hidden.get("unified_file_id").cloned(), Some(json!(decoded)));
+    assert_eq!(
+        hidden.get("unified_file_id").cloned(),
+        Some(JsonValue::from(decoded))
+    );
 }

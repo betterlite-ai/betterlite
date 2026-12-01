@@ -22,9 +22,11 @@ const AUTH_MESSAGE: &str = "Authentication Error, No api key passed in.";
 async fn tuning_route_hooks_and_errors() {
     assert_replacement_drives_create().await;
     assert_replacement_drives_retrieve().await;
+    assert_success_status_reads_the_hook_data().await;
     assert_hook_failure_uses_the_failure_hook().await;
     assert_sdk_failure_keeps_its_status().await;
-    assert_pre_call_failures_are_reported().await;
+    assert_pre_call_http_failure_is_reported().await;
+    assert_pre_call_proxy_failure_is_reported().await;
     assert_list_never_calls_success().await;
     assert_routes_require_a_key().await;
     assert_success_is_json_with_region_header().await;
@@ -36,7 +38,7 @@ async fn assert_replacement_drives_create() {
     let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
     let setup = Setup::new(sdk)
         .with_pre_call(pre_call)
-        .with_hooks(hooks.clone())
+        .with_hooks(Arc::clone(&hooks))
         .with_config(OPENAI_CONFIG);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, CREATE).await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -63,6 +65,17 @@ async fn assert_replacement_drives_retrieve() {
     assert_eq!(header(&reply, "x-litellm-model-id"), "m9");
 }
 
+async fn assert_success_status_reads_the_hook_data() {
+    let sdk = Arc::new(Sdk::replying(job("ft_a")));
+    let hooks = Arc::new(Hooks::writing_call_id("written"));
+    let setup = Setup::new(sdk)
+        .with_hooks(Arc::clone(&hooks))
+        .with_config(OPENAI_CONFIG);
+    let reply = call(&state(setup), "POST", V1_JOBS_PATH, CREATE).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(hooks.statuses(), vec![String::from("written")]);
+}
+
 async fn assert_hook_failure_uses_the_failure_hook() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let hooks = Arc::new(Hooks::failing(TuningError::Raised {
@@ -70,8 +83,8 @@ async fn assert_hook_failure_uses_the_failure_hook() {
         message: String::from("the hook refused"),
         status: Some(418),
     }));
-    let setup = Setup::new(sdk.clone())
-        .with_hooks(hooks.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_hooks(Arc::clone(&hooks))
         .with_config(OPENAI_CONFIG);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, CREATE).await;
     assert_envelope(
@@ -98,7 +111,7 @@ async fn assert_sdk_failure_keeps_its_status() {
     }));
     let hooks = Arc::new(Hooks::default());
     let setup = Setup::new(sdk)
-        .with_hooks(hooks.clone())
+        .with_hooks(Arc::clone(&hooks))
         .with_config(OPENAI_CONFIG);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, CREATE).await;
     assert_envelope(
@@ -115,16 +128,16 @@ async fn assert_sdk_failure_keeps_its_status() {
     );
 }
 
-async fn assert_pre_call_failures_are_reported() {
+async fn assert_pre_call_http_failure_is_reported() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let hooks = Arc::new(Hooks::default());
     let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Http {
         status: 429,
         detail: JsonValue::String(String::from("slow down")),
     }));
-    let setup = Setup::new(sdk.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
         .with_pre_call(pre_call)
-        .with_hooks(hooks.clone())
+        .with_hooks(Arc::clone(&hooks))
         .with_config(OPENAI_CONFIG);
     let reply = call(&state(setup), "POST", V1_JOBS_PATH, CREATE).await;
     assert_envelope(
@@ -137,6 +150,9 @@ async fn assert_pre_call_failures_are_reported() {
     assert!(sdk.create_calls().is_empty());
     assert!(hooks.successes().is_empty());
     assert_eq!(hooks.failures().len(), 1);
+}
+
+async fn assert_pre_call_proxy_failure_is_reported() {
     let proxy = PreCallFailure::Proxy(ProxyFailure {
         message: String::from("the pre-call refused"),
         error_type: String::from("invalid_request_error"),
@@ -146,7 +162,7 @@ async fn assert_pre_call_failures_are_reported() {
     let proxy_hooks = Arc::new(Hooks::default());
     let proxy_setup = Setup::new(Arc::new(Sdk::replying(job("ft_a"))))
         .with_pre_call(Arc::new(PreCallFake::failing(proxy)))
-        .with_hooks(proxy_hooks.clone())
+        .with_hooks(Arc::clone(&proxy_hooks))
         .with_config(OPENAI_CONFIG);
     let proxy_reply = call(&state(proxy_setup), "POST", V1_JOBS_PATH, CREATE).await;
     assert_envelope(
@@ -169,7 +185,7 @@ async fn assert_list_never_calls_success() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let hooks = Arc::new(Hooks::default());
     let setup = Setup::new(sdk)
-        .with_hooks(hooks.clone())
+        .with_hooks(Arc::clone(&hooks))
         .with_config(OPENAI_CONFIG);
     let uri = format!("{V1_JOBS_PATH}?custom_llm_provider=openai");
     let reply = call(&state(setup), "GET", &uri, "").await;
@@ -190,7 +206,7 @@ async fn assert_routes_require_a_key() {
     for (method, uri) in routes {
         let sdk = Arc::new(Sdk::replying(job("ft_a")));
         let pre_call = Arc::new(PreCallFake::default());
-        let setup = Setup::new(sdk.clone()).with_pre_call(pre_call.clone());
+        let setup = Setup::new(Arc::clone(&sdk)).with_pre_call(Arc::clone(&pre_call));
         let reply = call_as(&state(setup), method, &uri, "", None).await;
         assert_envelope(
             &reply,

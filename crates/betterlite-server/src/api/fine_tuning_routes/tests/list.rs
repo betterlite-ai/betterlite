@@ -30,9 +30,9 @@ async fn list(uri: &str, query: &str, config: Option<&str>) -> Run {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
     let hooks = Arc::new(Hooks::default());
-    let setup = Setup::new(sdk.clone())
-        .with_pre_call(pre_call.clone())
-        .with_hooks(hooks.clone())
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_pre_call(Arc::clone(&pre_call))
+        .with_hooks(Arc::clone(&hooks))
         .with_optional_config(config);
     let reply = call(&state(setup), "GET", &format!("{uri}?{query}"), "").await;
     run(reply, sdk, pre_call, hooks)
@@ -120,9 +120,9 @@ async fn assert_target_uses_router_page() {
     let sdk = Arc::new(Sdk::replying(job("ft_a")));
     let executor = Arc::new(Executor::replying(job("ft_public")));
     let hooks = Arc::new(Hooks::default());
-    let setup = Setup::new(sdk.clone())
-        .with_hooks(hooks.clone())
-        .with_executor(executor.clone());
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_hooks(Arc::clone(&hooks))
+        .with_executor(Arc::clone(&executor));
     let uri = format!("{V1_JOBS_PATH}?target_model_names=%20a%20&after=ft_prev&limit=7");
     let reply = call(&state(setup), "GET", &uri, "").await;
     assert_eq!(reply.status, StatusCode::OK);
@@ -146,7 +146,7 @@ async fn assert_target_names_must_be_one() {
     for target in ["a,b", "a,"] {
         let executor = Arc::new(Executor::replying(job("ft_public")));
         let setup =
-            Setup::new(Arc::new(Sdk::replying(job("ft_a")))).with_executor(executor.clone());
+            Setup::new(Arc::new(Sdk::replying(job("ft_a")))).with_executor(Arc::clone(&executor));
         let uri = format!("{V1_JOBS_PATH}?target_model_names={target}");
         let reply = call(&state(setup), "GET", &uri, "").await;
         assert_envelope(

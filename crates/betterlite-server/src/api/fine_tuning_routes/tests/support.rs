@@ -42,8 +42,6 @@ use crate::state::proxy_diagnostics;
 pub(super) const VERSION: &str = "1.105.1";
 pub(super) const OPENAI_CONFIG: &str =
     r#"[{"custom_llm_provider":"openai","api_base":"https://openai.mock","api_key":"sk-oa"}]"#;
-pub(super) const AZURE_CONFIG: &str =
-    r#"[{"custom_llm_provider":"azure","api_base":"https://azure.mock","api_key":"sk-az"}]"#;
 pub(super) const BOTH_CONFIGS: &str = r#"[{"custom_llm_provider":"openai","api_base":"https://openai.mock","api_key":"sk-oa"},{"custom_llm_provider":"azure","api_base":"https://azure.mock","api_key":"sk-az"}]"#;
 pub(super) const CREATE: &str = r#"{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai","hyperparameters":{"n_epochs":2}}"#;
 pub(super) const INVALID_REQUEST: &str =
@@ -107,6 +105,14 @@ pub(super) fn job(id: &str) -> TuningJob {
 
 pub(super) fn json_map(text: &str) -> JsonMap {
     serde_json::from_str(text).expect("the fixture is a JSON object")
+}
+
+pub(super) fn object_of(entries: &[(&str, JsonValue)]) -> JsonValue {
+    let mut fields = JsonMap::new();
+    for (name, value) in entries {
+        fields.insert((*name).to_owned(), value.clone());
+    }
+    JsonValue::Object(fields)
 }
 
 pub(super) fn text(body: &JsonValue, pointer: &str) -> String {
@@ -309,9 +315,13 @@ fn take_reply<T>(
     reply: &Mutex<Option<Result<T, TuningError>>>,
     label: &str,
 ) -> Result<T, TuningError> {
-    locked(reply)
-        .take()
-        .unwrap_or_else(|| panic!("{label} is scripted once"))
+    locked(reply).take().unwrap_or_else(|| {
+        Err(TuningError::Raised {
+            class: "AssertionError",
+            message: format!("{label} is scripted once"),
+            status: None,
+        })
+    })
 }
 
 fn create_record(call: &CreateFineTuningJobCall) -> CreateRecord {
@@ -479,14 +489,6 @@ impl Executor {
         executor
     }
 
-    pub(super) fn failing(error: TuningError) -> Self {
-        let executor = Self::default();
-        *locked(&executor.create_reply) = Some(Err(error.clone()));
-        *locked(&executor.retrieve_reply) = Some(Err(error.clone()));
-        *locked(&executor.list_reply) = Some(Err(error));
-        executor
-    }
-
     pub(super) fn calls(&self) -> Vec<ExecutorRecord> {
         locked(&self.calls).clone()
     }
@@ -527,7 +529,6 @@ impl ResolvedModelExecutor for Executor {
 
 #[derive(Clone)]
 pub(super) struct SuccessRecord {
-    pub data: JsonMap,
     pub job_id: String,
     pub hidden: JsonMap,
 }
@@ -589,7 +590,6 @@ impl TuningHooks for Hooks {
         job: &TuningJob,
     ) -> Result<Option<TuningJob>, TuningError> {
         locked(&self.successes).push(SuccessRecord {
-            data: data.clone(),
             job_id: job.job.id.clone(),
             hidden: job.hidden.clone(),
         });
@@ -680,11 +680,6 @@ impl Setup {
 
     pub(super) fn with_optional_config(mut self, config: Option<&str>) -> Self {
         self.config = config.map(configured);
-        self
-    }
-
-    pub(super) fn without_config(mut self) -> Self {
-        self.config = None;
         self
     }
 
