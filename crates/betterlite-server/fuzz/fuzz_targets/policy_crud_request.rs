@@ -6,7 +6,7 @@ use betterlite_server::policy_crud_routes::request::{
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {
-    let _policy_create = decode_policy_create(bytes);
-    let _policy_update = decode_policy_update(bytes);
-    let _attachment_create = decode_attachment_create(bytes);
+    drop(decode_policy_create(bytes));
+    drop(decode_policy_update(bytes));
+    drop(decode_attachment_create(bytes));
 });
