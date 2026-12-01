@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::Json;
 use axum::body::Body;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
@@ -44,7 +44,10 @@ pub fn proxy_exception_response(
     if let Some(response) = otlp_error_response(
         request.method.as_str(),
         request.path,
-        request.content_type(),
+        request
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
         status,
         &headers,
     ) {
@@ -70,7 +73,10 @@ pub fn http_exception_response(
     if let Some(response) = otlp_error_response(
         request.method.as_str(),
         request.path,
-        request.content_type(),
+        request
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
         exception.status,
         &exception.headers,
     ) {
@@ -156,7 +162,10 @@ pub fn validation_error_response(
     if let Some(response) = otlp_error_response(
         request.method.as_str(),
         request.path,
-        request.content_type(),
+        request
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
         StatusCode::UNPROCESSABLE_ENTITY,
         &HeaderMap::new(),
     ) {

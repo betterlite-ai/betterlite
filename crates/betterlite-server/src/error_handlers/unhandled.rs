@@ -4,7 +4,7 @@ use std::io;
 use std::panic::Location;
 
 use axum::Json;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::known_proxy_routes::known_proxy_route;
 use betterlite_db::database_availability::chain::{Chain, Failure, Origin};
@@ -79,7 +79,10 @@ fn internal_error_response(request: &ErrorRequest<'_>) -> Response {
     if let Some(response) = otlp_error_response(
         request.method.as_str(),
         request.path,
-        request.content_type(),
+        request
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
         StatusCode::INTERNAL_SERVER_ERROR,
         &HeaderMap::new(),
     ) {

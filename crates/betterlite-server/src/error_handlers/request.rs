@@ -1,4 +1,3 @@
-use axum::http::header;
 use axum::http::{HeaderMap, Method, StatusCode};
 use betterlite_error::proxy_exception::ProxyException;
 // ast-grep-ignore: no-long-names
@@ -21,13 +20,6 @@ pub struct ErrorRequest<'request> {
     pub otel_v2: bool,
     pub notices: &'request BugReportNotices,
     pub include_call_id_in_error_body: bool,
-}
-
-impl ErrorRequest<'_> {
-    pub(super) fn content_type(&self) -> Option<&str> {
-        let value = self.headers.get(header::CONTENT_TYPE)?;
-        value.to_str().ok()
-    }
 }
 
 // openai_exception_handler takes the ProxyException and its model-access-denied subclass
