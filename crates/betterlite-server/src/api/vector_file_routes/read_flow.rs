@@ -13,12 +13,11 @@ use super::failure::{
     resolution_response,
 };
 use super::headers::safe_download_headers;
-use super::processing::{VectorFileCall, VectorFileReply};
+use super::processing::VectorFileCall;
 use super::state::VectorFileRoutesState;
-use super::support::{insert_provider, reply_response, request_facts};
+use super::support::{insert_provider, reply_response, request_facts, restore_reply};
 use crate::api::vector_file_resolution::file_routing::unified_file_routing;
 use crate::api::vector_file_resolution::provider_permissions::provider_and_index_permissions;
-use crate::api::vector_file_resolution::response_ids::{FileResponse, restore_file_identifiers};
 use crate::api::vector_file_resolution::store_overlay::apply_store_overlay;
 use crate::api::vector_file_resolution::{Caller, RequestFacts, StoreDeps};
 use crate::pre_call::route_type::RouteType;
@@ -155,15 +154,4 @@ fn download_headers(file_id: &str, download: bool) -> HeaderMap {
         return safe_download_headers(file_id);
     }
     HeaderMap::new()
-}
-
-// _replace_file_id_in_response over a dict reply, only when the request arrived as a managed id
-fn restore_reply(reply: &mut VectorFileReply, original: Option<String>) {
-    let Some(managed_id) = original else {
-        return;
-    };
-    let Json::Object(fields) = &mut reply.body else {
-        return;
-    };
-    restore_file_identifiers(Some(FileResponse::Fields(fields)), &managed_id);
 }
