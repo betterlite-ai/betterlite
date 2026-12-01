@@ -90,8 +90,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/messages_token_route.rs
   - crates/betterlite-server/src/api/messages_token_route/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/messages_token.rs
   - crates/betterlite-server/src/routes/messages_token/**
   - crates/betterlite-core/Cargo.toml

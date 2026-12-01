@@ -94,7 +94,7 @@ fn push_history_message(
 }
 fn cohere_tool_call(tool_call: &ToolCall) -> CohereToolCall {
     CohereToolCall {
-        name: tool_call.function.name.clone(),
+        name: tool_call.function.name.clone().unwrap_or_default(),
         parameters: serde_json::from_str::<Object>(&tool_call.function.arguments)
             .unwrap_or_default(),
     }

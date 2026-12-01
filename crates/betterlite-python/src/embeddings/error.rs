@@ -136,6 +136,7 @@ pub(crate) fn operation_failure(
         ),
         OperationError::Http { source } => classified(source.to_string(), None, facts, redactor),
         kept @ (OperationError::UnavailableAdapter { .. }
+        | OperationError::UnknownProvider { .. }
         | OperationError::UnsupportedOperation { .. }
         | OperationError::Encode { .. }
         | OperationError::Decode { .. }

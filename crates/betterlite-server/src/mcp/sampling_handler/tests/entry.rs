@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use betterlite_core::api::request_destination::RequestData;
@@ -50,6 +51,7 @@ fn script_completion(harness: &Harness, choices: Vec<ChatChoice>) {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     };
     *harness.pipeline.completion.lock().unwrap() = Some(response);
 }

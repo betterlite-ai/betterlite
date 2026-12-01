@@ -19,7 +19,7 @@ description: >-
   HTTP oracle cases through the booted proxy, master key oracle-master, no database.
   In tools/oracle/cases/api/messages-stream/: (1) restamp-client-model: model_name `oracle-alias` routed to `anthropic/claude-3-5-haiku-20241022` with api_base "{{upstream}}" and api_key oracle-key, POST /v1/messages with model oracle-alias, max_tokens 16, one user message and stream true; the upstream streams message_start (message.model "claude-3-5-haiku-20241022"), content_block_start, one content_block_delta with text "hello", content_block_stop, message_delta with stop_reason end_turn and message_stop; the client's message_start carries model "oracle-alias" and every other event is unchanged. (2) raw-model-name-kept: the same request with metadata {"_complexity_router_return_raw_model_name": true}, so the provider's model stays. (3) same-model-frames: model_name equal to the provider model, so the events are relayed in order with nothing restamped.
   The A2A resubscribe cases (resubscribe-events and resubscribe-upstream-404 in tools/oracle/cases/agents/a2a-stream/) belong to B8648.
-  The existing stream cases of B081 must keep passing, so they are listed in oracle_cases too.
+  The existing stream cases of B081 and B10246 must keep passing, so they are listed in oracle_cases too.
   This task also writes tools/oracle/cases/api/anthropic-messages-routes/blocked-response-preserves-paid-usage.yaml, with a passthrough guardrail that blocks the response. B081 runs standalone hooks that cannot raise it over HTTP.
 
 

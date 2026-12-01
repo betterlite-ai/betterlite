@@ -4,9 +4,9 @@ description: >-
   Replace B003 master-key middleware with the production AuthenticationPipeline. Own user_api_key_auth
   L3433-L3529, builder preflight L1475-L1602, credential_gate L1858-L1896 and enclosing catch L2197-L2208,
   WebSocket adapters L644-L707 and internal-job adapter L3938-L3977 in user_api_key_auth.py. B2326 takes
-  the lower master_and_database stage L2078-L2196 to keep this task below 800 changed lines.
-  Compose B875 backend dispatch, B876 cached sessions and B855 centralized
-  admission once; depend on directly called services rather than every auth helper transitively.
+  the lower master_and_database stage L2078-L2196 to keep this task below 1000 changed lines.
+  Compose the backend-dispatch and cached-session slots built below (B875 and B876 fill them later)
+  and B855 centralized admission once; depend on directly called services rather than every auth helper transitively.
 
   First B757 stamps receive time/starts a server span, then reads a body with deferred ProxyException.
   Resolve B741 dispatched route; enter auth <route> telemetry and B2316 spend-counter batch scopes.
@@ -25,14 +25,14 @@ description: >-
   No reverse dependency on B054. Public routes return INTERNAL_USER_VIEW_ONLY before backend dispatch,
   except B756's protected metrics override; B741 handles configured additional public routes.
 
-  After B875 dispatch, pass-through credential handling may return an auth object directly. If master
+  After the backend-dispatch slot, pass-through credential handling may return an auth object directly. If master
   key is None, return INTERNAL_USER with supplied string api_key and parent span, otherwise no api_key.
-  This branch itself does not inspect the no-auth-dev predicate; B875 already handled enabled backends.
+  This branch itself does not inspect the no-auth-dev predicate; the backend-dispatch slot handles enabled backends.
   With a master configured, null key raises No api key passed in.; empty key raises Malformed API Key
   passed in. Ensure Key has `Bearer ` prefix. /user/auth returns empty auth only when
   general_settings.allow_user_auth is exactly true (default false), otherwise HTTP403 with
-  'allow_user_auth' not set or set to False. B876 then handles end-user fields, cached keys and master
-  comparison. A nonstring master reaches HTTP500 Master key must be a valid string. Current type=<type>;
+  'allow_user_auth' not set or set to False. The cached-session slot then compares the master credential
+  (B876 later adds end-user fields and cached keys). A nonstring master reaches HTTP500 Master key must be a valid string. Current type=<type>;
   B002 rejects such configuration at startup in normal deployments.
 
   Invoke B2326 for master/uncached-key resolution, preserving its stable master alias, asynchronous
@@ -74,8 +74,10 @@ description: >-
   independent Postgres fixtures use POSTGRES_TEST_URL or testcontainers. B001 real HTTP cases compare
   status, complete errors and downstream-dispatch effects. B002 tests header_name_default_none,
   allow_user_auth_default_false_exact_true, post_checks_default_false and uninstalled_backend_rejected
-  call its loader and replay new config_yaml seeds. No parser is added. Budget 300 production, 300
-  table-driven tests, 100 wiring and 70 config lines, 770 within 800.
+  call its loader and replay new config_yaml seeds. No parser is added. Budget 370 production, 380
+  table-driven tests, 100 wiring and 70 config lines, 920 within 1500.
+
+  Build two slots that B875 and B876 fill after this task, each an ordinary auth stage with its own AuthBackend and StageInput variants and its stage function in its own file, so the shared auth files (auth.rs, auth_identity.rs, auth_identity/stage_dispatch.rs, carried_context.rs, failures.rs, auth_errors.rs) get only one-line arms for them. Backend dispatch lives in crates/betterlite-server/src/auth/auth_backend_dispatch.rs and runs before credential_gate. With enable_oauth2_auth, enable_jwt_auth and enable_oauth2_proxy_auth all false (user_api_key_auth.py L1603-L1605, L1620, L1634, L1637, then L1858) it continues with the api_key unchanged and no JWT claims; read the flags through betterlite_auth::auth_headers::mode::flags over config.sections.auth_headers. With a flag set it keeps every answer main gives today: the oauth-tokens oracle cases boot with enable_oauth2_proxy_auth true, and no flag may fail startup. Cached sessions live in crates/betterlite-server/src/auth/auth_cached_sessions.rs and run after credential_gate and before B2326. Build only the cache miss: no resolved token, no end-user object, empty end_user_params (L1898-L1900), and is_master_key_valid from a constant-time comparison of the raw api_key and master_key, false on any error (L2073-L2076). Copy the subtle ct_eq pattern of crates/betterlite-auth/src/master_key_admin.rs L33, which compares hashes instead. Test the slots in auth::auth_backend_dispatch::tests and auth::auth_cached_sessions::tests, and name no test stage_is_registered or failure_stops_downstream: B875 and B876 add those.
   B1100 registers state/virtual_key_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/virtual_key_auth.rs and leave state.rs as it is.
 scope:
   paths:
@@ -131,12 +133,18 @@ dod:
     proof: [behavior-tests, oracle]
   - text: Actual loader tests and a new config_yaml seed prove each owned setting.
     proof: [config-tests, config-corpus]
+  - text: 'Slot cases: backend_dispatch_flags_off_continue, backend_dispatch_flag_set_keeps_main_answer,
+      cached_session_miss_constant_time_master.'
+    proof: [slot-tests]
 checks:
   optional: [mutants]
   commands:
     - id: behavior-tests
       why: Auth ordering, identity isolation or public errors differ from source.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^virtual_key_auth::tests::/) - test(/replays_the_/)'
+    - id: slot-tests
+      why: A slot is missing, changes an answer main gives with a flag set, or compares the master key in variable time.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_(backend_dispatch|cached_sessions)::tests::/) - test(/replays_the_/)'
     - id: config-tests
       why: Auth settings are ignored or an uninstalled mode is accepted.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::virtual_key_auth::tests::/) - test(/replays_the_/)'
@@ -155,7 +163,7 @@ oracle_cases:
   - tools/oracle/cases/auth/virtual-key-auth/websocket-failure-closes.yaml
 deviations: []
 out_of_scope:
-  - B2326 owns master_and_database; B875/B876 own backend/cached-session stages.
+  - B2326 owns master_and_database; B875/B876 fill the backend/cached-session slots built here with the enabled and cached paths.
   - B054 supplies the custom/post-check ports owned here; enterprise-only bearer replacement is absent.
   - B855/B1225 own admission and reservation; B757 owns exception conversion and telemetry helpers.
 pitfalls:
