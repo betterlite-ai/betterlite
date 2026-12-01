@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use betterlite_models::call_helpers::finish_reason::map_finish_reason;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageHeaders;
@@ -6,6 +5,7 @@ use betterlite_openai::chat::response::{
     AssistantMessage, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 use crate::api::fal::vision_chat::error::FalAIError;
 use crate::api::fal::vision_chat::token_count::TokenCount;

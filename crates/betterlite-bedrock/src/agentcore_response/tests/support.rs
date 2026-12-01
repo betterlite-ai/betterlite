@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use indexmap::IndexMap;
+use std::collections::BTreeMap;
 use std::future::{self, Future};
 use std::io;
 use std::sync::{Arc, Mutex};

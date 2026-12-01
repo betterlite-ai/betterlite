@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::MockPlan;
 use betterlite_config::sections::mock_response::{
@@ -10,6 +9,7 @@ use betterlite_openai::chat::response::{
 };
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
 use indexmap::IndexMap;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 // LiteLLM's mock_completion answer when the caller and the operator both leave mock_response unset

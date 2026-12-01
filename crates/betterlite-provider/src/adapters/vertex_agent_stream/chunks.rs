@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use betterlite_bedrock::converse_events::wire::non_empty;
 use betterlite_context::provider_message_primitives::CHAT_COMPLETION_ID_PREFIX;
 use betterlite_models::decisions::Json;
@@ -6,6 +5,7 @@ use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
 use betterlite_streaming::stream_chunk_shaping::extras::strip_sse_data_from_chunk;
 use betterlite_vertex::vertex_agent_stream::{AgentEngineChunk, AgentEngineUsage, parse_chunk};
+use std::collections::BTreeMap;
 
 use super::{IdSource, VertexAgentStreamError};
 

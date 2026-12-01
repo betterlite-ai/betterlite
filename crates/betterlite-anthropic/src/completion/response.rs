@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
 use betterlite_prompts::builtin::Message;
 use betterlite_tokenizer::count::default_encoding::DefaultEncoding;
 use betterlite_tokenizer::engine::Engine;
+use std::collections::BTreeMap;
 
 use crate::completion::error::CompletionError;
 use crate::completion::prompt::{PromptSource, prompt_from_messages};

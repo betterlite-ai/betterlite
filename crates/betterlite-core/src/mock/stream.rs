@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
 use betterlite_config::sections::mock_response::UsageDefaults;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
+use std::collections::BTreeMap;
 
 pub struct StreamSpec<'stream> {
     pub content: &'stream str,

@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use betterlite_models::decisions::Json;
