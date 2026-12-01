@@ -1,7 +1,7 @@
 use std::sync::{Arc, PoisonError};
 
 use axum::body::{Body, Bytes};
-use axum::http::Request;
+use axum::http::{Request, header};
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_auth::central_auth_checks::input::{CentralChecksDeps, CentralChecksInput};
@@ -9,9 +9,9 @@ use betterlite_auth::central_auth_checks::order::run_centralized_common_checks;
 use betterlite_config::sections::central_auth_checks::Settings as CentralSettings;
 
 use self::rule::{CentralAuthChecksRule, CentralAuthChecksStageInput};
-use crate::auth::auth_common_checks::request_body;
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::query_json;
+use crate::auth::request_body_safety::request_object;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
@@ -38,6 +38,14 @@ pub(crate) fn stage_input(
     });
     let database = state.is_some_and(|server| server.auth_tenant_budgets.database);
     let path = request.uri().path();
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let parsed = body
+        .and_then(|bytes| request_object(bytes, content_type))
+        .unwrap_or_default();
     Ok(StageInput::CentralAuthChecks(Box::new(
         CentralAuthChecksStageInput {
             context,
@@ -46,7 +54,7 @@ pub(crate) fn stage_input(
             method: Some(request.method().as_str().to_uppercase()),
             headers: request.headers().clone(),
             query: query_json(request.uri().query()),
-            body: request_body(request, body),
+            body: parsed,
             settings,
             database,
         },
