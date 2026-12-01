@@ -29,8 +29,8 @@ use serde::de::DeserializeOwned;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
-use super::routes::{PolicyVersionRoutesState, routes};
 use crate::auth::auth_identity::AuthContext;
+use crate::policy_version_routes::routes::{PolicyVersionRoutesState, routes};
 
 #[derive(Parser)]
 struct Environment {

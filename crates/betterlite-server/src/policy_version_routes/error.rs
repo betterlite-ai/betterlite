@@ -3,9 +3,7 @@ use std::error::Error;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_db::policy_versions::VersionError;
 use betterlite_db::policy_versions::error::PolicyVersionError;
-use betterlite_policy::row_adapter::{PolicyTableSource, PolicyVersionTableSource};
 use serde::Serialize;
 
 use super::request::{Issue, PolicyVersionRequestError};
@@ -44,11 +42,11 @@ pub(super) fn database_missing() -> Response {
         .into_response()
 }
 
-pub(super) fn service_response<Client, Value>(
-    result: Result<Value, VersionError<Client>>,
+pub(super) fn service_response<Failure, Value>(
+    result: Result<Value, PolicyVersionError<Failure>>,
 ) -> Response
 where
-    Client: PolicyTableSource + PolicyVersionTableSource,
+    Failure: Error + Send + Sync + 'static,
     Value: Serialize,
 {
     match result {

@@ -165,7 +165,7 @@ async fn status_promote_demotes_the_old_production_row() {
         demoted.production_at,
         Some(PRODUCTION_AT.parse().expect("a date"))
     );
-    assert_eq!(demoted.updated_at, Some(fixed_now()));
+    assert_eq!(demoted.updated_at, fixed_now());
     assert_eq!(demoted.updated_by.as_deref(), Some("alice"));
     // A status change never moves is_latest
     assert_eq!(demoted.is_latest, Some(false));
