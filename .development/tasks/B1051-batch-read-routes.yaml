@@ -97,8 +97,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/batch_read_routes.rs
   - crates/betterlite-server/src/api/batch_read_routes/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/batch_read.rs
   - crates/betterlite-server/src/routes/batch_read/**
   - crates/betterlite-core/Cargo.toml
