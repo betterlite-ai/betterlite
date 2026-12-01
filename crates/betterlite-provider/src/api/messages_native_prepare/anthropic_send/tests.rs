@@ -17,9 +17,7 @@ use betterlite_core::api::messages_native_call::error::{
 };
 use betterlite_core::api::messages_native_call::metadata::MetadataError;
 use betterlite_core::api::messages_native_call::seams::{NativeMessagesCall, NativeMessagesTarget};
-use betterlite_core::api::messages_native_execute::entry::{
-    MessagesEntryResult, MessagesExecuteStream,
-};
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_prepare::error::MessagesPrepareError;
 use betterlite_core::api::messages_native_transform::error::TransformError;
@@ -197,6 +195,42 @@ async fn send_posts_the_transformed_request_with_the_anthropic_headers() {
         )
     );
     assert_eq!(answer, json(ANSWER));
+}
+
+// additional_drop_params removes the named optional params before the transform (llm_http_handler.py L2191-L2198).
+#[tokio::test]
+async fn send_drops_the_named_optional_params() {
+    let serving = serve(reply("200 OK", &[], ANSWER), Duration::ZERO).expect("the fixture serves");
+    let host = host(&base(serving.address));
+    let mut call = call(false);
+    call.optional_request_params = serde_json::from_str(
+        r#"{"max_tokens":16,"system":"be brief","tools":[{"name":"lookup","input_schema":{"type":"object"},"input_examples":[{"q":"x"}]}]}"#,
+    )
+    .expect("the params parse");
+    call.kwargs =
+        serde_json::from_str(r#"{"additional_drop_params":["system","tools[*].input_examples"]}"#)
+            .expect("the kwargs parse");
+    host.send(call).await.expect("the send succeeds");
+    let request = serving.finish().expect("the fixture reads the request");
+    let Json::Object(posted) = body(&request) else {
+        panic!("the request body is an object");
+    };
+    assert!(!posted.contains_key("system"));
+    let tools = json(r#"[{"name":"lookup","input_schema":{"type":"object"}}]"#);
+    assert_eq!(posted.get("tools"), Some(&tools));
+}
+
+#[tokio::test]
+async fn send_refuses_a_drop_list_that_is_not_names() {
+    let host = host("http://127.0.0.1:9");
+    let mut call = call(false);
+    call.kwargs =
+        serde_json::from_str(r#"{"additional_drop_params":"system"}"#).expect("the kwargs parse");
+    let Err(failure) = host.send(call).await else {
+        panic!("a string drop list is refused");
+    };
+    assert_eq!(failure.class, "Exception");
+    assert!(failure.message.contains("additional_drop_params"));
 }
 
 #[tokio::test]

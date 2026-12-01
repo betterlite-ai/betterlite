@@ -7,6 +7,8 @@ use betterlite_config::sections::anthropic_capability_catalog::Settings as Budge
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
+use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_reasoning_route::seams::{
     ProviderLookup, ProviderResolution, ResolvedTarget,
 };
@@ -26,6 +28,10 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve as route_model};
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
+
+use super::failure::{FailureContext, MessagesFailure};
+use super::send::{prepared_request, reply};
+use super::stream::stream_answer;
 
 // The provider B1134 routes every Claude model to, and the provider the beta header rules name.
 pub const ANTHROPIC: &str = "anthropic";
@@ -87,6 +93,33 @@ impl AnthropicMessagesHost {
             registry: JSONProviderRegistry::load(),
             policies: ProviderPolicies::default(),
             globals: self.credentials.clone(),
+        }
+    }
+
+    // The provider half of anthropic_messages_handler: validate, transform, send, and hand back the body or its stream.
+    #[cfg_attr(test, mutants::skip)]
+    pub async fn send<C>(
+        &self,
+        call: NativeMessagesCall<C>,
+    ) -> Result<MessagesEntryResult, MessagesFailure>
+    where
+        C: Send + Sync,
+    {
+        let context = FailureContext {
+            model: &call.model,
+            provider: Some(call.custom_llm_provider.as_str()),
+            redactor: &self.redactor,
+        };
+        let request = prepared_request(self, &call, &context).await?;
+        let response = self
+            .client
+            .send_following(request)
+            .await
+            .map_err(|error| context.transport(&error))?;
+        if call.stream {
+            stream_answer(&self.client.limits, response, &context).await
+        } else {
+            reply(&self.client.limits, response, &context).await
         }
     }
 }

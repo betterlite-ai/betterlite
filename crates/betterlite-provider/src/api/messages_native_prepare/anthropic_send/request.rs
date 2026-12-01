@@ -51,6 +51,22 @@ pub fn provider_headers(
     Ok(provider_specific_headers(Some(&entries), Some(provider)))
 }
 
+// kwargs.additional_drop_params: absent or null has none, a list of names is used as given.
+#[cfg_attr(test, mutants::skip)]
+pub(super) fn requested_drops(
+    kwargs: &IndexMap<String, Json>,
+) -> Result<Vec<String>, RequestError> {
+    let Some(value) = kwargs
+        .get("additional_drop_params")
+        .filter(|value| !matches!(value, Json::Null))
+    else {
+        return Ok(Vec::new());
+    };
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value::<Vec<String>>)
+        .map_err(RequestError::DropParams)
+}
+
 // The url, headers and body of one provider request, as the caller's own text forms them.
 #[derive(Debug, thiserror::Error)]
 pub enum RequestError {
@@ -62,6 +78,8 @@ pub enum RequestError {
     HeaderValue(String, #[source] InvalidHeaderValue),
     #[error("the {0} kwarg must be an object of string headers: {1}")]
     Headers(&'static str, #[source] serde_json::Error),
+    #[error("the additional_drop_params kwarg must be a list of names: {0}")]
+    DropParams(#[source] serde_json::Error),
     #[error("the {0} kwarg must be a non-negative number of seconds")]
     Timeout(&'static str),
     #[error("the provider_specific_header kwarg must be one entry or a list of them: {0}")]
