@@ -1,3 +1,5 @@
+use std::error::Error as _;
+
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -38,14 +40,19 @@ where
         Ok(created) => Ok(Json(created)),
         Err(error) => {
             let failure = logged("Error creating policy", PolicyCrudError::Policy(error));
-            if failure
-                .to_string()
-                .to_lowercase()
-                .contains("unique constraint")
-            {
-                return Err(PolicyCrudError::PolicyNameExists {
-                    policy_name: request.policy_name,
-                });
+            // the driver's Display is "db error"; the constraint text is in its source chain
+            let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&failure);
+            while let Some(current) = source {
+                if current
+                    .to_string()
+                    .to_lowercase()
+                    .contains("unique constraint")
+                {
+                    return Err(PolicyCrudError::PolicyNameExists {
+                        policy_name: request.policy_name,
+                    });
+                }
+                source = current.source();
             }
             Err(failure)
         }

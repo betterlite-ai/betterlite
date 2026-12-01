@@ -517,7 +517,7 @@ async fn policy_put_invalid_body_answers_422_before_the_database_check() {
     assert_eq!(reply.detail[0].issue_type, "value_error");
     assert_eq!(
         reply.detail[0].msg,
-        "invalid type: string \"g1\", expected a sequence"
+        "invalid type: string \"g1\", expected a sequence at line 1 column 22"
     );
     assert_eq!(
         reply.detail[0].loc,
