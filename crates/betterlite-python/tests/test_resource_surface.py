@@ -34,6 +34,7 @@ from betterlite.batches.main import acreate_batch, create_batch
 from betterlite.containers.main import acreate_container
 from betterlite.decisions.main import decisions
 from betterlite.evals.main import alist_evals, create_eval
+from betterlite.files._content import HttpxBinaryResponseContent
 from betterlite.files.main import (
     FileContentStreamingResponse,
     acreate_file,
@@ -403,6 +404,22 @@ def test_files_streaming_calls_answer_with_a_stream() -> None:
             case object():
                 raise AssertionError("the streaming entry answered without a stream")
     assert sent["x-caller"] == "file-test"
+
+
+def test_files_streaming_calls_buffer_other_providers() -> None:
+    with file_server.FileServer() as server:
+        made = file_content_streaming(
+            file_id=file_server.FILE_ID,
+            custom_llm_provider="azure",
+            api_base=server.url,
+            api_version="2024-05-01-preview",
+            azure_ad_token=file_server.GOOD_KEY,
+        )
+    match made:
+        case HttpxBinaryResponseContent():
+            assert made.content == file_server.BODY
+        case object():
+            raise AssertionError("a provider outside the streaming set answered with a stream")
 
 
 def test_client_refused_everywhere() -> None:
