@@ -4,6 +4,7 @@ mod denial;
 mod support;
 
 use axum::http::StatusCode;
+use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use rstest::rstest;
@@ -14,8 +15,10 @@ use self::support::{
     default_args, entries, field, harness, harness_with_store_row, harness_without_database,
     key_caller, key_with, master, parsed, platform_admin, platform_viewer, send,
 };
+use super::ports::AlertingArgsSource as _;
 use crate::auth::auth_identity::AuthContext;
 use crate::config_fields::records::GENERAL_SETTINGS;
+use crate::proxy_logging::state::{ProxyLoggingUpdate, values};
 
 const UNAUTHORIZED_BODY: &str = r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#;
 const INTERNAL_BODY: &str =
@@ -417,4 +420,29 @@ async fn oneshot_alerting_settings_answers_a_non_object_row_with_the_internal_er
     let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, INTERNAL_BODY);
+}
+
+// the port hands the route the running proxy's arguments, not the compiled defaults
+#[tokio::test]
+async fn alerting_args_source_reads_the_live_arguments() {
+    let built = crate::proxy_logging::testing::proxy_logging().expect("the test logging builds");
+    let args: RawAlertingArgs = serde_json::from_value(json!({"report_check_interval": 60_u32}))
+        .expect("the raw alerting args");
+    values::update_values(
+        &built.logging,
+        ProxyLoggingUpdate {
+            alerting: None,
+            alerting_threshold: Some(5.0_f64),
+            alert_types: None,
+            alerting_args: Some(args),
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+            redis_cache: None,
+        },
+    )
+    .expect("the update applies");
+    assert_eq!(
+        built.logging.current_alerting_args().report_check_interval,
+        60_u32
+    );
 }
