@@ -85,14 +85,13 @@ fn target_name(query: &ListQuery) -> Result<Option<&str>, Failure> {
     else {
         return Ok(None);
     };
-    let names: Vec<&str> = raw.split(',').collect();
-    match names.as_slice() {
-        [single] => Ok(Some(*single)),
-        _many => Err(Failure::Refused(TuningError::Http {
+    if raw.contains(',') {
+        return Err(Failure::Refused(TuningError::Http {
             status: 400_u16,
             detail: String::from(TARGET_NAMES),
-        })),
+        }));
     }
+    Ok(Some(raw))
 }
 
 async fn target_page<K>(
