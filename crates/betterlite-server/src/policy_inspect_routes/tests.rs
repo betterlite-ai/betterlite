@@ -775,6 +775,20 @@ async fn resolve_ignores_unknown_body_fields() {
     assert!(response.matched_policies.is_empty());
 }
 
+#[tokio::test]
+async fn validate_logs_the_policy_count_at_debug() {
+    let (entries, _guard) = capture_logs();
+    let application = routes(state(registry(Vec::new()), AttachmentRegistry::default()));
+    let body = r#"{"policies":{"healthcare":{},"other":{}}}"#;
+    let (status, _text) = send(&application, post("/policy/validate", body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let captured = entries.lock().unwrap();
+    assert!(captured.iter().any(|(level, message)| {
+        *level == Level::DEBUG
+            && message.as_str() == "Validating policy configuration with 2 policies"
+    }));
+}
+
 #[test]
 fn query_failure_debug_names_the_wrapper() {
     let failure = QueryFailure(ModelError::InvalidFlags(vec!["force_sync"]));
