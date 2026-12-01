@@ -1,5 +1,5 @@
 use axum::Router;
-use axum::routing::{delete as delete_method, get, post, put};
+use axum::routing::{delete as delete_method, get, put};
 use betterlite_db::policy_versions::PolicyVersions;
 use betterlite_policy::row_adapter::{PolicyTableSource, PolicyVersionTableSource};
 
