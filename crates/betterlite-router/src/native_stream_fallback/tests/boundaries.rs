@@ -135,15 +135,15 @@ pub(super) async fn committed_provider_error_is_forwarded() {
     assert!(outcome.launches.is_empty());
 }
 
-// After content committed the primary, a plain raise propagates and what already reached the client stays delivered.
+// After content committed the primary, even a retriable plain raise propagates and the delivered content stays.
 pub(super) async fn plain_raise_after_content_propagates() {
     let scene = Scene::new().primary(vec![
         Ok(content_delta("hi")),
-        Err(plain(api_error("bad", 400))),
+        Err(plain(api_error("bad", 500))),
     ]);
     let outcome = run(&scene).await;
     assert_eq!(outcome.texts(), [text(&content_delta("hi"))]);
-    assert_eq!(class_of(&outcome), &api_error("bad", 400));
+    assert_eq!(class_of(&outcome), &api_error("bad", 500));
     assert!(outcome.launches.is_empty());
     assert_eq!(outcome.closes, ["primary"]);
 }
@@ -190,7 +190,7 @@ pub(super) async fn generated_content_with_pre_first_chunk_still_falls_back() {
 pub(super) async fn buffer_cap_decides_whether_an_error_falls_back() {
     let error_frame = provider_error("overloaded_error", "busy");
     let mut below_cap = Vec::new();
-    for _ in 0..199 {
+    for _ in 0..199_usize {
         below_cap.push(Ok(content_start()));
     }
     below_cap.push(Ok(error_frame.clone()));
@@ -202,7 +202,7 @@ pub(super) async fn buffer_cap_decides_whether_an_error_falls_back() {
     assert_eq!(outcome.launches.len(), 1);
 
     let mut at_cap = Vec::new();
-    for _ in 0..200 {
+    for _ in 0..200_usize {
         at_cap.push(Ok(content_start()));
     }
     at_cap.push(Ok(error_frame.clone()));
@@ -217,7 +217,7 @@ pub(super) async fn buffer_cap_decides_whether_an_error_falls_back() {
 // Pings are forwarded live and never buffered, so they cannot push the stream over the cap.
 pub(super) async fn live_pings_never_consume_the_buffer_cap() {
     let mut steps = Vec::new();
-    for _ in 0..200 {
+    for _ in 0..200_usize {
         steps.push(Ok(ping()));
     }
     steps.push(Ok(content_start()));
@@ -281,6 +281,33 @@ pub(super) async fn a_split_error_frame_is_detected_across_chunks() {
     assert_eq!(outcome.launches.len(), 1);
 }
 
+// A chunk can end inside a multi-byte character; the complete frames before it are still detected.
+pub(super) async fn partial_multibyte_tail_keeps_the_detected_frame() {
+    let partial = b"event: ping\ndata: {\"type\": \"ping\", \"note\": \"\xC3";
+    let mut error_window = provider_error("overloaded_error", "busy");
+    error_window.extend_from_slice(partial);
+    let error_scene = Scene::new()
+        .primary(vec![Ok(error_window)])
+        .fallback(ok(vec![message_stop()]));
+    let error_outcome = run(&error_scene).await;
+    assert_eq!(error_outcome.texts(), [text(&message_stop())]);
+    assert_eq!(error_outcome.launches.len(), 1);
+
+    let mut refusal_window = refusal();
+    refusal_window.extend_from_slice(partial);
+    let refusal_scene = Scene::new()
+        .refusal_available()
+        .primary(vec![Ok(refusal_window)])
+        .fallback(ok(vec![message_stop()]));
+    let refusal_outcome = run(&refusal_scene).await;
+    assert_eq!(refusal_outcome.texts(), [text(&message_stop())]);
+    assert_eq!(refusal_outcome.launches.len(), 1);
+    assert!(matches!(
+        &refusal_outcome.launches[0].failure,
+        ErrorClass::ContentPolicyViolation(_)
+    ));
+}
+
 // A fallback that fails while launching or mid-flight surfaces the original exception it wrapped.
 pub(super) async fn fallback_failures_raise_the_original_error() {
     let launch = Scene::new()
@@ -330,16 +357,40 @@ pub(super) async fn malformed_router_metadata_is_typed() {
     assert_eq!(outcome.closes, ["primary"]);
 }
 
-// The launch carries the disable flag the walk would resolve, from the request itself.
+// The launch carries the disable and fallback-error flags the walk resolves, from the request and its metadata.
 pub(super) async fn disable_fallbacks_flag_reaches_the_launch() {
-    let mut request = kwargs();
-    request.insert(String::from("disable_fallbacks"), Json::Bool(true));
-    let scene = Scene::new()
-        .request(request)
+    let mut raw_request = kwargs();
+    raw_request.insert(String::from("disable_fallbacks"), Json::Bool(true));
+    let raw_scene = Scene::new()
+        .request(raw_request)
         .primary(vec![Err(failure(rate_limit("busy"), "", true))])
         .fallback(ok(vec![message_stop()]));
-    let outcome = run(&scene).await;
-    assert!(outcome.launches[0].disable_fallbacks);
+    let raw_outcome = run(&raw_scene).await;
+    assert!(raw_outcome.launches[0].disable_fallbacks);
+
+    let mut metadata_request = kwargs();
+    metadata_request.insert(
+        String::from("litellm_metadata"),
+        Json::Object(JsonObject::from([(
+            String::from("_disable_fallbacks"),
+            Json::Bool(true),
+        )])),
+    );
+    let metadata_scene = Scene::new()
+        .request(metadata_request)
+        .primary(vec![Err(failure(rate_limit("busy"), "", true))])
+        .fallback(ok(vec![message_stop()]));
+    let metadata_outcome = run(&metadata_scene).await;
+    assert!(metadata_outcome.launches[0].disable_fallbacks);
+
+    let mut errors_request = kwargs();
+    errors_request.insert(String::from("include_fallback_errors"), Json::Bool(true));
+    let errors_scene = Scene::new()
+        .request(errors_request)
+        .primary(vec![Err(failure(rate_limit("busy"), "", true))])
+        .fallback(ok(vec![message_stop()]));
+    let errors_outcome = run(&errors_scene).await;
+    assert!(errors_outcome.launches[0].include_fallback_errors);
 }
 
 // An explicit null in the request overrides the configured chain rather than falling through to it.
@@ -452,6 +503,9 @@ pub(super) async fn empty_primary_ends_the_walk() {
 )]
 #[case::a_split_error_frame_is_detected_across_chunks(
     a_split_error_frame_is_detected_across_chunks()
+)]
+#[case::partial_multibyte_tail_keeps_the_detected_frame(
+    partial_multibyte_tail_keeps_the_detected_frame()
 )]
 #[case::fallback_failures_raise_the_original_error(fallback_failures_raise_the_original_error())]
 #[case::malformed_router_metadata_is_typed(malformed_router_metadata_is_typed())]

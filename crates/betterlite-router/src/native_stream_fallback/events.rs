@@ -1,11 +1,7 @@
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::messages_agentic_stream::events::{SseEvent, parse_sse_events};
-use betterlite_core::api::messages_sse_events::chunk::{
-    ChunkFlag, MessagesStreamError, native_error_status,
-};
+use betterlite_core::api::messages_sse_events::chunk::{ChunkFlag, MessagesStreamError};
 use betterlite_core::api::messages_sse_events::decode_messages_sse_chunk;
 use betterlite_models::decisions::Json;
-use indexmap::IndexMap;
 
 // Router.MAX_BUFFERED_PRE_CONTENT_ANTHROPIC_CHUNKS
 pub const PRE_CONTENT_BUFFER_CAP: usize = 200;
@@ -40,63 +36,19 @@ pub fn commits_now(chunk: &[u8], has_generated_content: bool, buffered_chunk_cou
     is_content_delta_chunk(chunk) || buffered_chunk_count >= PRE_CONTENT_BUFFER_CAP
 }
 
-// parse_anthropic_error_event over the accumulated window; an unreadable window carries no error event.
+// parse_anthropic_error_event over the accumulated window; each data line decodes on its own.
 #[must_use]
 pub fn error_event(window: &[u8]) -> Option<MessagesStreamError> {
-    let events = parse_sse_events(window, &CLASSIFY_LIMITS).unwrap_or_default();
-    let body = object_field(payload(&events, "error")?, "error")?;
-    let error_type = text_field(body, "type")?;
-    let message = text_field(body, "message").unwrap_or(error_type);
-    Some(MessagesStreamError {
-        error_type: error_type.to_owned(),
-        message: message.to_owned(),
-        status: native_error_status(error_type),
-    })
+    decode_messages_sse_chunk(window, &CLASSIFY_LIMITS)
+        .ok()?
+        .messages_error()
 }
 
 // parse_anthropic_refusal_stop_details over the accumulated window.
 #[must_use]
 pub fn refusal_stop_details(window: &[u8]) -> Option<Json> {
-    let events = parse_sse_events(window, &CLASSIFY_LIMITS).unwrap_or_default();
-    let delta = object_field(payload(&events, "message_delta")?, "delta")?;
-    if text_field(delta, "stop_reason") != Some("refusal") {
-        return None;
-    }
-    let Some(details @ Json::Object(_)) = delta.get("stop_details") else {
-        return None;
-    };
-    Some(details.clone())
-}
-
-// _anthropic_event_payload: the first data payload's fields whose own type field names the event.
-fn payload<'events>(
-    events: &'events [SseEvent],
-    event_type: &str,
-) -> Option<&'events IndexMap<String, Json>> {
-    events.iter().find_map(|event| {
-        let Json::Object(fields) = &event.data else {
-            return None;
-        };
-        let Some(Json::Text(found)) = fields.get("type") else {
-            return None;
-        };
-        (found == event_type).then_some(fields)
-    })
-}
-
-fn object_field<'fields>(
-    fields: &'fields IndexMap<String, Json>,
-    key: &str,
-) -> Option<&'fields IndexMap<String, Json>> {
-    let Some(Json::Object(object)) = fields.get(key) else {
-        return None;
-    };
-    Some(object)
-}
-
-fn text_field<'fields>(fields: &'fields IndexMap<String, Json>, key: &str) -> Option<&'fields str> {
-    let Some(Json::Text(text)) = fields.get(key) else {
-        return None;
-    };
-    Some(text)
+    decode_messages_sse_chunk(window, &CLASSIFY_LIMITS)
+        .ok()?
+        .refusal_stop_details()
+        .cloned()
 }

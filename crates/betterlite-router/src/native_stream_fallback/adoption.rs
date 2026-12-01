@@ -8,7 +8,11 @@ use crate::routing_decision_headers::{RoutingValue, replace_complexity_headers};
 
 // merge_fallback_hidden_params: the fallback's values win and complexity headers it did not send drop.
 pub(super) fn merged(existing: &JsonObject, prepared: &PreparedHidden) -> JsonObject {
-    let present = headers(existing);
+    let raw_headers = header_map(existing);
+    let present: BTreeMap<String, RoutingValue> = raw_headers
+        .iter()
+        .map(|(key, value)| (key.clone(), routing_value(value)))
+        .collect();
     let text_headers: BTreeMap<String, String> = prepared
         .headers
         .iter()
@@ -24,10 +28,15 @@ pub(super) fn merged(existing: &JsonObject, prepared: &PreparedHidden) -> JsonOb
     }
     let mut merged_headers = JsonObject::new();
     for key in kept.keys() {
-        if let Some(text) = text_headers.get(key) {
-            merged_headers.insert(key.clone(), Json::Text(text.clone()));
-        } else if let Some(value) = existing.get(key) {
-            merged_headers.insert(key.clone(), value.clone());
+        match text_headers.get(key) {
+            Some(text) => {
+                merged_headers.insert(key.clone(), Json::Text(text.clone()));
+            }
+            None => {
+                if let Some(value) = raw_headers.get(key) {
+                    merged_headers.insert(key.clone(), value.clone());
+                }
+            }
         }
     }
     // replace_complexity_router_headers keeps every new header, not only the string-valued ones
@@ -44,15 +53,12 @@ pub(super) fn merged(existing: &JsonObject, prepared: &PreparedHidden) -> JsonOb
 }
 
 // the wrapper's own additional_headers, or an empty map when the source carried none
-fn headers(hidden: &JsonObject) -> BTreeMap<String, RoutingValue> {
+fn header_map(hidden: &JsonObject) -> JsonObject {
     match hidden.get("additional_headers") {
-        Some(Json::Object(fields)) => fields
-            .iter()
-            .map(|(key, value)| (key.clone(), routing_value(value)))
-            .collect(),
+        Some(Json::Object(fields)) => fields.clone(),
         None
         | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            BTreeMap::new()
+            JsonObject::new()
         }
     }
 }

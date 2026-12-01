@@ -122,7 +122,7 @@ async fn attempt(service: &mut NativeStreamFallback, error: StreamFailure) -> St
     };
     match service.launcher.launch(launch).await {
         Ok(FallbackResponse::Stream(stream)) => install(service, stream),
-        Ok(FallbackResponse::NonStreaming(response)) => synthesize(service, response),
+        Ok(FallbackResponse::NonStreaming(response)) => synthesize(service, response).await,
         Err(failure) => Step::Failed(service.stop(raised(&failure)).await),
     }
 }
@@ -137,7 +137,7 @@ fn install(service: &mut NativeStreamFallback, stream: Box<dyn FallbackStream>) 
 }
 
 // anthropic_messages_response_as_sse_events: a complete response becomes the lifecycle a stream would send.
-fn synthesize(service: &mut NativeStreamFallback, response: Box<Json>) -> Step {
+async fn synthesize(service: &mut NativeStreamFallback, response: Box<Json>) -> Step {
     service.merge_hidden(&prepare(hidden_params(&response)));
     service.source_model = None;
     match response_as_sse_events(&response) {

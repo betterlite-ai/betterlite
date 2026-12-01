@@ -277,6 +277,29 @@ pub(super) async fn launch_carries_the_request_chain() {
     assert!(!launch.include_fallback_errors);
 }
 
+// A request that carries no chain of its own launches with the router's configured chains.
+pub(super) async fn configured_chains_reach_the_launch() {
+    let scene = Scene::new()
+        .chains(
+            list(&["configured-fallback"]),
+            list(&["configured-context"]),
+            list(&["configured-policy"]),
+        )
+        .primary(vec![Err(failure(rate_limit("busy"), "", true))])
+        .fallback(ok(vec![message_stop()]));
+    let outcome = run(&scene).await;
+    let launch = &outcome.launches[0];
+    assert_eq!(launch.fallbacks, list(&["configured-fallback"]));
+    assert_eq!(
+        launch.context_window_fallbacks,
+        list(&["configured-context"])
+    );
+    assert_eq!(
+        launch.content_policy_fallbacks,
+        list(&["configured-policy"])
+    );
+}
+
 // With no fallback able to take over, every frame, pings and provider errors included, is forwarded live.
 pub(super) async fn no_fallback_forwards_every_frame_live() {
     let error_frame = provider_error("overloaded_error", "busy");
@@ -313,6 +336,7 @@ pub(super) async fn no_fallback_forwards_every_frame_live() {
 )]
 #[case::fallback_hidden_params_merge_the_adoption(fallback_hidden_params_merge_the_adoption())]
 #[case::launch_carries_the_request_chain(launch_carries_the_request_chain())]
+#[case::configured_chains_reach_the_launch(configured_chains_reach_the_launch())]
 #[case::no_fallback_forwards_every_frame_live(no_fallback_forwards_every_frame_live())]
 #[tokio::test]
 async fn native_stream_fallback_behaviors<Fut>(#[case] case: Fut)
