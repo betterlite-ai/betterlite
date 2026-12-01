@@ -11,10 +11,12 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_token_route::project;
 use betterlite_core::api::request_body::{
     ParsedBody, ParsedJson, RequestBodyInput, parse_json_bytes,
 };
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
@@ -575,6 +577,29 @@ async fn wrong_types_name_the_field(#[case] body: &str, #[case] expected: &str) 
     assert_eq!(
         reply.text,
         format!(r#"{{"detail":{{"error":"{expected}"}}}}"#)
+    );
+}
+
+// int(e.code) only for a digit code, else 500 before the Anthropic mapping
+#[tokio::test]
+async fn a_non_numeric_exception_code_answers_500_with_the_anthropic_detail() {
+    let exception = ProxyException::new(ProxyExceptionInit {
+        message: String::from("busy"),
+        error_type: String::from("token_counting_error"),
+        param: Some(String::from("model")),
+        code: ExceptionCode::Text(String::from("token_counting_error")),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    });
+    let response = super::flow::proxy_failure(&exception, ApiLimits::default());
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the error body reads");
+    assert_eq!(
+        String::from_utf8(bytes.to_vec()).expect("the error body is UTF-8"),
+        r#"{"detail":{"type":"error","error":{"type":"api_error","message":"busy"}}}"#
     );
 }
 

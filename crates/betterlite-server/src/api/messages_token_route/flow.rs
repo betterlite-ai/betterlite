@@ -138,7 +138,7 @@ fn count_failure(error: UtilityRouteError, call_id: Option<&str>, limits: ApiLim
 }
 
 // `int(e.code) if e.code and e.code.isdigit() else 500`, then the Anthropic error mapping of e.message
-fn proxy_failure(exception: &ProxyException, limits: ApiLimits) -> Response {
+pub(super) fn proxy_failure(exception: &ProxyException, limits: ApiLimits) -> Response {
     let code = exception.code.parse::<u16>().unwrap_or(500);
     match proxy_exception_detail(code, &exception.message, limits) {
         Ok(detail) => {
