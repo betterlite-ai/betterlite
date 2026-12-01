@@ -100,7 +100,7 @@ where
     ) {
         Ok(provider) => insert_provider(&mut data, provider),
         Err(error) => return endpoint_access_response(&error),
-    };
+    }
     let processing = state.files.processing.as_ref();
     run_processor(processing, &state.files.settings, &request, &data, original).await
 }
