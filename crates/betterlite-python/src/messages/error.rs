@@ -7,9 +7,11 @@ use pyo3::PyErr;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyRuntimeError, PyValueError};
 
+use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
+
 use crate::completion::error::SessionError as CompletionSessionError;
 
-use super::convert::{ErrorPayload, MessagesFailure};
+use super::convert::ErrorPayload;
 
 create_exception!(betterlite_native, NativeMessagesError, PyException);
 

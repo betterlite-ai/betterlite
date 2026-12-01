@@ -4233,6 +4233,7 @@ dependencies = [
  "betterlite-paths",
  "betterlite-prompts",
  "betterlite-redact",
+ "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-streaming",
  "betterlite-test-ports",

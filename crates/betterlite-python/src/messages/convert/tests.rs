@@ -1,63 +1,19 @@
 #![cfg(test)]
 
-use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
-use betterlite_core::api::messages_native_call::error::{
-    MessagesNativeCallError, NativeMessagesFailure,
-};
-use betterlite_core::api::messages_native_call::metadata::MetadataError;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
-use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
-use betterlite_core::api::messages_native_prepare::error::MessagesPrepareError;
-use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_core::api::messages_options::mock::mock_message;
-use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
-use betterlite_models::resolution::ResolutionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use indexmap::IndexMap;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::time::Duration;
 
-use crate::messages::port::{deadline, forwarded_headers};
-
-use super::failure::FailureContext;
-use super::{
-    ErrorPayload, MessagesAnswer, MessagesFailure, SessionWire, answer_of, lend_credentials,
-};
+use super::{ErrorPayload, MessagesAnswer, SessionWire, answer_of, lend_credentials};
 
 const PLAIN: &str = r#"{"request":{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"max_tokens":16},"settings":{},"forwarded":{}}"#;
 
 fn dispatch_input(text: &str) -> Result<MessagesDispatchInput, serde_json::Error> {
     serde_json::from_str(text)
-}
-
-fn redactor() -> Redactor {
-    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()
-}
-
-fn context(redactor: &Redactor) -> FailureContext<'_> {
-    FailureContext {
-        model: "claude-sonnet-4-5",
-        provider: Some("anthropic"),
-        redactor,
-    }
-}
-
-fn raw_class(status: u16) -> ErrorClass {
-    let raw = RawException {
-        model: "claude-sonnet-4-5".to_owned(),
-        custom_llm_provider: "anthropic".to_owned(),
-        error_str: "boom".to_owned(),
-        status_code: Some(status),
-        status_code_is_synthesized: false,
-        message: Some("boom".to_owned()),
-        body: None,
-        exception_type: "AnthropicError".to_owned(),
-    };
-    dispatch(&DispatchInput::Raw(Box::new(raw)), &redactor())
 }
 
 #[test]
@@ -196,35 +152,6 @@ fn error_none_answer_is_refused() {
 }
 
 #[test]
-fn error_status_401_is_the_authentication_class() {
-    let redactor = redactor();
-    let failure = context(&redactor).status(
-        401,
-        r#"{"type":"error","error":{"type":"authentication_error"}}"#,
-    );
-    assert_eq!(failure.class, "AuthenticationError");
-    assert_eq!(failure.status, Some(401));
-    assert_eq!(failure.provider.as_deref(), Some("anthropic"));
-}
-
-#[test]
-fn error_status_429_is_the_rate_limit_class() {
-    let redactor = redactor();
-    let failure = context(&redactor).status(429, "rate limited");
-    assert_eq!(failure.class, "RateLimitError");
-    assert_eq!(failure.status, Some(429));
-}
-
-#[test]
-fn error_status_529_is_the_internal_server_class() {
-    let redactor = redactor();
-    let failure = context(&redactor).status(529, "overloaded");
-    assert_eq!(failure.class, "InternalServerError");
-    // LiteLLM maps Anthropic's 529 onto InternalServerError, whose own status is 500.
-    assert_eq!(failure.status, Some(500));
-}
-
-#[test]
 fn error_payload_names_the_class_under_type() {
     let failure = MessagesFailure {
         class: "AuthenticationError".to_owned(),
@@ -238,178 +165,4 @@ fn error_payload_names_the_class_under_type() {
         text,
         r#"{"type":"AuthenticationError","message":"no","status_code":401,"llm_provider":"anthropic","model":"claude-sonnet-4-5","headers":{}}"#
     );
-}
-
-#[test]
-fn error_transform_missing_max_tokens_is_a_400() {
-    let redactor = redactor();
-    let failure = context(&redactor).transform(&TransformError::MissingMaxTokens);
-    assert_eq!(failure.class, "BadRequestError");
-    assert_eq!(failure.status, Some(400));
-}
-
-#[test]
-fn error_transform_json_is_a_500() {
-    let redactor = redactor();
-    let encoding = serde_json::from_str::<Json>("{").unwrap_err();
-    let failure = context(&redactor).transform(&TransformError::Json(encoding));
-    assert_eq!(failure.class, "InternalServerError");
-    assert_eq!(failure.status, Some(500));
-}
-
-#[test]
-fn error_missing_credential_is_authentication_401() {
-    let redactor = redactor();
-    let failure = context(&redactor).prepare(&MessagesPrepareError::MissingCredential);
-    assert_eq!(failure.class, "AuthenticationError");
-    assert_eq!(failure.status, Some(401));
-}
-
-#[test]
-fn error_resolution_missing_provider_is_a_400() {
-    let redactor = redactor();
-    let error = ResolutionError::MissingProvider {
-        model: "who".to_owned(),
-    };
-    let failure = context(&redactor).resolution(&error);
-    assert_eq!(failure.class, "BadRequestError");
-    assert_eq!(failure.status, Some(400));
-}
-
-#[test]
-fn error_native_failure_keeps_its_class_and_status() {
-    let redactor = redactor();
-    let native = NativeMessagesFailure {
-        class: "BadRequestError".to_owned(),
-        message: "bad".to_owned(),
-        status: Some(400),
-        kind: None,
-        param: None,
-        code: None,
-    };
-    let failure = context(&redactor).call(&MessagesNativeCallError::Native(Box::new(native)));
-    assert_eq!(failure.class, "BadRequestError");
-    assert_eq!(failure.message, "bad");
-}
-
-#[test]
-fn error_raised_exception_keeps_its_class() {
-    let redactor = redactor();
-    let raised = RaisedException {
-        class: "InternalServerError".to_owned(),
-        message: "stream broke".to_owned(),
-        status: Some(500),
-        kind: None,
-        param: None,
-        code: None,
-    };
-    let failure = context(&redactor).execute(&MessagesExecuteError::Raised(Box::new(raised)));
-    assert_eq!(failure.class, "InternalServerError");
-    assert_eq!(failure.message, "stream broke");
-}
-
-#[test]
-fn error_classified_class_keeps_its_message() {
-    let redactor = redactor();
-    let class = raw_class(401);
-    let failure = context(&redactor).execute(&MessagesExecuteError::Classified(Box::new(class)));
-    assert_eq!(failure.class, "AuthenticationError");
-    assert_eq!(failure.status, Some(401));
-}
-
-#[test]
-fn error_unrepresentable_names_the_field() {
-    let redactor = redactor();
-    let failure =
-        context(&redactor).call(&MessagesNativeCallError::Unrepresentable { field: "top_p" });
-    assert_eq!(failure.class, "Exception");
-    assert!(failure.message.contains("top_p"));
-}
-
-#[test]
-fn error_bypassed_call_is_refused() {
-    let redactor = redactor();
-    let failure = context(&redactor).dispatch(&MessagesDispatchError::Bypassed);
-    assert_eq!(failure.class, "Exception");
-}
-
-#[test]
-fn error_metadata_failure_carries_the_call_context() {
-    let redactor = redactor();
-    let error = MessagesNativeCallError::Metadata(MetadataError::NotAnObject);
-    let failure = context(&redactor).call(&error);
-    assert_eq!(failure.class, "Exception");
-    assert_eq!(failure.model.as_deref(), Some("claude-sonnet-4-5"));
-    assert_eq!(failure.provider.as_deref(), Some("anthropic"));
-}
-
-#[test]
-fn request_forwarded_headers_merge_the_provider_scoped_entries_last() {
-    let kwargs: IndexMap<String, Json> = serde_json::from_str(
-        r#"{"headers":{"x-a":"caller","x-shared":"caller"},"extra_headers":{"x-b":"extra"},"provider_specific_header":[{"custom_llm_provider":"openai","extra_headers":{"x-o":"openai"}},{"custom_llm_provider":"anthropic, vertex","extra_headers":{"x-shared":"provider","x-org":"1"}}]}"#,
-    )
-    .unwrap();
-    let headers = forwarded_headers(&kwargs, "anthropic").unwrap();
-    assert_eq!(headers.get("x-a").map(String::as_str), Some("caller"));
-    assert_eq!(headers.get("x-b").map(String::as_str), Some("extra"));
-    assert_eq!(headers.get("x-org").map(String::as_str), Some("1"));
-    assert_eq!(
-        headers.get("x-shared").map(String::as_str),
-        Some("provider")
-    );
-    assert!(!headers.contains_key("x-o"));
-}
-
-#[test]
-fn error_header_kwargs_must_hold_string_headers() {
-    let not_an_object: IndexMap<String, Json> =
-        serde_json::from_str(r#"{"headers":["x-a"]}"#).unwrap();
-    let message = forwarded_headers(&not_an_object, "anthropic")
-        .unwrap_err()
-        .to_string();
-    assert!(message.starts_with("the headers kwarg must be an object of string headers:"));
-    assert!(message.contains("expected a map"));
-
-    let not_a_string: IndexMap<String, Json> =
-        serde_json::from_str(r#"{"extra_headers":{"x-org":1}}"#).unwrap();
-    let refused = forwarded_headers(&not_a_string, "anthropic")
-        .unwrap_err()
-        .to_string();
-    assert!(refused.starts_with("the extra_headers kwarg must be an object of string headers:"));
-    assert!(refused.contains("expected a string"));
-}
-
-#[test]
-fn request_deadline_defaults_to_six_hundred_seconds() {
-    let kwargs: IndexMap<String, Json> = serde_json::from_str("{}").unwrap();
-    assert_eq!(deadline(&kwargs, false).unwrap(), Duration::from_secs(600));
-}
-
-#[test]
-fn request_deadline_prefers_timeout_over_request_timeout() {
-    let kwargs: IndexMap<String, Json> =
-        serde_json::from_str(r#"{"timeout":"0.5","request_timeout":9}"#).unwrap();
-    assert_eq!(
-        deadline(&kwargs, false).unwrap(),
-        Duration::from_millis(500)
-    );
-}
-
-#[test]
-fn request_deadline_reads_request_timeout_alone() {
-    let kwargs: IndexMap<String, Json> = serde_json::from_str(r#"{"request_timeout":9}"#).unwrap();
-    assert_eq!(deadline(&kwargs, false).unwrap(), Duration::from_secs(9));
-}
-
-#[test]
-fn request_deadline_ignores_stream_timeout_off_stream() {
-    let kwargs: IndexMap<String, Json> = serde_json::from_str(r#"{"stream_timeout":1}"#).unwrap();
-    assert_eq!(deadline(&kwargs, false).unwrap(), Duration::from_secs(600));
-}
-
-#[test]
-fn request_deadline_uses_stream_timeout_on_stream() {
-    let kwargs: IndexMap<String, Json> =
-        serde_json::from_str(r#"{"stream_timeout":1,"timeout":2}"#).unwrap();
-    assert_eq!(deadline(&kwargs, true).unwrap(), Duration::from_secs(1));
 }
