@@ -138,10 +138,9 @@ fn harness_with_store(yaml: &str, store_row: Option<&str>, with_database: bool) 
     }
     let rows = Arc::new(FakeRows::default());
     let alerting = Arc::new(FakeAlerting::new(default_args()));
-    let rows_port = Arc::clone(&rows);
-    let alerting_arc = Arc::clone(&alerting);
+    let rows_port: Arc<dyn ConfigFieldRows> = Arc::<FakeRows>::clone(&rows);
+    let alerting_port: Arc<dyn AlertingArgsSource> = Arc::<FakeAlerting>::clone(&alerting);
     let database: Option<Arc<dyn ConfigFieldRows>> = with_database.then_some(rows_port);
-    let alerting_port: Arc<dyn AlertingArgsSource> = alerting_arc;
     let state = AdminSettingsState {
         config: Arc::new(config),
         database,
