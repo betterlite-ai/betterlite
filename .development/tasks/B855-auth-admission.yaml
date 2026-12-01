@@ -169,6 +169,7 @@ description: >-
   crates/betterlite-server/src/state/central_auth_checks.rs and leave state.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/carried_context.rs"
     - crates/betterlite-auth/src/auth_admission.rs
     - crates/betterlite-auth/src/auth_admission/**
     - crates/betterlite-auth/Cargo.toml
