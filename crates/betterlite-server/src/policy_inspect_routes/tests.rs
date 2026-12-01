@@ -434,9 +434,10 @@ async fn list_returns_an_empty_result_before_the_engine_starts() {
 #[tokio::test]
 async fn list_returns_litellm_quirky_shape() {
     let mut described = policy(&["pii_blocker", "audit"]);
+    described.inherit = Some("baseline".to_owned());
     described.description = Some("base".to_owned());
     let application = routes(state(
-        registry(vec![("healthcare", described)]),
+        registry(vec![("baseline", policy(&[])), ("healthcare", described)]),
         AttachmentRegistry::default(),
     ));
     let (status, text) = send(&application, get("/policy/list")).await;
@@ -444,11 +445,11 @@ async fn list_returns_litellm_quirky_shape() {
     let response: PolicyListResponse = serde_json::from_str(&text).unwrap();
     assert_eq!(response.total_count, 0);
     let item = &response.policies["healthcare"];
-    assert_eq!(item.inherit, None);
+    assert_eq!(item.inherit.as_deref(), Some("baseline"));
     assert_eq!(item.scope, PolicyScopeResponse::default());
     assert_eq!(item.guardrails, PolicyGuardrailsResponse::default());
     assert_eq!(item.resolved_guardrails, ["audit", "pii_blocker"]);
-    assert_eq!(item.inheritance_chain, ["healthcare"]);
+    assert_eq!(item.inheritance_chain, ["baseline", "healthcare"]);
 }
 
 #[tokio::test]
