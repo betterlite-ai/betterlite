@@ -48,7 +48,7 @@ description: >-
   Routes go in crates/betterlite-server/src/policy_inspect_routes.rs and policy_inspect_routes/ (routes.rs, request.rs, error.rs). The state struct
   `PolicyInspectState` takes through its constructor: the two registry handles, a `PolicyValidator` built with the database handle and no router handle (the
   validate route never passes a router), and `Option<...>` for B3243's sync operations (policy sync and attachment sync), where `None` stands for LiteLLM's
-  `prisma_client is None`. No module-level state. All five routes sit in the standard authenticated group (B855 and B756 own auth). The four /policy routes
+  `prisma_client is None`. No module-level state. All five routes sit in the standard authenticated group (B003 and B756 own auth). The four /policy routes
   are wrapped by B865's management completion wrapper, as `@management_endpoint_wrapper` does; /policies/resolve is not. None of the paths is in a role
   list, so route access follows the shared route checks for an unlisted path; do not special-case it. Tags: `policy management` for the /policy routes
   and `Policies` for /policies/resolve. Every error body is `{"detail": <text>}`.
