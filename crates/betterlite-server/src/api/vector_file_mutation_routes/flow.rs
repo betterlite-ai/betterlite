@@ -1,5 +1,7 @@
 use axum::body::Body;
 use axum::response::Response;
+use betterlite_config::sections::request_body::Settings;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::ModelGrant;
 use betterlite_core::api::request_body::JsonObject as RequestBody;
@@ -19,7 +21,9 @@ use crate::api::vector_file_routes::failure::{
     detail_response, endpoint_access_response, exception_response, internal_error,
     resolution_response,
 };
-use crate::api::vector_file_routes::processing::VectorFileCall;
+use crate::api::vector_file_routes::processing::{
+    ProcessorSettings, VectorFileCall, VectorFileProcessing,
+};
 use crate::api::vector_file_routes::support::{
     insert_provider, reply_response, request_facts, restore_reply,
 };
@@ -61,10 +65,11 @@ where
     Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
-    let (mut data, body) = match prepare(state, &request, incoming).await {
-        Ok(prepared) => prepared,
-        Err(response) => return *response,
-    };
+    let (mut data, body) =
+        match prepare(&request, incoming, &state.request_body, &state.limits).await {
+            Ok(prepared) => prepared,
+            Err(response) => return *response,
+        };
     // access is checked on the path store id before any managed-id resolution reads it
     let store = match state
         .files
@@ -99,37 +104,39 @@ where
         Err(error) => return endpoint_access_response(&error),
     };
     insert_provider(&mut data, provider);
-    run_processor(state, &request, &data, original).await
+    run_processor(
+        state.files.processing.as_ref(),
+        &state.files.settings,
+        &request,
+        &data,
+        original,
+    )
+    .await
 }
 
 // B004's processing, then the managed-id restore and the reply headers
-async fn run_processor<Catalog, Grants>(
-    state: &VectorFileMutationRoutesState<Catalog, Grants>,
+async fn run_processor(
+    processing: &dyn VectorFileProcessing,
+    settings: &ProcessorSettings,
     request: &MutationRequest<'_>,
     data: &JsonObject,
     original: Option<String>,
-) -> Response
-where
-    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
-{
+) -> Response {
     let call = VectorFileCall {
         data,
         request: request.parts,
         key: request.caller.auth,
         route_type: request.kind.route_type(),
         model: None,
-        settings: &state.files.settings,
+        settings,
     };
-    match state.files.processing.process(call).await {
+    match processing.process(call).await {
         Ok(mut reply) => {
             restore_reply(&mut reply, original);
             reply_response(reply, &HeaderMap::new())
         }
         Err(failure) => {
-            let exception = state
-                .files
-                .processing
+            let exception = processing
                 .handle_exception(failure, data, request.caller.auth)
                 .await;
             exception_response(&exception)
@@ -138,26 +145,22 @@ where
 }
 
 // The path ids replace the body's; POST decodes the body, DELETE starts from the two path ids alone
-async fn prepare<Catalog, Grants>(
-    state: &VectorFileMutationRoutesState<Catalog, Grants>,
+async fn prepare(
     request: &MutationRequest<'_>,
     incoming: Body,
-) -> Result<(JsonObject, RequestBody), Box<Response>>
-where
-    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
-{
+    request_body: &Settings,
+    limits: &ApiLimits,
+) -> Result<(JsonObject, RequestBody), Box<Response>> {
     if matches!(request.kind, MutationKind::Delete) {
         return Ok((
             path_data(request.vector_store_id, request.file_id),
             RequestBody::new(),
         ));
     }
-    let body =
-        match body::read_json(request.parts, incoming, &state.request_body, &state.limits).await {
-            Ok(body) => body,
-            Err(response) => return Err(response),
-        };
+    let body = match body::read_json(request.parts, incoming, request_body, limits).await {
+        Ok(body) => body,
+        Err(response) => return Err(response),
+    };
     // the body's every key reaches the processor, nulls included
     let mut data = match serde_json::to_value(&body).and_then(serde_json::from_value::<JsonObject>)
     {
