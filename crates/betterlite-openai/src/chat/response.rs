@@ -68,6 +68,9 @@ pub struct ChatUsage {
     pub total_tokens: u64,
     pub prompt_tokens_details: Option<BTreeMap<String, Option<u64>>>,
     pub completion_tokens_details: Option<BTreeMap<String, Option<u64>>>,
+    // Usage's setattr keys: every usage key LiteLLM does not consume arrives as sent
+    #[serde(flatten, default, skip_deserializing)]
+    pub passthrough: BTreeMap<String, Value>,
 }
 
 impl ChatResponse {

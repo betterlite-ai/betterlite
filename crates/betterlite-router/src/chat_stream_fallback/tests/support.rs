@@ -224,6 +224,7 @@ pub(crate) fn without_choices(delta: Delta) -> Chunk {
 
 pub(crate) fn usage(prompt: u64, completion: u64, total: u64) -> ChatUsage {
     ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: prompt,
         completion_tokens: completion,
         total_tokens: total,

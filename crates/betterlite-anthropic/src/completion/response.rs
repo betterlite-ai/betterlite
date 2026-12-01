@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
 use betterlite_prompts::builtin::Message;
 use betterlite_tokenizer::count::default_encoding::DefaultEncoding;
@@ -65,6 +66,7 @@ pub async fn transform_response(
     model_response.created = u64::try_from(source.now.timestamp()).unwrap_or_default();
     input.model.clone_into(&mut model_response.model);
     model_response.usage = ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens,
         completion_tokens,
         total_tokens: prompt_tokens

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use betterlite_models::call_helpers::finish_reason::map_finish_reason;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageHeaders;
@@ -99,6 +100,7 @@ pub fn transform_response(
     response.created = created;
     model.clone_into(&mut response.model);
     response.usage = ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: reply.prompt_tokens,
         completion_tokens: reply.completion_tokens,
         total_tokens: reply.total_tokens,

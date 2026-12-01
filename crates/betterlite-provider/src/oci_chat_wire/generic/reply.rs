@@ -147,6 +147,7 @@ fn chat_usage(usage: &OciResponseUsage) -> ChatUsage {
         ])
     });
     ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: usage.prompt_tokens,
         completion_tokens,
         total_tokens: usage.total_tokens,

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::response::ChatUsage;
 use indexmap::IndexMap;
@@ -33,6 +34,7 @@ impl AgentCoreUsage {
     #[must_use]
     pub const fn to_chat_usage(&self) -> ChatUsage {
         ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens: self.input_tokens,
             completion_tokens: self.output_tokens,
             total_tokens: self.total_tokens,

@@ -348,6 +348,7 @@ fn an_absent_usage_count_is_read_as_zero() {
         false,
     );
     let expected = ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: 0,
         completion_tokens: 5,
         total_tokens: 0,

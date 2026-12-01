@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::MockPlan;
 use betterlite_config::sections::mock_response::{
@@ -142,6 +143,7 @@ fn object_response(object: &MockChatObject, model: &str, id: &str, created: u64)
             .usage
             .as_ref()
             .map_or_else(ChatUsage::default, |usage| ChatUsage {
+                passthrough: BTreeMap::new(),
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,

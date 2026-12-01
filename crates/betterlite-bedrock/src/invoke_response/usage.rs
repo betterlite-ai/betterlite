@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
@@ -38,6 +39,7 @@ where
             name: "total_tokens",
         })?;
     response.usage = ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: u64::try_from(i128::from(prompt)).map_err(|_error| {
             InvokeReplyError::UsageRange {
                 name: "prompt_tokens",

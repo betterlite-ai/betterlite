@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use betterlite_bedrock::converse_events::wire::non_empty;
 use betterlite_context::provider_message_primitives::CHAT_COMPLETION_ID_PREFIX;
 use betterlite_models::decisions::Json;
@@ -79,6 +80,7 @@ fn chunk_of(model: &str, ids: &dyn IdSource, chunk: &AgentEngineChunk<'_>) -> Ch
 
 const fn chat_usage(usage: AgentEngineUsage) -> ChatUsage {
     ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: usage.prompt_tokens,
         completion_tokens: usage.completion_tokens,
         total_tokens: usage.total_tokens,

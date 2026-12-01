@@ -565,6 +565,7 @@ async fn a_finished_chunk_carries_the_mapped_reason_and_the_usage() {
     assert_eq!(
         chunks[0].usage,
         Some(ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens: 2,
             completion_tokens: 1,
             total_tokens: 3,

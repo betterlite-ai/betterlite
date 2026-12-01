@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use indexmap::IndexMap;
 use std::future::{self, Future};
 use std::io;
@@ -18,6 +19,7 @@ pub(super) fn response() -> ChatResponse {
         model: "supplied-model".to_owned(),
         choices: Vec::new(),
         usage: ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens: 1,
             completion_tokens: 2,
             total_tokens: 3,

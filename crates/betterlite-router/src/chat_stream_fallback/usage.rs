@@ -29,6 +29,7 @@ pub fn partial_usage(chunks: &[Chunk]) -> Option<ChatUsage> {
     let prompt_total = prompt_tokens?;
     let completion_total = completion_tokens?;
     Some(ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: prompt_total,
         completion_tokens: completion_total,
         total_tokens: prompt_total.checked_add(completion_total)?,
@@ -48,6 +49,7 @@ fn keep_reported(current: Option<u64>, reported: u64) -> Option<u64> {
 // BaseTokenUsageProcessor.combine_usage_objects over the fallback usage and the failed stream's partial usage.
 pub fn combine(fallback: &ChatUsage, partial: &ChatUsage) -> Result<ChatUsage, UsageError> {
     Ok(ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: sum(
             fallback.prompt_tokens,
             partial.prompt_tokens,

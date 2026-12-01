@@ -111,6 +111,7 @@ pub(super) fn script(model: &str, steps: &[Step]) -> VecDeque<Result<StreamItem,
 
 const fn chat_usage(usage: UsageField) -> ChatUsage {
     ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: usage.prompt,
         completion_tokens: usage.completion,
         total_tokens: usage.total,
