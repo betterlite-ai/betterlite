@@ -80,7 +80,7 @@ pub(crate) fn stage_input(
         context,
         document,
         flags: mode::flags(settings),
-        routing_overrides: slot.and_then(|entry| entry.routing_overrides.clone()),
+        routing_overrides: slot.and_then(|entry| entry.routing_overrides),
     };
     let master_key = request
         .extensions()

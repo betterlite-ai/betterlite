@@ -194,12 +194,12 @@ fn stage_is_registered() {
 
 #[test]
 fn the_selected_key_must_match_the_authenticated_identity() {
-    let config = master_config();
+    let configured = master_config();
     let master_key = SecretString::from(MASTER_KEY.to_owned());
     let custom = ("x-custom", "Bearer key-a");
     // a virtual key selected through the custom header, with the same key in Authorization
     assert!(accepts(
-        &config,
+        &configured,
         &key_context(&master_key, "key-a"),
         &master_key,
         MODEL_ROUTE,
@@ -207,7 +207,7 @@ fn the_selected_key_must_match_the_authenticated_identity() {
     ));
     // a different virtual key in the custom header than the one looked up
     assert!(!accepts(
-        &config,
+        &configured,
         &key_context(&master_key, "key-a"),
         &master_key,
         MODEL_ROUTE,

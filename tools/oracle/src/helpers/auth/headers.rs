@@ -38,8 +38,14 @@ pub(crate) struct Op;
 
 fn credentials(headers: &CredentialHeaders) -> Value {
     json!({
-        "api_key": headers.api_key.as_ref().map(|key| key.expose_secret()),
-        "passed_in_key": headers.passed_in_key.as_ref().map(|key| key.expose_secret()),
+        "api_key": headers
+            .api_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned()),
+        "passed_in_key": headers
+            .passed_in_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned()),
     })
 }
 
@@ -89,7 +95,7 @@ fn respond(input: &Input, document: &TypedValue) -> HelperResult {
                 Selection::Disabled => json!({"kind": "disabled", "api_key": null}),
                 Selection::Credential(selected) => json!({
                     "kind": "credential",
-                    "api_key": selected.as_ref().map(|key| key.expose_secret()),
+                    "api_key": selected.as_ref().map(|key| key.expose_secret().to_owned()),
                 }),
             })
         }

@@ -126,8 +126,8 @@ fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso
         decode_auth_headers(nested.as_bytes()),
         Err(DecodeError::Json(_))
     ));
-    let document = document_with("/a", BTreeMap::from([(String::from("x-deep"), nested)]));
-    let text = decode_auth_headers(&wire_bytes(&document))
+    let deep_document = document_with("/a", BTreeMap::from([(String::from("x-deep"), nested)]));
+    let text = decode_auth_headers(&wire_bytes(&deep_document))
         .expect("a header is a string, not a nested document");
     assert_eq!(text.route, "/a");
 }
