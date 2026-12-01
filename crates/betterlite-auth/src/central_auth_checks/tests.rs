@@ -17,6 +17,7 @@ use super::fetch::{SlotFailure, TeamSlotFailure};
 use super::input::CheckSwitch;
 use super::order::run_centralized_common_checks;
 
+mod counter_batch;
 mod support;
 
 use self::support::{
