@@ -165,7 +165,8 @@ async fn oneshot_model_settings_gives_openai_an_empty_field_list() {
     let harness = harness("{}");
     let (status, body) = send(&harness, Some(master()), "/model/settings").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(field(&entries(&body), "openai")["fields"], json!([]));
+    let providers = entries(&body);
+    assert_eq!(field(&providers, "openai")["fields"], json!([]));
 }
 
 #[tokio::test]
