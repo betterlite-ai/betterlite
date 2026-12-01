@@ -1,19 +1,14 @@
 use std::future::{Future, ready};
 use std::pin::Pin;
-use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
-use axum::http::Request;
-use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use secrecy::SecretString;
 
-use super::AuthBackend::{MasterKey, TeamBudgetAdmission};
+use super::AuthBackend::MasterKey;
 use super::StageInput::{AuthIdentity, AuthKeyLookup, Authenticated};
 use super::{AuthBackend, AuthContext, StageFailure, StageInput};
 use crate::auth::auth_admission;
 use crate::auth::auth_common_checks;
 use crate::auth::auth_context_sources;
-use crate::auth::auth_headers;
 use crate::auth::auth_key_lookup;
 use crate::auth::auth_model_grants;
 use crate::auth::auth_model_patterns::run_stage;
@@ -21,14 +16,10 @@ use crate::auth::auth_org_lookup;
 use crate::auth::auth_policy_support;
 use crate::auth::auth_pricing;
 use crate::auth::auth_request_policy;
-use crate::auth::auth_request_policy::stage_input as request_policy_stage_input;
 use crate::auth::auth_resource_grants;
-use crate::auth::auth_resource_grants::stage_input as resource_grant_stage_input;
 use crate::auth::auth_route_policy;
-use crate::auth::auth_route_policy::stage_input as route_policy_stage_input;
 use crate::auth::carried_context::CarriedContext as _;
 use crate::auth::central_auth_checks;
-use crate::auth::end_user_identity::stage_input as end_user_identity_stage;
 use crate::auth::end_user_identity::{self, EndUserIdentityStageInput};
 use crate::auth::entity_model_access;
 use crate::auth::identity_store;
@@ -41,13 +32,9 @@ use crate::auth::key_context;
 use crate::auth::master_key_stage;
 use crate::auth::model_grant_intersection::{self, GrantStageInput};
 use crate::auth::organization_route_policy;
-use crate::auth::organization_route_policy::stage_input as org_route_stage_input;
 use crate::auth::request_body_safety;
-use crate::auth::request_body_safety::stage_input as body_safety_stage_input;
-use crate::auth::resolver_stage_input;
 use crate::auth::trusted_network;
 use crate::auth::virtual_key_routes;
-use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
 use crate::auth::{
     auth_key_budgets, auth_model_budgets, auth_tag_budgets, auth_tenant_budgets,
     team_budget_admission,
@@ -133,52 +120,6 @@ impl StageInput {
             Self::CentralAuthChecks(_) => AuthBackend::CentralAuthChecks,
             Self::KeyContext(_) => AuthBackend::KeyContext,
         }
-    }
-}
-
-#[rustfmt::skip] // the model stages share one arm, kept on one line to stay within clippy's line limit
-pub(crate) fn stage_input(
-    backend: AuthBackend,
-    request: &Request<Body>,
-    authenticated: Option<&AuthContext>,
-    resolver: &Arc<RequestModelResolver>,
-    body: Option<&Bytes>,
-) -> Result<StageInput, StageFailure> {
-    match backend {
-        AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
-        AuthBackend::MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
-        AuthBackend::AuthHeaders => auth_headers::stage_input(request, authenticated),
-        AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
-        AuthBackend::JwtVerification => Ok(jwt_verification::stage_input(request)),
-        AuthBackend::JwtTeamSelection => jwt_team_selection::stage_input(request, authenticated),
-        AuthBackend::JwtDbTeams => jwt_db_teams::stage_input(request, authenticated),
-        AuthBackend::TrustedNetwork => trusted_network::stage_input(request, authenticated),
-        AuthBackend::AuthRequestPolicy => request_policy_stage_input(request, authenticated, body),
-        AuthBackend::RequestBodySafety => body_safety_stage_input(request, authenticated, body),
-        AuthBackend::JwtPermissions => jwt_permissions::stage_input(request, authenticated, body),
-        AuthBackend::AuthVirtualKeyRoutes => virtual_key_route_stage_input(request, authenticated),
-        AuthBackend::AuthRequestModels | AuthBackend::AuthModelPatterns => resolver_stage_input(backend, request, authenticated, resolver),
-        AuthBackend::AuthContextSources => auth_context_sources::stage_input(request, authenticated, resolver, body),
-        AuthBackend::AuthModelGrants => auth_model_grants::stage_input(request, authenticated),
-        AuthBackend::EntityModelAccess => entity_model_access::stage_input(request, authenticated),
-        AuthBackend::AuthResourceGrants => resource_grant_stage_input(request, authenticated),
-        AuthBackend::AuthPricing => auth_pricing::stage_input(request, authenticated, body),
-        AuthBackend::AuthTagBudgets => auth_tag_budgets::stage_input(request, authenticated),
-        AuthBackend::AuthKeyBudgets => auth_key_budgets::stage_input(request, authenticated),
-        AuthBackend::AuthModelBudgets => auth_model_budgets::stage(request, authenticated, body),
-        TeamBudgetAdmission => team_budget_admission::stage_input(request, authenticated),
-        AuthBackend::AuthTenantBudgets => auth_tenant_budgets::stage(request, authenticated, body),
-        AuthBackend::OrganizationRoutePolicy => org_route_stage_input(request, authenticated, body),
-        AuthBackend::AuthRoutePolicy => route_policy_stage_input(request, authenticated, body),
-        AuthBackend::AuthOrgLookup => auth_org_lookup::stage_input(request, authenticated),
-        AuthBackend::AuthEndUserIdentity => end_user_identity_stage(request, authenticated, body),
-        AuthBackend::AuthEndUsers => end_user_identity::budget_stage(request, authenticated, body),
-        AuthBackend::AuthPolicySupport => auth_policy_support::stage(request, authenticated, body),
-        AuthBackend::ModelGrantIntersection => model_grant_intersection::stage_input(request, authenticated),
-        AuthBackend::AuthCommonChecks => auth_common_checks::stage_input(request, authenticated, body),
-        AuthBackend::AuthAdmission => auth_admission::stage_input(request, authenticated, body),
-        AuthBackend::CentralAuthChecks => central_auth_checks::stage_input(request, authenticated, body),
-        AuthBackend::KeyContext => key_context::stage_input(request, authenticated, body),
     }
 }
 
