@@ -654,3 +654,17 @@ path = "fuzz_targets/inspect_request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "policy_crud_request"
+path = "fuzz_targets/policy_crud_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_version_request"
+path = "fuzz_targets/policy_version_request.rs"
+test = false
+doc = false
+bench = false

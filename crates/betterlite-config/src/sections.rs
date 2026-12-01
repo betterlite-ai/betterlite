@@ -541,23 +541,23 @@ macro_rules! sections {
             $($name: Box<$name::Raw>,)*
         }
 
+        // one let per section keeps the cleanup paths linear; a ? inside the struct literal grew them with the square of the section count
         impl RawSections {
             pub(crate) fn parse(
                 source: &str,
                 ignored: &mut Vec<BTreeSet<String>>,
             ) -> Result<Self, ConfigError> {
-                Ok(Self {
-                    $($name: parse_section(source, ignored)?,)*
-                })
+                $(let $name = parse_section(source, ignored)?;)*
+                Ok(Self { $($name,)* })
             }
 
             pub(crate) fn convert<L>(self, lookup: &L) -> Result<Sections, ConfigError>
             where
                 L: EnvironmentLookup,
             {
-                Ok(Sections {
-                    $($name: Section::convert(*self.$name, lookup)?,)*
-                })
+                let Self { $($name,)* } = self;
+                $(let $name = Section::convert(*$name, lookup)?;)*
+                Ok(Sections { $($name,)* })
             }
         }
     };
