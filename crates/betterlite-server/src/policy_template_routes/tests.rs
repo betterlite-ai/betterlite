@@ -105,7 +105,7 @@ fn delta_stream(
     }
 }
 
-fn state(
+const fn state(
     client: FakeClient,
     maximum: usize,
     temperature: f64,
@@ -397,18 +397,19 @@ async fn enrich_returns_the_three_keys_for_given_competitors() {
     let (status, text) = post(fake, ENRICH_PATH, body).await;
     assert_eq!(status, StatusCode::OK);
     let answer = parsed(&text);
-    let keys: Vec<&str> = answer
+    let mut keys: Vec<&str> = answer
         .as_object()
         .unwrap()
         .keys()
         .map(String::as_str)
         .collect();
+    keys.sort_unstable();
     assert_eq!(
         keys,
         [
-            "guardrailDefinitions",
+            "competitor_variations",
             "competitors",
-            "competitor_variations"
+            "guardrailDefinitions"
         ]
     );
     assert_eq!(answer["competitors"], json!(["Acme", "Globex"]));
