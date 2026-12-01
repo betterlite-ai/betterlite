@@ -21,7 +21,10 @@ fn a_runner_is_lost_after_180_seconds() {
 fn a_terminal_batch_is_never_lost(#[case] status: &str) {
     let fixture = Fixture::new(&[], None, &[], false);
     let now = moment(NOW);
-    assert!(!fixture.lost(status, now - TimeDelta::seconds(86_400), now));
+    let day_ago = now
+        .checked_sub_signed(TimeDelta::seconds(86_400))
+        .expect("the fixture timestamp stays in range");
+    assert!(!fixture.lost(status, day_ago, now));
 }
 
 #[test]
@@ -30,7 +33,7 @@ fn the_stop_watch_loads_once_per_interval() {
     let (stopped, loads) = fixture.watch(
         5.0,
         &[Some("in_progress"), Some("completed")],
-        &[0.0, 4.999, 5.0, 10.0],
+        &[0.0_f64, 4.999_f64, 5.0_f64, 10.0_f64],
     );
     assert_eq!(stopped, vec![false, false, true, true]);
     assert_eq!(loads, 2);
@@ -39,7 +42,7 @@ fn the_stop_watch_loads_once_per_interval() {
 #[test]
 fn a_zero_interval_loads_on_every_call() {
     let fixture = Fixture::new(&[], None, &[], false);
-    let (stopped, loads) = fixture.watch(0.0, &[None, Some("failed")], &[7.0, 7.0]);
+    let (stopped, loads) = fixture.watch(0.0, &[None, Some("failed")], &[7.0_f64, 7.0_f64]);
     assert_eq!(stopped, vec![false, true]);
     assert_eq!(loads, 2);
 }
@@ -47,7 +50,11 @@ fn a_zero_interval_loads_on_every_call() {
 #[test]
 fn the_stop_watch_sticks_after_a_stop_status() {
     let fixture = Fixture::new(&[], None, &[], false);
-    let (stopped, loads) = fixture.watch(0.0, &[Some("cancelling"), None], &[1.0, 2.0, 3.0]);
+    let (stopped, loads) = fixture.watch(
+        0.0,
+        &[Some("cancelling"), None],
+        &[1.0_f64, 2.0_f64, 3.0_f64],
+    );
     assert_eq!(stopped, vec![true, true, true]);
     assert_eq!(loads, 1);
 }

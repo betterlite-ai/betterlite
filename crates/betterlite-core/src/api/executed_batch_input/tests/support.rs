@@ -123,11 +123,19 @@ pub(super) struct Envelope {
     pub code: String,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ParseInput<'text> {
     pub content: &'text str,
     pub endpoint: BatchEndpoint,
     pub model: &'text str,
     pub allow: bool,
+}
+
+fn resolved_provider(result: ExecutedBatchInputResult) -> Option<String> {
+    let ExecutedBatchInputResult::ResolveProvider { provider } = result else {
+        panic!("the resolve call answers its own tag");
+    };
+    provider
 }
 
 pub(super) struct Fixture {
@@ -148,13 +156,13 @@ impl Fixture {
     ) -> Self {
         let mut bundled = BundledCatalog::default();
         let catalog = bundled.get();
-        let environment = environment
+        let environment_by_name = environment
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
         Self {
             catalog,
-            environment,
+            environment: environment_by_name,
             known: BTreeSet::new(),
             custom: BTreeSet::new(),
             source: ScriptedSource {
@@ -218,7 +226,19 @@ impl Fixture {
         match self.call(call).expect("a provider decision cannot fail") {
             ExecutedBatchInputResult::Provider { provider }
             | ExecutedBatchInputResult::ProviderFor { provider } => provider,
-            _other => panic!("a provider call answers a provider decision"),
+            _other @ ExecutedBatchInputResult::Upstream { .. }
+            | _other @ ExecutedBatchInputResult::ResolveProvider { .. }
+            | _other @ ExecutedBatchInputResult::Decoded { .. }
+            | _other @ ExecutedBatchInputResult::DecodeRefused
+            | _other @ ExecutedBatchInputResult::ParseLines { .. }
+            | _other @ ExecutedBatchInputResult::ParseInvalid { .. }
+            | _other @ ExecutedBatchInputResult::Transition { .. }
+            | _other @ ExecutedBatchInputResult::RunnerLost { .. }
+            | _other @ ExecutedBatchInputResult::StopWatch { .. }
+            | _other @ ExecutedBatchInputResult::BatchError { .. }
+            | _other @ ExecutedBatchInputResult::RowError { .. } => {
+                panic!("a provider call answers a provider decision")
+            }
         }
     }
 
@@ -248,10 +268,7 @@ impl Fixture {
             model: model.to_owned(),
             team_id: team_id.map(str::to_owned),
         })?;
-        let ExecutedBatchInputResult::ResolveProvider { provider } = result else {
-            panic!("the resolve call answers its own tag");
-        };
-        Ok(provider)
+        Ok(resolved_provider(result))
     }
 
     pub(super) fn decode(&self, raw: &str) -> Option<BatchInputLine> {
@@ -263,7 +280,19 @@ impl Fixture {
         match result {
             ExecutedBatchInputResult::Decoded { line } => Some(line),
             ExecutedBatchInputResult::DecodeRefused => None,
-            _other => panic!("a decode call answers its own tag"),
+            _other @ ExecutedBatchInputResult::Provider { .. }
+            | _other @ ExecutedBatchInputResult::Upstream { .. }
+            | _other @ ExecutedBatchInputResult::ProviderFor { .. }
+            | _other @ ExecutedBatchInputResult::ResolveProvider { .. }
+            | _other @ ExecutedBatchInputResult::ParseLines { .. }
+            | _other @ ExecutedBatchInputResult::ParseInvalid { .. }
+            | _other @ ExecutedBatchInputResult::Transition { .. }
+            | _other @ ExecutedBatchInputResult::RunnerLost { .. }
+            | _other @ ExecutedBatchInputResult::StopWatch { .. }
+            | _other @ ExecutedBatchInputResult::BatchError { .. }
+            | _other @ ExecutedBatchInputResult::RowError { .. } => {
+                panic!("a decode call answers its own tag")
+            }
         }
     }
 

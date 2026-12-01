@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use super::support::{block_on, locked};
 
 use super::super::provider::{
-    FILES_PROBE_TIMEOUT_SECONDS, FilesApiProbe, HttpFilesApiProbe, HttpGetter,
+    FILES_PROBE_TIMEOUT_SECONDS, FilesApiProbe as _, HttpFilesApiProbe, HttpGetter,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -65,16 +65,18 @@ fn the_files_api_probe_reads_the_files_route() {
     ));
     let seen = locked(&probe.getter.seen);
     assert_eq!(seen.len(), 1);
-    let request = seen.first().expect("the getter is called once");
-    assert_eq!(request.url, "http://vllm.test/v1/files");
+    assert_eq!(seen[0].url, "http://vllm.test/v1/files");
     assert_eq!(
-        request.headers.as_ref(),
+        seen[0].headers.as_ref(),
         Some(&BTreeMap::from([(
             "Authorization".to_owned(),
             "Bearer sk-test".to_owned(),
         )]))
     );
-    assert_eq!(request.timeout_seconds, FILES_PROBE_TIMEOUT_SECONDS);
+    assert_eq!(
+        seen[0].timeout_seconds.to_bits(),
+        FILES_PROBE_TIMEOUT_SECONDS.to_bits()
+    );
 }
 
 #[test]
@@ -115,6 +117,6 @@ fn a_probe_without_a_key_sends_no_authorization() {
         probe.lacks_files_api("http://vllm.test/v1", Some(""))
     ));
     let seen = locked(&probe.getter.seen);
-    let request = seen.first().expect("the getter is called once");
-    assert_eq!(request.headers, None);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].headers, None);
 }
