@@ -68,8 +68,11 @@ pub fn refusal_stop_details(window: &[u8]) -> Option<Json> {
     Some(details.clone())
 }
 
-// _anthropic_event_payload: the first data payload whose own type field names the event.
-fn payload<'events>(events: &'events [SseEvent], event_type: &str) -> Option<&'events Json> {
+// _anthropic_event_payload: the first data payload's fields whose own type field names the event.
+fn payload<'events>(
+    events: &'events [SseEvent],
+    event_type: &str,
+) -> Option<&'events IndexMap<String, Json>> {
     events.iter().find_map(|event| {
         let Json::Object(fields) = &event.data else {
             return None;
@@ -77,7 +80,7 @@ fn payload<'events>(events: &'events [SseEvent], event_type: &str) -> Option<&'e
         let Some(Json::Text(found)) = fields.get("type") else {
             return None;
         };
-        (found == event_type).then_some(&event.data)
+        (found == event_type).then_some(fields)
     })
 }
 

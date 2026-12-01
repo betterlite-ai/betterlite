@@ -207,7 +207,7 @@ pub(super) async fn refusal_falls_back_to_the_content_policy_target() {
     let scene = Scene::new()
         .refusal_available()
         .fallback_model(FALLBACK_MODEL)
-        .primary(vec![Ok(start()), Err(refusal())])
+        .primary(vec![Ok(start()), Ok(refusal())])
         .fallback(ok(vec![message_start(FALLBACK_MODEL, 1), message_stop()]));
     let outcome = run(&scene).await;
     assert_eq!(
