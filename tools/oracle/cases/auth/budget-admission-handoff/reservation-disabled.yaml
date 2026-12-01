@@ -1,0 +1,50 @@
+# disable_budget_reservation is a strict boolean true: the handoff still clears the token's old
+# reservation but asks for no new one, and the request reaches the provider on both proxies. The
+# string form is not the boolean and is proven ignored by the config tests
+# sections::budget_admission_handoff::tests::string_true_is_not_boolean_true, and the reservation
+# branch by budget_admission_handoff::tests::reservation_disabled.
+name: budget-admission-handoff-reservation-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: reserve-model
+      litellm_params:
+        model: openai/reserve-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: reserve-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-reserve-disabled}
+    body:
+      id: chatcmpl-reserve-disabled
+      object: chat.completion
+      created: 1700000101
+      model: gpt-reserve-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
