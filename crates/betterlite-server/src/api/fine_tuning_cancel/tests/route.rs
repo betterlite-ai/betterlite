@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::to_bytes;
@@ -6,6 +7,8 @@ use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
@@ -15,7 +18,7 @@ use super::support::{
 };
 use crate::api::fine_tuning_cancel::ports::{CancelError, cancel_call};
 use crate::mcp::oauth_routes::body_failure;
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 
 const RAW_ID: &str = "ft_a";
@@ -302,12 +305,17 @@ async fn sdk_failures_keep_their_status(
 #[tokio::test]
 async fn pre_call_proxy_failure_maps_through_the_converter() {
     let sdk = cancelled();
-    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(ProxyFailure {
-        message: String::from("budget exceeded"),
-        error_type: String::from("budget_exceeded"),
-        param: None,
-        code: 429,
-    })));
+    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(Box::new(
+        ProxyException::new(ProxyExceptionInit {
+            message: String::from("budget exceeded"),
+            error_type: String::from("budget_exceeded"),
+            param: None,
+            code: ExceptionCode::Status(429),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        }),
+    ))));
     let hooks = Arc::new(Hooks::default());
     let fixture = state(
         Setup::new(Arc::clone(&sdk))
@@ -335,6 +343,43 @@ async fn pre_call_proxy_failure_maps_through_the_converter() {
     assert_eq!(calls[0].version.as_deref(), Some(VERSION));
     assert!(calls[0].model.is_none());
     assert!(!calls[0].skip_guardrails);
+}
+
+#[tokio::test]
+async fn pre_call_rate_limited_failure_becomes_the_429_envelope() {
+    let sdk = cancelled();
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: JsonValue::String(String::from("slow down")),
+        headers: None,
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .expect("a string detail needs no header");
+    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::RateLimited(Box::new(
+        limited,
+    ))));
+    let hooks = Arc::new(Hooks::default());
+    let fixture = state(
+        Setup::new(Arc::clone(&sdk))
+            .with_pre_call(Arc::clone(&pre_call))
+            .with_hooks(Arc::clone(&hooks)),
+    );
+    let reply = call(
+        &fixture,
+        "/v1/fine_tuning/jobs/ft_a/cancel",
+        "{}",
+        &caller(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(text(&reply.body, "/error/message"), "slow down");
+    assert_eq!(text(&reply.body, "/error/type"), "rate_limit_error");
+    null_at(&reply, "/error/param");
+    assert_eq!(text(&reply.body, "/error/code"), "429");
+    assert!(sdk.calls().is_empty());
+    assert_eq!(hooks.failures().len(), 1);
 }
 
 #[tokio::test]
@@ -444,12 +489,17 @@ async fn a_body_reader_limit_keeps_its_own_envelope() {
 #[tokio::test]
 async fn a_python_none_param_name_is_dropped() {
     let sdk = cancelled();
-    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(ProxyFailure {
-        message: String::from("budget exceeded"),
-        error_type: String::from("budget_exceeded"),
-        param: Some(String::from("None")),
-        code: 429,
-    })));
+    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(Box::new(
+        ProxyException::new(ProxyExceptionInit {
+            message: String::from("budget exceeded"),
+            error_type: String::from("budget_exceeded"),
+            param: Some(String::from("None")),
+            code: ExceptionCode::Status(429),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        }),
+    ))));
     let fixture = state(Setup::new(Arc::clone(&sdk)).with_pre_call(pre_call));
     let reply = call(
         &fixture,

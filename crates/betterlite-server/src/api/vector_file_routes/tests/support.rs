@@ -35,6 +35,7 @@ use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTab
 use betterlite_db::managed_resource_rows::files::ManagedVectorStoresTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::vector_store_records::records::vector::{
@@ -51,7 +52,7 @@ use super::super::processing::{
 use super::super::routes;
 use super::super::state::VectorFileRoutesState;
 use crate::auth::auth_identity::AuthContext;
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 
 pub(crate) fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
@@ -355,17 +356,20 @@ impl Processor {
 
 fn exception_for(failure: &PreCallFailure, headers: &BTreeMap<String, String>) -> ProxyException {
     match failure {
-        PreCallFailure::Proxy(inner) | PreCallFailure::RateLimited(inner) => {
-            ProxyException::new(ProxyExceptionInit {
-                message: inner.message.clone(),
-                error_type: inner.error_type.clone(),
-                param: inner.param.clone(),
-                code: ExceptionCode::Status(i64::from(inner.code)),
-                headers: headers.clone(),
-                openai_code: None,
-                provider_specific_fields: BTreeMap::new(),
-            })
+        PreCallFailure::Proxy(inner) => {
+            let mut exception = inner.as_ref().clone();
+            exception.headers = headers.clone();
+            exception
         }
+        PreCallFailure::RateLimited(limited) => ProxyException::new(ProxyExceptionInit {
+            message: limited.message.clone(),
+            error_type: String::from("rate_limit_error"),
+            param: None,
+            code: ExceptionCode::Status(429),
+            headers: headers.clone(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        }),
         PreCallFailure::Http { status, detail } => ProxyException::new(ProxyExceptionInit {
             message: detail.to_string(),
             error_type: String::from("invalid_request_error"),
@@ -406,13 +410,29 @@ impl VectorFileProcessing for Processor {
     }
 }
 
-pub(crate) fn proxy_failure(message: &str, error_type: &str, code: u16) -> ProxyFailure {
-    ProxyFailure {
+pub(crate) fn proxy_failure(message: &str, error_type: &str, code: u16) -> Box<ProxyException> {
+    Box::new(ProxyException::new(ProxyExceptionInit {
         message: message.to_owned(),
         error_type: error_type.to_owned(),
         param: None,
-        code,
-    }
+        code: ExceptionCode::Status(i64::from(code)),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    }))
+}
+
+pub(crate) fn rate_limited_failure(message: &str) -> Box<ProxyRateLimitError> {
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: serde_json::Value::String(message.to_owned()),
+        headers: None,
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .expect("the fixture detail is a rate limit payload");
+    Box::new(limited)
 }
 
 pub(crate) struct Setup {

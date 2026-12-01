@@ -9,6 +9,7 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::dev_auth_mode::AuthModeFlags;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::vector_store_access::store::ManagedVectorStore;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
@@ -20,7 +21,6 @@ use betterlite_vertex::token_cache::executor::CredentialExecutor;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_credentials::VertexPassThroughCredentials;
 use crate::vertex_passthrough_auth::router_model::VertexDeploymentLookup;
 
@@ -86,7 +86,7 @@ pub struct StoreAccessError {
 #[derive(Debug, thiserror::Error)]
 pub enum RelayError {
     #[error(transparent)]
-    Proxy(#[from] ProxyException),
+    Proxy(#[from] Box<ProxyException>),
     #[error("{0}")]
     Other(String),
 }

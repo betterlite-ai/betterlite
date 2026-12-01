@@ -313,7 +313,8 @@ impl FakeProcessing {
 
 fn failure_message(failure: &PreCallFailure) -> String {
     match failure {
-        PreCallFailure::Proxy(proxy) | PreCallFailure::RateLimited(proxy) => proxy.message.clone(),
+        PreCallFailure::Proxy(proxy) => proxy.message.clone(),
+        PreCallFailure::RateLimited(limited) => limited.message.clone(),
         PreCallFailure::Http { detail, .. } => detail.to_string(),
     }
 }

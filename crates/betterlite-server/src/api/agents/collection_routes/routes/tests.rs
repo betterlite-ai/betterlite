@@ -1,10 +1,12 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use betterlite_core::agents::json::AgentJson as JsonValue;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
 use crate::api::agents::collection_routes::AGENTS_PATH;
 use crate::api::agents::collection_routes::merge::TEMPLATE_FIELD;
@@ -12,16 +14,19 @@ use crate::api::agents::collection_routes::tests::support::{
     FakePreCall, FakeProcessing, TEAM, VERSION, admin, call, json_map, json_object, json_text, key,
     query, request, router,
 };
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 
 fn failure() -> PreCallFailure {
-    PreCallFailure::Proxy(ProxyFailure {
+    PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
         message: "boom".to_owned(),
         error_type: "internal_server_error".to_owned(),
         param: None,
-        code: 500,
-    })
+        code: ExceptionCode::Status(500),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })))
 }
 
 #[tokio::test]

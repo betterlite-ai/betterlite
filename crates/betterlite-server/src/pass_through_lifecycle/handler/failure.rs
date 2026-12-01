@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -14,7 +15,7 @@ use super::errors::{HandlerFailure, chain, is_guardrail_intervention, mapped_pro
 use super::logging::logging_view;
 use super::reply::{json_map_of, request_data_of};
 use super::{PassThroughHandler, PassThroughReply, ReplyBody};
-use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyException};
+use crate::guardrails::callback_caps::errors::ModifiedResponseError;
 use crate::passthrough::failure_payload::{build_failure_payload, carry_guardrail_logging_info};
 
 // pass_through_request's except blocks: ModifyResponse answers 200, everything else raises.
@@ -22,7 +23,7 @@ pub(super) fn failure_reply(
     handler: &PassThroughHandler,
     failure: &HandlerFailure,
     auth: &UserAPIKeyAuth,
-) -> Result<PassThroughReply, ProxyException> {
+) -> Result<PassThroughReply, Box<ProxyException>> {
     match failure.cause.as_ref() {
         FailureCause::ModifyResponse(modified) => modified_reply(handler, modified, auth),
         FailureCause::Http(_) | FailureCause::Proxy(_) | FailureCause::Other(_) => {
@@ -35,7 +36,7 @@ fn modified_reply(
     handler: &PassThroughHandler,
     modified: &ModifiedResponseError,
     auth: &UserAPIKeyAuth,
-) -> Result<PassThroughReply, ProxyException> {
+) -> Result<PassThroughReply, Box<ProxyException>> {
     let name = modified.guardrail_name.as_deref().unwrap_or("None");
     let preview = modified.message.chars().take(200).collect::<String>();
     tracing::info!("pass_through_endpoint: Guardrail {name} modified response: {preview}");
@@ -68,7 +69,7 @@ fn generic_failure(
     handler: &PassThroughHandler,
     failure: &HandlerFailure,
     auth: &UserAPIKeyAuth,
-) -> Result<PassThroughReply, ProxyException> {
+) -> Result<PassThroughReply, Box<ProxyException>> {
     let api_base = failure.context.url.as_ref().map(Url::as_str);
     let custom = handler
         .deps
@@ -100,7 +101,7 @@ fn generic_failure(
         ));
     }
     match failure.cause.as_ref() {
-        FailureCause::Proxy(exception) => Err(exception.clone()),
+        FailureCause::Proxy(exception) => Err(Box::new(exception.clone())),
         FailureCause::Http(error) => {
             Err(mapped_proxy_exception(&error.detail, error.status, headers))
         }

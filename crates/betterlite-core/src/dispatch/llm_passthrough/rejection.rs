@@ -1,3 +1,4 @@
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 
 use super::error::{LlmPassthroughError, ModelBlockedError};
@@ -20,7 +21,7 @@ impl LlmPassthroughError {
         };
         DispatchError::Rejected {
             status,
-            error_type: String::from(error_type(status)),
+            error_type: String::from(openai_error_type_for(status)),
             param: None,
             code: status.to_string(),
             message,
@@ -40,15 +41,5 @@ fn call_status(error: &PassthroughCallError) -> u16 {
         PassthroughCallError::Mapped(_)
         | PassthroughCallError::ProviderNotFound(_)
         | PassthroughCallError::Transport(_) => 500_u16,
-    }
-}
-
-const fn error_type(status: u16) -> &'static str {
-    match status {
-        401 => "authentication_error",
-        403 => "permission_error",
-        429 => "rate_limit_error",
-        0..500 => "invalid_request_error",
-        _ => "internal_server_error",
     }
 }

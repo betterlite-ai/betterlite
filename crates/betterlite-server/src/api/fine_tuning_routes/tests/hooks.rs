@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 
 use super::support::{
     CREATE, Hooks, OPENAI_CONFIG, PreCallFake, Sdk, Setup, VERSION, assert_envelope, call, call_as,
@@ -9,7 +12,7 @@ use super::support::{
 };
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::fine_tuning_routes::{JOBS_PATH, V1_JOBS_PATH};
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 
 const REPLACEMENT: &[(&str, &str)] = &[
     ("model_id", "m9"),
@@ -26,6 +29,7 @@ async fn tuning_route_hooks_and_errors() {
     assert_hook_failure_uses_the_failure_hook().await;
     assert_sdk_failure_keeps_its_status().await;
     assert_pre_call_failures_are_reported().await;
+    assert_pre_call_rate_limited_failure_is_reported().await;
     assert_list_never_calls_success().await;
     assert_routes_require_a_key().await;
     assert_success_is_json_with_region_header().await;
@@ -140,12 +144,15 @@ async fn assert_pre_call_failures_are_reported() {
         "slow down",
     )
     .await;
-    let proxy = PreCallFailure::Proxy(ProxyFailure {
+    let proxy = PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
         message: String::from("the pre-call refused"),
         error_type: String::from("invalid_request_error"),
         param: Some(String::from("None")),
-        code: 400,
-    });
+        code: ExceptionCode::Status(400),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })));
     let proxy_hooks = assert_pre_call_failure(
         proxy,
         StatusCode::BAD_REQUEST,
@@ -157,6 +164,30 @@ async fn assert_pre_call_failures_are_reported() {
     assert_eq!(
         proxy_hooks.failures()[0].error,
         "proxy the pre-call refused invalid_request_error null 400"
+    );
+}
+
+async fn assert_pre_call_rate_limited_failure_is_reported() {
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: JsonValue::String(String::from("slow down")),
+        headers: None,
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    })
+    .expect("a string detail needs no header");
+    let limited_hooks = assert_pre_call_failure(
+        PreCallFailure::RateLimited(Box::new(limited)),
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limit_error",
+        "429",
+        "slow down",
+    )
+    .await;
+    assert_eq!(
+        limited_hooks.failures()[0].error,
+        "proxy slow down rate_limit_error null 429"
     );
 }
 

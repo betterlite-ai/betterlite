@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::{assistant_keepalive, error_body_call_id, logging_privacy};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::passthrough::{buffer_response, streaming_response};
 use betterlite_logging::passthrough_logging_state::usage::apply_upstream_reported_usage;
 use betterlite_logging::passthrough_stream_lifecycle::lifecycle::StreamLifecycle;
@@ -17,7 +18,6 @@ use self::{buffered::buffered_reply, errors::HandlerFailure, failure::failure_re
 use super::request_prep::prepare::RequestPrep;
 use super::request_prep::send::UpstreamSender;
 use super::request_prep::types::{IncomingRequest, PassThroughArgs, ProxyHooks};
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_logging::byte_relay::RelayError;
 use crate::pass_through_logging::success_completion::completion::PassThroughSuccessCompletion;
 
@@ -74,7 +74,7 @@ impl PassThroughHandler {
         args: &PassThroughArgs,
         req: &IncomingRequest,
         auth: &UserAPIKeyAuth,
-    ) -> Result<PassThroughReply, ProxyException> {
+    ) -> Result<PassThroughReply, Box<ProxyException>> {
         Box::pin(self.dispatch(args, req, auth))
             .await
             .or_else(|failure| failure_reply(self, &failure, auth))

@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_error::proxy_exception::ProxyException;
+
 use super::harness::Harness;
 use super::support::*;
-use crate::guardrails::callback_caps::errors::{ProxyException, ProxyHookError};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::post_call_hooks::listing::hidden_by_listing_callbacks;
 
 #[tokio::test]
@@ -65,7 +67,9 @@ async fn hidden_by_listing_raises_the_500_proxy_exception_for_a_malformed_return
             error_type: "internal_server_error".to_owned(),
             param: None,
             code: "500".to_owned(),
+            openai_code: Some("500".to_owned()),
             headers: BTreeMap::new(),
+            provider_specific_fields: BTreeMap::new(),
         })))
     );
 }
