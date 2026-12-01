@@ -1,0 +1,7 @@
+litellm_settings:
+  require_auth_for_metrics_endpoint: true
+general_settings:
+  litellm_key_header_name: os.environ/LITELLM_KEY_HEADER_NAME
+  pass_through_endpoints:
+    - path: os.environ/PASSTHROUGH_PATH
+      headers: {litellm_user_api_key: os.environ/PASSTHROUGH_KEY_HEADER}
