@@ -440,7 +440,8 @@ def test_streaming_calls_buffer() -> None:
 
 
 def test_calls_request_timeout() -> None:
-    with file_server.FileServer(body_delay=0.2) as server, pytest.raises(APIConnectionError):
+    server = file_server.FileServer(body_delay=0.2)
+    with server, pytest.raises(APIConnectionError):
         file_content_streaming(
             file_id=file_server.FILE_ID,
             custom_llm_provider="azure",
