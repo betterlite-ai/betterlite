@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::claude_gateway_policy::{
     ClaudeGatewayPolicyError, ensure_gateway_enabled,
@@ -14,6 +15,7 @@ use betterlite_core::api::messages_token_route::{
 };
 use betterlite_core::api::request_body::JsonObject as RequestBody;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_models::model_registration::JsonObject;
 
 use super::MessagesTokenRouteState;
@@ -31,17 +33,7 @@ pub(super) async fn count_tokens(
         Ok(decoded) => decoded,
         Err(error) => return read_failure(&error),
     };
-    let fields = match typed_body(decoded) {
-        Ok(fields) => fields,
-        Err(error) => {
-            tracing::error!(
-                call_id = call_id.as_deref().unwrap_or("-"),
-                error = %error,
-                "the messages token request body could not be typed"
-            );
-            return internal_failure(&error.to_string());
-        }
-    };
+    let fields = typed_body(decoded);
     let call = match project(fields, call_id).and_then(MessagesTokenRouteInput::required) {
         Ok(call) => call,
         Err(error) => return bad_request(&error),
@@ -80,13 +72,32 @@ pub(super) async fn gateway_count_tokens(
     }
 }
 
-// B1100's map in the body's key order and the typed values project reads; every JSON value has a Json shape
-fn typed_body(body: RequestBody) -> Result<JsonObject, serde_json::Error> {
+// B1100 hands a decoded value back untyped; every shape maps onto the decision enum without loss
+fn decision_json(value: JsonValue) -> DecisionJson {
+    match value {
+        JsonValue::Null => DecisionJson::Null,
+        JsonValue::Bool(flag) => DecisionJson::Bool(flag),
+        JsonValue::Number(number) => DecisionJson::Number(number),
+        JsonValue::String(text) => DecisionJson::Text(text),
+        JsonValue::Array(items) => {
+            DecisionJson::List(items.into_iter().map(decision_json).collect())
+        }
+        JsonValue::Object(fields) => DecisionJson::Object(
+            fields
+                .into_iter()
+                .map(|(name, field)| (name, decision_json(field)))
+                .collect(),
+        ),
+    }
+}
+
+// B1100's map in the body's key order and the typed values project reads
+pub(super) fn typed_body(body: RequestBody) -> JsonObject {
     let mut fields = JsonObject::with_capacity(body.len());
     for (name, value) in body {
-        fields.insert(name, serde_json::from_value(value)?);
+        fields.insert(name, decision_json(value));
     }
-    Ok(fields)
+    fields
 }
 
 pub(super) fn client_call_id(request: &Request) -> Option<String> {

@@ -26,7 +26,7 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::body::request_json_body;
-use super::flow::client_call_id;
+use super::flow::{client_call_id, typed_body};
 use super::{
     COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH, MessagesTokenRouteState,
 };
@@ -603,6 +603,25 @@ async fn a_non_numeric_exception_code_answers_500_with_the_anthropic_detail() {
     assert_eq!(
         String::from_utf8(bytes.to_vec()).expect("the error body is UTF-8"),
         r#"{"detail":{"type":"error","error":{"type":"api_error","message":"busy"}}}"#
+    );
+}
+
+#[test]
+fn typed_body_keeps_every_json_shape() {
+    let fields = typed_body(BTreeMap::from([
+        (String::from("null"), serde_json::json!(null)),
+        (String::from("bool"), serde_json::json!(true)),
+        (String::from("number"), serde_json::json!(7)),
+        (String::from("text"), serde_json::json!("hi")),
+        (
+            String::from("list"),
+            serde_json::json!([1, {"nested": false}]),
+        ),
+        (String::from("object"), serde_json::json!({"nested": "v"})),
+    ]));
+    assert_eq!(
+        serde_json::to_string(&fields).unwrap(),
+        r#"{"bool":true,"list":[1,{"nested":false}],"null":null,"number":7,"object":{"nested":"v"},"text":"hi"}"#
     );
 }
 
