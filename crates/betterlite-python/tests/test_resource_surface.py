@@ -461,6 +461,12 @@ def test_calls_refuse_request_id() -> None:
         )
 
 
+@pytest.mark.parametrize("provider", ["anthropic", "gemini", "bedrock", "manus", "mistral", "xai"])
+def test_calls_unbuilt_provider(provider: str) -> None:
+    with pytest.raises(NotImplementedError, match="not implemented in this build"):
+        file_content_streaming(file_id=file_server.FILE_ID, custom_llm_provider=provider)
+
+
 def test_client_refused_everywhere() -> None:
     with pytest.raises(UnsupportedCallArgument, match="client"):
         create_file(file=test_file_calls.PAYLOAD, purpose="batch", client="client")
