@@ -1,0 +1,50 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+
+use rstest::rstest;
+
+use super::Settings;
+use crate::loader::{ConfigError, ConfigLoader};
+
+fn load(yaml: &str) -> Result<Settings, ConfigError> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)?;
+    Ok(config.sections.anthropic_messages_routes)
+}
+
+const STRIP_FALSE: &str = "litellm_settings:\n  strip_anthropic_total_tokens: false\n";
+const STRIP_NULL: &str = "litellm_settings:\n  strip_anthropic_total_tokens: null\n";
+const STRIP_TRUE: &str = "litellm_settings:\n  strip_anthropic_total_tokens: true\n";
+const STRIP_TEXT: &str = "litellm_settings:\n  strip_anthropic_total_tokens: \"true\"\n";
+const STRIP_NUMBER: &str = "litellm_settings:\n  strip_anthropic_total_tokens: 1\n";
+const STRIP_MAPPING: &str = "litellm_settings:\n  strip_anthropic_total_tokens:\n    on: true\n";
+
+#[rstest]
+#[case::omitted("{}", Ok(false))]
+#[case::empty_litellm_settings("litellm_settings: {}\n", Ok(false))]
+#[case::litellm_settings_null("litellm_settings: null\n", Ok(false))]
+#[case::strip_false(STRIP_FALSE, Ok(false))]
+#[case::strip_null(STRIP_NULL, Ok(false))]
+#[case::strip_true(STRIP_TRUE, Ok(true))]
+#[case::strip_text(STRIP_TEXT, Err("invalid_scalar"))]
+#[case::strip_number(STRIP_NUMBER, Err("invalid_scalar"))]
+#[case::strip_mapping(STRIP_MAPPING, Err("invalid_scalar"))]
+fn loads_message_route_settings(#[case] yaml: &str, #[case] expected: Result<bool, &'static str>) {
+    match (load(yaml), expected) {
+        (Ok(settings), Ok(strip)) => {
+            assert_eq!(settings.strip_anthropic_total_tokens, strip);
+        }
+        (Err(ConfigError::InvalidScalar { path, .. }), Err("invalid_scalar")) => {
+            assert_eq!(path, "litellm_settings.strip_anthropic_total_tokens");
+        }
+        (other, expected) => panic!("expected {expected:?}, got {other:?}"),
+    }
+}
+
+#[test]
+fn default_keeps_the_usage_total() {
+    assert!(!Settings::default().strip_anthropic_total_tokens);
+}
