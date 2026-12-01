@@ -59,7 +59,7 @@ async fn attach_file_aliases(#[case] uri: &str) {
     let caller = context("{}");
     let payload = r#"{"vector_store_id":"wrong","file_id":"file_a","attributes":{"tag":"x"},"chunking_strategy":{"type":"auto"}}"#;
     let provider_data = object(CREATE_DATA);
-    let answer = call(&state, Some(&caller), "POST", uri, payload, &[]).await;
+    let answer = call(&state, Some(&caller), ("POST", uri), payload, &[]).await;
     assert_eq!(answer.status, StatusCode::OK, "{uri}");
     assert_eq!(answer.body, json(FILE_REPLY), "{uri}");
     assert!(!answer.headers.contains_key("content-disposition"), "{uri}");
@@ -87,7 +87,7 @@ async fn update_and_delete_path_ids(#[case] uri: &str) {
     let caller = context("{}");
     let payload = r#"{"file_id":"wrong","vector_store_id":"wrong","attributes":{"tag":"x"}}"#;
     let provider_data = object(UPDATE_DATA);
-    let answer = call(&state, Some(&caller), "POST", uri, payload, &[]).await;
+    let answer = call(&state, Some(&caller), ("POST", uri), payload, &[]).await;
     assert_eq!(answer.status, StatusCode::OK, "{uri}");
     assert_eq!(answer.body, json(FILE_REPLY), "{uri}");
     assert!(!answer.headers.contains_key("content-disposition"), "{uri}");
@@ -153,8 +153,7 @@ async fn absent_and_null_file_ids_skip_the_requirement() {
         let answer = call(
             &state,
             Some(&caller),
-            "POST",
-            "/vector_stores/vs_a/files",
+            ("POST", "/vector_stores/vs_a/files"),
             payload,
             &[],
         )
@@ -186,8 +185,7 @@ async fn create_overlays_access_store_after_routing() {
     let answer = call(
         &state,
         Some(&caller),
-        "POST",
-        "/v1/vector_stores/vs_a/files",
+        ("POST", "/v1/vector_stores/vs_a/files"),
         &payload,
         &[],
     )
@@ -209,8 +207,7 @@ async fn update_attributes_arrive_unchanged() {
         let answer = call(
             &state,
             Some(&caller),
-            "POST",
-            "/v1/vector_stores/vs_a/files/file_a",
+            ("POST", "/v1/vector_stores/vs_a/files/file_a"),
             payload,
             &[],
         )
@@ -244,7 +241,7 @@ async fn delete_ignores_body_and_query() {
         ),
     ];
     for (uri, payload) in cases {
-        let answer = call(&state, Some(&caller), "DELETE", uri, payload, &[]).await;
+        let answer = call(&state, Some(&caller), ("DELETE", uri), payload, &[]).await;
         assert_eq!(answer.status, StatusCode::OK, "{uri}");
         assert_eq!(answer.body, json(DELETE_REPLY), "{uri}");
         assert!(!answer.headers.contains_key("content-disposition"), "{uri}");
@@ -275,7 +272,7 @@ async fn registry_provider_beats_header_and_query() {
     let uri = "/v1/vector_stores/vs_a/files?custom_llm_provider=bedrock";
     let payload = r#"{"file_id":"file_a"}"#;
     let headers = [("custom-llm-provider", "azure")];
-    let answer = call(&state, Some(&caller), "POST", uri, payload, &headers).await;
+    let answer = call(&state, Some(&caller), ("POST", uri), payload, &headers).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(processor.calls().last().unwrap().data, object(PATH_DATA));
 }
@@ -306,7 +303,7 @@ async fn provider_chain_without_registry() {
     ];
     for (payload, headers, query, expected) in cases {
         let uri = format!("/vector_stores/vs_a/files{query}");
-        let answer = call(&state, Some(&caller), "POST", &uri, payload, headers).await;
+        let answer = call(&state, Some(&caller), ("POST", &uri), payload, headers).await;
         assert_eq!(answer.status, StatusCode::OK, "{uri}");
         let data = object(&format!(
             r#"{{"vector_store_id":"vs_a","file_id":"file_a","custom_llm_provider":"{expected}"}}"#
@@ -323,17 +320,17 @@ async fn provider_null_and_unknown_values() {
     let restricted = context(RESTRICTED);
     let uri = "/v1/vector_stores/vs_a/files";
     let null_payload = r#"{"file_id":"file_a","custom_llm_provider":null}"#;
-    let denied = call(&state, Some(&restricted), "POST", uri, null_payload, &[]).await;
+    let denied = call(&state, Some(&restricted), ("POST", uri), null_payload, &[]).await;
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
     assert_eq!(denied.body, detail_body(FILE_DENIAL));
-    let forwarded = call(&state, Some(&caller), "POST", uri, null_payload, &[]).await;
+    let forwarded = call(&state, Some(&caller), ("POST", uri), null_payload, &[]).await;
     assert_eq!(forwarded.status, StatusCode::OK);
     assert_eq!(
         processor.calls().last().unwrap().data,
         object(NULL_PROVIDER_DATA)
     );
     let bogus_payload = r#"{"file_id":"file_a","custom_llm_provider":"bogus"}"#;
-    let unknown = call(&state, Some(&restricted), "POST", uri, bogus_payload, &[]).await;
+    let unknown = call(&state, Some(&restricted), ("POST", uri), bogus_payload, &[]).await;
     assert_eq!(unknown.status, StatusCode::OK);
     assert_eq!(
         processor.calls().last().unwrap().data,
@@ -357,7 +354,7 @@ async fn managed_id_restored_in_reply() {
     let caller = context("{}");
     let uri = format!("/v1/vector_stores/vs_a/files/{unified}");
     for (method, payload) in [("POST", "{}"), ("DELETE", "")] {
-        let answer = call(&state, Some(&caller), method, &uri, payload, &[]).await;
+        let answer = call(&state, Some(&caller), (method, &uri), payload, &[]).await;
         assert_eq!(answer.status, StatusCode::OK, "{method}");
         assert_eq!(
             answer.body,
@@ -388,8 +385,7 @@ async fn empty_file_id_is_not_restored() {
     let answer = call(
         &state,
         Some(&caller),
-        "POST",
-        "/v1/vector_stores/vs_a/files",
+        ("POST", "/v1/vector_stores/vs_a/files"),
         r#"{"file_id":"","model":"m1"}"#,
         &[],
     )
@@ -417,7 +413,7 @@ async fn routed_credentials_reach_provider() {
     );
     let caller = context("{}");
     let uri = format!("/vector_stores/vs_a/files/{unified}");
-    let answer = call(&state, Some(&caller), "POST", &uri, "{}", &[]).await;
+    let answer = call(&state, Some(&caller), ("POST", &uri), "{}", &[]).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
         processor.calls().last().unwrap().data,
@@ -433,8 +429,7 @@ async fn raw_ids_allowed_by_default() {
     let answer = call(
         &state,
         Some(&caller),
-        "POST",
-        "/v1/vector_stores/vs_a/files",
+        ("POST", "/v1/vector_stores/vs_a/files"),
         payload,
         &[],
     )
@@ -465,7 +460,7 @@ async fn raw_ids_rejected_on_every_alias() {
         ("DELETE", "/vector_stores/vs_a/files/file_a", ""),
     ];
     for (method, uri, payload) in requests {
-        let answer = call(&state, Some(&caller), method, uri, payload, &[]).await;
+        let answer = call(&state, Some(&caller), (method, uri), payload, &[]).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{method} {uri}");
         assert_eq!(answer.body, detail, "{method} {uri}");
     }
@@ -477,7 +472,7 @@ async fn unified_id_without_checker_is_500() {
     let state = state_with(Arc::new(Processor::replying("{}")), None, None, true, None);
     let caller = context("{}");
     let uri = format!("/v1/vector_stores/vs_a/files/{unified}");
-    let answer = call(&state, Some(&caller), "POST", &uri, "{}", &[]).await;
+    let answer = call(&state, Some(&caller), ("POST", &uri), "{}", &[]).await;
     assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(answer.body, detail_body(NO_CHECKER_DETAIL));
 }
@@ -493,7 +488,7 @@ async fn ownership_checker_decides_unified_ids() {
         true,
         None,
     );
-    let granted = call(&allowed, Some(&caller), "POST", &uri, "{}", &[]).await;
+    let granted = call(&allowed, Some(&caller), ("POST", &uri), "{}", &[]).await;
     assert_eq!(granted.status, StatusCode::OK);
     let refused_state = state_with(
         Arc::new(Processor::replying("{}")),
@@ -502,7 +497,7 @@ async fn ownership_checker_decides_unified_ids() {
         true,
         None,
     );
-    let refused = call(&refused_state, Some(&caller), "DELETE", &uri, "", &[]).await;
+    let refused = call(&refused_state, Some(&caller), ("DELETE", &uri), "", &[]).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
     assert_eq!(
         refused.body,
@@ -523,8 +518,7 @@ async fn store_access_precedes_managed_requirement() {
     let answer = call(
         &state,
         Some(&caller),
-        "DELETE",
-        "/vector_stores/vs_a/files/file_a",
+        ("DELETE", "/vector_stores/vs_a/files/file_a"),
         "",
         &[],
     )
@@ -545,7 +539,7 @@ async fn auth_rejects_every_alias() {
         ("DELETE", "/vector_stores/vs_a/files/file_a"),
     ];
     for (method, uri) in aliases {
-        let answer = call(&state, None, method, uri, "{}", &[]).await;
+        let answer = call(&state, None, (method, uri), "{}", &[]).await;
         assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
         assert_eq!(answer.body, json(UNAUTHORIZED), "{method} {uri}");
     }
@@ -560,7 +554,7 @@ async fn malformed_body_is_a_request_body_error() {
         "/v1/vector_stores/vs_a/files",
         "/vector_stores/vs_a/files/file_a",
     ] {
-        let answer = call(&state, Some(&caller), "POST", uri, "{", &[]).await;
+        let answer = call(&state, Some(&caller), ("POST", uri), "{", &[]).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
         assert_eq!(answer.body, json(INVALID_BODY), "{uri}");
     }
@@ -577,8 +571,7 @@ async fn form_body_reaches_the_processor() {
     let answer = call(
         &state,
         Some(&caller),
-        "POST",
-        "/v1/vector_stores/vs_a/files",
+        ("POST", "/v1/vector_stores/vs_a/files"),
         payload,
         &headers,
     )
@@ -603,7 +596,7 @@ async fn provider_failures_keep_status_and_headers() {
             404,
         )),
     ))));
-    let missing = call(&missing_state, Some(&caller), "DELETE", uri, "", &[]).await;
+    let missing = call(&missing_state, Some(&caller), ("DELETE", uri), "", &[]).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.body, json(MISSING_PROVIDER_BODY));
     let limited_state = build(Setup::plain(Arc::new(
@@ -615,7 +608,7 @@ async fn provider_failures_keep_status_and_headers() {
         .with_failure_headers(&[("retry-after", "4")]),
     )));
     let payload = r#"{"attributes":{"tag":"x"}}"#;
-    let limited = call(&limited_state, Some(&caller), "POST", uri, payload, &[]).await;
+    let limited = call(&limited_state, Some(&caller), ("POST", uri), payload, &[]).await;
     assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(header(&limited, "retry-after"), "4");
     assert_eq!(limited.body, json(LIMITED_PROVIDER_BODY));
@@ -631,8 +624,7 @@ async fn success_keeps_processor_headers() {
     let answer = call(
         &state,
         Some(&caller),
-        "POST",
-        "/vector_stores/vs_a/files",
+        ("POST", "/vector_stores/vs_a/files"),
         payload,
         &[],
     )

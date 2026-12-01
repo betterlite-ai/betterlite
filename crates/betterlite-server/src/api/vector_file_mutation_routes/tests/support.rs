@@ -46,8 +46,7 @@ pub(crate) fn state_with(
 pub(crate) async fn call(
     state: &Arc<VectorFileMutationRoutesState<Catalog, Grants>>,
     caller: Option<&AuthContext>,
-    method: &str,
-    uri: &str,
+    (method, uri): (&str, &str),
     payload: &str,
     headers: &[(&str, &str)],
 ) -> Reply {
