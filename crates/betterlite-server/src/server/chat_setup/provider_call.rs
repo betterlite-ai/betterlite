@@ -140,6 +140,7 @@ pub(crate) fn chat_error(error: OperationError) -> CallError<ChatError> {
         | OperationError::UnsupportedOperation { provider, .. } => {
             ChatError::UnsupportedProvider { model: provider }
         }
+        OperationError::UnknownProvider { provider } => ChatError::UnknownProvider { provider },
         OperationError::InvalidHeader { name, source } => ChatError::Http {
             source: TransportError::InvalidHeader { name, source },
         },

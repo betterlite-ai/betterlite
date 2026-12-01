@@ -17,7 +17,7 @@ use http::request::Parts;
 use self::failure::{Failure, raised, refused_pre_call};
 use super::body::{self, RequestJson};
 use super::ports::{CancelError, CancelJob, CancelState, cancel_call, caught};
-use super::reply;
+use crate::api::fine_tuning_reply;
 use crate::api::proxy_endpoint_support::handle_exception_on_proxy;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -249,8 +249,13 @@ impl<K: PreCallKey> Flow<'_, K> {
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
         self.state.hooks.success_status(call_id);
-        let headers =
-            reply::success_headers(self.state, self.auth, &job.hidden).map_err(Failure::Refused)?;
+        let headers = fine_tuning_reply::success_headers(
+            self.state.version.as_str(),
+            self.state.detailed_timing,
+            self.auth,
+            &job.hidden,
+        )
+        .map_err(|error| Failure::Refused(raised("TypeError", error.to_string())))?;
         Ok((headers, Json(job.job)).into_response())
     }
 
@@ -265,7 +270,7 @@ impl<K: PreCallKey> Flow<'_, K> {
             &*self.state.proxy_diagnostics.notices,
             None,
         );
-        reply::exception_response(&exception)
+        fine_tuning_reply::exception_response(&exception)
     }
 }
 

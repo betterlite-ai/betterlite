@@ -1,0 +1,67 @@
+kind: helper
+name: tuning-route-hooks-and-errors
+call:
+  b088:
+    calls:
+      # the success hook replaces the job and its hidden params, and the call id reaches the status event
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai"}'
+        config: &openai
+          - custom_llm_provider: openai
+            api_base: https://openai.mock
+            api_key: sk-oa
+        hook: job
+        call_id: call-h
+      # a hook answer that is not a job is ignored
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai"}'
+        config: *openai
+        hook: other
+        call_id: call-o
+      # retrieve runs the same success hook
+      - method: GET
+        path: /v1/fine_tuning/jobs/ft_a
+        query: custom_llm_provider=openai
+        body: '{}'
+        config: *openai
+        hook: job
+        call_id: call-r
+      # a caught provider error keeps its status and gets the proxy error envelope
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai"}'
+        config: *openai
+        sdk: error
+        sdk_error: {message: job not found, status: 404}
+        call_id: call-e
+      # a failing success hook is a caught error too
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai"}'
+        config: *openai
+        hook_error: {message: hook broke, status: 503}
+        call_id: call-f
+      # a list that succeeds runs no success hook and sends no status event
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: custom_llm_provider=openai
+        config: *openai
+        sdk: page
+        hook: job
+        call_id: call-l
+      # the caller region reaches the response headers
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai"}'
+        config: *openai
+        caller: {allowed_model_region: eu}
+        call_id: call-g
+      # an empty call id still sends the status event, with an empty string
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai"}'
+        config: *openai
+env: {}
+compare: {ignore: []}

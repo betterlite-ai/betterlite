@@ -80,7 +80,7 @@ description: >-
 
   Direct service owners are B004/B8394/B8395 for processing/hooks, B844 for resolved model names, B1037 for provider retrieval,
   B10142 for Router.aretrieve_batch, B1019-B1021 for ids/credentials/managed requirements, B1041/B1112 for MIT batch support,
-  B1048 for batch_error and B2400 for provider-hint accessors/error handling. B732/B855/B756 provide authenticated
+  B1048 for batch_error and B2400 for provider-hint accessors/error handling. B732/B052/B756 provide authenticated
   admission; B003/B002/B1087 provide HTTP/config/limits and B1139/B856 supply isolated HTTP fixtures.
 
 
@@ -97,8 +97,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/batch_read_routes.rs
   - crates/betterlite-server/src/api/batch_read_routes/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/batch_read.rs
   - crates/betterlite-server/src/routes/batch_read/**
   - crates/betterlite-core/Cargo.toml

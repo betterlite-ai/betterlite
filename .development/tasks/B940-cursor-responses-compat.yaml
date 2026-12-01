@@ -79,8 +79,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/cursor_responses_compat.rs
   - crates/betterlite-server/src/api/cursor_responses_compat/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/cursor_responses_compat.rs
   - crates/betterlite-server/src/routes/cursor_responses_compat/**
   - crates/betterlite-core/Cargo.toml

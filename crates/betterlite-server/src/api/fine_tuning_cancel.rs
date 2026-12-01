@@ -15,6 +15,7 @@ use axum::routing::post;
 
 use self::flow::{Caller, Start};
 use self::ports::CancelState;
+use crate::api::fine_tuning_reply;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::key::PreCallKey;
@@ -46,13 +47,13 @@ where
         return reply::method_not_allowed();
     };
     let Some(identity) = request.extensions().get::<AuthContext>().cloned() else {
-        return reply::unauthenticated();
+        return fine_tuning_reply::unauthenticated();
     };
     let Some(source_key) = identity.principal.source_key.0.as_ref() else {
-        return reply::unauthenticated();
+        return fine_tuning_reply::unauthenticated();
     };
     let Ok(auth) = default_management_auth(Some(source_key)) else {
-        return reply::unauthenticated();
+        return fine_tuning_reply::unauthenticated();
     };
     let caller = Caller {
         principal: &identity.principal,

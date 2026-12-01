@@ -7,10 +7,10 @@ description: >-
   Files. The handler, the pipeline and the error answers go in module `api::anthropic_messages_routes` (crates/betterlite-server/src/api/anthropic_messages_routes.rs and anthropic_messages_routes/: handler.rs, pipeline.rs, errors.rs, hooks.rs, tests.rs). B1100 registers crates/betterlite-server/src/routes/anthropic_messages.rs as a stub: fill only that file (and its folder) with the router and the route state, and leave routes.rs and state.rs as they are. Every name stays at 30 characters or fewer.
 
 
-  Routes. Both paths are POST only and share one handler; the gateway alias is hidden from OpenAPI and goes through B1132's enable_claude_code_gateway guard (404 with detail "Claude Code gateway is not enabled" when the setting is omitted or false). Both authenticate through B756/B855, and the body is read through B1100 before anything else, as LiteLLM reads it before the handler's try block. /messages is not an alias. Neither route reads query parameters or an environment variable.
+  Routes. Both paths are POST only and share one handler; the gateway alias is hidden from OpenAPI and goes through B1132's enable_claude_code_gateway guard (404 with detail "Claude Code gateway is not enabled" when the setting is omitted or false). Both authenticate through the server's auth middleware (B003, B756), and the body is read through B1100 before anything else, as LiteLLM reads it before the handler's try block. /messages is not an alias. Neither route reads query parameters or an environment variable.
 
 
-  Route state, built in routes/anthropic_messages.rs from the server state. `MessagesRouteServices::new(...)` takes, as typed constructor arguments: the pre-call step as `Arc<dyn PreCall<UserAPIKeyAuth>>`, built with B8801's `PreCallStep::standalone(settings)` (B8804 swaps in the production step); the generator `SharedStreamGenerator::standalone(redactor)` (B7980 swaps in the production ports); B9800's `MessagesCallSteps::new("anthropic_messages", dispatch, routing, None, mock, user_model)` (B10183 added the route type argument) with `B1134Dispatch` as the dispatch, `standalone_routing("anthropic_messages", executor, dispatch)` as the routing when the config has a model_list and None otherwise (LiteLLM's llm_router is None without one), no read-through, the `mock_testing_params` section and the user_model value of B8800's CliOverrides; the hooks port below with its pass-through implementation; and a settings snapshot (this task's section, B011's include_call_id_in_error_body, B1132's gateway setting, the version the chat route on main sends and the WireDecodeLimits B9720's standalone generator uses). Write `B1134Dispatch` here in routes/anthropic_messages/: it implements B9800's `MessagesDispatch` over B1134's public messages dispatch (crates/betterlite-core/src/api/messages_dispatch.rs; read its merged input, result and constructor there), turning B1134's result into a MessagesOutcome (a native event or byte stream becoming StreamItem values the way B8602's StreamItem kinds describe) and B1134's error into `MessagesCallError::Call`, or `Context` for an AnthropicContextManagementError.
+  Route state, built in routes/anthropic_messages.rs from the server state. `MessagesRouteServices::new(...)` takes, as typed constructor arguments: the pre-call step as `Arc<dyn PreCall<UserAPIKeyAuth>>`, built with B8801's `PreCallStep::standalone(settings)` (B8804 swaps in the production step); the generator `SharedStreamGenerator::standalone(redactor)` (B7980 swaps in the production ports); B9800's `MessagesCallSteps::new("anthropic_messages", dispatch, routing, None, mock, user_model)` (B10183 added the route type argument) with `UnbuiltDispatch` as the dispatch, `standalone_routing("anthropic_messages", executor, dispatch)` as the routing when the config has a model_list and None otherwise (LiteLLM's llm_router is None without one), no read-through, the `mock_testing_params` section and the user_model value of B8800's CliOverrides; the hooks port below with its pass-through implementation; and a settings snapshot (this task's section, B011's include_call_id_in_error_body, B1132's gateway setting, the version the chat route on main sends and the WireDecodeLimits B9720's standalone generator uses). Write `UnbuiltDispatch` in routes/anthropic_messages/unbuilt.rs: it implements B9800's `MessagesDispatch` and answers every call with `MessagesCallError::Call` holding status 500 and the message of core's `DispatchError::NotBuilt { entry: "anthropic_messages" }` ("betterlite does not dispatch the anthropic_messages call yet"), the way main answers a dispatch it has not built (routes/chat.rs L244-L248 and L284-L289, answered by routes/chat/failure.rs L59-L76), so a valid request fails loudly and never gets an invented answer. B1134's public dispatch needs native, chat and Responses ports that no production crate implements yet; B10246 builds the production dispatch over B1118's entry, B1134's public dispatch and those ports, swaps it in for UnbuiltDispatch and adds the provider-backed HTTP cases.
 
 
   Config. Section `anthropic_messages_routes` (crates/betterlite-config/src/sections/anthropic_messages_routes.rs and its folder) reads litellm_settings.strip_anthropic_total_tokens (bool, default false, LiteLLM's litellm/__init__.py L265); no environment variable feeds it. litellm_settings.sse_keepalive_ping_interval_seconds (L267, default null) is B10023's: read it from config.sections.assistant_keepalive, an Option<PingSetting> kept raw so B7324's coerce_keepalive_interval applies LiteLLM's rules, and never parse the key a second time. Seeds go in crates/betterlite-config/fuzz/corpus/config_yaml/anthropic-messages-routes-*.
@@ -37,7 +37,7 @@ description: >-
   - JSON answer (_anthropic_error_json_response, L65-L83): status is the code when it is all ASCII digits, else 500; call the injected close_error_span(status, error) seam (B10156's close_error_span, given the error's facts from B10156's exception_facts); envelope = transform_to_anthropic_error(status, message, the request's x-request-id or None); the error object gets provider_specific_fields when non-empty and then litellm_call_id when error_body_call_id(include_call_id_in_error_body, the exception's x-litellm-call-id header) gives one; answer JSON with that status and the exception's headers.
 
 
-  Tests. api::anthropic_messages_routes::tests drive the router through tower's oneshot with fakes for the pre-call step, the dispatch, the routing and the hooks, and cover every DoD item, including the three failure kinds no HTTP case can reach before production hooks exist (blocked response, context error, ProxyException with headers). Use `tokio::time::pause` for the keepalive. The HTTP oracle cases run against booted proxies with general_settings.master_key sk-route-test, a mock upstream deployment and no enterprise package; a normal request sends model messages-test, max_tokens 16 and messages [{role: user, content: hello}].
+  Tests. api::anthropic_messages_routes::tests drive the router through tower's oneshot with fakes for the pre-call step, the dispatch, the routing and the hooks, and cover every DoD item, including the three failure kinds no HTTP case can reach before production hooks exist (blocked response, context error, ProxyException with headers) and the success, strip and stream paths no HTTP case can reach while UnbuiltDispatch is in the route state. routes::anthropic_messages::tests calls UnbuiltDispatch directly. Use `tokio::time::pause` for the keepalive. The HTTP oracle cases run against booted proxies with general_settings.master_key sk-route-test, a mock upstream deployment and no enterprise package; a normal request sends model messages-test, max_tokens 16 and messages [{role: user, content: hello}].
 scope:
   paths:
   - crates/betterlite-server/src/api/anthropic_messages_routes.rs
@@ -88,31 +88,31 @@ references:
   why: Native provider and chat adapter execution converge before this route returns the response.
 dod:
 - text: >-
-    routes_share_authenticated_processing sends the normal request with x-api-key sk-route-test and anthropic-version 2023-06-01 to each alias, enabling the gateway explicitly.
-    Both return 200 with type message, role assistant, content [{type: text, text: hello}], stop_reason end_turn and usage 2 input and 1 output, one matching provider request
-    and x-litellm-call-id on each response. Repeat with a configured OpenAI chat deployment and a Responses deployment to prove B1134's composition. GET on either path is 405
-    with detail "Method Not Allowed" and no provider request; /messages returns 404 with detail "Not Found". Query foo=bar does not change the provider request.
+    methods_and_paths: GET on either path is 405 with detail "Method Not Allowed" and no provider request; /messages returns 404 with detail "Not Found". Module tests send
+    the normal request with x-api-key sk-route-test and anthropic-version 2023-06-01 to each alias through a fake dispatch, enabling the gateway explicitly: both run the same
+    processing and answer the dispatch's message with x-litellm-call-id, and query foo=bar does not change the data the dispatch gets. B10246's
+    routes-share-authenticated-processing case checks the same over HTTP with a real provider.
   proof: [behavior-tests, oracle]
 - text: >-
     gateway_and_auth_rejections covers both routes with valid JSON and no key: 401, error.type auth_error, error.param "None", error.code "401", message
     "Authentication Error, No api key passed in." and no provider call. With no database configured, x-api-key sk-wrong gives 400, type no_db_connection, param null,
     code "400", message "No connected db.". With valid auth and the gateway setting omitted or false, the gateway alias returns 404 with detail
-    "Claude Code gateway is not enabled" and no upstream request, while the ordinary route still succeeds.
+    "Claude Code gateway is not enabled" and no upstream request; a module test shows the ordinary route still reaches the dispatch with the setting off.
   proof: [behavior-tests, oracle]
 - text: >-
-    strips_only_dictionary_usage: with strip_anthropic_total_tokens omitted or false the response keeps usage.total_tokens and nested iterations; with true only the root
+    The strip (module tests): with strip_anthropic_total_tokens omitted or false the response keeps usage.total_tokens and nested iterations; with true only the root
     total_tokens goes. Module cases cover a missing usage, a null usage and a stream, all unchanged, and a streamed request yields the same message_start and message_delta
-    events under either setting.
-  proof: [behavior-tests, config-tests, oracle]
+    events under either setting. B10246's strips-only-dictionary-usage case checks it over HTTP.
+  proof: [behavior-tests, config-tests]
 - text: >-
     The pipeline runs in LiteLLM's order: pre-call, the during-call hook next to B9800's call, the success status, then for a stream the callback headers over the custom
     headers, the client model key and B9801's answer, and for a message the success hook, the model restamp with its three skips, the custom headers, the removed _hidden_params,
     guardrail_information only on request, the response headers hook, the size check and the strip.
   proof: [behavior-tests]
 - text: >-
-    A streamed request answers 200 text/event-stream with Cache-Control no-cache, X-Accel-Buffering no and the custom headers, and with sse_keepalive_ping_interval_seconds
-    set a slow upstream gets ": ping" comments before the first event.
-  proof: [behavior-tests, oracle]
+    A streamed request (module tests) answers 200 text/event-stream with Cache-Control no-cache, X-Accel-Buffering no and the custom headers, and with
+    sse_keepalive_ping_interval_seconds set a slow upstream gets ": ping" comments before the first event. B10246's stream-answers-with-sse-headers case checks it over HTTP.
+  proof: [behavior-tests]
 - text: >-
     blocked_response_preserves_paid_usage (module tests, a hook raising ModifyResponse with message blocked, model messages-test, request_data {model: blocked-context} and
     original usage 5 input and 2 output, then no original) answers 200 with an id starting msg_, type message, role assistant, model messages-test, content
@@ -132,11 +132,16 @@ dod:
     original error in that order.
   proof: [behavior-tests, config-tests]
 - text: >-
-    ordinary_errors_use_shared_header_projection: an unknown model answers 400 with B9800's not-found text and provider_specific_fields holding the detail, a mock_timeout
-    param without the opt-in answers 400 with the mock gate text, and an upstream 500 answers 500 api_error, each with x-litellm-call-id, x-litellm-key-spend and
-    x-litellm-response-cost "0" from B9802's headers. Module cases check the header input (model id "" or the data's litellm_metadata.model_info.id, timeout absent or 7)
-    and that a ProxyException keeps its own headers.
+    ordinary_errors_use_shared_header_projection: an unknown model answers 400 with B9800's not-found text and provider_specific_fields holding the detail, and a mock_timeout
+    param without the opt-in answers 400 with the mock gate text, each with x-litellm-call-id, x-litellm-key-spend and x-litellm-response-cost "0" from B9802's headers.
+    Module cases check that a dispatch failing with status 500 answers 500 api_error with the same headers, the header input (model id "" or the data's
+    litellm_metadata.model_info.id, timeout absent or 7) and that a ProxyException keeps its own headers. B10246's upstream-errors-use-shared-header-projection case checks
+    a real upstream 500.
   proof: [behavior-tests, oracle]
+- text: >-
+    UnbuiltDispatch answers every call with MessagesCallError::Call holding status 500 and the message "betterlite does not dispatch the anthropic_messages call yet",
+    never a provider request and never a success, and the route state built in routes/anthropic_messages.rs uses it as the dispatch and the routing's dispatch.
+  proof: [unbuilt-tests]
 - text: >-
     loads_message_route_settings uses the production config loader for strip_anthropic_total_tokens omitted, false and true, with the default false, and that setting and
     B10023's sse_keepalive_ping_interval_seconds reach the route. Those configurations are committed to the config_yaml corpus.
@@ -158,12 +163,13 @@ checks:
   - id: tail-tests
     why: the shared tail picks the wrong model id, adds the guardrail cost wrongly, or attaches guardrail_information without the bool true
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::response_tail::/)'
+  - id: unbuilt-tests
+    why: the route answers a valid request with an invented success, or the placeholder dispatch gives another status or message
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::/)'
 oracle_cases:
-- tools/oracle/cases/api/anthropic-messages-routes/routes-share-authenticated-processing.yaml
+- tools/oracle/cases/api/anthropic-messages-routes/methods-and-paths.yaml
 - tools/oracle/cases/api/anthropic-messages-routes/gateway-and-auth-rejections.yaml
-- tools/oracle/cases/api/anthropic-messages-routes/strips-only-dictionary-usage.yaml
 - tools/oracle/cases/api/anthropic-messages-routes/ordinary-errors-use-shared-header-projection.yaml
-- tools/oracle/cases/api/anthropic-messages-routes/stream-answers-with-sse-headers.yaml
 deviations:
 - what: A /v1/messages success whose hidden params hold no response_cost carries no x-litellm-response-cost, or only the guardrail cost, until production logging state reaches the route; LiteLLM recovers the cost from its logging object.
   why: The route runs with B8801's standalone pre-call and pass-through hooks until B8804 and the logging tasks swap them in; there is no cost source before that. The guardrail cost is not part of the gap, since LiteLLM's shared base_process_llm_request adds it for every route type (common_request_processing.py L2902-L2923), and /v1/messages reaches that path with route_type anthropic_messages (anthropic_endpoints/endpoints.py L151-L155), so api::response_tail adds it here too.
@@ -175,11 +181,12 @@ out_of_scope:
 - B1132 owns gateway_endpoints.py _general_settings, _is_gateway_enabled, ensure_gateway_enabled and _managed_settings.
 - B989 owns gateway OAuth records, _oauth_error_response, oauth_authorization_server, device_authorization, _validate_login, _mint_access_token, _claim_device_code, _handle_device_code_grant and oauth_token.
 - B990 owns gateway managed_settings, _skip_otlp_body_parsing, _accept_otlp, otlp_metrics, otlp_logs and otlp_traces.
-- B1134 owns every callable in messages/dispatch.py and anthropic_interface/messages/__init__.py, including _python_messages, _python_amessages, _public_request, _resolved_provider, _context, anthropic_messages_handler, anthropic_messages, acreate and create; this task composes their public exports through B9800, not another implementation.
+- B1134 owns every callable in messages/dispatch.py and anthropic_interface/messages/__init__.py, including _python_messages, _python_amessages, _public_request, _resolved_provider, _context, anthropic_messages_handler, anthropic_messages, acreate and create; B10246 composes their public exports behind B9800's MessagesDispatch, and this task calls that trait with UnbuiltDispatch until then, not another implementation.
+- "The production MessagesDispatch over B1118's entry and B1134's public dispatch, its native and chat ports and selector, the swap that removes UnbuiltDispatch, and the provider-backed HTTP cases (routes-share-authenticated-processing, strips-only-dictionary-usage, stream-answers-with-sse-headers, upstream-errors-use-shared-header-projection, chat-bridge-deployment, host-provider-messages): B10246. Moving the native Anthropic sender out of betterlite-python: B10247."
 - Other covered __init__.py files contain only exports. Their implementations remain in B967 (chat adapter), B968/B972 (context edits), B983/B984/B985/B986 (Responses adapter), and B991 (marketplace router).
 - B9720 owns the shared SSE generator and the stream model restamp integration and B7980 its production ports; B980 owns the restamper.
 - B9800 owns route_request, _route_request_single_attempt and the shared call steps; B9801 owns create_response and the first-chunk checks; B9802 owns get_custom_headers; B7324 owns open_sse_before_first_byte, ttft_keepalive_interval, sse_error_payload and serialize_http_exception_detail.
-- B003/B756/B855 own admission failures before the handler. B10156 owns OTel span behavior behind the injected close_error_span seam. B744 owns check_response_size_is_safe. B3688 owns redact_nested_match_and_regex_keys.
+- The server's auth middleware (B003, B756) owns admission failures before the handler. B10156 owns OTel span behavior behind the injected close_error_span seam. B744 owns check_response_size_is_safe. B3688 owns redact_nested_match_and_regex_keys.
 - "The production MessagesHooks (B8399's ProxyLogging), MessagesRouting (B8611 and B8631) and model read-through (B9948's instance, read from B9947's model_read_through state slot) and their swap into routes/anthropic_messages.rs: B8804. The header refresh after a router fallback stream adopts another deployment's headers: B312 and B6021, passed to B9801 by that swap."
 - "_arm_detached_stream_failure_hook (L3135-L3161): betterlite has no detached upstream drain; dropping the body drops the upstream and B9720's drop guard runs the cleanup."
 - "The deferred logging around post-call guardrails (_has_post_call_guardrails, _arm_deferred_stream_dispatch, _flush_deferred_async_logging, record_served_output_texts): B6370 and B8399 behind the hooks port. with_proxy_compaction_executor: B8291, B100 and B9810. cancel_on_disconnect: axum drops the handler future when the client leaves."

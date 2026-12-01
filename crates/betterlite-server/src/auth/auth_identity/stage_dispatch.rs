@@ -106,10 +106,12 @@ impl StageInput {
     }
 }
 
-// the master key stage forwards the identity key lookup already read; no other stage runs another stage's input
+// the master key stage forwards the identity key lookup already read, and the auth headers stage performs its check while its input is built; no other stage runs another stage's input
 fn require_backend(backend: AuthBackend, input: &StageInput) -> Result<&StageInput, StageFailure> {
     let key_pass_through = backend == MasterKey && matches!(input, Authenticated(_));
-    if backend == input.backend() || key_pass_through {
+    let headers_pass_through =
+        backend == AuthBackend::AuthHeaders && matches!(input, Authenticated(_));
+    if backend == input.backend() || key_pass_through || headers_pass_through {
         return Ok(input);
     }
     Err(StageFailure::from(Missing))

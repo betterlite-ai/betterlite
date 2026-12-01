@@ -53,7 +53,7 @@ description: >-
 
   Direct inputs come from B002 (Load LiteLLM config.yaml into typed config), B171 (Direct helper oracle and URL
   path encoding), B1087 (Api boundaries), B1132 (Claude gateway enable and settings policy), B732 (Typed authentication
-  principals and grant resolution), B855 (Authenticated request admission and budget handoff), B756 (Authentication
+  principals and grant resolution), B756 (Authentication
   header selection and mode dispatch), B1100 (Shared request body decoding), B003 (HTTP server, health routes and
   master key auth), B1139 (Stateful HTTP oracle scenarios), B856 (Management oracle namespaces and Postgres test
   fixture). These are callable/type/config owners, not provider-family umbrellas; the external B500-B859 ids retain
@@ -78,8 +78,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/claude_gateway_settings.rs
   - crates/betterlite-server/src/api/claude_gateway_settings/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/claude_gateway_settings.rs
   - crates/betterlite-server/src/routes/claude_gateway_settings/**
   - crates/betterlite-core/Cargo.toml

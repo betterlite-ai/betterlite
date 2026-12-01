@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use aws_lc_rs::digest::{SHA256, digest};
@@ -53,6 +54,7 @@ pub(super) fn base_response() -> ChatResponse {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 

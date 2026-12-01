@@ -1,0 +1,13 @@
+id: B10247
+milestone: M5 api families
+title: The native Anthropic Messages sender moves from betterlite-python to betterlite-provider, so the gateway sends with the same code
+status: todo
+depends_on: [B7843, B1134, B961, B2430]
+file: tasks/B10247-messages-native-sender.yaml
+covers: []
+parent: null
+split_from: B10246
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -180,6 +180,7 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::EntityModelAccess(exception)
         | StageFailure::AuthRequestPolicy(exception)
         | StageFailure::TrustedNetwork(exception)
+        | StageFailure::AuthHeaders(exception)
         | StageFailure::ResourceGrants(exception)
         | StageFailure::Pricing(exception)
         | StageFailure::TagBudgets(exception)

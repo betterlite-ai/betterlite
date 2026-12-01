@@ -1,0 +1,1 @@
+{"route":"/a","headers":{"litellm_user_api_key":"k"},"pass_through_endpoints":[{"path":"/a","auth":false},{"path":"/a","headers":{"litellm_user_api_key":"x-key"}}]}

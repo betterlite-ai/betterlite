@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use betterlite_models::call_helpers::finish_reason::map_finish_reason;
@@ -81,6 +82,7 @@ pub(super) fn chat_response(seed: &Reply) -> ChatResponse {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 

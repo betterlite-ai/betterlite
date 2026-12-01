@@ -92,13 +92,13 @@ fn extract_choice_tool_calls(
             Value::Object(Map::new())
         } else {
             serde_json::from_str(arguments).map_err(|source| ToolCallError::Arguments {
-                name: tool_call.function.name.clone(),
+                name: tool_call.function.name.clone().unwrap_or_default(),
                 source,
             })?
         };
         extracted.push(ExtractedToolCall {
             id: Some(tool_call.id.clone()),
-            name: Some(tool_call.function.name.clone()),
+            name: tool_call.function.name.clone(),
             input,
         });
     }

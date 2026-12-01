@@ -1,9 +1,15 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_openai::chat::ChatRequest;
@@ -20,6 +26,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+
+use crate::server::application;
 
 use super::{ChatSetupError, chat_executor};
 
@@ -190,6 +200,52 @@ fn a_non_openai_deployment_takes_only_its_own_provider_credentials() {
     );
     assert_eq!(deployment.api_base, "https://api.groq.com/openai/v1");
     assert!(deployment.organization.is_none());
+}
+
+// get_llm_provider fills a jina_ai deployment's base from its own defaults, never from the OpenAI chain
+#[rstest]
+#[case::cohere("cohere/command-r", "", "", None)]
+#[case::cohere_chat("cohere_chat/v2/command-r", "", "", None)]
+#[case::voyage("voyage/voyage-3", "", "", None)]
+#[case::jina_ai("jina_ai/jina-embeddings-v3", "", "https://api.jina.ai/v1", None)]
+#[case::infinity("infinity/bge-small", "", "", None)]
+#[case::own_base_kept(
+    "cohere/command-r",
+    "      api_base: https://cohere.example\n      api_key: own-key\n",
+    "https://cohere.example",
+    Some("own-key")
+)]
+fn family_deployments_keep_their_own_credentials(
+    #[case] model: &str,
+    #[case] own: &str,
+    #[case] expected_base: &str,
+    #[case] expected_key: Option<&str>,
+) {
+    let yaml =
+        format!("model_list:\n  - model_name: g\n    litellm_params:\n      model: {model}\n{own}");
+    let environment = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), "openai-env-key".to_owned()),
+        (
+            "OPENAI_API_BASE".to_owned(),
+            "http://openai-env/v1".to_owned(),
+        ),
+        ("OPENAI_ORGANIZATION".to_owned(), "org-env".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let deployment = chat.deployments.first().unwrap();
+    assert!(matches!(deployment.provider, Provider::Unsupported { .. }));
+    assert_eq!(deployment.api_base, expected_base);
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        expected_key
+    );
+    assert!(deployment.organization.is_none());
+    assert!(deployment.authorization.is_none());
 }
 
 // litellm_settings.openai_key, OPENAI_API_KEY, OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION, all set at once
@@ -432,4 +488,128 @@ fn a_deployment_drop_policy_reaches_its_chat_deployment() {
         second.drop_policy.additional_drop_params,
         vec![String::from("temperature")]
     );
+}
+
+// The Messages stream the Anthropic adapter reads, rebuilt by the completion bridge as text-completion frames.
+const BRIDGED_EVENTS: &str = r#"data: {"type":"message_start","message":{"id":"msg_stream","role":"assistant","model":"claude-3-haiku-20240307","usage":{"input_tokens":10,"output_tokens":1}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}
+
+data: {"type":"message_stop"}
+
+"#;
+
+// The local beta-header switch keeps the adapter on plain Messages headers, as LiteLLM's local mode does.
+fn bridged_completion_application(address: SocketAddr) -> Router {
+    let environment = BTreeMap::from([(
+        String::from("LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS"),
+        String::from("true"),
+    )]);
+    let source = format!(
+        "model_list:\n  - {{model_name: chat-model, litellm_params: {{model: anthropic/claude-3-haiku-20240307, api_base: 'http://{address}', api_key: oracle-key, timeout: 30}}}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&source)
+    .unwrap();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(3)).unwrap();
+    application(
+        &config,
+        chat,
+        Arc::new(AtomicBool::new(false)),
+        &TaskTracker::new(),
+    )
+    .unwrap()
+}
+
+// The fake Messages endpoint takes the request and answers with the SSE body the route's adapter reads.
+async fn serve_bridged_events(listener: TcpListener) -> String {
+    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
+        return String::new();
+    };
+    let mut received = Vec::new();
+    while !received.ends_with(b"\r\n\r\n") {
+        let Ok(byte) = stream.read_u8().await else {
+            return String::from_utf8(received).unwrap_or_default();
+        };
+        received.push(byte);
+    }
+    let mut payload = vec![0_u8; 8192];
+    let read = stream.read(&mut payload).await.unwrap_or(0);
+    payload.truncate(read);
+    received.extend(payload);
+    let head = format!(
+        "HTTP/1.1 200 X\r\ncontent-length: {}\r\ncontent-type: application/json\r\n\r\n",
+        BRIDGED_EVENTS.len()
+    );
+    let _written = stream
+        .write_all(format!("{head}{BRIDGED_EVENTS}").as_bytes())
+        .await;
+    String::from_utf8(received).unwrap_or_default()
+}
+
+fn assert_bridged_response(response: &Response) {
+    assert_eq!(response.status(), StatusCode::OK);
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok());
+    assert!(
+        content_type.is_some_and(|value| value.starts_with("text/event-stream")),
+        "{content_type:?}"
+    );
+}
+
+fn assert_bridged_stream(raw: &str) {
+    assert!(raw.contains(r#""object":"text_completion""#), "{raw}");
+    assert!(raw.contains(r#""text":"hello""#), "{raw}");
+    assert!(raw.ends_with("data: [DONE]\n\n"), "{raw:?}");
+}
+
+// The adapter dumps its Messages body with Python's json.dumps spacing, so the stream flag is read back as JSON.
+#[derive(serde::Deserialize)]
+struct SentStream {
+    stream: Option<bool>,
+}
+
+fn assert_bridged_request(sent: &str) {
+    assert!(sent.starts_with("POST /v1/messages"), "{sent}");
+    let body = sent.split_once("\r\n\r\n").expect("the request body").1;
+    let parsed: SentStream = serde_json::from_str(body).expect("the sent Messages request");
+    assert_eq!(parsed.stream, Some(true));
+}
+
+// Only the bridged path hands the adapter its runtime, so an Anthropic completion stream must take it and end with [DONE].
+#[tokio::test]
+async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = bridged_completion_application(address);
+    let request = Request::post("/v1/completions")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer oracle-master")
+        .header("x-litellm-call-id", "caller-id")
+        .body(Body::from(
+            r#"{"model":"chat-model","prompt":"Once upon a time","stream":true}"#,
+        ))
+        .unwrap();
+    let (sent, answered) = tokio::join!(serve_bridged_events(listener), app.oneshot(request));
+    let response = answered.unwrap();
+    assert_bridged_response(&response);
+    assert_bridged_request(&sent);
+    let raw = String::from_utf8(
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert_bridged_stream(&raw);
 }

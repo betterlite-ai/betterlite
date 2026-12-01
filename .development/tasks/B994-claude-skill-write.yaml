@@ -68,8 +68,7 @@ description: >-
 
   Direct inputs come from B171 (Direct helper oracle and URL path encoding), B1087 (Api boundaries), B1101 (Shared
   multipart and form extraction), B726 (Managed resources and transaction repositories), B858 (Typed managed-resource
-  and analytics rows), B732 (Typed authentication principals and grant resolution), B855 (Authenticated request
-  admission and budget handoff), B756 (Authentication header selection and mode dispatch), B1140 (Claude plugin
+  and analytics rows), B732 (Typed authentication principals and grant resolution), B756 (Authentication header selection and mode dispatch), B1140 (Claude plugin
   and skill policy), B003 (HTTP server, health routes and master key auth), B1139 (Stateful HTTP oracle scenarios),
   B856 (Management oracle namespaces and Postgres test fixture), B002 (Load LiteLLM config.yaml into typed config).
   These are callable/type/config owners, not provider-family umbrellas; the external B500-B859 ids retain ownership
@@ -94,8 +93,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/claude_skill_write.rs
   - crates/betterlite-server/src/api/claude_skill_write/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/claude_skill_write.rs
   - crates/betterlite-server/src/routes/claude_skill_write/**
   - crates/betterlite-core/Cargo.toml

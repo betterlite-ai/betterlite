@@ -1,0 +1,22 @@
+name: auth-headers-jwt-routing-selector
+config: |
+  model_list:
+    - {model_name: team-public, litellm_params: {model: openai/team-public-upstream}}
+  general_settings:
+    master_key: oracle-master
+    litellm_jwtauth:
+      routing_overrides:
+        - iss: https://issuer.example
+env: {}
+request:
+  method: GET
+  path: /v1/models
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

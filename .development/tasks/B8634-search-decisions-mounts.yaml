@@ -13,6 +13,9 @@ description: >-
   Messages selector chain. `MessagesSelectorChain<C>` in crates/betterlite-core/src/messages_selector_chain.rs (and its folder) implements B982's `MessagesConfigSelector` by asking each link in order and returning the first Some. `messages_selector_chain()` builds the chain in the order of LiteLLM's ProviderConfigManager.get_provider_anthropic_messages_config (utils.py L8931-L9010): anthropic, bedrock, bedrock_mantle (claude models only), vertex_ai (claude), azure_ai (claude), then B8580's `MessagesHostSelector` (minimax, deepseek, tencent and edenai, each matching a different provider, so one link covers its four arms), github_copilot (claude), and last B1440's JSON tail. The provider arms are each provider task's selector; where a provider has not merged one, its link is absent and the chain still keeps the order of the rest. B8580 returns `MessagesHostConfig` and B1440 returns policy identifiers, so wrap each in a small adapter that lifts its answer into the `C` that B982's anthropic_messages_handler takes. A claude-only arm with a non-claude model answers None so the JSON tail decides.
 
 
+
+  B10246 put an interim `GatewaySelector` in crates/betterlite-server/src/routes/anthropic_messages/gateway/ with LiteLLM's order and `Unbuilt` arms for the providers no port sends yet. Once the chain exists, the gateway's selector is this chain: replace GatewaySelector with it there, keep its `GatewayMessagesConfig` as the chain's config type, and keep no second order.
+
   Api base hooks. `ProviderApiBaseHooks` in crates/betterlite-core/src/api_base_hooks.rs (and its folder) implements B7320's `ApiBaseHooks` (betterlite-models api_base_lookup.rs). login_free_api_base(GithubCopilot) gives B1514's Copilot base without an explicit base (the cached endpoint, then GITHUB_COPILOT_API_BASE, then https://api.githubcopilot.com), read without a network call; login_free_api_base(Chatgpt) gives B1510's `Authenticator::api_base` for the ChatGPT login (betterlite-openai chatgpt/chat.rs). vertex_claude_url calls B1304's create_vertex_url (betterlite-vertex endpoint_target.rs) after B1305's validate_vertex_location, with the stream flag. Both the chain and the hooks are `pub` in betterlite-core so the code that calls get_api_base and builds anthropic_messages_handler passes them in.
 
 
@@ -27,6 +30,7 @@ scope:
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-core/src/messages_selector_chain.rs
   - crates/betterlite-core/src/messages_selector_chain/**
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/**
   - crates/betterlite-core/src/api_base_hooks.rs
   - crates/betterlite-core/src/api_base_hooks/**
   - tools/oracle/cases/search/wiring/**

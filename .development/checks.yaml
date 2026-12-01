@@ -256,9 +256,7 @@ optional:
         packages=$(cargo mutants --in-diff "${GATE_LOG_DIR}/mutants.diff" --list --json --no-shuffle ${MUTANTS_SHARD:+--shard "${MUTANTS_SHARD}" --sharding round-robin} | jq -r '[.[].package] | unique | join(",")')
         if [[ -n ${packages} ]]; then selection=(--test-package "${packages}"); fi
       fi
-      # workspace crates build without debug info while dependencies keep theirs, so the cached ones stay fresh: built incrementally, betterlite-server's lib test alone ran a 16 GB runner out of memory after it got its own turn (run 46218310347)
-      lean=(--cargo-arg=--config=profile.dev.debug=0 --cargo-arg=--config=profile.test.debug=0 '--cargo-arg=--config=profile.dev.package."*".debug=2' '--cargo-arg=--config=profile.test.package."*".debug=2')
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='prlimit --as=4294967296 --' CARGO_INCREMENTAL=1 RUSTC_WRAPPER='' TMPDIR="${scratch}" cargo mutants --in-diff "${GATE_LOG_DIR}/mutants.diff" --test-tool nextest --no-shuffle --in-place --build-timeout-multiplier 3 --cargo-test-arg=--no-tests=pass "${lean[@]}" "${tests[@]}" "${selection[@]}" --output "${GATE_LOG_DIR}" ${MUTANTS_SHARD:+--shard "${MUTANTS_SHARD}" --sharding round-robin}
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='prlimit --as=4294967296 --' CARGO_INCREMENTAL=1 RUSTC_WRAPPER='' TMPDIR="${scratch}" cargo mutants --in-diff "${GATE_LOG_DIR}/mutants.diff" --test-tool nextest --no-shuffle --in-place --build-timeout-multiplier 3 --cargo-test-arg=--no-tests=pass "${tests[@]}" "${selection[@]}" --output "${GATE_LOG_DIR}" ${MUTANTS_SHARD:+--shard "${MUTANTS_SHARD}" --sharding round-robin}
   - id: oracle
     why: betterlite answers the oracle cases the same way the pinned LiteLLM does; a helper case runs in only the group crates that own its operations, and only the other kinds of case build the gateway, since a helper task built 104 workspace crates plus the gateway for one group (Max, 11-16)
     run: |-

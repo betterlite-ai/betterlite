@@ -1,0 +1,3 @@
+{"index":0,"type":"message-start","delta":{"message":{"role":"assistant","content":[]}}}
+{"index":0,"type":"content-delta","delta":{"message":{"content":{"text":"Hello"}}}}
+{"index":0,"event":"message-end","data":{"delta":{"finish_reason":"COMPLETE","usage":{"tokens":{"input_tokens":3,"output_tokens":2}}}}}

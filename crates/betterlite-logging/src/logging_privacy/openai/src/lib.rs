@@ -178,9 +178,14 @@ fn chunk(choice: &mut Choice, private: bool, redactor: &Redactor) {
 
 fn calls(values: &mut Option<Vec<ToolCall>>, private: bool, redactor: &Redactor) {
     for call in values.iter_mut().flatten() {
-        for value in [&mut call.id, &mut call.kind, &mut call.function.name] {
+        for value in [&mut call.id, &mut call.kind] {
             *value = redactor.redact_string(value);
         }
+        call.function.name = call
+            .function
+            .name
+            .as_deref()
+            .map(|name| redactor.redact_string(name));
         call.function.arguments = content(&call.function.arguments, private, redactor);
     }
 }

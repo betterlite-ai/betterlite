@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use http::HeaderMap;
@@ -89,6 +90,7 @@ fn completion(id: &str, created: u64, model: &str, prompt_tokens: usize) -> Chat
         },
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 

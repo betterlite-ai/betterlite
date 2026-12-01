@@ -16,7 +16,7 @@ description: >-
   LiteLLM's `prisma_client is None`), the policy registry handle, the attachment registry handle and the `PolicyValidator`. LiteLLM's
   `get_policy_registry()` and `get_attachment_registry()` singletons and its `from litellm.proxy.proxy_server import prisma_client, llm_router`
   imports become those handles; the task holds no module-level state. Every route has tag `Policies` and sits in the standard authenticated group
-  (B003, B855, B756 and B732 own the auth). `created_by` and `updated_by` are the authenticated key's `user_id` from B732's principal. The routes
+  (B003, B756 and B732 own the auth). `created_by` and `updated_by` are the authenticated key's `user_id` from B732's principal. The routes
   are listed with their LiteLLM line ranges below. Errors use `PolicyCrudError`, a `thiserror` enum in error.rs that turns into the JSON
   `{"detail": <text>}` body with the status named in each route. Log each handled failure at error level with the prefix shown (LiteLLM's
   `verbose_proxy_logger.exception`); a deliberate 404 or 400 raised as `HTTPException` is not logged.
@@ -194,7 +194,7 @@ out_of_scope:
   - "B3243 owns every database operation the routes call (policy_registry.py L381-L760 and the attachment registry's database methods)."
   - "B3245 owns PolicyValidator and find_invalid_scope_entries (policy_validator.py L176-L240)."
   - "B3244 owns the version routes (policy_endpoints.py L222-L380); B3247 owns POST /policies/test-pipeline; B3249 and B3250 own the estimate-impact, resolve and /policy/... routes."
-  - "B003, B855, B756 and B732 own authentication, route admission, header selection and the principal."
+  - "B003, B756 and B732 own authentication, route admission, header selection and the principal."
 
 pitfalls:
   - "`resolve_guardrails_from_db` wraps every error in a plain `Exception`, so the handler's `except ValueError` to 400 is dead code: an inheritance cycle or a missing parent gives 500 `Error resolving guardrails from DB: ...`."
