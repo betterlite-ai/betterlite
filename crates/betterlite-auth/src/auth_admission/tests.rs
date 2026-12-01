@@ -22,7 +22,7 @@ use crate::auth_admission::error::{AdmissionFailure, MANAGED_ROUTE_DENIED};
 use crate::auth_admission::input::AdmissionOutcome;
 use crate::auth_admission::managed::{AuthorizedBody, authorized_body};
 use crate::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
-use crate::auth_admission::redis_cache::SpendCounterRedisSource;
+use crate::auth_admission::redis_cache::SpendCounterRedisSource as _;
 use crate::auth_errors::handler::{HandlerError, OUTAGE_USER_ID};
 use crate::auth_identity::roles::AuthMethod;
 use crate::central_auth_checks::error::CentralChecksError;
@@ -54,12 +54,12 @@ fn principal_request<'request>(
 struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for CapturedLogs {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buffer);
-        Ok(buffer.len())
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -119,15 +119,15 @@ async fn route_then_normalization() {
         "a pre-try failure never reaches B757"
     );
 
-    let world = World::default();
+    let allowed_world = World::default();
     let allowed = key(r#"{"api_key":"sk-test","allowed_routes":["/v1/chat/completions"]}"#);
-    let mut fixture = Fixture::new(allowed);
-    fixture
-        .authorize(&world, false)
+    let mut allowed_fixture = Fixture::new(allowed);
+    allowed_fixture
+        .authorize(&allowed_world, false)
         .await
         .expect("the route is allowed");
     assert_eq!(
-        world.events(),
+        allowed_world.events(),
         vec![
             String::from("normalize"),
             String::from("resolve_alias"),
@@ -151,20 +151,20 @@ async fn pre_try_errors_bypass_handler() {
     assert!(world.hook_requests().is_empty());
     assert!(world.logs().is_empty());
 
-    let world = World::default();
-    world.fail_normalize("resolve_alias");
-    let mut fixture = Fixture::new(key(PLAIN_KEY));
-    let error = fixture
-        .authorize(&world, false)
+    let alias_world = World::default();
+    alias_world.fail_normalize("resolve_alias");
+    let mut alias_fixture = Fixture::new(key(PLAIN_KEY));
+    let alias_error = alias_fixture
+        .authorize(&alias_world, false)
         .await
         .err()
         .expect("the alias rewrite fails");
-    assert!(matches!(error, AdmissionFailure::Model(_)));
+    assert!(matches!(alias_error, AdmissionFailure::Model(_)));
     assert_eq!(
-        world.events(),
+        alias_world.events(),
         vec![String::from("normalize"), String::from("resolve_alias")]
     );
-    assert!(world.hook_requests().is_empty());
+    assert!(alias_world.hook_requests().is_empty());
 }
 
 #[tokio::test]
@@ -177,13 +177,13 @@ async fn managed_store_optional() {
         .expect("an ordinary key needs no managed store");
     assert!(!world.events().iter().any(|event| event == "admit"));
 
-    let world = World::default();
-    let mut fixture = Fixture::new(key(r#"{"api_key":"sk-test","agent_id":""}"#));
-    fixture
-        .authorize(&world, false)
+    let agent_world = World::default();
+    let mut agent_fixture = Fixture::new(key(r#"{"api_key":"sk-test","agent_id":""}"#));
+    agent_fixture
+        .authorize(&agent_world, false)
         .await
         .expect("an empty agent id still admits");
-    assert!(world.events().iter().any(|event| event == "admit"));
+    assert!(agent_world.events().iter().any(|event| event == "admit"));
 }
 
 #[tokio::test]
@@ -504,9 +504,12 @@ fn cidrs_gate_forwarded_for() {
 
     let ranges = CidrRanges::List(vec![String::from("10.0.0.0/8")]);
     let trusted = principal_request(&headers, Some(&ranges));
-    let principal = resolve_request_principal(&trusted, &token);
-    assert_eq!(principal.network.client_ip.as_deref(), Some("203.0.113.9"));
-    assert!(principal.network.via_trusted_proxy);
+    let trusted_principal = resolve_request_principal(&trusted, &token);
+    assert_eq!(
+        trusted_principal.network.client_ip.as_deref(),
+        Some("203.0.113.9")
+    );
+    assert!(trusted_principal.network.via_trusted_proxy);
 }
 
 #[test]

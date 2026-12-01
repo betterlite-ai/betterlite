@@ -111,7 +111,7 @@ pub async fn overlay_budget(
     database: bool,
     source: &dyn KeyDefaultBudgetSource,
 ) -> Result<(), CentralChecksError> {
-    if end_user_id.is_none_or(|id| id.is_empty()) || !database {
+    if end_user_id.is_none_or(str::is_empty) || !database {
         return Ok(());
     }
     let Some(gate) = key_default_budget_gate(token) else {

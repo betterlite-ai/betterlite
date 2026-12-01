@@ -6,6 +6,7 @@ use std::time::Duration;
 use betterlite_config::sections::central_auth_checks::PassThroughEndpoint;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
+use tokio::time::timeout;
 
 use crate::auth_policy_support::fetch::FetchFailure as _;
 use crate::auth_team_lookup::error::TeamLookupError;
@@ -223,7 +224,7 @@ async fn concurrent_positional_fetches() {
     let mut fixture = Fixture::new(key(
         r#"{"api_key":"sk-test","team_id":"team-1","user_id":"user-1","project_id":"proj-1","end_user_id":"eu-1"}"#,
     ));
-    let outcome = tokio::time::timeout(
+    let outcome = timeout(
         Duration::from_secs(2),
         run_centralized_common_checks(&mut fixture.input(), &deps(&world, &org)),
     )
@@ -393,9 +394,9 @@ async fn carry_before_org_inheritance() {
     let mut fixture = Fixture::new(key(
         r#"{"api_key":"sk-test","team_id":"team-1","user_id":"user-1","team_models":["gpt-4"]}"#,
     ));
-    world.set_team(TeamAnswer::Row(cached_team(
+    world.set_team(TeamAnswer::Row(Box::new(cached_team(
         r#"{"team_id":"team-1","max_budget":10,"organization_id":"org-1"}"#,
-    )));
+    ))));
     world.set_user(user(r#"{"user_id":"user-1","max_budget":3}"#));
     run_centralized_common_checks(&mut fixture.input(), &deps(&world, &org))
         .await
@@ -428,9 +429,9 @@ async fn snapshot_rebind_preserves_null_and_zero() {
             r#"{"user_id":"user-1","max_budget":99,"user_alias":"old"}"#,
         )),
     );
-    world.set_team(TeamAnswer::Row(cached_team(
+    world.set_team(TeamAnswer::Row(Box::new(cached_team(
         r#"{"team_id":"team-1","max_budget":null}"#,
-    )));
+    ))));
     world.set_user(user(
         r#"{"user_id":"user-1","max_budget":0,"user_alias":null}"#,
     ));
@@ -510,13 +511,13 @@ async fn admin_role_not_demoted() {
     run_centralized_common_checks(&mut anonymous.input(), &deps(&world, &org))
         .await
         .expect("the keyless admin token passes the checks");
-    let events = world.take();
+    let anonymous_events = world.take();
     assert!(
-        events
+        anonymous_events
             .iter()
             .any(|event| event.contains("user_id=Some(\"default_user_id\")")
                 && event.contains("user_spend=Some(0)")),
-        "{events:?}"
+        "{anonymous_events:?}"
     );
 }
 

@@ -210,10 +210,10 @@ impl CentralPolicyChecks for Policy {
         request: CommonChecksRequest<'_>,
     ) -> Result<UserAPIKeyAuth, CentralChecksError> {
         self.runs.fetch_add(1, Ordering::AcqRel);
-        match &self.failure {
-            Some(failure) => Err(CentralChecksError::Proxy(Box::new(failure.clone()))),
-            None => Ok(request.token),
+        if let Some(failure) = &self.failure {
+            return Err(CentralChecksError::Proxy(Box::new(failure.clone())));
         }
+        Ok(request.token)
     }
 
     async fn team_model_budget(

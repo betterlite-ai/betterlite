@@ -212,10 +212,10 @@ impl Gate {
 impl CentralChecksGate for Gate {
     async fn run(&self, _request: CommonChecksRun<'_>) -> Result<(), CentralChecksError> {
         self.runs.fetch_add(1, Ordering::AcqRel);
-        match &self.failure {
-            Some(failure) => Err(CentralChecksError::Proxy(Box::new(failure.clone()))),
-            None => Ok(()),
+        if let Some(failure) = &self.failure {
+            return Err(CentralChecksError::Proxy(Box::new(failure.clone())));
         }
+        Ok(())
     }
 }
 
@@ -225,7 +225,7 @@ fn resolve_model(
     _endpoint: Option<&str>,
     _kind: InferenceModelKind,
 ) -> Option<String> {
-    Some(String::from("model-resolved"))
+    None
 }
 
 fn rule(state: Arc<ServerState>, gate: Arc<Gate>) -> Arc<AuthAdmissionRule> {

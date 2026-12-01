@@ -70,7 +70,7 @@ pub(super) struct World {
     names_failure: Mutex<Option<&'static str>>,
     managed_refusal: Mutex<Option<AdmissionError>>,
     resolutions: Mutex<Vec<Resolution>>,
-    resolved_model: Mutex<String>,
+    resolved_model: Mutex<Option<String>>,
     seed_headers: Mutex<Vec<IndexMap<String, String>>>,
     destinations_fail: AtomicBool,
 }
@@ -95,7 +95,7 @@ impl Default for World {
             names_failure: Mutex::new(None),
             managed_refusal: Mutex::new(None),
             resolutions: Mutex::new(Vec::new()),
-            resolved_model: Mutex::new(String::from("managed-model")),
+            resolved_model: Mutex::new(Some(String::from("managed-model"))),
             seed_headers: Mutex::new(Vec::new()),
             destinations_fail: AtomicBool::new(false),
         }
@@ -130,15 +130,11 @@ impl World {
     }
 
     fn refusal(&self) -> Result<(), AdmissionError> {
-        match self
-            .managed_refusal
+        self.managed_refusal
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-        {
-            Some(refusal) => Err(refusal),
-            None => Ok(()),
-        }
+            .map_or(Ok(()), Err)
     }
 
     pub(super) fn set_raw(&self, raw: Option<&str>) {
@@ -217,7 +213,7 @@ impl World {
         *self
             .resolved_model
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = model.to_owned();
+            .unwrap_or_else(PoisonError::into_inner) = Some(model.to_owned());
     }
 
     pub(super) fn logs(&self) -> Vec<AuthLog> {
@@ -275,12 +271,10 @@ impl World {
                 endpoint: endpoint.map(str::to_owned),
                 kind,
             });
-        Some(
-            self.resolved_model
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-        )
+        self.resolved_model
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -339,12 +333,12 @@ impl CentralChecksGate for World {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request.force_virtual_key_checks);
-        if let Some(error) = self
+        let raised = self
             .checks_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(error) = raised {
             return Err(error);
         }
         request
@@ -383,12 +377,12 @@ impl EndUserIdResolution for World {
                 raw.map(str::to_owned),
                 key_end_user_budget_id.map(str::to_owned),
             ));
-        if let Some(error) = self
+        let raised = self
             .resolve_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(error) = raised {
             return Err(error);
         }
         Ok(self

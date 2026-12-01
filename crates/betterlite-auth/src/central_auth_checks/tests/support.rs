@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::mem;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -41,7 +42,7 @@ static OUTAGE: AllowRequestsOnOutage = AllowRequestsOnOutage::Boolean(false);
 type CacheResult = Result<(), AuthCacheError>;
 
 pub(super) enum TeamAnswer {
-    Row(LiteLLMTeamTableCachedObj),
+    Row(Box<LiteLLMTeamTableCachedObj>),
     Lookup(TeamLookupError),
 }
 
@@ -99,7 +100,7 @@ impl World {
     }
 
     pub(super) fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.events.lock().unwrap_or_else(PoisonError::into_inner))
+        mem::take(&mut *self.events.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(super) fn set_team(&self, answer: TeamAnswer) {
@@ -188,13 +189,12 @@ impl World {
     }
 
     fn raised(&self, label: &'static str) -> Result<(), SlotFailure> {
-        match self.take_raised(label) {
-            Some(exception) => Err(SlotFailure::Raised(Box::new(exception))),
-            None => Ok(()),
-        }
+        self.take_raised(label).map_or(Ok(()), |exception| {
+            Err(SlotFailure::Raised(Box::new(exception)))
+        })
     }
 
-    fn cached<T>(&self, slot: &Mutex<Option<T>>) -> Option<T>
+    fn cached<T>(slot: &Mutex<Option<T>>) -> Option<T>
     where
         T: Clone,
     {
@@ -211,7 +211,7 @@ impl World {
     {
         self.wait().await;
         self.raised(label)?;
-        Ok(self.cached(slot))
+        Ok(Self::cached(slot))
     }
 
     async fn wait(&self) {
@@ -220,8 +220,8 @@ impl World {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if let Some(barrier) = barrier {
-            barrier.wait().await;
+        if let Some(pending) = barrier {
+            pending.wait().await;
         }
     }
 }
@@ -237,14 +237,14 @@ impl CentralFetches for World {
         if let Some(exception) = self.take_raised("team") {
             return Err(TeamSlotFailure::Raised(Box::new(exception)));
         }
-        match self
+        let answer = self
             .team
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        match answer {
             None => Ok(None),
-            Some(TeamAnswer::Row(row)) => Ok(Some(row)),
+            Some(TeamAnswer::Row(row)) => Ok(Some(*row)),
             Some(TeamAnswer::Lookup(error)) => Err(TeamSlotFailure::Lookup(Box::new(error))),
         }
     }
