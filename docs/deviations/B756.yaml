@@ -1,0 +1,21 @@
+task: B756
+deviations:
+  - what: Credential values above 1048576 bytes fail with 401 auth_error without echoing input; smaller HTTP header limits still apply.
+    why: Bound the outside-byte decoder this task owns; typed helpers inherit no artificial parser behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L861-L905
+  - what: Custom-header DEBUG logs contain header names rather than the source's complete request header values.
+    why: Prevent credential disclosure; custom_header_logs_never_contain_header_values proves it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3592-L3611
+  - what: When the configured custom header, a generateContent query key or a pass-through declaration select a credential other than the one the key stages authenticated, the request fails 401 instead of authenticating the newly selected credential.
+    why: The key lookup already ran in an earlier stage, so this stage cannot perform a second lookup; failing closed never grants access LiteLLM would refuse.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L801-L858
+  - what: An empty configured credential header is selected as an empty key, following get_api_key's string contract, although LiteLLM's FastAPI header dependency reports an empty header as absent before get_api_key sees it.
+    why: The task pins get_api_key's empty-string branches, and parity stops at LiteLLM's declared function types.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L801-L858
+  - what: A pass-through endpoint that disables auth cannot make an unauthenticated request succeed; the earlier credential stages still reject it and this stage only skips the selector agreement.
+    why: The stage order belongs to B052, and this task registers one stage after the master key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L861-L905
+  - what: betterlite mounts no /metrics route, so require_auth_for_metrics_endpoint changes no request outcome; the flag is loaded, carried through the B732 slot and read by public_route::requires_auth_despite_public.
+    why: No metrics route exists yet in betterlite.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L191-L196
+kept_bugs: []

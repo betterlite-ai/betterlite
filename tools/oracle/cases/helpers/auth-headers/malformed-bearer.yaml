@@ -1,0 +1,16 @@
+kind: helper
+name: auth-headers-malformed-bearer
+call:
+  auth_headers:
+    scenario: get_api_key
+    route: /v1/chat/completions
+    headers:
+      authorization: "Bearer"
+    query_key: null
+    custom_key_header_name: null
+    pass_through_endpoints: null
+    server_root_path: ""
+    require_auth_for_metrics_endpoint: true
+env: {}
+compare:
+  ignore: []

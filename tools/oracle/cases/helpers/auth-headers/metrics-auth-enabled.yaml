@@ -1,0 +1,15 @@
+kind: helper
+name: auth-headers-metrics-auth-enabled
+call:
+  auth_headers:
+    scenario: public_route
+    route: /metrics/
+    headers: {}
+    query_key: null
+    custom_key_header_name: null
+    pass_through_endpoints: null
+    server_root_path: ""
+    require_auth_for_metrics_endpoint: true
+env: {}
+compare:
+  ignore: []

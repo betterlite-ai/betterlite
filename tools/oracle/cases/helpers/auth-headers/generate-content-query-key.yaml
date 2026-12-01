@@ -1,0 +1,15 @@
+kind: helper
+name: auth-headers-generate-content-query-key
+call:
+  auth_headers:
+    scenario: get_api_key
+    route: /v1beta/models/gemini-pro:generateContent
+    headers: {}
+    query_key: query-secret
+    custom_key_header_name: null
+    pass_through_endpoints: null
+    server_root_path: ""
+    require_auth_for_metrics_endpoint: true
+env: {}
+compare:
+  ignore: []

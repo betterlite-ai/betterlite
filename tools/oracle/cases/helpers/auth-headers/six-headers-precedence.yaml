@@ -1,0 +1,21 @@
+kind: helper
+name: auth-headers-six-headers-precedence
+call:
+  auth_headers:
+    scenario: get_api_key
+    route: /v1/chat/completions
+    headers:
+      authorization: Bearer authorization-key
+      x-litellm-api-key: Bearer custom-key
+      api-key: azure-key
+      x-api-key: anthropic-key
+      x-goog-api-key: google-key
+      ocp-apim-subscription-key: apim-key
+    query_key: null
+    custom_key_header_name: null
+    pass_through_endpoints: null
+    server_root_path: ""
+    require_auth_for_metrics_endpoint: true
+env: {}
+compare:
+  ignore: []
