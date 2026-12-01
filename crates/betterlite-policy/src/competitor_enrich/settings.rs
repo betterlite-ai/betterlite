@@ -1,8 +1,8 @@
 use thiserror::Error;
 
 use super::constants::{
-    COMPETITOR_LLM_TEMPERATURE_VARIABLE, DEFAULT_COMPETITOR_LLM_TEMPERATURE,
-    DEFAULT_MAX_COMPETITOR_NAMES, MAX_COMPETITOR_NAMES_VARIABLE,
+    DEFAULT_LLM_TEMPERATURE, DEFAULT_MAX_COMPETITOR_NAMES, MAX_COMPETITOR_NAMES_VARIABLE,
+    TEMPERATURE_VARIABLE,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +15,7 @@ impl Default for CompetitorSettings {
     fn default() -> Self {
         Self {
             max_competitor_names: DEFAULT_MAX_COMPETITOR_NAMES,
-            temperature: DEFAULT_COMPETITOR_LLM_TEMPERATURE,
+            temperature: DEFAULT_LLM_TEMPERATURE,
         }
     }
 }
@@ -30,9 +30,10 @@ pub enum CompetitorSettingsError {
 }
 
 impl CompetitorSettings {
-    pub fn from_vars(
-        get: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self, CompetitorSettingsError> {
+    pub fn from_vars<G>(get: G) -> Result<Self, CompetitorSettingsError>
+    where
+        G: Fn(&str) -> Option<String>,
+    {
         let defaults = Self::default();
         let max_competitor_names = match number_text(get(MAX_COMPETITOR_NAMES_VARIABLE)) {
             Some(text) => text
@@ -43,11 +44,11 @@ impl CompetitorSettings {
                 })?,
             None => defaults.max_competitor_names,
         };
-        let temperature = match number_text(get(COMPETITOR_LLM_TEMPERATURE_VARIABLE)) {
+        let temperature = match number_text(get(TEMPERATURE_VARIABLE)) {
             Some(text) => text
                 .parse()
                 .map_err(|_error| CompetitorSettingsError::NotANumber {
-                    variable: COMPETITOR_LLM_TEMPERATURE_VARIABLE,
+                    variable: TEMPERATURE_VARIABLE,
                     value: text.to_owned(),
                 })?,
             None => defaults.temperature,

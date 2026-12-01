@@ -20,6 +20,12 @@ pub enum BlockedAction {
     Block,
 }
 
+pub struct BlockedWordSets {
+    pub names: Vec<BlockedWord>,
+    pub recommendations: Vec<BlockedWord>,
+    pub comparisons: Vec<BlockedWord>,
+}
+
 fn blocked_word(keyword: String, description: String) -> BlockedWord {
     BlockedWord {
         keyword,
@@ -45,93 +51,65 @@ pub fn build_all_names_per_competitor(
         .collect()
 }
 
+// LiteLLM walks competitors and their names once and builds the three blocked word lists from it
 #[must_use]
-pub fn build_name_blocked_words(
+pub fn blocked_word_sets(
     competitors: &[String],
     all_names: &IndexMap<String, Vec<String>>,
-) -> Vec<BlockedWord> {
-    let mut words = Vec::new();
+    brand_name: &str,
+) -> BlockedWordSets {
+    let mut name_words = Vec::new();
+    let mut recommendation_words = Vec::new();
+    let mut comparison_words = Vec::new();
     for competitor in competitors {
-        let Some(names) = all_names.get(competitor) else {
+        let Some(all) = all_names.get(competitor) else {
             continue;
         };
-        for name in names {
+        for name in all {
             let description = if name == competitor {
                 format!("Competitor: {competitor}")
             } else {
                 format!("Competitor variation ({competitor}): {name}")
             };
-            words.push(blocked_word(name.clone(), description));
-        }
-    }
-    words
-}
-
-#[must_use]
-pub fn build_recommendation_blocked_words(
-    competitors: &[String],
-    all_names: &IndexMap<String, Vec<String>>,
-) -> Vec<BlockedWord> {
-    let mut words = Vec::new();
-    for competitor in competitors {
-        let Some(names) = all_names.get(competitor) else {
-            continue;
-        };
-        for name in names {
+            name_words.push(blocked_word(name.clone(), description));
             for prefix in RECOMMENDATION_PREFIXES {
-                words.push(blocked_word(
+                recommendation_words.push(blocked_word(
                     format!("{prefix} {name}"),
                     format!("Recommendation to competitor ({competitor})"),
                 ));
             }
-        }
-    }
-    words
-}
-
-#[must_use]
-pub fn build_comparison_blocked_words(
-    competitors: &[String],
-    all_names: &IndexMap<String, Vec<String>>,
-    brand_name: &str,
-) -> Vec<BlockedWord> {
-    let mut words = Vec::new();
-    for competitor in competitors {
-        let Some(names) = all_names.get(competitor) else {
-            continue;
-        };
-        for name in names {
-            words.push(blocked_word(
+            comparison_words.push(blocked_word(
                 format!("{name} is better"),
                 format!("Unfavorable comparison ({competitor})"),
             ));
         }
     }
-    words.push(blocked_word(
+    comparison_words.push(blocked_word(
         format!("better than {brand_name}"),
         String::from("Unfavorable comparison"),
     ));
-    words.push(blocked_word(
+    comparison_words.push(blocked_word(
         format!("{brand_name} is worse"),
         String::from("Unfavorable comparison"),
     ));
-    words
+    BlockedWordSets {
+        names: name_words,
+        recommendations: recommendation_words,
+        comparisons: comparison_words,
+    }
 }
 
-pub fn build_competitor_guardrail_definitions(
+pub fn build_guardrail_definitions(
     definitions: &[TemplateRecord],
     competitors: &[String],
     brand_name: &str,
     variations: &IndexMap<String, Vec<String>>,
 ) -> Result<Vec<TemplateRecord>, EnrichmentError> {
     let all_names = build_all_names_per_competitor(competitors, variations);
-    let output = serialized(&build_name_blocked_words(competitors, &all_names))?;
-    let recommendation = serialized(&build_recommendation_blocked_words(competitors, &all_names))?;
-    let comparison = serialized(&build_comparison_blocked_words(
-        competitors,
-        &all_names,
-        brand_name,
-    ))?;
+    let sets = blocked_word_sets(competitors, &all_names, brand_name);
+    let name_words = serde_json::to_value(&sets.names)?;
+    let recommendation_words = serde_json::to_value(&sets.recommendations)?;
+    let comparison_words = serde_json::to_value(&sets.comparisons)?;
     let mut enriched = definitions.to_vec();
     for definition in &mut enriched {
         let Some(name) = definition
@@ -140,7 +118,9 @@ pub fn build_competitor_guardrail_definitions(
         else {
             continue;
         };
-        let Some(words) = blocked_words_set(name, &output, &recommendation, &comparison) else {
+        let Some(words) =
+            blocked_words_set(name, &name_words, &recommendation_words, &comparison_words)
+        else {
             continue;
         };
         let Some(params) = definition
@@ -154,28 +134,24 @@ pub fn build_competitor_guardrail_definitions(
     Ok(enriched)
 }
 
-fn serialized(words: &[BlockedWord]) -> Result<TemplateRecord, EnrichmentError> {
-    serde_json::to_value(words).map_err(|source| EnrichmentError::Serialize { source })
-}
-
 fn blocked_words_set<'words>(
     name: &str,
-    output: &'words TemplateRecord,
-    recommendation: &'words TemplateRecord,
-    comparison: &'words TemplateRecord,
+    names: &'words TemplateRecord,
+    recommendations: &'words TemplateRecord,
+    comparisons: &'words TemplateRecord,
 ) -> Option<&'words TemplateRecord> {
     match name {
         "competitor-output-blocker"
         | "competitor-input-blocker"
         | "competitor-name-blocker"
         | "competitor-name-input-blocker"
-        | "competitor-name-output-blocker" => Some(output),
+        | "competitor-name-output-blocker" => Some(names),
         "competitor-recommendation-filter"
         | "competitor-recommendation-input-filter"
-        | "competitor-recommendation-output-filter" => Some(recommendation),
+        | "competitor-recommendation-output-filter" => Some(recommendations),
         "competitor-comparison-filter"
         | "competitor-comparison-input-filter"
-        | "competitor-comparison-output-filter" => Some(comparison),
+        | "competitor-comparison-output-filter" => Some(comparisons),
         _ => None,
     }
 }

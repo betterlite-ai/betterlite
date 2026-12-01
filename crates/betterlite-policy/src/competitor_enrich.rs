@@ -6,5 +6,4 @@ pub mod prompts;
 pub mod settings;
 pub mod variations;
 
-#[cfg(test)]
 mod tests;

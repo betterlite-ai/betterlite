@@ -97,7 +97,10 @@ fn decode_fragment(
     name: &'static str,
     text: &'static str,
 ) -> Result<TemplateRecord, TemplateCatalogError> {
-    serde_json::from_str(text).map_err(|source| TemplateCatalogError::Fragment { name, source })
+    match serde_json::from_str(text) {
+        Ok(record) => Ok(record),
+        Err(source) => Err(TemplateCatalogError::Fragment { name, source }),
+    }
 }
 
 pub fn local_templates() -> Result<Vec<TemplateRecord>, TemplateCatalogError> {
@@ -114,5 +117,4 @@ pub fn find_local_template(id: &str) -> Result<Option<TemplateRecord>, TemplateC
         .find(|record| record.get("id").and_then(TemplateRecord::as_str) == Some(id)))
 }
 
-#[cfg(test)]
 mod tests;

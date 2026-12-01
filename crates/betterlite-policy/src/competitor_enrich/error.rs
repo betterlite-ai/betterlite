@@ -8,7 +8,7 @@ pub enum EnrichmentError {
     MissingPrompt,
     #[error("the blocked word entries could not be serialized")]
     Serialize {
-        #[source]
+        #[from]
         source: serde_json::Error,
     },
 }

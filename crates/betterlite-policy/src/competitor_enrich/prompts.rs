@@ -34,8 +34,3 @@ pub fn read_prompt(enrichment: &TemplateRecord) -> Result<(String, String), Enri
         .ok_or(EnrichmentError::MissingPrompt)?;
     Ok((parameter.to_owned(), prompt.to_owned()))
 }
-
-#[must_use]
-pub fn build_discovery_prompt(prompt: &str, parameter: &str, brand_name: &str) -> String {
-    prompt.replace(&format!("{{{{{parameter}}}}}"), brand_name)
-}

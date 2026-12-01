@@ -1,34 +1,18 @@
 #![cfg(test)]
 
 use indexmap::IndexMap;
+use rstest::rstest;
 
 use super::builders::{
-    BlockedAction, build_all_names_per_competitor, build_comparison_blocked_words,
-    build_competitor_guardrail_definitions, build_name_blocked_words,
-    build_recommendation_blocked_words,
+    BlockedAction, blocked_word_sets, build_all_names_per_competitor, build_guardrail_definitions,
 };
 use super::clean::clean_competitor_line;
-use super::constants::{COMPETITOR_LLM_TEMPERATURE_VARIABLE, MAX_COMPETITOR_NAMES_VARIABLE};
-use super::prompts::{
-    build_discovery_prompt, build_refinement_prompt, build_variations_prompt, read_prompt,
-};
+use super::constants::{MAX_COMPETITOR_NAMES_VARIABLE, TEMPERATURE_VARIABLE};
+use super::error::EnrichmentError;
+use super::prompts::{build_refinement_prompt, build_variations_prompt, read_prompt};
 use super::settings::{CompetitorSettings, CompetitorSettingsError};
 use super::variations::parse_variations_response;
 use crate::template_catalog::TemplateRecord;
-
-const GUARDRAIL_NAMES: [&str; 11] = [
-    "competitor-output-blocker",
-    "competitor-input-blocker",
-    "competitor-name-blocker",
-    "competitor-name-input-blocker",
-    "competitor-name-output-blocker",
-    "competitor-recommendation-filter",
-    "competitor-recommendation-input-filter",
-    "competitor-recommendation-output-filter",
-    "competitor-comparison-filter",
-    "competitor-comparison-input-filter",
-    "competitor-comparison-output-filter",
-];
 
 fn names(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
@@ -107,7 +91,7 @@ fn names_describe_the_competitor_and_its_variations() {
     let competitors = names(&["Acme"]);
     let variations = map(&[("Acme", &["Akme"])]);
     let all_names = build_all_names_per_competitor(&competitors, &variations);
-    let words = build_name_blocked_words(&competitors, &all_names);
+    let words = blocked_word_sets(&competitors, &all_names, "Brand").names;
     assert_eq!(words.len(), 2);
     assert_eq!(words[0].keyword, "Acme");
     assert_eq!(words[0].description, "Competitor: Acme");
@@ -120,7 +104,7 @@ fn names_describe_the_competitor_and_its_variations() {
 fn names_recommendation_prefixes_come_in_litellm_order() {
     let competitors = names(&["Acme"]);
     let all_names = build_all_names_per_competitor(&competitors, &IndexMap::new());
-    let words = build_recommendation_blocked_words(&competitors, &all_names);
+    let words = blocked_word_sets(&competitors, &all_names, "Brand").recommendations;
     let keywords: Vec<&str> = words.iter().map(|word| word.keyword.as_str()).collect();
     assert_eq!(
         keywords,
@@ -137,7 +121,7 @@ fn names_recommendation_prefixes_come_in_litellm_order() {
 fn names_comparison_entries_put_the_two_brand_entries_last() {
     let competitors = names(&["Acme"]);
     let all_names = build_all_names_per_competitor(&competitors, &map(&[("Acme", &["Akme"])]));
-    let words = build_comparison_blocked_words(&competitors, &all_names, "Brand");
+    let words = blocked_word_sets(&competitors, &all_names, "Brand").comparisons;
     let keywords: Vec<&str> = words.iter().map(|word| word.keyword.as_str()).collect();
     assert_eq!(
         keywords,
@@ -153,24 +137,26 @@ fn names_comparison_entries_put_the_two_brand_entries_last() {
     assert_eq!(words[1].description, "Unfavorable comparison (Acme)");
 }
 
-#[test]
-fn definitions_set_blocked_words_on_the_eleven_named_guardrails() {
-    let competitors = names(&["Acme"]);
-    let sources: Vec<TemplateRecord> = GUARDRAIL_NAMES
-        .iter()
-        .map(|name| definition(name))
-        .chain([definition("unrelated-filter")])
-        .collect();
-    let built =
-        build_competitor_guardrail_definitions(&sources, &competitors, "Brand", &IndexMap::new())
-            .unwrap();
-    for (index, name) in GUARDRAIL_NAMES.iter().enumerate() {
-        let words = built[index]
-            .pointer("/litellm_params/blocked_words")
-            .unwrap_or_else(|| panic!("{name} keeps a blocked_words list"));
-        assert!(words.is_array());
-    }
-    assert!(built[11].pointer("/litellm_params/blocked_words").is_none());
+#[rstest]
+#[case::output_blocker("competitor-output-blocker")]
+#[case::input_blocker("competitor-input-blocker")]
+#[case::name_blocker("competitor-name-blocker")]
+#[case::name_input_blocker("competitor-name-input-blocker")]
+#[case::name_output_blocker("competitor-name-output-blocker")]
+#[case::recommendation_filter("competitor-recommendation-filter")]
+#[case::recommendation_input_filter("competitor-recommendation-input-filter")]
+#[case::recommendation_output_filter("competitor-recommendation-output-filter")]
+#[case::comparison_filter("competitor-comparison-filter")]
+#[case::comparison_input_filter("competitor-comparison-input-filter")]
+#[case::comparison_output_filter("competitor-comparison-output-filter")]
+fn definitions_set_blocked_words_on_the_eleven_named_guardrails(#[case] name: &str) {
+    let sources = vec![definition(name)];
+    let built = build_guardrail_definitions(&sources, &names(&["Acme"]), "Brand", &IndexMap::new())
+        .unwrap();
+    let words = built[0]
+        .pointer("/litellm_params/blocked_words")
+        .unwrap_or_else(|| panic!("{name} keeps a blocked_words list"));
+    assert!(words.is_array());
 }
 
 #[test]
@@ -179,8 +165,7 @@ fn definitions_copy_the_template_and_leave_other_guardrails_alone() {
     let sources = vec![definition("unrelated-filter")];
     let unchanged = sources[0].clone();
     let built =
-        build_competitor_guardrail_definitions(&sources, &competitors, "Brand", &IndexMap::new())
-            .unwrap();
+        build_guardrail_definitions(&sources, &competitors, "Brand", &IndexMap::new()).unwrap();
     assert_eq!(built[0], unchanged);
     assert_eq!(sources[0], unchanged);
 }
@@ -190,13 +175,9 @@ fn definitions_leave_a_named_guardrail_without_params_untouched() {
     let competitors = names(&["Acme"]);
     let source: TemplateRecord =
         serde_json::from_str(r#"{"guardrail_name":"competitor-name-blocker"}"#).unwrap();
-    let built = build_competitor_guardrail_definitions(
-        &[source.clone()],
-        &competitors,
-        "Brand",
-        &IndexMap::new(),
-    )
-    .unwrap();
+    let built =
+        build_guardrail_definitions(&[source.clone()], &competitors, "Brand", &IndexMap::new())
+            .unwrap();
     assert_eq!(built[0], source);
 }
 
@@ -211,7 +192,7 @@ fn settings_default_to_one_hundred_names_and_a_temperature_of_point_three() {
 fn settings_read_the_two_variables() {
     let settings = CompetitorSettings::from_vars(|name| match name {
         MAX_COMPETITOR_NAMES_VARIABLE => Some(String::from("7")),
-        COMPETITOR_LLM_TEMPERATURE_VARIABLE => Some(String::from("0.7")),
+        TEMPERATURE_VARIABLE => Some(String::from("0.7")),
         _ => None,
     })
     .unwrap();
@@ -240,13 +221,13 @@ fn settings_reject_a_value_that_is_not_a_number() {
         }
     );
     let error = CompetitorSettings::from_vars(|name| {
-        (name == COMPETITOR_LLM_TEMPERATURE_VARIABLE).then_some(String::from("hot"))
+        (name == TEMPERATURE_VARIABLE).then_some(String::from("hot"))
     })
     .unwrap_err();
     assert_eq!(
         error,
         CompetitorSettingsError::NotANumber {
-            variable: COMPETITOR_LLM_TEMPERATURE_VARIABLE,
+            variable: TEMPERATURE_VARIABLE,
             value: String::from("hot"),
         }
     );
@@ -290,15 +271,26 @@ fn prompt_variations_matches_litellm() {
 }
 
 #[test]
-fn prompt_discovery_replaces_the_parameter_placeholder() {
+fn prompt_reads_the_parameter_and_the_prompt() {
     let enrichment: TemplateRecord = serde_json::from_str(
         r#"{"parameter":"brand_name","prompt":"List competitors of {{brand_name}}."}"#,
     )
     .unwrap();
     let (parameter, prompt) = read_prompt(&enrichment).unwrap();
     assert_eq!(parameter, "brand_name");
-    assert_eq!(
-        build_discovery_prompt(&prompt, &parameter, "Acme"),
-        "List competitors of Acme."
-    );
+    assert_eq!(prompt, "List competitors of {{brand_name}}.");
+}
+
+#[test]
+fn prompt_names_the_missing_parameter_or_prompt() {
+    let no_parameter: TemplateRecord = serde_json::from_str(r#"{"prompt":"x"}"#).unwrap();
+    assert!(matches!(
+        read_prompt(&no_parameter).unwrap_err(),
+        EnrichmentError::MissingParameter
+    ));
+    let no_prompt: TemplateRecord = serde_json::from_str(r#"{"parameter":"x"}"#).unwrap();
+    assert!(matches!(
+        read_prompt(&no_prompt).unwrap_err(),
+        EnrichmentError::MissingPrompt
+    ));
 }
