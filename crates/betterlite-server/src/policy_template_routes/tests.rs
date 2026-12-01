@@ -750,12 +750,19 @@ async fn enrich_and_stream_send_the_request_model_or_the_default() {
         delay: None,
         seen: Arc::clone(&seen),
     };
-    let given = json!({
+    let with_competitors = json!({
+        "template_id": "competitor-mention-detection",
+        "parameters": {"brand_name": "Acme"},
+        "model": "gpt-4o",
+        "competitors": ["Acme"],
+    });
+    post(fake.clone(), ENRICH_PATH, with_competitors.to_string()).await;
+    let without_competitors = json!({
         "template_id": "competitor-mention-detection",
         "parameters": {"brand_name": "Acme"},
         "model": "gpt-4o",
     });
-    post(fake.clone(), ENRICH_PATH, given.to_string()).await;
+    post(fake.clone(), ENRICH_PATH, without_competitors.to_string()).await;
     let defaulted = body_for(
         "competitor-mention-detection",
         json!({"brand_name": "Acme"}),
@@ -766,7 +773,12 @@ async fn enrich_and_stream_send_the_request_model_or_the_default() {
     post(fake, STREAM_PATH, defaulted).await;
     assert_eq!(
         *seen.lock().unwrap(),
-        ["gpt-4o@0.3", "gpt-4o-mini@0.3", "gpt-4o-mini@0.3"]
+        [
+            "gpt-4o@0.3",
+            "gpt-4o@0.3",
+            "gpt-4o-mini@0.3",
+            "gpt-4o-mini@0.3"
+        ]
     );
 }
 
