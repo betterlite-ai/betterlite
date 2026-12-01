@@ -18,14 +18,16 @@ pub(super) async fn read_json(
     incoming: Body,
     settings: &Settings,
     limits: &ApiLimits,
-) -> Result<RequestBody, Response> {
+) -> Result<RequestBody, Box<Response>> {
     let limit = limits.max_json_bytes;
     let bytes = match read_body(incoming, limit).await {
         Ok(bytes) => bytes,
         Err(BufferError::TooLarge { observed }) => {
-            return Err(body_too_large_response(observed, limit));
+            return Err(Box::new(body_too_large_response(observed, limit)));
         }
-        Err(BufferError::Unreadable(_reason)) => return Err(unreadable_body_response()),
+        Err(BufferError::Unreadable(_reason)) => {
+            return Err(Box::new(unreadable_body_response()));
+        }
     };
     let input = RequestBodyInput {
         method: parts.method.as_str().to_owned(),
@@ -39,7 +41,7 @@ pub(super) async fn read_json(
     };
     match read_request_body(&input, settings, limits) {
         Ok(result) => Ok(result.body),
-        Err(error) => Err(body_failure(&error)),
+        Err(error) => Err(Box::new(body_failure(&error))),
     }
 }
 

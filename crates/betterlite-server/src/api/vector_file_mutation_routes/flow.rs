@@ -108,7 +108,11 @@ async fn run_processor<Catalog, Grants>(
     request: &MutationRequest<'_>,
     data: &JsonObject,
     original: Option<String>,
-) -> Response {
+) -> Response
+where
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
+{
     let call = VectorFileCall {
         data,
         request: request.parts,
@@ -138,7 +142,11 @@ async fn prepare<Catalog, Grants>(
     state: &VectorFileMutationRoutesState<Catalog, Grants>,
     request: &MutationRequest<'_>,
     incoming: Body,
-) -> Result<(JsonObject, RequestBody), Box<Response>> {
+) -> Result<(JsonObject, RequestBody), Box<Response>>
+where
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
+{
     if matches!(request.kind, MutationKind::Delete) {
         return Ok((
             path_data(request.vector_store_id, request.file_id),
@@ -148,7 +156,7 @@ async fn prepare<Catalog, Grants>(
     let body =
         match body::read_json(request.parts, incoming, &state.request_body, &state.limits).await {
             Ok(body) => body,
-            Err(response) => return Err(Box::new(response)),
+            Err(response) => return Err(response),
         };
     // the body's every key reaches the processor, nulls included
     let mut data = match serde_json::to_value(&body).and_then(serde_json::from_value::<JsonObject>)

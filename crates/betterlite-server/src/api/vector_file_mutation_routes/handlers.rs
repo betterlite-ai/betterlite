@@ -13,7 +13,7 @@ use crate::api::vector_file_routes::handlers::Authenticated;
 
 // The path params of both shapes: the collection names the store, the item names the file too
 #[derive(Deserialize)]
-struct MutationPath {
+pub(super) struct MutationPath {
     vector_store_id: String,
     #[serde(default)]
     file_id: Option<String>,
