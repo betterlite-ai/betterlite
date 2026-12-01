@@ -1,11 +1,10 @@
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
 
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperError, HelperResult};
-use betterlite_policy::competitor_enrich::builders::build_competitor_guardrail_definitions;
+use betterlite_policy::competitor_enrich::builders::build_guardrail_definitions;
 use betterlite_policy::competitor_enrich::clean::clean_competitor_line;
 use betterlite_policy::competitor_enrich::prompts::build_refinement_prompt;
 use betterlite_policy::competitor_enrich::variations::parse_variations_response;
@@ -75,13 +74,9 @@ impl Helper for Op {
                     .iter()
                     .map(|(name, names)| (name.clone(), names.clone()))
                     .collect();
-                let enriched = build_competitor_guardrail_definitions(
-                    &definitions,
-                    competitors,
-                    brand_name,
-                    &variations,
-                )
-                .or_value_error()?;
+                let enriched =
+                    build_guardrail_definitions(&definitions, competitors, brand_name, &variations)
+                        .or_value_error()?;
                 Ok(json!({ "definitions": enriched }))
             }
             Input::RefinementPrompt {

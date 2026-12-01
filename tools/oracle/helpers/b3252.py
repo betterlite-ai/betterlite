@@ -65,24 +65,26 @@ def run(input_value: Input) -> JsonValue:
         case "clean_line":
             return {"name": endpoints._clean_competitor_line(input_value["line"])}  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L901-L904
         case "parse_variations":
-            parsed = endpoints._parse_variations_response(input_value["text"], input_value["competitors"])  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L942-L960
+            parsed = endpoints._parse_variations_response(input_value["text"], input_value["competitors"])  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L942-L960
             return {"variations": TypeAdapter(JsonValue).validate_python(parsed)}
         case "build_definitions":
-            templates = RECORDS.validate_python(endpoints._load_policy_templates_from_local_backup())  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L610-L623
+            templates = RECORDS.validate_python(endpoints._load_policy_templates_from_local_backup())  # type: ignore[misc]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L610-L623
             template = find_template(templates, input_value["template_id"])
             if template is None:
                 raise ValueError("template not found: " + input_value["template_id"])
             definitions: list[JsonValue] = []
             if "guardrailDefinitions" in template:
-                definitions = TypeAdapter(list[JsonValue]).validate_python(template["guardrailDefinitions"])
-            enriched = TypeAdapter(JsonValue).validate_python(endpoints._build_competitor_guardrail_definitions(definitions, input_value["competitors"], input_value["brand_name"], input_value["variations"]))  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L990-L1024
+                definitions = TypeAdapter(list[JsonValue]).validate_python(
+                    template["guardrailDefinitions"]
+                )
+            enriched = TypeAdapter(JsonValue).validate_python(endpoints._build_competitor_guardrail_definitions(definitions, input_value["competitors"], input_value["brand_name"], input_value["variations"]))  # type: ignore[misc]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L990-L1024
             return {"definitions": enriched}
         case "refinement_prompt":
-            prompt = endpoints._build_refinement_prompt(input_value["instruction"], input_value["existing_competitors"], input_value["brand_name"])  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L756-L770
+            prompt = endpoints._build_refinement_prompt(input_value["instruction"], input_value["existing_competitors"], input_value["brand_name"])  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L756-L770
             return {"prompt": prompt}
         case "local_template_ids":
-            records = RECORDS.validate_python(endpoints._load_policy_templates_from_local_backup())  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L610-L623
+            records = RECORDS.validate_python(endpoints._load_policy_templates_from_local_backup())  # type: ignore[misc]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L610-L623
             return {"ids": [record["id"] for record in records]}
         case "local_template":
-            records = RECORDS.validate_python(endpoints._load_policy_templates_from_local_backup())  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L610-L623
+            records = RECORDS.validate_python(endpoints._load_policy_templates_from_local_backup())  # type: ignore[misc]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L610-L623
             return {"template": find_template(records, input_value["template_id"])}
