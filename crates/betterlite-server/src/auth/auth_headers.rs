@@ -101,10 +101,10 @@ fn run_stage(
     match selection {
         Selection::Disabled => Ok(stage.context.clone()),
         Selection::Credential(selected) => {
-            let selected = selected.unwrap_or_else(|| SecretString::from(String::new()));
-            agreement(&stage.context.principal, &selected, master_key)?;
+            let key = selected.unwrap_or_else(|| SecretString::from(String::new()));
+            agreement(&stage.context.principal, &key, master_key)?;
             let validator = mode::select_mode(
-                selected.expose_secret(),
+                key.expose_secret(),
                 &document.route,
                 stage.flags,
                 stage.routing_overrides.as_deref(),
@@ -133,9 +133,11 @@ fn lowercased_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
 }
 
 fn query_key(query: Option<&str>) -> Option<String> {
+    // Starlette's QueryParams keeps the last value of a repeated name, which dict(request.query_params) returns
     form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .find(|(name, _value)| name == "key")
+        .filter(|(name, _value)| name == "key")
         .map(|(_name, value)| value.into_owned())
+        .last()
 }
 
 // Betterlite authenticated with the credential B003 extracted; when this task's selector names another credential, LiteLLM would have looked up a key this proxy never saw, so the request fails closed.

@@ -252,6 +252,28 @@ fn the_generate_content_query_key_is_the_selected_credential() {
     ));
 }
 
+#[test]
+fn the_query_key_keeps_the_last_repeated_value() {
+    let config = config("general_settings:\n  master_key: secret-master-key\n");
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    // dict(request.query_params) reads the last value of a repeated name, so this key is the credential
+    assert!(accepts(
+        &config,
+        &master_context(&master_key),
+        &master_key,
+        "/v1beta/models/gemini-pro:generateContent?key=other-key&key=secret-master-key",
+        &[],
+    ));
+    // a later empty value is the last one, so the query names no credential
+    assert!(!accepts(
+        &config,
+        &master_context(&master_key),
+        &master_key,
+        "/v1beta/models/gemini-pro:generateContent?key=secret-master-key&key=",
+        &[],
+    ));
+}
+
 // the master stage forwards the lookup's authenticated input, and the header stage accepts only that input
 #[test]
 fn only_the_stages_that_own_the_authenticated_input_accept_it() {
@@ -310,11 +332,12 @@ async fn failure_stops_downstream() {
     assert!(body.contains("Malformed API Key passed in."), "{body}");
     assert!(!called);
 
-    let reached = Arc::new(AtomicBool::new(false));
-    let application = guarded_application(&config, master_context(&master_key), &reached);
+    let allowed_reached = Arc::new(AtomicBool::new(false));
+    let allowed_application =
+        guarded_application(&config, master_context(&master_key), &allowed_reached);
     let (allowed_status, _allowed_body, allowed_called) = run_request(
-        application,
-        &reached,
+        allowed_application,
+        &allowed_reached,
         &master_key,
         &[
             (header::AUTHORIZATION.as_str(), "Bearer secret-master-key"),
