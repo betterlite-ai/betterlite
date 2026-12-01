@@ -24,9 +24,22 @@ pub trait GroqCapabilities {
     ) -> Result<bool, CapabilityError>;
 }
 
+// The capability's LiteLLM name, which a failed lookup reports.
+const fn flag_name(wanted: CapabilityFlag) -> &'static str {
+    match wanted {
+        CapabilityFlag::Vision => "supports_vision",
+        CapabilityFlag::FunctionCalling => "supports_function_calling",
+        CapabilityFlag::ToolChoice => "supports_tool_choice",
+        CapabilityFlag::ResponseSchema => "supports_response_schema",
+        CapabilityFlag::PromptCaching => "supports_prompt_caching",
+        CapabilityFlag::Reasoning => "supports_reasoning",
+        CapabilityFlag::WebSearch => "supports_web_search",
+        CapabilityFlag::PdfInput => "supports_pdf_input",
+    }
+}
+
 fn flag(
     catalog: &ModelCatalog,
-    name: &'static str,
     model: &str,
     provider: &str,
     wanted: CapabilityFlag,
@@ -36,7 +49,7 @@ fn flag(
         provider: Some(provider),
     };
     let found = find_info(catalog, &BEDROCK_NAMES, &query).map_err(|error| CapabilityError {
-        name,
+        name: flag_name(wanted),
         model: model.to_owned(),
         message: error.to_string(),
     })?;
@@ -46,23 +59,11 @@ fn flag(
 // litellm.supports_web_search, supports_reasoning and supports_response_schema over the bundled cost map.
 impl GroqCapabilities for ModelCatalog {
     fn supports_web_search(&self, model: &str, provider: &str) -> Result<bool, CapabilityError> {
-        flag(
-            self,
-            "supports_web_search",
-            model,
-            provider,
-            CapabilityFlag::WebSearch,
-        )
+        flag(self, model, provider, CapabilityFlag::WebSearch)
     }
 
     fn supports_reasoning(&self, model: &str, provider: &str) -> Result<bool, CapabilityError> {
-        flag(
-            self,
-            "supports_reasoning",
-            model,
-            provider,
-            CapabilityFlag::Reasoning,
-        )
+        flag(self, model, provider, CapabilityFlag::Reasoning)
     }
 
     fn supports_response_schema(
@@ -70,12 +71,6 @@ impl GroqCapabilities for ModelCatalog {
         model: &str,
         provider: &str,
     ) -> Result<bool, CapabilityError> {
-        flag(
-            self,
-            "supports_response_schema",
-            model,
-            provider,
-            CapabilityFlag::ResponseSchema,
-        )
+        flag(self, model, provider, CapabilityFlag::ResponseSchema)
     }
 }

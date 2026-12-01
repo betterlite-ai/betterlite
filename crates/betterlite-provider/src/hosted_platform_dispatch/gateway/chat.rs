@@ -5,10 +5,8 @@ use betterlite_openai::chat::{ChatMessage, ChatRequest};
 use betterlite_openai::chat_content::RefuseDownloads;
 use betterlite_openai::cloudflare_chat;
 use betterlite_openai::fireworks_ai_chat::auth::{FireworksChatEnv, validate_environment};
-use betterlite_openai::fireworks_ai_chat::error::FireworksChatError;
 use betterlite_openai::fireworks_ai_chat::request::{RequestInput, transform_request};
 use betterlite_openai::fireworks_ai_common::SessionParams;
-use betterlite_openai::groq_chat::error::GroqChatError;
 use betterlite_openai::groq_chat::messages::{MessageTransform, transform_messages};
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
 use betterlite_openai::together_ai_chat::TogetherAiChatConfig;
@@ -46,9 +44,11 @@ pub(super) fn prepare(
     let optional = params::optional_params(
         platform,
         &operation.request,
-        deployment,
-        catalog,
-        &runtime.hosted,
+        params::Context {
+            catalog,
+            hosted: &runtime.hosted,
+            deployment,
+        },
     )?;
     let messages = logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let call =
@@ -170,9 +170,11 @@ fn url(platform: HostedPlatform, call: &CompletionCall) -> Result<Url, Operation
         | HostedPlatform::TogetherAi
         | HostedPlatform::Groq
         | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => {
-            gpt_complete_url(call.api_base.as_deref().or_else(|| platform.default_base()))
-        }
+        | HostedPlatform::NvidiaNim => gpt_complete_url(
+            call.api_base
+                .as_deref()
+                .or_else(|| platform.endpoint().base),
+        ),
     };
     Url::parse(&text).map_err(|source| OperationError::Encode {
         source: JsonError::io(IoError::other(format!(
@@ -188,47 +190,49 @@ fn request_body(
     optional: &Object,
     stream: bool,
 ) -> Result<Object, OperationError> {
-    let mut body = match platform {
+    if platform == HostedPlatform::FireworksAi {
         // Fireworks fills stream_options inside its own transform, so the flag goes in before it runs
-        HostedPlatform::FireworksAi => {
-            let mut params = optional.clone();
-            if stream {
-                params.insert(String::from("stream"), Json::Bool(true));
-            }
-            let environment = BTreeMap::new();
-            let catalog = betterlite_models::fireworks_catalog_metadata::Catalog::new();
-            transform_request(&RequestInput {
-                model: &deployment.model,
-                messages: &request.messages,
-                optional_params: &params,
-                catalog: &catalog,
-                environment: &environment,
-                downloads: &RefuseDownloads,
-            })
-            .map_err(fireworks_error)?
+        let mut with_stream = optional.clone();
+        if stream {
+            with_stream.insert(String::from("stream"), Json::Bool(true));
         }
-        HostedPlatform::TogetherAi
-        | HostedPlatform::Groq
-        | HostedPlatform::Cloudflare
-        | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => {
-            let messages = transformed_messages(platform, deployment, request)?;
-            let mut body = openai_body(
-                &deployment.model,
-                &messages,
-                optional,
-                platform.slug(),
-                &deployment.api_base,
-            )?;
-            if stream {
-                body.insert(String::from("stream"), Json::Bool(true));
-            }
-            body
-        }
-    };
+        let mut body = fireworks_body(deployment, request, &with_stream)?;
+        flatten_extra(&mut body)?;
+        return Ok(body);
+    }
+    let messages = transformed_messages(platform, deployment, request)?;
+    let mut body = openai_body(
+        &deployment.model,
+        &messages,
+        optional,
+        platform.endpoint().slug,
+        &deployment.api_base,
+    )?;
+    if stream {
+        body.insert(String::from("stream"), Json::Bool(true));
+    }
     // the OpenAI client merges extra_body into the request last, so its keys land at the top level
     flatten_extra(&mut body)?;
     Ok(body)
+}
+
+// FireworksChatConfig.transform_request, which reads the cost map and the model's catalog entry.
+fn fireworks_body(
+    deployment: &Deployment,
+    request: &ChatRequest,
+    optional: &Object,
+) -> Result<Object, OperationError> {
+    let environment = BTreeMap::new();
+    let catalog = betterlite_models::fireworks_catalog_metadata::Catalog::new();
+    transform_request(&RequestInput {
+        model: &deployment.model,
+        messages: &request.messages,
+        optional_params: optional,
+        catalog: &catalog,
+        environment: &environment,
+        downloads: &RefuseDownloads,
+    })
+    .map_err(|error| params::provider_error(error.status_code().unwrap_or(500), error.to_string()))
 }
 
 fn transformed_messages(
@@ -245,7 +249,7 @@ fn transformed_messages(
                 environment: &environment,
                 downloads: &RefuseDownloads,
             })
-            .map_err(groq_error)
+            .map_err(|error| params::provider_error(error.status_code(), error.to_string()))
         }
         HostedPlatform::TogetherAi => {
             let mut messages = request.messages.clone();
@@ -257,12 +261,4 @@ fn transformed_messages(
         | HostedPlatform::Perplexity
         | HostedPlatform::NvidiaNim => Ok(request.messages.clone()),
     }
-}
-
-fn fireworks_error(error: FireworksChatError) -> OperationError {
-    params::provider_error(error.status_code().unwrap_or(500), error.to_string())
-}
-
-fn groq_error(error: GroqChatError) -> OperationError {
-    params::provider_error(error.status_code(), error.to_string())
 }

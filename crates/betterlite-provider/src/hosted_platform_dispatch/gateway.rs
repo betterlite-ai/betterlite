@@ -33,29 +33,41 @@ pub enum HostedPlatform {
     NvidiaNim,
 }
 
-impl HostedPlatform {
-    // The deployment's own base, else get_llm_provider's public host; Cloudflare builds its base from the account id.
-    #[must_use]
-    pub const fn default_base(self) -> Option<&'static str> {
-        match self {
-            Self::FireworksAi => Some("https://api.fireworks.ai/inference/v1"),
-            Self::TogetherAi => Some("https://api.together.ai/v1"),
-            Self::Groq => Some("https://api.groq.com/openai/v1"),
-            Self::Cloudflare => None,
-            Self::Perplexity => Some("https://api.perplexity.ai"),
-            Self::NvidiaNim => Some("https://integrate.api.nvidia.com/v1"),
-        }
-    }
+// A platform's wire slug and public host, the one place either is written; Cloudflare builds its host from the account id.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HostedEndpoint {
+    pub(crate) slug: &'static str,
+    pub(crate) base: Option<&'static str>,
+}
 
+impl HostedPlatform {
     #[must_use]
-    pub const fn slug(self) -> &'static str {
+    pub(crate) const fn endpoint(self) -> HostedEndpoint {
         match self {
-            Self::FireworksAi => "fireworks_ai",
-            Self::TogetherAi => "together_ai",
-            Self::Groq => "groq",
-            Self::Cloudflare => "cloudflare",
-            Self::Perplexity => "perplexity",
-            Self::NvidiaNim => "nvidia_nim",
+            Self::FireworksAi => HostedEndpoint {
+                slug: "fireworks_ai",
+                base: Some("https://api.fireworks.ai/inference/v1"),
+            },
+            Self::TogetherAi => HostedEndpoint {
+                slug: "together_ai",
+                base: Some("https://api.together.ai/v1"),
+            },
+            Self::Groq => HostedEndpoint {
+                slug: "groq",
+                base: Some("https://api.groq.com/openai/v1"),
+            },
+            Self::Cloudflare => HostedEndpoint {
+                slug: "cloudflare",
+                base: None,
+            },
+            Self::Perplexity => HostedEndpoint {
+                slug: "perplexity",
+                base: Some("https://api.perplexity.ai"),
+            },
+            Self::NvidiaNim => HostedEndpoint {
+                slug: "nvidia_nim",
+                base: Some("https://integrate.api.nvidia.com/v1"),
+            },
         }
     }
 }
@@ -166,14 +178,14 @@ impl Adapter for HostedPlatform {
 
 pub(super) fn unsupported(platform: HostedPlatform) -> OperationError {
     OperationError::UnsupportedOperation {
-        provider: platform.slug().to_owned(),
+        provider: platform.endpoint().slug.to_owned(),
         operation: String::from("provider endpoint"),
     }
 }
 
 pub(super) fn unavailable(platform: HostedPlatform) -> OperationError {
     OperationError::UnavailableAdapter {
-        provider: platform.slug().to_owned(),
+        provider: platform.endpoint().slug.to_owned(),
     }
 }
 

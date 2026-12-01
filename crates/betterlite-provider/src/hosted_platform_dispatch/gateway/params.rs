@@ -36,6 +36,14 @@ enum MapError {
     Fireworks(#[from] betterlite_openai::fireworks_ai_chat_params::FireworksChatParamsError),
 }
 
+// The hosted runtime a deployment runs against: its cost map, the key section and the configured embedding format.
+#[derive(Clone, Copy)]
+pub(super) struct Context<'a> {
+    pub(super) catalog: &'a CatalogCapabilities,
+    pub(super) hosted: &'a HostedSettings,
+    pub(super) deployment: &'a Deployment,
+}
+
 fn config() -> OpenAiConfig {
     OpenAiConfig {
         family: ConfigFamily::OpenAi,
@@ -49,24 +57,19 @@ fn config() -> OpenAiConfig {
 pub(super) fn optional_params(
     platform: HostedPlatform,
     request: &ChatRequest,
-    deployment: &Deployment,
-    catalog: &CatalogCapabilities,
-    hosted: &HostedSettings,
+    context: Context<'_>,
 ) -> Result<Object, OperationError> {
     let openai = config();
-    let model = deployment.model.as_str();
-    let supported = supported(platform, model, &openai, catalog, hosted)?;
-    let listed = standard_parameters(request, deployment, &supported)?;
-    let mapped = mapped(
+    let model = context.deployment.model.as_str();
+    let supported = supported(platform, model, &openai, &context)?;
+    let listed = standard_parameters(request, context.deployment, &supported)?;
+    let mut optional: Object = mapped(
         platform,
         model,
         &listed.standard,
-        catalog,
-        hosted,
-        deployment,
+        &context,
         listed.call_drop,
     )?;
-    let mut optional: Object = body::convert(mapped)?;
     merge_provider_fields(&mut optional, listed.provider_fields)?;
     body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
     Ok(optional)
@@ -76,12 +79,11 @@ fn supported(
     platform: HostedPlatform,
     model: &str,
     openai: &OpenAiConfig,
-    catalog: &CatalogCapabilities,
-    hosted: &HostedSettings,
+    context: &Context<'_>,
 ) -> Result<Vec<&'static str>, OperationError> {
     match platform {
         HostedPlatform::FireworksAi => {
-            let mut capabilities = &*hosted.catalog;
+            let mut capabilities = &*context.hosted.catalog;
             let fireworks = FireworksCatalog::new();
             Ok(block_on(fireworks_supported(
                 &mut capabilities,
@@ -92,16 +94,16 @@ fn supported(
         HostedPlatform::TogetherAi => Ok(TogetherAiChatConfig {
             base: openai.clone(),
         }
-        .supported_params(model, catalog, &*hosted.catalog)),
+        .supported_params(model, context.catalog, &*context.hosted.catalog)),
         HostedPlatform::Groq => get_supported_openai_params(&SupportedParams {
             model,
             config: openai,
-            catalog,
-            capabilities: &*hosted.catalog,
+            catalog: context.catalog,
+            capabilities: &*context.hosted.catalog,
         })
         .map_err(|error| map_error(MapError::Groq(error))),
-        HostedPlatform::Cloudflare => Ok(openai.supported_params(model, catalog)),
-        HostedPlatform::Perplexity => Ok(perplexity_supported(&*hosted.catalog, model)),
+        HostedPlatform::Cloudflare => Ok(openai.supported_params(model, context.catalog)),
+        HostedPlatform::Perplexity => Ok(perplexity_supported(&*context.hosted.catalog, model)),
         HostedPlatform::NvidiaNim => Ok(NvidiaNimConfig::supported_params(model)),
     }
 }
@@ -110,34 +112,30 @@ fn mapped(
     platform: HostedPlatform,
     model: &str,
     standard: &OpenAiObject,
-    catalog: &CatalogCapabilities,
-    hosted: &HostedSettings,
-    deployment: &Deployment,
+    context: &Context<'_>,
     call_drop: bool,
-) -> Result<OpenAiObject, OperationError> {
+) -> Result<Object, OperationError> {
     let openai = config();
+    let mut optional = OpenAiObject::new();
     match platform {
-        HostedPlatform::NvidiaNim => Ok(NvidiaNimConfig::map_params(
-            model,
-            standard,
-            OpenAiObject::new(),
-        )),
+        HostedPlatform::NvidiaNim => {
+            optional = NvidiaNimConfig::map_params(model, standard, OpenAiObject::new());
+        }
         HostedPlatform::Groq => {
             let empty = OpenAiObject::new();
-            let mapped = groq_map(&MapParams {
+            optional = groq_map(&MapParams {
                 model,
                 non_default: standard,
                 optional_params: &empty,
                 config: &openai,
-                catalog,
-                capabilities: &*hosted.catalog,
+                catalog: context.catalog,
+                capabilities: &*context.hosted.catalog,
                 drop_params: call_drop,
             })
-            .map_err(|error| map_error(MapError::Groq(error)))?;
-            Ok(mapped.optional_params)
+            .map_err(|error| map_error(MapError::Groq(error)))?
+            .optional_params;
         }
         HostedPlatform::TogetherAi => {
-            let mut optional = OpenAiObject::new();
             TogetherAiChatConfig {
                 base: openai.clone(),
             }
@@ -146,25 +144,23 @@ fn mapped(
                     model,
                     non_default_params: standard,
                     optional_params: &mut optional,
-                    catalog,
+                    catalog: context.catalog,
                     drop_params: DropParams {
-                        global: deployment.global_drop_params,
+                        global: context.deployment.global_drop_params,
                         request: call_drop,
                     },
                 },
-                &*hosted.catalog,
+                &*context.hosted.catalog,
             )
             .map_err(|error| map_error(MapError::Together(error)))?;
-            Ok(optional)
         }
         HostedPlatform::FireworksAi => {
-            let mut capabilities = &*hosted.catalog;
+            let mut capabilities = &*context.hosted.catalog;
             let fireworks = FireworksCatalog::new();
             let pairs = standard
                 .iter()
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect::<Vec<_>>();
-            let mut optional = OpenAiObject::new();
             block_on(fireworks_map(
                 &mut capabilities,
                 &fireworks,
@@ -173,14 +169,13 @@ fn mapped(
                 &mut optional,
             ))
             .map_err(|error| map_error(MapError::Fireworks(error)))?;
-            Ok(optional)
         }
-        HostedPlatform::Perplexity | HostedPlatform::Cloudflare => Ok(standard.clone()),
+        HostedPlatform::Perplexity | HostedPlatform::Cloudflare => optional.clone_from(standard),
     }
+    body::convert(optional)
 }
 
-// add_provider_specific_params_to_optional_params: the provider fields travel under extra_body, which the
-// OpenAI client flattens over the body at send time.
+// add_provider_specific_params_to_optional_params: the provider fields travel under extra_body, which the client flattens at send time.
 fn merge_provider_fields(
     optional: &mut Object,
     provider_fields: Object,

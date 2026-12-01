@@ -57,7 +57,7 @@ fn streamed(
     let chunks = chunks(response, shape);
     OperationResult::Regional(RegionalResult::Stream(frames(
         chunks,
-        sent.platform.slug(),
+        sent.platform.endpoint().slug,
         request,
         &sent.model,
     )))

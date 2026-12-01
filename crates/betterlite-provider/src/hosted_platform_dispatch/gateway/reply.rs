@@ -6,9 +6,7 @@ use betterlite_openai::compatible_wire::error::CompatibleWireError;
 use betterlite_openai::compatible_wire::{
     NEW_ID, ReplyOptions, decode_compatible_chat_reply, system_clock,
 };
-use betterlite_openai::fireworks_ai_chat::error::FireworksChatError;
 use betterlite_openai::fireworks_ai_chat::reply::{ReplyInput, transform_response as fireworks};
-use betterlite_openai::groq_chat::error::GroqChatError;
 use betterlite_openai::groq_chat::reply::transform_response as groq;
 use betterlite_openai::perplexity_chat::with_perplexity_fields;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -133,21 +131,13 @@ fn fireworks_reply(
         clock: system_clock,
     })
     .map(|reply| reply.response)
-    .map_err(fireworks_error)
+    .map_err(|error| params::provider_error(error.status_code().unwrap_or(500), error.to_string()))
 }
 
 fn groq_reply(checked: &UpstreamResponse) -> Result<ChatResponse, OperationError> {
     groq(&checked.body, &OPTIONS)
         .map(|reply| reply.reply.response)
-        .map_err(groq_error)
-}
-
-fn fireworks_error(error: FireworksChatError) -> OperationError {
-    params::provider_error(error.status_code().unwrap_or(500), error.to_string())
-}
-
-fn groq_error(error: GroqChatError) -> OperationError {
-    params::provider_error(error.status_code(), error.to_string())
+        .map_err(|error| params::provider_error(error.status_code(), error.to_string()))
 }
 
 fn fill_extras(raw: &Json, reply: &mut ChatResponse) -> Result<(), OperationError> {

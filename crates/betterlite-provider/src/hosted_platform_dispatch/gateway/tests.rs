@@ -26,7 +26,7 @@ fn composition() -> Arc<Composition> {
 fn hosted_slugs(#[case] slug: &str, #[case] platform: HostedPlatform) {
     let provider = Provider::from_slug(slug, &composition()).expect("a hosted platform slug");
     assert_eq!(provider, Provider::HostedPlatform(platform));
-    assert_eq!(platform.slug(), slug);
+    assert_eq!(platform.endpoint().slug, slug);
     assert_eq!(HostedPlatform::NAME, "hosted_platform");
 }
 

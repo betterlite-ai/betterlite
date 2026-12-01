@@ -49,7 +49,7 @@ pub(super) fn completion_call(
         acompletion: true,
         api_base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
         api_key: deployment.api_key.as_ref(),
-        custom_llm_provider: platform.slug(),
+        custom_llm_provider: platform.endpoint().slug,
         groq_config: &empty,
         headers: None,
         litellm_params: &empty,
@@ -110,7 +110,7 @@ fn direct(
             Some(deployment.api_base.as_str()),
             context.settings.api_base,
         ])
-        .unwrap_or_else(|| String::from(platform.default_base().unwrap_or_default())),
+        .unwrap_or_else(|| String::from(platform.endpoint().base.unwrap_or_default())),
     );
     call.api_key = first_secret([deployment.api_key.as_ref(), context.settings.api_key]);
     call.headers = context.settings.headers.cloned();

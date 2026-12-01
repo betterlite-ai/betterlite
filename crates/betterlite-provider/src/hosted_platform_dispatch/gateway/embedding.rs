@@ -27,10 +27,15 @@ use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
 use crate::regional_host_dispatch::compatible_gateway::flatten_extra;
 use crate::transform_retry::TransformRetry;
 
+use self::embedding_params::{
+    extra_fields, merge_provider_fields, resolve_format, standard_params,
+};
 use super::chat_call;
 use super::{
     HostedAnswer, HostedPlatform, HostedPlatformPrepared, HostedSettings, runtime_for, unavailable,
 };
+
+mod embedding_params;
 
 // the three embedding hosts the OpenAI client serves; a fourth, Perplexity, keeps its own prepared request
 #[derive(Clone, Copy)]
@@ -39,12 +44,6 @@ enum Family {
     Together,
     Nvidia,
 }
-
-// EmbeddingRequest's own fields; everything else is a provider field the client put in extra_body.
-const STANDARD: [&str; 3] = ["dimensions", "encoding_format", "user"];
-// the proxy pops both mock controls before litellm.embedding reads them
-const MOCK_CONTROL_PARAMS: [&str; 2] = ["mock_response", "mock_tool_calls"];
-const ROUTING: [&str; 2] = ["model", "input"];
 
 // main.py's embedding arms: Perplexity prepares itself, Groq and Cloudflare have no arm, the rest are OpenAI calls.
 pub(super) fn prepare(
@@ -58,7 +57,7 @@ pub(super) fn prepare(
         }
         HostedPlatform::Groq | HostedPlatform::Cloudflare => {
             Err(OperationError::UnsupportedOperation {
-                provider: platform.slug().to_owned(),
+                provider: platform.endpoint().slug.to_owned(),
                 operation: String::from("embedding"),
             })
         }
@@ -120,7 +119,7 @@ fn resolve(
     settings: DispatchSettings<'_>,
 ) -> Result<EmbeddingCall, OperationError> {
     let api_base = first_nonempty([Some(deployment.api_base.as_str()), settings.api_base])
-        .unwrap_or_else(|| String::from(platform.default_base().unwrap_or_default()));
+        .unwrap_or_else(|| String::from(platform.endpoint().base.unwrap_or_default()));
     let call = EmbeddingCall {
         model: deployment.model.clone(),
         input: operation.request.input.clone(),
@@ -215,89 +214,6 @@ fn nvidia_params(requested: &Object, hosted: &HostedSettings) -> Result<Object, 
     Ok(optional)
 }
 
-// The request fields OpenAIEmbeddingConfig names; a field the caller left null is not a value it passed.
-fn standard_params(requested: &Object) -> Object {
-    requested
-        .iter()
-        .filter(|(name, value)| STANDARD.contains(&name.as_str()) && *value != &Json::Null)
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect()
-}
-
-// add_provider_specific_params_to_optional_params: the client extra_body first, then every field outside the defaults.
-fn extra_fields(requested: &Object) -> Result<Object, OperationError> {
-    let mut extra = Object::new();
-    match requested.get("extra_body") {
-        None | Some(Json::Null) => {}
-        Some(Json::Object(client)) => {
-            for (name, value) in client {
-                if name != "model" {
-                    extra.insert(name.clone(), value.clone());
-                }
-            }
-        }
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            return Err(OperationError::Parameters {
-                source: ParameterError::NotAnObject {
-                    name: String::from("extra_body"),
-                },
-            });
-        }
-    }
-    for (name, value) in requested {
-        if name == "extra_body"
-            || MOCK_CONTROL_PARAMS.contains(&name.as_str())
-            || ROUTING.contains(&name.as_str())
-            || STANDARD.contains(&name.as_str())
-            || *value == Json::Null
-        {
-            continue;
-        }
-        extra.insert(name.clone(), value.clone());
-    }
-    Ok(extra)
-}
-
-fn merge_provider_fields(optional: &mut Object, extra: Object) -> Result<(), OperationError> {
-    if extra.is_empty() {
-        return Ok(());
-    }
-    let mut body = match optional.shift_remove("extra_body") {
-        None => Object::new(),
-        Some(Json::Object(existing)) => existing,
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            return Err(OperationError::Parameters {
-                source: ParameterError::NotAnObject {
-                    name: String::from("extra_body"),
-                },
-            });
-        }
-    };
-    body.extend(extra);
-    optional.insert(String::from("extra_body"), Json::Object(body));
-    Ok(())
-}
-
-// The OpenAI branch reads the encoding_format argument, the mapped parameter and then LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT;
-// a "none" value drops the key.
-fn resolve_format(optional: &mut Object, configured: Option<&str>) {
-    let explicit = optional
-        .get("encoding_format")
-        .and_then(|value| match value {
-            Json::Text(text) => Some(text.clone()),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-        });
-    let format = explicit.or_else(|| configured.map(str::to_owned));
-    match format.filter(|format| format.trim().to_lowercase() != "none") {
-        Some(format) => {
-            optional.insert(String::from("encoding_format"), Json::Text(format));
-        }
-        None => {
-            optional.shift_remove("encoding_format");
-        }
-    }
-}
-
 fn drops(deployment: &Deployment) -> bool {
     deployment.global_drop_params
         || normalize_drop_params(deployment.drop_params.as_ref()).unwrap_or(false)
@@ -333,7 +249,7 @@ pub(super) fn decode(
             500,
             format!(
                 "the {} embedding answer is not a body",
-                sent.platform.slug()
+                sent.platform.endpoint().slug
             ),
         ));
     };

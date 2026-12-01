@@ -78,8 +78,7 @@ pub(super) fn prepare(
     }))
 }
 
-// The request's standard names and provider fields after the OpenAI parameter policy; the hosted gateway
-// runs the same first half with its own allowlist.
+// The request's standard names and provider fields after the OpenAI parameter policy, which the hosted gateway runs with its own allowlist.
 pub(crate) struct StandardParameters {
     pub standard: OpenAiObject,
     pub provider_fields: Object,
