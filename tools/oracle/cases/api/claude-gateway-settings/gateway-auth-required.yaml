@@ -31,8 +31,8 @@ steps:
       path: /claude_code_gateway/v1/metrics
       headers:
         authorization: Bearer oracle-master-gateway
-      body_kind: bytes
-      body: {fixture: binary-response.bin, content_type: application/x-protobuf}
+        content-type: application/json
+      body: {resourceSpans: []}
     compare:
       headers: []
       headers_present: []

@@ -32,6 +32,7 @@ const PRESENT_YAML: &str = "general_settings:
 const EMPTY_YAML: &str = "general_settings:
   claude_code_gateway_managed_settings: {}
 ";
+// serde-saphyr reads a plain y key as a YAML 1.1 boolean, so the quoted key stays a string.
 const NESTED_YAML: &str = "general_settings:
   claude_code_gateway_managed_settings:
     b:
@@ -40,7 +41,7 @@ const NESTED_YAML: &str = "general_settings:
       - null
     a:
       z: x
-      y: 2
+      \"y\": 2
       f: 1.5
 ";
 
