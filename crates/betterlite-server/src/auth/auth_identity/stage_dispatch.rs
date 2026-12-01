@@ -4,6 +4,7 @@ use super::AuthBackend::MasterKey;
 use super::StageInput::{AuthIdentity, AuthKeyLookup, Authenticated};
 use super::{AuthBackend, AuthContext, StageFailure, StageInput};
 use crate::auth::auth_context_sources;
+use crate::auth::auth_headers;
 use crate::auth::auth_model_patterns::run_stage;
 use crate::auth::auth_policy_support;
 use crate::auth::auth_request_policy;
@@ -48,7 +49,7 @@ impl StageInput {
         match self {
             budget @ (Self::AuthTagBudgets(_) | Self::AuthKeyBudgets(_) | Self::AuthModelBudgets(_) | Self::TeamBudgetAdmission(_) | Self::AuthTenantBudgets(_)) => Ok(budget),
             other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::JwtKeys(_) | Self::JwtVerification(_) | Self::JwtTeamSelection(_) | Self::JwtDbTeams(_) | Self::MasterKey(_)
-            | Self::TrustedNetwork(_) | Self::AuthRequestPolicy(_) | Self::RequestBodySafety(_) | Self::JwtPermissions(_) | Self::AuthVirtualKeyRoutes(_)
+            | Self::AuthHeaders(_) | Self::TrustedNetwork(_) | Self::AuthRequestPolicy(_) | Self::RequestBodySafety(_) | Self::JwtPermissions(_) | Self::AuthVirtualKeyRoutes(_)
             | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthContextSources(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
             | Self::AuthOrgLookup(_) | Self::AuthEndUserIdentity(_) | Self::AuthEndUsers(_) | Self::AuthPolicySupport(_)
@@ -76,6 +77,7 @@ impl StageInput {
             Self::JwtTeamSelection(_) => AuthBackend::JwtTeamSelection,
             Self::JwtDbTeams(_) => AuthBackend::JwtDbTeams,
             Self::MasterKey(_) => MasterKey,
+            Self::AuthHeaders(_) => AuthBackend::AuthHeaders,
             Self::TrustedNetwork(_) => AuthBackend::TrustedNetwork,
             Self::AuthRequestPolicy(_) => AuthBackend::AuthRequestPolicy,
             Self::RequestBodySafety(_) => AuthBackend::RequestBodySafety,
@@ -106,10 +108,13 @@ impl StageInput {
     }
 }
 
-// the master key stage forwards the identity key lookup already read; no other stage runs another stage's input
+// the master key stage forwards the identity key lookup already read, and the auth headers stage performs its check
+// while its input is built; no other stage runs another stage's input
 fn require_backend(backend: AuthBackend, input: &StageInput) -> Result<&StageInput, StageFailure> {
     let key_pass_through = backend == MasterKey && matches!(input, Authenticated(_));
-    if backend == input.backend() || key_pass_through {
+    let headers_pass_through =
+        backend == AuthBackend::AuthHeaders && matches!(input, Authenticated(_));
+    if backend == input.backend() || key_pass_through || headers_pass_through {
         return Ok(input);
     }
     Err(StageFailure::from(Missing))
@@ -127,6 +132,7 @@ pub(crate) fn dispatch(
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
         StageInput::MasterKey(presented) => Ok(master_key_stage(presented.as_ref(), master_key)?),
+        StageInput::AuthHeaders(stage) => auth_headers::run_stage(stage, master_key),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage),
         StageInput::RequestBodySafety(stage) => request_body_safety::run_stage(stage),

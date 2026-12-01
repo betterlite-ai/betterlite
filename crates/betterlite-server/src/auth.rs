@@ -192,6 +192,7 @@ fn stage_input(
     match backend {
         AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
         AuthBackend::MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
+        AuthBackend::AuthHeaders => auth_headers::stage_input(request, authenticated),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
         AuthBackend::JwtVerification => Ok(jwt_verification::stage_input(request)),
         AuthBackend::JwtTeamSelection => jwt_team_selection::stage_input(request, authenticated),
@@ -296,6 +297,7 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         | StageInput::AuthTenantBudgets(_)) => Box::pin(budget.prefetch_budget()),
         other @ (StageInput::Authenticated(_)
         | StageInput::MasterKey(_)
+        | StageInput::AuthHeaders(_)
         | StageInput::TrustedNetwork(_)
         | StageInput::AuthRequestPolicy(_)
         | StageInput::RequestBodySafety(_)
