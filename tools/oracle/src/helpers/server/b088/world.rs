@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_core::api::fine_tuning_create::CreateFineTuningJobCall;
-use betterlite_core::api::fine_tuning_read::{FineTuningListCall, FineTuningRetrieveCall};
+use betterlite_core::api::fine_tuning_read::{
+    FineTuningListCall, FineTuningReadParams, FineTuningRetrieveCall, ReadProvider,
+};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_server::api::fine_tuning_routes::ports::{TuningError, TuningJob, TuningPage};
@@ -69,14 +71,17 @@ pub(super) fn page_reply(
     reply: SdkReply,
     error: &ErrorSpec,
 ) -> Result<Option<TuningPage>, TuningError> {
-    match reply {
-        SdkReply::Page => Ok(Some(
-            default_page().map_err(|error| helper_failure(*error))?,
-        )),
-        SdkReply::None => Ok(None),
-        SdkReply::Error => Err(raised(error)),
-        SdkReply::Job => Err(misuse("job", "list")),
+    if let SdkReply::Error = reply {
+        return Err(raised(error));
     }
+    if let SdkReply::Job = reply {
+        return Err(misuse("job", "list"));
+    }
+    if let SdkReply::None = reply {
+        return Ok(None);
+    }
+    let page = default_page().map_err(|error| helper_failure(*error))?;
+    Ok(Some(page))
 }
 
 pub(super) fn create_record(call: &CreateFineTuningJobCall) -> Value {
@@ -99,23 +104,34 @@ pub(super) fn create_record(call: &CreateFineTuningJobCall) -> Value {
     })
 }
 
+// the provider and the read params both read calls carry beside their own fields
+fn read_fields(provider: Option<&ReadProvider>, params: &FineTuningReadParams) -> JsonMap {
+    let mut fields = JsonMap::new();
+    let provider = provider.map_or(Value::Null, |provider| Value::String(provider.0.clone()));
+    fields.insert(String::from("custom_llm_provider"), provider);
+    fields.insert(String::from("api_base"), json!(params.api_base));
+    fields.insert(
+        String::from("api_key"),
+        params
+            .api_key
+            .as_ref()
+            .and_then(|key| serde_json::to_value(key).ok())
+            .unwrap_or(Value::Null),
+    );
+    fields
+}
+
 pub(super) fn retrieve_record(call: &FineTuningRetrieveCall) -> Value {
-    json!({
-        "job_id": call.fine_tuning_job_id,
-        "custom_llm_provider": call.provider.0.as_ref().map(|provider| provider.0.as_str()),
-        "api_base": call.params.api_base,
-        "api_key": call.params.api_key.as_ref().and_then(|key| serde_json::to_value(key).ok()).unwrap_or(Value::Null),
-    })
+    let mut fields = read_fields(call.provider.0.as_ref(), &call.params);
+    fields.insert(String::from("job_id"), json!(call.fine_tuning_job_id));
+    Value::Object(fields)
 }
 
 pub(super) fn list_record(call: &FineTuningListCall) -> Value {
-    json!({
-        "after": call.after,
-        "limit": call.limit,
-        "custom_llm_provider": call.provider.0.as_ref().map(|provider| provider.0.as_str()),
-        "api_base": call.params.api_base,
-        "api_key": call.params.api_key.as_ref().and_then(|key| serde_json::to_value(key).ok()).unwrap_or(Value::Null),
-    })
+    let mut fields = read_fields(call.provider.0.as_ref(), &call.params);
+    fields.insert(String::from("after"), json!(call.after));
+    fields.insert(String::from("limit"), json!(call.limit));
+    Value::Object(fields)
 }
 
 #[derive(Clone)]

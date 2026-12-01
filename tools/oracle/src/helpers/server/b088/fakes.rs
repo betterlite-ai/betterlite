@@ -9,7 +9,7 @@ use betterlite_server::api::fine_tuning_routes::ports::{
 use serde_json::json;
 
 use super::input::{ErrorSpec, HookReply, RouterReply, SdkReply};
-use super::setup::{default_job, default_page, page_map};
+use super::setup::{default_job, default_page};
 use super::world::{
     Calls, create_record, helper_failure, job_reply, list_record, misuse, page_reply, raised,
     record, retrieve_record,
@@ -50,6 +50,28 @@ pub(crate) struct ExecutorFake {
     pub(crate) calls: Calls,
 }
 
+impl ExecutorFake {
+    // create and retrieve record the same call and answer from the same reply
+    async fn answered(
+        &self,
+        operation: &str,
+        data: &JsonMap,
+        unified_id: &str,
+    ) -> Result<Option<TuningJob>, TuningError> {
+        record(
+            &self.calls,
+            json!({"operation": operation, "data": data, "unified_id": unified_id}),
+        );
+        match self.reply {
+            RouterReply::Job => Ok(Some(
+                default_job("ft_public", "m2").map_err(|error| helper_failure(*error))?,
+            )),
+            RouterReply::None => Ok(None),
+            RouterReply::Absent | RouterReply::Page => Err(misuse("router", operation)),
+        }
+    }
+}
+
 #[async_trait]
 impl ResolvedModelExecutor for ExecutorFake {
     async fn create(
@@ -57,17 +79,7 @@ impl ResolvedModelExecutor for ExecutorFake {
         data: &JsonMap,
         unified_id: &str,
     ) -> Result<Option<TuningJob>, TuningError> {
-        record(
-            &self.calls,
-            json!({"operation": "create", "data": data, "unified_id": unified_id}),
-        );
-        match self.reply {
-            RouterReply::Job => Ok(Some(
-                default_job("ft_public", "m2").map_err(|error| helper_failure(*error))?,
-            )),
-            RouterReply::None => Ok(None),
-            RouterReply::Absent | RouterReply::Page => Err(misuse("router", "create")),
-        }
+        self.answered("create", data, unified_id).await
     }
 
     async fn retrieve(
@@ -75,17 +87,7 @@ impl ResolvedModelExecutor for ExecutorFake {
         data: &JsonMap,
         unified_id: &str,
     ) -> Result<Option<TuningJob>, TuningError> {
-        record(
-            &self.calls,
-            json!({"operation": "retrieve", "data": data, "unified_id": unified_id}),
-        );
-        match self.reply {
-            RouterReply::Job => Ok(Some(
-                default_job("ft_public", "m2").map_err(|error| helper_failure(*error))?,
-            )),
-            RouterReply::None => Ok(None),
-            RouterReply::Absent | RouterReply::Page => Err(misuse("router", "retrieve")),
-        }
+        self.answered("retrieve", data, unified_id).await
     }
 
     async fn list(
@@ -99,7 +101,9 @@ impl ResolvedModelExecutor for ExecutorFake {
             json!({"operation": "list", "data": data, "after": after, "limit": limit}),
         );
         match self.reply {
-            RouterReply::Page => Ok(Some(page_map().map_err(|error| helper_failure(*error))?)),
+            RouterReply::Page => Ok(Some(
+                default_page().map_err(|error| helper_failure(*error))?.page,
+            )),
             RouterReply::None => Ok(None),
             RouterReply::Absent | RouterReply::Job => Err(misuse("router", "list")),
         }

@@ -315,23 +315,26 @@ fn take_reply<T>(
 }
 
 fn create_record(call: &CreateFineTuningJobCall) -> CreateRecord {
+    let hyperparameters =
+        serde_json::to_value(&call.hyperparameters).expect("the hyperparameters serialize");
+    let integrations =
+        serde_json::to_value(&call.integrations).expect("the integrations serialize");
+    let api_key = call
+        .params
+        .api_key
+        .as_ref()
+        .map(|key| key.expose_secret().to_owned());
     CreateRecord {
         model: call.model.clone(),
         training_file: call.training_file.clone(),
-        hyperparameters: serde_json::to_value(&call.hyperparameters)
-            .expect("the hyperparameters serialize"),
+        hyperparameters,
         suffix: call.suffix.clone(),
         validation_file: call.validation_file.clone(),
-        integrations: serde_json::to_value(&call.integrations).expect("the integrations serialize"),
+        integrations,
         seed: call.seed,
         provider: call.custom_llm_provider.clone(),
         api_base: call.params.api_base.clone(),
-        api_key: call
-            .params
-            .api_key
-            .as_ref()
-            .and_then(|key| serde_json::to_value(key.expose_secret()).ok())
-            .and_then(|value| value.as_str().map(String::from)),
+        api_key,
         is_async: call.is_async,
     }
 }

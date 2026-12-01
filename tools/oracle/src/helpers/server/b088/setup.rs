@@ -58,13 +58,10 @@ pub(crate) fn default_job(id: &str, model_id: &str) -> Result<TuningJob, Box<Hel
     })
 }
 
-pub(crate) fn page_map() -> Result<JsonMap, Box<HelperError>> {
-    serde_json::from_str(PAGE).map_err(|error| failure(error.to_string()))
-}
-
 pub(crate) fn default_page() -> Result<TuningPage, Box<HelperError>> {
+    let page = serde_json::from_str(PAGE).map_err(|error| failure(error.to_string()))?;
     Ok(TuningPage {
-        page: page_map()?,
+        page,
         hidden: hidden("m1"),
     })
 }

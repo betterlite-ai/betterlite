@@ -75,7 +75,7 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         "executor": executor.as_ref().map(|fake| recorded(&fake.calls)),
         "success": recorded(&hooks.successes),
         "failure": recorded(&hooks.failures),
-        "statuses": recorded_all(&hooks.statuses),
+        "statuses": Value::Array(hooks.statuses.lock().unwrap_or_else(PoisonError::into_inner).clone()),
     }))
 }
 
@@ -132,10 +132,6 @@ fn recorded(calls: &Calls) -> Value {
         .first()
         .cloned()
         .unwrap_or(Value::Null)
-}
-
-fn recorded_all(calls: &Calls) -> Value {
-    Value::Array(calls.lock().unwrap_or_else(PoisonError::into_inner).clone())
 }
 
 fn request_for(call: &Call) -> Result<Request<Body>, Box<HelperError>> {

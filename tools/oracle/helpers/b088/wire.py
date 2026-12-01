@@ -1,5 +1,6 @@
 from typing import Final, Literal, Required, TypeAlias, TypedDict
 
+from litellm.proxy._types import UserAPIKeyAuth
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 JSON: Final = TypeAdapter(JsonValue)
@@ -79,3 +80,9 @@ class Answer(TypedDict):
     success: dict[str, JsonValue] | None
     failure: dict[str, JsonValue] | None
     statuses: list[dict[str, JsonValue]]
+
+
+def caller_of(call: Call) -> UserAPIKeyAuth:
+    caller = call.get("caller")
+    region = None if caller is None else caller.get("allowed_model_region")
+    return UserAPIKeyAuth(user_id="oracle", allowed_model_region=region)

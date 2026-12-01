@@ -1,14 +1,15 @@
 from typing import Final
 
-from b1054 import filtered_headers
-from b1054.app import App
+import httpx2
 from fastapi.testclient import TestClient
-from httpx import Response
 from litellm.proxy._types import ProxyException
 from pydantic import JsonValue
 
-from .fakes import Hooks, Router, Sdk, caller_of, install
-from .wire import ERROR_BODY, JSON, SUCCESS, VALIDATION, Answer, Call, Input
+from b1054 import filtered_headers
+from b1054.app import App
+
+from .fakes import Hooks, Router, Sdk, install
+from .wire import ERROR_BODY, JSON, SUCCESS, VALIDATION, Answer, Call, Input, caller_of
 
 UNPROCESSABLE: Final = 422
 BAD_REQUEST: Final = 400
@@ -58,7 +59,7 @@ def base_answer(status: int, router: Router | None, sdk: Sdk, hooks: Hooks) -> A
     }
 
 
-def success(response: Response, router: Router | None, sdk: Sdk, hooks: Hooks) -> Answer:
+def success(response: httpx2.Response, router: Router | None, sdk: Sdk, hooks: Hooks) -> Answer:
     body = JSON.validate_json(response.content)
     answer = base_answer(response.status_code, router, sdk, hooks)
     answer["headers"] = filtered_headers(dict(response.headers))
@@ -76,7 +77,7 @@ def success(response: Response, router: Router | None, sdk: Sdk, hooks: Hooks) -
     return answer
 
 
-def invalid(response: Response, router: Router | None, sdk: Sdk, hooks: Hooks) -> Answer:
+def invalid(response: httpx2.Response, router: Router | None, sdk: Sdk, hooks: Hooks) -> Answer:
     parsed = VALIDATION.validate_json(response.content)
     answer = base_answer(response.status_code, router, sdk, hooks)
     answer["headers"] = filtered_headers(dict(response.headers))
@@ -88,7 +89,7 @@ def invalid(response: Response, router: Router | None, sdk: Sdk, hooks: Hooks) -
     return answer
 
 
-def failed(response: Response, router: Router | None, sdk: Sdk, hooks: Hooks) -> Answer:
+def failed(response: httpx2.Response, router: Router | None, sdk: Sdk, hooks: Hooks) -> Answer:
     parsed = ERROR_BODY.validate_json(response.content)
     answer = base_answer(response.status_code, router, sdk, hooks)
     answer["headers"] = filtered_headers(dict(response.headers))
