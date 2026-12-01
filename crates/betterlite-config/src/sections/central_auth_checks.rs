@@ -120,14 +120,15 @@ where
         None | Some(RawFlag::Boolean(false)) => Ok(false),
         Some(RawFlag::Boolean(true)) => Ok(true),
         Some(RawFlag::Text(text)) => {
-            let resolved = resolve_string(text, path, lookup)?;
-            match text.strip_prefix("os.environ/") {
-                Some(name) => Ok(betterlite_env::flag(name, &resolved)?.unwrap_or(false)),
-                None => Err(ConfigError::InvalidScalar {
+            let Some(reference) = text.strip_prefix("os.environ/") else {
+                return Err(ConfigError::InvalidScalar {
                     path: path.to_owned(),
                     value: false,
-                }),
-            }
+                });
+            };
+            let name = reference.to_owned();
+            let resolved = resolve_string(text, path, lookup)?;
+            Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
         }
     }
 }
