@@ -37,7 +37,8 @@ impl MessagesFailure {
         }
     }
 
-    fn classified(class: &ErrorClass) -> Self {
+    #[must_use]
+    pub fn classified(class: &ErrorClass) -> Self {
         let metadata = class.metadata();
         Self {
             class: class_name(class).to_owned(),
@@ -48,7 +49,8 @@ impl MessagesFailure {
         }
     }
 
-    fn with_status(status: u16, class: &'static str, message: String) -> Self {
+    #[must_use]
+    pub fn with_status(status: u16, class: &'static str, message: String) -> Self {
         Self {
             class: class.to_owned(),
             status: Some(status),
@@ -80,7 +82,8 @@ pub struct FailureContext<'failure> {
 
 impl FailureContext<'_> {
     // The call's own model and provider fill the fields the class did not carry.
-    fn attach(&self, mut failure: MessagesFailure) -> MessagesFailure {
+    #[must_use]
+    pub fn attach(&self, mut failure: MessagesFailure) -> MessagesFailure {
         if failure.model.is_none() {
             failure.model = Some(self.model.to_owned());
         }
@@ -90,8 +93,9 @@ impl FailureContext<'_> {
         failure
     }
 
+    #[must_use]
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn prepare(&self, error: &MessagesPrepareError) -> MessagesFailure {
+    pub fn prepare(&self, error: &MessagesPrepareError) -> MessagesFailure {
         match error {
             MessagesPrepareError::MissingCredential => self.attach(MessagesFailure {
                 class: error.class_name().to_owned(),
@@ -104,7 +108,8 @@ impl FailureContext<'_> {
         }
     }
 
-    pub(crate) fn transform(&self, error: &TransformError) -> MessagesFailure {
+    #[must_use]
+    pub fn transform(&self, error: &TransformError) -> MessagesFailure {
         let status = error.status_code();
         let class = if status == 400 {
             "BadRequestError"
@@ -119,8 +124,9 @@ impl FailureContext<'_> {
     }
 
     // A timeout is LiteLLM's Timeout; a request no provider answered is its synthesized 500.
+    #[must_use]
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn transport(&self, error: &TransportError) -> MessagesFailure {
+    pub fn transport(&self, error: &TransportError) -> MessagesFailure {
         if matches!(
             error,
             TransportError::Deadline(_) | TransportError::ConnectTimeout(_)
@@ -138,7 +144,8 @@ impl FailureContext<'_> {
         ))
     }
 
-    pub(crate) fn status(&self, status: u16, text: &str) -> MessagesFailure {
+    #[must_use]
+    pub fn status(&self, status: u16, text: &str) -> MessagesFailure {
         let raw = RawException {
             model: self.model.to_owned(),
             custom_llm_provider: self.provider.unwrap_or_default().to_owned(),
@@ -155,8 +162,9 @@ impl FailureContext<'_> {
         )))
     }
 
+    #[must_use]
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn execute(&self, error: &MessagesExecuteError) -> MessagesFailure {
+    pub fn execute(&self, error: &MessagesExecuteError) -> MessagesFailure {
         match error {
             MessagesExecuteError::Classified(class) => {
                 self.attach(MessagesFailure::classified(class))
@@ -180,8 +188,9 @@ impl FailureContext<'_> {
     }
 
     // get_llm_provider refuses a model it cannot route with a 400; any other resolution failure is a 500.
+    #[must_use]
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn resolution(&self, error: &ResolutionError) -> MessagesFailure {
+    pub fn resolution(&self, error: &ResolutionError) -> MessagesFailure {
         let (status, class) = match error {
             ResolutionError::MissingProvider { .. } => (400_u16, "BadRequestError"),
             ResolutionError::EndpointWithoutProvider { .. }
@@ -195,8 +204,9 @@ impl FailureContext<'_> {
         ))
     }
 
+    #[must_use]
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn call(&self, error: &MessagesNativeCallError) -> MessagesFailure {
+    pub fn call(&self, error: &MessagesNativeCallError) -> MessagesFailure {
         match error {
             MessagesNativeCallError::Metadata(inner) => {
                 self.attach(MessagesFailure::plain(inner.to_string()))
