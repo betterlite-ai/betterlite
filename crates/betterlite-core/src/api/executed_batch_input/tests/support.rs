@@ -63,9 +63,9 @@ pub(super) fn row_json(custom_id: &str, url: &str, row_body: &str) -> String {
 pub(super) struct SourceFailure;
 
 pub(super) struct ScriptedSource {
-    credentials: Option<JsonObject>,
-    failing: bool,
-    pub asked: Mutex<Vec<(String, Option<String>)>>,
+    pub(super) credentials: Option<JsonObject>,
+    pub(super) failing: bool,
+    pub(super) asked: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl CredentialSource for ScriptedSource {
@@ -85,8 +85,8 @@ impl CredentialSource for ScriptedSource {
 }
 
 pub(super) struct ScriptedProbe {
-    answers: Mutex<VecDeque<bool>>,
-    pub seen: Mutex<Vec<(String, Option<String>)>>,
+    pub(super) answers: Mutex<VecDeque<bool>>,
+    pub(super) seen: Mutex<Vec<(String, Option<String>)>>,
 }
 
 #[async_trait]
@@ -131,12 +131,12 @@ pub(super) struct ParseInput<'text> {
 }
 
 pub(super) struct Fixture {
-    catalog: Arc<ModelCatalog>,
-    environment: BTreeMap<String, String>,
-    known: BTreeSet<String>,
-    custom: BTreeSet<String>,
-    pub source: ScriptedSource,
-    pub probe: ScriptedProbe,
+    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) environment: BTreeMap<String, String>,
+    pub(super) known: BTreeSet<String>,
+    pub(super) custom: BTreeSet<String>,
+    pub(super) source: ScriptedSource,
+    pub(super) probe: ScriptedProbe,
 }
 
 impl Fixture {

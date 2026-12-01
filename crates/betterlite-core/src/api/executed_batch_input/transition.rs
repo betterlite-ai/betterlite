@@ -41,7 +41,7 @@ pub fn runner_lost(status: &str, updated_at: DateTime<Utc>, now: DateTime<Utc>) 
 }
 
 #[async_trait]
-pub trait BatchStatusLoader {
+pub trait BatchStatusLoader: Sync {
     async fn load_status(&self) -> Option<String>;
 }
 

@@ -16,7 +16,7 @@ pub const FILES_PROBE_TIMEOUT_SECONDS: f64 = 5.0;
 pub const EXECUTED_BATCH_PROVIDERS: [&str; 1] = ["hosted_vllm"];
 
 #[async_trait]
-pub trait FilesApiProbe {
+pub trait FilesApiProbe: Sync {
     async fn lacks_files_api(&self, api_base: &str, api_key: Option<&str>) -> bool;
 }
 
@@ -68,11 +68,11 @@ pub struct Upstream {
 // _provider_of: get_llm_provider(model)[1], with an unmappable model answering no provider
 #[must_use]
 pub fn provider_of(model: Option<&Json>, context: &ResolutionContext<'_>) -> Option<String> {
-    let Some(Json::Text(model)) = model else {
+    let Some(Json::Text(text)) = model else {
         return None;
     };
     let request = ResolutionRequest {
-        model,
+        model: text,
         custom_llm_provider: None,
         api_base: None,
         api_key: None,
@@ -131,13 +131,12 @@ pub async fn executed_provider_for(
 ) -> Option<&'static str> {
     let provider = executed_provider_of(credentials, context)?;
     let upstream = upstream_of(credentials, provider, context)?;
-    let api_key = upstream.api_key.as_ref().map(|key| key.expose_secret());
+    let api_key = upstream
+        .api_key
+        .as_ref()
+        .map(|key| key.expose_secret().as_str());
     let lacks_files_api = probe.lacks_files_api(&upstream.api_base, api_key).await;
-    if lacks_files_api {
-        Some(provider)
-    } else {
-        None
-    }
+    lacks_files_api.then_some(provider)
 }
 
 // resolve_litellm_executed_provider: the router's deployment credentials, then the same decision
@@ -149,7 +148,7 @@ pub async fn resolve_executed_provider<Source>(
     context: &ResolutionContext<'_>,
 ) -> Result<Option<&'static str>, Source::Error>
 where
-    Source: CredentialSource,
+    Source: CredentialSource + Sync,
 {
     let Some(credentials) = source.credentials_with_provider(model, team_id)? else {
         return Ok(None);
@@ -160,11 +159,7 @@ where
 fn text_field<'values>(values: &'values JsonObject, name: &str) -> Option<&'values str> {
     match values.get(name) {
         Some(Json::Text(text)) => Some(text),
-        Some(Json::Bool(_))
-        | Some(Json::Number(_))
-        | Some(Json::List(_))
-        | Some(Json::Object(_))
-        | Some(Json::Null)
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) | Json::Null)
         | None => None,
     }
 }

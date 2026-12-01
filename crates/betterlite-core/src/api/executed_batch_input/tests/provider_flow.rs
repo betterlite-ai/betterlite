@@ -96,16 +96,16 @@ fn upstream_credentials_beat_the_environment() {
 fn upstream_without_a_base_is_absent() {
     let fixture = Fixture::new(&[], None, &[], false);
     let credentials = body(r#"{"model": "hosted_vllm/llama"}"#);
-    assert_eq!(fixture.upstream(&credentials, "hosted_vllm"), None);
+    assert!(fixture.upstream(&credentials, "hosted_vllm").is_none());
 }
 
 #[test]
 fn upstream_without_a_model_is_absent() {
     let fixture = Fixture::new(&[], None, &[], false);
     let no_model = body(r#"{"api_base": "http://vllm.test/v1"}"#);
-    assert_eq!(fixture.upstream(&no_model, "hosted_vllm"), None);
+    assert!(fixture.upstream(&no_model, "hosted_vllm").is_none());
     let numeric_model = body(r#"{"model": 5, "api_base": "http://vllm.test/v1"}"#);
-    assert_eq!(fixture.upstream(&numeric_model, "hosted_vllm"), None);
+    assert!(fixture.upstream(&numeric_model, "hosted_vllm").is_none());
 }
 
 #[test]

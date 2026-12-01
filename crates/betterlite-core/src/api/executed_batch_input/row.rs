@@ -37,10 +37,7 @@ pub fn batch_error(status_code: i64, message: &str) -> ProxyException {
 // The route handler turns ProxyException.code back into the HTTP status; non-numeric codes answer 500
 #[must_use]
 pub fn proxy_exception_status(exception: &ProxyException) -> i64 {
-    match exception.code.parse::<i64>() {
-        Ok(status) => status,
-        Err(_) => 500,
-    }
+    exception.code.parse::<i64>().unwrap_or(500)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

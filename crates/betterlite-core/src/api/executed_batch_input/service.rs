@@ -61,7 +61,7 @@ where
 
 impl<Source> ExecutedBatchInput<'_, Source>
 where
-    Source: CredentialSource,
+    Source: CredentialSource + Sync,
 {
     #[expect(clippy::too_many_lines, reason = "one arm per owned batch callable")]
     pub async fn run(
