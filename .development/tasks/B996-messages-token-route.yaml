@@ -66,7 +66,7 @@ description: >-
   Direct inputs come from B013 (Model cost map, provider capability data and token counting), B171 (Direct helper
   oracle and URL path encoding), B958 (Messages errors), B1087 (Api boundaries), B1132 (Claude gateway enable and
   settings policy), B1100 (Shared request body decoding), B585 (Anthropic native token counting), B732 (Typed authentication
-  principals and grant resolution), B855 (Authenticated request admission and budget handoff), B756 (Authentication
+  principals and grant resolution), B756 (Authentication
   header selection and mode dispatch), B003 (HTTP server, health routes and master key auth), B1139 (Stateful HTTP
   oracle scenarios). These are callable/type/config owners, not provider-family umbrellas; the external B500-B859
   ids retain ownership on the provider and keys/data branches.

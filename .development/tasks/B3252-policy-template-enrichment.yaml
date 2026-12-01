@@ -55,7 +55,7 @@ description: >-
 
 
   Routes, in crates/betterlite-server/src/policy_template_routes.rs and policy_template_routes/. Both are POST, tag "policy management", in
-  the standard authenticated route group (B855 and B756 own auth, B865 owns the management wrapper effects for the non-stream route).
+  the standard authenticated route group (B003 and B756 own auth, B865 owns the management wrapper effects for the non-stream route).
   Neither path is in a role list, so route access follows whatever the shared route checks do for an unlisted path (a non-admin key gets LiteLLM's 403); do not special-case it.
   - `/policy/templates/enrich` (L714-L753). Decode the body (below), validate it (`_validate_enrichment_request`, L682-L711), pick the
     model (`model` or the default), then: when `competitors` is a non-empty list use it as given, else build the prompt and call

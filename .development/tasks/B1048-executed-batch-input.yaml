@@ -3,7 +3,7 @@ title: Executed batch input
 description: >-
   Define the proxy-executed batch provider decision, row schema and result/status transitions. Accept POST rows
   only for /v1/chat/completions, /v1/completions, /v1/embeddings and /v1/responses, preserve row line numbers and
-  reject unsafe body controls using B052 before dispatch.
+  reject unsafe body controls with B884's betterlite_auth::request_body_safety::is_request_body_safe before dispatch.
 
 
   The oracle has no litellm-enterprise. get_proxy_hook(managed_files) is absent: preserve each MIT caller's own
@@ -79,8 +79,7 @@ description: >-
 
 
   Direct inputs come from B171 (Direct helper oracle and URL path encoding), B1035 (Batch records), B1087 (Api boundaries),
-  B732 (Typed authentication principals and grant resolution), B855 (Authenticated request admission and budget
-  handoff), B756 (Authentication header selection and mode dispatch). These are callable/type/config owners, not
+  B732 (Typed authentication principals and grant resolution), B756 (Authentication header selection and mode dispatch). These are callable/type/config owners, not
   provider-family umbrellas; the external B500-B859 ids retain ownership on the provider and keys/data branches.
 scope:
   paths:
