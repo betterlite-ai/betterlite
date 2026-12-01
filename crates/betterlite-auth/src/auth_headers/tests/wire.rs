@@ -126,7 +126,11 @@ fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso
     let document = TypedValue {
         route: String::from("/a"),
         headers: BTreeMap::from([(String::from("x-deep"), nested)]),
-        ..Default::default()
+        query_key: None,
+        custom_key_header_name: None,
+        pass_through_endpoints: None,
+        server_root_path: String::new(),
+        metrics_required: true,
     };
     let text = decode_auth_headers(&wire_bytes(&document))
         .expect("a header is a string, not a nested document");

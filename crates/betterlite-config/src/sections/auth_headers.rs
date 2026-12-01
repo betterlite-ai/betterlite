@@ -109,7 +109,10 @@ pub enum PassThroughAuth {
 impl PassThroughAuth {
     #[must_use]
     pub const fn is_missing(&self) -> bool {
-        matches!(self, Self::Missing)
+        match self {
+            Self::Missing => true,
+            Self::Enforced | Self::Disabled => false,
+        }
     }
 }
 

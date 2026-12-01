@@ -87,21 +87,26 @@ impl TypedValue {
 // get_api_key: x-litellm-api-key even empty, nonempty Authorization, the raw provider headers, a generateContent query key, then the last matching pass-through declaration.
 #[must_use]
 pub fn get_api_key(input: &CredentialInput<'_>) -> CredentialHeaders {
-    if let Some(headers) = x_litellm_key(input) {
-        return headers;
-    }
     let mut api_key = input
         .headers
         .get(AUTHORIZATION)
         .map(|value| SecretString::from(value.as_str()));
-    if let Some(headers) = authorization_key(input) {
+    if let Some(headers) = bearer_key(input) {
         return headers;
     }
     if let Some(headers) = provider_key(input) {
         return headers;
     }
-    if let Some(headers) = query_key(input) {
-        return headers;
+    // a nonempty ?key on a generateContent route is both the credential and the passed-in key
+    let query = input.query_key.filter(|key| !key.is_empty());
+    if is_generate_content_route(input.route)
+        && let Some(key) = query
+    {
+        let secret = SecretString::from(key.to_owned());
+        return CredentialHeaders {
+            api_key: Some(secret.clone()),
+            passed_in_key: Some(secret),
+        };
     }
     let mut passed_in_key = None;
     if let Some(value) = pass_through_key(input) {
@@ -114,24 +119,23 @@ pub fn get_api_key(input: &CredentialInput<'_>) -> CredentialHeaders {
     }
 }
 
-// A custom header present even empty wins, and its bearer parse falls back to the received text.
-fn x_litellm_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
-    let received = input.headers.get(X_LITELLM_API_KEY)?;
-    let api_key =
-        get_bearer_token(received).unwrap_or_else(|| SecretString::from(received.clone()));
-    Some(CredentialHeaders {
-        api_key: Some(api_key),
-        passed_in_key: Some(SecretString::from(received.clone())),
-    })
-}
-
-// A nonempty Authorization parses strictly; an empty one is no credential and leaves get_api_key's raw seed in place.
-fn authorization_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
-    let received = input.headers.get(AUTHORIZATION)?;
-    if received.is_empty() {
-        return None;
-    }
-    let api_key = get_bearer_token(received).unwrap_or_else(|| SecretString::from(String::new()));
+// x-litellm-api-key present even empty wins, and its bearer parse falls back to the received text; a nonempty Authorization parses strictly, where a failed parse is the empty key. Both keep the raw header as the passed-in key, and an empty Authorization is no credential and leaves get_api_key's raw seed in place.
+fn bearer_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
+    let custom = input.headers.get(X_LITELLM_API_KEY);
+    let authorization = input
+        .headers
+        .get(AUTHORIZATION)
+        .filter(|value| !value.is_empty());
+    let (received, fallback) = match (custom, authorization) {
+        (Some(value), _) => (value, true),
+        (None, Some(value)) => (value, false),
+        (None, None) => return None,
+    };
+    let api_key = match get_bearer_token(received) {
+        Some(parsed) => parsed,
+        None if fallback => SecretString::from(received.clone()),
+        None => SecretString::from(String::new()),
+    };
     Some(CredentialHeaders {
         api_key: Some(api_key),
         passed_in_key: Some(SecretString::from(received.clone())),
@@ -140,25 +144,10 @@ fn authorization_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
 
 // The provider header strings are credentials exactly as received; the first one present wins even empty.
 fn provider_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
-    for name in [AZURE_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, APIM_KEY] {
-        if let Some(received) = input.headers.get(name) {
-            let secret = SecretString::from(received.clone());
-            return Some(CredentialHeaders {
-                api_key: Some(secret.clone()),
-                passed_in_key: Some(secret),
-            });
-        }
-    }
-    None
-}
-
-// A nonempty ?key on a generateContent route is both the credential and the passed-in key.
-fn query_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
-    let key = input.query_key.filter(|key| !key.is_empty())?;
-    if !is_generate_content_route(input.route) {
-        return None;
-    }
-    let secret = SecretString::from(key.to_owned());
+    let received = [AZURE_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, APIM_KEY]
+        .into_iter()
+        .find_map(|name| input.headers.get(name))?;
+    let secret = SecretString::from(received.clone());
     Some(CredentialHeaders {
         api_key: Some(secret.clone()),
         passed_in_key: Some(secret),
