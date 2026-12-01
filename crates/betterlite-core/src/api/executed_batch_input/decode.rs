@@ -10,18 +10,26 @@ pub enum DecodeError {
     #[error(transparent)]
     Limit(#[from] ApiLimitError),
     #[error("{reason}")]
-    Invalid { reason: String },
+    Invalid {
+        reason: String,
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 // one row of the input file; the pydantic model rejects trailing bytes and unknown keys the same way
 pub(super) fn decode_line(bytes: &[u8]) -> Result<BatchInputLine, DecodeError> {
     let mut decoder = Deserializer::from_slice(bytes);
-    let line: BatchInputLine =
-        serde_path_to_error::deserialize(&mut decoder).map_err(|error| DecodeError::Invalid {
-            reason: reason_of(&error),
-        })?;
+    let line: BatchInputLine = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
+        let reason = reason_of(&error);
+        DecodeError::Invalid {
+            reason,
+            source: error.into_inner(),
+        }
+    })?;
     decoder.end().map_err(|source| DecodeError::Invalid {
         reason: source.to_string(),
+        source,
     })?;
     Ok(line)
 }

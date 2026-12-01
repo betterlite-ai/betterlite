@@ -42,7 +42,7 @@ fn a_malformed_row_names_the_field() {
         &ApiLimits::default(),
     )
     .expect_err("the row has no url");
-    let DecodeError::Invalid { reason } = missing_url else {
+    let DecodeError::Invalid { reason, .. } = missing_url else {
         panic!("a schema failure is not a byte limit");
     };
     assert!(reason.contains("url"), "{reason}");
@@ -53,6 +53,7 @@ fn a_malformed_row_names_the_field() {
     .expect_err("the custom id is a number");
     let DecodeError::Invalid {
         reason: mistyped_reason,
+        ..
     } = mistyped
     else {
         panic!("a schema failure is not a byte limit");
@@ -60,10 +61,13 @@ fn a_malformed_row_names_the_field() {
     assert!(mistyped_reason.contains("custom_id"), "{mistyped_reason}");
 }
 
-#[test]
-fn a_carriage_return_counts_once() {
+#[rstest]
+#[case::a_line_feed("\n")]
+#[case::a_carriage_return("\r")]
+#[case::a_carriage_return_line_feed("\r\n")]
+fn a_line_break_counts_once(#[case] separator: &str) {
     let content = format!(
-        "{}\r\n{}",
+        "{}{separator}{}",
         row_json("a", CHAT, r#"{"model":"m"}"#),
         row_json("b", "/v1/embeddings", r#"{"model":"m"}"#),
     );
@@ -78,6 +82,70 @@ fn a_carriage_return_counts_once() {
         panic!("the second row names another endpoint");
     };
     assert_eq!(invalid.line_number, Some(2));
+}
+
+#[rstest]
+#[case::a_vertical_tab(b'\x0b')]
+#[case::a_form_feed(b'\x0c')]
+#[case::a_file_separator(b'\x1c')]
+fn a_byte_outside_the_line_breaks_keeps_both_rows_on_one_line(#[case] separator: u8) {
+    let mut content = row_json("a", CHAT, r#"{"model":"m"}"#).into_bytes();
+    content.push(separator);
+    content.extend_from_slice(row_json("b", CHAT, r#"{"model":"m"}"#).as_bytes());
+    let parsed = parse_batch_input(
+        &content,
+        BatchEndpoint::ChatCompletions,
+        &AcceptEveryBody,
+        &ApiLimits::default(),
+    )
+    .expect("the parser cannot hit a limit here");
+    let ParsedBatchInput::Invalid(invalid) = parsed else {
+        panic!("the separator does not end a row");
+    };
+    assert_eq!(invalid.line_number, Some(1));
+}
+
+#[rstest]
+#[case::a_vertical_tab(b'\x0b')]
+#[case::a_form_feed(b'\x0c')]
+fn a_whitespace_only_line_is_skipped(#[case] blank: u8) {
+    let content = format!(
+        "{}\n{}\n{}",
+        row_json("a", CHAT, r#"{"model":"m"}"#),
+        char::from(blank),
+        row_json("b", "/v1/embeddings", r#"{"model":"m"}"#),
+    );
+    let parsed = parse_batch_input(
+        content.as_bytes(),
+        BatchEndpoint::ChatCompletions,
+        &AcceptEveryBody,
+        &ApiLimits::default(),
+    )
+    .expect("the parser cannot hit a limit here");
+    let ParsedBatchInput::Invalid(invalid) = parsed else {
+        panic!("the second row names another endpoint");
+    };
+    assert_eq!(invalid.line_number, Some(3));
+}
+
+#[test]
+fn distinct_custom_ids_keep_every_row() {
+    let content = format!(
+        "{}\n{}",
+        row_json("a", CHAT, r#"{"model":"m"}"#),
+        row_json("b", CHAT, r#"{"model":"m","messages":[]}"#),
+    );
+    let parsed = parse_batch_input(
+        content.as_bytes(),
+        BatchEndpoint::ChatCompletions,
+        &AcceptEveryBody,
+        &ApiLimits::default(),
+    )
+    .expect("the parser cannot hit a limit here");
+    let ParsedBatchInput::Lines(lines) = parsed else {
+        panic!("both custom ids are distinct");
+    };
+    assert_eq!(lines.len(), 2);
 }
 
 #[test]
@@ -191,6 +259,7 @@ fn an_unsafe_body_is_refused(#[case] content: &str, #[case] allow: bool) {
 #[case::a_zero(r#"{"model":"m","stream":0}"#)]
 #[case::an_empty_string(r#"{"model":"m","stream":""}"#)]
 #[case::an_empty_list(r#"{"model":"m","stream":[]}"#)]
+#[case::an_empty_object(r#"{"model":"m","stream":{}}"#)]
 #[case::a_null(r#"{"model":"m","stream":null}"#)]
 fn a_falsy_stream_is_admitted(#[case] row_body: &str) {
     let fixture = Fixture::new(&[], None, &[], false);

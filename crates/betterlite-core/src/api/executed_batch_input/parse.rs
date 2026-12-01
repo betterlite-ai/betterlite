@@ -44,24 +44,24 @@ const BATCH_ENDPOINTS: [BatchEndpoint; 4] = [
 ];
 
 // TypeAdapter(BatchEndpoint).validate_python: anything off the four routes is a 400 ProxyException
-pub fn validate_endpoint(endpoint: Option<&str>) -> Result<BatchEndpoint, ProxyException> {
+pub fn validate_endpoint(endpoint: Option<&str>) -> Result<BatchEndpoint, Box<ProxyException>> {
     let Some(name) = endpoint else {
-        return Err(batch_error(
+        return Err(Box::new(batch_error(
             400,
             "endpoint None is not supported for a LiteLLM-executed batch",
-        ));
+        )));
     };
-    match BATCH_ENDPOINTS
+    let Some(found) = BATCH_ENDPOINTS
         .iter()
         .copied()
         .find(|known| known.as_str() == name)
-    {
-        Some(found) => Ok(found),
-        None => Err(batch_error(
+    else {
+        return Err(Box::new(batch_error(
             400,
             &format!("endpoint {name:?} is not supported for a LiteLLM-executed batch"),
-        )),
-    }
+        )));
+    };
+    Ok(found)
 }
 
 // The row-level safety gate is injected: the proxy passes is_request_body_safe, tests script it
@@ -88,10 +88,10 @@ pub struct InvalidBatchInput {
 impl InvalidBatchInput {
     #[must_use]
     pub fn describe(&self) -> String {
-        match self.line_number {
-            Some(number) => format!("line {number}: {}", self.reason),
-            None => self.reason.clone(),
-        }
+        self.line_number.map_or_else(
+            || self.reason.clone(),
+            |number| format!("line {number}: {}", self.reason),
+        )
     }
 }
 
@@ -117,7 +117,7 @@ pub fn parse_batch_input(
     }))?;
     let mut lines = Vec::new();
     for (index, raw) in split_lines(content).into_iter().enumerate() {
-        if raw.iter().all(|byte| byte.is_ascii_whitespace()) {
+        if raw.iter().all(|byte| STRIPPED.contains(byte)) {
             continue;
         }
         let line_number = index.saturating_add(1);
@@ -158,7 +158,7 @@ fn parse_line(
     let line = match decode_executed_batch_input(raw, limits) {
         Ok(line) => line,
         Err(DecodeError::Limit(error)) => return Err(ParseLineError::Limit(error)),
-        Err(DecodeError::Invalid { reason }) => {
+        Err(DecodeError::Invalid { reason, .. }) => {
             return Err(ParseLineError::Invalid(InvalidBatchInput {
                 line_number: Some(line_number),
                 reason,
@@ -182,13 +182,13 @@ fn parse_line(
             reason: "streaming requests are not supported in a batch".to_owned(),
         }));
     }
-    match reject_body.reject(&line.body) {
-        Some(reason) => Err(ParseLineError::Invalid(InvalidBatchInput {
-            line_number: Some(line_number),
-            reason,
-        })),
-        None => Ok(line),
-    }
+    let Some(reason) = reject_body.reject(&line.body) else {
+        return Ok(line);
+    };
+    Err(ParseLineError::Invalid(InvalidBatchInput {
+        line_number: Some(line_number),
+        reason,
+    }))
 }
 
 // The row asks for a stream exactly when the source's bare if accepts its stream value
@@ -218,13 +218,16 @@ fn first_duplicate(lines: &[BatchInputLine]) -> Option<String> {
     duplicate
 }
 
-// Python bytes.splitlines: \r\n is one boundary and the other separators split on their own
+// bytes.strip() drops these bytes, so a line made only of them is blank
+const STRIPPED: [u8; 6] = [b' ', b'\t', b'\n', b'\r', 0x0b, 0x0c];
+
+// Python bytes.splitlines breaks only on \r and \n, folding a \r\n pair into one boundary
 fn split_lines(content: &[u8]) -> Vec<&[u8]> {
     let mut lines = Vec::new();
     let mut start = 0_usize;
     let mut position = 0_usize;
     while let Some(byte) = content.get(position).copied() {
-        if !matches!(byte, b'\n' | b'\r' | 0x0b | 0x0c | 0x1c | 0x1d | 0x1e) {
+        if !matches!(byte, b'\n' | b'\r') {
             position = position.saturating_add(1);
             continue;
         }
@@ -239,10 +242,9 @@ fn split_lines(content: &[u8]) -> Vec<&[u8]> {
         };
         start = position;
     }
-    if let Some(rest) = content.get(start..)
-        && !rest.is_empty()
-    {
-        lines.push(rest);
+    let tail = content.get(start..).unwrap_or_default();
+    if !tail.is_empty() {
+        lines.push(tail);
     }
     lines
 }
