@@ -153,12 +153,13 @@ async fn http_exception_response_leaves_the_span_open_off_the_otlp_path() {
     let logger = legacy_logger();
     let notices = bug_report_notices(false);
     let method = Method::POST;
+    let headers = HeaderMap::new();
     let exception = HttpException {
         status: StatusCode::NOT_FOUND,
         detail: DecisionJson::Null,
         headers: HeaderMap::new(),
     };
-    let mut request_value = request(&method, "/v1/models", &HeaderMap::new(), &notices);
+    let mut request_value = request(&method, "/v1/models", &headers, &notices);
     request_value.span = Some(rig.span());
     request_value.span_logger = Some(&logger);
 
@@ -177,13 +178,9 @@ async fn management_problem_response_closes_the_span_with_the_problem_status() {
     let logger = legacy_logger();
     let notices = bug_report_notices(false);
     let method = Method::GET;
+    let headers = HeaderMap::new();
     let problem = conflict_problem();
-    let mut request_value = request(
-        &method,
-        "/management/v1/models",
-        &HeaderMap::new(),
-        &notices,
-    );
+    let mut request_value = request(&method, "/management/v1/models", &headers, &notices);
     request_value.span = Some(rig.span());
     request_value.span_logger = Some(&logger);
 
@@ -205,8 +202,9 @@ async fn validation_error_response_closes_the_span_with_the_joined_message() {
     let logger = legacy_logger();
     let notices = bug_report_notices(false);
     let method = Method::POST;
+    let headers = HeaderMap::new();
     let errors = validation_errors();
-    let mut request_value = request(&method, "/v1/models", &HeaderMap::new(), &notices);
+    let mut request_value = request(&method, "/v1/models", &headers, &notices);
     request_value.span = Some(rig.span());
     request_value.span_logger = Some(&logger);
 
@@ -231,12 +229,13 @@ async fn unhandled_error_response_answers_the_500_envelope() {
     let logger = legacy_logger();
     let notices = bug_report_notices(true);
     let method = Method::POST;
+    let headers = HeaderMap::new();
     let failure = UnhandledFailure {
         exception_type: "RuntimeError",
         message: "boom",
         cause: None,
     };
-    let mut request_value = request(&method, "/v1/chat/completions", &HeaderMap::new(), &notices);
+    let mut request_value = request(&method, "/v1/chat/completions", &headers, &notices);
     request_value.span = Some(rig.span());
     request_value.span_logger = Some(&logger);
 
@@ -256,4 +255,31 @@ async fn unhandled_error_response_answers_the_500_envelope() {
     let data = span_data(&rig);
     assert_eq!(status_attribute(&data), 500);
     assert_eq!(attribute_text(&data, "error.type"), "RuntimeError");
+}
+
+#[tokio::test]
+async fn validation_error_response_closes_the_span_with_the_problem_status() {
+    let rig = SpanRig::new();
+    let logger = legacy_logger();
+    let notices = bug_report_notices(false);
+    let method = Method::POST;
+    let headers = HeaderMap::new();
+    let errors = validation_errors();
+    let mut request_value = request(&method, "/management/v1/models", &headers, &notices);
+    request_value.span = Some(rig.span());
+    request_value.span_logger = Some(&logger);
+
+    let response = validation_error_response(request_value, &errors);
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let data = span_data(&rig);
+    assert_eq!(status_attribute(&data), 422);
+    assert_eq!(
+        attribute_text(&data, "error.type"),
+        "RequestValidationError"
+    );
+    assert_eq!(
+        attribute_text(&data, "error.message"),
+        "Field required; Invalid input"
+    );
 }
