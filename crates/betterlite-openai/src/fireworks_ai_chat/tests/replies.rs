@@ -55,7 +55,7 @@ fn repaired_arguments(content: &str) -> Option<String> {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].id, fixed_id().to_string());
     assert_eq!(calls[0].kind, "function");
-    assert_eq!(calls[0].function.name, "lookup");
+    assert_eq!(calls[0].function.name.as_deref(), Some("lookup"));
     Some(calls[0].function.arguments.clone())
 }
 

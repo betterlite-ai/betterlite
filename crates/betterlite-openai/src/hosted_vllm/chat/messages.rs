@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_prompts::arguments::json::Object as PromptObject;
@@ -75,7 +76,11 @@ fn assistant_tool_call(item: &ContentPart) -> Result<ToolCall, HostedVllmChatErr
     Ok(ToolCall {
         id,
         kind: String::from(FUNCTION),
-        function: FunctionCall { name, arguments },
+        function: FunctionCall {
+            name: Some(name),
+            arguments,
+        },
+        passthrough: IndexMap::new(),
     })
 }
 

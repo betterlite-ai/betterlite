@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::future::{self, Future};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -25,6 +26,7 @@ pub(super) fn response() -> ChatResponse {
         },
         system_fingerprint: Some("fp-fixture".to_owned()),
         service_tier: Some("standard".to_owned()),
+        extra: IndexMap::new(),
     }
 }
 

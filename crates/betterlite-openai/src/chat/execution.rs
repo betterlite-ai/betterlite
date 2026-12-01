@@ -33,6 +33,8 @@ const KNOWN_PARAMS: &str = "functions function_call temperature top_p n stream s
 pub enum ChatError {
     #[error("no model_list entry is named {model}")]
     UnknownModel { model: String },
+    #[error("betterlite does not serve {provider} chat completions")]
+    UnknownProvider { provider: String },
     #[error(transparent)]
     Request {
         #[from]

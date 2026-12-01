@@ -21,6 +21,7 @@ use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 
+use crate::embedding_rerank_providers::FamilySettings;
 use crate::regional_host_dispatch::gigachat::{
     self, GigachatFilesSettings, GigachatTokenBearer, GigachatUploadDeps, ProxiedGigachatTransport,
 };
@@ -40,6 +41,8 @@ pub struct RegionalRuntime {
     pub(super) redactor: Redactor,
     pub(crate) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<HashMap<String, Uploader>>,
+    // the three config sections the embedding and rerank family reads per request
+    pub(crate) embedding_rerank: FamilySettings,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
@@ -69,6 +72,11 @@ impl RegionalRuntime {
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             tokens,
             uploaders: Mutex::new(HashMap::new()),
+            embedding_rerank: FamilySettings {
+                provider: config.sections.embedding_provider_settings.clone(),
+                host: config.sections.embedding_host_settings.clone(),
+                voyage: config.sections.voyage_credentials.clone(),
+            },
         })
     }
 
