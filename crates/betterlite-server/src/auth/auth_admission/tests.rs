@@ -289,12 +289,12 @@ async fn stage_is_registered() {
     let Ok(staged) = stage_input(&request, Some(&context), Some(&body)) else {
         panic!("the B732 constructor builds the admission stage input");
     };
-    let Ok(StageInput::AuthAdmission(stage)) = prefetch_stage(staged).await else {
+    let Ok(StageInput::AuthAdmission(admission)) = prefetch_stage(staged).await else {
         panic!("the installed admission stage forwards the request");
     };
     let Ok(forwarded) = dispatch(
         AuthBackend::AuthAdmission,
-        &StageInput::AuthAdmission(stage),
+        &StageInput::AuthAdmission(admission),
         &master_key,
     ) else {
         panic!("the B732 constructor dispatches to the production admission stage");

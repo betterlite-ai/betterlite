@@ -228,10 +228,9 @@ fn stage_input(
 // the stage prefetch a stage module returns, erased so the one match below stays one arm per stage
 type StagePrefetch = Pin<Box<dyn Future<Output = Result<StageInput, StageFailure>> + Send>>;
 
-// stage_input cannot await while holding the request borrow (Request<Body> is Send but not Sync), so the caller awaits the stage prefetch on the owned input
 #[rustfmt::skip] // every arm stays one line to keep the match within clippy's line limit
-pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, StageFailure> {
-    let stage_future: StagePrefetch = match input {
+fn stage_prefetch(input: StageInput) -> StagePrefetch {
+    match input {
         StageInput::AuthKeyLookup(stage) => Box::pin(auth_key_lookup::prefetch(*stage)),
         StageInput::AuthIdentity(stage) => Box::pin(identity_store::prefetch(*stage)),
         StageInput::JwtKeys(stage) => Box::pin(jwt_keys::prefetched(*stage)),
@@ -268,8 +267,12 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         | StageInput::OrganizationRoutePolicy(_)
         | StageInput::AuthPolicySupport(_)
         | StageInput::AuthRoutePolicy(_)) => Box::pin(ready(Ok(other))),
-    };
-    stage_future.await
+    }
+}
+
+// stage_input cannot await while holding the request borrow (Request<Body> is Send but not Sync), so the caller awaits the stage prefetch on the owned input
+pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, StageFailure> {
+    stage_prefetch(input).await
 }
 fn master_key_stage(
     presented: Option<&SecretString>,
