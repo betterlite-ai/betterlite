@@ -54,14 +54,16 @@ pub(super) fn error_field(error: &NativeStreamFallbackError) -> Result<ErrorFiel
 }
 
 pub(super) fn launch_field(launch: &Launch) -> LaunchField {
-    let (status_code, generated_content, is_pre_first_chunk) = match &launch.failure {
-        ErrorClass::MidStreamFallback(details) => (
-            details.original_status.0,
-            details.generated_content.clone(),
-            details.is_pre_first_chunk,
-        ),
-        other => (other.metadata().status_code, String::new(), false),
-    };
+    let (status_code, generated_content, is_pre_first_chunk) =
+        if let ErrorClass::MidStreamFallback(details) = &launch.failure {
+            (
+                details.original_status.0,
+                details.generated_content.clone(),
+                details.is_pre_first_chunk,
+            )
+        } else {
+            (launch.failure.metadata().status_code, String::new(), false)
+        };
     LaunchField {
         model_group: launch.model_group.clone(),
         body: body(&launch.kwargs),
