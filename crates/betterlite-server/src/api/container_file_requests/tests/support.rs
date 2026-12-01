@@ -25,7 +25,7 @@ use crate::api::container_file_requests::{
     RequestFailure,
 };
 use crate::auth::auth_identity::AuthContext;
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 
 pub(super) fn caller(subject: &str) -> AuthContext {
     let document = format!(
@@ -238,12 +238,15 @@ pub(super) fn mapped_exception() -> ProxyException {
 }
 
 pub(super) fn proxy_failure() -> PreCallFailure {
-    PreCallFailure::Proxy(ProxyFailure {
+    PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
         message: "the router refused".to_owned(),
         error_type: "internal_server_error".to_owned(),
         param: None,
-        code: 500,
-    })
+        code: ExceptionCode::Status(500),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })))
 }
 
 pub(super) fn bytes_reply(bytes: &[u8]) -> ContainerProcessingReply {

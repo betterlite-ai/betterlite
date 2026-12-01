@@ -7,6 +7,7 @@ use betterlite_config::sections::fallback_errors::FallbackErrors;
 use betterlite_config::sections::pre_call::Settings as PreCallSection;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::model::ModelDefaults;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::{NullTracer, Tracer};
 use betterlite_models::decisions::Json;
@@ -16,7 +17,7 @@ use http::request::Parts;
 
 use super::standalone::{AllowAllBudgets, NoRouterSettings};
 use super::{PreCall as _, PreCallInput, PreCallSettings, PreCallStep};
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::{
     CompressionArming, GuardrailMerge, PreCallHooks, PreCallPorts, RequestPreparer,
@@ -107,12 +108,15 @@ fn behavior() -> Behavior {
 }
 
 fn boom() -> PreCallFailure {
-    PreCallFailure::Proxy(ProxyFailure {
+    PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
         message: String::from("boom"),
         error_type: String::from("internal_server_error"),
         param: None,
-        code: 500,
-    })
+        code: ExceptionCode::Status(500),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })))
 }
 
 fn data_from(source: &str) -> JsonMap {
@@ -361,12 +365,15 @@ async fn step_rejects_a_non_string_model_before_any_port() {
     assert_eq!(fake.events(), Vec::new());
     assert_eq!(
         error.failure,
-        PreCallFailure::Proxy(ProxyFailure {
+        PreCallFailure::Proxy(Box::new(ProxyException {
             message: String::from("'model' must be a string."),
             error_type: String::from("bad_request_error"),
             param: Some(String::from("model")),
-            code: 400,
-        })
+            code: String::from("400"),
+            headers: BTreeMap::new(),
+            openai_code: Some(String::from("400")),
+            provider_specific_fields: BTreeMap::new(),
+        }))
     );
     assert_eq!(error.data, expected);
 }

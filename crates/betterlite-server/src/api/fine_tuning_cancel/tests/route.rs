@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::to_bytes;
@@ -6,6 +7,7 @@ use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
@@ -15,7 +17,7 @@ use super::support::{
 };
 use crate::api::fine_tuning_cancel::ports::{CancelError, cancel_call};
 use crate::mcp::oauth_routes::body_failure;
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 
 const RAW_ID: &str = "ft_a";
@@ -302,12 +304,17 @@ async fn sdk_failures_keep_their_status(
 #[tokio::test]
 async fn pre_call_proxy_failure_maps_through_the_converter() {
     let sdk = cancelled();
-    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(ProxyFailure {
-        message: String::from("budget exceeded"),
-        error_type: String::from("budget_exceeded"),
-        param: None,
-        code: 429,
-    })));
+    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(Box::new(
+        ProxyException::new(ProxyExceptionInit {
+            message: String::from("budget exceeded"),
+            error_type: String::from("budget_exceeded"),
+            param: None,
+            code: ExceptionCode::Status(429),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        }),
+    ))));
     let hooks = Arc::new(Hooks::default());
     let fixture = state(
         Setup::new(Arc::clone(&sdk))
@@ -444,12 +451,17 @@ async fn a_body_reader_limit_keeps_its_own_envelope() {
 #[tokio::test]
 async fn a_python_none_param_name_is_dropped() {
     let sdk = cancelled();
-    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(ProxyFailure {
-        message: String::from("budget exceeded"),
-        error_type: String::from("budget_exceeded"),
-        param: Some(String::from("None")),
-        code: 429,
-    })));
+    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(Box::new(
+        ProxyException::new(ProxyExceptionInit {
+            message: String::from("budget exceeded"),
+            error_type: String::from("budget_exceeded"),
+            param: Some(String::from("None")),
+            code: ExceptionCode::Status(429),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        }),
+    ))));
     let fixture = state(Setup::new(Arc::clone(&sdk)).with_pre_call(pre_call));
     let reply = call(
         &fixture,

@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
 use super::support::{
     CREATE, Hooks, OPENAI_CONFIG, PreCallFake, Sdk, Setup, VERSION, assert_envelope, call, call_as,
@@ -9,7 +11,7 @@ use super::support::{
 };
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::fine_tuning_routes::{JOBS_PATH, V1_JOBS_PATH};
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 
 const REPLACEMENT: &[(&str, &str)] = &[
     ("model_id", "m9"),
@@ -140,12 +142,15 @@ async fn assert_pre_call_failures_are_reported() {
         "slow down",
     )
     .await;
-    let proxy = PreCallFailure::Proxy(ProxyFailure {
+    let proxy = PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
         message: String::from("the pre-call refused"),
         error_type: String::from("invalid_request_error"),
         param: Some(String::from("None")),
-        code: 400,
-    });
+        code: ExceptionCode::Status(400),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })));
     let proxy_hooks = assert_pre_call_failure(
         proxy,
         StatusCode::BAD_REQUEST,

@@ -9,6 +9,7 @@ mod standalone;
 pub mod step;
 mod tests;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use betterlite_config::sections::fallback_errors::FallbackErrors;
 use betterlite_config::sections::pre_call::Settings as PreCallSection;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -23,7 +25,7 @@ use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
 use http::request::Parts;
 
-use crate::pre_call::failure::{PreCallError, PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::PreCallPorts;
 use crate::pre_call::rewrites::CliOverrides;
@@ -69,12 +71,15 @@ pub struct PreCallStep<K: PreCallKey> {
 }
 
 fn internal(message: String) -> PreCallFailure {
-    PreCallFailure::Proxy(ProxyFailure {
+    PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
         message,
         error_type: ProxyErrorTypes::InternalServerError.to_string(),
         param: None,
-        code: 500,
-    })
+        code: ExceptionCode::Status(500),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })))
 }
 
 // a stage that fails mid-way reports the data as it stood when the stage was entered
