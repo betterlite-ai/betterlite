@@ -18,4 +18,7 @@ deviations:
   - what: betterlite mounts no /metrics route, so require_auth_for_metrics_endpoint changes no request outcome; the flag is loaded, carried through the B732 slot and read by public_route::requires_auth_despite_public.
     why: No metrics route exists yet in betterlite.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L191-L196
+  - what: A request whose only credential is the generateContent ?key is answered by the key lookup's missing-key rejection before this stage, so the query selection never authenticates a real request; LiteLLM authenticates the query key.
+    why: The key lookup (B003/B738) extracts only the six credential headers, and this stage runs after it because the stage order belongs to B052. get_api_key still selects the query key on generateContent routes, and a_query_only_generate_content_credential_fails_closed proves the stage refuses a query-only selection rather than recording a key the lookup never verified.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L801-L858
 kept_bugs: []
