@@ -125,6 +125,7 @@ fn chat_failure(error: OperationError) -> ChatFailure {
         | OperationError::UnsupportedOperation { provider, .. } => {
             ChatError::UnsupportedProvider { model: provider }
         }
+        OperationError::UnknownProvider { provider } => ChatError::UnknownProvider { provider },
         OperationError::InvalidHeader { name, source } => ChatError::Http {
             source: TransportError::InvalidHeader { name, source },
         },

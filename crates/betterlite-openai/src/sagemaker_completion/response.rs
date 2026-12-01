@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -56,6 +57,7 @@ pub fn transform_response(
         },
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     })
 }
 

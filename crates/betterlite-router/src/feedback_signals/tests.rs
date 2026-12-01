@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use indexmap::IndexMap;
 use std::collections::BTreeSet;
 use std::iter::repeat_with;
 
@@ -62,9 +63,10 @@ fn call(name: &str, arguments: &str) -> ToolCall {
         id: String::new(),
         kind: "function".to_owned(),
         function: FunctionCall {
-            name: name.to_owned(),
+            name: Some(name.to_owned()),
             arguments: arguments.to_owned(),
         },
+        passthrough: IndexMap::new(),
     }
 }
 
