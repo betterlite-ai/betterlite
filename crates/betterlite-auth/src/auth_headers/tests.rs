@@ -424,6 +424,7 @@ fn langfuse_base64_colons_padding_and_invalid_utf8() {
         ("Basic Basic dXNlcjpwYXNz", "user"),
         (" dXNlcjpwYXNz ", "user"),
         ("\u{1c}dXNlcjpwYXNz\u{1f}", "user"),
+        ("\u{a0}dXNlcjpwYXNz", "user"),
         ("dXNlcjpwYXNzZA==", "user"),
         ("YQ==", "a"),
         ("YQ===", "a"),
@@ -431,6 +432,8 @@ fn langfuse_base64_colons_padding_and_invalid_utf8() {
         ("", ""),
         ("YTpiOmM=", "a"),
         ("YWJj", "abc"),
+        ("YWJjZGU=", "abcde"),
+        ("YWJjZGU==", "abcde"),
     ] {
         assert_eq!(
             langfuse_public_key(credential).unwrap(),
@@ -441,6 +444,10 @@ fn langfuse_base64_colons_padding_and_invalid_utf8() {
 
     assert!(matches!(
         langfuse_public_key("YQ"),
+        Err(CredentialError::Base64Padding)
+    ));
+    assert!(matches!(
+        langfuse_public_key("YWJjZGV"),
         Err(CredentialError::Base64Padding)
     ));
     let counted = langfuse_public_key("YWJjZ=").expect_err("a single trailing symbol is no quad");

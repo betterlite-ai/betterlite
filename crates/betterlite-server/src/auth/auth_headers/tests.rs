@@ -68,9 +68,10 @@ fn key_context(master_key: &SecretString, token_id: &str) -> AuthContext {
 fn request_to(
     state: &Arc<ServerState>,
     master_key: &SecretString,
+    route: &str,
     headers: &[(&str, &str)],
 ) -> Request<Body> {
-    let mut builder = Request::builder().method("POST").uri(MODEL_ROUTE);
+    let mut builder = Request::builder().method("POST").uri(route);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
@@ -86,9 +87,10 @@ fn accepts(
     config: &Config,
     context: &AuthContext,
     master_key: &SecretString,
+    route: &str,
     headers: &[(&str, &str)],
 ) -> bool {
-    let request = request_to(&state_for(config), master_key, headers);
+    let request = request_to(&state_for(config), master_key, route, headers);
     matches!(
         stage_input(&request, Some(context)),
         Ok(StageInput::Authenticated(_))
@@ -191,6 +193,7 @@ fn stage_is_registered() {
         &config,
         &master_context(&master_key),
         &master_key,
+        MODEL_ROUTE,
         &[
             (header::AUTHORIZATION.as_str(), "Bearer secret-master-key"),
             ("x-custom", "Bearer secret-master-key"),
@@ -208,6 +211,7 @@ fn the_selected_key_must_match_the_authenticated_identity() {
         &config,
         &key_context(&master_key, "key-a"),
         &master_key,
+        MODEL_ROUTE,
         &[(header::AUTHORIZATION.as_str(), "Bearer key-a"), custom],
     ));
     // a different virtual key in the custom header than the one looked up
@@ -215,6 +219,7 @@ fn the_selected_key_must_match_the_authenticated_identity() {
         &config,
         &key_context(&master_key, "key-a"),
         &master_key,
+        MODEL_ROUTE,
         &[
             (header::AUTHORIZATION.as_str(), "Bearer key-a"),
             ("x-custom", "Bearer key-b")
@@ -227,6 +232,7 @@ fn the_selected_key_must_match_the_authenticated_identity() {
         &plain,
         &key_context(&master_key, &hashed),
         &master_key,
+        MODEL_ROUTE,
         &[(header::AUTHORIZATION.as_str(), "Bearer sk-abc")],
     ));
     // the first value of a repeated header is the one both extractors read
@@ -234,11 +240,47 @@ fn the_selected_key_must_match_the_authenticated_identity() {
         &plain,
         &master_context(&master_key),
         &master_key,
+        MODEL_ROUTE,
         &[
             (header::AUTHORIZATION.as_str(), "Bearer secret-master-key"),
             (header::AUTHORIZATION.as_str(), "Bearer other-key"),
         ],
     ));
+}
+
+#[test]
+fn the_generate_content_query_key_is_the_selected_credential() {
+    let config = config("general_settings:\n  master_key: secret-master-key\n");
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    assert!(accepts(
+        &config,
+        &master_context(&master_key),
+        &master_key,
+        "/v1beta/models/gemini-pro:generateContent?key=secret-master-key",
+        &[],
+    ));
+}
+
+// the master stage forwards the lookup's authenticated input, and the header stage accepts only that input
+#[test]
+fn only_the_stages_that_own_the_authenticated_input_accept_it() {
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    let authenticated = StageInput::Authenticated(Box::new(master_context(&master_key)));
+    let Ok(forwarded) = dispatch(AuthBackend::MasterKey, &authenticated, &master_key) else {
+        panic!("the master key stage forwards the authenticated lookup");
+    };
+    assert_eq!(forwarded.principal.subject, "master_key");
+    let Ok(with_headers) = dispatch(AuthBackend::AuthHeaders, &authenticated, &master_key) else {
+        panic!("the auth headers stage accepts the authenticated lookup");
+    };
+    assert_eq!(with_headers.principal.subject, "master_key");
+    let Err(_rejected) = dispatch(AuthBackend::JwtKeys, &authenticated, &master_key) else {
+        panic!("an unrelated stage must not accept the authenticated input");
+    };
+    let presented = StageInput::MasterKey(Some(master_key.clone()));
+    let Err(_foreign) = dispatch(AuthBackend::AuthHeaders, &presented, &master_key) else {
+        panic!("the auth headers stage must not accept the master key input");
+    };
 }
 
 #[test]
@@ -251,6 +293,7 @@ fn a_disabled_pass_through_endpoint_accepts_any_credential() {
         &config,
         &key_context(&master_key, "key-a"),
         &master_key,
+        MODEL_ROUTE,
         &[(header::AUTHORIZATION.as_str(), "Bearer key-b")],
     ));
 }

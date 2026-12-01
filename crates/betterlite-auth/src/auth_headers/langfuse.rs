@@ -42,17 +42,16 @@ fn decode_python_base64(raw: &[u8]) -> Result<Vec<u8>, CredentialError> {
             .count()
     });
     let mut symbols: Vec<u8> = raw.iter().copied().filter(is_symbol).collect();
-    match symbols.len() & 3_usize {
-        0_usize => {}
-        2_usize if trailing_padding < 2_usize => return Err(CredentialError::Base64Padding),
-        3_usize if trailing_padding < 1_usize => return Err(CredentialError::Base64Padding),
-        1_usize => return Err(CredentialError::Base64Count(symbols.len())),
-        2_usize | 3_usize => {}
-        _ => {}
+    let remainder = symbols.len() & 3_usize;
+    if remainder == 1_usize {
+        return Err(CredentialError::Base64Count(symbols.len()));
     }
-    while !symbols.len().is_multiple_of(4_usize) {
-        symbols.push(b'=');
+    let short_padding = (remainder == 2_usize && trailing_padding < 2_usize)
+        || (remainder == 3_usize && trailing_padding < 1_usize);
+    if short_padding {
+        return Err(CredentialError::Base64Padding);
     }
+    symbols.resize(symbols.len().next_multiple_of(4_usize), b'=');
     BASE64
         .decode(&symbols)
         .map_err(|_error| CredentialError::Base64Padding)
@@ -60,8 +59,5 @@ fn decode_python_base64(raw: &[u8]) -> Result<Vec<u8>, CredentialError> {
 
 // str.strip() and str.isspace() also count U+001C to U+001F, which char::is_whitespace leaves out
 const fn is_strip_whitespace(letter: char) -> bool {
-    match letter {
-        '\u{1c}'..='\u{1f}' => true,
-        _ => letter.is_whitespace(),
-    }
+    letter.is_whitespace() || matches!(letter, '\u{1c}'..='\u{1f}')
 }
