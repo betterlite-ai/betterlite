@@ -6,7 +6,6 @@ pub mod validate;
 
 mod calls;
 mod enrich;
-#[cfg(test)]
 mod tests;
 
 use axum::Json;

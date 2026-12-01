@@ -1,4 +1,3 @@
-use betterlite_openai::openai_base_config::Object;
 use betterlite_policy::competitor_enrich::prompts::read_prompt;
 use betterlite_policy::template_catalog::{TemplateRecord, find_local_template};
 
@@ -7,8 +6,7 @@ use super::request::EnrichTemplateRequest;
 
 pub struct ValidatedEnrichment {
     pub definitions: Vec<TemplateRecord>,
-    pub parameter: String,
-    pub prompt: String,
+    pub discovery_prompt: String,
     pub brand_name: String,
 }
 
@@ -33,21 +31,20 @@ pub fn validate_enrichment_request(
         return Err(EnrichError::TooManyCompetitors { maximum });
     }
     let (parameter, prompt) = read_prompt(enrichment).map_err(EnrichError::Enrichment)?;
-    let brand_name = brand_name(&request.parameters, &parameter)
+    // LiteLLM keeps the parameter value only when Python reads it as truthy; a non-string names the field instead
+    let brand_name = request
+        .parameters
+        .get(parameter.as_str())
+        .and_then(TemplateRecord::as_str)
+        .filter(|text| !text.is_empty())
         .ok_or_else(|| EnrichError::missing_parameter(&parameter))?;
+    let discovery_prompt = prompt.replace(&format!("{{{{{parameter}}}}}"), brand_name);
     let definitions = definitions(&template)?;
     Ok(ValidatedEnrichment {
         definitions,
-        parameter,
-        prompt,
-        brand_name,
+        discovery_prompt,
+        brand_name: brand_name.to_owned(),
     })
-}
-
-// LiteLLM keeps the parameter value only when Python reads it as truthy; a non-string names the field instead
-fn brand_name(parameters: &Object, parameter: &str) -> Option<String> {
-    let text = parameters.get(parameter)?.as_str()?;
-    (!text.is_empty()).then(|| text.to_owned())
 }
 
 pub(super) fn definitions(template: &TemplateRecord) -> Result<Vec<TemplateRecord>, EnrichError> {

@@ -1,6 +1,5 @@
-use betterlite_policy::competitor_enrich::builders::build_competitor_guardrail_definitions;
-use betterlite_policy::competitor_enrich::constants::DEFAULT_COMPETITOR_DISCOVERY_MODEL;
-use betterlite_policy::competitor_enrich::prompts::build_discovery_prompt;
+use betterlite_policy::competitor_enrich::builders::build_guardrail_definitions;
+use betterlite_policy::competitor_enrich::constants::DEFAULT_DISCOVERY_MODEL;
 use betterlite_policy::template_catalog::TemplateRecord;
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -33,21 +32,22 @@ where
     let model = request
         .model
         .clone()
-        .unwrap_or_else(|| DEFAULT_COMPETITOR_DISCOVERY_MODEL.to_owned());
+        .unwrap_or_else(|| DEFAULT_DISCOVERY_MODEL.to_owned());
     let competitors = match &request.competitors {
         Some(competitors) if !competitors.is_empty() => competitors.clone(),
         _ => {
-            let prompt = build_discovery_prompt(
-                &validated.prompt,
-                &validated.parameter,
-                &validated.brand_name,
-            );
-            calls::discover(&state.client, &prompt, &model, state.settings).await
+            calls::discover(
+                &state.client,
+                &validated.discovery_prompt,
+                &model,
+                state.settings,
+            )
+            .await
         }
     };
     let competitor_variations =
         calls::generate_variations(&state.client, &competitors, &model, state.settings).await;
-    let guardrail_definitions = build_competitor_guardrail_definitions(
+    let guardrail_definitions = build_guardrail_definitions(
         &validated.definitions,
         &competitors,
         &validated.brand_name,

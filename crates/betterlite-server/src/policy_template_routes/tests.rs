@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -35,18 +35,6 @@ struct FakeClient {
     delay: Option<Duration>,
 }
 
-impl Default for FakeClient {
-    fn default() -> Self {
-        Self {
-            discovery: Ok(String::new()),
-            variations: Ok(String::new()),
-            deltas: Vec::new(),
-            stream_error: None,
-            delay: None,
-        }
-    }
-}
-
 impl CompetitorModelClient for FakeClient {
     fn complete(
         &self,
@@ -54,12 +42,12 @@ impl CompetitorModelClient for FakeClient {
         prompt: &str,
         _temperature: f64,
     ) -> impl Future<Output = Result<String, ModelClientError>> + Send {
-        let result = if prompt.starts_with("For each company/brand name below") {
+        let reply = if prompt.starts_with("For each company/brand name below") {
             self.variations.clone()
         } else {
             self.discovery.clone()
         };
-        async move { result }
+        ready(reply)
     }
 
     fn stream_text(
@@ -79,15 +67,22 @@ impl CompetitorModelClient for FakeClient {
         async move {
             match failure {
                 Some(error) => Err(error),
-                None => Ok(async_stream::stream! {
-                    if let Some(delay) = delay {
-                        tokio::time::sleep(delay).await;
-                    }
-                    for delta in deltas {
-                        yield delta;
-                    }
-                }),
+                None => Ok(delta_stream(deltas, delay)),
             }
+        }
+    }
+}
+
+fn delta_stream(
+    deltas: Vec<Result<String, ModelClientError>>,
+    delay: Option<Duration>,
+) -> impl Stream<Item = Result<String, ModelClientError>> + Send {
+    async_stream::stream! {
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+        for delta in deltas {
+            yield delta;
         }
     }
 }
@@ -190,26 +185,27 @@ fn decode_accepts_the_declared_fields_and_ignores_unknown_keys() {
     assert_eq!(request.instruction.as_deref(), Some("add"));
 }
 
-#[test]
-fn decode_rejects_malformed_json_with_the_shared_422() {
-    for raw in [&b""[..], &br#"{"template_id": "#[..], &b"null"[..]] {
-        let error = decode_enrich_request(raw, 100).unwrap_err();
-        assert_eq!(
-            error.into_response().status(),
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-    }
+#[rstest]
+#[case::empty(&b""[..])]
+#[case::truncated(&br#"{"template_id": "#[..])]
+#[case::null(&b"null"[..])]
+fn decode_rejects_malformed_json_with_the_shared_422(#[case] raw: &[u8]) {
+    let error = decode_enrich_request(raw, 100).unwrap_err();
+    assert_eq!(
+        error.into_response().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }
 
-#[test]
-fn decode_rejects_a_missing_template_id_or_parameters() {
-    for raw in [&br#"{"parameters":{}}"#[..], &br#"{"template_id":"x"}"#[..]] {
-        let error = decode_enrich_request(raw, 100).unwrap_err();
-        assert_eq!(
-            error.into_response().status(),
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-    }
+#[rstest]
+#[case::missing_template_id(&br#"{"parameters":{}}"#[..])]
+#[case::missing_parameters(&br#"{"template_id":"x"}"#[..])]
+fn decode_rejects_a_missing_template_id_or_parameters(#[case] raw: &[u8]) {
+    let error = decode_enrich_request(raw, 100).unwrap_err();
+    assert_eq!(
+        error.into_response().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }
 
 #[test]
@@ -290,27 +286,24 @@ fn validate_accepts_exactly_the_maximum_competitors() {
     assert_eq!(validated.brand_name, "Acme");
 }
 
-#[test]
-fn validate_requires_a_truthy_brand_parameter() {
-    for parameters in [
-        r#"{}"#,
-        r#"{"brand_name":null}"#,
-        r#"{"brand_name":false}"#,
-        r#"{"brand_name":0}"#,
-        r#"{"brand_name":""}"#,
-        r#"{"brand_name":[]}"#,
-        r#"{"brand_name":{}}"#,
-        r#"{"brand_name":5}"#,
-    ] {
-        let request = request_for("aviation-operations-security", parameters);
-        let error = validate_enrichment_request(&request, 100).unwrap_err();
-        assert!(
-            matches!(error, EnrichError::MissingParameter { .. }),
-            "{parameters}"
-        );
-        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(error.to_string(), "Parameter 'brand_name' is required");
-    }
+#[rstest]
+#[case::absent(r#"{}"#)]
+#[case::null(r#"{"brand_name":null}"#)]
+#[case::false_value(r#"{"brand_name":false}"#)]
+#[case::zero(r#"{"brand_name":0}"#)]
+#[case::empty_string(r#"{"brand_name":""}"#)]
+#[case::empty_list(r#"{"brand_name":[]}"#)]
+#[case::empty_object(r#"{"brand_name":{}}"#)]
+#[case::number(r#"{"brand_name":5}"#)]
+fn validate_requires_a_truthy_brand_parameter(#[case] parameters: &str) {
+    let request = request_for("aviation-operations-security", parameters);
+    let error = validate_enrichment_request(&request, 100).unwrap_err();
+    assert!(
+        matches!(error, EnrichError::MissingParameter { .. }),
+        "{parameters}"
+    );
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error.to_string(), "Parameter 'brand_name' is required");
 }
 
 #[test]
@@ -318,8 +311,8 @@ fn validate_accepts_a_brand_name_and_returns_the_template_parts() {
     let request = request_for("aviation-operations-security", r#"{"brand_name":"Acme"}"#);
     let validated = validate_enrichment_request(&request, 100).unwrap();
     assert_eq!(validated.brand_name, "Acme");
-    assert_eq!(validated.parameter, "brand_name");
-    assert!(validated.prompt.contains("{{brand_name}}"));
+    assert!(validated.discovery_prompt.contains("competitors of Acme"));
+    assert!(!validated.discovery_prompt.contains("{{brand_name}}"));
     assert!(!validated.definitions.is_empty());
 }
 
@@ -360,8 +353,11 @@ fn internal_enrich_errors_answer_with_the_shared_internal_body() {
 #[tokio::test]
 async fn enrich_returns_the_three_keys_for_given_competitors() {
     let fake = FakeClient {
+        discovery: Ok(String::new()),
         variations: Ok(String::from("Acme: Akme\nGlobex: Gex")),
-        ..FakeClient::default()
+        deltas: Vec::new(),
+        stream_error: None,
+        delay: None,
     };
     let body = body_for(
         "aviation-operations-security",
@@ -398,36 +394,44 @@ async fn enrich_returns_the_three_keys_for_given_competitors() {
     );
 }
 
+#[rstest]
+#[case::absent(None)]
+#[case::empty(Some(Vec::new()))]
 #[tokio::test]
-async fn enrich_discovers_competitors_when_the_list_is_absent_or_empty() {
-    for competitors in [None, Some(Vec::new())] {
-        let fake = FakeClient {
-            discovery: Ok(String::from("Acme\n1. Globex\nX\n\n")),
-            variations: Ok(String::from("Acme: Akme\n1. Globex: Globex")),
-            ..FakeClient::default()
-        };
-        let body = body_for(
-            "competitor-mention-detection",
-            json!({"brand_name": "Acme"}),
-            competitors,
-            None,
-        );
-        let (status, text) = post(fake, ENRICH_PATH, body).await;
-        assert_eq!(status, StatusCode::OK);
-        let body = parsed(&text);
-        assert_eq!(body["competitors"], json!(["Acme", "1. Globex"]));
-        assert_eq!(
-            body["competitor_variations"],
-            json!({"Acme": ["Akme"], "1. Globex": ["Globex"]})
-        );
-    }
+async fn enrich_discovers_competitors_when_the_list_is_absent_or_empty(
+    #[case] competitors: Option<Vec<String>>,
+) {
+    let fake = FakeClient {
+        discovery: Ok(String::from("Acme\n1. Globex\nX\n\n")),
+        variations: Ok(String::from("Acme: Akme\n1. Globex: Globex")),
+        deltas: Vec::new(),
+        stream_error: None,
+        delay: None,
+    };
+    let body = body_for(
+        "competitor-mention-detection",
+        json!({"brand_name": "Acme"}),
+        competitors,
+        None,
+    );
+    let (status, text) = post(fake, ENRICH_PATH, body).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = parsed(&text);
+    assert_eq!(body["competitors"], json!(["Acme", "1. Globex"]));
+    assert_eq!(
+        body["competitor_variations"],
+        json!({"Acme": ["Akme"], "1. Globex": ["Globex"]})
+    );
 }
 
 #[tokio::test]
 async fn enrich_caps_discovered_names_at_the_maximum() {
     let fake = FakeClient {
         discovery: Ok(String::from("Acme\nGlobex\nInitech")),
-        ..FakeClient::default()
+        variations: Ok(String::new()),
+        deltas: Vec::new(),
+        stream_error: None,
+        delay: None,
     };
     let payload = body_for(
         "competitor-mention-detection",
@@ -451,7 +455,9 @@ async fn enrich_swallows_a_discovery_error_into_an_empty_list() {
     let fake = FakeClient {
         discovery: Err(ModelClientError::new("LLM router not initialized")),
         variations: Err(ModelClientError::new("unused")),
-        ..FakeClient::default()
+        deltas: Vec::new(),
+        stream_error: None,
+        delay: None,
     };
     let body = body_for(
         "aviation-operations-security",
@@ -474,8 +480,11 @@ async fn enrich_swallows_a_discovery_error_into_an_empty_list() {
 #[tokio::test]
 async fn enrich_swallows_a_variation_error_into_an_empty_map() {
     let fake = FakeClient {
+        discovery: Ok(String::new()),
         variations: Err(ModelClientError::new("variations broke")),
-        ..FakeClient::default()
+        deltas: Vec::new(),
+        stream_error: None,
+        delay: None,
     };
     let body = body_for(
         "aviation-operations-security",
@@ -499,7 +508,9 @@ async fn stream_emits_given_competitors_without_a_model_when_no_instruction() {
     let fake = FakeClient {
         discovery: Err(ModelClientError::new("discovery must not run")),
         variations: Ok(String::from("Acme: Akme")),
-        ..FakeClient::default()
+        deltas: Vec::new(),
+        stream_error: None,
+        delay: None,
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -533,9 +544,11 @@ async fn stream_emits_given_competitors_without_a_model_when_no_instruction() {
 #[tokio::test]
 async fn stream_streams_new_refinement_names_in_arrival_order() {
     let fake = FakeClient {
+        discovery: Ok(String::new()),
         variations: Ok(String::from("Acme: Akme\nGlobex: Gex\nInitech: Init")),
         deltas: vec![Ok(String::from("Globex\n")), Ok(String::from("Inite"))],
-        ..FakeClient::default()
+        stream_error: None,
+        delay: None,
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -561,9 +574,10 @@ async fn stream_streams_new_refinement_names_in_arrival_order() {
 async fn stream_discovers_names_when_no_competitors_are_given() {
     let fake = FakeClient {
         discovery: Err(ModelClientError::new("discovery must not run")),
-        variations: Ok(String::from("Umbrella: Umbrela\nWayne: Wane")),
+        variations: Ok(String::from("Umbrella: Brolly\nWayne: Wane")),
         deltas: vec![Ok(String::from("Umbrella\n")), Ok(String::from("Wayne"))],
-        ..FakeClient::default()
+        stream_error: None,
+        delay: None,
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -585,8 +599,11 @@ async fn stream_discovers_names_when_no_competitors_are_given() {
 #[tokio::test]
 async fn stream_emits_an_error_event_without_done_on_a_streaming_failure() {
     let fake = FakeClient {
+        discovery: Ok(String::new()),
+        variations: Ok(String::new()),
+        deltas: Vec::new(),
         stream_error: Some(ModelClientError::new("LLM router not initialized")),
-        ..FakeClient::default()
+        delay: None,
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -604,8 +621,11 @@ async fn stream_emits_an_error_event_without_done_on_a_streaming_failure() {
 #[tokio::test]
 async fn stream_emits_an_error_event_without_done_on_a_refinement_failure() {
     let fake = FakeClient {
+        discovery: Ok(String::new()),
+        variations: Ok(String::new()),
+        deltas: Vec::new(),
         stream_error: Some(ModelClientError::new("refinement broke")),
-        ..FakeClient::default()
+        delay: None,
     };
     let body = body_for(
         "competitor-mention-detection",
@@ -623,9 +643,11 @@ async fn stream_emits_an_error_event_without_done_on_a_refinement_failure() {
 #[tokio::test]
 async fn stream_dedupes_and_caps_names() {
     let fake = FakeClient {
+        discovery: Ok(String::new()),
         variations: Ok(String::from("Acme: Akme\nGlobex: Gex")),
         deltas: vec![Ok(String::from("acme\nGlobex\nInitech\n"))],
-        ..FakeClient::default()
+        stream_error: None,
+        delay: None,
     };
     let request = Request::post(STREAM_PATH)
         .header(header::CONTENT_TYPE, "application/json")
@@ -651,10 +673,11 @@ async fn stream_dedupes_and_caps_names() {
 #[tokio::test(start_paused = true)]
 async fn stream_sends_the_event_stream_headers_and_keepalive_pings() {
     let fake = FakeClient {
+        discovery: Ok(String::new()),
         variations: Ok(String::new()),
         deltas: vec![Ok(String::from("Acme\n"))],
+        stream_error: None,
         delay: Some(Duration::from_millis(60)),
-        ..FakeClient::default()
     };
     let request = Request::post(STREAM_PATH)
         .header(header::CONTENT_TYPE, "application/json")
