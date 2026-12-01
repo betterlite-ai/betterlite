@@ -30,8 +30,8 @@ use crate::managed_admission::error::AdmissionError;
 use crate::trusted_network::cidr::CidrRanges;
 
 use self::support::{
-    DummyRedis, Fixture, RedisSource, World, json_object, key, managed_policy, no_db_exception,
-    resolver,
+    DummyRedis, Fixture, RedisSource, World, body_request, json_object, key, managed_policy,
+    no_db_exception, resolver,
 };
 
 mod support;
@@ -244,15 +244,10 @@ fn managed_input_precedence() {
     let body = json_object(r#"{"model":"body-model"}"#);
     let query = json_object(r#"{"model":"query-model"}"#);
     let resolve = resolver(&world);
-    let request = AuthorizedBody {
-        route: "/v1/chat/completions",
-        body: &body,
-        cli_model: Some("cli-model"),
-        path_model: Some("path-model"),
-        path_model_name: Some("name-model"),
-        query: &query,
-        resolve_model: &resolve,
-    };
+    let mut request = body_request(&body, &query, &resolve);
+    request.cli_model = Some("cli-model");
+    request.path_model = Some("path-model");
+    request.path_model_name = Some("name-model");
     let authorized = authorized_body(&request, true)
         .expect("the managed body builds")
         .expect("a managed caller has an authorized body");
@@ -266,15 +261,9 @@ fn managed_input_precedence() {
         Some(&Json::Text(String::from("precedence-model")))
     );
 
-    let empty_path = AuthorizedBody {
-        route: "/v1/chat/completions",
-        body: &body,
-        cli_model: None,
-        path_model: Some(""),
-        path_model_name: Some("name-model"),
-        query: &query,
-        resolve_model: &resolve,
-    };
+    let mut empty_path = body_request(&body, &query, &resolve);
+    empty_path.path_model = Some("");
+    empty_path.path_model_name = Some("name-model");
     authorized_body(&empty_path, true)
         .expect("the name fallback builds")
         .expect("a managed caller has an authorized body");

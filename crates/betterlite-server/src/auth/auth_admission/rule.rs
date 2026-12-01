@@ -1,8 +1,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use betterlite_auth::agent_policy::inference::InferenceModelKind;
-use betterlite_auth::auth_admission::input::CentralChecksGate;
+use betterlite_auth::auth_admission::input::{CentralChecksGate, SharedModelResolver};
 use betterlite_auth::auth_admission::ports::ManagedAdmission;
 use betterlite_auth::central_auth_checks::input::EndUserIdResolution;
 use betterlite_auth::key_context::model_access::ModelNameRules;
@@ -15,11 +14,6 @@ use secrecy::SecretString;
 use crate::auth::auth_identity::AuthContext;
 use crate::state::ServerState;
 
-// the model resolver betterlite-core hands in at the call site, held by the rule the composition inserts
-pub type AdmissionResolver = dyn Fn(Option<&str>, Option<&str>, Option<&str>, InferenceModelKind) -> Option<String>
-    + Send
-    + Sync;
-
 // What the composition resolved for the admission order; B052 inserts it, and without one the stage is inert.
 pub struct AuthAdmissionRule {
     pub auth: UserAPIKeyAuth,
@@ -30,7 +24,7 @@ pub struct AuthAdmissionRule {
     pub cli_model: Option<String>,
     pub registry: Arc<PassThroughRegistry>,
     pub names: Arc<dyn ModelNameRules>,
-    pub resolve_model: Arc<AdmissionResolver>,
+    pub resolve_model: Arc<SharedModelResolver<'static>>,
     pub managed: Arc<dyn ManagedAdmission>,
     pub checks: Arc<dyn CentralChecksGate>,
     pub end_users: Arc<dyn EndUserIdResolution>,

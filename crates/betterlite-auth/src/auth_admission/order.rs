@@ -1,3 +1,5 @@
+use betterlite_models::model_registration::JsonObject;
+
 use crate::agent_policy::invocation::invocation_target;
 use crate::auth_end_users::defaults::key_end_user_budget_id;
 use crate::auth_errors::conversion::AuthFailure;
@@ -61,6 +63,18 @@ where
 {
     admit_actor(&mut *input.token, deps.managed).await?;
     managed_route_gate(input.route, input.method, &*input.token)?;
+    let authorized = prepare_managed(input, deps).await?;
+    run_checks(input, deps, authorized).await
+}
+
+// The managed branch: the authorized body is built and its invocation prepared before any check reads it.
+async fn prepare_managed<Ports>(
+    input: &mut AuthorizeInput<'_>,
+    deps: &AdmissionDeps<'_, Ports>,
+) -> Result<Option<JsonObject>, AuthFailure>
+where
+    Ports: AuthErrorPorts + ?Sized,
+{
     let managed = input.token.extra.managed_agent_policy.is_some();
     let authorized = authorized_body(
         &AuthorizedBody {
@@ -84,6 +98,18 @@ where
         )
         .await?;
     }
+    Ok(authorized)
+}
+
+// The common checks read the authorized body when one was built, and the original body otherwise.
+async fn run_checks<Ports>(
+    input: &mut AuthorizeInput<'_>,
+    deps: &AdmissionDeps<'_, Ports>,
+    authorized: Option<JsonObject>,
+) -> Result<(), AuthFailure>
+where
+    Ports: AuthErrorPorts + ?Sized,
+{
     if let Some(mut body) = authorized {
         let request = CommonChecksRun {
             token: &mut *input.token,

@@ -18,6 +18,10 @@ use crate::spend_counter_batch::scope::SpendCounterScope;
 use super::error::CentralChecksError;
 use super::fetch::CentralFetches;
 
+// A configured or request-derived boolean; the newtype keeps the bool count of its carriers within clippy's limit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CheckSwitch(pub bool);
+
 // get_end_user_object's inputs; the key's default budget id and end-user ceiling ride along
 #[derive(Clone, Copy, Debug)]
 pub struct EndUserFetch<'request> {
@@ -41,12 +45,12 @@ pub struct CentralChecksInput<'request> {
     pub query: &'request JsonObject,
     pub request_data: &'request mut JsonObject,
     pub token: &'request mut UserAPIKeyAuth,
-    pub force_virtual_key_checks: bool,
+    pub force_virtual_key_checks: CheckSwitch,
     pub settings: &'request Settings,
     pub database: bool,
-    pub custom_auth_configured: bool,
-    pub no_auth_dev_mode: bool,
-    pub additional_public_route: bool,
+    pub custom_auth_configured: CheckSwitch,
+    pub no_auth_dev_mode: CheckSwitch,
+    pub additional_public_route: CheckSwitch,
 }
 
 pub struct CommonChecksRequest<'request> {

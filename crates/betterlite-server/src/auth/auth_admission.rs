@@ -2,14 +2,16 @@ use std::sync::{Arc, PoisonError};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
-use betterlite_auth::agent_policy::inference::ModelResolver;
 use betterlite_auth::auth_admission::error::AdmissionFailure;
-use betterlite_auth::auth_admission::input::{AdmissionDeps, AdmissionOutcome, AuthorizeInput};
+use betterlite_auth::auth_admission::input::{
+    AdmissionDeps, AdmissionOutcome, AuthorizeInput, SharedModelResolver,
+};
 use betterlite_auth::auth_admission::order::authorize_request;
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::auth_errors::handler::{AuthErrorHandler, HandlerError};
 use betterlite_auth::auth_request_policy::ip::RequestProvenance;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_exception::ProxyException;
 
 use self::rule::{AuthAdmissionRule, AuthAdmissionStageInput};
@@ -68,9 +70,10 @@ pub(crate) async fn prefetched(
 
 // the whole admission order runs here, on the body this stage hands the checks and then forward
 pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), AdmissionFailure> {
-    let Some(rule) = stage.rule.as_deref() else {
+    let Some(rule_slot) = stage.rule.as_ref() else {
         return Ok(());
     };
+    let rule = Arc::clone(rule_slot);
     let slot = &rule.state.auth_errors;
     let (Some(routes), Some(redactor)) = (slot.routes.as_ref(), slot.redactor.as_ref()) else {
         return Ok(());
@@ -83,7 +86,7 @@ pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), 
         routes,
         redactor,
     };
-    let resolver: &ModelResolver<'_> = &*rule.resolve_model;
+    let resolver: &SharedModelResolver<'_> = &*rule.resolve_model;
     let deps = AdmissionDeps {
         registry: &rule.registry,
         names: &*rule.names,
@@ -94,34 +97,39 @@ pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), 
         handler: &handler,
     };
     let mut token = rule.auth.clone();
-    let outcome = authorize_request(
-        AuthorizeInput {
-            token: &mut token,
-            request_data: &mut stage.body,
-            route: &stage.route,
-            method: stage.method.as_deref(),
-            headers: &stage.headers,
-            query: &stage.query,
-            path_model: rule.path_model.as_deref(),
-            path_model_name: rule.path_model_name.as_deref(),
-            cli_model: rule.cli_model.as_deref(),
-            api_key: &rule.api_key,
-            force_virtual_key_checks: rule.force_virtual_key_checks,
-            provenance: RequestProvenance {
-                forwarded_for: stage.forwarded_for.as_deref(),
-                client_host: None,
-            },
-            scope_headers: Some(&stage.headers),
-        },
-        &deps,
-    )
-    .await?;
+    let outcome = authorize_request(authorize_input(&rule, stage, &mut token), &deps).await?;
     let applied = match outcome {
         AdmissionOutcome::Proceed => token,
         AdmissionOutcome::Recovered(identity) => identity,
     };
     *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(applied);
     Ok(())
+}
+
+// The request facts the admission order reads: the stage's body and route, and the rule's model names.
+fn authorize_input<'stage>(
+    rule: &'stage AuthAdmissionRule,
+    stage: &'stage mut AuthAdmissionStageInput,
+    token: &'stage mut UserAPIKeyAuth,
+) -> AuthorizeInput<'stage> {
+    AuthorizeInput {
+        token,
+        request_data: &mut stage.body,
+        route: &stage.route,
+        method: stage.method.as_deref(),
+        headers: &stage.headers,
+        query: &stage.query,
+        path_model: rule.path_model.as_deref(),
+        path_model_name: rule.path_model_name.as_deref(),
+        cli_model: rule.cli_model.as_deref(),
+        api_key: &rule.api_key,
+        force_virtual_key_checks: rule.force_virtual_key_checks,
+        provenance: RequestProvenance {
+            forwarded_for: stage.forwarded_for.as_deref(),
+            client_host: None,
+        },
+        scope_headers: Some(&stage.headers),
+    }
 }
 
 // A route or end-user failure stayed outside the protected block, so B757 already answered the ones inside it

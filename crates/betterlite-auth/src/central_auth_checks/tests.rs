@@ -12,12 +12,13 @@ use crate::budget_primitives::carried::carry_team_and_user;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::fetch::{SlotFailure, TeamSlotFailure};
+use super::input::CheckSwitch;
 use super::order::run_centralized_common_checks;
 
 mod support;
 
 use self::support::{
-    Fixture, PLAIN, TeamAnswer, World, cached_team, deps, key, missing_team, org_lookup,
+    Fixture, PLAIN, TeamAnswer, World, cached_team, deps, end_user, key, missing_team, org_lookup,
     org_lookup_with_store, organization, project, proxy, team, unavailable_team, user,
 };
 
@@ -109,7 +110,7 @@ async fn no_auth_dev_skip() {
     let world = Arc::new(World::default());
     let org = org_lookup(&world);
     let mut dev = Fixture::new(key(PLAIN));
-    dev.no_auth = true;
+    dev.no_auth = CheckSwitch(true);
     run_centralized_common_checks(&mut dev.input(), &deps(&world, &org))
         .await
         .expect("no-auth dev mode skips the checks");
@@ -127,14 +128,14 @@ async fn custom_common_off() {
     let world = Arc::new(World::default());
     let org = org_lookup(&world);
     let mut off = Fixture::new(key(PLAIN));
-    off.custom_auth = true;
+    off.custom_auth = CheckSwitch(true);
     run_centralized_common_checks(&mut off.input(), &deps(&world, &org))
         .await
         .expect("custom auth without the flag skips the checks");
     assert!(world.take().is_empty());
 
     let mut on = Fixture::new(key(PLAIN));
-    on.custom_auth = true;
+    on.custom_auth = CheckSwitch(true);
     on.settings.custom_auth_run_common_checks = true;
     run_centralized_common_checks(&mut on.input(), &deps(&world, &org))
         .await
@@ -147,9 +148,9 @@ async fn forced_checks_override_skips() {
     let world = Arc::new(World::default());
     let org = org_lookup(&world);
     let mut fixture = Fixture::new(key(PLAIN));
-    fixture.force = true;
-    fixture.no_auth = true;
-    fixture.custom_auth = true;
+    fixture.force = CheckSwitch(true);
+    fixture.no_auth = CheckSwitch(true);
+    fixture.custom_auth = CheckSwitch(true);
     fixture.route = "/health/liveness".to_owned();
     run_centralized_common_checks(&mut fixture.input(), &deps(&world, &org))
         .await
@@ -538,6 +539,33 @@ async fn project_context_copied() {
         .await
         .expect("an absent project leaves the token alone");
     assert_eq!(absent.token.view.project_alias.as_deref(), Some("keep"));
+}
+
+#[tokio::test]
+async fn fetched_rows_reach_common_checks() {
+    let world = Arc::new(World::default());
+    let org = org_lookup(&world);
+    world.set_end_user(end_user(
+        r#"{"user_id":"eu-1","blocked":false,"spend":1.5}"#,
+    ));
+    let spend = Decimal::new(125, 1);
+    world.set_global_spend(spend);
+    let mut fixture = Fixture::new(key(
+        r#"{"api_key":"sk-test","team_id":"team-1","user_id":"user-1","end_user_id":"eu-1"}"#,
+    ));
+    run_centralized_common_checks(&mut fixture.input(), &deps(&world, &org))
+        .await
+        .expect("the fetched end user and global spend reach the checks");
+    let events = world.take();
+    let common = events
+        .iter()
+        .find(|event| event.starts_with("common_checks:"))
+        .expect("the common checks ran");
+    assert!(common.contains("end_user_row=Some(\"eu-1\")"), "{common}");
+    assert!(
+        common.contains(&format!("global_spend=Some({spend:?})")),
+        "{common}"
+    );
 }
 
 #[tokio::test]

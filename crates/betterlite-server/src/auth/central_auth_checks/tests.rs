@@ -19,9 +19,9 @@ use betterlite_auth::budget_admission_handoff::overlay::KeyDefaultBudgetSource;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_auth::central_auth_checks::fetch::{CentralFetches, SlotFailure, TeamSlotFailure};
 use betterlite_auth::central_auth_checks::input::{
-    CentralPolicyChecks, CommonChecksRequest, CounterBatch, EndUserFetch, EndUserIdResolution,
-    PreAuthMetadata, ReservationRequest, SkipBudgetChecks, SkipRequest, TeamModelBudgetRequest,
-    UserFetch,
+    CentralPolicyChecks, CheckSwitch, CommonChecksRequest, CounterBatch, EndUserFetch,
+    EndUserIdResolution, PreAuthMetadata, ReservationRequest, SkipBudgetChecks, SkipRequest,
+    TeamModelBudgetRequest, UserFetch,
 };
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -38,7 +38,7 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::rule::{CentralAuthChecksRule, CentralSwitch};
+use super::rule::CentralAuthChecksRule;
 use super::stage_input;
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageInput, dispatch,
@@ -258,10 +258,10 @@ impl SkipBudgetChecks for Skip {
 fn rule(policy: Arc<Policy>) -> Arc<CentralAuthChecksRule> {
     Arc::new(CentralAuthChecksRule {
         auth: key(),
-        force_virtual_key_checks: CentralSwitch(false),
-        custom_auth_configured: CentralSwitch(false),
-        no_auth_dev_mode: CentralSwitch(false),
-        additional_public_route: CentralSwitch(false),
+        force_virtual_key_checks: CheckSwitch(false),
+        custom_auth_configured: CheckSwitch(false),
+        no_auth_dev_mode: CheckSwitch(false),
+        additional_public_route: CheckSwitch(false),
         fetches: Arc::new(NoFetches),
         end_users: Arc::new(EndUsers),
         org: Arc::new(OrgLookup {

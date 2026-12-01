@@ -1,13 +1,12 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use crate::agent_policy::inference::{
-    ManagedInferenceRequest, ModelResolver, managed_inference_request,
-};
+use crate::agent_policy::inference::{ManagedInferenceRequest, managed_inference_request};
 use crate::agent_policy::routes::managed_agent_route_allowed;
 use crate::auth_admission::error::{
     MANAGED_ROUTE_DENIED, MANAGED_ROUTE_DENIED_STATUS, http_failure,
 };
+use crate::auth_admission::input::SharedModelResolver;
 use crate::auth_admission::ports::ManagedAdmission;
 use crate::auth_errors::conversion::AuthFailure;
 use crate::resolved_key::auth::UserAPIKeyAuth;
@@ -55,7 +54,7 @@ pub struct AuthorizedBody<'request> {
     pub path_model: Option<&'request str>,
     pub path_model_name: Option<&'request str>,
     pub query: &'request JsonObject,
-    pub resolve_model: &'request ModelResolver<'request>,
+    pub resolve_model: &'request SharedModelResolver<'request>,
 }
 
 #[must_use]

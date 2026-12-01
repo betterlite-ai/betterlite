@@ -118,6 +118,19 @@ impl ModelNameRules for Names {
     }
 }
 
+struct RefusingNames;
+
+#[async_trait]
+impl ModelNameRules for RefusingNames {
+    async fn normalize(&self, _request_data: &mut JsonObject) -> Result<(), CatalogError> {
+        Err(CatalogError::InvalidDeployment)
+    }
+
+    async fn resolve_alias(&self, _request_data: &mut JsonObject) -> Result<(), CatalogError> {
+        Ok(())
+    }
+}
+
 struct Managed;
 
 #[async_trait]
@@ -150,6 +163,26 @@ impl EndUserIdResolution for EndUsers {
         _key_end_user_budget_id: Option<&str>,
     ) -> Result<Option<String>, CentralChecksError> {
         Ok(None)
+    }
+}
+
+struct RefusingEndUsers;
+
+#[async_trait]
+impl EndUserIdResolution for RefusingEndUsers {
+    fn raw_id(&self, _body: &JsonObject, _headers: &HeaderMap) -> Option<String> {
+        Some(String::from("ghost"))
+    }
+
+    async fn resolve(
+        &self,
+        _raw: Option<&str>,
+        _key_end_user_budget_id: Option<&str>,
+    ) -> Result<Option<String>, CentralChecksError> {
+        Err(CentralChecksError::http(
+            String::from("no such end user"),
+            400,
+        ))
     }
 }
 
@@ -196,6 +229,17 @@ fn resolve_model(
 }
 
 fn rule(state: Arc<ServerState>, gate: Arc<Gate>) -> Arc<AuthAdmissionRule> {
+    let names: Arc<dyn ModelNameRules> = Arc::new(Names);
+    let end_users: Arc<dyn EndUserIdResolution> = Arc::new(EndUsers);
+    build_rule(state, gate, names, end_users)
+}
+
+fn build_rule(
+    state: Arc<ServerState>,
+    gate: Arc<Gate>,
+    names: Arc<dyn ModelNameRules>,
+    end_users: Arc<dyn EndUserIdResolution>,
+) -> Arc<AuthAdmissionRule> {
     Arc::new(AuthAdmissionRule {
         auth: key(),
         api_key: SecretString::from("sk-test".to_owned()),
@@ -207,11 +251,11 @@ fn rule(state: Arc<ServerState>, gate: Arc<Gate>) -> Arc<AuthAdmissionRule> {
             root_path: String::new(),
             registrations: Vec::new(),
         }),
-        names: Arc::new(Names),
+        names,
         resolve_model: Arc::new(resolve_model),
         managed: Arc::new(Managed),
         checks: gate,
-        end_users: Arc::new(EndUsers),
+        end_users,
         state,
         applied: Mutex::new(None),
     })
@@ -293,6 +337,21 @@ fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
     request
 }
 
+// The router's answer for a rule built by a case, with whether the marking handler ran.
+async fn response_for(rule: Arc<AuthAdmissionRule>) -> (StatusCode, String, bool) {
+    let reached = Arc::new(AtomicBool::new(false));
+    let response = application(&config(), rule)
+        .oneshot(request_to(&reached))
+        .await
+        .expect("the request reaches the router");
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the response body is readable");
+    let text = String::from_utf8(body.to_vec()).expect("the response body is UTF-8");
+    (status, text, reached.load(Ordering::Acquire))
+}
+
 #[tokio::test]
 async fn failure_stops_downstream() {
     let reached = Arc::new(AtomicBool::new(false));
@@ -317,6 +376,36 @@ async fn failure_stops_downstream() {
     assert!(text.contains("\"type\":\"auth_error\""), "{text}");
     assert!(text.contains("\"code\":\"401\""), "{text}");
     assert!(!reached.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn model_rewrite_failure_answers_a_bare_500() {
+    let state = state_for(&config());
+    let rule = build_rule(
+        Arc::clone(&state),
+        Arc::new(Gate::passing()),
+        Arc::new(RefusingNames),
+        Arc::new(EndUsers),
+    );
+    let (status, text, reached) = response_for(rule).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(text, "Internal Server Error");
+    assert!(!reached);
+}
+
+#[tokio::test]
+async fn end_user_failure_answers_its_exception() {
+    let state = state_for(&config());
+    let rule = build_rule(
+        Arc::clone(&state),
+        Arc::new(Gate::passing()),
+        Arc::new(Names),
+        Arc::new(RefusingEndUsers),
+    );
+    let (status, text, reached) = response_for(rule).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(text.contains("no such end user"), "{text}");
+    assert!(!reached);
 }
 
 #[tokio::test]

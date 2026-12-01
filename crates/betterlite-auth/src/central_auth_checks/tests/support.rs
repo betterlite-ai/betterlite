@@ -31,9 +31,9 @@ use crate::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use super::super::error::CentralChecksError;
 use super::super::fetch::{CentralFetches, SlotFailure, TeamSlotFailure};
 use super::super::input::{
-    CentralChecksDeps, CentralChecksInput, CommonChecksRequest, CounterBatch, EndUserFetch,
-    EndUserIdResolution, PreAuthMetadata, ReservationRequest, SkipBudgetChecks, SkipRequest,
-    TeamModelBudgetRequest, UserFetch,
+    CentralChecksDeps, CentralChecksInput, CentralPolicyChecks, CheckSwitch, CommonChecksRequest,
+    CounterBatch, EndUserFetch, EndUserIdResolution, PreAuthMetadata, ReservationRequest,
+    SkipBudgetChecks, SkipRequest, TeamModelBudgetRequest, UserFetch,
 };
 
 static OUTAGE: AllowRequestsOnOutage = AllowRequestsOnOutage::Boolean(false);
@@ -129,6 +129,17 @@ impl World {
         *self.project.lock().unwrap_or_else(PoisonError::into_inner) = Some(project);
     }
 
+    pub(super) fn set_end_user(&self, end_user: LiteLLMEndUserTable) {
+        *self.end_user.lock().unwrap_or_else(PoisonError::into_inner) = Some(end_user);
+    }
+
+    pub(super) fn set_global_spend(&self, spend: Decimal) {
+        *self
+            .global_spend
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(spend);
+    }
+
     pub(super) fn set_budget(&self, budget: LiteLLMBudgetTable) {
         *self.budget.lock().unwrap_or_else(PoisonError::into_inner) = Some(budget);
     }
@@ -183,15 +194,21 @@ impl World {
         }
     }
 
-    fn cached<T: Clone>(&self, slot: &Mutex<Option<T>>) -> Option<T> {
+    fn cached<T>(&self, slot: &Mutex<Option<T>>) -> Option<T>
+    where
+        T: Clone,
+    {
         slot.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    async fn slot<T: Clone>(
+    async fn slot<T>(
         &self,
         label: &'static str,
         slot: &Mutex<Option<T>>,
-    ) -> Result<Option<T>, SlotFailure> {
+    ) -> Result<Option<T>, SlotFailure>
+    where
+        T: Clone,
+    {
         self.wait().await;
         self.raised(label)?;
         Ok(self.cached(slot))
@@ -270,7 +287,7 @@ impl CentralPolicyChecks for World {
         request: CommonChecksRequest<'_>,
     ) -> Result<UserAPIKeyAuth, CentralChecksError> {
         self.record(format!(
-            "common_checks:team={}:team_blocked={}:user={}:user_id={:?}:user_role={:?}:user_spend={:?}:project={}:end_user={}:skip={}:tags={}",
+            "common_checks:team={}:team_blocked={}:user={}:user_id={:?}:user_role={:?}:user_spend={:?}:project={}:end_user={}:end_user_row={:?}:global_spend={:?}:skip={}:tags={}",
             request.team.is_some(),
             request.team.is_some_and(|team| team.fields.base.blocked),
             request.user.is_some(),
@@ -279,6 +296,8 @@ impl CentralPolicyChecks for World {
             request.user.map(|user| user.spend),
             request.project.is_some(),
             request.end_user.is_some(),
+            request.end_user.map(|end_user| end_user.user_id.clone()),
+            request.global_spend,
             request.skip_budget_checks,
             request.body.contains_key("client_tags"),
         ));
@@ -458,6 +477,10 @@ pub(super) fn user(text: &str) -> LiteLLMUserTable {
     serde_json::from_str(text).expect("the user fixture decodes")
 }
 
+pub(super) fn end_user(text: &str) -> LiteLLMEndUserTable {
+    serde_json::from_str(text).expect("the end-user fixture decodes")
+}
+
 pub(super) fn cached_team(text: &str) -> LiteLLMTeamTableCachedObj {
     serde_json::from_str(text).expect("the cached team fixture decodes")
 }
@@ -507,11 +530,11 @@ pub(super) struct Fixture {
     query: JsonObject,
     pub(super) settings: CentralSettings,
     pub(super) route: String,
-    pub(super) force: bool,
+    pub(super) force: CheckSwitch,
     pub(super) database: bool,
-    pub(super) custom_auth: bool,
-    pub(super) no_auth: bool,
-    pub(super) additional_public: bool,
+    pub(super) custom_auth: CheckSwitch,
+    pub(super) no_auth: CheckSwitch,
+    pub(super) additional_public: CheckSwitch,
 }
 
 impl Fixture {
@@ -523,11 +546,11 @@ impl Fixture {
             query: JsonObject::new(),
             settings: CentralSettings::default(),
             route: "/v1/chat/completions".to_owned(),
-            force: false,
+            force: CheckSwitch(false),
             database: true,
-            custom_auth: false,
-            no_auth: false,
-            additional_public: false,
+            custom_auth: CheckSwitch(false),
+            no_auth: CheckSwitch(false),
+            additional_public: CheckSwitch(false),
         }
     }
 

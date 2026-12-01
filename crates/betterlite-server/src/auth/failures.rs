@@ -102,10 +102,14 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::CentralAuthChecks(exception)
         | StageFailure::KeyContext(exception)
         | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
-        StageFailure::Unhandled => {
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
-        }
+        StageFailure::Unhandled => internal_error(),
     }
+}
+
+// A failure no client may see: the same bare 500 LiteLLM's uncaught error handler answers.
+fn internal_error() -> Response {
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    (status, "Internal Server Error").into_response()
 }
 
 // the request model stages share one failure: the caller is known but the request names no model

@@ -40,7 +40,7 @@ impl FetchFailure for SlotFailure {
 }
 
 // The team slot keeps the lookup's own error, because _token_can_vouch_for_team reads its variant.
-#[derive(Clone, Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum TeamSlotFailure {
     #[error("{0}")]
     Lookup(Box<TeamLookupError>),
@@ -94,10 +94,6 @@ pub async fn gather(
     end_user_id: Option<&str>,
     outage: &AllowRequestsOnOutage,
 ) -> Result<Fetched, CentralChecksError> {
-    let key_budget_id = key_end_user_budget_id(Some(&token.view.token.metadata)).map(str::to_owned);
-    let user_id = token.view.token.user_id.as_deref();
-    let project_id = token.view.token.project_id.as_deref();
-    let end_user = end_user_id.filter(|id| !id.is_empty());
     let hashed = token
         .view
         .token
@@ -106,48 +102,10 @@ pub async fn gather(
         .map_or_else(String::new, |secret| secret.expose_secret().to_owned());
     let (team_result, user_result, project_result, end_user_result, global_spend_result) = join5(
         team_slot(fetches, token),
-        async {
-            match user_id {
-                Some(id) => safe_fetch(
-                    "user",
-                    fetches.user(UserFetch {
-                        user_id: id,
-                        upsert: false,
-                    }),
-                )
-                .await
-                .map(Option::flatten),
-                None => Ok(None),
-            }
-        },
-        async {
-            match project_id {
-                Some(id) => safe_fetch("project", fetches.project(id))
-                    .await
-                    .map(Option::flatten),
-                None => Ok(None),
-            }
-        },
-        async {
-            match end_user {
-                Some(id) => safe_fetch(
-                    "end_user",
-                    fetches.end_user(EndUserFetch {
-                        end_user_id: id,
-                        token_end_user_max_budget: token.view.end_user_max_budget,
-                        key_end_user_budget_id: key_budget_id.as_deref(),
-                    }),
-                )
-                .await
-                .map(Option::flatten),
-                None => Ok(None),
-            }
-        },
-        async {
-            safe_fetch("global_spend", fetches.global_spend(&hashed))
-                .await
-                .map(Option::flatten)
-        },
+        user_slot(fetches, token),
+        project_slot(fetches, token),
+        end_user_slot(fetches, token, end_user_id),
+        spend_slot(fetches, &hashed),
     )
     .await;
     raise_first(
@@ -164,6 +122,66 @@ pub async fn gather(
         end_user: end_user_result.unwrap_or_default(),
         global_spend: global_spend_result.unwrap_or_default(),
     })
+}
+
+async fn user_slot(
+    fetches: &dyn CentralFetches,
+    token: &UserAPIKeyAuth,
+) -> Result<Option<LiteLLMUserTable>, SlotFailure> {
+    match token.view.token.user_id.as_deref() {
+        Some(id) => safe_fetch(
+            "user",
+            fetches.user(UserFetch {
+                user_id: id,
+                upsert: false,
+            }),
+        )
+        .await
+        .map(Option::flatten),
+        None => Ok(None),
+    }
+}
+
+async fn project_slot(
+    fetches: &dyn CentralFetches,
+    token: &UserAPIKeyAuth,
+) -> Result<Option<CachedProject>, SlotFailure> {
+    match token.view.token.project_id.as_deref() {
+        Some(id) => safe_fetch("project", fetches.project(id))
+            .await
+            .map(Option::flatten),
+        None => Ok(None),
+    }
+}
+
+async fn end_user_slot(
+    fetches: &dyn CentralFetches,
+    token: &UserAPIKeyAuth,
+    end_user_id: Option<&str>,
+) -> Result<Option<LiteLLMEndUserTable>, SlotFailure> {
+    let key_budget_id = key_end_user_budget_id(Some(&token.view.token.metadata)).map(str::to_owned);
+    match end_user_id.filter(|id| !id.is_empty()) {
+        Some(id) => safe_fetch(
+            "end_user",
+            fetches.end_user(EndUserFetch {
+                end_user_id: id,
+                token_end_user_max_budget: token.view.end_user_max_budget,
+                key_end_user_budget_id: key_budget_id.as_deref(),
+            }),
+        )
+        .await
+        .map(Option::flatten),
+        None => Ok(None),
+    }
+}
+
+async fn spend_slot(
+    fetches: &dyn CentralFetches,
+    hashed: &str,
+) -> Result<Option<Decimal>, SlotFailure> {
+    safe_fetch("global_spend", fetches.global_spend(hashed))
+        .await
+        .map(Option::flatten)
 }
 
 async fn team_slot(

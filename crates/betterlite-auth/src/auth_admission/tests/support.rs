@@ -15,11 +15,13 @@ use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::agent_policy::AgentResponse;
-use crate::agent_policy::inference::{InferenceModelKind, ModelResolver};
+use crate::agent_policy::inference::InferenceModelKind;
 use crate::auth_admission::error::AdmissionFailure;
 use crate::auth_admission::input::{
     AdmissionDeps, AdmissionOutcome, AuthorizeInput, CentralChecksGate, CommonChecksRun,
+    SharedModelResolver,
 };
+use crate::auth_admission::managed::AuthorizedBody;
 use crate::auth_admission::order::authorize_request;
 use crate::auth_admission::ports::{DestinationSeedError, ManagedAdmission, TenantDestinations};
 use crate::auth_admission::redis_cache::SpendCounterRedisSource;
@@ -489,6 +491,23 @@ pub(super) fn resolver(
     move |body, cli, endpoint, kind| world.resolve_model(body, cli, endpoint, kind)
 }
 
+// The body the managed branch builds from, with every optional model source unset.
+pub(super) fn body_request<'request>(
+    body: &'request JsonObject,
+    query: &'request JsonObject,
+    resolve_model: &'request SharedModelResolver<'request>,
+) -> AuthorizedBody<'request> {
+    AuthorizedBody {
+        route: "/v1/chat/completions",
+        body,
+        cli_model: None,
+        path_model: None,
+        path_model_name: None,
+        query,
+        resolve_model,
+    }
+}
+
 pub(super) fn json_object(text: &str) -> JsonObject {
     serde_json::from_str(text).expect("the fixture decodes")
 }
@@ -569,7 +588,7 @@ impl Fixture {
         allow_on_outage: bool,
     ) -> Result<AdmissionOutcome, AdmissionFailure> {
         let model_resolver = resolver(world);
-        let resolve_model: &ModelResolver<'_> = &model_resolver;
+        let resolve_model: &SharedModelResolver<'_> = &model_resolver;
         let handler = world.handler(allow_on_outage);
         let registry = PassThroughRegistry {
             root_path: String::new(),

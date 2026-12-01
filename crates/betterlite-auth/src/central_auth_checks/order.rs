@@ -2,6 +2,7 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 
 use crate::auth_end_users::defaults::key_end_user_budget_id;
+use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::error::CentralChecksError;
 use super::exemptions::{ExemptionInput, exemption};
@@ -30,25 +31,7 @@ pub async fn run_centralized_common_checks(
         deps.outage,
     )
     .await?;
-    stamps::carry_and_inherit(
-        input.token,
-        fetched.team.as_ref(),
-        fetched.user.as_ref(),
-        deps.org,
-        deps.outage,
-    )
-    .await?;
-    let mut user = fetched.user;
-    stamps::replace_proxy_admin(input.token, &mut user);
-    stamps::copy_project(input.token, fetched.project.as_ref());
-    stamps::overlay_budget(
-        input.token,
-        fetched.end_user.as_ref(),
-        end_user_id.as_deref(),
-        input.database,
-        deps.default_budget,
-    )
-    .await?;
+    let user = stamp_token(input, &fetched, end_user_id.as_deref(), deps).await?;
     let skip = deps.skip.skip(&SkipRequest {
         route: input.route,
         body: input.request_data,
@@ -67,6 +50,35 @@ pub async fn run_centralized_common_checks(
     let outcome = checked(input, deps, &rows).await;
     deps.counters.release();
     outcome
+}
+
+// The token common checks read: inherited team and user rows, the admin overlay, the project and the end-user ceiling.
+async fn stamp_token(
+    input: &mut CentralChecksInput<'_>,
+    fetched: &Fetched,
+    end_user_id: Option<&str>,
+    deps: &CentralChecksDeps<'_>,
+) -> Result<Option<LiteLLMUserTable>, CentralChecksError> {
+    stamps::carry_and_inherit(
+        input.token,
+        fetched.team.as_ref(),
+        fetched.user.as_ref(),
+        deps.org,
+        deps.outage,
+    )
+    .await?;
+    let mut user = fetched.user.clone();
+    stamps::replace_proxy_admin(input.token, &mut user);
+    stamps::copy_project(input.token, fetched.project.as_ref());
+    stamps::overlay_budget(
+        input.token,
+        fetched.end_user.as_ref(),
+        end_user_id,
+        input.database,
+        deps.default_budget,
+    )
+    .await?;
+    Ok(user)
 }
 
 fn exempt(input: &CentralChecksInput<'_>) -> bool {
@@ -117,24 +129,7 @@ async fn checked(
 ) -> Result<(), CentralChecksError> {
     let fetched = rows.fetched;
     let team_cached: Option<&LiteLLMTeamTableCachedObj> = fetched.team.as_ref();
-    let token = deps
-        .policy
-        .common_checks(CommonChecksRequest {
-            route: input.route,
-            method: input.method,
-            headers: input.headers,
-            query: input.query,
-            body: input.request_data,
-            token: input.token.clone(),
-            team: team_cached.map(|cached| &cached.team),
-            team_cached,
-            user: rows.user.as_ref(),
-            project: fetched.project.as_ref(),
-            end_user: fetched.end_user.as_ref(),
-            global_spend: fetched.global_spend,
-            skip_budget_checks: rows.skip,
-        })
-        .await?;
+    let token = apply_common_checks(input, deps, rows, team_cached).await?;
     *input.token = token;
     if !rows.skip {
         deps.policy
@@ -145,8 +140,43 @@ async fn checked(
             })
             .await?;
     }
-    let token = deps
-        .policy
+    let token = apply_reservation(input, deps, rows, team_cached).await?;
+    *input.token = token;
+    Ok(())
+}
+
+async fn apply_common_checks(
+    input: &mut CentralChecksInput<'_>,
+    deps: &CentralChecksDeps<'_>,
+    rows: &Rows<'_>,
+    team_cached: Option<&LiteLLMTeamTableCachedObj>,
+) -> Result<UserAPIKeyAuth, CentralChecksError> {
+    deps.policy
+        .common_checks(CommonChecksRequest {
+            route: input.route,
+            method: input.method,
+            headers: input.headers,
+            query: input.query,
+            body: input.request_data,
+            token: input.token.clone(),
+            team: team_cached.map(|cached| &cached.team),
+            team_cached,
+            user: rows.user.as_ref(),
+            project: rows.fetched.project.as_ref(),
+            end_user: rows.fetched.end_user.as_ref(),
+            global_spend: rows.fetched.global_spend,
+            skip_budget_checks: rows.skip,
+        })
+        .await
+}
+
+async fn apply_reservation(
+    input: &mut CentralChecksInput<'_>,
+    deps: &CentralChecksDeps<'_>,
+    rows: &Rows<'_>,
+    team_cached: Option<&LiteLLMTeamTableCachedObj>,
+) -> Result<UserAPIKeyAuth, CentralChecksError> {
+    deps.policy
         .reservation(ReservationRequest {
             route: input.route,
             body: input.request_data,
@@ -154,10 +184,8 @@ async fn checked(
             team: team_cached.map(|cached| &cached.team),
             user: rows.user.as_ref(),
             end_user_id: rows.end_user_id,
-            end_user: fetched.end_user.as_ref(),
+            end_user: rows.fetched.end_user.as_ref(),
             skip_budget_checks: rows.skip,
         })
-        .await?;
-    *input.token = token;
-    Ok(())
+        .await
 }

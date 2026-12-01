@@ -5,7 +5,8 @@ use betterlite_auth::auth_org_lookup::organization::OrgLookup;
 use betterlite_auth::budget_admission_handoff::overlay::KeyDefaultBudgetSource;
 use betterlite_auth::central_auth_checks::fetch::CentralFetches;
 use betterlite_auth::central_auth_checks::input::{
-    CentralPolicyChecks, CounterBatch, EndUserIdResolution, PreAuthMetadata, SkipBudgetChecks,
+    CentralPolicyChecks, CheckSwitch, CounterBatch, EndUserIdResolution, PreAuthMetadata,
+    SkipBudgetChecks,
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::central_auth_checks::Settings;
@@ -15,17 +16,13 @@ use http::HeaderMap;
 
 use crate::auth::auth_identity::AuthContext;
 
-// clippy's struct_excessive_bools allows two bools per struct, and these switches are independent
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CentralSwitch(pub bool);
-
 // What the composition resolved for the checks; B052 inserts it, and without one the stage is inert.
 pub struct CentralAuthChecksRule {
     pub auth: UserAPIKeyAuth,
-    pub force_virtual_key_checks: CentralSwitch,
-    pub custom_auth_configured: CentralSwitch,
-    pub no_auth_dev_mode: CentralSwitch,
-    pub additional_public_route: CentralSwitch,
+    pub force_virtual_key_checks: CheckSwitch,
+    pub custom_auth_configured: CheckSwitch,
+    pub no_auth_dev_mode: CheckSwitch,
+    pub additional_public_route: CheckSwitch,
     pub fetches: Arc<dyn CentralFetches>,
     pub end_users: Arc<dyn EndUserIdResolution>,
     pub org: Arc<OrgLookup>,

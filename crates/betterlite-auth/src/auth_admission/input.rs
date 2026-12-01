@@ -3,7 +3,7 @@ use betterlite_models::model_registration::JsonObject;
 use http::HeaderMap;
 use secrecy::SecretString;
 
-use crate::agent_policy::inference::ModelResolver;
+use crate::agent_policy::inference::InferenceModelKind;
 use crate::auth_admission::ports::ManagedAdmission;
 use crate::auth_errors::handler::AuthErrorHandler;
 use crate::auth_errors::ports::AuthErrorPorts;
@@ -31,11 +31,17 @@ pub struct AuthorizeInput<'request> {
     pub scope_headers: Option<&'request HeaderMap>,
 }
 
+// The boxed stage future is Send, so the resolver it carries across an await must be too.
+pub type SharedModelResolver<'resolver> = dyn Fn(Option<&str>, Option<&str>, Option<&str>, InferenceModelKind) -> Option<String>
+    + Send
+    + Sync
+    + 'resolver;
+
 // The installed collaborators: route check, model names, managed port, centralized checks and end users.
 pub struct AdmissionDeps<'deps, Ports: AuthErrorPorts + ?Sized> {
     pub registry: &'deps PassThroughRegistry,
     pub names: &'deps dyn ModelNameRules,
-    pub resolve_model: &'deps ModelResolver<'deps>,
+    pub resolve_model: &'deps SharedModelResolver<'deps>,
     pub managed: &'deps dyn ManagedAdmission,
     pub checks: &'deps dyn CentralChecksGate,
     pub end_users: &'deps dyn EndUserIdResolution,
