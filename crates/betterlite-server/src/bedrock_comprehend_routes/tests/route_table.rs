@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
+
 use axum::http::StatusCode;
 use rstest::rstest;
 
-use super::support::{Harness, request, request_with, send};
+use crate::guardrails::callback_caps::errors::ProxyException;
+
+use super::support::{Harness, body_json, request, request_with, send};
 
 const AGENT_ENDPOINT: &str = "/bedrock/agents/x";
 const COMPREHEND_OPERATION: &str = "/comprehendmedical/DetectEntitiesV2";
@@ -121,5 +125,44 @@ async fn route_table_comprehend_paths_do_not_reach_the_bedrock_processor() {
     assert_eq!(
         harness.routes.seen()[0].provider.as_deref(),
         Some("comprehendmedical")
+    );
+}
+
+#[tokio::test]
+async fn route_table_a_pass_through_exception_answers_the_proxy_exception() {
+    let harness = harness();
+    harness.routes.fail_with(ProxyException {
+        message: String::from("slow down"),
+        error_type: String::from("rate_limit_error"),
+        param: Some(String::from("model")),
+        code: String::from("429"),
+        headers: BTreeMap::from([(String::from("x-litellm-call-id"), String::from("call-1"))]),
+    });
+    let response = send(&harness.app, request("POST", AGENT_ENDPOINT, "{}")).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-litellm-call-id")
+            .and_then(|value| value.to_str().ok()),
+        Some("call-1")
+    );
+    let body = body_json(response).await;
+    let error = body.get("error").unwrap();
+    assert_eq!(
+        error.get("message").and_then(|value| value.as_str()),
+        Some("slow down")
+    );
+    assert_eq!(
+        error.get("type").and_then(|value| value.as_str()),
+        Some("rate_limit_error")
+    );
+    assert_eq!(
+        error.get("param").and_then(|value| value.as_str()),
+        Some("model")
+    );
+    assert_eq!(
+        error.get("code").and_then(|value| value.as_str()),
+        Some("429")
     );
 }

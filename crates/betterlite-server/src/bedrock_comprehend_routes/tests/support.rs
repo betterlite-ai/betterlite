@@ -32,7 +32,8 @@ use crate::auth_context::testing::master_caller;
 use crate::bedrock_llm_route::{BedrockRouter, CountTokensBackend, CountTokensFailure};
 use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor};
-use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams, PassThroughState};
+use crate::passthrough_route_factory::state::PassThroughState;
+use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::models::RouterModels;
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 
@@ -197,17 +198,23 @@ pub(super) struct SeenRoute {
 
 pub(super) struct FakeRoutes {
     seen: Mutex<Vec<SeenRoute>>,
+    failure: Mutex<Option<ProxyException>>,
 }
 
 impl FakeRoutes {
     fn new() -> Self {
         Self {
             seen: Mutex::new(Vec::new()),
+            failure: Mutex::new(None),
         }
     }
 
     pub(super) fn seen(&self) -> Vec<SeenRoute> {
         self.seen.lock().unwrap().clone()
+    }
+
+    pub(super) fn fail_with(&self, exception: ProxyException) {
+        *self.failure.lock().unwrap() = Some(exception);
     }
 }
 
@@ -226,6 +233,9 @@ impl PassThroughRoutes for FakeRoutes {
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
     ) -> Result<Response, ProxyException> {
+        if let Some(exception) = self.failure.lock().unwrap().clone() {
+            return Err(exception);
+        }
         let EndpointCall {
             request,
             auth,
@@ -390,11 +400,11 @@ impl Harness {
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
         let deps = BedrockComprehendDeps {
-            processor: Arc::clone(&processor),
+            processor: processor.clone(),
             router: Some(Arc::new(FakeRouter)),
             tokens: Arc::new(FakeTokens),
-            routes: Arc::clone(&routes),
-            credentials: Arc::clone(&credentials),
+            routes: routes.clone(),
+            credentials: credentials.clone(),
             signing: Arc::new(AwsSigningExecutor::default()),
             clock: Arc::new(FrozenClock),
             environment: Arc::new(environment_map),
