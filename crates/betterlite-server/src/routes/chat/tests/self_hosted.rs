@@ -76,9 +76,9 @@ enum Scenario {
     DockerModelRunnerDummyKey,
 }
 
-// the model_list entry a case boots; the deployment's own base comes from the loopback where the case names one
-fn source(scenario: Scenario, base: &str) -> String {
-    match scenario {
+// The model_list entry a case boots and the environment it boots with; the deployment's own base comes from the loopback where the case names one.
+fn boot_inputs(scenario: Scenario, base: &str) -> (String, BTreeMap<String, String>) {
+    let source = match scenario {
         Scenario::HostedVllmBuffered | Scenario::HostedVllmStream | Scenario::OpenaiKeyUnused => {
             format!(
                 "model_list:\n  - {{model_name: g, litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}/v1', timeout: 30}}}}\n"
@@ -90,12 +90,9 @@ fn source(scenario: Scenario, base: &str) -> String {
         Scenario::DockerModelRunnerDummyKey => String::from(
             "model_list:\n  - {model_name: g, litellm_params: {model: docker_model_runner/local-model, timeout: 30}}\n",
         ),
-    }
-}
-
-// The OpenAI variables a self-hosted deployment must never read, and the one base docker_model_runner resolves from.
-fn environment(scenario: Scenario, base: &str) -> BTreeMap<String, String> {
-    match scenario {
+    };
+    // The OpenAI variables a self-hosted deployment must never read, and the one base docker_model_runner resolves from.
+    let environment = match scenario {
         Scenario::OpenaiKeyUnused | Scenario::XinferenceOpenaiKeyUnused => BTreeMap::from([
             (
                 String::from("OPENAI_API_KEY"),
@@ -112,7 +109,8 @@ fn environment(scenario: Scenario, base: &str) -> BTreeMap<String, String> {
             format!("{base}/engines/llama.cpp"),
         )]),
         Scenario::HostedVllmBuffered | Scenario::HostedVllmStream => BTreeMap::new(),
-    }
+    };
+    (source, environment)
 }
 
 struct Inputs {
@@ -195,11 +193,11 @@ async fn upstream(listener: TcpListener, headers: &str, body: &str) -> String {
 async fn run(scenario: Scenario) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let environment = environment(scenario, &base);
+    let (source, environment) = boot_inputs(scenario, &base);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load(&source(scenario, &base))
+    .load(&source)
     .expect("config");
     let router = booted(&config, &environment);
     let given = inputs(scenario);
