@@ -4,9 +4,9 @@ config: |
     - {model_name: team-public, litellm_params: {model: openai/team-public-upstream}}
   general_settings:
     master_key: oracle-master
-  litellm_jwtauth:
-    routing_overrides:
-      - iss: https://issuer.example
+    litellm_jwtauth:
+      routing_overrides:
+        - iss: https://issuer.example
 env: {}
 request:
   method: GET
