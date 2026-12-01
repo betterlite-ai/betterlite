@@ -286,6 +286,9 @@ scope:
   - crates/betterlite-provider/src/self_hosted_dispatch.rs
   - crates/betterlite-provider/src/self_hosted_dispatch/**
   - crates/betterlite-provider/src/compatible_embedding_call.rs
+  - crates/betterlite-provider/src/compatible_embedding_call/tests.rs
+  - crates/betterlite-provider/src/compatible_embedding_call/tests/send.rs
+  - crates/betterlite-server/src/utility_routes/metadata.rs
   - crates/betterlite-provider/src/prepared/deployment.rs
   - crates/betterlite-provider/src/provider/tests.rs
   - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
