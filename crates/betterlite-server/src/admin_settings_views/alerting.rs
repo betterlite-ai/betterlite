@@ -9,7 +9,7 @@ use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::sections::settings::{FieldSource, JsonValue, SettingsStore};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 
-use self::args::AlertingArg;
+use self::args::{ALLOWED_ARGS, AlertingArg};
 use super::error::AdminSettingsError;
 use super::{AdminSettingsState, Auth, caller};
 use crate::caller_identity::caller_identity;
@@ -65,23 +65,23 @@ fn alerting_fields(
     let stored_args = alerting_args_row(row);
     let defaults = SlackAlertingArgs::default();
     let mut fields = vec![slack_alerting_entry(store, row)];
-    for arg in AlertingArg::ALL {
-        let field_default = arg.value(&defaults);
+    for spec in &ALLOWED_ARGS {
+        let field_default = spec.arg.value(&defaults);
         let source = nested_setting_source(
             store,
             &stored_args,
             "alerting_args",
-            arg.name(),
+            spec.name,
             &field_default,
         );
         fields.push(ConfigList {
-            field_name: arg.name().to_owned(),
-            field_type: arg.field_type(),
-            field_description: arg.description(),
-            field_value: arg.value(live),
-            stored_in_db: Some(stored_args.contains_key(arg.name())),
+            field_name: spec.name.to_owned(),
+            field_type: spec.field_type,
+            field_description: spec.description,
+            field_value: spec.arg.value(live),
+            stored_in_db: Some(stored_args.contains_key(spec.name)),
             field_default_value: field_default,
-            premium_field: arg == AlertingArg::RegionOutageAlertTtl,
+            premium_field: spec.arg == AlertingArg::RegionOutageAlertTtl,
             nested_fields: None,
             field_options: None,
             field_tab: None,
