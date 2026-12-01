@@ -120,7 +120,7 @@ fn fake_sync(fail_on: Option<&'static str>) -> Arc<FakeSync> {
 }
 
 fn port(fake: &Arc<FakeSync>) -> Arc<dyn PolicySync> {
-    Arc::clone::<FakeSync>(fake)
+    Arc::<FakeSync>::clone(fake)
 }
 
 type TestState = PolicyInspectState<FakeGuardrails, FakeDatabase>;
