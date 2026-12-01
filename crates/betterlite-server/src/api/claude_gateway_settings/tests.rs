@@ -312,6 +312,23 @@ async fn otlp_payload_is_bounded_at_the_limit() {
     );
 }
 
+#[tokio::test]
+async fn json_otlp_body_is_scanned_by_the_shared_stage() {
+    let reply = send(
+        booted(ENABLED_CONFIG),
+        "POST",
+        METRICS_PATH,
+        &[("content-type", "application/json"), AUTHORIZATION],
+        Some(br#"{"model_list":[]}"#.to_vec()),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        reply.text,
+        r#"{"error":{"message":"Authentication Error, Rejected Request: model_list is not allowed in the request body.","type":"auth_error","param":"None","code":"401"}}"#
+    );
+}
+
 #[rstest]
 #[case::metrics(METRICS_PATH)]
 #[case::logs(LOGS_PATH)]
