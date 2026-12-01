@@ -36,6 +36,10 @@ description: >-
   This task adds no new setting. DEFAULT_VERTEXAI_LOCATION and default_vertex_config are read by B3602.
 scope:
   paths:
+    - "crates/betterlite-server/src/passthrough_route_helpers/factory_route.rs"
+    - "crates/betterlite-server/src/passthrough_route_helpers/body.rs"
+    - "crates/betterlite-server/src/app/pass_through/configured.rs"
+    - "crates/betterlite-server/src/app/pass_through/configured/answers.rs"
     - crates/betterlite-server/src/vertex_passthrough_routes.rs
     - crates/betterlite-server/src/vertex_passthrough_routes/**
     - tools/oracle/helpers/b3623.py

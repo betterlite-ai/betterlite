@@ -1,0 +1,30 @@
+kind: helper
+name: key-create-default-object-grants
+call:
+  key_create:
+    calls:
+      - body: {key: sk-oracle-custom-key-123456}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults:
+          object_permission: {models: [default-m]}
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-oracle-custom-key-123456, object_permission: {models: [caller-m]}}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults:
+          object_permission: {models: [default-m], mcp_servers: [srv-1]}
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-oracle-custom-key-123456, object_permission: {models: [caller-m]}}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+env: {}
+compare: {ignore: []}

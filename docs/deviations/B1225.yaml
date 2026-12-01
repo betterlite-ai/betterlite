@@ -1,0 +1,18 @@
+task: B1225
+deviations:
+  - what: The reservation receives the content-type-aware request object the auth chain buffered, the rewrite's parsed body when one ran and request_object over the buffered bytes otherwise, not a raw JSON body read from the request.
+    why: B8480's ReservationRequest takes the typed body and has no raw_body field, so there is nothing to pass a raw body into; B1100's read_raw_json_body is owned elsewhere and is not part of this handoff. A reservation that counts tokens from the typed body sees the same model and messages.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3198
+  - what: The key's default end-user budget is applied to the token after the common checks stage instead of before it, so the end-user budget stages never see the limits it fills in; the reservation does.
+    why: betterlite runs the common checks and the end-user budget as separate stages before this handoff, and the overlay cannot run inside the stage loop without a new StageInput variant, which is owned by the carried-context stage wiring.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3022
+  - what: No production default-budget source and no reservation services are installed in the server state yet, so a running proxy clears the token's old reservation and stamps the request state but never looks up a key default budget or writes a reservation.
+    why: B739 owns the default-budget lookup, B8610/B8481/B8660 own the reservation counter, cost, admission and settlement ports, and B855 inserts the common-checks rule; this task fills the handoff slot they will populate, and until they land the two option slots stay None.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3159-L3202
+  - what: A successful reservation is written to the request extensions slot only when the release middleware already put one there; no route applies that middleware yet, so nothing reads the handle from request.state.
+    why: B8270 owns the release middleware and its slot, and this handoff writes through the same ReservationSlot::set it defines rather than inventing a per-request store.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3201-L3202
+  - what: The two LiteLLM functions are named apply_key_default_budget and reserve_after_common_checks in betterlite, not _apply_key_end_user_default_budget_to_token and _reserve_budget_after_common_checks.
+    why: The no-long-names hook caps a Rust name at 30 characters and LiteLLM's two names are 41 and 34 characters; the shorter functions take and return the same values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3119-L3156
+kept_bugs: []
