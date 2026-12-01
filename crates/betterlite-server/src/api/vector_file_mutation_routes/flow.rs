@@ -151,7 +151,8 @@ async fn prepare<Catalog, Grants>(
             Err(response) => return Err(Box::new(response)),
         };
     // the body's every key reaches the processor, nulls included
-    let mut data = match serde_json::to_value(&body).and_then(serde_json::from_value) {
+    let mut data = match serde_json::to_value(&body).and_then(serde_json::from_value::<JsonObject>)
+    {
         Ok(data) => data,
         Err(_error) => return Err(Box::new(internal_error())),
     };
