@@ -1,0 +1,50 @@
+kind: helper
+name: update-and-delete-path-ids
+call:
+  b1081:
+    calls:
+      # an update replaces both body ids with the path's, on both aliases
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        alias: true
+        body: {file_id: wrong, vector_store_id: wrong, attributes: {tag: x}}
+        reply: {id: file_a, object: vector_store.file, vector_store_id: vs_a, status: completed}
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        alias: false
+        body: {file_id: wrong, vector_store_id: wrong, attributes: {tag: x}}
+        reply: {id: file_a, object: vector_store.file, vector_store_id: vs_a, status: completed}
+      # a missing attributes key stays missing and a null one stays null
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {}
+        reply: {}
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {attributes: null}
+        reply: {}
+      # delete ignores the query copies of both ids and never reads a body
+      - route: delete
+        vector_store_id: vs_a
+        file_id: file_a
+        alias: true
+        query: "vector_store_id=wrong&file_id=wrong"
+        reply: {id: file_a, object: vector_store.file.deleted, deleted: true}
+      - route: delete
+        vector_store_id: vs_a
+        file_id: file_a
+        alias: false
+        query: "vector_store_id=wrong&file_id=wrong"
+        reply: {id: file_a, object: vector_store.file.deleted, deleted: true}
+      - route: delete
+        vector_store_id: vs_a
+        file_id: file_a
+        alias: true
+        body: {file_id: wrong, vector_store_id: wrong}
+        reply: {id: file_a, object: vector_store.file.deleted, deleted: true}
+env: {}
+compare: {ignore: []}
