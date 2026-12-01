@@ -1,0 +1,1 @@
+{"policy_name":"pii","inherit":"base","description":"base policy","guardrails_add":["a","b"],"guardrails_remove":[],"condition":{"model":"gpt-4o"},"pipeline":{"mode":"pre_call","steps":[{"guardrail":"g"}]},"unknown":1}
