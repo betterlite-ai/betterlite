@@ -18,12 +18,13 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::credential::{
     CheckedCredential, CredentialError, CredentialInput, HeaderContainer, Selection,
-    check_pass_through, custom_key_header, get_api_key, langfuse_public_key, select,
+    check_pass_through, custom_key_header, get_api_key, select,
 };
 use super::decode::{
     DecodeError, MAX_CREDENTIAL_BYTES, TypedValue, auth_error, decode_auth_headers,
     encode_auth_headers,
 };
+use super::langfuse::langfuse_public_key;
 use super::mode::{SelectedValidator, flags, rbac_role, select_mode};
 use super::public_route::{normalize_public_auth_route, requires_auth_despite_public};
 use crate::dev_auth_mode::AuthModeFlags;
