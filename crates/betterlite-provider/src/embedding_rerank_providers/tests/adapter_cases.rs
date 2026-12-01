@@ -63,6 +63,23 @@ fn a_family_preparation_failure_reaches_the_caller_as_an_unsupported_operation()
     ));
 }
 
+// the jina fallback fills a base only for Jina, so an Infinity deployment without one stays unresolvable
+#[test]
+fn an_infinity_embedding_without_a_base_is_refused() {
+    let embedding = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("infinity-embedding"),
+        request: serde_json::from_str(r#"{"input":"hi"}"#).unwrap(),
+    }));
+    let mut deployed = gateway("infinity-embedding", "https://host", None);
+    deployed.api_base = String::new();
+    let refused = family("infinity").prepare(&embedding, &deployed, &catalog());
+    assert!(matches!(
+        refused,
+        Err(OperationError::UnsupportedOperation { provider, operation })
+            if provider == "embedding_rerank" && operation == "prepare"
+    ));
+}
+
 #[test]
 fn the_adapter_prepares_embeddings_from_the_deployment() {
     let embedding = OperationRequest::Embedding(Box::new(EmbeddingOperation {

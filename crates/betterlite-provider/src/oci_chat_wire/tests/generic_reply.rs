@@ -36,6 +36,27 @@ fn generic_response_fills_text_tools_finish_reason_and_usage() {
     )
     .unwrap();
     assert_filled_response(&response);
+    // the stream's chunk fills the same fields, so this case covers both reply shapes
+    let chunk = handle_generic_stream_chunk(body(
+        r#"{"finishReason": "TOOL_CALLS", "message": {"role": "ASSISTANT", "content": [
+            {"type": "TEXT", "text": "he"}, {"type": "TEXT", "text": "llo"}
+        ], "toolCalls": [
+            {"id": "call_given", "type": "FUNCTION", "name": "f", "arguments": "{}"}
+        ]}}"#,
+    ))
+    .unwrap();
+    assert_eq!(chunk.delta.content.as_deref(), Some("hello"));
+    assert_eq!(chunk.finish_reason.as_deref(), Some("tool_calls"));
+    let streamed = chunk.delta.tool_calls.as_ref().unwrap();
+    assert_eq!(streamed.len(), 1);
+    assert_eq!(streamed[0].index, 0);
+    assert_eq!(streamed[0].id.as_deref(), Some("call_given"));
+    assert_eq!(streamed[0].kind.as_deref(), Some("function"));
+    assert_eq!(streamed[0].function.as_ref().unwrap().arguments, "{}");
+    assert_eq!(
+        streamed[0].function.as_ref().unwrap().name.as_deref(),
+        Some("f")
+    );
 }
 
 fn assert_filled_response(response: &ChatResponse) {
