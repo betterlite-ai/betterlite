@@ -1,12 +1,15 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_openai::chat::ChatRequest;
@@ -453,11 +456,8 @@ data: {"type":"message_stop"}
 
 "#;
 
-// Only the bridged path hands the adapter its runtime, so an Anthropic completion stream must take it and end with [DONE].
-#[tokio::test]
-async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+// The local beta-header switch keeps the adapter on plain Messages headers, as LiteLLM's local mode does.
+fn bridged_completion_application(address: SocketAddr) -> Router {
     let environment = BTreeMap::from([(
         String::from("LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS"),
         String::from("true"),
@@ -471,48 +471,42 @@ async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route
     .load(&source)
     .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(3)).unwrap();
-    let app = application(
+    application(
         &config,
         chat,
         Arc::new(AtomicBool::new(false)),
         &TaskTracker::new(),
     )
-    .unwrap();
-    let served = async {
-        let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await
-        else {
-            return String::new();
-        };
-        let mut received = Vec::new();
-        while !received.ends_with(b"\r\n\r\n") {
-            let Ok(byte) = stream.read_u8().await else {
-                return String::from_utf8(received).unwrap_or_default();
-            };
-            received.push(byte);
-        }
-        let mut payload = vec![0_u8; 8192];
-        let read = stream.read(&mut payload).await.unwrap_or(0);
-        payload.truncate(read);
-        received.extend(payload);
-        let head = format!(
-            "HTTP/1.1 200 X\r\ncontent-length: {}\r\ncontent-type: application/json\r\n\r\n",
-            BRIDGED_EVENTS.len()
-        );
-        let _written = stream
-            .write_all(format!("{head}{BRIDGED_EVENTS}").as_bytes())
-            .await;
-        String::from_utf8(received).unwrap_or_default()
+    .unwrap()
+}
+
+// The fake Messages endpoint takes the request and answers with the SSE body the route's adapter reads.
+async fn serve_bridged_events(listener: TcpListener) -> String {
+    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
+        return String::new();
     };
-    let request = Request::post("/v1/completions")
-        .header("content-type", "application/json")
-        .header("authorization", "Bearer oracle-master")
-        .header("x-litellm-call-id", "caller-id")
-        .body(Body::from(
-            r#"{"model":"chat-model","prompt":"Once upon a time","stream":true}"#,
-        ))
-        .unwrap();
-    let (sent, answered) = tokio::join!(served, app.oneshot(request));
-    let response = answered.unwrap();
+    let mut received = Vec::new();
+    while !received.ends_with(b"\r\n\r\n") {
+        let Ok(byte) = stream.read_u8().await else {
+            return String::from_utf8(received).unwrap_or_default();
+        };
+        received.push(byte);
+    }
+    let mut payload = vec![0_u8; 8192];
+    let read = stream.read(&mut payload).await.unwrap_or(0);
+    payload.truncate(read);
+    received.extend(payload);
+    let head = format!(
+        "HTTP/1.1 200 X\r\ncontent-length: {}\r\ncontent-type: application/json\r\n\r\n",
+        BRIDGED_EVENTS.len()
+    );
+    let _written = stream
+        .write_all(format!("{head}{BRIDGED_EVENTS}").as_bytes())
+        .await;
+    String::from_utf8(received).unwrap_or_default()
+}
+
+fn assert_bridged_response(response: &Response) {
     assert_eq!(response.status(), StatusCode::OK);
     let content_type = response
         .headers()
@@ -522,6 +516,31 @@ async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route
         content_type.is_some_and(|value| value.starts_with("text/event-stream")),
         "{content_type:?}"
     );
+}
+
+fn assert_bridged_stream(raw: &str) {
+    assert!(raw.contains(r#""object":"text_completion""#), "{raw}");
+    assert!(raw.contains(r#""text":"hello""#), "{raw}");
+    assert!(raw.ends_with("data: [DONE]\n\n"), "{raw:?}");
+}
+
+// Only the bridged path hands the adapter its runtime, so an Anthropic completion stream must take it and end with [DONE].
+#[tokio::test]
+async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = bridged_completion_application(address);
+    let request = Request::post("/v1/completions")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer oracle-master")
+        .header("x-litellm-call-id", "caller-id")
+        .body(Body::from(
+            r#"{"model":"chat-model","prompt":"Once upon a time","stream":true}"#,
+        ))
+        .unwrap();
+    let (sent, answered) = tokio::join!(serve_bridged_events(listener), app.oneshot(request));
+    let response = answered.unwrap();
+    assert_bridged_response(&response);
     assert!(sent.starts_with("POST /v1/messages"), "{sent}");
     assert!(sent.contains(r#""stream":true"#), "{sent}");
     let raw = String::from_utf8(
@@ -531,7 +550,5 @@ async fn a_bridged_anthropic_stream_ends_after_its_bytes_on_the_completion_route
             .to_vec(),
     )
     .unwrap();
-    assert!(raw.contains(r#""object":"text_completion""#), "{raw}");
-    assert!(raw.contains(r#""text":"hello""#), "{raw}");
-    assert!(raw.ends_with("data: [DONE]\n\n"), "{raw:?}");
+    assert_bridged_stream(&raw);
 }

@@ -37,6 +37,11 @@ fn generic_response_fills_text_tools_finish_reason_and_usage() {
     .unwrap();
     assert_filled_response(&response);
     // the stream's chunk fills the same fields, so this case covers both reply shapes
+    assert_generic_stream_chunk();
+}
+
+// stream_tool_calls turns each generic tool call into the chunk's indexed call, keeping its id, kind and function
+fn assert_generic_stream_chunk() {
     let chunk = handle_generic_stream_chunk(body(
         r#"{"finishReason": "TOOL_CALLS", "message": {"role": "ASSISTANT", "content": [
             {"type": "TEXT", "text": "he"}, {"type": "TEXT", "text": "llo"}
