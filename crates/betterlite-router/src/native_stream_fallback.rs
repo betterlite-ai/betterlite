@@ -9,6 +9,8 @@ mod tests;
 use std::collections::VecDeque;
 use std::mem::take;
 
+// ast-grep-ignore: no-long-names
+use betterlite_core::api::messages_agentic_stream::is_server_fulfilled_tool_leak_error;
 use betterlite_core::api::messages_sse_events::render::ResponseEventsError;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::model_registration::JsonObject;
@@ -194,7 +196,9 @@ impl NativeStreamFallback {
         };
         let error_event = window.as_deref().and_then(events::error_event);
         let retriable_pending_error = error_event.as_ref().is_some_and(|event| {
-            events::is_retriable_status(event.status) && !events::is_gateway_verdict(&chunk)
+            let retriable = event.status == 429 || event.status >= 500;
+            // ast-grep-ignore: no-long-names
+            retriable && !is_server_fulfilled_tool_leak_error(&chunk)
         });
         if let Some(failure) = self.refusal(window.as_deref(), error_event.is_some()) {
             return ChunkOutcome::Failed(failure);
@@ -209,7 +213,7 @@ impl NativeStreamFallback {
                 &self.arguments.model_group,
             ));
         }
-        self.release_held();
+        self.ready.extend(take(&mut self.held));
         self.ready.push_back(chunk);
         ChunkOutcome::Queued
     }
@@ -228,7 +232,7 @@ impl NativeStreamFallback {
         if self.held.is_empty() {
             return self.end().await;
         }
-        self.release_held();
+        self.ready.extend(take(&mut self.held));
         self.phase = Phase::Empty;
         Step::Queued
     }
@@ -257,11 +261,6 @@ impl NativeStreamFallback {
     async fn stop(&mut self, error: NativeStreamFallbackError) -> NativeStreamFallbackError {
         self.close().await;
         error
-    }
-
-    fn release_held(&mut self) {
-        let held = take(&mut self.held);
-        self.ready.extend(held);
     }
 
     // FallbackAwareAnthropicMessagesStream.adopt_fallback_source and its hidden-params merge.

@@ -102,29 +102,48 @@ pub(super) async fn provider_error_frame_falls_back() {
     assert!(outcome.identity.adopted);
 }
 
-// The completion bridge's own mid-stream error falls back before any content reached the client.
-pub(super) async fn bridge_failure_falls_back() {
-    let scene = Scene::new()
+// A bridge envelope and a plain retriable raise both fall back before any content reaches the client.
+pub(super) async fn pre_content_failures_fall_back() {
+    let bridge = Scene::new()
         .fallback_model(FALLBACK_MODEL)
         .primary(vec![
             Ok(start()),
             Err(failure(rate_limit("busy"), "", true)),
         ])
         .fallback(ok(vec![message_start(FALLBACK_MODEL, 12), message_stop()]));
-    let outcome = run(&scene).await;
+    let bridged = run(&bridge).await;
     assert_eq!(
-        outcome.texts(),
+        bridged.texts(),
         [
             text(&message_start(FALLBACK_MODEL, 12)),
             text(&message_stop()),
         ]
     );
-    assert_eq!(outcome.launches.len(), 1);
-    let ErrorClass::MidStreamFallback(details) = &outcome.launches[0].failure else {
+    assert_eq!(bridged.launches.len(), 1);
+    let ErrorClass::MidStreamFallback(bridge_details) = &bridged.launches[0].failure else {
         panic!("the bridge failure is already the mid-stream envelope");
     };
-    assert_eq!(details.original_status.0, 429);
-    assert_eq!(outcome.closes, ["fallback", "primary"]);
+    assert_eq!(bridge_details.original_status.0, 429);
+    assert_eq!(bridged.closes, ["fallback", "primary"]);
+
+    let raised = Scene::new()
+        .fallback_model(FALLBACK_MODEL)
+        .primary(vec![Err(plain(rate_limit("busy")))])
+        .fallback(ok(vec![message_start(FALLBACK_MODEL, 1), message_stop()]));
+    let wrapped = run(&raised).await;
+    assert_eq!(
+        wrapped.texts(),
+        [
+            text(&message_start(FALLBACK_MODEL, 1)),
+            text(&message_stop()),
+        ]
+    );
+    assert_eq!(wrapped.launches.len(), 1);
+    let ErrorClass::MidStreamFallback(raise_details) = &wrapped.launches[0].failure else {
+        panic!("the raised error is wrapped before the walk sees it");
+    };
+    assert_eq!(raise_details.original_status.0, 429);
+    assert!(raise_details.is_pre_first_chunk);
 }
 
 // Messages never combines the attempts' usage: the surviving stream's own final usage reaches the client.
@@ -208,28 +227,6 @@ pub(super) async fn refusal_falls_back_to_the_content_policy_target() {
     );
 }
 
-// A plain raise with a retriable status becomes the pre-first-chunk envelope the walk triggers on.
-pub(super) async fn retriable_raised_error_falls_back() {
-    let scene = Scene::new()
-        .fallback_model(FALLBACK_MODEL)
-        .primary(vec![Err(plain(rate_limit("busy")))])
-        .fallback(ok(vec![message_start(FALLBACK_MODEL, 1), message_stop()]));
-    let outcome = run(&scene).await;
-    assert_eq!(
-        outcome.texts(),
-        [
-            text(&message_start(FALLBACK_MODEL, 1)),
-            text(&message_stop()),
-        ]
-    );
-    assert_eq!(outcome.launches.len(), 1);
-    let ErrorClass::MidStreamFallback(details) = &outcome.launches[0].failure else {
-        panic!("the raised error is wrapped before the walk sees it");
-    };
-    assert_eq!(details.original_status.0, 429);
-    assert!(details.is_pre_first_chunk);
-}
-
 // The adopted source's hidden params replace the failed attempt's, and the complexity headers it did not send drop.
 pub(super) async fn fallback_hidden_params_merge_the_adoption() {
     let complexity = "x-litellm-complexity-router-tier";
@@ -308,13 +305,12 @@ pub(super) async fn no_fallback_forwards_every_frame_live() {
 #[case::ping_passes_live_behind_held_lifecycle(ping_passes_live_behind_held_lifecycle())]
 #[case::held_frames_flush_at_a_clean_end(held_frames_flush_at_a_clean_end())]
 #[case::provider_error_frame_falls_back(provider_error_frame_falls_back())]
-#[case::bridge_failure_falls_back(bridge_failure_falls_back())]
+#[case::pre_content_failures_fall_back(pre_content_failures_fall_back())]
 #[case::fallback_usage_reaches_the_client(fallback_usage_reaches_the_client())]
 #[case::non_streaming_fallback_is_synthesized(non_streaming_fallback_is_synthesized())]
 #[case::refusal_falls_back_to_the_content_policy_target(
     refusal_falls_back_to_the_content_policy_target()
 )]
-#[case::retriable_raised_error_falls_back(retriable_raised_error_falls_back())]
 #[case::fallback_hidden_params_merge_the_adoption(fallback_hidden_params_merge_the_adoption())]
 #[case::launch_carries_the_request_chain(launch_carries_the_request_chain())]
 #[case::no_fallback_forwards_every_frame_live(no_fallback_forwards_every_frame_live())]

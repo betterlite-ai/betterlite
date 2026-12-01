@@ -66,7 +66,11 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
 fn build(input: &Payload) -> (NativeStreamFallback, CloseLog, LaunchLog) {
     let log = CloseLog::default();
     let launch_log = LaunchLog::default();
-    let primary_model = input.primary.resolved_model(&input.model);
+    let primary_model = input
+        .primary
+        .model
+        .clone()
+        .unwrap_or_else(|| input.model.clone());
     let primary = ScriptedPrimary {
         steps: script(&primary_model, &input.primary.steps),
         model: primary_model,

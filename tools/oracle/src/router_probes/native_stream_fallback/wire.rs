@@ -40,12 +40,6 @@ pub(super) struct Stream {
     pub(super) steps: Vec<Step>,
 }
 
-impl Stream {
-    pub(super) fn resolved_model(&self, default: &str) -> String {
-        self.model.clone().unwrap_or_else(|| default.to_owned())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Payload {
@@ -104,7 +98,11 @@ pub(super) fn script(model: &str, steps: &[Step]) -> Script {
 pub(super) type Script = VecDeque<Result<Vec<u8>, StreamFailure>>;
 
 pub(super) fn fallback_response(input: &Payload, log: &CloseLog) -> FallbackResponse {
-    let resolved = input.fallback.resolved_model(&input.model);
+    let resolved = input
+        .fallback
+        .model
+        .clone()
+        .unwrap_or_else(|| input.model.clone());
     FallbackResponse::Stream(Box::new(ScriptedFallback {
         steps: script(&resolved, &input.fallback.steps),
         model: resolved,

@@ -6,8 +6,7 @@ use betterlite_models::model_registration::JsonObject;
 use crate::chat_stream_fallback::adoption::PreparedHidden;
 use crate::routing_decision_headers::{RoutingValue, replace_complexity_headers};
 
-// FallbackAwareAnthropicMessagesStream.merge_fallback_hidden_params: the fallback's values win, and the
-// complexity headers it did not send are dropped rather than kept from the failed attempt.
+// merge_fallback_hidden_params: the fallback's values win and complexity headers it did not send drop.
 pub(super) fn merged(existing: &JsonObject, prepared: &PreparedHidden) -> JsonObject {
     let present = headers(existing);
     let text_headers: BTreeMap<String, String> = prepared
@@ -24,8 +23,12 @@ pub(super) fn merged(existing: &JsonObject, prepared: &PreparedHidden) -> JsonOb
         hidden.insert(key.clone(), value.clone());
     }
     let mut merged_headers = JsonObject::new();
-    for (key, value) in kept {
-        merged_headers.insert(key, json_value(value));
+    for key in kept.keys() {
+        if let Some(text) = text_headers.get(key) {
+            merged_headers.insert(key.clone(), Json::Text(text.clone()));
+        } else if let Some(value) = existing.get(key) {
+            merged_headers.insert(key.clone(), value.clone());
+        }
     }
     // replace_complexity_router_headers keeps every new header, not only the string-valued ones
     for (key, value) in &prepared.headers {
@@ -65,22 +68,6 @@ fn routing_value(value: &Json) -> RoutingValue {
             fields
                 .iter()
                 .map(|(key, value)| (key.clone(), routing_value(value)))
-                .collect(),
-        ),
-    }
-}
-
-fn json_value(value: RoutingValue) -> Json {
-    match value {
-        RoutingValue::Null => Json::Null,
-        RoutingValue::Bool(flag) => Json::Bool(flag),
-        RoutingValue::Number(number) => Json::Number(number),
-        RoutingValue::String(text) => Json::Text(text),
-        RoutingValue::Array(items) => Json::List(items.into_iter().map(json_value).collect()),
-        RoutingValue::Object(fields) => Json::Object(
-            fields
-                .into_iter()
-                .map(|(key, value)| (key, json_value(value)))
                 .collect(),
         ),
     }

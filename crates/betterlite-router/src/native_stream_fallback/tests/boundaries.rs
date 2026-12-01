@@ -13,7 +13,6 @@ use super::support::{
 use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_observations::error_info::fallback_error_info;
 use crate::native_stream_fallback::NativeStreamFallbackError;
-use crate::native_stream_fallback::events::without_line_breaks;
 
 // A non-retriable raise propagates unchanged, and the lifecycle it held never reaches the client.
 pub(super) async fn non_retriable_raised_error_drops_the_held_lifecycle() {
@@ -89,8 +88,8 @@ pub(super) async fn a_forwarded_client_error_does_not_poison_the_next_error() {
     assert_eq!(details.original_status.0, 503);
 }
 
-// The gateway's own verdict frame is not a provider failure: it reaches the client byte for byte.
-pub(super) async fn gateway_verdict_is_forwarded_verbatim() {
+// Neither the gateway's verdict frame nor a refusal after content is a failure: both reach the client.
+pub(super) async fn a_verdict_or_post_content_refusal_is_forwarded() {
     let verdict = gateway_verdict();
     let scene = Scene::new().primary(ok(vec![start(), verdict.clone(), message_stop()]));
     let outcome = run(&scene).await;
@@ -100,6 +99,18 @@ pub(super) async fn gateway_verdict_is_forwarded_verbatim() {
     );
     assert!(outcome.error.is_none());
     assert!(outcome.launches.is_empty());
+
+    let stop_frame = refusal();
+    let after_content = Scene::new()
+        .refusal_available()
+        .primary(ok(vec![content_delta("hi"), stop_frame.clone()]));
+    let forwarded = run(&after_content).await;
+    assert_eq!(
+        forwarded.texts(),
+        [text(&content_delta("hi")), text(&stop_frame)]
+    );
+    assert!(forwarded.error.is_none());
+    assert!(forwarded.launches.is_empty());
 }
 
 // Once content committed the primary, a provider error frame is forwarded verbatim instead of falling back.
@@ -124,48 +135,27 @@ pub(super) async fn committed_provider_error_is_forwarded() {
     assert!(outcome.launches.is_empty());
 }
 
-// A refusal parsed only before content: after a delta the same frame is just another lifecycle frame.
-pub(super) async fn refusal_after_content_is_forwarded() {
-    let stop_frame = refusal();
-    let scene = Scene::new()
-        .refusal_available()
-        .primary(ok(vec![content_delta("hi"), stop_frame.clone()]));
-    let outcome = run(&scene).await;
-    assert_eq!(
-        outcome.texts(),
-        [text(&content_delta("hi")), text(&stop_frame)]
-    );
-    assert!(outcome.error.is_none());
-    assert!(outcome.launches.is_empty());
-}
-
-// A bridge envelope that never reached its first chunk still declines: the held lifecycle flushes, then it raises.
-pub(super) async fn decline_before_content_flushes_the_held_lifecycle() {
-    let scene = Scene::new().primary(vec![
+// A bridge envelope that never reached its first chunk flushes the held lifecycle; after content it only raises.
+pub(super) async fn decline_raises_the_original_before_or_after_content() {
+    let before = Scene::new().primary(vec![
         Ok(start()),
         Err(failure(rate_limit("busy"), "", false)),
     ]);
-    let outcome = run(&scene).await;
-    assert_eq!(outcome.texts(), [text(&start())]);
-    assert_eq!(class_of(&outcome), &rate_limit("busy"));
-    assert!(outcome.launches.is_empty());
-    assert_eq!(outcome.closes, ["primary"]);
-}
+    let flushed = run(&before).await;
+    assert_eq!(flushed.texts(), [text(&start())]);
+    assert_eq!(class_of(&flushed), &rate_limit("busy"));
+    assert!(flushed.launches.is_empty());
+    assert_eq!(flushed.closes, ["primary"]);
 
-// After content, a mid-stream error is left to propagate as the source's own exception.
-pub(super) async fn decline_after_content_raises_the_original() {
-    let scene = Scene::new().primary(vec![
+    let after = Scene::new().primary(vec![
         Ok(start()),
         Ok(content_delta("hi")),
         Err(failure(rate_limit("busy"), "hi", false)),
     ]);
-    let outcome = run(&scene).await;
-    assert_eq!(
-        outcome.texts(),
-        [text(&start()), text(&content_delta("hi"))]
-    );
-    assert_eq!(class_of(&outcome), &rate_limit("busy"));
-    assert!(outcome.launches.is_empty());
+    let raised = run(&after).await;
+    assert_eq!(raised.texts(), [text(&start()), text(&content_delta("hi"))]);
+    assert_eq!(class_of(&raised), &rate_limit("busy"));
+    assert!(raised.launches.is_empty());
 }
 
 // The pre-first-chunk flag, not the generated text, decides whether the envelope may fall back.
@@ -230,25 +220,22 @@ pub(super) async fn live_pings_never_consume_the_buffer_cap() {
     assert_eq!(outcome.launches.len(), 1);
 }
 
-// Without a content-policy target a refusal is held like any other lifecycle frame.
-pub(super) async fn refusal_without_availability_is_held() {
+// A refusal is held when it has stop_details but no content-policy target, and when it has a target but no details.
+pub(super) async fn refusals_that_cannot_fall_back_are_held() {
     let blocked = refusal();
-    let scene = Scene::new().primary(ok(vec![start(), blocked.clone()]));
-    let outcome = run(&scene).await;
-    assert_eq!(outcome.texts(), [text(&start()), text(&blocked)]);
-    assert!(outcome.error.is_none());
-    assert!(outcome.launches.is_empty());
-}
+    let no_target = Scene::new().primary(ok(vec![start(), blocked.clone()]));
+    let held = run(&no_target).await;
+    assert_eq!(held.texts(), [text(&start()), text(&blocked)]);
+    assert!(held.error.is_none());
+    assert!(held.launches.is_empty());
 
-// A refusal without stop_details is a plain refusal: it is not a safeguard failure worth falling back.
-pub(super) async fn refusal_without_stop_details_is_held() {
     let stop_frame = refusal_without_details();
-    let scene = Scene::new()
+    let no_details = Scene::new()
         .refusal_available()
         .primary(ok(vec![stop_frame.clone()]));
-    let outcome = run(&scene).await;
-    assert_eq!(outcome.texts(), [text(&stop_frame)]);
-    assert!(outcome.launches.is_empty());
+    let plain = run(&no_details).await;
+    assert_eq!(plain.texts(), [text(&stop_frame)]);
+    assert!(plain.launches.is_empty());
 }
 
 // An error event in the window wins over a refusal frame: the refusal gate is skipped once an error was parsed.
@@ -281,30 +268,27 @@ pub(super) async fn a_split_error_frame_is_detected_across_chunks() {
     assert_eq!(outcome.launches.len(), 1);
 }
 
-// A fallback walk that raises its own mid-stream error surfaces the original exception it wrapped.
-pub(super) async fn launch_failure_raises_the_original_error() {
-    let scene = Scene::new()
+// A fallback that fails while launching or mid-flight surfaces the original exception it wrapped.
+pub(super) async fn fallback_failures_raise_the_original_error() {
+    let launch = Scene::new()
         .primary(vec![Err(failure(rate_limit("busy"), "", true))])
         .fallback_failure(failure(rate_limit("fallback broke"), "", true));
-    let outcome = run(&scene).await;
-    assert!(outcome.frames.is_empty());
-    assert_eq!(class_of(&outcome), &rate_limit("fallback broke"));
-    assert_eq!(outcome.launches.len(), 1);
-    assert_eq!(outcome.closes, ["primary"]);
-}
+    let failed_launch = run(&launch).await;
+    assert!(failed_launch.frames.is_empty());
+    assert_eq!(class_of(&failed_launch), &rate_limit("fallback broke"));
+    assert_eq!(failed_launch.launches.len(), 1);
+    assert_eq!(failed_launch.closes, ["primary"]);
 
-// A fallback stream that fails mid-flight surfaces its own original exception, after its served frames.
-pub(super) async fn fallback_stream_failure_raises_the_original_error() {
-    let scene = Scene::new()
+    let stream = Scene::new()
         .primary(vec![Err(failure(rate_limit("busy"), "", true))])
         .fallback(vec![
             Ok(message_stop()),
             Err(failure(rate_limit("fallback broke"), "", false)),
         ]);
-    let outcome = run(&scene).await;
-    assert_eq!(outcome.texts(), [text(&message_stop())]);
-    assert_eq!(class_of(&outcome), &rate_limit("fallback broke"));
-    assert_eq!(outcome.closes, ["fallback", "primary"]);
+    let failed_stream = run(&stream).await;
+    assert_eq!(failed_stream.texts(), [text(&message_stop())]);
+    assert_eq!(class_of(&failed_stream), &rate_limit("fallback broke"));
+    assert_eq!(failed_stream.closes, ["fallback", "primary"]);
 }
 
 // A metadata bucket that is not an object fails the preparation instead of being coerced.
@@ -423,12 +407,6 @@ pub(super) async fn empty_primary_ends_the_walk() {
     assert_eq!(outcome.identity.model.as_deref(), Some(MODEL));
 }
 
-// The router's one-line log helper drops carriage returns and newlines and keeps the rest.
-pub(super) async fn without_line_breaks_flattens_log_text() {
-    assert_eq!(without_line_breaks("a\r\nb\nc"), "abc");
-    assert_eq!(without_line_breaks("plain"), "plain");
-}
-
 #[rstest]
 #[case::non_retriable_raised_error_drops_the_held_lifecycle(
     non_retriable_raised_error_drops_the_held_lifecycle()
@@ -440,13 +418,13 @@ pub(super) async fn without_line_breaks_flattens_log_text() {
 #[case::a_forwarded_client_error_does_not_poison_the_next_error(
     a_forwarded_client_error_does_not_poison_the_next_error()
 )]
-#[case::gateway_verdict_is_forwarded_verbatim(gateway_verdict_is_forwarded_verbatim())]
-#[case::committed_provider_error_is_forwarded(committed_provider_error_is_forwarded())]
-#[case::refusal_after_content_is_forwarded(refusal_after_content_is_forwarded())]
-#[case::decline_before_content_flushes_the_held_lifecycle(
-    decline_before_content_flushes_the_held_lifecycle()
+#[case::a_verdict_or_post_content_refusal_is_forwarded(
+    a_verdict_or_post_content_refusal_is_forwarded()
 )]
-#[case::decline_after_content_raises_the_original(decline_after_content_raises_the_original())]
+#[case::committed_provider_error_is_forwarded(committed_provider_error_is_forwarded())]
+#[case::decline_raises_the_original_before_or_after_content(
+    decline_raises_the_original_before_or_after_content()
+)]
 #[case::generated_content_with_pre_first_chunk_still_falls_back(
     generated_content_with_pre_first_chunk_still_falls_back()
 )]
@@ -454,18 +432,14 @@ pub(super) async fn without_line_breaks_flattens_log_text() {
     buffer_cap_decides_whether_an_error_falls_back()
 )]
 #[case::live_pings_never_consume_the_buffer_cap(live_pings_never_consume_the_buffer_cap())]
-#[case::refusal_without_availability_is_held(refusal_without_availability_is_held())]
-#[case::refusal_without_stop_details_is_held(refusal_without_stop_details_is_held())]
+#[case::refusals_that_cannot_fall_back_are_held(refusals_that_cannot_fall_back_are_held())]
 #[case::an_error_event_precedes_a_refusal_in_the_window(
     an_error_event_precedes_a_refusal_in_the_window()
 )]
 #[case::a_split_error_frame_is_detected_across_chunks(
     a_split_error_frame_is_detected_across_chunks()
 )]
-#[case::launch_failure_raises_the_original_error(launch_failure_raises_the_original_error())]
-#[case::fallback_stream_failure_raises_the_original_error(
-    fallback_stream_failure_raises_the_original_error()
-)]
+#[case::fallback_failures_raise_the_original_error(fallback_failures_raise_the_original_error())]
 #[case::malformed_router_metadata_is_typed(malformed_router_metadata_is_typed())]
 #[case::disable_fallbacks_flag_reaches_the_launch(disable_fallbacks_flag_reaches_the_launch())]
 #[case::null_request_chain_overrides_the_configured_one(
@@ -477,7 +451,6 @@ pub(super) async fn without_line_breaks_flattens_log_text() {
 )]
 #[case::cancellation_after_an_error_ends_the_stream(cancellation_after_an_error_ends_the_stream())]
 #[case::empty_primary_ends_the_walk(empty_primary_ends_the_walk())]
-#[case::without_line_breaks_flattens_log_text(without_line_breaks_flattens_log_text())]
 #[tokio::test]
 async fn native_stream_fallback_boundaries<Fut>(#[case] case: Fut)
 where

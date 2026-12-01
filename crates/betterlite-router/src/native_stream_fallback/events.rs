@@ -1,6 +1,5 @@
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_agentic_stream::events::{SseEvent, parse_sse_events};
-use betterlite_core::api::messages_agentic_stream::is_server_fulfilled_tool_leak_error;
 use betterlite_core::api::messages_sse_events::chunk::{
     ChunkFlag, MessagesStreamError, native_error_status,
 };
@@ -9,7 +8,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
 // Router.MAX_BUFFERED_PRE_CONTENT_ANTHROPIC_CHUNKS
-pub const MAX_BUFFERED_PRE_CONTENT_ANTHROPIC_CHUNKS: usize = 200;
+pub const PRE_CONTENT_BUFFER_CAP: usize = 200;
 
 // LiteLLM's byte helpers read a chunk without a size limit; the provider transport bounds it first.
 const CLASSIFY_LIMITS: ApiLimits = ApiLimits {
@@ -38,8 +37,7 @@ pub fn commits_now(chunk: &[u8], has_generated_content: bool, buffered_chunk_cou
     if has_generated_content {
         return false;
     }
-    is_content_delta_chunk(chunk)
-        || buffered_chunk_count >= MAX_BUFFERED_PRE_CONTENT_ANTHROPIC_CHUNKS
+    is_content_delta_chunk(chunk) || buffered_chunk_count >= PRE_CONTENT_BUFFER_CAP
 }
 
 // parse_anthropic_error_event over the accumulated window; an unreadable window carries no error event.
@@ -68,24 +66,6 @@ pub fn refusal_stop_details(window: &[u8]) -> Option<Json> {
         return None;
     };
     Some(details.clone())
-}
-
-// _is_retriable_anthropic_status
-#[must_use]
-pub const fn is_retriable_status(status: u16) -> bool {
-    status == 429 || status >= 500
-}
-
-// _anthropic_stream_error_is_gateway_verdict: the gateway's own frame reaches the client instead of falling back.
-#[must_use]
-pub fn is_gateway_verdict(chunk: &[u8]) -> bool {
-    is_server_fulfilled_tool_leak_error(chunk)
-}
-
-// _without_line_breaks: one log line out of a Python string, with its carriage returns and newlines removed.
-#[must_use]
-pub fn without_line_breaks(text: &str) -> String {
-    text.replace('\r', "").replace('\n', "")
 }
 
 // _anthropic_event_payload: the first data payload whose own type field names the event.

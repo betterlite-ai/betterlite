@@ -1,3 +1,5 @@
+use std::mem::take;
+
 use betterlite_core::api::messages_options::refusal::safeguard_refusal_error;
 use betterlite_core::api::messages_sse_events::chunk::MessagesStreamError;
 use betterlite_core::api::messages_sse_events::render::response_as_sse_events;
@@ -6,7 +8,6 @@ use betterlite_error::error::{ErrorClass, ErrorContext, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::events;
 use super::ports::{Arguments, FallbackResponse, FallbackStream, chain};
 use super::{
     FallbackState, NativeStreamFallback, NativeStreamFallbackError, PROVIDER, Phase, Step,
@@ -25,7 +26,7 @@ pub(super) async fn recover(service: &mut NativeStreamFallback, failure: StreamF
     if let ErrorClass::MidStreamFallback(details) = &failure.class
         && (service.has_generated_content || !details.is_pre_first_chunk)
     {
-        service.release_held();
+        service.ready.extend(take(&mut service.held));
         return Step::Failed(raised(&failure));
     }
     if service.has_generated_content {
@@ -46,7 +47,7 @@ pub(super) async fn recover(service: &mut NativeStreamFallback, failure: StreamF
 // _anthropic_stream_fallback_error_for_raised: a retriable plain raise becomes the pre-first-chunk envelope.
 fn fallback_error_for_raised(class: &ErrorClass, model: &str) -> Option<StreamFailure> {
     let status = class.metadata().status_code;
-    if !events::is_retriable_status(status) {
+    if status != 429 && status < 500 {
         return None;
     }
     let message = class_message(class);
