@@ -53,20 +53,16 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let document = credential_document(input);
+        let document = TypedValue {
+            route: input.route.clone(),
+            headers: input.headers.clone(),
+            query_key: input.query_key.clone(),
+            custom_key_header_name: input.custom_key_header_name.clone(),
+            pass_through_endpoints: input.pass_through_endpoints.clone(),
+            server_root_path: input.server_root_path.clone(),
+            metrics_required: input.metrics_required,
+        };
         respond(input, &document)
-    }
-}
-
-fn credential_document(input: &Input) -> TypedValue {
-    TypedValue {
-        route: input.route.clone(),
-        headers: input.headers.clone(),
-        query_key: input.query_key.clone(),
-        custom_key_header_name: input.custom_key_header_name.clone(),
-        pass_through_endpoints: input.pass_through_endpoints.clone(),
-        server_root_path: input.server_root_path.clone(),
-        metrics_required: input.metrics_required,
     }
 }
 
