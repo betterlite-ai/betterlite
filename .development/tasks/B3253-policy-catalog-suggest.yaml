@@ -9,7 +9,7 @@ description: >-
 
 
   Catalog route, in crates/betterlite-server/src/policy_catalog_routes.rs and policy_catalog_routes/. `GET /policy/templates` (endpoints.py
-  L626-L662, tag "policy management", standard authenticated route group; B855 and B756 own auth, B865 owns the management wrapper effects). It takes no
+  L626-L662, tag "policy management", standard authenticated route group; B003 and B756 own auth, B865 owns the management wrapper effects). It takes no
   parameters and answers a JSON array. The settings struct `PolicyCatalogSettings { local_only: bool }` is read once at server start from the
   env var `LITELLM_LOCAL_POLICY_TEMPLATES`: true when the value, trimmed and lowercased, is `true`, `1` or `yes`, and false when unset or anything
   else. Flow per request:

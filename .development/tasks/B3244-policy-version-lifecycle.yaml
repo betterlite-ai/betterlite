@@ -66,7 +66,7 @@ description: >-
 
   Routes go in crates/betterlite-server/src/policy_version_routes.rs and policy_version_routes/ (routes.rs, request.rs, error.rs). The state
   struct takes `Option<PolicyVersions>` through its constructor: `None` stands for LiteLLM's `prisma_client is None`. All five routes
-  have tag `Policies` and sit in the standard authenticated group (B855 and B756 own the auth); `/policies/...` version paths are not in
+  have tag `Policies` and sit in the standard authenticated group (B003 and B756 own the auth); `/policies/...` version paths are not in
   LiteLLM's read-only admin-viewer list, so route access follows the shared route checks for a path they do not list, and this task adds
   no special case. With no database every route answers HTTP 500 with `detail` `Database not connected`, after the body and query
   validation. The routes:
@@ -220,7 +220,7 @@ out_of_scope:
   - "B3241 owns the in-memory registry, parse_policy, add_policy, remove_policy, get_source, list_config_policies and the by-id map (policy_registry.py L163-L380, L590-L605)."
   - "B3243 owns add_policy_to_db, update_policy_in_db, delete_policy_from_db, get_all_policies_from_db, sync_policies_from_db and resolve_guardrails_from_db (policy_registry.py L381-L760)."
   - "B3248 owns the other policy_endpoints.py routes (list, create, get, update, delete by id, resolved-guardrails and the attachment routes); B3247 owns POST /policies/test-pipeline."
-  - "B726 owns the policy repository and its table operations; B732 owns the authenticated principal; B855 and B756 own auth admission and header selection."
+  - "B726 owns the policy repository and its table operations; B732 owns the authenticated principal; B003 and B756 own auth admission and header selection."
   - "get_policy_registry() singleton accessor (policy_registry.py L1071-L1081): no module-level state in betterlite; the registry handle is passed in."
 
 pitfalls:
