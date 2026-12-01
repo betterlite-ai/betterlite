@@ -422,6 +422,20 @@ async fn oneshot_alerting_settings_answers_a_non_object_row_with_the_internal_er
     assert_eq!(body, INTERNAL_BODY);
 }
 
+// dict.get("alerting") is None for a stored null too, so the row does not store the flag
+#[tokio::test]
+async fn oneshot_alerting_settings_reads_a_null_alerting_as_not_stored() {
+    let harness = harness("{}");
+    harness.rows.set_row(json!({"alerting": null}));
+    let (status, body) = send(&harness, Some(master()), "/alerting/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    let listed = entries(&body);
+    let slack = field(&listed, "slack_alerting");
+    assert_eq!(slack["field_value"], json!(false));
+    assert_eq!(slack["stored_in_db"], json!(false));
+    assert_eq!(slack["source"], json!("unset"));
+}
+
 // the port hands the route the running proxy's arguments, not the compiled defaults
 #[tokio::test]
 async fn alerting_args_source_reads_the_live_arguments() {
