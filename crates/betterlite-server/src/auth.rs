@@ -297,7 +297,6 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         | StageInput::AuthTenantBudgets(_)) => Box::pin(budget.prefetch_budget()),
         other @ (StageInput::Authenticated(_)
         | StageInput::MasterKey(_)
-        | StageInput::AuthHeaders(_)
         | StageInput::TrustedNetwork(_)
         | StageInput::AuthRequestPolicy(_)
         | StageInput::RequestBodySafety(_)

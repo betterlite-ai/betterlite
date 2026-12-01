@@ -50,8 +50,8 @@ fn document(input: &Input) -> TypedValue {
 
 fn credentials(headers: &CredentialHeaders) -> Value {
     json!({
-        "api_key": headers.api_key.as_ref().map(ExposeSecret::expose_secret),
-        "passed_in_key": headers.passed_in_key.as_ref().map(ExposeSecret::expose_secret),
+        "api_key": headers.api_key.as_ref().map(|key| key.expose_secret()),
+        "passed_in_key": headers.passed_in_key.as_ref().map(|key| key.expose_secret()),
     })
 }
 
@@ -71,7 +71,7 @@ fn select(input: &Input) -> HelperResult {
         Selection::Disabled => json!({"kind": "disabled", "api_key": null}),
         Selection::Credential(selected) => json!({
             "kind": "credential",
-            "api_key": selected.as_ref().map(ExposeSecret::expose_secret),
+            "api_key": selected.as_ref().map(|key| key.expose_secret()),
         }),
     })
 }

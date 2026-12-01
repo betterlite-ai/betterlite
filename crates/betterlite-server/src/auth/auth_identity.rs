@@ -6,7 +6,6 @@ use self::AuthBackend::MasterKey;
 pub(crate) use self::stage_dispatch::dispatch;
 use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
 use crate::auth::auth_end_users::EndUserStageInput;
-use crate::auth::auth_headers::AuthHeadersStageInput;
 use crate::auth::auth_key_budgets::KeyBudgetStageInput;
 use crate::auth::auth_key_lookup::KeyLookupStageInput;
 use crate::auth::auth_model_budgets::ModelBudgetStageInput;
@@ -83,8 +82,8 @@ pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::JwtDbTeams,
     AuthBackend::AuthKeyLookup,
     MasterKey,
-    AuthBackend::AuthHeaders,
     AuthBackend::TrustedNetwork,
+    AuthBackend::AuthHeaders,
     AuthBackend::AuthRequestPolicy,
     AuthBackend::RequestBodySafety,
     AuthBackend::JwtPermissions,
@@ -122,7 +121,6 @@ pub enum StageInput {
     JwtTeamSelection(Box<JwtTeamSelectionStageInput>),
     JwtDbTeams(Box<JwtDbTeamsStageInput>),
     MasterKey(Option<SecretString>),
-    AuthHeaders(Box<AuthHeadersStageInput>),
     TrustedNetwork(Box<TrustedNetworkStageInput>),
     AuthRequestPolicy(Box<AuthRequestPolicyStageInput>),
     RequestBodySafety(Box<RequestBodySafetyStageInput>),

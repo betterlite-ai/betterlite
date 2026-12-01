@@ -135,6 +135,7 @@ fn master_context(master_key: &SecretString) -> AuthContext {
             | StageFailure::OauthTokens(_)
             | StageFailure::AuthCommonChecks(_)
             | StageFailure::KeyContext(_)
+            | StageFailure::AuthHeaders(_)
             | StageFailure::BudgetAdmissionHandoff(_),
         ) => panic!("the master key stage runs no other auth check"),
     }

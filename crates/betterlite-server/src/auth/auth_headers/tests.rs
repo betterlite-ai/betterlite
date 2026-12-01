@@ -152,9 +152,18 @@ fn stage_is_registered() {
         .iter()
         .position(|backend| *backend == AuthBackend::AuthHeaders)
         .expect("the auth headers stage is installed");
+    let network = INSTALLED_STAGES
+        .iter()
+        .position(|backend| *backend == AuthBackend::TrustedNetwork)
+        .expect("the trusted network stage is installed");
+    assert_eq!(
+        position,
+        network + 1,
+        "the credential headers are checked after the network identity is stamped"
+    );
     assert_eq!(
         INSTALLED_STAGES.get(position + 1),
-        Some(&AuthBackend::TrustedNetwork)
+        Some(&AuthBackend::AuthRequestPolicy)
     );
 
     // the metrics override travels through the B732 constructor into the typed slot
@@ -174,14 +183,18 @@ fn stage_is_registered() {
             .require_auth_for_metrics_endpoint,
     ));
 
-    // the same constructor feeds the production stage, which accepts the presented master key
+    // the same constructor feeds the production stage, which accepts the presented master key through the
+    // custom header it configured
     let config = master_config();
     let master_key = SecretString::from(MASTER_KEY.to_owned());
     assert!(accepts(
         &config,
         &master_context(&master_key),
         &master_key,
-        &[(header::AUTHORIZATION.as_str(), "Bearer secret-master-key")],
+        &[
+            (header::AUTHORIZATION.as_str(), "Bearer secret-master-key"),
+            ("x-custom", "Bearer secret-master-key"),
+        ],
     ));
 }
 
