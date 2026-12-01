@@ -28,7 +28,7 @@ pub struct PolicySummary {
     pub inheritance_chain: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentSummary {
     pub policy: String,
     pub scope: Option<String>,

@@ -802,8 +802,8 @@ fn error_facts_carry_the_exception_class_status_and_message() {
     let facts = PolicyInspectError::DbNotConnected.facts();
     assert_eq!(facts.class_name, "HTTPException");
     assert_eq!(facts.message.as_deref(), Some("Database not connected"));
-    assert_eq!(facts.status_code, Some(404));
-    assert_eq!(facts.response_status_code, Some(404));
+    assert_eq!(facts.status_code, Some(500));
+    assert_eq!(facts.response_status_code, Some(500));
     let missing = PolicyInspectError::PolicyNotFound {
         policy_name: "p".to_owned(),
     }

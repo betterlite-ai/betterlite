@@ -96,12 +96,18 @@ fn attachment_values(text: &str) -> Vec<JsonValue> {
     serde_json::from_str(text).unwrap()
 }
 
-fn options(validate_db: bool, fail_on_error: bool) -> PolicyInitOptions {
-    PolicyInitOptions {
-        validate_db,
-        fail_on_error,
-    }
-}
+const WITH_DB: PolicyInitOptions = PolicyInitOptions {
+    validate_db: true,
+    fail_on_error: true,
+};
+const WITHOUT_DB: PolicyInitOptions = PolicyInitOptions {
+    validate_db: false,
+    fail_on_error: true,
+};
+const LENIENT: PolicyInitOptions = PolicyInitOptions {
+    validate_db: false,
+    fail_on_error: false,
+};
 
 type TestStartup = PolicyStartup<FakeGuardrails, NoDatabase>;
 
@@ -124,7 +130,7 @@ fn init_loads_a_valid_config_into_both_registries() {
     let config = policies_config(r#"{"healthcare":{"guardrails":{"add":["pii_blocker"]}}}"#);
     let attachments = attachment_values(r#"[{"policy":"healthcare","scope":"*"}]"#);
     let result = startup
-        .init_policies(&config, Some(&attachments), options(true, true))
+        .init_policies(&config, Some(&attachments), WITH_DB)
         .unwrap();
     assert!(result.valid);
     assert!(result.errors.is_empty());
@@ -143,9 +149,7 @@ fn init_logs_errors_and_warnings_with_the_wire_error_type() {
     let config = policies_config(
         r#"{"bad-add":{"guardrails":{"add":["missing"]}},"bad-remove":{"guardrails":{"remove":["missing"]}}}"#,
     );
-    let result = startup
-        .init_policies(&config, None, options(false, false))
-        .unwrap();
+    let result = startup.init_policies(&config, None, LENIENT).unwrap();
     assert!(!result.valid);
     assert_eq!(result.errors.len(), 1);
     assert_eq!(result.warnings.len(), 1);
@@ -171,7 +175,7 @@ fn init_fails_with_name_and_message_lines_and_loads_nothing() {
         r#"{"bad-add":{"guardrails":{"add":["missing"]}},"also-bad":{"guardrails":{"add":["other"]}}}"#,
     );
     let error = startup
-        .init_policies(&config, None, options(false, true))
+        .init_policies(&config, None, WITHOUT_DB)
         .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -185,15 +189,11 @@ fn init_fails_with_name_and_message_lines_and_loads_nothing() {
 fn init_skips_attachments_when_the_list_is_absent_or_empty() {
     let startup = startup(&[]);
     let config = policies_config(r#"{"plain":{}}"#);
-    let result = startup
-        .init_policies(&config, None, options(false, true))
-        .unwrap();
+    let result = startup.init_policies(&config, None, WITHOUT_DB).unwrap();
     assert!(result.valid);
     assert!(!startup.attachments.lock().unwrap().initialized);
     let empty = startup(&[]);
-    let empty_result = empty
-        .init_policies(&config, Some(&[]), options(false, true))
-        .unwrap();
+    let empty_result = empty.init_policies(&config, Some(&[]), WITHOUT_DB).unwrap();
     assert!(empty_result.valid);
     assert!(!empty.attachments.lock().unwrap().initialized);
 }
@@ -205,7 +205,7 @@ fn init_keeps_policies_loaded_when_an_attachment_cannot_parse() {
     let config = policies_config(r#"{"plain":{}}"#);
     let attachments = attachment_values(r#"[{"teams":["team-a"]}]"#);
     let error = startup
-        .init_policies(&config, Some(&attachments), options(false, true))
+        .init_policies(&config, Some(&attachments), WITHOUT_DB)
         .unwrap_err();
     assert!(matches!(error, PolicyStartupError::LoadAttachments { .. }));
     assert!(startup.policies.lock().unwrap().initialized);
@@ -223,9 +223,7 @@ fn init_reports_a_policy_that_cannot_parse_as_a_load_failure() {
     let logs = Logs::capture();
     let startup = startup(&[]);
     let config = policies_config(r#"{"broken":{"unknown":true}}"#);
-    let error = startup
-        .init_policies(&config, None, options(false, false))
-        .unwrap_err();
+    let error = startup.init_policies(&config, None, LENIENT).unwrap_err();
     assert!(matches!(error, PolicyStartupError::LoadPolicies { .. }));
     assert!(!startup.policies.lock().unwrap().initialized);
     assert!(
