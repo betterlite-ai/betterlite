@@ -62,8 +62,6 @@ description: >-
 scope:
   paths:
   - crates/betterlite-server/Cargo.toml
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/api/responses_routes.rs
   - crates/betterlite-server/src/api/responses_routes/**
   - crates/betterlite-server/src/routes/responses.rs

@@ -29,8 +29,6 @@ description: >-
   Gemini file arm. B035 answers Gemini file operations as not built and lands first. In its studio dispatch (crates/betterlite-provider/src/studio_dispatch and crates/betterlite-core/src/api/studio_bindings), install B1367's two-stage native file upload plan using B173 transport and B009 URL policy: the start request, the required resumable-upload URL, then the bytes with upload, finalize. A failed start must not send bytes, and cancellation drops the active response. Reuse B1028 and B1029's provider file operation contracts for retrieve and delete; native listing and content stay unsupported for Studio. Gemini file upload goes through POST /{provider}/v1/files, /v1/files and /files, retrieve and delete through GET and DELETE /{provider}/v1/files/{file_id:path}, /v1/files/{file_id:path} and /files/{file_id:path}. Write tools/oracle/cases/api/studio/resumable-files.yaml through these routes against a mock Gemini upstream.
 scope:
   paths:
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/managed_file.rs
   - crates/betterlite-server/src/routes/managed_file/**
   - crates/betterlite-server/src/api/managed_file_routes.rs
