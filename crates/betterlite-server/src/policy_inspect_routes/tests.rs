@@ -433,7 +433,7 @@ async fn list_returns_an_empty_result_before_the_engine_starts() {
 
 #[tokio::test]
 async fn list_returns_litellm_quirky_shape() {
-    let mut described = policy(&["pii_blocker"]);
+    let mut described = policy(&["pii_blocker", "audit"]);
     described.description = Some("base".to_owned());
     let application = routes(state(
         registry(vec![("healthcare", described)]),
@@ -447,7 +447,7 @@ async fn list_returns_litellm_quirky_shape() {
     assert_eq!(item.inherit, None);
     assert_eq!(item.scope, PolicyScopeResponse::default());
     assert_eq!(item.guardrails, PolicyGuardrailsResponse::default());
-    assert_eq!(item.resolved_guardrails, ["pii_blocker"]);
+    assert_eq!(item.resolved_guardrails, ["audit", "pii_blocker"]);
     assert_eq!(item.inheritance_chain, ["healthcare"]);
 }
 
