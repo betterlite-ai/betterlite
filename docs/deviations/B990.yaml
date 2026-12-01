@@ -1,0 +1,50 @@
+task: B990
+deviations:
+  - what: >-
+      An OTLP payload larger than the route's body budget answers 413 with the request_too_large envelope, where
+      LiteLLM's _skip_otlp_body_parsing and _accept_otlp never read the payload and answer 200 for a body of any size.
+    why: >-
+      The task asks for opaque bounded OTLP bodies. The shared auth reader already buffers a request body at the
+      configured request size limit or ApiLimits' default 16 MiB, and the handler reads the payload once with the
+      same ApiLimits bound and discards it; no telemetry leaves the process. otlp_payload_is_bounded_at_the_limit
+      proves the pass at the limit and the 413 one byte past it.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L373-L382
+  - what: >-
+      general_settings.claude_code_gateway_managed_settings set to a scalar or a list fails betterlite's config load
+      with an InvalidScalar error naming the key, where LiteLLM starts and _managed_settings returns None for a value
+      that is not a dict, so the endpoint answers the bodyless 404.
+    why: >-
+      The typed config section belongs to B1132, and docs/compatibility.md makes a value of the wrong type an error
+      that names the field. A request that can only ever answer 404 fails at startup instead of once per request.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L118-L122
+  - what: >-
+      An invalid virtual key with no database answers 400 with betterlite's own message "the API key is not valid",
+      where LiteLLM reports the ProxyException message "No connected db.".
+    why: >-
+      Status, type no_db_connection, null param and code "400" match LiteLLM; betterlite's shared auth stage (B003)
+      owns the wording, and the auth-invalid case ignores /error/message.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2125-L2133
+  - what: >-
+      A JSON payload posted to an OTLP alias whose top-level keys include a banned request field (model_list, a
+      client-side credential, a fallback destination) answers 400 from betterlite's shared request-body safety stage,
+      where LiteLLM's _skip_otlp_body_parsing dependency leaves request_data empty and _accept_otlp answers 200.
+    why: >-
+      LiteLLM selects the skip per route with a FastAPI dependency; betterlite's equivalent scan runs in the shared
+      auth stage that every protected route uses, and a route module cannot switch it off per path. Claude Code sends
+      protobuf and the named cases send protobuf or {}, so a working setup never meets the difference.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L373-L382
+kept_bugs:
+  - what: >-
+      If-None-Match is compared as one exact string against the quoted ETag, so a weak validator (W/"...") or a
+      comma-separated list never matches and answers 200, where RFC 9110 says those forms match the current
+      representation.
+    why: >-
+      A working client stores the quoted ETag from the previous 200 and sends it back verbatim, and LiteLLM answers
+      304 only for that exact value. managed_settings_present pins the matching input as 304 and the mismatched input
+      as 200.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L367
