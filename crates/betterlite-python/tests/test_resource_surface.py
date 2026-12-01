@@ -52,6 +52,7 @@ from betterlite.sandbox.main import acreate_sandbox
 from betterlite.search.main import asearch, search
 from betterlite.skills.main import alist_skills, create_skill
 from betterlite.systemone.main import systemone
+from betterlite.types.videos.utils import extract_original_video_id
 from betterlite.vector_store_files.main import (
     alist as vector_file_list,
 )
@@ -243,7 +244,7 @@ def call_videos() -> str:
             after=test_videos_calls.AFTER, limit=test_videos_calls.LIMIT,
             order=test_videos_calls.ORDER, custom_llm_provider=test_videos_calls.PROVIDER,
             api_base=server.url, api_key=test_videos_calls.GOOD_KEY))
-    return VIDEO_PAGE.validate_python(answer)["data"][0]["id"]
+    return extract_original_video_id(VIDEO_PAGE.validate_python(answer)["data"][0]["id"])
 
 
 def call_skills() -> str:
