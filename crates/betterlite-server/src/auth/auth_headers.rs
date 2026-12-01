@@ -13,6 +13,7 @@ use betterlite_auth::dev_auth_mode::AuthModeFlags;
 use betterlite_config::sections::auth_headers::Settings;
 use betterlite_config::sections::jwt_settings::records::RoutingOverride;
 use secrecy::{ExposeSecret as _, SecretString};
+use subtle::ConstantTimeEq as _;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::key_headers::extract_key;
@@ -148,7 +149,13 @@ fn agreement(
             other_message_exception(MALFORMED_KEY_MESSAGE),
         )));
     }
-    if presented.is_some_and(|key| key.expose_secret() == selected_text) {
+    if presented.is_some_and(|key| {
+        bool::from(
+            key.expose_secret()
+                .as_bytes()
+                .ct_eq(selected_text.as_bytes()),
+        )
+    }) {
         return Ok(());
     }
     Err(StageFailure::AuthHeaders(Box::new(
