@@ -44,13 +44,12 @@ description: >-
   use actual nested settings and config_yaml seeds. Reuse B165 decoding/deadline infrastructure; no
   new parser. Allow 210 production, 260 tests, 80 adapters, 90 wiring and 70 config lines, 710 within750.
   B1100 registers state/custom_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/custom_auth.rs and leave state.rs as it is.
+  Install through B052's ports and that slot. Leave auth.rs and every other file under crates/betterlite-server/src/auth/ as it is: B10245 and the auth stage tasks own them, and this task's server code goes in crates/betterlite-server/src/custom_auth.rs and custom_auth/**.
 scope:
   paths:
     - crates/betterlite-server/src/custom_auth.rs
     - crates/betterlite-server/src/custom_auth/**
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/auth.rs
-    - crates/betterlite-server/src/auth/**
     - crates/betterlite-server/src/state/custom_auth.rs
     - crates/betterlite-server/src/state/custom_auth/**
     - crates/betterlite-config/Cargo.toml

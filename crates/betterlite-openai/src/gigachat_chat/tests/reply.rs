@@ -167,7 +167,7 @@ fn a_function_call_reply_becomes_tool_calls() {
     assert_eq!(tool_calls.len(), 1);
     assert_eq!(tool_calls[0].id, "call_0123456789ab4def81234567");
     assert_eq!(tool_calls[0].kind, "function");
-    assert_eq!(tool_calls[0].function.name, "lookup");
+    assert_eq!(tool_calls[0].function.name.as_deref(), Some("lookup"));
     assert_eq!(tool_calls[0].function.arguments, r#"{"city":"prague"}"#);
     assert_eq!(choice.message.content, None);
 }

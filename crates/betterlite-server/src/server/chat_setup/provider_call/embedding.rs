@@ -33,6 +33,7 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
             source: HttpError::TooLarge { limit },
         },
         kept @ (OperationError::Http { .. }
+        | OperationError::UnknownProvider { .. }
         | OperationError::InvalidHeader { .. }
         | OperationError::TransformRetry(_)
         | OperationError::Parameters { .. }

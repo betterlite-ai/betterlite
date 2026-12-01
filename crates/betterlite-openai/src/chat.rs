@@ -274,11 +274,16 @@ pub struct ToolCall {
     #[serde(rename = "type")]
     pub kind: String,
     pub function: FunctionCall,
+    // the keys ChatCompletionMessageToolCall keeps beyond these three, such as a v2 Cohere call's index
+    #[serde(flatten, default)]
+    pub passthrough: IndexMap<String, Value>,
 }
 
+// the proxy drops a null Function.name on the way out, so an absent name writes no key
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FunctionCall {
-    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub arguments: String,
 }
 

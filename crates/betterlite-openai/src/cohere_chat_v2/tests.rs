@@ -291,6 +291,7 @@ fn expected_calls() -> Vec<ReplyToolCall> {
                 name: Some(String::from("lookup")),
                 arguments: String::from("{}"),
             },
+            extra: Object::new(),
         },
         ReplyToolCall {
             index: 1,
@@ -300,6 +301,7 @@ fn expected_calls() -> Vec<ReplyToolCall> {
                 name: Some(String::from("weather")),
                 arguments: String::from(r#"{"city":"Paris"}"#),
             },
+            extra: Object::new(),
         },
     ]
 }

@@ -205,6 +205,8 @@ pub type AnthropicCallError = ChatCallError<StreamFailure, EngineError>;
 pub enum OperationError {
     #[error("betterlite has no executable adapter for the {provider} provider")]
     UnavailableAdapter { provider: String },
+    #[error("the {provider} provider does not serve chat completions")]
+    UnknownProvider { provider: String },
     #[error("betterlite does not run the {operation} operation through the {provider} provider")]
     UnsupportedOperation { provider: String, operation: String },
     #[error("the provider answered with status {}", .response.status)]

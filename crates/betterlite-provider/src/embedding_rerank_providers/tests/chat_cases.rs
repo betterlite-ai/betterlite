@@ -158,16 +158,21 @@ fn a_stream_request_sends_the_stream_flag() {
         flag_field(&body_of(&fixture.prepared()), "stream"),
         Some(true)
     );
-    // the route's request kind decides streaming, so a request field alone sends no flag
+    // map_openai_params copies the route's stream flag, and a buffered call answers false whatever the body said
     let mut buffered = ChatFixture::new("command-r");
     buffered.request =
         ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
             .unwrap();
-    assert!(body_of(&buffered.prepared()).get("stream").is_none());
-    assert!(
-        body_of(&ChatFixture::new("command-r").prepared())
-            .get("stream")
-            .is_none()
+    assert_eq!(
+        flag_field(&body_of(&buffered.prepared()), "stream"),
+        Some(false)
+    );
+    assert_eq!(
+        flag_field(
+            &body_of(&ChatFixture::new("command-r").prepared()),
+            "stream"
+        ),
+        Some(false)
     );
 }
 
@@ -206,30 +211,39 @@ fn a_non_cohere_provider_prepares_no_chat() {
     fixture.setup.provider = ProviderId::Voyage;
     assert!(matches!(
         fixture.prepare(),
-        Err(FamilyError::Unsupported { .. })
+        Err(FamilyError::UnknownProvider { provider }) if provider == "voyage"
     ));
 }
 #[test]
 fn a_cohere_v1_reply_is_decoded() {
     let prepared = ChatFixture::new("v1/command-r").prepared();
-    let answer = embedding_result(decode(&prepared, 200, V1_CHAT_REPLY).unwrap());
-    let EmbeddingRerankResult::CohereV1Chat(reply) = answer else {
-        panic!("the v1 chat reply");
-    };
-    assert_eq!(reply.content.as_deref(), Some("hello"));
+    let reply = chat_answer(decode(&prepared, 200, V1_CHAT_REPLY).unwrap());
+    assert_eq!(reply.object, "chat.completion");
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
     assert_eq!(reply.model, "v1/command-r");
     assert!(reply.id.starts_with("chatcmpl-"));
+}
+
+// LiteLLM's v1 transform names a call call_{generation_id} and keeps the name the reply carried
+#[test]
+fn a_cohere_v1_tool_call_reply_is_decoded() {
+    let prepared = ChatFixture::new("v1/command-r").prepared();
+    let reply = r#"{"text":"","tool_calls":[{"name":"lookup","parameters":{"city":"Oslo"},"generation_id":"g1"}]}"#;
+    let answer = chat_answer(decode(&prepared, 200, reply).unwrap());
+    let calls = answer.choices[0].message.tool_calls.as_ref().unwrap();
+    assert_eq!(calls[0].id, "call_g1");
+    assert_eq!(calls[0].function.name.as_deref(), Some("lookup"));
 }
 
 #[test]
 fn a_cohere_v2_reply_is_decoded() {
     let prepared = ChatFixture::new("v2/command-r").prepared();
-    let answer = embedding_result(decode(&prepared, 200, V2_CHAT_REPLY).unwrap());
-    let EmbeddingRerankResult::CohereV2Chat(reply) = answer else {
-        panic!("the v2 chat reply");
-    };
-    assert_eq!(reply.message.content.as_deref(), Some("hello"));
+    let reply = chat_answer(decode(&prepared, 200, V2_CHAT_REPLY).unwrap());
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
     assert_eq!(reply.model, "command-r");
+    assert_eq!(reply.usage.prompt_tokens, 1);
+    assert_eq!(reply.usage.completion_tokens, 2);
+    assert_eq!(reply.usage.total_tokens, 3);
 }
 
 // LiteLLM's v2 decoder mints a uuid for a tool call whose declaration left the id out
@@ -237,11 +251,8 @@ fn a_cohere_v2_reply_is_decoded() {
 fn a_v2_reply_mints_the_missing_tool_call_id() {
     let prepared = ChatFixture::new("v2/command-r").prepared();
     let reply = r#"{"message":{"tool_calls":[{"id":"call-1","type":"function","function":{"name":"f","arguments":"{}"}},{"type":"function","function":{"name":"g","arguments":"{}"}}]},"usage":{"tokens":{"input_tokens":1,"output_tokens":2}}}"#;
-    let answer = embedding_result(decode(&prepared, 200, reply).unwrap());
-    let EmbeddingRerankResult::CohereV2Chat(decoded) = answer else {
-        panic!("the v2 chat reply");
-    };
-    let calls = decoded.message.tool_calls.unwrap();
+    let answer = chat_answer(decode(&prepared, 200, reply).unwrap());
+    let calls = answer.choices[0].message.tool_calls.clone().unwrap();
     assert_eq!(calls[0].id, "call-1");
     Uuid::parse_str(&calls[1].id).unwrap();
 }

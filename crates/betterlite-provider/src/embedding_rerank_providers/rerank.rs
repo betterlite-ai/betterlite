@@ -66,6 +66,8 @@ pub fn prepare(
         headers: http_headers(headers)?,
         body: serde_json::to_vec(body)?,
         timeout,
+        stream: false,
+        client_model: None,
         decode: Decode::Rerank(config),
     }))
 }

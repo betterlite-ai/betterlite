@@ -23,7 +23,6 @@ use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::compatible_providers::Compatible;
-use crate::embedding_rerank_providers::EmbeddingRerank;
 use crate::legacy_dispatch::Legacy;
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
@@ -99,7 +98,6 @@ fn client() -> ProxiedClient {
 #[case::vertex_ai(Provider::VertexAi(VertexAi), "vertex_ai")]
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
-#[case::embedding_rerank(Provider::EmbeddingRerank(EmbeddingRerank), "embedding_rerank")]
 #[case::compatible(Provider::Compatible(Compatible), "compatible")]
 #[case::self_hosted(Provider::SelfHosted(SelfHosted), "self_hosted")]
 #[case::subscription(Provider::Subscription(Subscription), "subscription")]
