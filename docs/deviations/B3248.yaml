@@ -1,0 +1,29 @@
+task: B3248
+deviations:
+  - what: >-
+      GET /policies/attachments/resolved-guardrails reaches the attachment route with the attachment id resolved-guardrails and answers as a missing attachment, where LiteLLM matches the resolved-guardrails route first and reads attachments as a policy id.
+    why: >-
+      Axum always prefers the static attachments segment over {policy_id}, while FastAPI matches routes in registration order; no real policy id is the string attachments, so no usable request changes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_endpoints.py#L802-L806
+  - what: >-
+      The 422 body for a bad request body carries the server's shared validation response and its FastAPI-shaped type, loc and msg, not FastAPI's own wording for these request models.
+    why: Every route in the server shares one validation response; the status 422 and the path into the body match for these bodies.
+    link: ""
+  - what: >-
+      Unknown fields in the three request bodies are ignored, and a known field with the wrong JSON type answers 422.
+    why: Pydantic's default model config ignores extra fields, and the decoders do the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/policy_engine/resolver_types.py#L113-L360
+  - what: >-
+      Config-defined policies are listed in name order, the order of the registry's BTreeMap, instead of the order the config declares them in.
+    why: >-
+      The B3241 registry keeps config policies in a BTreeMap, while LiteLLM iterates the config dict, whose insertion order follows the YAML; every config row and its id are unchanged, only the order of two or more config policies differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_endpoints.py#L136-L141
+  - what: >-
+      The routes take the persistence handle, the two registry handles and the validator as fields of PolicyCrudState instead of importing the prisma client and the two registry singletons inside each handler.
+    why: The task holds no module-level state and dependencies come in through constructors; a handler sees exactly the database and registries the application was built with.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_endpoints.py#L500-L503
+kept_bugs:
+  - what: >-
+      A stored policy whose pipeline cannot be parsed makes resolved-guardrails answer 500 with the parse error; LiteLLM's except ValueError branch that would answer 400 is unreachable because resolve_guardrails_from_db wraps every failure in a plain Exception.
+    why: A working setup only ever sees the 500 and its text, so building the dead 400 would answer differently from LiteLLM on the same input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_endpoints.py#L575-L584
