@@ -38,6 +38,11 @@ async fn delete_removes_every_version_of_the_name() {
 async fn delete_restores_the_config_policy_with_the_warning() {
     let case = Case::start().await;
     case.with_config_policy("shared", config_policy("from config"));
+    case.registry().add_policy(
+        "shared",
+        config_policy("from the database"),
+        PolicySource::Db,
+    );
     case.insert(row("v1", "shared", 1, "production", true))
         .await;
 
