@@ -98,7 +98,16 @@ pub fn shared_embedding<'source>(
     state: &'source mut LoggingState,
     env: &'source PrePostEnv<'_>,
 ) -> impl Future<Output = Result<EmbeddingResponse, EmbeddingError>> + Send + 'source {
-    let call = embedding.handler_call();
+    send_shared(embedding.handler_call(), client, state, env)
+}
+
+// The ready call's own pre-call log, send and post-call log, which the self-hosted shared arm sends after its dispatch.
+pub fn send_shared<'source>(
+    call: EmbeddingCall,
+    client: &'source ProxiedClient,
+    state: &'source mut LoggingState,
+    env: &'source PrePostEnv<'_>,
+) -> impl Future<Output = Result<EmbeddingResponse, EmbeddingError>> + Send + 'source {
     async move {
         let plan = plan_embedding(call, state, env)?;
         let sent = send_embedding(client, &plan).await;

@@ -101,7 +101,7 @@ fn client() -> ProxiedClient {
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
 #[case::embedding_rerank(Provider::EmbeddingRerank(EmbeddingRerank), "embedding_rerank")]
 #[case::compatible(Provider::Compatible(Compatible), "compatible")]
-#[case::self_hosted(Provider::SelfHosted(SelfHosted), "self_hosted")]
+#[case::self_hosted(Provider::SelfHosted(SelfHosted::HostedVllm), "self_hosted")]
 #[case::subscription(Provider::Subscription(Subscription), "subscription")]
 #[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
