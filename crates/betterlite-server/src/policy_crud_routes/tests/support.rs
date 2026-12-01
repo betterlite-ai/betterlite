@@ -268,12 +268,20 @@ fn delete_statement(table: &str, filter: &PolicyClause) -> Result<String, TestDb
     ))
 }
 
+pub(crate) fn sql_array(values: &[&str]) -> String {
+    let items = values
+        .iter()
+        .map(|value| format!("'{value}'"))
+        .collect::<Vec<_>>();
+    format!("ARRAY[{}]::TEXT[]", items.join(","))
+}
+
 fn merge_row<Row>(existing: &Row, data: &PolicyClause) -> Result<Row, TestDbError>
 where
     Row: Serialize + DeserializeOwned,
 {
-    let text = serde_json::to_string(existing)?;
-    let mut clause = serde_json::from_str::<PolicyClause>(&text)?;
+    let encoded = serde_json::to_string(existing)?;
+    let mut clause = serde_json::from_str::<PolicyClause>(&encoded)?;
     for (key, value) in data {
         clause.insert(key.clone(), value.clone());
     }
@@ -302,101 +310,120 @@ async fn pg_read<Row>(
     rows.iter().map(decode).collect()
 }
 
-async fn pg_insert(
-    pool: &Pool,
-    table: &str,
-    data: &PolicyClause,
-    columns: &[(&str, &str)],
-) -> Result<(), TestDbError> {
-    let sql = insert_statement(table, data, columns)?;
+async fn pg_execute(pool: &Pool, sql: &str) -> Result<(), TestDbError> {
     let client = pool.get().await.expect("a pooled client");
-    client.batch_execute(&sql).await?;
+    client.batch_execute(sql).await?;
     Ok(())
 }
 
-async fn pg_update(
-    pool: &Pool,
-    table: &str,
-    data: &PolicyClause,
-    filter: &PolicyClause,
-    columns: &[(&str, &str)],
-) -> Result<(), TestDbError> {
-    let sql = update_statement(table, data, filter, columns)?;
-    let client = pool.get().await.expect("a pooled client");
-    client.batch_execute(&sql).await?;
-    Ok(())
+fn text(row: &tokio_postgres::Row, column: &str) -> Result<String, TestDbError> {
+    Ok(row.try_get(column)?)
 }
 
-async fn pg_delete(pool: &Pool, table: &str, filter: &PolicyClause) -> Result<(), TestDbError> {
-    let sql = delete_statement(table, filter)?;
-    let client = pool.get().await.expect("a pooled client");
-    client.batch_execute(&sql).await?;
-    Ok(())
+fn optional_text(row: &tokio_postgres::Row, column: &str) -> Result<Option<String>, TestDbError> {
+    Ok(row.try_get(column)?)
+}
+
+fn integer(row: &tokio_postgres::Row, column: &str) -> Result<i32, TestDbError> {
+    Ok(row.try_get(column)?)
+}
+
+fn optional_integer(row: &tokio_postgres::Row, column: &str) -> Result<Option<i32>, TestDbError> {
+    Ok(row.try_get(column)?)
+}
+
+fn boolean(row: &tokio_postgres::Row, column: &str) -> Result<bool, TestDbError> {
+    Ok(row.try_get(column)?)
+}
+
+fn optional_boolean(row: &tokio_postgres::Row, column: &str) -> Result<Option<bool>, TestDbError> {
+    Ok(row.try_get(column)?)
+}
+
+fn timestamp(row: &tokio_postgres::Row, column: &str) -> Result<DateTime<Utc>, TestDbError> {
+    Ok(row.try_get::<_, NaiveDateTime>(column)?.and_utc())
+}
+
+fn optional_timestamp(
+    row: &tokio_postgres::Row,
+    column: &str,
+) -> Result<Option<DateTime<Utc>>, TestDbError> {
+    Ok(row
+        .try_get::<_, Option<NaiveDateTime>>(column)?
+        .map(NaiveDateTime::and_utc))
+}
+
+fn text_array(row: &tokio_postgres::Row, column: &str) -> Result<Vec<String>, TestDbError> {
+    Ok(row
+        .try_get::<_, Option<Vec<String>>>(column)?
+        .unwrap_or_default())
+}
+
+fn optional_text_array(
+    row: &tokio_postgres::Row,
+    column: &str,
+) -> Result<Option<Vec<String>>, TestDbError> {
+    Ok(row.try_get(column)?)
 }
 
 fn decode_json_column(
     row: &tokio_postgres::Row,
     column: &str,
 ) -> Result<Option<JsonObject>, TestDbError> {
-    let text: Option<String> = row.try_get(column)?;
-    Ok(text
+    let raw = optional_text(row, column)?;
+    Ok(raw
         .as_deref()
         .map(serde_json::from_str::<JsonObject>)
         .transpose()?)
 }
 
-fn decode_policy(row: &tokio_postgres::Row) -> Result<PolicyRow, TestDbError> {
-    Ok(PolicyRow {
-        policy_id: row.try_get("policy_id")?,
-        policy_name: row.try_get("policy_name")?,
-        version_number: row.try_get("version_number")?,
-        version_status: row.try_get("version_status")?,
-        parent_version_id: row.try_get("parent_version_id")?,
-        is_latest: row.try_get("is_latest")?,
-        published_at: row
-            .try_get::<_, Option<NaiveDateTime>>("published_at")?
-            .map(NaiveDateTime::and_utc),
-        production_at: row
-            .try_get::<_, Option<NaiveDateTime>>("production_at")?
-            .map(NaiveDateTime::and_utc),
-        inherit: row.try_get("inherit")?,
-        description: row.try_get("description")?,
-        guardrails_add: row.try_get("guardrails_add")?,
-        guardrails_remove: row.try_get("guardrails_remove")?,
-        condition: decode_json_column(row, "condition")?,
-        pipeline: decode_json_column(row, "pipeline")?,
-        created_at: row.try_get::<_, NaiveDateTime>("created_at")?.and_utc(),
-        updated_at: row.try_get::<_, NaiveDateTime>("updated_at")?.and_utc(),
-        created_by: row.try_get("created_by")?,
-        updated_by: row.try_get("updated_by")?,
-    })
+// every row type reads its columns by field name, so each decoder is one entry per field
+macro_rules! decode_row {
+    ($decode:ident => $record:ident { $($field:ident = $reader:ident),+ $(,)? }) => {
+        fn $decode(row: &tokio_postgres::Row) -> Result<$record, TestDbError> {
+            Ok($record {
+                $($field: $reader(row, stringify!($field))?,)+
+            })
+        }
+    };
 }
 
-fn decode_attachment(row: &tokio_postgres::Row) -> Result<AttachmentRow, TestDbError> {
-    Ok(AttachmentRow {
-        attachment_id: row.try_get("attachment_id")?,
-        policy_name: row.try_get("policy_name")?,
-        scope: row.try_get("scope")?,
-        teams: row
-            .try_get::<_, Option<Vec<String>>>("teams")?
-            .unwrap_or_default(),
-        keys: row
-            .try_get::<_, Option<Vec<String>>>("keys")?
-            .unwrap_or_default(),
-        models: row
-            .try_get::<_, Option<Vec<String>>>("models")?
-            .unwrap_or_default(),
-        tags: row
-            .try_get::<_, Option<Vec<String>>>("tags")?
-            .unwrap_or_default(),
-        priority: row.try_get("priority")?,
-        is_default: row.try_get("is_default")?,
-        created_at: row.try_get::<_, NaiveDateTime>("created_at")?.and_utc(),
-        updated_at: row.try_get::<_, NaiveDateTime>("updated_at")?.and_utc(),
-        created_by: row.try_get("created_by")?,
-        updated_by: row.try_get("updated_by")?,
-    })
-}
+decode_row!(decode_policy => PolicyRow {
+    policy_id = text,
+    policy_name = text,
+    version_number = optional_integer,
+    version_status = optional_text,
+    parent_version_id = optional_text,
+    is_latest = optional_boolean,
+    published_at = optional_timestamp,
+    production_at = optional_timestamp,
+    inherit = optional_text,
+    description = optional_text,
+    guardrails_add = optional_text_array,
+    guardrails_remove = optional_text_array,
+    condition = decode_json_column,
+    pipeline = decode_json_column,
+    created_at = timestamp,
+    updated_at = timestamp,
+    created_by = optional_text,
+    updated_by = optional_text,
+});
+
+decode_row!(decode_attachment => AttachmentRow {
+    attachment_id = text,
+    policy_name = text,
+    scope = optional_text,
+    teams = text_array,
+    keys = text_array,
+    models = text_array,
+    tags = text_array,
+    priority = optional_integer,
+    is_default = boolean,
+    created_at = timestamp,
+    updated_at = timestamp,
+    created_by = optional_text,
+    updated_by = optional_text,
+});
 
 pub(crate) struct PgClient {
     pub(crate) pool: Pool,
@@ -490,34 +517,96 @@ fn sort_rows<Row>(rows: &mut [Row], order: &PolicyOrder, created_at: fn(&Row) ->
     }
 }
 
+impl<Row: StoredRow> PgTable<Row> {
+    async fn create_row(&self, mut data: PolicyClause) -> Result<Row, TestDbError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        data.entry(Row::ID_FIELD.to_owned())
+            .or_insert(JsonValue::String(id.clone()));
+        let sql = insert_statement(Row::TABLE, &data, Row::COLUMNS)?;
+        pg_execute(&self.pool, &sql).await?;
+        // Prisma reads back the stored row, so column defaults show up in the answer
+        let filter = PolicyClause::from([(Row::ID_FIELD.to_owned(), JsonValue::String(id))]);
+        self.find_unique_row(filter)
+            .await?
+            .ok_or_else(|| TestDbError::NoRow(Row::TABLE.to_owned()))
+    }
+
+    async fn find_unique_row(&self, filter: PolicyClause) -> Result<Option<Row>, TestDbError> {
+        let rows = pg_read(&self.pool, Row::SELECT, self.decode).await?;
+        Ok(rows.into_iter().find(|row| row_matches(row, &filter)))
+    }
+
+    async fn find_many_rows(
+        &self,
+        filter: Option<PolicyClause>,
+        order: Option<PolicyOrder>,
+    ) -> Result<Vec<Row>, TestDbError> {
+        let mut rows = pg_read(&self.pool, Row::SELECT, self.decode).await?;
+        if let Some(filter) = &filter {
+            rows.retain(|row| row_matches(row, filter));
+        }
+        if let Some(order) = &order {
+            sort_rows(&mut rows, order, self.created_at);
+        }
+        Ok(rows)
+    }
+
+    async fn update_row(
+        &self,
+        filter: PolicyClause,
+        data: PolicyClause,
+    ) -> Result<Row, TestDbError> {
+        let Some(existing) = self.find_unique_row(filter.clone()).await? else {
+            return Err(TestDbError::NoRow(Row::TABLE.to_owned()));
+        };
+        let sql = update_statement(Row::TABLE, &data, &filter, Row::COLUMNS)?;
+        pg_execute(&self.pool, &sql).await?;
+        merge_row(&existing, &data)
+    }
+
+    async fn update_many_rows(
+        &self,
+        filter: PolicyClause,
+        data: PolicyClause,
+    ) -> Result<usize, TestDbError> {
+        let rows = self.find_many_rows(Some(filter), None).await?;
+        for row in &rows {
+            let single = PolicyClause::from([(
+                Row::ID_FIELD.to_owned(),
+                JsonValue::String(row.id().to_owned()),
+            )]);
+            self.update_row(single, data.clone()).await?;
+        }
+        Ok(rows.len())
+    }
+
+    async fn delete_row(&self, filter: PolicyClause) -> Result<Option<Row>, TestDbError> {
+        let Some(existing) = self.find_unique_row(filter.clone()).await? else {
+            return Ok(None);
+        };
+        pg_execute(&self.pool, &delete_statement(Row::TABLE, &filter)?).await?;
+        Ok(Some(existing))
+    }
+
+    async fn delete_many_rows(&self, filter: PolicyClause) -> Result<usize, TestDbError> {
+        let rows = self.find_many_rows(Some(filter.clone()), None).await?;
+        pg_execute(&self.pool, &delete_statement(Row::TABLE, &filter)?).await?;
+        Ok(rows.len())
+    }
+}
+
 impl<Row: StoredRow> PolicyTable<Row> for PgTable<Row> {
     type Failure = TestDbError;
 
-    fn create(
-        &self,
-        mut data: PolicyClause,
-    ) -> impl Future<Output = Result<Row, TestDbError>> + Send {
-        async move {
-            let id = uuid::Uuid::new_v4().to_string();
-            data.entry(Row::ID_FIELD.to_owned())
-                .or_insert(JsonValue::String(id.clone()));
-            pg_insert(&self.pool, Row::TABLE, &data, Row::COLUMNS).await?;
-            // Prisma reads back the stored row, so column defaults show up in the answer
-            let filter = PolicyClause::from([(Row::ID_FIELD.to_owned(), JsonValue::String(id))]);
-            self.find_unique(filter)
-                .await?
-                .ok_or_else(|| TestDbError::NoRow(Row::TABLE.to_owned()))
-        }
+    fn create(&self, data: PolicyClause) -> impl Future<Output = Result<Row, TestDbError>> + Send {
+        self.create_row(data)
     }
 
     fn find_unique(
         &self,
         filter: PolicyClause,
     ) -> impl Future<Output = Result<Option<Row>, TestDbError>> + Send {
-        async move {
-            let rows = pg_read(&self.pool, Row::SELECT, self.decode).await?;
-            Ok(rows.into_iter().find(|row| row_matches(row, &filter)))
-        }
+        self.find_unique_row(filter)
     }
 
     fn find_many(
@@ -525,16 +614,7 @@ impl<Row: StoredRow> PolicyTable<Row> for PgTable<Row> {
         filter: Option<PolicyClause>,
         order: Option<PolicyOrder>,
     ) -> impl Future<Output = Result<Vec<Row>, TestDbError>> + Send {
-        async move {
-            let mut rows = pg_read(&self.pool, Row::SELECT, self.decode).await?;
-            if let Some(filter) = &filter {
-                rows.retain(|row| row_matches(row, filter));
-            }
-            if let Some(order) = &order {
-                sort_rows(&mut rows, order, self.created_at);
-            }
-            Ok(rows)
-        }
+        self.find_many_rows(filter, order)
     }
 
     fn update(
@@ -542,14 +622,7 @@ impl<Row: StoredRow> PolicyTable<Row> for PgTable<Row> {
         filter: PolicyClause,
         data: PolicyClause,
     ) -> impl Future<Output = Result<Row, TestDbError>> + Send {
-        async move {
-            let rows = self.find_many(Some(filter.clone()), None).await?;
-            let Some(existing) = rows.into_iter().next() else {
-                return Err(TestDbError::NoRow(Row::TABLE.to_owned()));
-            };
-            pg_update(&self.pool, Row::TABLE, &data, &filter, Row::COLUMNS).await?;
-            merge_row(&existing, &data)
-        }
+        self.update_row(filter, data)
     }
 
     // no route here updates or deletes many rows, so no test can observe these two
@@ -559,31 +632,14 @@ impl<Row: StoredRow> PolicyTable<Row> for PgTable<Row> {
         filter: PolicyClause,
         data: PolicyClause,
     ) -> impl Future<Output = Result<usize, TestDbError>> + Send {
-        async move {
-            let rows = self.find_many(Some(filter), None).await?;
-            for row in &rows {
-                let single = PolicyClause::from([(
-                    Row::ID_FIELD.to_owned(),
-                    JsonValue::String(row.id().to_owned()),
-                )]);
-                self.update(single, data.clone()).await?;
-            }
-            Ok(rows.len())
-        }
+        self.update_many_rows(filter, data)
     }
 
     fn delete(
         &self,
         filter: PolicyClause,
     ) -> impl Future<Output = Result<Option<Row>, TestDbError>> + Send {
-        async move {
-            let rows = self.find_many(Some(filter.clone()), None).await?;
-            let Some(existing) = rows.into_iter().next() else {
-                return Ok(None);
-            };
-            pg_delete(&self.pool, Row::TABLE, &filter).await?;
-            Ok(Some(existing))
-        }
+        self.delete_row(filter)
     }
 
     #[mutants::skip]
@@ -591,11 +647,7 @@ impl<Row: StoredRow> PolicyTable<Row> for PgTable<Row> {
         &self,
         filter: PolicyClause,
     ) -> impl Future<Output = Result<usize, TestDbError>> + Send {
-        async move {
-            let rows = self.find_many(Some(filter.clone()), None).await?;
-            pg_delete(&self.pool, Row::TABLE, &filter).await?;
-            Ok(rows.len())
-        }
+        self.delete_many_rows(filter)
     }
 }
 
@@ -666,15 +718,19 @@ pub(crate) fn state<Client, Guardrails, Database, Router>(
     }
 }
 
+fn database_client(database: &TestDatabase) -> Arc<PgClient> {
+    Arc::new(PgClient {
+        pool: database.pool.clone(),
+    })
+}
+
 pub(crate) fn pg_state(
     database: &TestDatabase,
     policies: PolicyRegistry,
     attachments: AttachmentRegistry,
 ) -> PgState {
     state(
-        Some(Arc::new(PgClient {
-            pool: database.pool.clone(),
-        })),
+        database_client(database),
         policies,
         attachments,
         quiet_validator(),
@@ -693,18 +749,18 @@ pub(crate) fn scope_state(
     policies: PolicyRegistry,
     attachments: AttachmentRegistry,
 ) -> ScopeState {
-    state(
-        Some(Arc::new(PgClient {
-            pool: database.pool.clone(),
-        })),
-        policies,
-        attachments,
-        PolicyValidator {
-            guardrails: (),
-            database: Some(MissingAliases),
-            router: Some(MissingModels),
-        },
-    )
+    let validator = PolicyValidator {
+        guardrails: (),
+        database: Some(MissingAliases),
+        router: Some(MissingModels),
+    };
+    PolicyCrudState {
+        database: Some(database_client(database)),
+        policies: Arc::new(Mutex::new(policies)),
+        attachments: Arc::new(Mutex::new(attachments)),
+        validator,
+        now,
+    }
 }
 
 pub(crate) fn caller(user_id: &str) -> AuthContext {

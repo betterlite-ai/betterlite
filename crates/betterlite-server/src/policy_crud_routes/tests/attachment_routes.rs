@@ -7,7 +7,8 @@ use betterlite_policy::records::attachment::{
 use betterlite_policy::registry::{PolicyRegistry, PolicySource};
 use rstest::rstest;
 
-use super::rows::{attachment_seed, insert_attachment_row, insert_policy_row, policy_seed};
+use super::attachment_rows::{attachment_seed, insert_attachment_row};
+use super::rows::{insert_policy_row, policy_seed};
 use super::support::{
     ErrorDetail, ErrorEnvelope, ValidationDetail, call, get, pg_state, pg_state_without_database,
     scope_state, send, with_database,
