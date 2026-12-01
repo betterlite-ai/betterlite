@@ -888,6 +888,17 @@ fn custom_header_logs_never_contain_header_values() {
         logs.text()
     };
     assert!(missing.contains("x-custom-key"));
+
+    // a configured header that is present but empty takes the missing branch, as the source's truthiness does
+    let empty_value = {
+        let map = headers(&[("x-custom-key", "")]);
+        let (logs, guard) = Logs::capture();
+        let key = custom_key_header(&map, "X-Custom-Key");
+        drop(guard);
+        assert_eq!(exposed(&key), "");
+        logs.text()
+    };
+    assert!(empty_value.contains("no LiteLLM virtual key passed in the custom header"));
 }
 
 #[rstest]
