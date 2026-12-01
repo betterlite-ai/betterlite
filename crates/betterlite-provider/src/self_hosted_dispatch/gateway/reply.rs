@@ -12,6 +12,7 @@ use crate::operation::{ChatCompletion, OperationError, OperationResult, success}
 use crate::prepared::{PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
 use crate::self_hosted_dispatch::SelfHosted;
+use crate::self_hosted_dispatch::error::DispatchError;
 use crate::self_hosted_dispatch::lemonade;
 
 use super::{client_model, dispatch_error, failure, raised};
@@ -53,8 +54,9 @@ fn lemonade_reply(
         identifier: NEW_ID,
         clock: system_clock,
     };
-    let reply =
-        lemonade::transform_response(&checked.body, &model, &options).map_err(dispatch_error)?;
+    let reply = lemonade::transform_response(&checked.body, &model, &options)
+        .map_err(DispatchError::from)
+        .map_err(dispatch_error)?;
     let completion = reply.response.for_client(client_model(prepared));
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
         completion,
@@ -78,7 +80,18 @@ fn oobabooga_chat_reply(
     let model = request_model(prepared)?;
     let reply = oobabooga_reply::transform_response(&model, status, &text, system_clock())
         .map_err(reply_error)?;
-    let completion = ChatResponse {
+    let completion = oobabooga_completion(reply, prepared);
+    Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
+        completion,
+    ))))
+}
+
+// ModelResponse's defaults around the content and the usage OobaboogaChatCompletion's reply carries.
+fn oobabooga_completion(
+    reply: oobabooga_reply::ChatReply,
+    prepared: &PreparedRequest,
+) -> ChatResponse {
+    ChatResponse {
         id: format!("chatcmpl-{}", uuid::Uuid::new_v4()),
         object: String::from("chat.completion"),
         created: u64::try_from(reply.created).unwrap_or_default(),
@@ -108,10 +121,7 @@ fn oobabooga_chat_reply(
         system_fingerprint: None,
         service_tier: None,
     }
-    .for_client(client_model(prepared));
-    Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-        completion,
-    ))))
+    .for_client(client_model(prepared))
 }
 
 // The model the request names is the deployment's, already stripped of its provider prefix.

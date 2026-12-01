@@ -42,12 +42,7 @@ pub(super) fn prepare(
     runtime: &SelfHostedRuntime,
 ) -> Result<PreparedRequest, OperationError> {
     if member == SelfHosted::Llamafile || member == SelfHosted::LmStudio {
-        return Ok(PreparedRequest::SelfHosted(SelfHostedPrepared(
-            SharedCall {
-                member,
-                call: embedding_call(member, operation, deployment)?,
-            },
-        )));
+        return shared_prepared(member, operation, deployment);
     }
     if member == SelfHosted::Lemonade
         || member == SelfHosted::DockerModelRunner
@@ -84,6 +79,18 @@ pub(super) fn prepare(
     } else {
         request::xinference_request(operation, deployment, compatible)
     }
+}
+
+// The ready openai_like call that execute re-dispatches and sends over the shared embedding path.
+fn shared_prepared(
+    member: SelfHosted,
+    operation: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<PreparedRequest, OperationError> {
+    let call = embedding_call(member, operation, deployment)?;
+    Ok(PreparedRequest::SelfHosted(SelfHostedPrepared(
+        SharedCall { member, call },
+    )))
 }
 
 pub(super) async fn execute(
@@ -217,7 +224,7 @@ fn embedding_context(runtime: &SelfHostedRuntime) -> EmbeddingContext<'_> {
     }
 }
 
-fn provider_id(member: SelfHosted) -> ProviderId {
+const fn provider_id(member: SelfHosted) -> ProviderId {
     match member {
         SelfHosted::HostedVllm => ProviderId::HostedVllm,
         SelfHosted::Vllm => ProviderId::Vllm,

@@ -11,7 +11,7 @@ use http::HeaderMap;
 use serde_json::Error as JsonError;
 use uuid::Uuid;
 
-use crate::anthropic_dispatch::gateway::logging::TracingSink;
+use crate::anthropic_dispatch::gateway::logging::{TracingSink, state};
 use crate::operation::{OperationError, OperationRequest, OperationResult, RequestKind};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedKind, PreparedRequest, Upstream};
@@ -24,6 +24,7 @@ mod chat;
 mod embedding;
 mod params;
 mod reply;
+mod tests;
 
 // The shared embedding's ready values: execute runs the arm's dispatch over them and sends the result.
 #[derive(Debug, Clone)]
@@ -138,7 +139,7 @@ pub(super) fn call_logging<'runtime>(
     model: &str,
 ) -> Result<(LoggingState, PrePostEnv<'runtime>), OperationError> {
     let call_id = Uuid::new_v4().to_string();
-    crate::anthropic_dispatch::gateway::logging::state(
+    state(
         &TracingSink,
         &runtime.redactor,
         model,
@@ -190,7 +191,7 @@ pub(super) fn raised(status: Option<u16>, message: String) -> OperationError {
 
 // A missing base fails before anything is sent, with the status LiteLLM's exception carries.
 pub(super) fn missing_base(member: SelfHosted) -> OperationError {
-    let error = crate::self_hosted_dispatch::error::DispatchError::MissingApiBase {
+    let error = DispatchError::MissingApiBase {
         provider: member.slug().to_owned(),
     };
     raised(error.status(), error.to_string())
