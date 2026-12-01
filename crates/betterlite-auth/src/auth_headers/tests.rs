@@ -761,6 +761,21 @@ fn the_round_trip_keeps_every_selection_field() {
         decode_auth_headers(&wire_bytes(&document)).unwrap(),
         document
     );
+
+    // a declaration without auth is absent on the wire and still decodes as absent, not as disabled
+    let document = TypedValue {
+        route: String::from("/hook"),
+        headers: BTreeMap::new(),
+        query_key: None,
+        custom_key_header_name: None,
+        pass_through_endpoints: Some(vec![entry(Some("/hook"), PassThroughAuth::Missing)]),
+        server_root_path: String::new(),
+        metrics_required: true,
+    };
+    assert_eq!(
+        decode_auth_headers(&wire_bytes(&document)).unwrap(),
+        document
+    );
 }
 
 #[test]
