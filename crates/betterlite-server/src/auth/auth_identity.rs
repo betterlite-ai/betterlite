@@ -185,7 +185,7 @@ pub(crate) fn stage_input(
 ) -> Result<StageInput, StageFailure> {
     match backend {
         AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
-        AuthBackend::MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
+        MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
         AuthBackend::AuthHeaders => auth_headers::stage_input(request, authenticated),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
         AuthBackend::JwtVerification => Ok(jwt_verification::stage_input(request)),

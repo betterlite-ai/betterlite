@@ -225,7 +225,7 @@ fn master_key_stage(
     let found = auth_key_lookup::master_key_context(presented, master_key).unwrap_or_default();
     found.ok_or_else(|| match presented {
         Some(key) if !key.expose_secret().is_empty() => AuthenticationFailure::Invalid,
-        Some(_) | None => AuthenticationFailure::Missing,
+        Some(_) | None => Missing,
     })
 }
 

@@ -130,8 +130,8 @@ type StagePrefetch = Pin<Box<dyn Future<Output = Result<StageInput, StageFailure
 #[rustfmt::skip] // every arm stays one line to keep the match within clippy's line limit
 pub(crate) fn prefetch_stage(input: StageInput) -> StagePrefetch {
     match input {
-        StageInput::AuthKeyLookup(stage) => Box::pin(auth_key_lookup::prefetch(*stage)),
-        StageInput::AuthIdentity(stage) => Box::pin(identity_store::prefetch(*stage)),
+        AuthKeyLookup(stage) => Box::pin(auth_key_lookup::prefetch(*stage)),
+        AuthIdentity(stage) => Box::pin(identity_store::prefetch(*stage)),
         StageInput::JwtKeys(stage) => Box::pin(jwt_keys::prefetched(*stage)),
         StageInput::JwtVerification(stage) => Box::pin(jwt_verification::prefetched(*stage)),
         StageInput::JwtTeamSelection(stage) => Box::pin(jwt_team_selection::prefetched(stage)),
@@ -152,7 +152,7 @@ pub(crate) fn prefetch_stage(input: StageInput) -> StagePrefetch {
         | StageInput::AuthModelBudgets(_)
         | StageInput::TeamBudgetAdmission(_)
         | StageInput::AuthTenantBudgets(_)) => Box::pin(budget.prefetch_budget()),
-        other @ (StageInput::Authenticated(_)
+        other @ (Authenticated(_)
         | StageInput::MasterKey(_)
         | StageInput::TrustedNetwork(_)
         | StageInput::AuthRequestPolicy(_)
