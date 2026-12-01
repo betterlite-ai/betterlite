@@ -108,11 +108,11 @@ fn outage_chain(error: &(dyn Error + 'static)) -> Option<Chain> {
         let Some(current) = link else {
             break;
         };
+        let next = failures.len();
+        if let Some(previous) = failures.last_mut() {
+            previous.cause = Some(next);
+        }
         if let Some(fault) = current.downcast_ref::<DbError>() {
-            let next = failures.len();
-            if let Some(previous) = failures.last_mut() {
-                previous.cause = Some(next);
-            }
             failures.extend(Chain::from_error(fault).failures);
             break;
         }

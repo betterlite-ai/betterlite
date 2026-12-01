@@ -6,7 +6,7 @@ use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_logging::otel::v2_callback::span_error::ErrorInformationConfig;
 use betterlite_models::decisions::Json as DecisionJson;
 use opentelemetry::Value;
-use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+use opentelemetry::trace::{Span as _, Tracer as _, TracerProvider as _};
 use opentelemetry_sdk::trace::{
     InMemorySpanExporter, SdkTracerProvider, SimpleSpanProcessor, SpanData,
 };
@@ -159,13 +159,19 @@ async fn http_exception_response_leaves_the_span_open_off_the_otlp_path() {
         detail: DecisionJson::Null,
         headers: HeaderMap::new(),
     };
+    // a second live handle, so the request view's drop does not end the span; only close_error_span ends it
+    let live = rig.span();
     let mut request_value = request(&method, "/v1/models", &headers, &notices);
-    request_value.span = Some(rig.span());
+    request_value.span = Some(live.clone());
     request_value.span_logger = Some(&logger);
 
     let response = http_exception_response(request_value, &exception);
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(
+        live.lock().is_recording(),
+        "the handler leaves the span open off the otlp path"
+    );
     assert!(
         rig.finished().is_empty(),
         "only the otlp branch closes the span"
