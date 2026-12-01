@@ -134,6 +134,25 @@ async fn create_sdk_none_is_the_invalid_request_error() {
     assert_eq!(text(&reply.body, "/error/message"), INVALID_REQUEST);
 }
 
+#[tokio::test]
+async fn create_resolved_none_reports_the_training_file_attribute_error() {
+    let encoded = unified("litellm_proxy:model:file:abc");
+    let body = json!({"model": "m", "training_file": encoded}).to_string();
+    let executor = Arc::new(super::support::Executor::returning_none());
+    let setup = Setup::new(Arc::new(Sdk::returning_none())).with_executor(executor);
+    let reply = call(&state(setup), "POST", V1_JOBS_PATH, &body).await;
+    assert_envelope(
+        &reply,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_server_error",
+        "500",
+    );
+    assert_eq!(
+        text(&reply.body, "/error/message"),
+        "'NoneType' object has no attribute 'training_file' and no __dict__ for setting new attributes"
+    );
+}
+
 fn assert_created(reply: &Reply, sdk: &Sdk, hooks: &Hooks, call_id: &str) {
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(text(&reply.body, "/id"), "ft_a");

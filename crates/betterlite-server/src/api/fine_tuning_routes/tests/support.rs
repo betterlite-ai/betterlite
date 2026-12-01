@@ -330,7 +330,8 @@ fn create_record(call: &CreateFineTuningJobCall) -> CreateRecord {
             .params
             .api_key
             .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
+            .and_then(|key| serde_json::to_value(key.expose_secret()).ok())
+            .and_then(|value| value.as_str().map(String::from)),
         is_async: call.is_async,
     }
 }
@@ -344,7 +345,8 @@ fn retrieve_record(call: &FineTuningRetrieveCall) -> RetrieveRecord {
             .params
             .api_key
             .as_ref()
-            .map(|key| key.expose_secret().to_owned()),
+            .and_then(|key| serde_json::to_value(key.expose_secret()).ok())
+            .and_then(|value| value.as_str().map(String::from)),
     }
 }
 

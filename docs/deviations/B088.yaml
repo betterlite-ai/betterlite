@@ -34,7 +34,7 @@ kept_bugs:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L283-L288
   - what: >-
       A unified-id create whose router call returns no job reports "'NoneType' object has no attribute
-      'training_file'" as a 500 instead of a validation error.
+      'training_file' and no __dict__ for setting new attributes" as a 500 instead of a validation error.
     why: >-
       The handler writes the unified id onto the response before checking it, so a provider that answers null
       surfaces this AttributeError. betterlite keeps the message for parity.

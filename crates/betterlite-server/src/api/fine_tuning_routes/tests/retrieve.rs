@@ -101,6 +101,24 @@ async fn retrieve_managed_job() {
     assert_slash_ids_are_captured_whole().await;
 }
 
+#[tokio::test]
+async fn retrieve_resolved_none_reports_the_hidden_params_attribute_error() {
+    let target = format!("{V1_JOBS_PATH}/{}", unified("litellm_proxy:model:job:abc"));
+    let executor = Arc::new(Executor::returning_none());
+    let setup = Setup::new(Arc::new(Sdk::returning_none())).with_executor(executor);
+    let reply = call(&state(setup), "GET", &target, "").await;
+    assert_envelope(
+        &reply,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_server_error",
+        "500",
+    );
+    assert_eq!(
+        text(&reply.body, "/error/message"),
+        "'NoneType' object has no attribute '_hidden_params'"
+    );
+}
+
 async fn retrieve(
     uri: &str,
     query: &str,

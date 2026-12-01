@@ -36,7 +36,8 @@ pub(super) const ATTRIBUTE_ERROR: &str = "AttributeError";
 pub(super) const VALUE_ERROR: &str = "ValueError";
 pub(super) const HIDDEN_UNIFIED_FILE: &str = "unified_file_id";
 pub(super) const HIDDEN_UNIFIED_JOB: &str = "unified_finetuning_job_id";
-pub(super) const NONE_TRAINING_FILE: &str = "'NoneType' object has no attribute 'training_file'";
+pub(super) const NONE_TRAINING_FILE: &str =
+    "'NoneType' object has no attribute 'training_file' and no __dict__ for setting new attributes";
 pub(super) const NONE_HIDDEN: &str = "'NoneType' object has no attribute '_hidden_params'";
 
 pub(super) struct Caller<'call> {
