@@ -1,0 +1,8 @@
+kind: helper
+name: cors-config-unset-origins-wildcard
+call:
+  b8591:
+    origins_env: null
+    credentials_env: null
+env: {}
+compare: {ignore: []}
