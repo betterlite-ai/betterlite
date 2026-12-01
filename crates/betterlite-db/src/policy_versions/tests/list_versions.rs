@@ -1,6 +1,27 @@
+use betterlite_policy::records::db::PolicyDBResponse;
 use betterlite_policy::registry::PolicySource;
 
 use super::support::{Case, condition, row, start};
+
+fn assert_newest_version(newest: &PolicyDBResponse) {
+    assert_eq!(newest.version_number, 3);
+    assert_eq!(newest.version_status, "draft");
+    assert!(newest.is_latest);
+    assert_eq!(newest.parent_version_id, None);
+    assert_eq!(newest.published_at, None);
+    assert_eq!(newest.production_at, None);
+    assert_eq!(newest.inherit.as_deref(), Some("base-model"));
+    assert_eq!(newest.description.as_deref(), Some("the base policy"));
+    assert_eq!(newest.guardrails_add, ["guard-a"]);
+    assert_eq!(newest.guardrails_remove, ["guard-b"]);
+    assert_eq!(newest.condition, Some(condition("gpt-4")));
+    assert_eq!(newest.pipeline, None);
+    assert_eq!(newest.created_at, Some(start()));
+    assert_eq!(newest.updated_at, Some(start()));
+    assert_eq!(newest.created_by, None);
+    assert_eq!(newest.updated_by, None);
+    assert_eq!(newest.definition_location, PolicySource::Db);
+}
 
 #[tokio::test]
 async fn list_returns_the_versions_of_a_name_newest_first() {
@@ -27,24 +48,7 @@ async fn list_returns_the_versions_of_a_name_newest_first() {
         .map(|version| version.policy_id.as_str())
         .collect();
     assert_eq!(ids, ["v3", "v2", "v1"]);
-    let newest = response.versions.first().expect("the newest version");
-    assert_eq!(newest.version_number, 3);
-    assert_eq!(newest.version_status, "draft");
-    assert!(newest.is_latest);
-    assert_eq!(newest.parent_version_id, None);
-    assert_eq!(newest.published_at, None);
-    assert_eq!(newest.production_at, None);
-    assert_eq!(newest.inherit.as_deref(), Some("base-model"));
-    assert_eq!(newest.description.as_deref(), Some("the base policy"));
-    assert_eq!(newest.guardrails_add, ["guard-a"]);
-    assert_eq!(newest.guardrails_remove, ["guard-b"]);
-    assert_eq!(newest.condition, Some(condition("gpt-4")));
-    assert_eq!(newest.pipeline, None);
-    assert_eq!(newest.created_at, Some(start()));
-    assert_eq!(newest.updated_at, Some(start()));
-    assert_eq!(newest.created_by, None);
-    assert_eq!(newest.updated_by, None);
-    assert_eq!(newest.definition_location, PolicySource::Db);
+    assert_newest_version(response.versions.first().expect("the newest version"));
     case.close().await;
 }
 

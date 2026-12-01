@@ -49,9 +49,7 @@ where
         let next_number = next_version_number(self, policy_name, operation).await?;
         clear_latest(self, policy_name, operation).await?;
         let now = (self.now)();
-        let condition = version_object(source.condition.as_ref())
-            .map_err(|failure| PolicyVersionError::Json(operation, failure).logged())?;
-        let pipeline = version_object(source.pipeline.as_ref())
+        let (condition, pipeline) = version_objects(&source)
             .map_err(|failure| PolicyVersionError::Json(operation, failure).logged())?;
         let draft = DraftVersion {
             policy_name,
@@ -72,19 +70,30 @@ where
             condition: condition.as_ref(),
             pipeline: pipeline.as_ref(),
         };
-        let data = serde_json::to_string(&draft)
-            .and_then(|text| serde_json::from_str::<PolicyClause>(&text))
-            .map_err(|failure| PolicyVersionError::Json(operation, failure).logged())?;
-        let created = self
-            .client
-            .policy_table()
-            .create(data)
-            .await
-            .map_err(|failure| {
-                PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
-            })?;
-        Ok(policy_db_response(&created))
+        insert_draft(self, &draft, operation).await
     }
+}
+
+async fn insert_draft<Client>(
+    versions: &PolicyVersions<Client>,
+    draft: &DraftVersion<'_>,
+    operation: VersionOperation,
+) -> Result<PolicyDBResponse, VersionError<Client>>
+where
+    Client: PolicyTableSource + PolicyVersionTableSource,
+{
+    let data = serde_json::to_string(draft)
+        .and_then(|text| serde_json::from_str::<PolicyClause>(&text))
+        .map_err(|failure| PolicyVersionError::Json(operation, failure).logged())?;
+    let created = versions
+        .client
+        .policy_table()
+        .create(data)
+        .await
+        .map_err(|failure| {
+            PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
+        })?;
+    Ok(policy_db_response(&created))
 }
 
 async fn source_row<Client>(
@@ -96,56 +105,77 @@ async fn source_row<Client>(
 where
     Client: PolicyTableSource + PolicyVersionTableSource,
 {
-    let table = versions.client.policy_version_source_table();
     match source_policy_id {
-        Some(policy_id) => {
-            let filter = PolicyClause::from([(
-                String::from("policy_id"),
-                JsonValue::String(policy_id.to_owned()),
-            )]);
-            let found = table.find_unique(filter).await.map_err(|failure| {
-                PolicyVersionError::Database(operation, TableFailure::Source(failure)).logged()
-            })?;
-            let Some(row) = found else {
-                return Err(
-                    PolicyVersionError::SourceNotFound(operation, policy_id.to_owned()).logged(),
-                );
-            };
-            if row.policy_name == policy_name {
-                return Ok(row);
-            }
-            Err(PolicyVersionError::SourceNameMismatch(
-                operation,
-                row.policy_name.clone(),
-                policy_name.to_owned(),
-            )
-            .logged())
-        }
-        None => {
-            let filter = PolicyClause::from([
-                (
-                    String::from("policy_name"),
-                    JsonValue::String(policy_name.to_owned()),
-                ),
-                (
-                    String::from("version_status"),
-                    JsonValue::String(String::from("production")),
-                ),
-            ]);
-            let rows = table
-                .find_many(Some(filter), None)
-                .await
-                .map_err(|failure| {
-                    PolicyVersionError::Database(operation, TableFailure::Source(failure)).logged()
-                })?;
-            let Some(row) = rows.into_iter().next() else {
-                return Err(
-                    PolicyVersionError::NoProduction(operation, policy_name.to_owned()).logged(),
-                );
-            };
-            Ok(row)
-        }
+        Some(policy_id) => explicit_source_row(versions, policy_name, policy_id, operation).await,
+        None => production_source_row(versions, policy_name, operation).await,
     }
+}
+
+async fn explicit_source_row<Client>(
+    versions: &PolicyVersions<Client>,
+    policy_name: &str,
+    policy_id: &str,
+    operation: VersionOperation,
+) -> Result<PolicyVersionSourceRow, VersionError<Client>>
+where
+    Client: PolicyTableSource + PolicyVersionTableSource,
+{
+    let filter = PolicyClause::from([(
+        String::from("policy_id"),
+        JsonValue::String(policy_id.to_owned()),
+    )]);
+    let found = versions
+        .client
+        .policy_version_source_table()
+        .find_unique(filter)
+        .await
+        .map_err(|failure| {
+            PolicyVersionError::Database(operation, TableFailure::Source(failure)).logged()
+        })?;
+    let Some(row) = found else {
+        return Err(PolicyVersionError::SourceNotFound(operation, policy_id.to_owned()).logged());
+    };
+    if row.policy_name == policy_name {
+        return Ok(row);
+    }
+    Err(PolicyVersionError::SourceNameMismatch(
+        operation,
+        row.policy_name.clone(),
+        policy_name.to_owned(),
+    )
+    .logged())
+}
+
+async fn production_source_row<Client>(
+    versions: &PolicyVersions<Client>,
+    policy_name: &str,
+    operation: VersionOperation,
+) -> Result<PolicyVersionSourceRow, VersionError<Client>>
+where
+    Client: PolicyTableSource + PolicyVersionTableSource,
+{
+    let filter = PolicyClause::from([
+        (
+            String::from("policy_name"),
+            JsonValue::String(policy_name.to_owned()),
+        ),
+        (
+            String::from("version_status"),
+            JsonValue::String(String::from("production")),
+        ),
+    ]);
+    let rows = versions
+        .client
+        .policy_version_source_table()
+        .find_many(Some(filter), None)
+        .await
+        .map_err(|failure| {
+            PolicyVersionError::Database(operation, TableFailure::Source(failure)).logged()
+        })?;
+    let Some(row) = rows.into_iter().next() else {
+        return Err(PolicyVersionError::NoProduction(operation, policy_name.to_owned()).logged());
+    };
+    Ok(row)
 }
 
 async fn next_version_number<Client>(
@@ -196,6 +226,14 @@ where
             PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
         })?;
     Ok(())
+}
+
+fn version_objects(
+    source: &PolicyVersionSourceRow,
+) -> Result<(Option<JsonObject>, Option<JsonObject>), serde_json::Error> {
+    let condition = version_object(source.condition.as_ref())?;
+    let pipeline = version_object(source.pipeline.as_ref())?;
+    Ok((condition, pipeline))
 }
 
 fn version_object(

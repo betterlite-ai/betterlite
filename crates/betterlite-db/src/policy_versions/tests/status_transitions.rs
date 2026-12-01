@@ -1,12 +1,29 @@
 use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::records::JsonObject;
 use betterlite_policy::registry::PolicySource;
-use betterlite_policy::values::{ModelPatterns, PolicyCondition};
+use betterlite_policy::values::{ModelPatterns, Policy, PolicyCondition};
 
 use super::support::{Case, config_policy, fixed_now, row, with_dates};
 
 const PUBLISHED_AT: &str = "2026-01-15T08:00:00Z";
 const PRODUCTION_AT: &str = "2026-01-20T08:00:00Z";
+
+fn assert_promoted_policy(policy: &Policy) {
+    assert_eq!(policy.inherit.as_deref(), Some("base-model"));
+    assert_eq!(policy.description.as_deref(), Some("the base policy"));
+    assert_eq!(policy.guardrails.add, Some(vec![String::from("guard-a")]));
+    assert_eq!(
+        policy.guardrails.remove,
+        Some(vec![String::from("guard-b")])
+    );
+    assert_eq!(
+        policy.condition,
+        Some(PolicyCondition {
+            model: Some(ModelPatterns::One(String::from("gpt-4"))),
+        })
+    );
+    assert_eq!(policy.pipeline, None);
+}
 
 #[tokio::test]
 async fn status_publishes_a_draft_and_leaves_the_registry_alone() {
@@ -160,20 +177,7 @@ async fn status_promote_replaces_the_registry_entry_with_the_database_policy() {
         assert_eq!(registry.sources.get("shared"), Some(&PolicySource::Db));
         assert!(registry.config_policies.contains_key("shared"));
         let policy = registry.policies.get("shared").expect("the db policy");
-        assert_eq!(policy.inherit.as_deref(), Some("base-model"));
-        assert_eq!(policy.description.as_deref(), Some("the base policy"));
-        assert_eq!(policy.guardrails.add, Some(vec![String::from("guard-a")]));
-        assert_eq!(
-            policy.guardrails.remove,
-            Some(vec![String::from("guard-b")])
-        );
-        assert_eq!(
-            policy.condition,
-            Some(PolicyCondition {
-                model: Some(ModelPatterns::One(String::from("gpt-4"))),
-            })
-        );
-        assert_eq!(policy.pipeline, None);
+        assert_promoted_policy(policy);
     }
     {
         let mut registry = case.registry();

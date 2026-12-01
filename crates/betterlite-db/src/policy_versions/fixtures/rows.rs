@@ -4,6 +4,7 @@ use betterlite_policy::records::JsonObject;
 pub const SEED_START: &str = "2026-02-01T00:00:00Z";
 pub const SEED_NOW: &str = "2026-03-01T10:00:00Z";
 
+#[must_use]
 pub fn version_row(
     policy_id: &str,
     policy_name: &str,
