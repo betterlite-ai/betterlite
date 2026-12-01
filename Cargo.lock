@@ -3584,6 +3584,7 @@ dependencies = [
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
  "betterlite-policy",
+ "indexmap 2.14.2",
  "serde",
  "serde-saphyr",
  "serde_json",
