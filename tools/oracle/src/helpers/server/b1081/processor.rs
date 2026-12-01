@@ -57,8 +57,10 @@ impl Processor {
 
 // what every processed call recorded, in the Python helper's four fields
 pub(super) fn recorded_calls(processor: &Processor) -> Value {
-    let calls = locked(&processor.calls);
-    let entries: Vec<Value> = calls.iter().map(recorded_value).collect();
+    let entries: Vec<Value> = locked(&processor.calls)
+        .iter()
+        .map(recorded_value)
+        .collect();
     Value::Array(entries)
 }
 

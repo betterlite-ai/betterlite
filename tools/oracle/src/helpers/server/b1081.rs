@@ -141,10 +141,10 @@ fn request_for(call: &Call) -> Result<Request<Body>, Box<HelperError>> {
 
 // the key the Python helper's dependency override builds: user_id "oracle" unless the call names one
 fn auth_context(caller: &Caller) -> Result<AuthContext, Box<HelperError>> {
-    let user_id = match &caller.user_id {
-        Some(found) => found.clone(),
-        None => String::from("oracle"),
-    };
+    let user_id = caller
+        .user_id
+        .as_ref()
+        .map_or_else(|| String::from("oracle"), Clone::clone);
     let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
     fields.insert(String::from("user_id"), JsonData::String(user_id));
     if let Some(team_id) = &caller.team_id {
