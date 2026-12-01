@@ -186,6 +186,21 @@ fn definitions_copy_the_template_and_leave_other_guardrails_alone() {
 }
 
 #[test]
+fn definitions_leave_a_named_guardrail_without_params_untouched() {
+    let competitors = names(&["Acme"]);
+    let source: TemplateRecord =
+        serde_json::from_str(r#"{"guardrail_name":"competitor-name-blocker"}"#).unwrap();
+    let built = build_competitor_guardrail_definitions(
+        &[source.clone()],
+        &competitors,
+        "Brand",
+        &IndexMap::new(),
+    )
+    .unwrap();
+    assert_eq!(built[0], source);
+}
+
+#[test]
 fn settings_default_to_one_hundred_names_and_a_temperature_of_point_three() {
     let settings = CompetitorSettings::from_vars(|_name| None).unwrap();
     assert_eq!(settings.max_competitor_names, 100);
