@@ -5,8 +5,10 @@ mod otel;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -21,6 +23,9 @@ use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
 use indexmap::IndexMap;
 use serde::Deserialize;
+use tempfile::NamedTempFile;
+use tracing::Level;
+use tracing::subscriber::with_default;
 
 use super::handlers::{
     http_exception_response, management_problem_response, proxy_exception_response,
@@ -898,6 +903,49 @@ async fn unhandled_error_response_answers_the_otlp_request() {
     assert_eq!(
         header_value(&response_headers, header::CONTENT_TYPE.as_str()),
         Some("application/json")
+    );
+}
+
+#[test]
+fn unhandled_error_response_logs_the_outage_and_the_stripped_exception_type() {
+    let log = NamedTempFile::new().expect("the log file");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(Level::DEBUG)
+        .with_writer(Arc::new(log.reopen().expect("the log handle")))
+        .finish();
+    let notices = bug_report_notices(false);
+    let method = Method::POST;
+    let headers = HeaderMap::new();
+    let failure = UnhandledFailure {
+        exception_type: "RuntimeError\nsecond line",
+        message: "boom",
+        cause: None,
+    };
+    let database = database_error(ErrorType::Connect, "connection refused");
+    let outage = UnhandledFailure {
+        exception_type: "DBAPIError",
+        message: "wrapped",
+        cause: Some(&database),
+    };
+
+    let (plain, unavailable) = with_default(subscriber, || {
+        (
+            unhandled_error_response(request(&method, "/v1/models", &headers, &notices), &failure),
+            unhandled_error_response(request(&method, "/v1/models", &headers, &notices), &outage),
+        )
+    });
+
+    assert_eq!(plain.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(unavailable.status().as_u16(), SERVICE_UNAVAILABLE_STATUS);
+    let text = fs::read_to_string(log.path()).expect("the log text");
+    assert!(
+        text.contains("Unhandled exception in request: RuntimeErrorsecond line"),
+        "the log text: {text}"
+    );
+    assert!(
+        text.contains("Database unavailable during request: DBAPIError"),
+        "the log text: {text}"
     );
 }
 
