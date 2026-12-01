@@ -25,6 +25,30 @@ fn assert_promoted_policy(policy: &Policy) {
     assert_eq!(policy.pipeline, None);
 }
 
+fn register_config_and_db_policies(case: &Case) {
+    case.with_config_policy("shared", config_policy("from config"));
+    case.registry().add_policy(
+        "shared",
+        config_policy("from the database"),
+        PolicySource::Db,
+    );
+}
+
+fn broken_pipeline_row() -> JsonObject {
+    let mut broken = row("v2", "shared", 2, "published", true);
+    broken.insert(
+        String::from("pipeline"),
+        JsonValue::Object(JsonObject::from([
+            (
+                String::from("mode"),
+                JsonValue::String(String::from("pre_call")),
+            ),
+            (String::from("steps"), JsonValue::Array(Vec::new())),
+        ])),
+    );
+    broken
+}
+
 #[tokio::test]
 async fn status_publishes_a_draft_and_leaves_the_registry_alone() {
     let case = Case::start().await;
@@ -253,26 +277,10 @@ async fn status_promote_refuses_a_production_row() {
 #[tokio::test]
 async fn status_promote_keeps_the_database_write_when_the_registry_parse_fails() {
     let case = Case::start().await;
-    case.with_config_policy("shared", config_policy("from config"));
-    case.registry().add_policy(
-        "shared",
-        config_policy("from the database"),
-        PolicySource::Db,
-    );
+    register_config_and_db_policies(&case);
     case.insert(row("v1", "shared", 1, "production", false))
         .await;
-    let mut broken = row("v2", "shared", 2, "published", true);
-    broken.insert(
-        String::from("pipeline"),
-        JsonValue::Object(JsonObject::from([
-            (
-                String::from("mode"),
-                JsonValue::String(String::from("pre_call")),
-            ),
-            (String::from("steps"), JsonValue::Array(Vec::new())),
-        ])),
-    );
-    case.insert(broken).await;
+    case.insert(broken_pipeline_row()).await;
 
     let error = case
         .service()
