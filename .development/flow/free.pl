@@ -4,9 +4,9 @@ for my $f (glob "backlog/*.yaml") { open my $h,"<",$f; local $/; my $t=<$h>; my 
   ($st{$id})=$t=~/^status: (\S+)/m; ($file{$id})=$t=~/^file: (\S+)/m; my ($d)=$t=~/^depends_on: \[(.*?)\]/m; $deps{$id}=[grep {length} split /,\s*/, $d//""]; }
 for my $id (keys %file) { next if $file{$id} eq "null"; open my $h,"<",$file{$id} or next; local $/; my $t=<$h>;
   my ($s)=$t=~/^scope:\n((?:  .*\n)+)/m; my ($p)=$s=~/^  paths:\n((?:  [ -].*\n)+)/m; $scope{$id}=[map {s/^\s+- //; s/^"|"$//g; $_} grep {/^\s+- /} split /\n/, $p//""]; }
-# a parked task has no flow, so as in the gate (#2281) its scope holds nothing back, and only the architect restarts it
+# a parked task has no flow, so as in the gate (#2281) its scope holds nothing back once it has been parked 30 minutes, and only the architect restarts it; the first 30 minutes leave the architect time to restart it before another task takes its files
 my @parked=grep { -e "../.git/betterlite/$_/parked" } @extra;
-$st{$_}="in-progress" for grep { ! -e "../.git/betterlite/$_/parked" } @extra;
+$st{$_}="in-progress" for grep { my $mark="../.git/betterlite/$_/parked"; ! -e $mark || -M $mark < 30 / 1440 } @extra;
 if (open my $r, "<", "$ENV{BETTERLITE_LOGS}/feeder.reserve") { while (<$r>) { chomp; $st{$_}="in-progress" if length } }
 sub glob_re { my $g=shift; my $re=""; while (length $g) {
     if ($g=~s{^\*\*/}{}) { $re.="(?:.*/)?" } elsif ($g=~s{^/\*\*$}{}) { $re.="/.*" } elsif ($g=~s{^\*\*}{}) { $re.=".*" }
