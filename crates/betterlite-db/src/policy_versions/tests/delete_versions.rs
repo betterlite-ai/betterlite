@@ -54,13 +54,14 @@ async fn delete_restores_the_config_policy_with_the_warning() {
         "All versions of policy 'shared' deleted successfully"
     );
     assert_eq!(deletion.warning.as_deref(), Some(CONFIG_RESTORED));
-    let registry = case.registry();
-    assert_eq!(registry.sources.get("shared"), Some(&PolicySource::Config));
     assert_eq!(
-        registry.policies.get("shared"),
+        case.registry().sources.get("shared"),
+        Some(&PolicySource::Config)
+    );
+    assert_eq!(
+        case.registry().policies.get("shared"),
         Some(&config_policy("from config"))
     );
-    drop(registry);
     case.close().await;
 }
 
@@ -95,9 +96,7 @@ async fn delete_keeps_the_draft_and_published_map() {
         .expect("the versions are deleted");
     assert_eq!(deletion.warning, None);
 
-    let registry = case.registry();
-    assert!(registry.policies_by_id.contains_key("policy_1"));
-    drop(registry);
+    assert!(case.registry().policies_by_id.contains_key("policy_1"));
     case.close().await;
 }
 

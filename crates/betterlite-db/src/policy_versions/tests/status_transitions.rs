@@ -68,10 +68,8 @@ async fn status_publishes_a_draft_and_leaves_the_registry_alone() {
     assert_eq!(updated.production_at, None);
     let stored = case.row("v2").await;
     assert_eq!(stored.version_status.as_deref(), Some("published"));
-    let registry = case.registry();
-    assert!(registry.policies.is_empty());
-    assert!(registry.sources.is_empty());
-    drop(registry);
+    assert!(case.registry().policies.is_empty());
+    assert!(case.registry().sources.is_empty());
     case.close().await;
 }
 
@@ -184,22 +182,27 @@ async fn status_promote_replaces_the_registry_entry_with_the_database_policy() {
         .expect("the published row is promoted");
 
     assert_eq!(updated.version_status, "production");
-    {
-        let registry = case.registry();
-        assert_eq!(registry.sources.get("shared"), Some(&PolicySource::Db));
-        assert!(registry.config_policies.contains_key("shared"));
-        let policy = registry.policies.get("shared").expect("the db policy");
-        assert_promoted_policy(policy);
-    }
-    {
-        let mut registry = case.registry();
-        registry.remove_policy("shared");
-        assert_eq!(registry.sources.get("shared"), Some(&PolicySource::Config));
-        assert_eq!(
-            registry.policies.get("shared"),
-            Some(&config_policy("from config"))
-        );
-    }
+    assert_eq!(
+        case.registry().sources.get("shared"),
+        Some(&PolicySource::Db)
+    );
+    assert!(case.registry().config_policies.contains_key("shared"));
+    let policy = case
+        .registry()
+        .policies
+        .get("shared")
+        .cloned()
+        .expect("the db policy");
+    assert_promoted_policy(&policy);
+    case.registry().remove_policy("shared");
+    assert_eq!(
+        case.registry().sources.get("shared"),
+        Some(&PolicySource::Config)
+    );
+    assert_eq!(
+        case.registry().policies.get("shared"),
+        Some(&config_policy("from config"))
+    );
     case.close().await;
 }
 
@@ -217,10 +220,13 @@ async fn status_promote_leaves_an_empty_condition_out_of_the_registry() {
         .await
         .expect("the row is promoted");
 
-    let registry = case.registry();
-    let policy = registry.policies.get("shared").expect("the db policy");
+    let policy = case
+        .registry()
+        .policies
+        .get("shared")
+        .cloned()
+        .expect("the db policy");
     assert_eq!(policy.condition, None);
-    drop(registry);
     case.close().await;
 }
 
@@ -283,15 +289,15 @@ async fn status_promote_keeps_the_database_write_when_the_registry_parse_fails()
         case.row("v1").await.version_status.as_deref(),
         Some("published")
     );
-    {
-        let registry = case.registry();
-        // The database entry is removed before the parse runs, so the config policy is back
-        assert_eq!(
-            registry.policies.get("shared"),
-            Some(&config_policy("from config"))
-        );
-        assert_eq!(registry.sources.get("shared"), Some(&PolicySource::Config));
-    }
+    // The database entry is removed before the parse runs, so the config policy is back
+    assert_eq!(
+        case.registry().policies.get("shared"),
+        Some(&config_policy("from config"))
+    );
+    assert_eq!(
+        case.registry().sources.get("shared"),
+        Some(&PolicySource::Config)
+    );
     case.close().await;
 }
 
@@ -309,10 +315,13 @@ async fn status_promote_keeps_a_condition_whose_model_is_null() {
         .await
         .expect("the row is promoted");
 
-    let registry = case.registry();
-    let policy = registry.policies.get("shared").expect("the db policy");
+    let policy = case
+        .registry()
+        .policies
+        .get("shared")
+        .cloned()
+        .expect("the db policy");
     assert_eq!(policy.condition, Some(PolicyCondition { model: None }));
-    drop(registry);
     case.close().await;
 }
 

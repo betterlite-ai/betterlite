@@ -5,18 +5,30 @@ use super::support::{Case, condition, row, start};
 use crate::policy_versions::list;
 
 fn assert_newest_version(newest: &PolicyDBResponse) {
-    assert_eq!(newest.version_number, 3);
+    assert_newest_identity(newest);
+    assert_newest_content(newest);
+    assert_newest_audit(newest);
+}
+
+fn assert_newest_identity(newest: &PolicyDBResponse) {
+    assert_eq!(newest.version_number, 3_i32);
     assert_eq!(newest.version_status, "draft");
     assert!(newest.is_latest);
     assert_eq!(newest.parent_version_id, None);
     assert_eq!(newest.published_at, None);
     assert_eq!(newest.production_at, None);
+}
+
+fn assert_newest_content(newest: &PolicyDBResponse) {
     assert_eq!(newest.inherit.as_deref(), Some("base-model"));
     assert_eq!(newest.description.as_deref(), Some("the base policy"));
     assert_eq!(newest.guardrails_add, ["guard-a"]);
     assert_eq!(newest.guardrails_remove, ["guard-b"]);
     assert_eq!(newest.condition, Some(condition("gpt-4")));
     assert_eq!(newest.pipeline, None);
+}
+
+fn assert_newest_audit(newest: &PolicyDBResponse) {
     assert_eq!(newest.created_at, Some(start()));
     assert_eq!(newest.updated_at, Some(start()));
     assert_eq!(newest.created_by, None);

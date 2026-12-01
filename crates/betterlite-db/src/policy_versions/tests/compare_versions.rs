@@ -112,8 +112,8 @@ async fn compare_ignores_metadata_and_equal_guardrails() {
 
     assert_eq!(response.version_a.version_status, "production");
     assert_eq!(response.version_b.version_status, "draft");
-    assert_eq!(response.version_a.version_number, 1);
-    assert_eq!(response.version_b.version_number, 2);
+    assert_eq!(response.version_a.version_number, 1_i32);
+    assert_eq!(response.version_b.version_number, 2_i32);
     assert!(response.field_diffs.is_empty());
     case.close().await;
 }

@@ -28,7 +28,7 @@ async fn create_route_returns_the_new_draft() {
     assert_eq!(response.status, StatusCode::OK);
     let body: PolicyDBResponse = response.json();
     assert_eq!(body.policy_name, "shared");
-    assert_eq!(body.version_number, 2);
+    assert_eq!(body.version_number, 2_i32);
     assert_eq!(body.version_status, "draft");
     assert_eq!(body.parent_version_id.as_deref(), Some("v1"));
     assert!(body.is_latest);

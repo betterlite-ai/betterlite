@@ -34,7 +34,7 @@ async fn create_clones_the_production_version_into_a_draft() {
     assert!(!created.policy_id.is_empty());
     assert_ne!(created.policy_id, "v1");
     assert_eq!(created.policy_name, "shared");
-    assert_eq!(created.version_number, 2);
+    assert_eq!(created.version_number, 2_i32);
     assert_eq!(created.version_status, "draft");
     assert_eq!(created.parent_version_id.as_deref(), Some("v1"));
     assert!(created.is_latest);
@@ -93,7 +93,7 @@ async fn create_uses_the_next_number_after_the_highest_row() {
         .await
         .expect("the draft is created");
 
-    assert_eq!(created.version_number, 4);
+    assert_eq!(created.version_number, 4_i32);
     assert_eq!(created.parent_version_id.as_deref(), Some("v1"));
     case.close().await;
 }
@@ -110,7 +110,7 @@ async fn create_from_an_explicit_source_needs_no_production_row() {
         .expect("the draft is created");
 
     assert_eq!(created.parent_version_id.as_deref(), Some("v1"));
-    assert_eq!(created.version_number, 3);
+    assert_eq!(created.version_number, 3_i32);
     case.close().await;
 }
 
