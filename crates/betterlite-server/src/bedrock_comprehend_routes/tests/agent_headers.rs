@@ -16,7 +16,6 @@ fn harness() -> Harness {
 #[rstest]
 #[case("accept-encoding")]
 #[case("host")]
-#[case("content-length")]
 #[tokio::test]
 async fn agent_headers_keep_caller_headers_and_drop_the_never_forwarded_ones(
     #[case] dropped: &str,
@@ -30,7 +29,6 @@ async fn agent_headers_keep_caller_headers_and_drop_the_never_forwarded_ones(
             ("x-caller", "keep"),
             ("accept-encoding", "gzip"),
             ("host", "caller.example"),
-            ("content-length", "999"),
             ("authorization", "Bearer caller"),
             ("x-amz-date", "old"),
         ],
@@ -60,6 +58,29 @@ async fn agent_headers_keep_caller_headers_and_drop_the_never_forwarded_ones(
     );
     assert!(headers.contains_key("authorization"));
     assert!(headers.contains_key("x-amz-date"));
+}
+
+// botocore's prepared request carries the body's Content-Length, so the signed header wins over the caller's
+#[tokio::test]
+async fn agent_headers_replace_the_callers_content_length() {
+    let harness = harness();
+    let response = send(
+        &harness.app,
+        request_with(
+            "POST",
+            "/bedrock/agents/x",
+            BODY,
+            &[("content-length", "999")],
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = &harness.routes.seen()[0].headers;
+    let signed_length = compact(BODY).len().to_string();
+    assert_eq!(
+        headers.get("content-length").map(String::as_str),
+        Some(signed_length.as_str())
+    );
 }
 
 #[tokio::test]
