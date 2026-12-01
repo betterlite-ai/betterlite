@@ -42,29 +42,11 @@ pub(super) async fn managed_settings(
     settings_response(result)
 }
 
-pub(super) async fn otlp_metrics(
+// the three aliases share one handler: _skip_otlp_body_parsing never parses the payload, so any bytes are accepted up to the bound
+pub(super) async fn otlp(
     State(state): State<Arc<ClaudeGatewaySettingsState>>,
     request: Request,
 ) -> Response {
-    accept_otlp(state.as_ref(), request).await
-}
-
-pub(super) async fn otlp_logs(
-    State(state): State<Arc<ClaudeGatewaySettingsState>>,
-    request: Request,
-) -> Response {
-    accept_otlp(state.as_ref(), request).await
-}
-
-pub(super) async fn otlp_traces(
-    State(state): State<Arc<ClaudeGatewaySettingsState>>,
-    request: Request,
-) -> Response {
-    accept_otlp(state.as_ref(), request).await
-}
-
-// _skip_otlp_body_parsing never parses the payload, so any bytes are accepted up to the route's bound
-async fn accept_otlp(state: &ClaudeGatewaySettingsState, request: Request) -> Response {
     if let Err(error) = ensure_gateway_enabled(&state.policy) {
         return disabled_response(&error);
     }

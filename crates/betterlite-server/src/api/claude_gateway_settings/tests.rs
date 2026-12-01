@@ -279,7 +279,8 @@ fn state_with_limit(max_json_bytes: usize) -> ClaudeGatewaySettingsState {
         ),
         limits: ApiLimits {
             max_json_bytes,
-            ..ApiLimits::default()
+            max_event_bytes: 1024 * 1024,
+            max_items: 64 * 1024,
         },
     }
 }
