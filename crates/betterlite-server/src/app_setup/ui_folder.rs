@@ -69,20 +69,34 @@ pub fn is_ui_restructured(ui_dir: &Path) -> bool {
 #[must_use]
 pub fn select_ui_folder(env: &BTreeMap<String, String>, packaged: &Path) -> PathBuf {
     let runtime = runtime_ui_path(env, packaged);
-    if !validate_ui_folder(packaged) {
-        tracing::error!(
-            "Packaged UI at {} is invalid or incomplete. UI may not function correctly.",
-            packaged.display()
-        );
+    if let Some(message) = packaged_invalid_message(packaged, validate_ui_folder(packaged)) {
+        tracing::error!("{message}");
     }
     let chosen = choose_ui_path(packaged, &runtime);
-    if !validate_ui_folder(&chosen) {
-        tracing::error!(
-            "Selected UI path {} is invalid or incomplete. UI may not work correctly.",
-            chosen.display()
-        );
+    if let Some(message) = selected_invalid_message(&chosen, validate_ui_folder(&chosen)) {
+        tracing::error!("{message}");
     }
     chosen
+}
+
+pub(super) fn packaged_invalid_message(ui_path: &Path, valid: bool) -> Option<String> {
+    if valid {
+        return None;
+    }
+    Some(format!(
+        "Packaged UI at {} is invalid or incomplete. UI may not function correctly.",
+        ui_path.display()
+    ))
+}
+
+pub(super) fn selected_invalid_message(ui_path: &Path, valid: bool) -> Option<String> {
+    if valid {
+        return None;
+    }
+    Some(format!(
+        "Selected UI path {} is invalid or incomplete. UI may not work correctly.",
+        ui_path.display()
+    ))
 }
 
 // LITELLM_NON_ROOT moves the default out of site-packages; LITELLM_UI_PATH overrides the default
@@ -150,7 +164,7 @@ fn dir_has_content(path: &Path) -> bool {
 }
 
 // litellm.proxy.proxy_server._try_populate_ui_directory
-fn try_populate_ui_folder(source: &Path, target: &Path) -> Result<(), AppSetupError> {
+pub(super) fn try_populate_ui_folder(source: &Path, target: &Path) -> Result<(), AppSetupError> {
     fs::create_dir_all(target)?;
     if !dir_has_content(target) && dir_has_content(source) {
         copy_folder(source, target)?;
