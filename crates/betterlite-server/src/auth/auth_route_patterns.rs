@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
@@ -12,8 +14,12 @@ use super::auth_identity::StageFailure;
 use super::failures::stage_failure_response;
 use super::route_match::{RouteMatchError, decoded_route_path};
 use crate::api::claude_plugin_write::PLUGINS_PATH;
+use crate::api::messages_token_route::{
+    COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH, gateway_enabled,
+};
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::error_body::AuthenticationFailure;
+use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
 mod tests;
@@ -32,6 +38,10 @@ pub(crate) async fn stage(
     let Some(path) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
     };
+    // event logging has no auth dependency and the gateway alias's enable guard runs before its auth dependency
+    if answers_before_auth(&path, &request) {
+        return next.run(request).await;
+    }
     // Axum's URI is the dispatched path, including any prefix removal by its enclosing router.
     let route = get_request_route(&RequestRouteSource {
         scope: Ok(Some(ScopeFields {
@@ -44,16 +54,7 @@ pub(crate) async fn stage(
     if check_configured_public_routes(&route, Ok(&settings.routes.public_routes)) {
         next.run(request).await
     } else {
-        let plugin_route = path == PLUGINS_PATH
-            || path
-                .strip_prefix(PLUGINS_PATH)
-                .is_some_and(|rest| rest.starts_with('/'));
-        let failure_response: fn(&StageFailure) -> Response =
-            if path == CACHE_ACTIVITY_PATH || plugin_route {
-                dependency_failure_response
-            } else {
-                stage_failure_response
-            };
+        let failure_response: fn(&StageFailure) -> Response = failure_response_for(&path);
         Box::pin(super::authenticate(
             State(settings.master_key),
             request,
@@ -62,6 +63,34 @@ pub(crate) async fn stage(
         ))
         .await
     }
+}
+
+fn answers_before_auth(path: &str, request: &Request) -> bool {
+    path == EVENT_LOGGING_PATH || (path == GATEWAY_COUNT_TOKENS_PATH && gateway_disabled(request))
+}
+
+fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
+    let plugin_route = path == PLUGINS_PATH
+        || path
+            .strip_prefix(PLUGINS_PATH)
+            .is_some_and(|rest| rest.starts_with('/'));
+    if path == CACHE_ACTIVITY_PATH
+        || plugin_route
+        || path == COUNT_TOKENS_PATH
+        || path == GATEWAY_COUNT_TOKENS_PATH
+    {
+        dependency_failure_response
+    } else {
+        stage_failure_response
+    }
+}
+
+// the enable guard reads the resolved policy the outer Extension layer carries, before any stage authenticates
+fn gateway_disabled(request: &Request) -> bool {
+    request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .is_some_and(|state| !gateway_enabled(state))
 }
 
 // The route declares LiteLLM's user_api_key_auth dependency itself, so a missing key gets that dependency's 401 envelope there
