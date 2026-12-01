@@ -1,6 +1,8 @@
 use std::error::Error;
 
 use betterlite_policy::registry::RegistryError;
+use betterlite_policy::row_adapter::PolicyClause;
+use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::Display)]
 pub enum VersionOperation {
@@ -14,6 +16,23 @@ pub enum VersionOperation {
     CompareVersions,
     #[strum(to_string = "deleting all versions")]
     DeleteVersions,
+}
+
+impl VersionOperation {
+    // The table takes a clause, so each update payload round-trips through the JSON tree serde writes
+    pub(super) fn clause<Failure, Changes>(
+        self,
+        changes: &Changes,
+    ) -> Result<PolicyClause, PolicyVersionError<Failure>>
+    where
+        Failure: Error + Send + Sync + 'static,
+        Changes: Serialize,
+    {
+        let text = serde_json::to_string(changes)
+            .map_err(|failure| PolicyVersionError::Json(self, failure).logged())?;
+        serde_json::from_str(&text)
+            .map_err(|failure| PolicyVersionError::Json(self, failure).logged())
+    }
 }
 
 // B3242's two table handles carry their own failure types, and the lifecycle reads one and writes the other

@@ -62,37 +62,37 @@ fn field_diffs(
     version_b: &PolicyDBResponse,
 ) -> BTreeMap<String, JsonObject> {
     let mut diffs = BTreeMap::new();
-    insert_text_diff(
+    insert_diff(
         &mut diffs,
         "inherit",
         version_a.inherit.as_deref(),
         version_b.inherit.as_deref(),
     );
-    insert_text_diff(
+    insert_diff(
         &mut diffs,
         "description",
         version_a.description.as_deref(),
         version_b.description.as_deref(),
     );
-    insert_list_diff(
+    insert_diff(
         &mut diffs,
         "guardrails_add",
-        &version_a.guardrails_add,
-        &version_b.guardrails_add,
+        version_a.guardrails_add.as_slice(),
+        version_b.guardrails_add.as_slice(),
     );
-    insert_list_diff(
+    insert_diff(
         &mut diffs,
         "guardrails_remove",
-        &version_a.guardrails_remove,
-        &version_b.guardrails_remove,
+        version_a.guardrails_remove.as_slice(),
+        version_b.guardrails_remove.as_slice(),
     );
-    insert_object_diff(
+    insert_diff(
         &mut diffs,
         "condition",
         version_a.condition.as_ref(),
         version_b.condition.as_ref(),
     );
-    insert_object_diff(
+    insert_diff(
         &mut diffs,
         "pipeline",
         version_a.pipeline.as_ref(),
@@ -101,50 +101,48 @@ fn field_diffs(
     diffs
 }
 
-fn insert_text_diff(
+fn insert_diff<Value>(
     diffs: &mut BTreeMap<String, JsonObject>,
     field: &str,
-    value_a: Option<&str>,
-    value_b: Option<&str>,
-) {
+    value_a: Value,
+    value_b: Value,
+) where
+    Value: DiffValue + PartialEq,
+{
     if value_a != value_b {
         diffs.insert(
             String::from(field),
-            diff(text_value(value_a), text_value(value_b)),
+            diff(value_a.to_json(), value_b.to_json()),
         );
     }
 }
 
-fn insert_list_diff(
-    diffs: &mut BTreeMap<String, JsonObject>,
-    field: &str,
-    value_a: &[String],
-    value_b: &[String],
-) {
-    if value_a != value_b {
-        diffs.insert(
-            String::from(field),
-            diff(list_value(value_a), list_value(value_b)),
-        );
+trait DiffValue {
+    fn to_json(&self) -> JsonValue;
+}
+
+impl DiffValue for Option<&str> {
+    fn to_json(&self) -> JsonValue {
+        match self {
+            Some(text) => JsonValue::String(String::from(*text)),
+            None => JsonValue::Null,
+        }
     }
 }
 
-fn insert_object_diff(
-    diffs: &mut BTreeMap<String, JsonObject>,
-    field: &str,
-    value_a: Option<&JsonObject>,
-    value_b: Option<&JsonObject>,
-) {
-    if value_a != value_b {
-        diffs.insert(
-            String::from(field),
-            diff(object_value(value_a), object_value(value_b)),
-        );
+impl DiffValue for &[String] {
+    fn to_json(&self) -> JsonValue {
+        JsonValue::Array(self.iter().cloned().map(JsonValue::String).collect())
     }
 }
 
-fn list_value(values: &[String]) -> JsonValue {
-    JsonValue::Array(values.iter().cloned().map(JsonValue::String).collect())
+impl DiffValue for Option<&JsonObject> {
+    fn to_json(&self) -> JsonValue {
+        match self {
+            Some(fields) => JsonValue::Object((*fields).clone()),
+            None => JsonValue::Null,
+        }
+    }
 }
 
 fn diff(version_a: JsonValue, version_b: JsonValue) -> JsonObject {
@@ -152,18 +150,4 @@ fn diff(version_a: JsonValue, version_b: JsonValue) -> JsonObject {
     fields.insert(String::from("version_a"), version_a);
     fields.insert(String::from("version_b"), version_b);
     fields
-}
-
-fn text_value(value: Option<&str>) -> JsonValue {
-    match value {
-        Some(text) => JsonValue::String(text.to_owned()),
-        None => JsonValue::Null,
-    }
-}
-
-fn object_value(value: Option<&JsonObject>) -> JsonValue {
-    match value {
-        Some(fields) => JsonValue::Object(fields.clone()),
-        None => JsonValue::Null,
-    }
 }

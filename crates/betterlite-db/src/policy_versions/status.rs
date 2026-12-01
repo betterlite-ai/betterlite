@@ -4,7 +4,7 @@ use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::records::JsonObject;
 use betterlite_policy::records::db::PolicyDBResponse;
 use betterlite_policy::registry::{
-    PolicySource, RawGuardrailLists, RawGuardrails, RawPipeline, RawPolicy, parse_policy,
+    PolicySource, RawGuardrailLists, RawGuardrails, RawPolicy, parse_policy,
 };
 use betterlite_policy::row_adapter::{
     PolicyClause, PolicyTable as _, PolicyTableSource, PolicyVersionTableSource, policy_db_response,
@@ -52,6 +52,17 @@ struct PromotedVersion<'request> {
     updated_by: Option<&'request str>,
 }
 
+impl<'request> StatusChange<'request> {
+    fn published_update(&self, now: DateTime<Utc>) -> PublishedUpdate<'request> {
+        PublishedUpdate {
+            version_status: PUBLISHED,
+            published_at: now,
+            updated_at: now,
+            updated_by: self.updated_by,
+        }
+    }
+}
+
 impl<Client> PolicyVersions<Client>
 where
     Client: PolicyTableSource + PolicyVersionTableSource,
@@ -63,7 +74,7 @@ where
         updated_by: Option<&str>,
     ) -> Result<PolicyDBResponse, VersionError<Client>> {
         let operation = VersionOperation::UpdateStatus;
-        if new_status != PUBLISHED && new_status != PRODUCTION {
+        if !matches!(new_status, PUBLISHED | PRODUCTION) {
             return Err(
                 PolicyVersionError::InvalidStatus(operation, new_status.to_owned()).logged(),
             );
@@ -80,11 +91,9 @@ where
             .map_err(|failure| {
                 PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
             })?;
-        let Some(row) = found else {
-            return Err(
-                PolicyVersionError::PolicyNotFound(operation, policy_id.to_owned()).logged(),
-            );
-        };
+        let row = found.ok_or_else(|| {
+            PolicyVersionError::PolicyNotFound(operation, policy_id.to_owned()).logged()
+        })?;
         let current = row
             .version_status
             .clone()
@@ -117,13 +126,7 @@ where
         )
         .logged());
     }
-    let now = (versions.now)();
-    let changes = PublishedUpdate {
-        version_status: PUBLISHED,
-        published_at: now,
-        updated_at: now,
-        updated_by: change.updated_by,
-    };
+    let changes = change.published_update((versions.now)());
     update_row(versions, change.policy_id, &changes, change.operation).await
 }
 
@@ -153,7 +156,7 @@ where
         updated_by: change.updated_by,
     };
     let response = update_row(versions, change.policy_id, &changes, change.operation).await?;
-    swap_registry(versions, change, &response)?;
+    swap_registry(versions, change.policy_name, &response, change.operation)?;
     Ok(response)
 }
 
@@ -180,9 +183,7 @@ where
         updated_at: now,
         updated_by: change.updated_by,
     };
-    let data = serde_json::to_string(&changes)
-        .and_then(|text| serde_json::from_str::<PolicyClause>(&text))
-        .map_err(|failure| PolicyVersionError::Json(change.operation, failure).logged())?;
+    let data = change.operation.clause(&changes)?;
     versions
         .client
         .policy_table()
@@ -204,17 +205,17 @@ where
     Client: PolicyTableSource + PolicyVersionTableSource,
     Changes: Serialize,
 {
-    let filter = PolicyClause::from([(
-        String::from("policy_id"),
-        JsonValue::String(policy_id.to_owned()),
-    )]);
-    let data = serde_json::to_string(changes)
-        .and_then(|text| serde_json::from_str::<PolicyClause>(&text))
-        .map_err(|failure| PolicyVersionError::Json(operation, failure).logged())?;
+    let data = operation.clause(changes)?;
     let updated = versions
         .client
         .policy_table()
-        .update(filter, data)
+        .update(
+            PolicyClause::from([(
+                String::from("policy_id"),
+                JsonValue::String(policy_id.to_owned()),
+            )]),
+            data,
+        )
         .await
         .map_err(|failure| {
             PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
@@ -224,8 +225,9 @@ where
 
 fn swap_registry<Client>(
     versions: &PolicyVersions<Client>,
-    change: &StatusChange<'_>,
+    policy_name: &str,
     response: &PolicyDBResponse,
+    operation: VersionOperation,
 ) -> Result<(), VersionError<Client>>
 where
     Client: PolicyTableSource + PolicyVersionTableSource,
@@ -234,12 +236,12 @@ where
         .registry
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    registry.remove_policy(change.policy_name);
+    registry.remove_policy(policy_name);
     let raw = raw_policy(response)
-        .map_err(|failure| PolicyVersionError::Json(change.operation, failure).logged())?;
-    let policy = parse_policy(change.policy_name, raw)
-        .map_err(|failure| PolicyVersionError::RegistryParse(change.operation, failure).logged())?;
-    registry.add_policy(change.policy_name, policy, PolicySource::Db);
+        .map_err(|failure| PolicyVersionError::Json(operation, failure).logged())?;
+    let policy = parse_policy(policy_name, raw)
+        .map_err(|failure| PolicyVersionError::RegistryParse(operation, failure).logged())?;
+    registry.add_policy(policy_name, policy, PolicySource::Db);
     Ok(())
 }
 
@@ -269,17 +271,20 @@ fn condition_from(fields: &JsonObject) -> Result<Option<PolicyCondition>, serde_
         return Ok(None);
     }
     let model = match fields.get("model") {
-        Some(value) => Some(stored_value::<ModelPatterns>(value)?),
+        Some(value) => Some(stored_value::<ModelPatterns, _>(value)?),
         None => None,
     };
     Ok(Some(PolicyCondition { model }))
 }
 
 // The stored JSON columns decode through the same tree serde writes, since the pipeline and condition types are serde
-fn stored_value<T>(value: &impl Serialize) -> Result<T, serde_json::Error>
+fn stored_value<T, Value>(value: &Value) -> Result<T, serde_json::Error>
 where
     T: DeserializeOwned,
+    Value: Serialize + ?Sized,
 {
-    let text = serde_json::to_string(value)?;
-    serde_json::from_str(&text)
+    match serde_json::to_string(value) {
+        Ok(text) => serde_json::from_str(&text),
+        Err(error) => Err(error),
+    }
 }
