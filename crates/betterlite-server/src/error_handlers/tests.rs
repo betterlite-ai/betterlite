@@ -546,11 +546,15 @@ async fn http_exception_response_keeps_a_json_detail() {
 }
 
 #[tokio::test]
-async fn http_exception_response_writes_no_body_for_204_and_304() {
+async fn http_exception_response_writes_no_body_for_204_205_and_304() {
     let notices = bug_report_notices(false);
     let method = Method::POST;
 
-    for status in [StatusCode::NO_CONTENT, StatusCode::NOT_MODIFIED] {
+    for status in [
+        StatusCode::NO_CONTENT,
+        StatusCode::RESET_CONTENT,
+        StatusCode::NOT_MODIFIED,
+    ] {
         let exception = HttpException {
             status,
             detail: DecisionJson::Text("hidden".to_owned()),

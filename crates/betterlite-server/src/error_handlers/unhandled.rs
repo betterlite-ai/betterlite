@@ -33,6 +33,7 @@ pub struct UnhandledFailure<'failure> {
 
 // otel_unhandled_exception_handler: an outage anywhere in the chain answers B872's 503 through the
 // openai handler, anything else the 500 envelope with the bug report notice
+#[must_use]
 pub fn unhandled_error_response(
     mut request: ErrorRequest<'_>,
     failure: &UnhandledFailure<'_>,

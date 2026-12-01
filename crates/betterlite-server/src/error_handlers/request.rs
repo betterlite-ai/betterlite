@@ -41,7 +41,7 @@ pub enum ProxyFailure<'failure> {
 
 impl<'failure> ProxyFailure<'failure> {
     #[must_use]
-    pub fn exception(self) -> &'failure ProxyException {
+    pub const fn exception(self) -> &'failure ProxyException {
         match self {
             Self::Exception(exception) => exception,
             Self::ModelDenied(denial) => denial.as_proxy_exception(),
@@ -49,7 +49,7 @@ impl<'failure> ProxyFailure<'failure> {
     }
 
     #[must_use]
-    pub fn class_name(self) -> &'static str {
+    pub const fn class_name(self) -> &'static str {
         match self {
             Self::Exception(_) => "ProxyException",
             Self::ModelDenied(_) => "ModelAccessDeniedProxyException",

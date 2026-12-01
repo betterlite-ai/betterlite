@@ -24,6 +24,7 @@ use super::request::{
 const CALL_ID_HEADER: &str = "x-litellm-call-id";
 
 // openai_exception_handler: {"error": with_call_id(exc.to_dict(), ..)} at int(exc.code), with exc.headers copied over
+#[must_use]
 pub fn proxy_exception_response(
     mut request: ErrorRequest<'_>,
     failure: ProxyFailure<'_>,
@@ -61,6 +62,7 @@ pub fn proxy_exception_response(
 }
 
 // otlp_http_exception_handler: the OTLP answer closes the span, otherwise Starlette's default answer
+#[must_use]
 pub fn http_exception_response(
     mut request: ErrorRequest<'_>,
     exception: &HttpException,
@@ -104,6 +106,7 @@ pub fn http_exception_response(
 }
 
 // management_problem_exception_handler
+#[must_use]
 pub fn management_problem_response(
     mut request: ErrorRequest<'_>,
     problem: &ProblemDetail,
@@ -124,6 +127,7 @@ pub fn management_problem_response(
 }
 
 // otel_request_validation_exception_handler over the errors public_validation_errors keeps
+#[must_use]
 pub fn validation_error_response(
     mut request: ErrorRequest<'_>,
     errors: &[ValidationIssue],
@@ -188,13 +192,13 @@ fn response_headers(source: &BTreeMap<String, String>) -> HeaderMap {
     headers
 }
 
-// is_body_allowed_for_status_code: no body below 200, for 204 or for 304
-fn body_allowed(status: StatusCode) -> bool {
+// is_body_allowed_for_status_code: no body below 200, for 204, 205 or for 304
+const fn body_allowed(status: StatusCode) -> bool {
     let code = status.as_u16();
     if code < 200 {
         return false;
     }
-    code != 204 && code != 304
+    code != 204 && code != 205 && code != 304
 }
 
 fn detail_text(detail: &DecisionJson) -> String {
