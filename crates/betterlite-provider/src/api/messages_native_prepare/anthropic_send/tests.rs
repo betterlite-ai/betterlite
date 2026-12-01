@@ -268,6 +268,25 @@ async fn send_maps_a_4xx_reply_to_its_class() {
     serving.finish().expect("the fixture reads the request");
 }
 
+// LiteLLM's post helper strips the thinking blocks and retries a 400 invalid thinking signature; the moved send keeps one attempt.
+#[tokio::test]
+async fn send_does_not_retry_an_invalid_thinking_400() {
+    let serving = serve(
+        reply("400 Bad Request", &[], "invalid thinking signature"),
+        Duration::ZERO,
+    )
+    .expect("the fixture serves");
+    let host = host(&base(serving.address));
+    let mut call = call(false);
+    call.kwargs = serde_json::from_str(r#"{"timeout":1}"#).expect("the kwargs parse");
+    let Err(failure) = host.send(call).await else {
+        panic!("a 400 is a failure");
+    };
+    assert_eq!(failure.class, "BadRequestError");
+    assert_eq!(failure.status, Some(400));
+    serving.finish().expect("the fixture reads the request");
+}
+
 #[tokio::test]
 async fn send_maps_a_4xx_stream_to_its_class_before_any_chunk() {
     let serving = serve(
