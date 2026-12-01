@@ -12,6 +12,9 @@ use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_token_route::project;
+use betterlite_core::api::request_body::{
+    ParsedBody, ParsedJson, RequestBodyInput, parse_json_bytes,
+};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
@@ -20,8 +23,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
+use super::body::request_json_body;
 use super::flow::client_call_id;
-use super::{COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH};
+use super::{
+    COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH, MessagesTokenRouteState,
+};
 use crate::routes::router;
 use crate::routes::tests::state_for;
 
@@ -83,6 +89,33 @@ fn application(configuration: &Config) -> Router {
         Router::new(),
         Router::new(),
     )
+}
+
+// a request the auth stage never saw, so the handler reads the stream itself
+fn body_request(content_type: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(COUNT_TOKENS_PATH)
+        .header("content-type", content_type)
+        .body(Body::from(body.to_owned()))
+        .expect("the request builds")
+}
+
+// what the auth stage leaves in the extensions: the body it read, and the cache only when it parsed
+fn extension_input(body: &str, cached_body: Option<ParsedBody>) -> RequestBodyInput {
+    RequestBodyInput {
+        method: String::from("POST"),
+        route_path: String::from(COUNT_TOKENS_PATH),
+        headers: BTreeMap::from([(
+            String::from("content-type"),
+            String::from("application/json"),
+        )]),
+        query_params: BTreeMap::new(),
+        body: body.as_bytes().to_vec(),
+        client_requested_model: None,
+        cached_body,
+        form_fields: None,
+    }
 }
 
 fn post(path: &str, authorization: Option<&str>, body: &str) -> Request<Body> {
@@ -543,4 +576,53 @@ async fn wrong_types_name_the_field(#[case] body: &str, #[case] expected: &str) 
         reply.text,
         format!(r#"{{"detail":{{"error":"{expected}"}}}}"#)
     );
+}
+
+#[tokio::test]
+async fn a_form_body_is_read_through_the_urlencoded_branch() {
+    let server = state_for(&master_config());
+    let route_state = MessagesTokenRouteState::from_server(&server);
+    let mut request = body_request(
+        "application/x-www-form-urlencoded",
+        "model=local-gpt&messages=hello",
+    );
+    let fields = request_json_body(&route_state, &mut request)
+        .await
+        .expect("the form body reads");
+    assert!(fields.contains_key("model"));
+    assert!(fields.contains_key("messages"));
+}
+
+#[tokio::test]
+async fn an_extension_without_a_cached_body_is_re_read_from_the_request() {
+    let server = state_for(&master_config());
+    let route_state = MessagesTokenRouteState::from_server(&server);
+    let mut request = body_request("application/json", r#"{"stream_marker":true}"#);
+    request
+        .extensions_mut()
+        .insert(extension_input(r#"{"extension_marker":true}"#, None));
+    let fields = request_json_body(&route_state, &mut request)
+        .await
+        .expect("the request body reads");
+    assert!(fields.contains_key("stream_marker"));
+    assert!(!fields.contains_key("extension_marker"));
+}
+
+#[tokio::test]
+async fn a_cached_body_is_read_without_the_request_stream() {
+    let server = state_for(&master_config());
+    let route_state = MessagesTokenRouteState::from_server(&server);
+    let ParsedJson::Object(cached) = parse_json_bytes(br#"{"cached_marker":true}"#) else {
+        panic!("the cached test body parses");
+    };
+    let mut request = body_request("application/json", "");
+    request.extensions_mut().insert(extension_input(
+        r#"{"stream_marker":true}"#,
+        Some(ParsedBody::from_client_body(cached)),
+    ));
+    let fields = request_json_body(&route_state, &mut request)
+        .await
+        .expect("the cached body reads");
+    assert!(fields.contains_key("cached_marker"));
+    assert!(!fields.contains_key("stream_marker"));
 }

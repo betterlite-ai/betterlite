@@ -1,58 +1,58 @@
 use std::collections::BTreeMap;
 use std::mem;
 
-use axum::Error;
 use axum::extract::Request;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::request_body::{JsonObject, RequestBodyError, RequestBodyInput};
 
 use super::MessagesTokenRouteState;
 use crate::api::request_body::read_request_body;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
-use crate::error_body::json_error;
-use crate::mcp::oauth_routes::body_failure;
 use crate::mcp::oauth_routes::wire::query_parameters;
+use crate::passthrough_route_helpers::body::BodyReadError;
 
-#[derive(Debug, thiserror::Error)]
-pub(super) enum BodyReadError {
-    #[error(transparent)]
-    Json(#[from] RequestBodyError),
-    #[error("the request body could not be read: {0}")]
-    Unreadable(#[source] Error),
-}
-
-// B1100's body read over the body the auth stage cached, or over one read of the stream when it cached none
+// B1100's read over the body the auth stage cached, or over the stream when it cached none
 pub(super) async fn request_json_body(
     state: &MessagesTokenRouteState,
     request: &mut Request,
 ) -> Result<JsonObject, BodyReadError> {
-    let input = match request.extensions().get::<RequestBodyInput>().cloned() {
-        Some(input) if input.cached_body.is_some() => input,
-        _ => buffered_input(request).await?,
+    let cached = request
+        .extensions()
+        .get::<RequestBodyInput>()
+        .cloned()
+        .filter(|input| input.cached_body.is_some());
+    let input = match cached {
+        Some(input) => input,
+        None => stream_input(request).await?,
     };
     Ok(read_request_body(&input, &state.request_body, &state.limits)?.body)
 }
 
-async fn buffered_input(request: &mut Request) -> Result<RequestBodyInput, BodyReadError> {
+// the same facts the auth stage hands forward, built from the stream a failed auth read left in place
+async fn stream_input(request: &mut Request) -> Result<RequestBodyInput, BodyReadError> {
     let limit = max_body_bytes(request);
     let stream = mem::take(request.body_mut());
-    let bytes = match read_body(stream, limit).await {
-        Ok(bytes) => bytes,
-        Err(BufferError::TooLarge { observed }) => {
-            return Err(BodyReadError::Json(RequestBodyError::Limit(
-                ApiLimitError::JsonTooLarge { observed, limit },
-            )));
+    let bytes = read_body(stream, limit)
+        .await
+        .map_err(|error| match error {
+            BufferError::TooLarge { observed } => {
+                BodyReadError::Json(RequestBodyError::Limit(ApiLimitError::JsonTooLarge {
+                    observed,
+                    limit,
+                }))
+            }
+            BufferError::Unreadable(source) => BodyReadError::Unreadable(source.to_string()),
+        })?;
+    let mut headers = BTreeMap::new();
+    for (name, value) in request.headers() {
+        if let Ok(text) = value.to_str() {
+            headers.insert(name.as_str().to_owned(), text.to_owned());
         }
-        Err(BufferError::Unreadable(source)) => {
-            return Err(BodyReadError::Unreadable(source));
-        }
-    };
+    }
     Ok(RequestBodyInput {
         method: request.method().as_str().to_owned(),
         route_path: request.uri().path().to_owned(),
-        headers: header_map(request.headers()),
+        headers,
         query_params: query_parameters(request.uri().query())
             .into_iter()
             .collect(),
@@ -61,29 +61,4 @@ async fn buffered_input(request: &mut Request) -> Result<RequestBodyInput, BodyR
         cached_body: None,
         form_fields: None,
     })
-}
-
-fn header_map(headers: &HeaderMap) -> BTreeMap<String, String> {
-    headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|text| (name.as_str().to_owned(), text.to_owned()))
-        })
-        .collect()
-}
-
-// a body ProxyException carries message, type, param and code, and its status comes from the same facts
-pub(super) fn failure_response(error: &BodyReadError) -> Response {
-    match error {
-        BodyReadError::Json(failure) => body_failure(failure),
-        BodyReadError::Unreadable(message) => json_error(
-            StatusCode::BAD_REQUEST,
-            &message.to_string(),
-            "invalid_request_error",
-            "400",
-        ),
-    }
 }

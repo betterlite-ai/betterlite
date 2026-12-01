@@ -18,7 +18,8 @@ use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
 
 use super::MessagesTokenRouteState;
-use super::body::{failure_response, request_json_body};
+use super::body::request_json_body;
+use crate::passthrough_route_helpers::body::read_failure;
 use crate::sso_login_entry::response as sso_response;
 use crate::utility_routes::{TokenCountRequest, UtilityRouteError, error_response, token_counter};
 
@@ -60,7 +61,7 @@ async fn count(state: &MessagesTokenRouteState, request: &mut Request) -> Respon
     let call_id = client_call_id(request);
     let decoded = match request_json_body(state, request).await {
         Ok(decoded) => decoded,
-        Err(error) => return failure_response(&error),
+        Err(error) => return read_failure(&error),
     };
     let fields = match typed_body(decoded) {
         Ok(fields) => fields,

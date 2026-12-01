@@ -8,6 +8,8 @@ use thiserror::Error;
 
 use crate::api::api_boundaries::ApiLimits;
 
+mod tests;
+
 // the values anthropic_endpoints.count_tokens reads from the request
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MessagesTokenRouteInput {
