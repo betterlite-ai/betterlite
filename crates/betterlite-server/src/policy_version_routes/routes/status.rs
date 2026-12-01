@@ -20,7 +20,7 @@ pub(super) async fn update_status<Client>(
 where
     Client: PolicyTableSource + PolicyVersionTableSource + Send + Sync + 'static,
 {
-    let Some(caller) = caller else {
+    let Some(context) = caller else {
         return unauthenticated();
     };
     match decode_version_status(&body) {
@@ -29,7 +29,7 @@ where
             let Some(versions) = state.versions else {
                 return database_missing();
             };
-            let updated_by = caller_user(&caller.0);
+            let updated_by = caller_user(&context.0);
             service_response(
                 versions
                     .update_version_status(

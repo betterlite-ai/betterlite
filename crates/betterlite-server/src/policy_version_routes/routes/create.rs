@@ -20,7 +20,7 @@ pub(super) async fn create_version<Client>(
 where
     Client: PolicyTableSource + PolicyVersionTableSource + Send + Sync + 'static,
 {
-    let Some(caller) = caller else {
+    let Some(context) = caller else {
         return unauthenticated();
     };
     let request = match decode_version_create(&body) {
@@ -30,7 +30,7 @@ where
     let Some(versions) = state.versions else {
         return database_missing();
     };
-    let created_by = caller_user(&caller.0);
+    let created_by = caller_user(&context.0);
     service_response(
         versions
             .create_new_version(
