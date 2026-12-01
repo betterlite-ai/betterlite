@@ -1,7 +1,6 @@
 mod fields;
 mod hyperparameters;
 pub mod job;
-pub(crate) mod payload;
 pub(crate) mod query;
 
 use axum::Json;

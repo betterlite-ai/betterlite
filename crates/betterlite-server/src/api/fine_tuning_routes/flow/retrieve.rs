@@ -8,7 +8,6 @@ use betterlite_core::api::file_upload_options::managed::{
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::super::body::payload::{RequestJson, request_json};
 use super::super::body::query::{ReadProvider, retrieve_query};
 use super::super::ports::{TuningError, TuningJob, retrieve_call};
 use super::failure::{Failure, raised};
@@ -17,6 +16,7 @@ use super::{
     ATTRIBUTE_ERROR, Flow, HIDDEN_UNIFIED_JOB, NONE_HIDDEN, Start, incoming_body, invalid_request,
     router_missing,
 };
+use crate::api::request_payload::{RequestJson, request_json};
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::route_type::RouteType;
 

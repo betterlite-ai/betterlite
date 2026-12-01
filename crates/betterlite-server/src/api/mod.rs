@@ -54,6 +54,7 @@ pub mod realtime_websocket_route;
 pub mod request_body;
 pub mod request_form;
 pub mod request_intake;
+pub(crate) mod request_payload;
 pub mod request_setup;
 pub mod rerank_routes;
 pub mod response_tail;
