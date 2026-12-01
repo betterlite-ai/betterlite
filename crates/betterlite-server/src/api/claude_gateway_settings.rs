@@ -5,7 +5,6 @@ mod tests;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::claude_gateway_policy::ClaudeGatewayPolicyInput;
@@ -26,7 +25,5 @@ pub(crate) fn mount(state: ClaudeGatewaySettingsState) -> Router {
         .route(METRICS_PATH, post(flow::otlp))
         .route(LOGS_PATH, post(flow::otlp))
         .route(TRACES_PATH, post(flow::otlp))
-        // B1087's ApiLimits bounds the OTLP payload; axum's 2 MB default would answer first
-        .layer(DefaultBodyLimit::disable())
         .with_state(Arc::new(state))
 }
