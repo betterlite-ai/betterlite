@@ -140,6 +140,10 @@ pub static ANTHROPIC_ROUTES: &[&str] = &[
     "/claude-code/plugins/{plugin_name}",
     "/claude-code/plugins/{plugin_name}/enable",
     "/claude-code/plugins/{plugin_name}/disable",
+    "/claude_code_gateway/managed/settings",
+    "/claude_code_gateway/v1/metrics",
+    "/claude_code_gateway/v1/logs",
+    "/claude_code_gateway/v1/traces",
 ];
 
 #[must_use]
