@@ -222,6 +222,16 @@ fn proxy_exception_from_failure_takes_the_code_from_status_code() {
 }
 
 #[test]
+fn proxy_exception_from_failure_takes_the_carried_type() {
+    let rebuilt = exception_from_sse(
+        &failure(r#"{"status_code": 429, "error_type": "custom_error"}"#),
+        "internal_server_error",
+        ExceptionCode::Absent,
+    );
+    assert_eq!(rebuilt.error_type, "custom_error");
+}
+
+#[test]
 fn proxy_exception_from_failure_falls_back_to_the_given_code() {
     let rebuilt = exception_from_sse(
         &failure("{}"),
