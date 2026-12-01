@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
-use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
