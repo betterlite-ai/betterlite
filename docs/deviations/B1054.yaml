@@ -1,0 +1,54 @@
+task: B1054
+deviations:
+  - what: >-
+      The premium_user gate is removed: betterlite cancels a fine-tuning job for every caller, where LiteLLM raises
+      a ValueError that the handler converts to a 500 unless the proxy is licensed for premium.
+    why: >-
+      The README decides betterlite has no paid tier, so every route it ships works on the open source install. Only
+      the gate is gone; the managed-id check it precedes runs exactly as LiteLLM runs it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L533-L538
+  - what: >-
+      A finetune_settings entry matches only a text custom_llm_provider: a request body with no provider, a null one
+      or a non-text one never selects an entry that writes no custom_llm_provider or a non-text value there.
+    why: >-
+      B1141's provider lookup takes a string, so the route looks up the empty text when the body names no provider.
+      LiteLLM compares Python values, which would also match a null entry against a body that names none; no working
+      setup relies on that, since every documented entry names its provider.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L56-L61
+  - what: >-
+      Managed-id validation itself is LiteLLM's MIT behavior and is kept unchanged: require_managed_files with a raw
+      provider id answers 400, an encoded id with no ownership checker answers 500, and an inaccessible encoded id
+      answers 403, each with LiteLLM's exact detail text.
+    why: >-
+      The check is in LiteLLM's open source package, not its enterprise directory, so betterlite ports it verbatim
+      instead of inventing ownership records or skipping the check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L1062-L1118
+kept_bugs:
+  - what: >-
+      A caught HTTPException keeps its status but is reported with type internal_server_error, so a managed-id 400 or
+      403 reaches the client as {"type": "internal_server_error", "code": "400"} rather than as a validation error.
+    why: >-
+      handle_exception_on_proxy labels every HTTPException internal_server_error; clients that branch on the code and
+      status see a working shape, and changing the type would break them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8218-L8225
+  - what: >-
+      The missing-router error carries a Python dict repr inside its message: "LLM Router not initialized. Ensure
+      models added to proxy." reaches the client wrapped as {'error': '...'} because ProxyException stringifies the
+      detail.
+    why: >-
+      The text is what LiteLLM's error body shows for this failure, and a client or test may match it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L569-L573
+  - what: >-
+      A request body that parses to a JSON list, null, number, string or boolean fails with a Python AttributeError
+      message ("'list' object has no attribute 'get'") reported as a 500.
+    why: >-
+      The handler reads custom_llm_provider with request_body.get without checking the parsed type, and the caught
+      AttributeError becomes the message clients see; the type-specific text is reproduced exactly.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L556-L561
+  - what: >-
+      A unified-id cancellation whose router call returns no job reports "'NoneType' object has no attribute
+      '_hidden_params'" as a 500 instead of a validation error.
+    why: >-
+      The handler writes the unified id onto the private attribute before checking the response, so a provider that
+      answers null surfaces this AttributeError; betterlite reproduces the message for parity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L574-L580

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::context::{GatewayTarget, SessionContext};
+use crate::context::SessionContext;
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::options::ClaudeCodeOptions;
@@ -25,7 +25,8 @@ use stream::ClaudeCodeStreamState;
 
 fn session_env(
     options: &ClaudeCodeOptions,
-    gateway: &GatewayTarget,
+    base_url: &str,
+    token: &SecretString,
     private_dir: &str,
     model: Option<&str>,
 ) -> BTreeMap<String, SecretString> {
@@ -41,9 +42,9 @@ fn session_env(
     );
     env.insert(
         "ANTHROPIC_BASE_URL".to_owned(),
-        SecretString::from(gateway.api_base.clone()),
+        SecretString::from(base_url.to_owned()),
     );
-    env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), gateway.api_key.clone());
+    env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), token.clone());
     env.insert(
         "ANTHROPIC_API_KEY".to_owned(),
         SecretString::from(String::new()),
@@ -145,17 +146,18 @@ impl BaseCLIHarnessConfig for ClaudeCodeHarnessConfig {
     where
         S: Sandbox,
     {
-        let gateway = context
-            .settings
-            .gateway
+        let endpoint = context
+            .endpoint
             .as_ref()
-            .filter(|gateway| !gateway.api_key.expose_secret().is_empty())
+            .filter(|endpoint| !endpoint.token.expose_secret().is_empty())
             .ok_or(HarnessError::ClaudeCodeEndpoint)?;
+        let base_url = context.sandbox.host_url(endpoint.port);
         let options = self.get_options(context)?;
         config::validate_options(&options)?;
         let env = session_env(
             &options,
-            gateway,
+            &base_url,
+            &endpoint.token,
             private_dir,
             context.settings.model.as_deref(),
         );

@@ -5,14 +5,12 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_openai::compatible_wire::header_map;
 
-use super::body::{BodyReadError, read_form_body, request_json_body};
+use super::body::{read_failure, read_form_body, request_json_body};
 use super::provider_info::{ProviderInfo, ProviderInfoLookup};
 use super::routes::PassThroughRoutes;
 use super::streaming::{content_type, form_body_value};
 use super::target_url::provider_target_url;
-use crate::error_body::json_error;
 use crate::guardrails::callback_caps::errors::ProxyException;
-use crate::mcp::oauth_routes::body_failure;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::saml_entrypoints::error::internal_error;
@@ -126,31 +124,15 @@ async fn request_streams(request: &mut Request) -> Result<bool, Box<Response>> {
     if content_type(request).contains("multipart/form-data") {
         let fields = match read_form_body(request).await {
             Ok(fields) => fields,
-            Err(error) => return Err(Box::new(read_failure(error))),
+            Err(error) => return Err(Box::new(read_failure(&error))),
         };
         return Ok(is_truthy(form_body_value(&fields).get("stream")));
     }
     let body = match request_json_body(request).await {
         Ok(body) => body,
-        Err(error) => return Err(Box::new(read_failure(error))),
+        Err(error) => return Err(Box::new(read_failure(&error))),
     };
     Ok(is_truthy(body.get("stream")))
-}
-
-fn read_failure(error: BodyReadError) -> Response {
-    match error {
-        BodyReadError::Json(source) => body_failure(&source),
-        BodyReadError::Form(source) => detail(
-            StatusCode::BAD_REQUEST,
-            &format!("Invalid form payload: {source}"),
-        ),
-        BodyReadError::Unreadable(message) => json_error(
-            StatusCode::BAD_REQUEST,
-            &message,
-            "invalid_request_error",
-            "400",
-        ),
-    }
 }
 
 fn route_params(

@@ -1,24 +1,23 @@
-use crate::context::SessionContext;
-use crate::errors::HarnessError;
-use crate::types::Harness;
+use crate::context::{EndpointAccess, SessionContext};
+use crate::sandbox::Sandbox;
 
 use super::config::CODEX_TOKEN_ENV;
 
-// stands in for ctx.sandbox.host_url(ctx.endpoint.port) until B4841's session endpoint lands; see docs/deviations/B4835.yaml
 pub(super) fn provider_overrides<S>(
     context: &SessionContext<S>,
-) -> Result<Vec<String>, HarnessError> {
-    let gateway = context
-        .settings
-        .gateway
-        .as_ref()
-        .ok_or(HarnessError::OptionsMismatch {
-            given: "SessionSettings.gateway",
-            harness: Harness::Codex,
-            expected: "a configured session model endpoint",
-        })?;
-    let base = format!("{}/v1", gateway.api_base.trim_end_matches('/'));
-    Ok(vec![
+    endpoint: &EndpointAccess,
+) -> Vec<String>
+where
+    S: Sandbox,
+{
+    let base = format!(
+        "{}/v1",
+        context
+            .sandbox
+            .host_url(endpoint.port)
+            .trim_end_matches('/')
+    );
+    vec![
         "model_provider=litellm".to_owned(),
         "model_providers.litellm.name=litellm".to_owned(),
         format!(
@@ -28,5 +27,5 @@ pub(super) fn provider_overrides<S>(
         format!("model_providers.litellm.env_key={CODEX_TOKEN_ENV}"),
         "model_providers.litellm.wire_api=responses".to_owned(),
         "approval_policy=never".to_owned(),
-    ])
+    ]
 }
