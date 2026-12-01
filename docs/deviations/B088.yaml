@@ -1,0 +1,55 @@
+task: B088
+deviations:
+  - what: >-
+      The premium_user gate is removed on create, retrieve and list: betterlite serves fine-tuning jobs to every
+      authenticated caller, where LiteLLM raises a ValueError that the handler turns into a 500 with "Only premium
+      users can use this endpoint" unless the proxy is licensed for premium.
+    why: >-
+      The README decides betterlite has no paid tier, so every route it ships works on the open source install.
+      Only the gate is gone; the managed-id checks and every other MIT branch run exactly as LiteLLM runs them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L110-L112
+  - what: >-
+      Managed files and jobs keep LiteLLM's MIT behavior: require_managed_files rejects a raw provider id with 400
+      and an encoded id with no ownership checker with 500, and the default detects unified ids and hands the
+      decoded id to the resolved-model executor.
+    why: >-
+      The check lives in LiteLLM's open source package, not its enterprise directory, so betterlite ports it
+      verbatim instead of inventing ownership records, and the proxy builds no managed files itself.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L143-L178
+kept_bugs:
+  - what: >-
+      A create request whose training_file is a native provider id and whose body names no provider fails with 500
+      internal_server_error and "Invalid request, No litellm managed file id or custom_llm_provider provided.",
+      where retrieve and list answer the same mistake with 400.
+    why: >-
+      The create handler raises ValueError while retrieve and list raise HTTPException. Clients branch on the code
+      and message, so betterlite reproduces the asymmetry instead of normalizing the status.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L177-L178
+  - what: >-
+      A retrieve body that parses to a JSON list, null, number, string or boolean fails with a Python AttributeError
+      message ("'list' object has no attribute 'get'") reported as a 500.
+    why: >-
+      The handler reads custom_llm_provider with request_body.get without checking the parsed type, and the caught
+      AttributeError becomes the message clients see. The type-specific text is reproduced exactly.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L283-L288
+  - what: >-
+      A unified-id create whose router call returns no job reports "'NoneType' object has no attribute
+      'training_file'" as a 500 instead of a validation error.
+    why: >-
+      The handler writes the unified id onto the response before checking it, so a provider that answers null
+      surfaces this AttributeError. betterlite keeps the message for parity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L162-L164
+  - what: >-
+      A unified-id retrieve whose router call returns no job reports "'NoneType' object has no attribute
+      '_hidden_params'" as a 500 instead of a validation error.
+    why: >-
+      The handler writes the unified id onto the private attribute before checking the response, so a provider that
+      answers null surfaces this AttributeError. betterlite keeps the message for parity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L301-L307
+  - what: >-
+      The list target-model branch returns the router page directly, without the custom response headers, the
+      success hook or the update_request_status event that the provider branch runs.
+    why: >-
+      The early return at the end of that branch skips the shared code below it, and the task requires parity with
+      what a working LiteLLM setup returns, so betterlite returns the page with no headers or hook events too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L429-L449
