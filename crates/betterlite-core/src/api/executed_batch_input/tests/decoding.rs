@@ -2,7 +2,7 @@ use rstest::rstest;
 
 use crate::api::api_boundaries::{ApiLimitError, ApiLimits};
 
-use super::support::{CHAT, CHAT_ROW, Fixture, row_json};
+use super::support::{CHAT, CHAT_ROW, Fixture, ParseInput, row_json};
 
 use super::super::decode::DecodeError;
 use super::super::decode_executed_batch_input;
@@ -147,7 +147,12 @@ fn the_default_parser_admits_every_body() {
 fn an_unsafe_body_is_refused(#[case] content: &str, #[case] allow: bool) {
     let fixture = Fixture::new(&[], None, &[], false);
     assert_eq!(
-        fixture.parse_invalid(content, BatchEndpoint::ChatCompletions, "m", allow),
+        fixture.parse_invalid(ParseInput {
+            content,
+            endpoint: BatchEndpoint::ChatCompletions,
+            model: "m",
+            allow,
+        }),
         Some(1)
     );
 }
@@ -161,7 +166,12 @@ fn an_unsafe_body_is_refused(#[case] content: &str, #[case] allow: bool) {
 fn a_falsy_stream_is_admitted(#[case] row_body: &str) {
     let fixture = Fixture::new(&[], None, &[], false);
     let content = row_json("a", CHAT, row_body);
-    let lines = fixture.parse_lines(&content, BatchEndpoint::ChatCompletions, "m", false);
+    let lines = fixture.parse_lines(ParseInput {
+        content: &content,
+        endpoint: BatchEndpoint::ChatCompletions,
+        model: "m",
+        allow: false,
+    });
     assert_eq!(lines.len(), 1);
 }
 

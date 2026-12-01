@@ -176,7 +176,7 @@ fn parse_line(
             reason,
         }));
     }
-    if is_truthy(line.body.get("stream")) {
+    if requests_streaming(line.body.get("stream")) {
         return Err(ParseLineError::Invalid(InvalidBatchInput {
             line_number: Some(line_number),
             reason: "streaming requests are not supported in a batch".to_owned(),
@@ -191,8 +191,8 @@ fn parse_line(
     }
 }
 
-// Python truthiness of the row's stream field, which the source tests with a bare if
-fn is_truthy(value: Option<&Json>) -> bool {
+// The row asks for a stream exactly when the source's bare if accepts its stream value
+fn requests_streaming(value: Option<&Json>) -> bool {
     match value {
         Some(Json::Bool(flag)) => *flag,
         Some(Json::Number(number)) => number.as_f64().is_some_and(|real| real != 0.0_f64),

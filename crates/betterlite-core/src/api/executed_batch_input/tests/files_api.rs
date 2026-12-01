@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use super::support::{block_on, locked};
 
 use super::super::provider::{
-    FILES_API_PROBE_TIMEOUT_SECONDS, FilesApiProbe, HttpFilesApiProbe, HttpGetter,
+    FILES_PROBE_TIMEOUT_SECONDS, FilesApiProbe, HttpFilesApiProbe, HttpGetter,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -74,7 +74,7 @@ fn the_files_api_probe_reads_the_files_route() {
             "Bearer sk-test".to_owned(),
         )]))
     );
-    assert_eq!(request.timeout_seconds, FILES_API_PROBE_TIMEOUT_SECONDS);
+    assert_eq!(request.timeout_seconds, FILES_PROBE_TIMEOUT_SECONDS);
 }
 
 #[test]

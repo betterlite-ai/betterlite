@@ -10,7 +10,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::api::model_credentials::CredentialSource;
 
 // httpx's get on the provider's /files route, timed out after this many seconds
-pub const FILES_API_PROBE_TIMEOUT_SECONDS: f64 = 5.0;
+pub const FILES_PROBE_TIMEOUT_SECONDS: f64 = 5.0;
 
 // LITELLM_EXECUTED_BATCH_PROVIDERS: the providers a LiteLLM-executed batch can run on
 pub const EXECUTED_BATCH_PROVIDERS: [&str; 1] = ["hosted_vllm"];
@@ -50,7 +50,7 @@ where
             .map(|key| BTreeMap::from([("Authorization".to_owned(), format!("Bearer {key}"))]));
         match self
             .getter
-            .get(&url, headers.as_ref(), FILES_API_PROBE_TIMEOUT_SECONDS)
+            .get(&url, headers.as_ref(), FILES_PROBE_TIMEOUT_SECONDS)
             .await
         {
             Ok(status) => status == 404,

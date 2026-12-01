@@ -70,8 +70,7 @@ pub struct RowError {
     pub body: RowErrorEnvelope,
 }
 
-// _status_code_of and _error_body: a failure without an integer status answers 500, and the body keeps
-// the failure's own class name with param and code unset
+// _status_code_of and _error_body: no integer status answers 500, and the body keeps the failure's class name with param and code unset
 #[must_use]
 pub fn row_error(failure: &RowFailure) -> RowError {
     RowError {
@@ -140,52 +139,45 @@ pub struct ResultLine {
 // _line_response: uuid4().hex[:24] names each executed row's request id
 #[must_use]
 pub fn line_response(row: &ResultRow) -> Option<ResultResponse> {
-    match row {
-        ResultRow::Outcome(outcome) => Some(ResultResponse {
-            status_code: outcome.status_code,
-            request_id: format!(
-                "{REQUEST_ID_PREFIX}{}",
-                Uuid::new_v4()
-                    .simple()
-                    .to_string()
-                    .chars()
-                    .take(ID_HEX_LENGTH)
-                    .collect::<String>()
-            ),
-            body: outcome.body.clone(),
-        }),
-        ResultRow::Expired(_) => None,
-    }
+    let ResultRow::Outcome(outcome) = row else {
+        return None;
+    };
+    Some(ResultResponse {
+        status_code: outcome.status_code,
+        request_id: fresh_id(REQUEST_ID_PREFIX),
+        body: outcome.body.clone(),
+    })
 }
 
 #[must_use]
 pub fn line_error(row: &ResultRow) -> Option<LineError> {
-    match row {
-        ResultRow::Outcome(_) => None,
-        ResultRow::Expired(_) => Some(LineError {
-            code: EXPIRED_CODE.to_owned(),
-            message: EXPIRED_MESSAGE.to_owned(),
-        }),
-    }
+    matches!(row, ResultRow::Expired(_)).then(|| LineError {
+        code: EXPIRED_CODE.to_owned(),
+        message: EXPIRED_MESSAGE.to_owned(),
+    })
 }
 
 // _result_line: the line id is drawn before its response, so an executed row draws two fresh ids
 #[must_use]
 pub fn result_line(row: &ResultRow) -> ResultLine {
     ResultLine {
-        id: format!(
-            "{RESULT_ID_PREFIX}{}",
-            Uuid::new_v4()
-                .simple()
-                .to_string()
-                .chars()
-                .take(ID_HEX_LENGTH)
-                .collect::<String>()
-        ),
+        id: fresh_id(RESULT_ID_PREFIX),
         custom_id: row.custom_id().to_owned(),
         response: line_response(row),
         error: line_error(row),
     }
+}
+
+fn fresh_id(prefix: &str) -> String {
+    format!(
+        "{prefix}{}",
+        Uuid::new_v4()
+            .simple()
+            .to_string()
+            .chars()
+            .take(ID_HEX_LENGTH)
+            .collect::<String>()
+    )
 }
 
 #[derive(Debug, Error)]
@@ -209,8 +201,7 @@ impl ResponseBodyError {
     }
 }
 
-// _dump: a router answer is one JSON object; anything else is the TypeError a row reports as failed.
-// The kind is Python's type(x).__name__ for the value, which the source puts in the message.
+// _dump: anything but one JSON object is the TypeError a row reports, with Python's type(x).__name__ as the kind
 pub fn response_body<Response>(response: &Response) -> Result<JsonObject, ResponseBodyError>
 where
     Response: Serialize + ?Sized,
