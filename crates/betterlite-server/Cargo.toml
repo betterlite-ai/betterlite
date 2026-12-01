@@ -133,6 +133,7 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-db = { path = "../betterlite-db", features = ["test-support"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
