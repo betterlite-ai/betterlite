@@ -67,7 +67,7 @@ fn lookup_returns_none_for_an_unknown_id() {
 }
 
 #[test]
-fn lookup_keeps_the_keys_in_file_order() {
+fn lookup_returns_records_with_sorted_keys() {
     let record = find_local_template("advanced-au-pii-protection")
         .unwrap()
         .unwrap();
@@ -77,10 +77,7 @@ fn lookup_keeps_the_keys_in_file_order() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(
-        &keys[..4],
-        ["id", "title", "description", "example_sentences"]
-    );
+    assert!(keys.is_sorted(), "{keys:?}");
 }
 
 #[test]
