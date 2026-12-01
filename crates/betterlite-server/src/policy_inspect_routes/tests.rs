@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::context::PolicyMatchContext;
 use betterlite_policy::records::inspection::{
@@ -29,9 +30,11 @@ use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::layer::{Context, Layer};
 
+use super::error::{PolicyInspectError, QueryFailure};
 use super::request::{decode_match_context, decode_resolve_request, decode_validate_request};
 use super::routes::routes;
 use super::{PolicyInspectState, PolicySync, PolicySyncError};
+use crate::error_body::ModelError;
 
 mod corpus;
 
@@ -770,6 +773,30 @@ async fn resolve_ignores_unknown_body_fields() {
     assert_eq!(status, StatusCode::OK);
     let response: PolicyResolveResponse = serde_json::from_str(&text).unwrap();
     assert!(response.matched_policies.is_empty());
+}
+
+#[test]
+fn query_failure_debug_names_the_wrapper() {
+    let failure = QueryFailure(ModelError::InvalidFlags(vec!["force_sync"]));
+    assert_eq!(format!("{failure:?}"), "QueryFailure");
+}
+
+#[test]
+fn error_facts_carry_the_exception_class_status_and_message() {
+    let facts = PolicyInspectError::DbNotConnected.facts();
+    assert_eq!(facts.class_name, "HTTPException");
+    assert_eq!(facts.message.as_deref(), Some("Database not connected"));
+    assert_eq!(facts.status_code, Some(404));
+    assert_eq!(facts.response_status_code, Some(404));
+    let missing = PolicyInspectError::PolicyNotFound {
+        policy_name: "p".to_owned(),
+    }
+    .facts();
+    assert_eq!(missing.class_name, "HTTPException");
+    assert_eq!(missing.message.as_deref(), Some("Policy 'p' not found"));
+    let auth = PolicyInspectError::DefaultAuth(AuthError::NonStringApiKey).facts();
+    assert_eq!(auth.class_name, "Exception");
+    assert_eq!(auth.status_code, None);
 }
 
 #[test]

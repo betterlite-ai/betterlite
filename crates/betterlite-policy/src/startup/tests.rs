@@ -295,6 +295,12 @@ fn print_writes_a_model_condition_list() {
 }
 
 #[test]
+fn print_treats_an_empty_model_string_as_no_condition() {
+    let text = render(r#"{"plain":{"condition":{"model":""}}}"#, None);
+    assert!(!text.contains("condition.model"));
+}
+
+#[test]
 fn print_treats_non_object_guardrails_and_condition_as_empty() {
     let text = render(
         r#"{"legacy":{"guardrails":["pii_blocker"],"condition":"gpt-4"},"other":{"guardrails":5}}"#,
