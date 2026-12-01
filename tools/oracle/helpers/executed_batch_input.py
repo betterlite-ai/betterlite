@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import io
 import os
 import time
 from collections.abc import Mapping
@@ -286,5 +288,7 @@ def run(input_value: Input) -> JsonValue:
         os.environ[name] = value
     events: list[JsonValue] = []
     script = Script(input_value["probes"], input_value["router_credentials"], events)
-    result = asyncio.run(answer(input_value["call"], script))
+    # LiteLLM prints its provider list on an unknown model, which would corrupt the answer JSON
+    with contextlib.redirect_stdout(io.StringIO()):
+        result = asyncio.run(answer(input_value["call"], script))
     return {"result": result, "events": events}
