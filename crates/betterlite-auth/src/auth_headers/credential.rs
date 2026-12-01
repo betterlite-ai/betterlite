@@ -87,63 +87,103 @@ impl TypedValue {
 // get_api_key: x-litellm-api-key even empty, nonempty Authorization, the raw provider headers, a generateContent query key, then the last matching pass-through declaration.
 #[must_use]
 pub fn get_api_key(input: &CredentialInput<'_>) -> CredentialHeaders {
-    if let Some(value) = input.headers.get(X_LITELLM_API_KEY) {
-        let api_key = get_bearer_token(value).unwrap_or_else(|| SecretString::from(value.clone()));
-        return CredentialHeaders {
-            api_key: Some(api_key),
-            passed_in_key: Some(SecretString::from(value.clone())),
-        };
+    if let Some(headers) = x_litellm_key(input) {
+        return headers;
     }
-    let mut api_key = input.headers.get(AUTHORIZATION).map(SecretString::from);
-    if let Some(value) = input.headers.get(AUTHORIZATION)
-        && !value.is_empty()
-    {
-        let parsed = get_bearer_token(value).unwrap_or_else(|| SecretString::from(String::new()));
-        return CredentialHeaders {
-            api_key: Some(parsed),
-            passed_in_key: Some(SecretString::from(value.clone())),
-        };
+    let mut api_key = input
+        .headers
+        .get(AUTHORIZATION)
+        .map(|value| SecretString::from(value.as_str()));
+    if let Some(headers) = authorization_key(input) {
+        return headers;
     }
-    for name in [AZURE_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, APIM_KEY] {
-        if let Some(value) = input.headers.get(name) {
-            return CredentialHeaders {
-                api_key: Some(SecretString::from(value.clone())),
-                passed_in_key: Some(SecretString::from(value.clone())),
-            };
-        }
+    if let Some(headers) = provider_key(input) {
+        return headers;
     }
-    if let Some(key) = input.query_key.filter(|key| !key.is_empty())
-        && is_generate_content_route(input.route)
-    {
-        let secret = SecretString::from(key.to_owned());
-        return CredentialHeaders {
-            api_key: Some(secret.clone()),
-            passed_in_key: Some(secret),
-        };
+    if let Some(headers) = query_key(input) {
+        return headers;
     }
-    let mut passed_in_key: Option<SecretString> = None;
-    if let Some(endpoints) = input.pass_through_endpoints {
-        for endpoint in endpoints {
-            if endpoint.path.as_deref().unwrap_or_default() != input.route {
-                continue;
-            }
-            let Some(headers) = endpoint.headers.as_ref() else {
-                continue;
-            };
-            let header_name = headers
-                .get(LITELLM_USER_API_KEY_HEADER)
-                .map_or("", String::as_str)
-                .to_lowercase();
-            if let Some(value) = input.headers.get(&header_name) {
-                api_key = Some(SecretString::from(value.clone()));
-                passed_in_key.clone_from(&api_key);
-            }
-        }
+    let mut passed_in_key = None;
+    if let Some(value) = pass_through_key(input) {
+        api_key = Some(value.clone());
+        passed_in_key = Some(value);
     }
     CredentialHeaders {
-        passed_in_key,
         api_key,
+        passed_in_key,
     }
+}
+
+// A custom header present even empty wins, and its bearer parse falls back to the received text.
+fn x_litellm_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
+    let received = input.headers.get(X_LITELLM_API_KEY)?;
+    let api_key =
+        get_bearer_token(received).unwrap_or_else(|| SecretString::from(received.clone()));
+    Some(CredentialHeaders {
+        api_key: Some(api_key),
+        passed_in_key: Some(SecretString::from(received.clone())),
+    })
+}
+
+// A nonempty Authorization parses strictly; an empty one is no credential and leaves get_api_key's raw seed in place.
+fn authorization_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
+    let received = input.headers.get(AUTHORIZATION)?;
+    if received.is_empty() {
+        return None;
+    }
+    let api_key = get_bearer_token(received).unwrap_or_else(|| SecretString::from(String::new()));
+    Some(CredentialHeaders {
+        api_key: Some(api_key),
+        passed_in_key: Some(SecretString::from(received.clone())),
+    })
+}
+
+// The provider header strings are credentials exactly as received; the first one present wins even empty.
+fn provider_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
+    for name in [AZURE_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, APIM_KEY] {
+        if let Some(received) = input.headers.get(name) {
+            let secret = SecretString::from(received.clone());
+            return Some(CredentialHeaders {
+                api_key: Some(secret.clone()),
+                passed_in_key: Some(secret),
+            });
+        }
+    }
+    None
+}
+
+// A nonempty ?key on a generateContent route is both the credential and the passed-in key.
+fn query_key(input: &CredentialInput<'_>) -> Option<CredentialHeaders> {
+    let key = input.query_key.filter(|key| !key.is_empty())?;
+    if !is_generate_content_route(input.route) {
+        return None;
+    }
+    let secret = SecretString::from(key.to_owned());
+    Some(CredentialHeaders {
+        api_key: Some(secret.clone()),
+        passed_in_key: Some(secret),
+    })
+}
+
+// Every matching declaration with a headers map can replace the credential, and the last one wins.
+fn pass_through_key(input: &CredentialInput<'_>) -> Option<SecretString> {
+    let mut selected = None;
+    for endpoint in input.pass_through_endpoints? {
+        if endpoint.path.as_deref().unwrap_or_default() != input.route {
+            continue;
+        }
+        let Some(headers) = endpoint.headers.as_ref() else {
+            continue;
+        };
+        let header_name = headers
+            .get(LITELLM_USER_API_KEY_HEADER)
+            .map_or("", String::as_str)
+            .to_lowercase();
+        if let Some(received) = input.headers.get(&header_name) {
+            selected = Some(SecretString::from(received.clone()));
+        }
+    }
+    selected
 }
 
 // get_api_key_from_custom_header: a truthy configured header parses strictly and anything else gives an empty key; the debug line never names the received map.
@@ -166,21 +206,11 @@ pub fn custom_key_header(headers: &BTreeMap<String, String>, name: &str) -> Secr
 // The second pass-through check: the mapped prefixes, then every matching declaration in order.
 pub fn check_pass_through(
     input: &CredentialInput<'_>,
-    api_key: Option<SecretString>,
+    mut api_key: Option<SecretString>,
     container: HeaderContainer<'_>,
 ) -> Result<CheckedCredential, CredentialError> {
-    let mut api_key = api_key;
-    let registry = PassThroughRegistry {
-        root_path: input.server_root_path.to_owned(),
-        registrations: Vec::new(),
-    };
-    let mapped = registry.normalize_route(input.route).is_some_and(|route| {
-        MAPPED_PASS_THROUGH_ROUTES
-            .iter()
-            .any(|prefix| route.starts_with(prefix))
-    });
-    if mapped && let Some(value) = container.get(LITELLM_USER_API_KEY_HEADER) {
-        api_key = Some(SecretString::from(value.to_owned()));
+    if let Some(value) = mapped_prefix_key(input, &container) {
+        api_key = Some(value);
     }
     let Some(endpoints) = input.pass_through_endpoints else {
         return Ok(CheckedCredential::Key(api_key));
@@ -212,6 +242,27 @@ pub fn check_pass_through(
         }
     }
     Ok(CheckedCredential::Key(api_key))
+}
+
+// A mapped pass-through prefix reads the one request header of that name, even empty.
+fn mapped_prefix_key(
+    input: &CredentialInput<'_>,
+    container: &HeaderContainer<'_>,
+) -> Option<SecretString> {
+    let registry = PassThroughRegistry {
+        root_path: input.server_root_path.to_owned(),
+        registrations: Vec::new(),
+    };
+    let mapped = registry.normalize_route(input.route).is_some_and(|route| {
+        MAPPED_PASS_THROUGH_ROUTES
+            .iter()
+            .any(|prefix| route.starts_with(prefix))
+    });
+    if !mapped {
+        return None;
+    }
+    let value = container.get(LITELLM_USER_API_KEY_HEADER)?;
+    Some(SecretString::from(value.to_owned()))
 }
 
 // The whole selection the request path performs, with the configured custom header replacing the credential.

@@ -22,9 +22,9 @@ pub enum SelectedValidator {
 #[must_use]
 pub const fn flags(settings: &Settings) -> AuthModeFlags {
     AuthModeFlags {
-        enable_jwt_auth: AuthModeSwitch(settings.enable_jwt_auth),
-        enable_oauth2_auth: AuthModeSwitch(settings.enable_oauth2_auth),
-        enable_oauth2_proxy_auth: AuthModeSwitch(settings.enable_oauth2_proxy_auth),
+        enable_jwt_auth: AuthModeSwitch(settings.enable_jwt_auth.0),
+        enable_oauth2_auth: AuthModeSwitch(settings.enable_oauth2_auth.0),
+        enable_oauth2_proxy_auth: AuthModeSwitch(settings.enable_oauth2_proxy_auth.0),
     }
 }
 

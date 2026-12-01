@@ -1,14 +1,16 @@
 #![cfg(test)]
 
+mod wire;
+
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use betterlite_config::sections::auth_headers::{PassThroughAuth, PassThroughEndpoint, Settings};
+use betterlite_config::sections::auth_headers::{
+    AuthSwitch, PassThroughAuth, PassThroughEndpoint, Settings,
+};
 use betterlite_config::sections::auth_user_lookup::RbacRole;
 use betterlite_config::sections::jwt_settings::records::RoutingOverride;
 use rstest::rstest;
@@ -20,11 +22,9 @@ use super::credential::{
     CheckedCredential, CredentialError, CredentialInput, HeaderContainer, Selection,
     check_pass_through, custom_key_header, get_api_key, select,
 };
-use super::decode::{DecodeError, MAX_CREDENTIAL_BYTES, TypedValue, decode_auth_headers};
 use super::langfuse::langfuse_public_key;
 use super::mode::{SelectedValidator, flags, rbac_role, select_mode};
 use super::public_route::{normalize_public_auth_route, requires_auth_despite_public};
-use crate::auth_errors::conversion::other_message_exception;
 use crate::dev_auth_mode::AuthModeFlags;
 
 fn headers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -32,10 +32,6 @@ fn headers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .iter()
         .map(|(name, value)| (String::from(*name), String::from(*value)))
         .collect()
-}
-
-fn wire_bytes(document: &TypedValue) -> Vec<u8> {
-    serde_json::to_vec(document).expect("the credential document serializes")
 }
 
 fn input<'input>(
@@ -111,17 +107,14 @@ fn selected_key(selection: Selection) -> Option<String> {
     }
 }
 
-fn padded(padding: usize) -> BTreeMap<String, String> {
-    BTreeMap::from([(String::from("x-pad"), "a".repeat(padding))])
-}
-
-fn modes(jwt: bool, oauth2: bool, proxy: bool) -> AuthModeFlags {
+fn modes(enabled: [bool; 3]) -> AuthModeFlags {
+    let [jwt, oauth2, proxy] = enabled;
     flags(&Settings {
         metrics_required: true,
         custom_key_header_name: None,
-        enable_jwt_auth: jwt,
-        enable_oauth2_auth: oauth2,
-        enable_oauth2_proxy_auth: proxy,
+        enable_jwt_auth: AuthSwitch(jwt),
+        enable_oauth2_auth: AuthSwitch(oauth2),
+        enable_oauth2_proxy_auth: AuthSwitch(proxy),
         pass_through_endpoints: None,
     })
 }
@@ -137,76 +130,93 @@ fn override_rule() -> RoutingOverride {
     serde_json::from_str(r#"{"iss": "https://issuer.example"}"#).expect("the rule parses")
 }
 
+fn assert_keys(request: &CredentialInput<'_>, key: Option<&str>, passed_in: Option<&str>) {
+    assert_eq!(api_key(request).as_deref(), key);
+    assert_eq!(passed_in_key(request).as_deref(), passed_in);
+}
+
 #[test]
 fn header_precedence_including_empty_strings() {
     let route = "/v1/chat/completions";
 
     // the custom header wins whenever it is present, even empty, and it parses permissively
-    let map = headers(&[("x-litellm-api-key", ""), ("authorization", "Bearer auth")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some(""));
-    assert_eq!(passed_in_key(&request).as_deref(), Some(""));
+    let custom_empty = headers(&[("x-litellm-api-key", ""), ("authorization", "Bearer auth")]);
+    assert_keys(&input(route, &custom_empty), Some(""), Some(""));
 
-    let map = headers(&[
+    let custom_bearer = headers(&[
         ("x-litellm-api-key", "Bearer litellm"),
         ("authorization", "Bearer auth"),
     ]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some("litellm"));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("Bearer litellm"));
+    assert_keys(
+        &input(route, &custom_bearer),
+        Some("litellm"),
+        Some("Bearer litellm"),
+    );
 
-    let map = headers(&[("x-litellm-api-key", "raw-lite")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some("raw-lite"));
+    let custom_raw = headers(&[("x-litellm-api-key", "raw-lite")]);
+    assert_keys(
+        &input(route, &custom_raw),
+        Some("raw-lite"),
+        Some("raw-lite"),
+    );
 
     // a nonempty Authorization wins over the provider headers and parses strictly
-    let map = headers(&[("authorization", "Bearer auth"), ("api-key", "azure")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some("auth"));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("Bearer auth"));
+    let authorized = headers(&[("authorization", "Bearer auth"), ("api-key", "azure")]);
+    assert_keys(
+        &input(route, &authorized),
+        Some("auth"),
+        Some("Bearer auth"),
+    );
 
     // an unrecognized scheme parses to the empty key, and the original text is still the passed-in key
-    let map = headers(&[("authorization", "Token abc")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some(""));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("Token abc"));
+    let token_scheme = headers(&[("authorization", "Token abc")]);
+    assert_keys(&input(route, &token_scheme), Some(""), Some("Token abc"));
 
     // an empty Authorization is not a credential; the provider headers still answer
-    let map = headers(&[("authorization", ""), ("api-key", "azure")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some("azure"));
+    let empty_auth_provider = headers(&[("authorization", ""), ("api-key", "azure")]);
+    assert_keys(
+        &input(route, &empty_auth_provider),
+        Some("azure"),
+        Some("azure"),
+    );
 
     // an empty Authorization alone returns the empty string rather than no key
-    let map = headers(&[("authorization", "")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some(""));
-    assert_eq!(passed_in_key(&request), None);
+    let empty_auth = headers(&[("authorization", "")]);
+    assert_keys(&input(route, &empty_auth), Some(""), None);
+}
+
+#[test]
+fn provider_header_precedence() {
+    let route = "/v1/chat/completions";
 
     // an empty provider header is a credential and beats the later provider headers
-    let map = headers(&[("api-key", ""), ("x-api-key", "anthropic")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some(""));
-    assert_eq!(passed_in_key(&request).as_deref(), Some(""));
+    let empty_provider = headers(&[("api-key", ""), ("x-api-key", "anthropic")]);
+    let empty_provider_request = input(route, &empty_provider);
+    assert_eq!(api_key(&empty_provider_request).as_deref(), Some(""));
+    assert_eq!(passed_in_key(&empty_provider_request).as_deref(), Some(""));
 
-    let map = headers(&[("x-api-key", "anthropic"), ("x-goog-api-key", "google")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some("anthropic"));
+    let anthropic_google = headers(&[("x-api-key", "anthropic"), ("x-goog-api-key", "google")]);
+    let anthropic_google_request = input(route, &anthropic_google);
+    assert_eq!(
+        api_key(&anthropic_google_request).as_deref(),
+        Some("anthropic")
+    );
 
-    let map = headers(&[
+    let google_apim = headers(&[
         ("x-goog-api-key", "google"),
         ("ocp-apim-subscription-key", "apim"),
     ]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some("google"));
+    let google_apim_request = input(route, &google_apim);
+    assert_eq!(api_key(&google_apim_request).as_deref(), Some("google"));
 
-    let map = headers(&[("ocp-apim-subscription-key", "apim")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request).as_deref(), Some("apim"));
+    let apim_only = headers(&[("ocp-apim-subscription-key", "apim")]);
+    let apim_only_request = input(route, &apim_only);
+    assert_eq!(api_key(&apim_only_request).as_deref(), Some("apim"));
 
-    let map = headers(&[("x-litellm-key", "unrelated")]);
-    let request = input(route, &map);
-    assert_eq!(api_key(&request), None);
-    assert_eq!(passed_in_key(&request), None);
+    let unrelated = headers(&[("x-litellm-key", "unrelated")]);
+    let unrelated_request = input(route, &unrelated);
+    assert_eq!(api_key(&unrelated_request), None);
+    assert_eq!(passed_in_key(&unrelated_request), None);
 }
 
 #[rstest]
@@ -218,203 +228,220 @@ fn header_precedence_including_empty_strings() {
     "sk-aws"
 )]
 fn passed_in_key_keeps_original(#[case] raw: &str, #[case] parsed: &str) {
-    let map = headers(&[("authorization", raw)]);
-    let request = input("/v1/chat/completions", &map);
-    assert_eq!(api_key(&request).as_deref(), Some(parsed));
-    assert_eq!(passed_in_key(&request).as_deref(), Some(raw));
+    let authorization = headers(&[("authorization", raw)]);
+    let authorization_request = input("/v1/chat/completions", &authorization);
+    assert_eq!(api_key(&authorization_request).as_deref(), Some(parsed));
+    assert_eq!(passed_in_key(&authorization_request).as_deref(), Some(raw));
 
     // the custom header is permissive, so its raw text is both keys
-    let map = headers(&[("x-litellm-api-key", "raw-key")]);
-    let request = input("/v1/chat/completions", &map);
-    assert_eq!(api_key(&request).as_deref(), Some("raw-key"));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("raw-key"));
+    let custom = headers(&[("x-litellm-api-key", "raw-key")]);
+    let custom_request = input("/v1/chat/completions", &custom);
+    assert_eq!(api_key(&custom_request).as_deref(), Some("raw-key"));
+    assert_eq!(passed_in_key(&custom_request).as_deref(), Some("raw-key"));
 
-    let map = headers(&[("api-key", "azure-key")]);
-    let request = input("/v1/chat/completions", &map);
-    assert_eq!(api_key(&request).as_deref(), Some("azure-key"));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("azure-key"));
+    let provider = headers(&[("api-key", "azure-key")]);
+    let provider_request = input("/v1/chat/completions", &provider);
+    assert_eq!(api_key(&provider_request).as_deref(), Some("azure-key"));
+    assert_eq!(
+        passed_in_key(&provider_request).as_deref(),
+        Some("azure-key")
+    );
 }
 
 #[test]
 fn generate_content_query_only() {
-    let map = BTreeMap::new();
-    let mut request = input("/v1beta/models/gemini-pro:generateContent", &map);
-    request.query_key = Some("q-key");
-    assert_eq!(api_key(&request).as_deref(), Some("q-key"));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("q-key"));
+    let empty_headers = BTreeMap::new();
+    let mut generate = input("/v1beta/models/gemini-pro:generateContent", &empty_headers);
+    generate.query_key = Some("q-key");
+    assert_eq!(api_key(&generate).as_deref(), Some("q-key"));
+    assert_eq!(passed_in_key(&generate).as_deref(), Some("q-key"));
 
-    let mut request = input("/v1beta/models/gemini-pro:streamGenerateContent", &map);
-    request.query_key = Some("q-key");
-    assert_eq!(api_key(&request).as_deref(), Some("q-key"));
+    let mut stream = input(
+        "/v1beta/models/gemini-pro:streamGenerateContent",
+        &empty_headers,
+    );
+    stream.query_key = Some("q-key");
+    assert_eq!(api_key(&stream).as_deref(), Some("q-key"));
 
-    let mut elsewhere = input("/v1/chat/completions", &map);
+    let mut elsewhere = input("/v1/chat/completions", &empty_headers);
     elsewhere.query_key = Some("q-key");
     assert_eq!(api_key(&elsewhere), None);
 
-    let mut blank = input("/v1beta/models/gemini-pro:generateContent", &map);
+    let mut blank = input("/v1beta/models/gemini-pro:generateContent", &empty_headers);
     blank.query_key = Some("");
     assert_eq!(api_key(&blank), None);
 
-    let map = headers(&[("authorization", "Bearer auth")]);
-    let mut request = input("/v1beta/models/gemini-pro:generateContent", &map);
-    request.query_key = Some("q-key");
-    assert_eq!(api_key(&request).as_deref(), Some("auth"));
+    let authorization = headers(&[("authorization", "Bearer auth")]);
+    let mut authorized = input("/v1beta/models/gemini-pro:generateContent", &authorization);
+    authorized.query_key = Some("q-key");
+    assert_eq!(api_key(&authorized).as_deref(), Some("auth"));
 }
 
 #[test]
 fn duplicate_endpoint_last_match() {
-    let map = headers(&[("x-first", "one"), ("x-second", "two")]);
-    let entries = vec![
+    let first = headers(&[("x-first", "one"), ("x-second", "two")]);
+    let first_hooks = vec![
         user_key("/hook", "X-First", PassThroughAuth::Enforced),
         user_key("/hook", "x-second", PassThroughAuth::Enforced),
     ];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
-    assert_eq!(api_key(&request).as_deref(), Some("two"));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("two"));
+    let mut first_request = input("/hook", &first);
+    first_request.pass_through_endpoints = Some(&first_hooks);
+    assert_eq!(api_key(&first_request).as_deref(), Some("two"));
+    assert_eq!(passed_in_key(&first_request).as_deref(), Some("two"));
 
     // the configured header name is lowercased before the request map is read
-    let map = headers(&[("x-third", "three")]);
-    let entries = vec![user_key("/hook", "X-Third", PassThroughAuth::Enforced)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
-    assert_eq!(api_key(&request).as_deref(), Some("three"));
+    let third = headers(&[("x-third", "three")]);
+    let third_hooks = vec![user_key("/hook", "X-Third", PassThroughAuth::Enforced)];
+    let mut third_request = input("/hook", &third);
+    third_request.pass_through_endpoints = Some(&third_hooks);
+    assert_eq!(api_key(&third_request).as_deref(), Some("three"));
 
     // a declaration for another path leaves the credential alone
-    let map = headers(&[("x-first", "one")]);
-    let entries = vec![user_key("/elsewhere", "x-first", PassThroughAuth::Enforced)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
-    assert_eq!(api_key(&request), None);
+    let other = headers(&[("x-first", "one")]);
+    let other_hooks = vec![user_key("/elsewhere", "x-first", PassThroughAuth::Enforced)];
+    let mut other_request = input("/hook", &other);
+    other_request.pass_through_endpoints = Some(&other_hooks);
+    assert_eq!(api_key(&other_request), None);
 
     // a matching declaration without headers leaves the earlier credential
-    let map = headers(&[("authorization", "Bearer auth")]);
-    let entries = vec![entry(Some("/hook"), PassThroughAuth::Enforced)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
-    assert_eq!(api_key(&request).as_deref(), Some("auth"));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("Bearer auth"));
+    let authorized = headers(&[("authorization", "Bearer auth")]);
+    let authorized_hooks = vec![entry(Some("/hook"), PassThroughAuth::Enforced)];
+    let mut authorized_request = input("/hook", &authorized);
+    authorized_request.pass_through_endpoints = Some(&authorized_hooks);
+    assert_eq!(api_key(&authorized_request).as_deref(), Some("auth"));
+    assert_eq!(
+        passed_in_key(&authorized_request).as_deref(),
+        Some("Bearer auth")
+    );
 
     // an empty header value overwrites the credential with the empty string
-    let map = headers(&[("x-second", "")]);
-    let entries = vec![user_key("/hook", "x-second", PassThroughAuth::Enforced)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
-    assert_eq!(api_key(&request).as_deref(), Some(""));
-    assert_eq!(passed_in_key(&request).as_deref(), Some(""));
+    let blank = headers(&[("x-second", "")]);
+    let blank_hooks = vec![user_key("/hook", "x-second", PassThroughAuth::Enforced)];
+    let mut blank_request = input("/hook", &blank);
+    blank_request.pass_through_endpoints = Some(&blank_hooks);
+    assert_eq!(api_key(&blank_request).as_deref(), Some(""));
+    assert_eq!(passed_in_key(&blank_request).as_deref(), Some(""));
+}
+
+fn assert_selected(
+    route: &str,
+    root: &str,
+    map: &BTreeMap<String, String>,
+    expected: Option<&str>,
+) {
+    let request = CredentialInput {
+        route,
+        headers: map,
+        query_key: None,
+        custom_key_header_name: None,
+        pass_through_endpoints: None,
+        server_root_path: root,
+    };
+    assert_eq!(
+        selected_key(select(&request).unwrap()).as_deref(),
+        expected,
+        "{route}"
+    );
 }
 
 #[test]
 fn mapped_prefix_root_and_empty_override() {
-    let map = headers(&[
+    let mapped = headers(&[
         ("litellm_user_api_key", "mapped-key"),
         ("authorization", "Bearer auth"),
     ]);
-    let request = input("/bedrock/model/anthropic.claude-v2", &map);
-    assert_eq!(
-        selected_key(select(&request).unwrap()).as_deref(),
-        Some("mapped-key")
+    assert_selected(
+        "/bedrock/model/anthropic.claude-v2",
+        "",
+        &mapped,
+        Some("mapped-key"),
     );
-
-    let mut rooted = input("/proxy/bedrock/model/anthropic.claude-v2", &map);
-    rooted.server_root_path = "/proxy";
-    assert_eq!(
-        selected_key(select(&rooted).unwrap()).as_deref(),
-        Some("mapped-key")
+    assert_selected(
+        "/proxy/bedrock/model/anthropic.claude-v2",
+        "/proxy",
+        &mapped,
+        Some("mapped-key"),
     );
-
     // a route outside the configured root is not normalized, so the mapped prefix never matches
-    let mut outside = input("/bedrock/model/anthropic.claude-v2", &map);
-    outside.server_root_path = "/proxy";
-    assert_eq!(
-        selected_key(select(&outside).unwrap()).as_deref(),
-        Some("auth")
+    assert_selected(
+        "/bedrock/model/anthropic.claude-v2",
+        "/proxy",
+        &mapped,
+        Some("auth"),
     );
-
-    let mut root_slash = input("/bedrock/model", &map);
-    root_slash.server_root_path = "/";
-    assert_eq!(
-        selected_key(select(&root_slash).unwrap()).as_deref(),
-        Some("mapped-key")
-    );
-
+    assert_selected("/bedrock/model", "/", &mapped, Some("mapped-key"));
     // the prefix matches without a slash boundary, as the source's startswith does
-    let mut boundary = input("/bedrockish/model", &map);
-    boundary.server_root_path = "";
-    assert_eq!(
-        selected_key(select(&boundary).unwrap()).as_deref(),
-        Some("mapped-key")
-    );
+    assert_selected("/bedrockish/model", "", &mapped, Some("mapped-key"));
 
     // a present but empty mapped header replaces the credential while the passed-in key stays
-    let map = headers(&[
+    let blank = headers(&[
         ("litellm_user_api_key", ""),
         ("authorization", "Bearer auth"),
     ]);
-    let request = input("/bedrock/model", &map);
-    assert_eq!(selected_key(select(&request).unwrap()).as_deref(), Some(""));
-    assert_eq!(passed_in_key(&request).as_deref(), Some("Bearer auth"));
+    assert_selected("/bedrock/model", "", &blank, Some(""));
+    assert_eq!(
+        passed_in_key(&input("/bedrock/model", &blank)).as_deref(),
+        Some("Bearer auth")
+    );
 
     // without the mapped header the standard credential stands
+    let standard = headers(&[("authorization", "Bearer auth")]);
+    assert_selected("/bedrock/model", "", &standard, Some("auth"));
+}
+
+fn selection_for(hooks: &[PassThroughEndpoint], route: &str) -> Selection {
     let map = headers(&[("authorization", "Bearer auth")]);
-    let request = input("/bedrock/model", &map);
-    assert_eq!(
-        selected_key(select(&request).unwrap()).as_deref(),
-        Some("auth")
-    );
+    let mut request = input(route, &map);
+    request.pass_through_endpoints = Some(hooks);
+    select(&request).unwrap()
 }
 
 #[test]
 fn passthrough_auth_exact_true_default() {
-    let map = headers(&[("authorization", "Bearer auth")]);
-
     // an absent declaration is enforced
-    let entries = vec![entry(Some("/hook"), PassThroughAuth::Missing)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
+    let missing_hooks = vec![entry(Some("/hook"), PassThroughAuth::Missing)];
     assert_eq!(
-        selected_key(select(&request).unwrap()).as_deref(),
+        selected_key(selection_for(&missing_hooks, "/hook")).as_deref(),
         Some("auth")
     );
 
     // an explicit true is enforced
-    let entries = vec![entry(Some("/hook"), PassThroughAuth::Enforced)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
+    let enforced_hooks = vec![entry(Some("/hook"), PassThroughAuth::Enforced)];
     assert_eq!(
-        selected_key(select(&request).unwrap()).as_deref(),
+        selected_key(selection_for(&enforced_hooks, "/hook")).as_deref(),
         Some("auth")
     );
 
     // any value that is not exactly true disables authentication immediately
-    let entries = vec![entry(Some("/hook"), PassThroughAuth::Disabled)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
-    assert!(matches!(select(&request).unwrap(), Selection::Disabled));
+    let disabled_hooks = vec![entry(Some("/hook"), PassThroughAuth::Disabled)];
+    assert!(matches!(
+        selection_for(&disabled_hooks, "/hook"),
+        Selection::Disabled
+    ));
 
     // the disabled branch returns before a later langfuse declaration on the same path is parsed
-    let entries = vec![
+    let disabled_langfuse_hooks = vec![
         entry(Some("/hook"), PassThroughAuth::Disabled),
         langfuse("/hook", PassThroughAuth::Enforced),
     ];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
-    assert!(matches!(select(&request).unwrap(), Selection::Disabled));
+    assert!(matches!(
+        selection_for(&disabled_langfuse_hooks, "/hook"),
+        Selection::Disabled
+    ));
 
     // a disabled declaration for another path does not affect this route
-    let entries = vec![entry(Some("/elsewhere"), PassThroughAuth::Disabled)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
+    let other_path_hooks = vec![entry(Some("/elsewhere"), PassThroughAuth::Disabled)];
     assert_eq!(
-        selected_key(select(&request).unwrap()).as_deref(),
+        selected_key(selection_for(&other_path_hooks, "/hook")).as_deref(),
         Some("auth")
     );
 
     // a declaration without a path matches the empty route, as endpoint.get("path", "") does
-    let entries = vec![entry(None, PassThroughAuth::Disabled)];
-    let mut request = input("", &map);
-    request.pass_through_endpoints = Some(&entries);
-    assert!(matches!(select(&request).unwrap(), Selection::Disabled));
+    let no_path_hooks = vec![entry(None, PassThroughAuth::Disabled)];
+    assert!(matches!(
+        selection_for(&no_path_hooks, ""),
+        Selection::Disabled
+    ));
 }
 
 #[rstest]
@@ -466,112 +493,117 @@ fn langfuse_base64_colons_padding_and_invalid_utf8(
     ));
 
     // through the request path: the declaration parses the Authorization credential
-    let map = headers(&[("authorization", "Basic dXNlcjpwYXNz")]);
-    let entries = vec![langfuse("/langfuse/hook", PassThroughAuth::Enforced)];
-    let mut request = input("/langfuse/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
+    let basic_auth = headers(&[("authorization", "Basic dXNlcjpwYXNz")]);
+    let langfuse_hooks = vec![langfuse("/langfuse/hook", PassThroughAuth::Enforced)];
+    let mut basic_request = input("/langfuse/hook", &basic_auth);
+    basic_request.pass_through_endpoints = Some(&langfuse_hooks);
     assert_eq!(
-        selected_key(select(&request).unwrap()).as_deref(),
+        selected_key(select(&basic_request).unwrap()).as_deref(),
         Some("user")
     );
 
     // a malformed payload propagates instead of authenticating
-    let map = headers(&[("authorization", "Basic YWJjZ=")]);
-    let mut request = input("/langfuse/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
+    let malformed_auth = headers(&[("authorization", "Basic YWJjZ=")]);
+    let mut malformed_request = input("/langfuse/hook", &malformed_auth);
+    malformed_request.pass_through_endpoints = Some(&langfuse_hooks);
     assert!(matches!(
-        select(&request),
+        select(&malformed_request),
         Err(CredentialError::Base64Count(5))
     ));
 
     // a declaration without a credential fails before any parse
-    let map = BTreeMap::new();
-    let mut request = input("/langfuse/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
+    let empty_headers = BTreeMap::new();
+    let mut missing_request = input("/langfuse/hook", &empty_headers);
+    missing_request.pass_through_endpoints = Some(&langfuse_hooks);
     assert!(matches!(
-        select(&request),
+        select(&missing_request),
         Err(CredentialError::LangfuseMissing)
     ));
 }
 
 #[test]
 fn normal_headers_skip_dict_only_branch() {
-    let map = headers(&[("x-hook", "hooked")]);
-    let entries = vec![user_key("/hook", "x-hook", PassThroughAuth::Enforced)];
-    let mut request = input("/hook", &map);
-    request.pass_through_endpoints = Some(&entries);
+    let hook_map = headers(&[("x-hook", "hooked")]);
+    let hook_entries = vec![user_key("/hook", "x-hook", PassThroughAuth::Enforced)];
+    let mut hook_request = input("/hook", &hook_map);
+    hook_request.pass_through_endpoints = Some(&hook_entries);
 
     // a Starlette Headers request never reads this branch
-    let checked = check_pass_through(
-        &request,
+    let starlette_check = check_pass_through(
+        &hook_request,
         Some(SecretString::from(String::from("api"))),
-        HeaderContainer::Headers(&map),
+        HeaderContainer::Headers(&hook_map),
     )
     .unwrap();
-    assert_eq!(checked_key(checked).as_deref(), Some("api"));
+    assert_eq!(checked_key(starlette_check).as_deref(), Some("api"));
 
     // a plain dict request does
-    let checked = check_pass_through(&request, None, HeaderContainer::Dict(&map)).unwrap();
-    assert_eq!(checked_key(checked).as_deref(), Some("hooked"));
+    let dict_check =
+        check_pass_through(&hook_request, None, HeaderContainer::Dict(&hook_map)).unwrap();
+    assert_eq!(checked_key(dict_check).as_deref(), Some("hooked"));
 
     // the dict lookup uses the configured name exactly
     let upper = headers(&[("X-Hook", "hooked")]);
-    let entries = vec![user_key("/hook", "X-Hook", PassThroughAuth::Enforced)];
-    let mut request = input("/hook", &upper);
-    request.pass_through_endpoints = Some(&entries);
-    let checked = check_pass_through(&request, None, HeaderContainer::Dict(&upper)).unwrap();
-    assert_eq!(checked_key(checked).as_deref(), Some("hooked"));
+    let upper_entries = vec![user_key("/hook", "X-Hook", PassThroughAuth::Enforced)];
+    let mut upper_request = input("/hook", &upper);
+    upper_request.pass_through_endpoints = Some(&upper_entries);
+    let upper_check =
+        check_pass_through(&upper_request, None, HeaderContainer::Dict(&upper)).unwrap();
+    assert_eq!(checked_key(upper_check).as_deref(), Some("hooked"));
 
     let lower = headers(&[("x-hook", "hooked")]);
-    let checked = check_pass_through(&request, None, HeaderContainer::Dict(&lower)).unwrap();
-    assert_eq!(checked_key(checked), None);
+    let lower_check =
+        check_pass_through(&upper_request, None, HeaderContainer::Dict(&lower)).unwrap();
+    assert_eq!(checked_key(lower_check), None);
+}
+
+fn assert_custom_key(map: &BTreeMap<String, String>, name: &str, expected: &str) {
+    let key = custom_key_header(map, name);
+    assert_eq!(exposed(&key), expected, "the header {name}");
 }
 
 #[test]
 fn custom_header_casefold_missing_empty_and_strict_parse() {
-    let map = headers(&[("x-custom-key", "Bearer sk-abc")]);
-    assert_eq!(exposed(&custom_key_header(&map, "X-Custom-Key")), "sk-abc");
-    assert_eq!(exposed(&custom_key_header(&map, "x-custom-key")), "sk-abc");
+    let custom_map = headers(&[("x-custom-key", "Bearer sk-abc")]);
+    assert_custom_key(&custom_map, "X-Custom-Key", "sk-abc");
+    assert_custom_key(&custom_map, "x-custom-key", "sk-abc");
 
     let missing = headers(&[("x-other", "raw")]);
-    assert_eq!(exposed(&custom_key_header(&missing, "X-Custom-Key")), "");
+    assert_custom_key(&missing, "X-Custom-Key", "");
 
     let empty = headers(&[("x-custom-key", "")]);
-    assert_eq!(exposed(&custom_key_header(&empty, "X-Custom-Key")), "");
+    assert_custom_key(&empty, "X-Custom-Key", "");
 
     // the custom header parses strictly: anything without a known scheme is the empty key
     let schema_less = headers(&[("x-custom-key", "raw-key")]);
-    assert_eq!(
-        exposed(&custom_key_header(&schema_less, "X-Custom-Key")),
-        ""
-    );
+    assert_custom_key(&schema_less, "X-Custom-Key", "");
 
     let lowercase_basic = headers(&[("x-custom-key", "basic abc")]);
-    assert_eq!(
-        exposed(&custom_key_header(&lowercase_basic, "X-Custom-Key")),
-        ""
-    );
+    assert_custom_key(&lowercase_basic, "X-Custom-Key", "");
 
     let basic = headers(&[("x-custom-key", "Basic abc")]);
-    assert_eq!(exposed(&custom_key_header(&basic, "X-Custom-Key")), "abc");
+    assert_custom_key(&basic, "X-Custom-Key", "abc");
 
     let bearer = headers(&[("x-custom-key", "bearer abc")]);
-    assert_eq!(exposed(&custom_key_header(&bearer, "X-Custom-Key")), "abc");
+    assert_custom_key(&bearer, "X-Custom-Key", "abc");
 
     // a configured name replaces the selected credential even when its header is absent
-    let map = headers(&[("authorization", "Bearer auth")]);
-    let mut request = input("/v1/chat/completions", &map);
-    request.custom_key_header_name = Some("X-Custom-Key");
-    assert_eq!(selected_key(select(&request).unwrap()).as_deref(), Some(""));
+    let missing_header_map = headers(&[("authorization", "Bearer auth")]);
+    let mut missing_header_request = input("/v1/chat/completions", &missing_header_map);
+    missing_header_request.custom_key_header_name = Some("X-Custom-Key");
+    assert_eq!(
+        selected_key(select(&missing_header_request).unwrap()).as_deref(),
+        Some("")
+    );
 
-    let map = headers(&[
+    let custom_value_map = headers(&[
         ("authorization", "Bearer auth"),
         ("x-custom-key", "Bearer custom"),
     ]);
-    let mut request = input("/v1/chat/completions", &map);
-    request.custom_key_header_name = Some("X-Custom-Key");
+    let mut custom_value_request = input("/v1/chat/completions", &custom_value_map);
+    custom_value_request.custom_key_header_name = Some("X-Custom-Key");
     assert_eq!(
-        selected_key(select(&request).unwrap()).as_deref(),
+        selected_key(select(&custom_value_request).unwrap()).as_deref(),
         Some("custom")
     );
 }
@@ -609,19 +641,28 @@ fn admin_scope_role_mapping() {
         RbacRole::Team
     );
 
-    // the three config booleans become the mode flags the selector reads
+    // the three config switches become the mode flags the selector reads
     let settings = Settings {
         metrics_required: true,
         custom_key_header_name: None,
-        enable_jwt_auth: true,
-        enable_oauth2_auth: false,
-        enable_oauth2_proxy_auth: true,
+        enable_jwt_auth: AuthSwitch(true),
+        enable_oauth2_auth: AuthSwitch(false),
+        enable_oauth2_proxy_auth: AuthSwitch(true),
         pass_through_endpoints: None,
     };
     let built = flags(&settings);
     assert!(built.enable_jwt_auth.0);
     assert!(!built.enable_oauth2_auth.0);
     assert!(built.enable_oauth2_proxy_auth.0);
+}
+
+fn validator_for(
+    token: &str,
+    route: &str,
+    switches: [bool; 3],
+    rules: Option<&[RoutingOverride]>,
+) -> SelectedValidator {
+    select_mode(token, route, modes(switches), rules)
 }
 
 #[test]
@@ -633,228 +674,86 @@ fn mode_selection_records_the_validator() {
     let unverified = jwt_token(r#"{"iss": "https://issuer.example"}"#);
 
     assert_eq!(
-        select_mode(key, llm, modes(false, false, false), None),
+        validator_for(key, llm, [false, false, false], None),
         SelectedValidator::Key
     );
     assert_eq!(
-        select_mode(&unverified, llm, modes(true, false, false), None),
+        validator_for(&unverified, llm, [true, false, false], None),
         SelectedValidator::Jwt
     );
     assert_eq!(
-        select_mode(key, llm, modes(true, false, false), None),
+        validator_for(key, llm, [true, false, false], None),
         SelectedValidator::Key
     );
 
     // global OAuth2 applies to non-JWT tokens on LLM and info routes only
     assert_eq!(
-        select_mode(key, llm, modes(false, true, false), None),
+        validator_for(key, llm, [false, true, false], None),
         SelectedValidator::Oauth2
     );
     assert_eq!(
-        select_mode(key, info, modes(false, true, false), None),
+        validator_for(key, info, [false, true, false], None),
         SelectedValidator::Oauth2
     );
     assert_eq!(
-        select_mode(key, other, modes(false, true, false), None),
+        validator_for(key, other, [false, true, false], None),
         SelectedValidator::Key
     );
 
     // a JWT under enable_jwt_auth skips the global OAuth2 branch
     assert_eq!(
-        select_mode(&unverified, llm, modes(true, true, false), None),
+        validator_for(&unverified, llm, [true, true, false], None),
         SelectedValidator::Jwt
     );
+}
+
+#[test]
+fn mode_selection_applies_proxy_and_routing_overrides() {
+    let llm = "/v1/chat/completions";
+    let info = "/key/info";
+    let other = "/not-served";
+    let key = "sk-plain-key";
+    let unverified = jwt_token(r#"{"iss": "https://issuer.example"}"#);
+    let rules = [override_rule()];
 
     // the proxy switch wins over the plain key and comes before JWT
     assert_eq!(
-        select_mode(key, other, modes(false, false, true), None),
+        validator_for(key, other, [false, false, true], None),
         SelectedValidator::Oauth2Proxy
     );
     assert_eq!(
-        select_mode(&unverified, llm, modes(true, false, true), None),
+        validator_for(&unverified, llm, [true, false, true], None),
         SelectedValidator::Oauth2Proxy
     );
 
     // a matching override sends the JWT to OAuth2 on LLM and info routes only
-    let rules = [override_rule()];
     assert_eq!(
-        select_mode(&unverified, llm, modes(true, false, false), Some(&rules)),
+        validator_for(&unverified, llm, [true, false, false], Some(&rules)),
         SelectedValidator::Oauth2
     );
     assert_eq!(
-        select_mode(&unverified, info, modes(true, false, false), Some(&rules)),
+        validator_for(&unverified, info, [true, false, false], Some(&rules)),
         SelectedValidator::Oauth2
     );
     assert_eq!(
-        select_mode(&unverified, other, modes(true, false, false), Some(&rules)),
+        validator_for(&unverified, other, [true, false, false], Some(&rules)),
         SelectedValidator::Jwt
     );
 
     // another issuer does not match, and the override is inert without the JWT switch
     let other_issuer = jwt_token(r#"{"iss": "https://other.example"}"#);
     assert_eq!(
-        select_mode(&other_issuer, llm, modes(true, false, false), Some(&rules)),
+        validator_for(&other_issuer, llm, [true, false, false], Some(&rules)),
         SelectedValidator::Jwt
     );
     assert_eq!(
-        select_mode(&unverified, llm, modes(false, false, false), Some(&rules)),
+        validator_for(&unverified, llm, [false, false, false], Some(&rules)),
         SelectedValidator::Key
     );
     assert_eq!(
-        select_mode(&unverified, llm, modes(true, false, false), Some(&[])),
+        validator_for(&unverified, llm, [true, false, false], Some(&[])),
         SelectedValidator::Jwt
     );
-}
-
-#[test]
-fn a_typed_document_defaults_to_metrics_required() {
-    let document = decode_auth_headers(br#"{"route": "/v1/chat/completions"}"#).unwrap();
-    assert_eq!(document.route, "/v1/chat/completions");
-    assert!(document.metrics_required);
-    assert!(document.headers.is_empty());
-}
-
-#[rstest]
-#[case::missing_route("{}")]
-#[case::unknown_field(r#"{"route": "/a", "unexpected": 1}"#)]
-#[case::duplicate_route(r#"{"route": "/a", "route": "/b"}"#)]
-#[case::truncated(r#"{"route": "/a""#)]
-#[case::wrong_type(r#"{"route": 7}"#)]
-#[case::not_json("not json")]
-fn decoder_accepts_only_typed_documents(#[case] malformed: &str) {
-    assert!(
-        matches!(
-            decode_auth_headers(malformed.as_bytes()),
-            Err(DecodeError::Json(_))
-        ),
-        "{malformed}"
-    );
-}
-
-#[test]
-fn the_round_trip_keeps_every_selection_field() {
-    // the round trip keeps every field the selection reads, including a policy failure the parser sees
-    let document = TypedValue {
-        route: String::from("/langfuse"),
-        headers: headers(&[("authorization", "Basic YWJjZ=")]),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: Some(vec![langfuse("/langfuse", PassThroughAuth::Enforced)]),
-        server_root_path: String::new(),
-        metrics_required: true,
-    };
-    assert_eq!(
-        decode_auth_headers(&wire_bytes(&document)).unwrap(),
-        document
-    );
-
-    let document = TypedValue {
-        route: String::from("/metrics"),
-        headers: BTreeMap::new(),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: None,
-        server_root_path: String::new(),
-        metrics_required: false,
-    };
-    assert_eq!(
-        decode_auth_headers(&wire_bytes(&document)).unwrap(),
-        document
-    );
-
-    // a declaration without auth is absent on the wire and still decodes as absent, not as disabled
-    let document = TypedValue {
-        route: String::from("/hook"),
-        headers: BTreeMap::new(),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: Some(vec![entry(Some("/hook"), PassThroughAuth::Missing)]),
-        server_root_path: String::new(),
-        metrics_required: true,
-    };
-    assert_eq!(
-        decode_auth_headers(&wire_bytes(&document)).unwrap(),
-        document
-    );
-}
-
-#[test]
-fn native_new_otherwise_unbounded_byte_decoders_reject_over_1048576_bytes_or_jso() {
-    let base = TypedValue {
-        route: String::from("/v1/chat/completions"),
-        headers: BTreeMap::new(),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: None,
-        server_root_path: String::new(),
-        metrics_required: true,
-    };
-    let mut fitted = base;
-    fitted.headers = padded(0_usize);
-    let padding = MAX_CREDENTIAL_BYTES - wire_bytes(&fitted).len();
-    fitted.headers = padded(padding);
-    let encoded = wire_bytes(&fitted);
-    assert_eq!(encoded.len(), MAX_CREDENTIAL_BYTES);
-    assert_eq!(decode_auth_headers(&encoded).unwrap(), fitted);
-
-    let mut oversized = fitted;
-    oversized.headers = padded(padding + 1_usize);
-    let rejected = decode_auth_headers(&wire_bytes(&oversized));
-    assert!(matches!(
-        rejected,
-        Err(DecodeError::TooLarge { size, limit })
-            if size == MAX_CREDENTIAL_BYTES + 1 && limit == MAX_CREDENTIAL_BYTES
-    ));
-
-    // the JSON parser bounds nesting, and a bracket run inside a credential header is plain text
-    let nested = format!("{}{}", "[".repeat(200), "]".repeat(200));
-    assert!(matches!(
-        decode_auth_headers(nested.as_bytes()),
-        Err(DecodeError::Json(_))
-    ));
-    let document = TypedValue {
-        route: String::from("/a"),
-        headers: BTreeMap::from([(String::from("x-deep"), nested)]),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: None,
-        server_root_path: String::new(),
-        metrics_required: true,
-    };
-    let text = decode_auth_headers(&wire_bytes(&document))
-        .expect("a header is a string, not a nested document");
-    assert_eq!(text.route, "/a");
-}
-
-#[test]
-fn credential_size_limit_rejects_without_echo() {
-    let secret = "SECRET-CREDENTIAL";
-    let credential = format!("Bearer {secret}{}", "x".repeat(MAX_CREDENTIAL_BYTES));
-    let document = TypedValue {
-        route: String::from("/v1/chat/completions"),
-        headers: BTreeMap::from([(String::from("authorization"), credential)]),
-        query_key: None,
-        custom_key_header_name: None,
-        pass_through_endpoints: None,
-        server_root_path: String::new(),
-        metrics_required: true,
-    };
-    let encoded = wire_bytes(&document);
-    assert!(encoded.len() > MAX_CREDENTIAL_BYTES);
-
-    let rejected = decode_auth_headers(&encoded).expect_err("the oversize document is refused");
-    let exception = other_message_exception(&rejected.to_string());
-    assert_eq!(exception.error_type, "auth_error");
-    assert_eq!(exception.param.as_deref(), Some("None"));
-    assert_eq!(exception.code, "401");
-    assert_eq!(
-        exception.message,
-        format!(
-            "Authentication Error, the credential document is {} bytes, over the {MAX_CREDENTIAL_BYTES}-byte limit",
-            encoded.len()
-        )
-    );
-    assert!(!exception.message.contains(secret));
 }
 
 #[derive(Clone, Default)]
@@ -940,10 +839,4 @@ fn custom_header_logs_never_contain_header_values() {
         logs.text()
     };
     assert!(empty_value.contains("no LiteLLM virtual key passed in the custom header"));
-}
-
-#[rstest]
-fn replays_the_auth_headers_corpus(#[files("fuzz/corpus/auth_headers/*")] path: PathBuf) {
-    let bytes = fs::read(path).expect("the corpus seed is readable");
-    drop(decode_auth_headers(&bytes));
 }
