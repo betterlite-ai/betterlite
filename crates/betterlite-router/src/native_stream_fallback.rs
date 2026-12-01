@@ -47,7 +47,7 @@ impl<'stream> From<&'stream NativeStreamFallback> for StreamIdentity<'stream> {
         Self {
             model: stream.source_model.as_deref(),
             hidden_params: &stream.hidden_params,
-            adopted: stream.adopted,
+            adopted: matches!(stream.adoption, Adoption::Fallback),
         }
     }
 }
@@ -77,7 +77,7 @@ pub struct NativeStreamFallback {
     launcher: Box<dyn FallbackLauncher>,
     source_model: Option<String>,
     hidden_params: JsonObject,
-    adopted: bool,
+    adoption: Adoption,
     held: Vec<Vec<u8>>,
     ready: VecDeque<Vec<u8>>,
     pending: Option<NativeStreamFallbackError>,
@@ -104,7 +104,7 @@ impl NativeStreamFallback {
             launcher,
             source_model,
             hidden_params: state.hidden_params,
-            adopted: false,
+            adoption: Adoption::Attempt,
             held: Vec::new(),
             ready: VecDeque::new(),
             pending: None,
@@ -266,7 +266,7 @@ impl NativeStreamFallback {
     // FallbackAwareAnthropicMessagesStream.adopt_fallback_source and its hidden-params merge.
     fn merge_hidden(&mut self, prepared: &PreparedHidden) {
         self.hidden_params = adoption::merged(&self.hidden_params, prepared);
-        self.adopted = true;
+        self.adoption = Adoption::Fallback;
     }
 }
 
@@ -275,4 +275,11 @@ enum ChunkOutcome {
     Hold,
     Queued,
     Failed(StreamFailure),
+}
+
+// Which source's identity the wrapper exposes: the failed attempt's, or an adopted fallback's.
+#[derive(Clone, Copy)]
+enum Adoption {
+    Attempt,
+    Fallback,
 }

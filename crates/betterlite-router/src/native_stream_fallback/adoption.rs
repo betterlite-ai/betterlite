@@ -64,7 +64,7 @@ fn routing_value(value: &Json) -> RoutingValue {
         Json::Object(fields) => RoutingValue::Object(
             fields
                 .iter()
-                .map(|(key, value)| (key.clone(), routing_value(value)))
+                .map(|(key, nested)| (key.clone(), routing_value(nested)))
                 .collect(),
         ),
     }

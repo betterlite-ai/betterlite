@@ -112,13 +112,11 @@ pub(super) async fn pre_content_failures_fall_back() {
         ])
         .fallback(ok(vec![message_start(FALLBACK_MODEL, 12), message_stop()]));
     let bridged = run(&bridge).await;
-    assert_eq!(
-        bridged.texts(),
-        [
-            text(&message_start(FALLBACK_MODEL, 12)),
-            text(&message_stop()),
-        ]
-    );
+    let bridge_texts = [
+        text(&message_start(FALLBACK_MODEL, 12)),
+        text(&message_stop()),
+    ];
+    assert_eq!(bridged.texts(), bridge_texts);
     assert_eq!(bridged.launches.len(), 1);
     let ErrorClass::MidStreamFallback(bridge_details) = &bridged.launches[0].failure else {
         panic!("the bridge failure is already the mid-stream envelope");
@@ -131,13 +129,11 @@ pub(super) async fn pre_content_failures_fall_back() {
         .primary(vec![Err(plain(rate_limit("busy")))])
         .fallback(ok(vec![message_start(FALLBACK_MODEL, 1), message_stop()]));
     let wrapped = run(&raised).await;
-    assert_eq!(
-        wrapped.texts(),
-        [
-            text(&message_start(FALLBACK_MODEL, 1)),
-            text(&message_stop()),
-        ]
-    );
+    let wrapped_texts = [
+        text(&message_start(FALLBACK_MODEL, 1)),
+        text(&message_stop()),
+    ];
+    assert_eq!(wrapped.texts(), wrapped_texts);
     assert_eq!(wrapped.launches.len(), 1);
     let ErrorClass::MidStreamFallback(raise_details) = &wrapped.launches[0].failure else {
         panic!("the raised error is wrapped before the walk sees it");

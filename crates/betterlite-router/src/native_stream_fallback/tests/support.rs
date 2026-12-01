@@ -325,10 +325,10 @@ impl Scene {
     }
 
     fn launcher(&self, response: FallbackResponse) -> ScriptedLauncher {
-        let responses = match &self.fallback_failure {
-            Some(failure) => VecDeque::from([Err(failure.clone())]),
-            None => VecDeque::from([Ok(response)]),
-        };
+        let responses = self.fallback_failure.as_ref().map_or_else(
+            || VecDeque::from([Ok(response)]),
+            |failure| VecDeque::from([Err(failure.clone())]),
+        );
         ScriptedLauncher {
             responses,
             exhausted: failure(rate_limit("exhausted"), "", false),
