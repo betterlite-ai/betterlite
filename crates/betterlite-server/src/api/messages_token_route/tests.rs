@@ -415,19 +415,21 @@ async fn event_logging_invalid_body() {
     assert_eq!(reply.text, OK_ACK_BODY);
 }
 
+#[rstest]
+#[case::valid(Some(AUTHORIZATION))]
+#[case::missing(None)]
+#[case::invalid(Some(WRONG_AUTHORIZATION))]
 #[tokio::test]
-async fn gateway_count_disabled() {
+async fn gateway_count_disabled(#[case] authorization: Option<&str>) {
     let application = application(&master_config());
     let body = count_body("local-gpt", "Hello Claude!");
-    for authorization in [Some(AUTHORIZATION), None, Some(WRONG_AUTHORIZATION)] {
-        let reply = send(
-            &application,
-            post(GATEWAY_COUNT_TOKENS_PATH, authorization, &body),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::NOT_FOUND);
-        assert_eq!(reply.text, GATEWAY_DISABLED_BODY);
-    }
+    let reply = send(
+        &application,
+        post(GATEWAY_COUNT_TOKENS_PATH, authorization, &body),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(reply.text, GATEWAY_DISABLED_BODY);
 }
 
 #[tokio::test]
@@ -485,18 +487,19 @@ async fn auth_invalid(#[case] path: &str) {
     assert_eq!(reply.text, INVALID_AUTH_BODY);
 }
 
+#[rstest]
+#[case::missing(None)]
+#[case::invalid(Some(WRONG_AUTHORIZATION))]
 #[tokio::test]
-async fn unauthenticated_route_contract() {
+async fn unauthenticated_route_contract(#[case] authorization: Option<&str>) {
     let application = application(&master_config());
-    for authorization in [None, Some(WRONG_AUTHORIZATION)] {
-        let reply = send(
-            &application,
-            post(EVENT_LOGGING_PATH, authorization, r#"{"events":[]}"#),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.text, OK_ACK_BODY);
-    }
+    let reply = send(
+        &application,
+        post(EVENT_LOGGING_PATH, authorization, r#"{"events":[]}"#),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.text, OK_ACK_BODY);
 }
 
 #[test]
