@@ -9,4 +9,7 @@ deviations:
   - what: The definitions builder leaves a guardrail definition untouched when its guardrail_name is one of the 11 competitor names but the definition has no litellm_params object. LiteLLM indexes litellm_params without checking and raises.
     why: The local templates always carry litellm_params on those definitions, so a working setup never reaches the difference. Raising would turn a template that list_policies can still load into a 500 on enrich.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L1018-L1023
+  - what: A model failure in refinement mode logs "LLM competitor streaming failed" rather than LiteLLM's "LLM competitor refinement failed", because both modes share one name generator, while the SSE error event carries the model's own message in both modes.
+    why: The log line is the only difference; the event a client receives still holds the model's message, and no declared type, status or field changes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L835
 kept_bugs: []
