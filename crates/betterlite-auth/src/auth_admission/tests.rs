@@ -126,12 +126,14 @@ async fn route_then_normalization() {
         .authorize(&allowed_world, false)
         .await
         .expect("the route is allowed");
+    // the post-checks end-user fallback extracts the request's raw id after the checks ran
     assert_eq!(
         allowed_world.events(),
         vec![
             String::from("normalize"),
             String::from("resolve_alias"),
             String::from("checks:false"),
+            String::from("raw"),
         ]
     );
 }
@@ -204,8 +206,18 @@ async fn actor_admit_before_route_gate() {
     assert_eq!(raised.failure.exception().code, "403");
     assert_eq!(raised.failure.exception().message, MANAGED_ROUTE_DENIED);
     let events = world.events();
-    assert_eq!(events.last().map(String::as_str), Some("admit"));
-    assert!(!events.iter().any(|event| event.starts_with("checks:")));
+    assert!(
+        events.iter().any(|event| event == "admit"),
+        "the actor is admitted before the route gate: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| event == "failure_hook"),
+        "the route gate rejection is answered through B757: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|event| event.starts_with("checks:")),
+        "the common checks never run after the route gate: {events:?}"
+    );
 }
 
 #[tokio::test]

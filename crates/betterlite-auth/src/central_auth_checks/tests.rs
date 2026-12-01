@@ -499,11 +499,11 @@ async fn admin_role_not_demoted() {
         .expect("the admin token passes the checks");
     let events = world.take();
     assert!(
-        events
-            .iter()
-            .any(|event| event.contains("user_role=Some(\"proxy_admin\")")
+        events.iter().any(
+            |event| event.contains("user_role=Some(Some(\"proxy_admin\"))")
                 && event.contains("user_spend=Some(2.5)")
-                && event.contains("user_id=Some(\"user-1\")")),
+                && event.contains("user_id=Some(\"user-1\")")
+        ),
         "{events:?}"
     );
 
@@ -535,9 +535,11 @@ async fn project_context_copied() {
     assert_eq!(found.token.view.project_alias.as_deref(), Some("proj"));
     assert!(found.token.view.project_metadata.is_some());
 
+    let absent_world = Arc::new(World::default());
+    let absent_org = org_lookup(&absent_world);
     let mut absent = Fixture::new(key(r#"{"api_key":"sk-test","project_id":"proj-1"}"#));
     absent.token.view.project_alias = Some("keep".to_owned());
-    run_centralized_common_checks(&mut absent.input(), &deps(&world, &org))
+    run_centralized_common_checks(&mut absent.input(), &deps(&absent_world, &absent_org))
         .await
         .expect("an absent project leaves the token alone");
     assert_eq!(absent.token.view.project_alias.as_deref(), Some("keep"));
@@ -719,11 +721,14 @@ fn slot_failure_display_and_auth_flag() {
     assert_eq!(swallowed.to_string(), "a swallowed lookup");
     assert!(!swallowed.is_auth_failure());
 
+    // every HTTP error from the team lookup is re-raised by _safe_fetch, and a plain exception is swallowed
     let missing = TeamSlotFailure::Lookup(Box::new(missing_team()));
     assert_eq!(missing.to_string(), missing_team().to_string());
-    assert!(!missing.is_auth_failure());
+    assert!(missing.is_auth_failure());
     let unavailable = TeamSlotFailure::Lookup(Box::new(unavailable_team()));
-    assert!(!unavailable.is_auth_failure());
+    assert!(unavailable.is_auth_failure());
+    let plain = TeamSlotFailure::Lookup(Box::new(TeamLookupError::NoDatabase));
+    assert!(!plain.is_auth_failure());
     let team_raised = TeamSlotFailure::Raised(Box::new(proxy("raised by the team lookup")));
     assert_eq!(team_raised.to_string(), "raised by the team lookup");
     assert!(team_raised.is_auth_failure());

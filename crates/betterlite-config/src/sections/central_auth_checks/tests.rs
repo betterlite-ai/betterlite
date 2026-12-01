@@ -65,9 +65,13 @@ fn pass_through_auth_presence() {
     assert!(settings.pass_through_skips("/four"));
     assert!(settings.pass_through_skips("/five"));
     assert!(settings.pass_through_skips("/six"));
-    // an endpoint without a path only matches the empty route, and no other route matches
-    assert!(settings.pass_through_skips(""));
+    // a pathless endpoint matches the empty route, but this one is authenticated so it never skips
+    assert!(!settings.pass_through_skips(""));
     assert!(!settings.pass_through_skips("/one/child"));
+
+    let open = loaded("general_settings:\n  pass_through_endpoints:\n    - auth: false\n");
+    assert!(open.pass_through_skips(""));
+    assert!(!open.pass_through_skips("/one"));
 }
 
 #[test]
