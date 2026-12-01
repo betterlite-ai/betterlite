@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::loader::{ConfigError, ConfigLoader};
-use crate::sections::auth_headers::{AuthSwitch, PassThroughAuth, Settings};
+use crate::sections::auth_headers::{AuthSwitch, PassThroughAuth, PassThroughEndpoint, Settings};
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = variables
@@ -114,6 +114,31 @@ general_settings:
         "x-user-key"
     );
     assert_eq!(endpoints[1].custom_auth_parser.as_deref(), Some("langfuse"));
+}
+
+// the credential document carries these endpoints, so the three auth states keep their wire shape: true, false, and absent
+#[test]
+fn auth_state_serializes_for_the_credential_document() {
+    let enforced = PassThroughEndpoint {
+        auth: PassThroughAuth::Enforced,
+        ..PassThroughEndpoint::default()
+    };
+    assert_eq!(
+        serde_json::to_string(&enforced).unwrap(),
+        r#"{"auth":true}"#
+    );
+    let disabled = PassThroughEndpoint {
+        auth: PassThroughAuth::Disabled,
+        ..PassThroughEndpoint::default()
+    };
+    assert_eq!(
+        serde_json::to_string(&disabled).unwrap(),
+        r#"{"auth":false}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&PassThroughEndpoint::default()).unwrap(),
+        "{}"
+    );
 }
 
 #[test]
