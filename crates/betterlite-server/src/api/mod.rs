@@ -31,6 +31,7 @@ pub mod file_read_route;
 pub mod file_upload_route;
 pub mod fine_tuning_cancel;
 pub mod fine_tuning_provider_config;
+pub mod fine_tuning_reply;
 pub mod fine_tuning_routes;
 pub mod genai_routes;
 pub mod image_routes;

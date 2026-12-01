@@ -11,9 +11,9 @@ use betterlite_core::api::file_upload_options::managed::validate_managed_id;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
 
-use self::failure::{Failure, refused_pre_call};
+use self::failure::{Failure, raised, refused_pre_call};
 use super::ports::{TuningError, TuningJob, TuningState, caught};
-use super::reply;
+use crate::api::fine_tuning_reply;
 use crate::api::proxy_endpoint_support::handle_exception_on_proxy;
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -103,8 +103,13 @@ impl<K: PreCallKey> Flow<'_, K> {
             .and_then(JsonValue::as_str)
             .unwrap_or_default();
         self.state.hooks.success_status(call_id);
-        let headers =
-            reply::success_headers(self.state, self.auth, &job.hidden).map_err(Failure::Refused)?;
+        let headers = fine_tuning_reply::success_headers(
+            self.state.version.as_str(),
+            self.state.detailed_timing,
+            self.auth,
+            &job.hidden,
+        )
+        .map_err(|error| Failure::Refused(raised("TypeError", error.to_string())))?;
         Ok((headers, Json(job.job)).into_response())
     }
 
@@ -119,7 +124,7 @@ impl<K: PreCallKey> Flow<'_, K> {
             &*self.state.proxy_diagnostics.notices,
             None,
         );
-        reply::exception_response(&exception)
+        fine_tuning_reply::exception_response(&exception)
     }
 
     async fn refuse(&self, failure: Failure) -> Response {
@@ -130,7 +135,7 @@ impl<K: PreCallKey> Flow<'_, K> {
     }
 }
 
-pub(super) async fn validate_managed<K>(
+async fn validate_managed<K>(
     state: &TuningState<K>,
     principal: &Principal,
     resource_id: Option<&str>,
@@ -155,15 +160,17 @@ where
     })
 }
 
-async fn incoming_body(limit: usize, incoming: Body) -> Result<Bytes, Response> {
+async fn incoming_body(limit: usize, incoming: Body) -> Result<Bytes, Box<Response>> {
     match read_body(incoming, limit).await {
         Ok(bytes) => Ok(bytes),
-        Err(BufferError::TooLarge { observed }) => Err(body_too_large_response(observed, limit)),
-        Err(BufferError::Unreadable(_reason)) => Err(unreadable_body_response()),
+        Err(BufferError::TooLarge { observed }) => {
+            Err(Box::new(body_too_large_response(observed, limit)))
+        }
+        Err(BufferError::Unreadable(_reason)) => Err(Box::new(unreadable_body_response())),
     }
 }
 
-pub(super) fn router_missing() -> Failure {
+fn router_missing() -> Failure {
     Failure::Refused(TuningError::Http {
         status: 500_u16,
         detail: format!("{{'error': '{ROUTER_MISSING}'}}"),

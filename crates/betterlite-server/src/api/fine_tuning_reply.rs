@@ -1,16 +1,15 @@
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::ports::{TuningError, TuningState};
 use crate::auth::auth_resource_grants::denial_response;
 use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
+use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::error_body::json_error;
-use crate::pre_call::key::PreCallKey;
 
 const MISSING_KEY: &str = "Authentication Error, No api key passed in.";
 const AUTHENTICATION_ERROR: &str = "authentication_error";
@@ -44,19 +43,13 @@ fn hidden_text(hidden: &JsonMap, key: &str) -> String {
         .to_owned()
 }
 
-pub(super) fn success_headers<K>(
-    state: &TuningState<K>,
+pub(super) fn success_headers(
+    version: &str,
+    detailed_timing: DetailedTiming,
     auth: &UserAPIKeyAuth,
     hidden: &JsonMap,
-) -> Result<HeaderMap, TuningError>
-where
-    K: PreCallKey,
-{
-    let key = KeyHeaderView::from_key(auth).map_err(|error| TuningError::Raised {
-        class: "TypeError",
-        message: error.to_string(),
-        status: None,
-    })?;
+) -> Result<HeaderMap, CustomHeadersError> {
+    let key = KeyHeaderView::from_key(auth)?;
     let model_region = key.allowed_model_region.clone().unwrap_or_default();
     let input = CustomHeadersInput {
         key,
@@ -64,7 +57,7 @@ where
         model_id: Some(hidden_text(hidden, "model_id")),
         cache_key: Some(hidden_text(hidden, "cache_key")),
         api_base: Some(hidden_text(hidden, "api_base")),
-        version: Some(state.version.clone()),
+        version: Some(version.to_owned()),
         model_region: Some(model_region),
         response_cost: None,
         hidden_params: JsonMap::new(),
@@ -75,5 +68,5 @@ where
         read_timing_from_logging: true,
         extra: Vec::new(),
     };
-    Ok(custom_headers(&input, state.detailed_timing))
+    Ok(custom_headers(&input, detailed_timing))
 }

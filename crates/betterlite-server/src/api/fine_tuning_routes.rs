@@ -2,7 +2,6 @@ pub mod body;
 pub mod ports;
 
 mod flow;
-mod reply;
 
 mod tests;
 
@@ -18,6 +17,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
 use self::flow::{Caller, Start};
 use self::ports::TuningState;
+use crate::api::fine_tuning_reply;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::key::PreCallKey;
@@ -50,7 +50,7 @@ where
     K: PreCallKey + Clone + Send + Sync + 'static,
 {
     let Some((principal, auth)) = authorize(&request) else {
-        return reply::unauthenticated();
+        return fine_tuning_reply::unauthenticated();
     };
     let (parts, body) = request.into_parts();
     let method = parts.method.as_str();
@@ -67,7 +67,7 @@ where
     };
     match (method, job_id) {
         ("POST", _collection) => flow::create::run(start).await,
-        ("GET" | "HEAD", Some(Path(job_id))) => flow::retrieve::run(start, &job_id).await,
+        ("GET" | "HEAD", Some(Path(path))) => flow::retrieve::run(start, &path).await,
         ("GET" | "HEAD", None) => flow::list::run(start).await,
         _other => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
