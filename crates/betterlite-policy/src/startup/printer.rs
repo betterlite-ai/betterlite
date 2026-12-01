@@ -157,33 +157,22 @@ fn string_array(value: &JsonValue) -> Option<Vec<&str>> {
 }
 
 const fn string_item(value: &JsonValue) -> Option<&str> {
-    match value {
-        JsonValue::String(text) => Some(text.as_str()),
-        JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::Array(_)
-        | JsonValue::Object(_) => None,
+    if let JsonValue::String(text) = value {
+        return Some(text.as_str());
     }
+    None
 }
 
+// a single model string or a list of them, as LiteLLM's condition.model prints
 fn model_text(value: &JsonValue) -> Option<String> {
-    match value {
-        JsonValue::String(model) if !model.is_empty() => Some(model.clone()),
-        JsonValue::Array(items) => {
-            let names: Vec<&str> = items.iter().filter_map(string_item).collect();
-            if names.is_empty() {
-                None
-            } else {
-                Some(list_text(&names))
-            }
+    if let Some(model) = string_item(value) {
+        if model.is_empty() {
+            return None;
         }
-        JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::Object(_)
-        | JsonValue::String(_) => None,
+        return Some(model.to_owned());
     }
+    let names = string_array(value).filter(|names| !names.is_empty())?;
+    Some(list_text(&names))
 }
 
 fn list_text(items: &[&str]) -> String {
