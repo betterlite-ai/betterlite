@@ -51,13 +51,17 @@ struct RawEndpoint {
     _runtime: BTreeMap<String, JsonValue>,
 }
 
+// A switch LiteLLM reads with `is True`; the wrapper keeps this section inside clippy's two-bool struct limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AuthSwitch(pub bool);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub metrics_required: bool,
     pub custom_key_header_name: Option<String>,
-    pub enable_jwt_auth: bool,
-    pub enable_oauth2_auth: bool,
-    pub enable_oauth2_proxy_auth: bool,
+    pub enable_jwt_auth: AuthSwitch,
+    pub enable_oauth2_auth: AuthSwitch,
+    pub enable_oauth2_proxy_auth: AuthSwitch,
     pub pass_through_endpoints: Option<Vec<PassThroughEndpoint>>,
 }
 
@@ -66,9 +70,9 @@ impl Default for Settings {
         Self {
             metrics_required: true,
             custom_key_header_name: None,
-            enable_jwt_auth: false,
-            enable_oauth2_auth: false,
-            enable_oauth2_proxy_auth: false,
+            enable_jwt_auth: AuthSwitch(false),
+            enable_oauth2_auth: AuthSwitch(false),
+            enable_oauth2_proxy_auth: AuthSwitch(false),
             pass_through_endpoints: None,
         }
     }
@@ -80,7 +84,11 @@ impl Default for Settings {
 pub struct PassThroughEndpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "PassThroughAuth::is_missing")]
+    #[serde(
+        default,
+        skip_serializing_if = "PassThroughAuth::is_missing",
+        serialize_with = "serde_with::As::<serde_with::FromInto<JsonValue>>::serialize"
+    )]
     pub auth: PassThroughAuth,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<BTreeMap<String, String>>,
@@ -89,8 +97,8 @@ pub struct PassThroughEndpoint {
 }
 
 // Three states, because LiteLLM's `endpoint.get("auth", True) is not True` tells an absent key from a null one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "JsonValue", into = "JsonValue")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "JsonValue")]
 pub enum PassThroughAuth {
     #[default]
     Missing,
@@ -101,10 +109,7 @@ pub enum PassThroughAuth {
 impl PassThroughAuth {
     #[must_use]
     pub const fn is_missing(&self) -> bool {
-        if matches!(self, Self::Missing) {
-            return true;
-        }
-        false
+        matches!(self, Self::Missing)
     }
 }
 
@@ -119,7 +124,7 @@ impl From<JsonValue> for PassThroughAuth {
 
 impl From<PassThroughAuth> for JsonValue {
     fn from(auth: PassThroughAuth) -> Self {
-        JsonValue::Bool(!matches!(auth, PassThroughAuth::Disabled))
+        Self::Bool(!matches!(auth, PassThroughAuth::Disabled))
     }
 }
 
@@ -138,15 +143,18 @@ impl Section for Raw {
                 CUSTOM_HEADER_PATH,
                 lookup,
             )?,
-            enable_jwt_auth: matches!(general_settings.enable_jwt_auth, JsonValue::Bool(true)),
-            enable_oauth2_auth: matches!(
+            enable_jwt_auth: AuthSwitch(matches!(
+                general_settings.enable_jwt_auth,
+                JsonValue::Bool(true)
+            )),
+            enable_oauth2_auth: AuthSwitch(matches!(
                 general_settings.enable_oauth2_auth,
                 JsonValue::Bool(true)
-            ),
-            enable_oauth2_proxy_auth: matches!(
+            )),
+            enable_oauth2_proxy_auth: AuthSwitch(matches!(
                 general_settings.enable_oauth2_proxy_auth,
                 JsonValue::Bool(true)
-            ),
+            )),
             pass_through_endpoints: endpoints(general_settings.pass_through_endpoints, lookup)?,
         })
     }

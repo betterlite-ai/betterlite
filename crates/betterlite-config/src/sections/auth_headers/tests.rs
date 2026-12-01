@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::loader::{ConfigError, ConfigLoader};
-use crate::sections::auth_headers::{PassThroughAuth, Settings};
+use crate::sections::auth_headers::{AuthSwitch, PassThroughAuth, Settings};
 
 fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = variables
@@ -22,13 +22,13 @@ fn loaded(source: &str) -> Settings {
 #[test]
 fn metrics_default_true_and_explicit_false() {
     assert!(loaded("litellm_settings: {}\n").metrics_required);
-    let source = "litellm_settings:\n  require_auth_for_metrics_endpoint: false\n";
-    assert!(!loaded(source).metrics_required);
+    let explicit = "litellm_settings:\n  require_auth_for_metrics_endpoint: false\n";
+    assert!(!loaded(explicit).metrics_required);
     // LiteLLM reads `is not False`, so a string that spells false keeps the endpoint protected
-    let source = "litellm_settings:\n  require_auth_for_metrics_endpoint: \"false\"\n";
-    assert!(loaded(source).metrics_required);
-    let source = "litellm_settings:\n  require_auth_for_metrics_endpoint: null\n";
-    assert!(loaded(source).metrics_required);
+    let quoted = "litellm_settings:\n  require_auth_for_metrics_endpoint: \"false\"\n";
+    assert!(loaded(quoted).metrics_required);
+    let nulled = "litellm_settings:\n  require_auth_for_metrics_endpoint: null\n";
+    assert!(loaded(nulled).metrics_required);
 }
 
 #[test]
@@ -58,15 +58,15 @@ fn custom_header_name_default_none() {
         loaded(source).custom_key_header_name,
         Some("X-Custom-Key".to_owned())
     );
-    let source =
+    let env_source =
         "general_settings:\n  litellm_key_header_name: os.environ/LITELLM_KEY_HEADER_NAME\n";
     assert_eq!(
-        settings(source, &[("LITELLM_KEY_HEADER_NAME", "x-litellm-key")])
+        settings(env_source, &[("LITELLM_KEY_HEADER_NAME", "x-litellm-key")])
             .unwrap()
             .custom_key_header_name,
         Some("x-litellm-key".to_owned())
     );
-    let error = settings(source, &[]).unwrap_err();
+    let error = settings(env_source, &[]).unwrap_err();
     assert!(
         error.to_string().contains("LITELLM_KEY_HEADER_NAME"),
         "{error}"
@@ -118,23 +118,23 @@ general_settings:
 
 #[test]
 fn no_auth_mode_flags() {
-    let resolved = loaded(
+    let enabled = loaded(
         "general_settings:\n  enable_jwt_auth: true\n  enable_oauth2_auth: true\n  enable_oauth2_proxy_auth: false\n",
     );
-    assert!(resolved.enable_jwt_auth);
-    assert!(resolved.enable_oauth2_auth);
-    assert!(!resolved.enable_oauth2_proxy_auth);
-    let default = loaded("general_settings: {}\n");
-    assert!(!default.enable_jwt_auth);
-    assert!(!default.enable_oauth2_auth);
-    assert!(!default.enable_oauth2_proxy_auth);
+    assert_eq!(enabled.enable_jwt_auth, AuthSwitch(true));
+    assert_eq!(enabled.enable_oauth2_auth, AuthSwitch(true));
+    assert_eq!(enabled.enable_oauth2_proxy_auth, AuthSwitch(false));
+    let defaults = loaded("general_settings: {}\n");
+    assert_eq!(defaults.enable_jwt_auth, AuthSwitch(false));
+    assert_eq!(defaults.enable_oauth2_auth, AuthSwitch(false));
+    assert_eq!(defaults.enable_oauth2_proxy_auth, AuthSwitch(false));
     // `is True`: a string, a number or a null never enables the switch
-    let resolved = loaded(
+    let quoted = loaded(
         "general_settings:\n  enable_jwt_auth: \"true\"\n  enable_oauth2_auth: null\n  enable_oauth2_proxy_auth: false\n",
     );
-    assert!(!resolved.enable_jwt_auth);
-    assert!(!resolved.enable_oauth2_auth);
-    assert!(!resolved.enable_oauth2_proxy_auth);
-    let resolved = loaded("general_settings:\n  enable_jwt_auth: 1\n");
-    assert!(!resolved.enable_jwt_auth);
+    assert_eq!(quoted.enable_jwt_auth, AuthSwitch(false));
+    assert_eq!(quoted.enable_oauth2_auth, AuthSwitch(false));
+    assert_eq!(quoted.enable_oauth2_proxy_auth, AuthSwitch(false));
+    let numeric = loaded("general_settings:\n  enable_jwt_auth: 1\n");
+    assert_eq!(numeric.enable_jwt_auth, AuthSwitch(false));
 }
