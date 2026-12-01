@@ -46,6 +46,8 @@ where
         let matching_policies = get_matching_policies(&context, &attachments, &policies);
         let resolved_guardrails =
             resolve_guardrails_for_context(&context, &policies, &attachments, None);
+        drop(policies);
+        drop(attachments);
         Ok(PolicyTestResponse {
             context,
             matching_policies,

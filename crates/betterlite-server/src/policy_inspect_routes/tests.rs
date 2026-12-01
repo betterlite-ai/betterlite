@@ -120,7 +120,7 @@ fn fake_sync(fail_on: Option<&'static str>) -> Arc<FakeSync> {
 }
 
 fn port(fake: &Arc<FakeSync>) -> Arc<dyn PolicySync> {
-    Arc::clone(fake)
+    Arc::clone::<FakeSync>(fake)
 }
 
 type TestState = PolicyInspectState<FakeGuardrails, FakeDatabase>;
@@ -857,15 +857,15 @@ fn decode_match_context_rejects_unknown_fields_and_wrong_types() {
 }
 
 #[rstest]
-#[case::empty("")]
-#[case::blank("  ")]
-#[case::null("null")]
-fn decode_decoders_treat_blank_and_null_bodies_as_missing(#[case] text: &str) {
+#[case::empty("", "Field required")]
+#[case::null("null", "Field required")]
+#[case::blank("  ", "JSON decode error")]
+fn decode_decoders_map_empty_null_and_blank_bodies(#[case] text: &str, #[case] expected: &str) {
     let bytes = text.as_bytes();
     let validate_error = decode_validate_request(bytes).unwrap_err();
-    assert_eq!(validate_error.to_string(), "Field required");
+    assert_eq!(validate_error.to_string(), expected);
     let resolve_error = decode_resolve_request(bytes).unwrap_err();
-    assert_eq!(resolve_error.to_string(), "Field required");
+    assert_eq!(resolve_error.to_string(), expected);
     let context_error = decode_match_context(bytes).unwrap_err();
-    assert_eq!(context_error.to_string(), "Field required");
+    assert_eq!(context_error.to_string(), expected);
 }

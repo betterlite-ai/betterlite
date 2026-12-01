@@ -9,8 +9,8 @@ deviations:
   - what: The startup table is written to a writer the caller passes, stdout in production, and not printed from inside the function.
     why: Print macros are forbidden by lint, and a writer lets a test compare the exact text.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/init_policies.py#L28-L96
-  - what: Guardrail names in /policy/test resolved_guardrails and in /policies/resolve guardrails_added and effective_guardrails come back sorted ascending, while LiteLLM turns Python sets into lists in iteration order.
-    why: Python set order changes between processes and cannot be relied on; B3240 and B3241 already fix this order for the same values.
+  - what: Guardrail names in /policy/test resolved_guardrails, /policy/list and /policy/info resolved_guardrails, and /policies/resolve guardrails_added come back sorted ascending, while LiteLLM turns Python sets into lists in iteration order.
+    why: Python set order changes between processes and cannot be relied on; /policies/resolve effective_guardrails is sorted in LiteLLM too, so only the per-policy and summary fields above differ.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_resolver.py#L176-L190
 kept_bugs:
   - what: GET /policy/list returns an empty scope, an empty guardrails object and total_count 0 for every policy, even with policies loaded, because the route reads summary keys that get_policies_summary never sets.

@@ -33,6 +33,8 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let summary = get_policies_summary(&policies, &attachments);
+        drop(policies);
+        drop(attachments);
         // LiteLLM reads summary keys the summary never sets, so scope and guardrails stay empty
         let items = summary
             .policies

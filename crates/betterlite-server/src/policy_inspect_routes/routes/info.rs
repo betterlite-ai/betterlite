@@ -34,11 +34,9 @@ where
             return Err(PolicyInspectError::PolicyNotFound { policy_name });
         };
         let resolved = resolve_policy_guardrails(&policy_name, &policies.policies, None);
-        Ok(PolicyInfoResponse::from_policy(
-            &policy_name,
-            policy,
-            &resolved,
-        ))
+        let response = PolicyInfoResponse::from_policy(&policy_name, policy, &resolved);
+        drop(policies);
+        Ok(response)
     })
     .await
     .map(Json)
