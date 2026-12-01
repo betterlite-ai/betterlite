@@ -1,8 +1,9 @@
 use crate::agent_policy::invocation::invocation_target;
+use crate::auth_end_users::defaults::key_end_user_budget_id;
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_errors::handler::FailedRequest;
 use crate::auth_errors::ports::AuthErrorPorts;
-use crate::central_auth_checks::input::{EndUserIdResolution, token_key_end_user_budget_id};
+use crate::central_auth_checks::input::EndUserIdResolution;
 use crate::pass_through_registry::PassThroughRegistry;
 use crate::virtual_key_routes::caller::RouteCaller;
 use crate::virtual_key_routes::route_checks::{CalledRoute, check_virtual_key_route};
@@ -13,9 +14,8 @@ use super::managed::{
     AuthorizedBody, admit_actor, authorized_body, billable, managed_route_gate, prepare_invocation,
 };
 
-// _authorize_authenticated_request: the route check and both model rewrites sit outside the protected
-// block, and everything in it is answered by B757 except the end-user fallback that follows it.
-pub async fn authorize_authenticated_request<Ports>(
+// The route check and both model rewrites sit outside the protected block B757 answers.
+pub async fn authorize_request<Ports>(
     input: AuthorizeInput<'_>,
     deps: &AdmissionDeps<'_, Ports>,
 ) -> Result<AdmissionOutcome, AdmissionFailure>
@@ -51,8 +51,7 @@ fn check_route(
         .map_err(AdmissionFailure::Route)
 }
 
-// The try block, in pinned order: admit the managed actor, gate a managed identity's route, build the
-// authorized body, prepare the invocation, then run the centralized checks exactly once.
+// The try block: admit, gate the managed route, build the authorized body, prepare, then run the checks.
 async fn guarded<Ports>(
     input: &mut AuthorizeInput<'_>,
     deps: &AdmissionDeps<'_, Ports>,
@@ -132,8 +131,7 @@ where
     }
 }
 
-// Defense in depth after the protected block: an existing id (even the empty one) skips extraction,
-// and only a resolved, non-null id is assigned. These failures never reach B757.
+// After the protected block: an existing id (even empty) skips extraction, and only a resolved non-null id is assigned.
 async fn fallback_end_user(
     input: &mut AuthorizeInput<'_>,
     end_users: &dyn EndUserIdResolution,
@@ -144,7 +142,8 @@ async fn fallback_end_user(
     let Some(raw) = end_users.raw_id(&*input.request_data, input.headers) else {
         return Ok(());
     };
-    let key_budget_id = token_key_end_user_budget_id(&*input.token);
+    let key_budget_id =
+        key_end_user_budget_id(Some(&input.token.view.token.metadata)).map(str::to_owned);
     let resolved = end_users
         .resolve(Some(raw.as_str()), key_budget_id.as_deref())
         .await

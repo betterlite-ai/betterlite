@@ -19,8 +19,7 @@ use crate::auth::auth_identity::AuthContext;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CentralSwitch(pub bool);
 
-// What the composition resolved before the checks run: the caller, the switches only it can know and
-// every collaborator the pipeline calls. B052 inserts it; without one the stage is inert.
+// What the composition resolved for the checks; B052 inserts it, and without one the stage is inert.
 pub struct CentralAuthChecksRule {
     pub auth: UserAPIKeyAuth,
     pub force_virtual_key_checks: CentralSwitch,

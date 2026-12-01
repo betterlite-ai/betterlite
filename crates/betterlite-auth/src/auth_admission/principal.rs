@@ -20,8 +20,7 @@ pub struct PrincipalRequest<'request> {
     pub trusted_proxy_ranges: Option<&'request CidrRanges>,
 }
 
-// The identity is projected off the key the builder already fetched, so a keyless service account
-// still carries its token as subject and credential.
+// Projected off the key the builder fetched, so a keyless service account still carries its token as subject.
 #[must_use]
 pub fn resolve_request_principal(
     request: &PrincipalRequest<'_>,

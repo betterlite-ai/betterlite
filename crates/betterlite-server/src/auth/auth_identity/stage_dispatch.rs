@@ -1,16 +1,25 @@
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::Request;
+use betterlite_auth::auth_request_models::catalog::{EmptyCatalog, RequestModelResolver};
 use secrecy::SecretString;
 
 use super::AuthBackend::MasterKey;
 use super::StageInput::{AuthIdentity, AuthKeyLookup, Authenticated};
 use super::{AuthBackend, AuthContext, StageFailure, StageInput};
 use crate::auth::auth_context_sources;
-use crate::auth::auth_model_patterns::run_stage;
+use crate::auth::auth_model_patterns::{
+    ModelPatternStageInput, max_recurse_depth_for_request, rule_for_request, run_stage,
+};
 use crate::auth::auth_policy_support;
+use crate::auth::auth_request_models::{CoreDecoders, resolve};
 use crate::auth::auth_request_policy;
 use crate::auth::auth_resource_grants;
 use crate::auth::auth_route_policy;
 use crate::auth::carried_context::CarriedContext as _;
 use crate::auth::end_user_identity::{self, EndUserIdentityStageInput};
+use crate::auth::failures::request_model_failure;
 use crate::auth::jwt_keys;
 use crate::auth::jwt_permissions;
 use crate::auth::jwt_team_selection;
@@ -107,6 +116,47 @@ impl StageInput {
             Self::KeyContext(_) => AuthBackend::KeyContext,
         }
     }
+}
+
+// the two model stages read the request model against the resolver before the patterns stage is built
+pub(crate) fn resolver_stage_input(
+    backend: AuthBackend,
+    request: &Request<Body>,
+    authenticated: Option<&AuthContext>,
+    resolver: &Arc<RequestModelResolver>,
+) -> Result<StageInput, StageFailure> {
+    let context = authenticated.cloned().ok_or(Missing)?;
+    let stage = auth_context_sources::model_stage_input(request, context.clone(), resolver);
+    // the request model stage only resolves, so it runs in the shared input builder
+    let requested = resolve(&stage).map_err(|error| request_model_failure(&error))?;
+    if backend == AuthBackend::AuthRequestModels {
+        return Ok(StageInput::AuthRequestModels(Box::new(stage)));
+    }
+    let rule = rule_for_request(request);
+    let depth = max_recurse_depth_for_request(request);
+    Ok(StageInput::AuthModelPatterns(Box::new(
+        ModelPatternStageInput {
+            context,
+            requested,
+            rule,
+            max_recurse_depth: depth,
+        },
+    )))
+}
+
+pub(crate) fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
+    request
+        .extensions()
+        .get::<Arc<RequestModelResolver>>()
+        .map_or_else(
+            || {
+                Arc::new(RequestModelResolver {
+                    catalog: Arc::new(EmptyCatalog),
+                    decoders: Arc::new(CoreDecoders),
+                })
+            },
+            Arc::clone,
+        )
 }
 
 // the master key stage forwards the identity key lookup already read, and the auth headers stage performs its check while its input is built; no other stage runs another stage's input

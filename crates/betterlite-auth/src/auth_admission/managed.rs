@@ -47,8 +47,7 @@ pub fn managed_route_gate(
     Ok(())
 }
 
-// The body `_run_centralized_common_checks` consumes: for a managed policy the model is resolved
-// from the body, the CLI model, the path model or model_name and the query model, in that precedence.
+// The body the common checks consume: a managed policy's model resolves from body, CLI, path and query.
 pub struct AuthorizedBody<'request> {
     pub route: &'request str,
     pub body: &'request JsonObject,

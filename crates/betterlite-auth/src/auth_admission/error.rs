@@ -10,8 +10,7 @@ pub const MANAGED_ROUTE_DENIED: &str =
     "Agent identities can only access inference and agent discovery routes";
 pub const MANAGED_ROUTE_DENIED_STATUS: u16 = 403;
 
-// What leaves _authorize_authenticated_request: the pre-try failures keep their own type, a rejected
-// protected block carries B757's own error, and the end-user fallback stays apart from that handler.
+// The pre-try failures keep their own type, a rejected protected block carries B757's error, and the fallback stays apart.
 #[derive(Debug, Error)]
 pub enum AdmissionFailure {
     #[error(transparent)]

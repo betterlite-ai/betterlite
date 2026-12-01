@@ -14,8 +14,7 @@ use crate::key_context::model_access::ModelNameRules;
 use crate::pass_through_registry::PassThroughRegistry;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
-// The request facts _authorize_authenticated_request reads; request_data is the original body the
-// error handler and the end-user fallback see, never the managed inference copy.
+// The request facts the order reads; request_data stays the original body the error handler sees.
 pub struct AuthorizeInput<'request> {
     pub token: &'request mut UserAPIKeyAuth,
     pub request_data: &'request mut JsonObject,
@@ -32,8 +31,7 @@ pub struct AuthorizeInput<'request> {
     pub scope_headers: Option<&'request HeaderMap>,
 }
 
-// The collaborators the composition installs: B883's route check, B881's model names, B10083's
-// managed port, the centralized checks and B880's end-user resolution.
+// The installed collaborators: route check, model names, managed port, centralized checks and end users.
 pub struct AdmissionDeps<'deps, Ports: AuthErrorPorts + ?Sized> {
     pub registry: &'deps PassThroughRegistry,
     pub names: &'deps dyn ModelNameRules,

@@ -60,7 +60,7 @@ use std::{
     sync::{Arc, PoisonError},
 };
 
-use betterlite_auth::auth_request_models::catalog::{EmptyCatalog, RequestModelResolver};
+use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 
 use crate::auth::auth_context_sources::rewrite;
@@ -69,15 +69,10 @@ use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageIn
 use crate::auth::auth_key_lookup::ConfiguredMasterKey;
 use crate::auth::auth_key_lookup::key_headers::{extract_key, headers_json};
 use crate::auth::auth_model_budgets::SharedViews;
-use crate::auth::auth_model_patterns::{
-    ModelPatternStageInput, max_recurse_depth_for_request, rule_for_request,
-};
-use crate::auth::auth_request_models::{CoreDecoders, resolve};
 use crate::auth::auth_request_policy::stage_input as request_policy_stage_input;
 use crate::auth::auth_resource_grants::stage_input as resource_grant_stage_input;
 use crate::auth::auth_route_policy::stage_input as route_policy_stage_input;
 use crate::auth::end_user_identity::stage_input as end_user_identity_stage;
-use crate::auth::failures::request_model_failure;
 use crate::auth::organization_route_policy::stage_input as org_route_stage_input;
 use crate::auth::request_body_safety::stage_input as body_safety_stage_input;
 use crate::auth::route_match::PUBLIC_HEALTH_PATHS;
@@ -89,6 +84,9 @@ use axum::http::{Request, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use secrecy::{ExposeSecret as _, SecretString};
+
+pub(crate) use self::auth_identity::{resolver_for, resolver_stage_input};
+
 pub(crate) async fn authenticate(
     State(master_key_state): State<Option<SecretString>>,
     mut request: Request<Body>,
@@ -225,49 +223,6 @@ fn stage_input(
         AuthBackend::CentralAuthChecks => central_auth_checks::stage_input(request, authenticated, body),
         AuthBackend::KeyContext => key_context::stage_input(request, authenticated, body),
     }
-}
-
-// the two model stages read the request model against the resolver before the patterns stage is built
-fn resolver_stage_input(
-    backend: AuthBackend,
-    request: &Request<Body>,
-    authenticated: Option<&AuthContext>,
-    resolver: &Arc<RequestModelResolver>,
-) -> Result<StageInput, StageFailure> {
-    let context = authenticated
-        .cloned()
-        .ok_or(AuthenticationFailure::Missing)?;
-    let stage = auth_context_sources::model_stage_input(request, context.clone(), resolver);
-    // the request model stage only resolves, so it runs in the shared input builder
-    let requested = resolve(&stage).map_err(|error| request_model_failure(&error))?;
-    if backend == AuthBackend::AuthRequestModels {
-        return Ok(StageInput::AuthRequestModels(Box::new(stage)));
-    }
-    let rule = rule_for_request(request);
-    let depth = max_recurse_depth_for_request(request);
-    Ok(StageInput::AuthModelPatterns(Box::new(
-        ModelPatternStageInput {
-            context,
-            requested,
-            rule,
-            max_recurse_depth: depth,
-        },
-    )))
-}
-
-pub(crate) fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
-    request
-        .extensions()
-        .get::<Arc<RequestModelResolver>>()
-        .map_or_else(
-            || {
-                Arc::new(RequestModelResolver {
-                    catalog: Arc::new(EmptyCatalog),
-                    decoders: Arc::new(CoreDecoders),
-                })
-            },
-            Arc::clone,
-        )
 }
 
 // the stage prefetch a stage module returns, erased so the one match below stays one arm per stage

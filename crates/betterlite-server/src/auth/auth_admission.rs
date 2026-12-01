@@ -5,7 +5,7 @@ use axum::http::{Request, header};
 use betterlite_auth::agent_policy::inference::ModelResolver;
 use betterlite_auth::auth_admission::error::AdmissionFailure;
 use betterlite_auth::auth_admission::input::{AdmissionDeps, AdmissionOutcome, AuthorizeInput};
-use betterlite_auth::auth_admission::order::authorize_authenticated_request;
+use betterlite_auth::auth_admission::order::authorize_request;
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
 use betterlite_auth::auth_errors::handler::{AuthErrorHandler, HandlerError};
 use betterlite_auth::auth_request_policy::ip::RequestProvenance;
@@ -94,7 +94,7 @@ pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), 
         handler: &handler,
     };
     let mut token = rule.auth.clone();
-    let outcome = authorize_authenticated_request(
+    let outcome = authorize_request(
         AuthorizeInput {
             token: &mut token,
             request_data: &mut stage.body,

@@ -6,8 +6,7 @@ use crate::resolved_key::auth::UserAPIKeyAuth;
 
 pub const DESTINATION_RESOLUTION_FAILED: &str = "OTel V2: tenant destination resolution failed";
 
-// _seed_request_destinations: best effort, so a failure never stops authentication, and no destination
-// is set when the resolve/filter/set pass raises.
+// Best effort: a failure never stops authentication, and no destination is set when the pass raises.
 pub fn seed_request_destinations(
     destinations: Option<&dyn TenantDestinations>,
     auth: &UserAPIKeyAuth,
@@ -21,8 +20,7 @@ pub fn seed_request_destinations(
     }
 }
 
-// _safe_get_request_headers: the request's headers as a lowercase-name map, empty when the caller
-// passes no request; the port reads x-litellm-disable-callbacks out of it.
+// The request's headers as a lowercase-name map, empty without a request; the port reads the disable-callbacks flag.
 #[must_use]
 pub fn safe_headers(headers: Option<&HeaderMap>) -> IndexMap<String, String> {
     let Some(headers) = headers else {

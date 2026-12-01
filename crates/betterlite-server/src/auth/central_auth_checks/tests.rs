@@ -140,6 +140,8 @@ impl EndUserIdResolution for EndUsers {
 
 struct NoOrg;
 
+type CacheResult = Result<(), AuthCacheError>;
+
 #[async_trait]
 impl OrgCache for NoOrg {
     async fn read_org(
@@ -150,12 +152,7 @@ impl OrgCache for NoOrg {
         Ok(None)
     }
 
-    async fn write_org(
-        &self,
-        _key: &str,
-        _org: &OrganizationTable,
-        _ttl: f64,
-    ) -> Result<(), AuthCacheError> {
+    async fn write_org(&self, _key: &str, _org: &OrganizationTable, _ttl: f64) -> CacheResult {
         Ok(())
     }
 
@@ -163,12 +160,7 @@ impl OrgCache for NoOrg {
         Ok(None)
     }
 
-    async fn write_project(
-        &self,
-        _key: &str,
-        _project: &CachedProject,
-        _ttl: f64,
-    ) -> Result<(), AuthCacheError> {
+    async fn write_project(&self, _key: &str, _project: &CachedProject, _ttl: f64) -> CacheResult {
         Ok(())
     }
 

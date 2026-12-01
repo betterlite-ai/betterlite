@@ -20,7 +20,7 @@ use crate::auth_admission::error::AdmissionFailure;
 use crate::auth_admission::input::{
     AdmissionDeps, AdmissionOutcome, AuthorizeInput, CentralChecksGate, CommonChecksRun,
 };
-use crate::auth_admission::order::authorize_authenticated_request;
+use crate::auth_admission::order::authorize_request;
 use crate::auth_admission::ports::{DestinationSeedError, ManagedAdmission, TenantDestinations};
 use crate::auth_admission::redis_cache::SpendCounterRedisSource;
 use crate::auth_errors::conversion::AuthFailure;
@@ -113,6 +113,30 @@ impl World {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn refused_names(&self, name: &str) -> Result<(), CatalogError> {
+        if *self
+            .names_failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            == Some(name)
+        {
+            return Err(CatalogError::InvalidDeployment);
+        }
+        Ok(())
+    }
+
+    fn refusal(&self) -> Result<(), AdmissionError> {
+        match self
+            .managed_refusal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn set_raw(&self, raw: Option<&str>) {
@@ -262,28 +286,14 @@ impl World {
 impl ModelNameRules for World {
     async fn normalize(&self, request_data: &mut JsonObject) -> Result<(), CatalogError> {
         self.record(String::from("normalize"));
-        if *self
-            .names_failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            == Some("normalize")
-        {
-            return Err(CatalogError::InvalidDeployment);
-        }
+        self.refused_names("normalize")?;
         request_data.insert(String::from("normalized"), Json::Bool(true));
         Ok(())
     }
 
     async fn resolve_alias(&self, request_data: &mut JsonObject) -> Result<(), CatalogError> {
         self.record(String::from("resolve_alias"));
-        if *self
-            .names_failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            == Some("resolve_alias")
-        {
-            return Err(CatalogError::InvalidDeployment);
-        }
+        self.refused_names("resolve_alias")?;
         request_data.insert(String::from("alias_resolved"), Json::Bool(true));
         Ok(())
     }
@@ -293,14 +303,7 @@ impl ModelNameRules for World {
 impl ManagedAdmission for World {
     async fn admit(&self, auth: &mut UserAPIKeyAuth) -> Result<(), AdmissionError> {
         self.record(String::from("admit"));
-        if let Some(refusal) = self
-            .managed_refusal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
-            return Err(refusal);
-        }
+        self.refusal()?;
         auth.extra.requires_fresh_policy = true;
         Ok(())
     }
@@ -312,14 +315,7 @@ impl ManagedAdmission for World {
         billable: bool,
     ) -> Result<(), AdmissionError> {
         self.record(format!("prepare:{target_name}:{billable}"));
-        if let Some(refusal) = self
-            .managed_refusal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
-            return Err(refusal);
-        }
+        self.refusal()?;
         auth.extra.agent_invocation_cost = Some(if billable {
             Decimal::ONE
         } else {
@@ -486,8 +482,7 @@ impl SpendCounterRedisSource for RedisSource {
     }
 }
 
-// B881's resolver is a closure handed in by the composition; the world records what it is asked
-// and answers with its configured model.
+// B881's resolver is handed in by the composition; the world records the question and answers with its model.
 pub(super) fn resolver(
     world: &World,
 ) -> impl Fn(Option<&str>, Option<&str>, Option<&str>, InferenceModelKind) -> Option<String> + '_ {
@@ -604,6 +599,6 @@ impl Fixture {
             provenance: self.provenance,
             scope_headers: None,
         };
-        authorize_authenticated_request(input, &deps).await
+        authorize_request(input, &deps).await
     }
 }

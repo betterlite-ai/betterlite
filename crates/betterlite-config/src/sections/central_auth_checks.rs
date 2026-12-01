@@ -56,7 +56,7 @@ pub struct Settings {
 impl Settings {
     // The exemption loop `_run_centralized_common_checks` runs over general_settings.pass_through_endpoints.
     #[must_use]
-    pub fn pass_through_skips_common_checks(&self, route: &str) -> bool {
+    pub fn pass_through_skips(&self, route: &str) -> bool {
         let Some(endpoints) = self.pass_through_endpoints.as_ref() else {
             return false;
         };

@@ -34,7 +34,7 @@ pub fn exemption(input: &ExemptionInput<'_>) -> Exemption {
     if public_routes().contains(input.route) || input.additional_public_route {
         return Exemption::PublicRoute;
     }
-    if input.settings.pass_through_skips_common_checks(input.route) {
+    if input.settings.pass_through_skips(input.route) {
         return Exemption::PassThroughWithoutAuth;
     }
     if input.no_auth_dev_mode {

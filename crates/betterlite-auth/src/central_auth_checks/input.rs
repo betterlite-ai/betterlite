@@ -9,7 +9,6 @@ use betterlite_models::model_registration::JsonObject;
 use http::HeaderMap;
 use rust_decimal::Decimal;
 
-use crate::auth_end_users::defaults::key_end_user_budget_id;
 use crate::auth_org_lookup::organization::OrgLookup;
 use crate::auth_prefetch::rows::CachedProject;
 use crate::budget_admission_handoff::overlay::KeyDefaultBudgetSource;
@@ -159,10 +158,4 @@ pub struct CentralChecksDeps<'deps> {
     pub metadata: &'deps dyn PreAuthMetadata,
     pub counters: &'deps dyn CounterBatch,
     pub skip: &'deps dyn SkipBudgetChecks,
-}
-
-// B739's key_end_user_budget_id over the token's metadata
-#[must_use]
-pub fn token_key_end_user_budget_id(token: &UserAPIKeyAuth) -> Option<String> {
-    key_end_user_budget_id(Some(&token.view.token.metadata)).map(str::to_owned)
 }

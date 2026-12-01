@@ -21,7 +21,10 @@ use self::support::{
     org_lookup_with_store, organization, project, proxy, team, unavailable_team, user,
 };
 
-fn event_index(events: &[String], test: impl Fn(&str) -> bool) -> usize {
+fn event_index<F>(events: &[String], test: F) -> usize
+where
+    F: Fn(&str) -> bool,
+{
     events
         .iter()
         .position(|event| test(event))

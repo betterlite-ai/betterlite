@@ -38,7 +38,7 @@ fn default_common_checks(#[case] source: &str) {
     assert_eq!(settings, Settings::default());
     assert!(settings.pass_through_endpoints.is_none());
     assert!(!settings.custom_auth_run_common_checks);
-    assert!(!settings.pass_through_skips_common_checks("/v1/chat/completions"));
+    assert!(!settings.pass_through_skips("/v1/chat/completions"));
 }
 
 #[test]
@@ -59,15 +59,15 @@ fn pass_through_auth_presence() {
     ];
     assert_eq!(endpoints, &expected);
     // the section's exemption loop reads the typed record, so every non-true auth skips its exact path
-    assert!(settings.pass_through_skips_common_checks("/one"));
-    assert!(!settings.pass_through_skips_common_checks("/two"));
-    assert!(settings.pass_through_skips_common_checks("/three"));
-    assert!(settings.pass_through_skips_common_checks("/four"));
-    assert!(settings.pass_through_skips_common_checks("/five"));
-    assert!(settings.pass_through_skips_common_checks("/six"));
+    assert!(settings.pass_through_skips("/one"));
+    assert!(!settings.pass_through_skips("/two"));
+    assert!(settings.pass_through_skips("/three"));
+    assert!(settings.pass_through_skips("/four"));
+    assert!(settings.pass_through_skips("/five"));
+    assert!(settings.pass_through_skips("/six"));
     // an endpoint without a path only matches the empty route, and no other route matches
-    assert!(settings.pass_through_skips_common_checks(""));
-    assert!(!settings.pass_through_skips_common_checks("/one/child"));
+    assert!(settings.pass_through_skips(""));
+    assert!(!settings.pass_through_skips("/one/child"));
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn pass_through_path_reads_the_environment() {
         settings.pass_through_endpoints,
         Some(vec![endpoint(Some("/resolved/path"), false)])
     );
-    assert!(settings.pass_through_skips_common_checks("/resolved/path"));
+    assert!(settings.pass_through_skips("/resolved/path"));
 }
 
 #[rstest]

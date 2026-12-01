@@ -1,17 +1,18 @@
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 
+use crate::auth_end_users::defaults::key_end_user_budget_id;
+
 use super::error::CentralChecksError;
 use super::exemptions::{ExemptionInput, exemption};
 use super::fetch::{self, Fetched};
 use super::input::{
     CentralChecksDeps, CentralChecksInput, CommonChecksRequest, ReservationRequest, SkipRequest,
-    TeamModelBudgetRequest, token_key_end_user_budget_id,
+    TeamModelBudgetRequest,
 };
 use super::stamps;
 
-// _run_centralized_common_checks, in the pinned order: exemptions, end-user fallback, the five fetches,
-// the stamps, the free-model skip, the metadata seed, the counter bind, and the checked block under the release.
+// In pinned order: exemptions, end-user id, the five fetches, stamps, skip, metadata, counters, checked block.
 pub async fn run_centralized_common_checks(
     input: &mut CentralChecksInput<'_>,
     deps: &CentralChecksDeps<'_>,
@@ -19,7 +20,8 @@ pub async fn run_centralized_common_checks(
     if exempt(input) {
         return Ok(());
     }
-    let key_budget_id = token_key_end_user_budget_id(input.token);
+    let key_budget_id =
+        key_end_user_budget_id(Some(&input.token.view.token.metadata)).map(str::to_owned);
     let end_user_id = end_user_id(input, deps, key_budget_id.as_deref()).await?;
     let fetched = fetch::gather(
         deps.fetches,

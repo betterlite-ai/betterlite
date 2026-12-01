@@ -1,6 +1,3 @@
-use std::fmt;
-use std::future::Future;
-
 use async_trait::async_trait;
 use betterlite_db::database_availability::policy::AllowRequestsOnOutage;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
@@ -12,10 +9,9 @@ use futures_util::future::join5;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 
+use crate::auth_end_users::defaults::key_end_user_budget_id;
 use crate::auth_policy_support::fetch::{FetchFailure, safe_fetch};
-use crate::auth_policy_support::team::{
-    TeamFromTokenError, team_obj_from_token, token_can_vouch_for_team,
-};
+use crate::auth_policy_support::team::{team_obj_from_token, token_can_vouch_for_team};
 use crate::auth_prefetch::rows::CachedProject;
 use crate::auth_team_lookup::error::TeamLookupError;
 use crate::resolved_key::auth::UserAPIKeyAuth;
@@ -24,25 +20,17 @@ use super::error::CentralChecksError;
 use super::input::{EndUserFetch, UserFetch};
 
 // What a per-entity fetch answer carries: the raw exception _safe_fetch re-raises, or a swallowed lookup failure.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum SlotFailure {
     // ProxyException or BudgetExceededError: raised before any fallback, in positional order
+    #[error("{0}")]
     Raised(Box<ProxyException>),
     // HTTPException outside the team slot: fallback material, so the slot reads as a missing row
+    #[error("{0}")]
     Http(Box<ProxyException>),
     // every other lookup failure is logged at debug and reads as a missing row
+    #[error("{0}")]
     Swallowed(String),
-}
-
-impl fmt::Display for SlotFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Raised(exception) | Self::Http(exception) => {
-                formatter.write_str(exception.message.as_str())
-            }
-            Self::Swallowed(reason) => formatter.write_str(reason),
-        }
-    }
 }
 
 impl FetchFailure for SlotFailure {
@@ -52,19 +40,12 @@ impl FetchFailure for SlotFailure {
 }
 
 // The team slot keeps the lookup's own error, because _token_can_vouch_for_team reads its variant.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum TeamSlotFailure {
+    #[error("{0}")]
     Lookup(Box<TeamLookupError>),
+    #[error("{0}")]
     Raised(Box<ProxyException>),
-}
-
-impl fmt::Display for TeamSlotFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Lookup(error) => write!(formatter, "{error}"),
-            Self::Raised(exception) => formatter.write_str(exception.message.as_str()),
-        }
-    }
 }
 
 // http() is the only vouchable failure: every other lookup error is swallowed by _safe_fetch
@@ -113,18 +94,60 @@ pub async fn gather(
     end_user_id: Option<&str>,
     outage: &AllowRequestsOnOutage,
 ) -> Result<Fetched, CentralChecksError> {
-    let key_end_user_budget_id = super::input::token_key_end_user_budget_id(token);
+    let key_budget_id = key_end_user_budget_id(Some(&token.view.token.metadata)).map(str::to_owned);
+    let user_id = token.view.token.user_id.as_deref();
+    let project_id = token.view.token.project_id.as_deref();
+    let end_user = end_user_id.filter(|id| !id.is_empty());
+    let hashed = token
+        .view
+        .token
+        .token
+        .as_ref()
+        .map_or_else(String::new, |secret| secret.expose_secret().to_owned());
     let (team_result, user_result, project_result, end_user_result, global_spend_result) = join5(
         team_slot(fetches, token),
-        user_slot(fetches, token),
-        project_slot(fetches, token),
-        end_user_slot(
-            fetches,
-            token,
-            end_user_id,
-            key_end_user_budget_id.as_deref(),
-        ),
-        global_spend_slot(fetches, token),
+        async {
+            match user_id {
+                Some(id) => safe_fetch(
+                    "user",
+                    fetches.user(UserFetch {
+                        user_id: id,
+                        upsert: false,
+                    }),
+                )
+                .await
+                .map(Option::flatten),
+                None => Ok(None),
+            }
+        },
+        async {
+            match project_id {
+                Some(id) => safe_fetch("project", fetches.project(id))
+                    .await
+                    .map(Option::flatten),
+                None => Ok(None),
+            }
+        },
+        async {
+            match end_user {
+                Some(id) => safe_fetch(
+                    "end_user",
+                    fetches.end_user(EndUserFetch {
+                        end_user_id: id,
+                        token_end_user_max_budget: token.view.end_user_max_budget,
+                        key_end_user_budget_id: key_budget_id.as_deref(),
+                    }),
+                )
+                .await
+                .map(Option::flatten),
+                None => Ok(None),
+            }
+        },
+        async {
+            safe_fetch("global_spend", fetches.global_spend(&hashed))
+                .await
+                .map(Option::flatten)
+        },
     )
     .await;
     raise_first(
@@ -143,14 +166,6 @@ pub async fn gather(
     })
 }
 
-// _safe_fetch over an optional row: a swallowed failure and a present-but-absent row both read as None
-async fn slot<T, F>(label: &str, future: F) -> Result<Option<T>, SlotFailure>
-where
-    F: Future<Output = Result<Option<T>, SlotFailure>>,
-{
-    safe_fetch(label, future).await.map(Option::flatten)
-}
-
 async fn team_slot(
     fetches: &dyn CentralFetches,
     token: &UserAPIKeyAuth,
@@ -161,68 +176,6 @@ async fn team_slot(
             .map(Option::flatten),
         Some(_) | None => Ok(None),
     }
-}
-
-async fn user_slot(
-    fetches: &dyn CentralFetches,
-    token: &UserAPIKeyAuth,
-) -> Result<Option<LiteLLMUserTable>, SlotFailure> {
-    let Some(user_id) = token.view.token.user_id.as_deref() else {
-        return Ok(None);
-    };
-    slot(
-        "user",
-        fetches.user(UserFetch {
-            user_id,
-            upsert: false,
-        }),
-    )
-    .await
-}
-
-async fn project_slot(
-    fetches: &dyn CentralFetches,
-    token: &UserAPIKeyAuth,
-) -> Result<Option<CachedProject>, SlotFailure> {
-    let Some(project_id) = token.view.token.project_id.as_deref() else {
-        return Ok(None);
-    };
-    slot("project", fetches.project(project_id)).await
-}
-
-// Python truthiness again: an empty end-user id fetches no end user
-async fn end_user_slot(
-    fetches: &dyn CentralFetches,
-    token: &UserAPIKeyAuth,
-    end_user_id: Option<&str>,
-    key_end_user_budget_id: Option<&str>,
-) -> Result<Option<LiteLLMEndUserTable>, SlotFailure> {
-    let Some(end_user_id) = end_user_id.filter(|id| !id.is_empty()) else {
-        return Ok(None);
-    };
-    slot(
-        "end_user",
-        fetches.end_user(EndUserFetch {
-            end_user_id,
-            token_end_user_max_budget: token.view.end_user_max_budget,
-            key_end_user_budget_id,
-        }),
-    )
-    .await
-}
-
-// get_global_proxy_spend(token=user_api_key_auth_obj.token or ""): a keyless token reads the empty key's spend
-async fn global_spend_slot(
-    fetches: &dyn CentralFetches,
-    token: &UserAPIKeyAuth,
-) -> Result<Option<Decimal>, SlotFailure> {
-    let hashed = token
-        .view
-        .token
-        .token
-        .as_ref()
-        .map_or_else(String::new, |secret| secret.expose_secret().to_owned());
-    slot("global_spend", fetches.global_spend(&hashed)).await
 }
 
 // the gather loop: ProxyException and BudgetExceededError propagate in position order, team first
@@ -236,10 +189,15 @@ fn raise_first(
     if let Err(TeamSlotFailure::Raised(exception)) = team {
         return Err(CentralChecksError::Proxy(exception.clone()));
     }
-    for failure in [user, project, end_user, global_spend] {
-        if let Err(SlotFailure::Raised(exception)) = failure {
-            return Err(CentralChecksError::Proxy(exception.clone()));
-        }
+    raise_raised(user)?;
+    raise_raised(project)?;
+    raise_raised(end_user)?;
+    raise_raised(global_spend)
+}
+
+fn raise_raised<T>(result: &Result<Option<T>, SlotFailure>) -> Result<(), CentralChecksError> {
+    if let Err(SlotFailure::Raised(exception)) = result {
+        return Err(CentralChecksError::Proxy(exception.clone()));
     }
     Ok(())
 }
@@ -251,7 +209,9 @@ fn team_object(
     outage: &AllowRequestsOnOutage,
 ) -> Result<Option<LiteLLMTeamTableCachedObj>, CentralChecksError> {
     if token.view.token.team_id.as_deref() == Some(UI_TEAM_ID) {
-        return team_obj_from_token(token).map(Some).map_err(from_token);
+        return team_obj_from_token(token)
+            .map(Some)
+            .map_err(|error| CentralChecksError::other(error.to_string()));
     }
     match result {
         Ok(row) => Ok(row),
@@ -273,7 +233,9 @@ fn fallback_team(
     if !vouched {
         return Err(lookup_failure(error));
     }
-    team_obj_from_token(token).map(Some).map_err(from_token)
+    team_obj_from_token(token)
+        .map(Some)
+        .map_err(|error| CentralChecksError::other(error.to_string()))
 }
 
 fn lookup_failure(error: &TeamLookupError) -> CentralChecksError {
@@ -281,8 +243,4 @@ fn lookup_failure(error: &TeamLookupError) -> CentralChecksError {
         Some((status_code, _detail)) => CentralChecksError::http(error.to_string(), status_code),
         None => CentralChecksError::other(error.to_string()),
     }
-}
-
-fn from_token(error: TeamFromTokenError) -> CentralChecksError {
-    CentralChecksError::other(error.to_string())
 }

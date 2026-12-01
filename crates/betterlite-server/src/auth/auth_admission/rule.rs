@@ -20,8 +20,7 @@ pub type AdmissionResolver = dyn Fn(Option<&str>, Option<&str>, Option<&str>, In
     + Send
     + Sync;
 
-// What the composition resolved before admission runs: the caller, the request facts only it knows and
-// every collaborator the order calls. B052 inserts it; without one the stage is inert.
+// What the composition resolved for the admission order; B052 inserts it, and without one the stage is inert.
 pub struct AuthAdmissionRule {
     pub auth: UserAPIKeyAuth,
     pub api_key: SecretString,

@@ -6,7 +6,7 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use rust_decimal::Decimal;
 
-use crate::auth_org_lookup::error::{OrgLookupError, as_auth_failure};
+use crate::auth_org_lookup::error::as_auth_failure;
 use crate::auth_org_lookup::organization::OrgLookup;
 use crate::auth_policy_support::org::inherit_org_identity;
 use crate::auth_prefetch::rows::CachedProject;
@@ -30,11 +30,7 @@ pub async fn carry_and_inherit(
     carry_team_and_user(token, team.map(|cached| &cached.team), user);
     inherit_org_identity(token, team.map(|cached| &cached.team), org, outage)
         .await
-        .map_err(|error| org_failure(&error))
-}
-
-fn org_failure(error: &OrgLookupError) -> CentralChecksError {
-    CentralChecksError::Failure(Box::new(as_auth_failure(error)))
+        .map_err(|error| CentralChecksError::Failure(Box::new(as_auth_failure(&error))))
 }
 
 // A PROXY_ADMIN token keeps its role even when the fetched row says something else: common_checks reads the row

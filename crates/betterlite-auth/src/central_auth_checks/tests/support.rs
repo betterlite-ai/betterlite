@@ -38,6 +38,8 @@ use super::super::input::{
 
 static OUTAGE: AllowRequestsOnOutage = AllowRequestsOnOutage::Boolean(false);
 
+type CacheResult = Result<(), AuthCacheError>;
+
 pub(super) enum TeamAnswer {
     Row(LiteLLMTeamTableCachedObj),
     Lookup(TeamLookupError),
@@ -174,6 +176,27 @@ impl World {
             .remove(label)
     }
 
+    fn raised(&self, label: &'static str) -> Result<(), SlotFailure> {
+        match self.take_raised(label) {
+            Some(exception) => Err(SlotFailure::Raised(Box::new(exception))),
+            None => Ok(()),
+        }
+    }
+
+    fn cached<T: Clone>(&self, slot: &Mutex<Option<T>>) -> Option<T> {
+        slot.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    async fn slot<T: Clone>(
+        &self,
+        label: &'static str,
+        slot: &Mutex<Option<T>>,
+    ) -> Result<Option<T>, SlotFailure> {
+        self.wait().await;
+        self.raised(label)?;
+        Ok(self.cached(slot))
+    }
+
     async fn wait(&self) {
         let barrier = self
             .barrier
@@ -214,28 +237,12 @@ impl CentralFetches for World {
             "fetch:user:{}:upsert={}",
             request.user_id, request.upsert
         ));
-        self.wait().await;
-        if let Some(exception) = self.take_raised("user") {
-            return Err(SlotFailure::Raised(Box::new(exception)));
-        }
-        Ok(self
-            .user
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
+        self.slot("user", &self.user).await
     }
 
     async fn project(&self, project_id: &str) -> Result<Option<CachedProject>, SlotFailure> {
         self.record(format!("fetch:project:{project_id}"));
-        self.wait().await;
-        if let Some(exception) = self.take_raised("project") {
-            return Err(SlotFailure::Raised(Box::new(exception)));
-        }
-        Ok(self
-            .project
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
+        self.slot("project", &self.project).await
     }
 
     async fn end_user(
@@ -243,15 +250,7 @@ impl CentralFetches for World {
         request: EndUserFetch<'_>,
     ) -> Result<Option<LiteLLMEndUserTable>, SlotFailure> {
         self.record(format!("fetch:end_user:{}", request.end_user_id));
-        self.wait().await;
-        if let Some(exception) = self.take_raised("end_user") {
-            return Err(SlotFailure::Raised(Box::new(exception)));
-        }
-        Ok(self
-            .end_user
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
+        self.slot("end_user", &self.end_user).await
     }
 
     async fn global_spend(&self, token: &str) -> Result<Option<Decimal>, SlotFailure> {
@@ -260,14 +259,7 @@ impl CentralFetches for World {
             .spend_token
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(token.to_owned());
-        self.wait().await;
-        if let Some(exception) = self.take_raised("global_spend") {
-            return Err(SlotFailure::Raised(Box::new(exception)));
-        }
-        Ok(*self
-            .global_spend
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner))
+        self.slot("global_spend", &self.global_spend).await
     }
 }
 
@@ -422,12 +414,7 @@ impl OrgCache for World {
         Ok(None)
     }
 
-    async fn write_project(
-        &self,
-        _key: &str,
-        _project: &CachedProject,
-        _ttl: f64,
-    ) -> Result<(), AuthCacheError> {
+    async fn write_project(&self, _key: &str, _project: &CachedProject, _ttl: f64) -> CacheResult {
         Ok(())
     }
 
@@ -576,22 +563,21 @@ pub(super) fn deps<'deps>(world: &'deps World, org: &'deps OrgLookup) -> Central
     }
 }
 
-pub(super) fn org_lookup(world: &Arc<World>) -> OrgLookup {
+fn org_lookup_with(world: &Arc<World>, store: Option<Arc<dyn OrgStore>>) -> OrgLookup {
     let cache: Arc<dyn OrgCache> = Arc::clone(world);
     OrgLookup {
-        store: None,
+        store,
         cache,
         in_memory_ttl: 60.0_f64,
     }
 }
 
+pub(super) fn org_lookup(world: &Arc<World>) -> OrgLookup {
+    org_lookup_with(world, None)
+}
+
 pub(super) fn org_lookup_with_store(world: &Arc<World>) -> OrgLookup {
-    let cache: Arc<dyn OrgCache> = Arc::clone(world);
-    OrgLookup {
-        store: Some(Arc::new(NoStore)),
-        cache,
-        in_memory_ttl: 60.0_f64,
-    }
+    org_lookup_with(world, Some(Arc::new(NoStore)))
 }
 
 pub(super) const PLAIN: &str = r#"{"api_key":"sk-test","team_id":"team-1","user_id":"user-1"}"#;

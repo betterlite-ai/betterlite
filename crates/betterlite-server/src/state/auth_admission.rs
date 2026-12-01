@@ -5,8 +5,7 @@ use betterlite_config::types::Config;
 
 use crate::state::shared::Shared;
 
-// The ports B855's admission stage calls. B8544 installs the managed admission port and B8870 the tenant
-// destinations; None means this server has no store or exporter behind that capability.
+// The admission stage's ports; None means this server has no store or exporter behind that capability.
 pub struct Slot {
     pub managed: Option<Arc<dyn ManagedAdmission>>,
     pub destinations: Option<Arc<dyn TenantDestinations>>,

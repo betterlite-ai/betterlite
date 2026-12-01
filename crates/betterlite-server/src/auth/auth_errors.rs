@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderMap, Request};
-use axum::response::Response;
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::handler::{
     AuthErrorHandler, AuthErrorSettings, FailedRequest, HandlerError,
@@ -23,7 +23,7 @@ use secrecy::SecretString;
 
 use super::auth_resource_grants::denial_response;
 use super::extract_key;
-use crate::auth::failures::{StageFailure, internal_failure_response};
+use crate::auth::failures::StageFailure;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
@@ -144,7 +144,9 @@ impl FailureContext {
             Err(HandlerError::Rejected(raised)) => denial_response(raised.failure.exception()),
             Ok(_) => failure_response(failure),
             // a raising callback escapes user_api_key_auth as an unhandled exception
-            Err(HandlerError::Hook(_) | HandlerError::Identity(_)) => internal_failure_response(),
+            Err(HandlerError::Hook(_) | HandlerError::Identity(_)) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+            }
         }
     }
 

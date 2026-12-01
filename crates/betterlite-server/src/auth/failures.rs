@@ -102,13 +102,10 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::CentralAuthChecks(exception)
         | StageFailure::KeyContext(exception)
         | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
-        StageFailure::Unhandled => internal_failure_response(),
+        StageFailure::Unhandled => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+        }
     }
-}
-
-// a failure the client sees as an unhandled exception, and the one a raising callback leaves behind
-pub(crate) fn internal_failure_response() -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }
 
 // the request model stages share one failure: the caller is known but the request names no model

@@ -9,6 +9,7 @@ use betterlite_db::identity_rows::Payload;
 use betterlite_models::decisions::Json;
 use http::HeaderValue;
 use http::header::{HOST, HeaderMap, HeaderName};
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
@@ -331,36 +332,33 @@ async fn target_before_common_checks() {
     assert_eq!(world.checks_bodies().len(), 1);
 }
 
+#[rstest]
+#[case::absent(None, true)]
+#[case::null(Some(Json::Null), true)]
+#[case::message_send(Some(Json::Text(String::from("message/send"))), true)]
+#[case::message_stream(Some(Json::Text(String::from("message/stream"))), true)]
+#[case::send_message(Some(Json::Text(String::from("SendMessage"))), true)]
+#[case::send_streaming(Some(Json::Text(String::from("SendStreamingMessage"))), true)]
+#[case::other_method(Some(Json::Text(String::from("GET"))), false)]
+#[case::number(Some(Json::Number(serde_json::Number::from(5_i64))), false)]
+#[case::boolean(Some(Json::Bool(true)), false)]
 #[tokio::test]
-async fn billable_method_literals() {
-    let cases = vec![
-        (None, true),
-        (Some(Json::Null), true),
-        (Some(Json::Text(String::from("message/send"))), true),
-        (Some(Json::Text(String::from("message/stream"))), true),
-        (Some(Json::Text(String::from("SendMessage"))), true),
-        (Some(Json::Text(String::from("SendStreamingMessage"))), true),
-        (Some(Json::Text(String::from("GET"))), false),
-        (Some(Json::Number(serde_json::Number::from(5_i64))), false),
-        (Some(Json::Bool(true)), false),
-    ];
-    for (method, billable) in cases {
-        let world = World::default();
-        let mut fixture = Fixture::new(key(PLAIN_KEY));
-        fixture.body = json_object(r#"{"model":"a2a/agent-1"}"#);
-        if let Some(value) = method {
-            assert!(fixture.body.insert(String::from("method"), value).is_none());
-        }
-        fixture
-            .authorize(&world, false)
-            .await
-            .expect("the invocation prepares");
-        let expected = format!("prepare:agent-1:{billable}");
-        assert!(
-            world.events().iter().any(|event| event == &expected),
-            "{expected}"
-        );
+async fn billable_method_literals(#[case] method: Option<Json>, #[case] billable: bool) {
+    let world = World::default();
+    let mut fixture = Fixture::new(key(PLAIN_KEY));
+    fixture.body = json_object(r#"{"model":"a2a/agent-1"}"#);
+    if let Some(value) = method {
+        assert!(fixture.body.insert(String::from("method"), value).is_none());
     }
+    fixture
+        .authorize(&world, false)
+        .await
+        .expect("the invocation prepares");
+    let expected = format!("prepare:agent-1:{billable}");
+    assert!(
+        world.events().iter().any(|event| event == &expected),
+        "{expected}"
+    );
 }
 
 #[tokio::test]
@@ -434,21 +432,22 @@ async fn recovered_identity_returns_early() {
     assert_eq!(world.resolve_calls(), 0);
 }
 
+#[rstest]
+#[case::named(String::from("end-user-1"))]
+#[case::empty(String::new())]
 #[tokio::test]
-async fn existing_end_user_skips() {
-    for existing in [String::from("end-user-1"), String::new()] {
-        let world = World::default();
-        world.set_raw(Some("raw-user"));
-        let mut fixture = Fixture::new(key(PLAIN_KEY));
-        fixture.token.view.end_user_id = Some(existing.clone());
-        fixture
-            .authorize(&world, false)
-            .await
-            .expect("the existing id authorizes");
-        assert_eq!(world.raw_calls(), 0, "an existing id skips extraction");
-        assert_eq!(world.resolve_calls(), 0);
-        assert_eq!(fixture.token.view.end_user_id, Some(existing));
-    }
+async fn existing_end_user_skips(#[case] existing: String) {
+    let world = World::default();
+    world.set_raw(Some("raw-user"));
+    let mut fixture = Fixture::new(key(PLAIN_KEY));
+    fixture.token.view.end_user_id = Some(existing.clone());
+    fixture
+        .authorize(&world, false)
+        .await
+        .expect("the existing id authorizes");
+    assert_eq!(world.raw_calls(), 0, "an existing id skips extraction");
+    assert_eq!(world.resolve_calls(), 0);
+    assert_eq!(fixture.token.view.end_user_id, Some(existing));
 }
 
 #[tokio::test]
