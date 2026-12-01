@@ -31,7 +31,7 @@ use tower::ServiceExt as _;
 use super::rule::AuthAdmissionRule;
 use super::stage_input;
 use crate::auth::auth_identity::{
-    AuthBackend, AuthContext, INSTALLED_STAGES, StageInput, dispatch,
+    AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
 };
 use crate::auth::prefetch_stage;
 use crate::routes;
@@ -50,6 +50,17 @@ fn config() -> Config {
     }
     .load("general_settings:\n  master_key: secret-master-key\n")
     .expect("the test config loads")
+}
+
+// general_settings.allow_requests_on_db_unavailable, the switch B757's outage recovery reads
+fn outage_config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "general_settings:\n  master_key: secret-master-key\n  allow_requests_on_db_unavailable: true\n",
+    )
+    .expect("the outage test config loads")
 }
 
 fn master_context(master_key: &SecretString) -> AuthContext {
@@ -75,6 +86,19 @@ fn proxy_exception(message: &str) -> ProxyException {
         error_type: "auth_error".to_owned(),
         param: None,
         code: ExceptionCode::Status(401),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+// PrismaDBExceptionHandler.is_database_connection_error: the protected block delegates this to B757
+fn no_db_exception() -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: "No DB Connected".to_owned(),
+        error_type: "no_db_connection".to_owned(),
+        param: None,
+        code: ExceptionCode::Status(400),
         headers: BTreeMap::new(),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
@@ -293,6 +317,69 @@ async fn failure_stops_downstream() {
     assert!(text.contains("\"type\":\"auth_error\""), "{text}");
     assert!(text.contains("\"code\":\"401\""), "{text}");
     assert!(!reached.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn db_outage_setting_recovers_the_protected_block() {
+    let state = state_for(&outage_config());
+    let gate = Arc::new(Gate::failing(no_db_exception()));
+    let injected = rule(Arc::clone(&state), Arc::clone(&gate));
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    let context = master_context(&master_key);
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(CHAT_ROUTE)
+        .body(Body::empty())
+        .expect("the request builds");
+    request.extensions_mut().insert(Arc::clone(&injected));
+    request.extensions_mut().insert(state);
+    let body = Bytes::from_static(br#"{"model":"gpt-4"}"#);
+    let Ok(staged) = stage_input(&request, Some(&context), Some(&body)) else {
+        panic!("the B732 constructor builds the admission stage input");
+    };
+    let Ok(StageInput::AuthAdmission(_stage)) = prefetch_stage(staged).await else {
+        panic!("allow_requests_on_db_unavailable recovers the failed common checks");
+    };
+    assert_eq!(
+        gate.runs.load(Ordering::Acquire),
+        1,
+        "the outage recovery happens after the checks ran once"
+    );
+    assert!(
+        applied(&injected).is_some(),
+        "the restricted outage identity replaces the caller's token"
+    );
+}
+
+#[tokio::test]
+async fn db_error_without_the_outage_setting_is_rejected() {
+    let state = state_for(&config());
+    let gate = Arc::new(Gate::failing(no_db_exception()));
+    let injected = rule(Arc::clone(&state), Arc::clone(&gate));
+    let master_key = SecretString::from(MASTER_KEY.to_owned());
+    let context = master_context(&master_key);
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(CHAT_ROUTE)
+        .body(Body::empty())
+        .expect("the request builds");
+    request.extensions_mut().insert(Arc::clone(&injected));
+    request.extensions_mut().insert(state);
+    let body = Bytes::from_static(br#"{"model":"gpt-4"}"#);
+    let Ok(staged) = stage_input(&request, Some(&context), Some(&body)) else {
+        panic!("the B732 constructor builds the admission stage input");
+    };
+    let Err(failure) = prefetch_stage(staged).await else {
+        panic!("without allow_requests_on_db_unavailable a database error rejects the request");
+    };
+    assert!(
+        matches!(failure, StageFailure::AuthAdmission(_)),
+        "the rejection keeps the database exception"
+    );
+    assert!(
+        applied(&injected).is_none(),
+        "a rejected request keeps no token"
+    );
 }
 
 #[test]

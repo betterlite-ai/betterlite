@@ -1,9 +1,10 @@
 # With allow_requests_on_db_unavailable on, a master-key request still reaches the provider on
 # both proxies, so the outage setting never changes what a caller sees when the database is
-# reachable. The recovery branch itself needs a database that stops answering during a key
-# lookup; betterlite-server's auth_errors::tests::outage_setting_never_lets_an_unmatched_key_through
-# proves the unmatched key stays refused, and auth_admission::tests::route_then_normalization pins
-# the disjoint route check that runs before the protected block.
+# reachable. The recovery branch itself needs a database that stops answering inside the protected
+# block; auth_admission::tests::db_outage_setting_recovers_the_protected_block proves the stage
+# hands the connection error to B757 and keeps the restricted fallback identity, and
+# db_error_without_the_outage_setting_is_rejected proves the same error rejects the caller when the
+# setting is off.
 name: auth-admission-common-db-outage-recovery
 config: |
   general_settings:

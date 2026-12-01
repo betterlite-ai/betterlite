@@ -7,7 +7,7 @@ use betterlite_auth::auth_admission::error::AdmissionFailure;
 use betterlite_auth::auth_admission::input::{AdmissionDeps, AdmissionOutcome, AuthorizeInput};
 use betterlite_auth::auth_admission::order::authorize_authenticated_request;
 use betterlite_auth::auth_errors::conversion::as_proxy_exception;
-use betterlite_auth::auth_errors::handler::{AuthErrorHandler, AuthErrorSettings, HandlerError};
+use betterlite_auth::auth_errors::handler::{AuthErrorHandler, HandlerError};
 use betterlite_auth::auth_request_policy::ip::RequestProvenance;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_error::proxy_exception::ProxyException;
@@ -68,12 +68,10 @@ pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), 
         return Ok(());
     };
     let ports = ServerPorts { hook: slot.hook() };
+    // the protected block delegates its rejection to B757, outage recovery included
     let handler = AuthErrorHandler {
         ports: &ports,
-        settings: AuthErrorSettings {
-            allow_on_outage: false,
-            ..slot.settings
-        },
+        settings: slot.settings,
         routes,
         redactor,
     };
