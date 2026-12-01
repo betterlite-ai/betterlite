@@ -3,7 +3,7 @@ pub(crate) use betterlite_server_base::auth_context::AuthContext;
 use secrecy::SecretString;
 
 use self::AuthBackend::MasterKey;
-pub(crate) use self::stage_dispatch::{dispatch, resolver_for, resolver_stage_input};
+pub(crate) use self::stage_dispatch::{dispatch, prefetch_stage, stage_input};
 use crate::auth::auth_admission::rule::AuthAdmissionStageInput;
 use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
 use crate::auth::auth_end_users::EndUserStageInput;
