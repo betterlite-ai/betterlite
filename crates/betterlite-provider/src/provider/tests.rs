@@ -30,7 +30,6 @@ use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
-use crate::self_hosted_dispatch::SelfHosted;
 use crate::studio_dispatch::Gemini;
 use crate::vertex_dispatch::VertexAi;
 use crate::xai_mistral::XaiMistral;
@@ -101,7 +100,6 @@ fn client() -> ProxiedClient {
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
 #[case::embedding_rerank(Provider::EmbeddingRerank(EmbeddingRerank), "embedding_rerank")]
 #[case::compatible(Provider::Compatible(Compatible), "compatible")]
-#[case::self_hosted(Provider::SelfHosted(SelfHosted::HostedVllm), "self_hosted")]
 #[case::subscription(Provider::Subscription(Subscription), "subscription")]
 #[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
