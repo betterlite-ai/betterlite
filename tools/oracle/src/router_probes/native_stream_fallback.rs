@@ -77,7 +77,7 @@ fn build(input: &Payload) -> (NativeStreamFallback, CloseLog, LaunchLog) {
         log: log.clone(),
     };
     let launcher = ScriptedLauncher {
-        responses: VecDeque::from([fallback_response(input, &log)]),
+        responses: VecDeque::from([Ok(fallback_response(input, &log))]),
         exhausted: mid_stream_failure(
             rate_limit("exhausted", &input.model),
             String::new(),
