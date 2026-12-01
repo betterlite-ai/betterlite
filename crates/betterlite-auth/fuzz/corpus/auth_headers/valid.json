@@ -1,0 +1,1 @@
+{"route":"/v1/chat/completions","headers":{"authorization":"Bearer sk-abc"},"require_auth_for_metrics_endpoint":true}

@@ -22,6 +22,7 @@ pub(crate) enum StageFailure {
     AuthModelGrants(Box<ProxyException>),
     EntityModelAccess(Box<ProxyException>),
     TrustedNetwork(Box<ProxyException>),
+    AuthHeaders(Box<ProxyException>),
     AuthRequestPolicy(Box<ProxyException>),
     ResourceGrants(Box<ProxyException>),
     Pricing(Box<ProxyException>),
@@ -72,6 +73,7 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::EntityModelAccess(exception)
         | StageFailure::AuthRequestPolicy(exception)
         | StageFailure::TrustedNetwork(exception)
+        | StageFailure::AuthHeaders(exception)
         | StageFailure::ResourceGrants(exception)
         | StageFailure::Pricing(exception)
         | StageFailure::TagBudgets(exception)
