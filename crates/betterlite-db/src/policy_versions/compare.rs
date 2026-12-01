@@ -36,10 +36,14 @@ where
         PolicyVersionError::Database(operation, TableFailure::Policy(failure)).logged()
     })?;
     let Some(row_a) = found_a else {
-        return Err(PolicyVersionError::PolicyNotFound(operation, policy_id_a.to_owned()).logged());
+        return Err(
+            PolicyVersionError::VersionNotFound(operation, policy_id_a.to_owned()).logged(),
+        );
     };
     let Some(row_b) = found_b else {
-        return Err(PolicyVersionError::PolicyNotFound(operation, policy_id_b.to_owned()).logged());
+        return Err(
+            PolicyVersionError::VersionNotFound(operation, policy_id_b.to_owned()).logged(),
+        );
     };
     let version_a = policy_db_response(&row_a);
     let version_b = policy_db_response(&row_b);

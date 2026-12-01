@@ -76,6 +76,7 @@ where
 {
     match error {
         PolicyVersionError::PolicyNotFound(..)
+        | PolicyVersionError::VersionNotFound(..)
         | PolicyVersionError::SourceNotFound(..)
         | PolicyVersionError::NoProduction(..) => StatusCode::NOT_FOUND,
         PolicyVersionError::InvalidStatus(..)

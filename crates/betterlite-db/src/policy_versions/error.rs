@@ -70,6 +70,8 @@ where
     NoProduction(VersionOperation, String),
     #[error("Error {}: Policy with ID {} not found", .0, .1)]
     PolicyNotFound(VersionOperation, String),
+    #[error("Error {}: Policy {} not found", .0, .1)]
+    VersionNotFound(VersionOperation, String),
     #[error("Error {}: Invalid status '{}'. Use 'published' or 'production'.", .0, .1)]
     InvalidStatus(VersionOperation, String),
     #[error(
