@@ -1,4 +1,11 @@
 #![cfg(test)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::too_many_lines,
+        reason = "each test states one LiteLLM behavior as a single scenario"
+    )
+)]
 
 use std::ffi::OsStr;
 use std::fs;
@@ -88,8 +95,8 @@ fn delta_stream(
     delay: Option<Duration>,
 ) -> impl Stream<Item = Result<String, ModelClientError>> + Send {
     async_stream::stream! {
-        if let Some(delay) = delay {
-            tokio::time::sleep(delay).await;
+        if let Some(pause) = delay {
+            tokio::time::sleep(pause).await;
         }
         for delta in deltas {
             yield delta;
@@ -388,8 +395,8 @@ async fn enrich_returns_the_three_keys_for_given_competitors() {
     );
     let (status, text) = post(fake, ENRICH_PATH, body).await;
     assert_eq!(status, StatusCode::OK);
-    let body = parsed(&text);
-    let keys: Vec<&str> = body
+    let answer = parsed(&text);
+    let keys: Vec<&str> = answer
         .as_object()
         .unwrap()
         .keys()
@@ -403,12 +410,12 @@ async fn enrich_returns_the_three_keys_for_given_competitors() {
             "competitor_variations"
         ]
     );
-    assert_eq!(body["competitors"], json!(["Acme", "Globex"]));
+    assert_eq!(answer["competitors"], json!(["Acme", "Globex"]));
     assert_eq!(
-        body["competitor_variations"],
+        answer["competitor_variations"],
         json!({"Acme": ["Akme"], "Globex": ["Gex"]})
     );
-    let words = guardrail(&body, "competitor-name-input-blocker");
+    let words = guardrail(&answer, "competitor-name-input-blocker");
     assert_eq!(
         keywords(&words["litellm_params"]["blocked_words"]),
         ["Acme", "Akme", "Globex", "Gex"]
@@ -438,10 +445,10 @@ async fn enrich_discovers_competitors_when_the_list_is_absent_or_empty(
     );
     let (status, text) = post(fake, ENRICH_PATH, body).await;
     assert_eq!(status, StatusCode::OK);
-    let body = parsed(&text);
-    assert_eq!(body["competitors"], json!(["Acme", "1. Globex"]));
+    let answer = parsed(&text);
+    assert_eq!(answer["competitors"], json!(["Acme", "1. Globex"]));
     assert_eq!(
-        body["competitor_variations"],
+        answer["competitor_variations"],
         json!({"Acme": ["Akme"], "1. Globex": ["Globex"]})
     );
 }
@@ -494,10 +501,10 @@ async fn enrich_swallows_a_discovery_error_into_an_empty_list() {
     );
     let (status, text) = post(fake, ENRICH_PATH, body).await;
     assert_eq!(status, StatusCode::OK);
-    let body = parsed(&text);
-    assert_eq!(body["competitors"], json!([]));
-    assert_eq!(body["competitor_variations"], json!({}));
-    let words = guardrail(&body, "competitor-comparison-output-filter");
+    let answer = parsed(&text);
+    assert_eq!(answer["competitors"], json!([]));
+    assert_eq!(answer["competitor_variations"], json!({}));
+    let words = guardrail(&answer, "competitor-comparison-output-filter");
     assert_eq!(
         keywords(&words["litellm_params"]["blocked_words"]),
         ["better than Brand", "Brand is worse"]
@@ -522,9 +529,9 @@ async fn enrich_swallows_a_variation_error_into_an_empty_map() {
     );
     let (status, text) = post(fake, ENRICH_PATH, body).await;
     assert_eq!(status, StatusCode::OK);
-    let body = parsed(&text);
-    assert_eq!(body["competitor_variations"], json!({}));
-    let words = guardrail(&body, "competitor-name-input-blocker");
+    let answer = parsed(&text);
+    assert_eq!(answer["competitor_variations"], json!({}));
+    let words = guardrail(&answer, "competitor-name-input-blocker");
     assert_eq!(
         keywords(&words["litellm_params"]["blocked_words"]),
         ["Acme"]

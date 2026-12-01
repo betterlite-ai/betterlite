@@ -39,13 +39,13 @@ where
             .unwrap_or_else(|| DEFAULT_DISCOVERY_MODEL.to_owned());
         let competitors = request.competitors.clone().unwrap_or_default();
         let instruction = request.instruction.as_deref().filter(|text| !text.is_empty());
-        if let Some(instruction) = instruction
+        if let Some(refinement) = instruction
             && !competitors.is_empty()
         {
             for competitor in &competitors {
                 yield Ok(event(&EnrichEvent::Competitor { name: competitor.clone() }));
             }
-            let prompt = build_refinement_prompt(instruction, &competitors, &validated.brand_name);
+            let prompt = build_refinement_prompt(refinement, &competitors, &validated.brand_name);
             let streamed = calls::competitor_names(&state, &model, &prompt, competitors.clone());
             let mut rest = remaining_events(&state, &model, competitors, streamed, &validated);
             while let Some(item) = rest.next().await {
@@ -129,7 +129,7 @@ where
     let paced = with_sse_pings(events.boxed(), ping_interval, SSE_COMMENT_PING);
     let body = paced.filter_map(|item| async move {
         match item {
-            Ok(item) => Some(Ok::<Bytes, Infallible>(item.into_bytes())),
+            Ok(frame) => Some(Ok::<Bytes, Infallible>(frame.into_bytes())),
             Err(abort) => {
                 tracing::error!(
                     "the enrich stream ended early: {} (status {})",

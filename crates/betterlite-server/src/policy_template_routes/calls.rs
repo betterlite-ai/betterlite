@@ -32,7 +32,7 @@ where
 
 fn clean_discovered(raw: &str, maximum: usize) -> Vec<String> {
     raw.trim()
-        .split('\n')
+        .lines()
         .filter_map(clean_competitor_line)
         .take(maximum)
         .collect()
