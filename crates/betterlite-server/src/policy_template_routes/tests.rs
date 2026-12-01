@@ -23,6 +23,7 @@ use betterlite_policy::template_catalog::TemplateRecord;
 use futures_util::Stream;
 use rstest::rstest;
 use serde_json::json;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use crate::keepalive_interval::PingSetting;
@@ -96,7 +97,7 @@ fn delta_stream(
 ) -> impl Stream<Item = Result<String, ModelClientError>> + Send {
     async_stream::stream! {
         if let Some(pause) = delay {
-            tokio::time::sleep(pause).await;
+            sleep(pause).await;
         }
         for delta in deltas {
             yield delta;
