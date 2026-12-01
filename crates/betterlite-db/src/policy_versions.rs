@@ -2,7 +2,7 @@ pub mod compare;
 pub mod create;
 pub mod delete;
 pub mod error;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 pub mod list;
 pub mod status;
