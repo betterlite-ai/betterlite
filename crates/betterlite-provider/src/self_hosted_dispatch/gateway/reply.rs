@@ -26,64 +26,67 @@ pub(super) fn decode(
     if matches!(prepared.kind(), PreparedKind::Stream(_)) {
         return <OpenAi as Adapter>::decode(&OpenAi, prepared, upstream);
     }
-    if member == SelfHosted::Lemonade {
-        return lemonade_reply(prepared, upstream);
-    }
-    if member == SelfHosted::Oobabooga {
-        return oobabooga_chat_reply(prepared, upstream);
-    }
-    <OpenAi as Adapter>::decode(&OpenAi, prepared, upstream)
-}
-
-// LemonadeChatConfig.transform_response: the model named lemonade/ plus the request's, before the proxy's own model wins
-fn lemonade_reply(
-    prepared: &PreparedRequest,
-    upstream: Upstream,
-) -> Result<OperationResult, OperationError> {
-    let Upstream::Buffered(response) = upstream else {
-        return Err(failure(String::from(
-            "the lemonade reply arrived as a stream",
-        )));
+    let completion = if member == SelfHosted::Lemonade || member == SelfHosted::Oobabooga {
+        buffered_chat_reply(member, prepared, upstream)?
+    } else {
+        return <OpenAi as Adapter>::decode(&OpenAi, prepared, upstream);
     };
-    let checked = success(response)?;
-    let model = request_model(prepared)?;
-    let options = ReplyOptions {
-        json_mode: false,
-        provider: None,
-        base_model: None,
-        identifier: NEW_ID,
-        clock: system_clock,
-    };
-    let reply = lemonade::transform_response(&checked.body, &model, &options)
-        .map_err(DispatchError::from)
-        .map_err(dispatch_error)?;
-    let completion = reply.response.for_client(client_model(prepared));
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
         completion,
     ))))
 }
 
-// OobaboogaChatCompletion.transform_response: the content, the usage, and ModelResponse's defaults around them
-fn oobabooga_chat_reply(
+// the buffered answer lemonade and oobabooga read, with the request's model
+struct BufferedReply {
+    status: u16,
+    body: Vec<u8>,
+    model: String,
+}
+
+fn buffered_reply(
     prepared: &PreparedRequest,
     upstream: Upstream,
-) -> Result<OperationResult, OperationError> {
+    member: &str,
+) -> Result<BufferedReply, OperationError> {
     let Upstream::Buffered(response) = upstream else {
-        return Err(failure(String::from(
-            "the oobabooga reply arrived as a stream",
-        )));
+        return Err(failure(format!("the {member} reply arrived as a stream")));
     };
     let status = response.status;
     let checked = success(response)?;
-    let text =
-        String::from_utf8(checked.body).map_err(|error| raised(Some(status), error.to_string()))?;
     let model = request_model(prepared)?;
-    let reply = oobabooga_reply::transform_response(&model, status, &text, system_clock())
-        .map_err(reply_error)?;
-    let completion = oobabooga_completion(reply, prepared);
-    Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-        completion,
-    ))))
+    Ok(BufferedReply {
+        status,
+        body: checked.body,
+        model,
+    })
+}
+
+// LemonadeChatConfig.transform_response names the model lemonade/ plus the request's; OobaboogaChatCompletion.transform_response carries the content and usage.
+fn buffered_chat_reply(
+    member: SelfHosted,
+    prepared: &PreparedRequest,
+    upstream: Upstream,
+) -> Result<ChatResponse, OperationError> {
+    let reply = buffered_reply(prepared, upstream, member.slug())?;
+    if member == SelfHosted::Lemonade {
+        let options = ReplyOptions {
+            json_mode: false,
+            provider: None,
+            base_model: None,
+            identifier: NEW_ID,
+            clock: system_clock,
+        };
+        let transformed = lemonade::transform_response(&reply.body, &reply.model, &options)
+            .map_err(DispatchError::from)
+            .map_err(dispatch_error)?;
+        return Ok(transformed.response.for_client(client_model(prepared)));
+    }
+    let text = String::from_utf8(reply.body)
+        .map_err(|error| raised(Some(reply.status), error.to_string()))?;
+    let chat =
+        oobabooga_reply::transform_response(&reply.model, reply.status, &text, system_clock())
+            .map_err(reply_error)?;
+    Ok(oobabooga_completion(chat, prepared))
 }
 
 // ModelResponse's defaults around the content and the usage OobaboogaChatCompletion's reply carries.
