@@ -157,6 +157,15 @@ fn a_tool_call_with_a_missing_name_becomes_undefined_tool_name() {
     );
 }
 
+#[test]
+fn a_tool_call_with_no_name_at_all_becomes_undefined_tool_name() {
+    let response = tool_call_response("null", "null", r#""{}""#);
+    assert_eq!(
+        completion_parts(&response),
+        r#"[{"functionCall":{"name":"undefined_tool_name","args":{}}}]"#
+    );
+}
+
 #[rstest]
 #[case::stop("stop", "STOP")]
 #[case::length("length", "MAX_TOKENS")]
