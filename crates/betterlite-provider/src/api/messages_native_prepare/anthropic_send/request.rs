@@ -12,7 +12,7 @@ use url::Url;
 
 // kwargs.headers, kwargs.extra_headers and the provider-scoped headers, in the order LiteLLM merges them.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn forwarded_headers(
+pub fn forwarded_headers(
     kwargs: &IndexMap<String, Json>,
     provider: &str,
 ) -> Result<IndexMap<String, String>, RequestError> {
@@ -32,7 +32,7 @@ pub(super) fn forwarded_headers(
 
 // kwargs.provider_specific_header: one entry or a list of them, scoped to the provider that runs the call.
 #[cfg_attr(test, mutants::skip)]
-fn provider_headers(
+pub fn provider_headers(
     kwargs: &IndexMap<String, Json>,
     provider: &str,
 ) -> Result<IndexMap<String, String>, RequestError> {
@@ -53,7 +53,7 @@ fn provider_headers(
 
 // The url, headers and body of one provider request, as the caller's own text forms them.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum RequestError {
+pub enum RequestError {
     #[error("the messages url {0} is invalid: {1}")]
     Url(String, #[source] url::ParseError),
     #[error("the header name {0} is invalid: {1}")]
@@ -71,7 +71,7 @@ pub(super) enum RequestError {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn outbound(
+pub fn outbound(
     url: &str,
     headers: &IndexMap<String, String>,
     body: &Json,
@@ -96,10 +96,7 @@ pub(super) fn outbound(
 
 // _resolve_anthropic_messages_timeout: stream_timeout on a stream, then timeout, then request_timeout, then 600 s.
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn deadline(
-    kwargs: &IndexMap<String, Json>,
-    stream: bool,
-) -> Result<Duration, RequestError> {
+pub fn deadline(kwargs: &IndexMap<String, Json>, stream: bool) -> Result<Duration, RequestError> {
     if stream && let Some(limit) = seconds(kwargs.get("stream_timeout"), "stream_timeout")? {
         return Ok(limit);
     }

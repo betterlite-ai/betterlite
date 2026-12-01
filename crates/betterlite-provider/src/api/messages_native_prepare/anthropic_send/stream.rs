@@ -40,7 +40,7 @@ impl MessagesExecuteStream for SseStream {
 
 // A stream answer: the error status is read before any chunk is handed to the caller.
 #[cfg_attr(test, mutants::skip)]
-pub(super) async fn stream_answer(
+pub async fn stream_answer(
     limits: &TransportLimits,
     response: StreamResponse,
     context: &FailureContext<'_>,
