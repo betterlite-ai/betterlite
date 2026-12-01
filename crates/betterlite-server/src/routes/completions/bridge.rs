@@ -102,11 +102,14 @@ pub(super) async fn chat_bridge(
         .runtime
         .as_ref()
         .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+    // a self-hosted runtime the server could not build leaves the adapter unavailable, never the route broken
+    let self_hosted = calls.state.self_hosted_runtime.runtime.as_ref().ok();
     let mut chat = chat_request(call.request).map_err(bridge_failure)?;
     let control = ControlOptions::default();
     let runtimes = Runtimes {
         anthropic: Some(runtime),
         regional: Some(regional),
+        self_hosted,
         azure: &calls.state.azure_runtime.composition,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
@@ -142,6 +145,7 @@ async fn streamed_answer(
         usage: StreamUsage::Text,
         anthropic: runtimes.anthropic,
         regional: runtimes.regional,
+        self_hosted: runtimes.self_hosted,
         azure: runtimes.azure,
     };
     let started = Instant::now();

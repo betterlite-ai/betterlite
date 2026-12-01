@@ -14,7 +14,7 @@ use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
-use super::CallError;
+use super::{CallError, Runtimes};
 
 pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError> {
     let route = match error {
@@ -44,6 +44,7 @@ pub(crate) fn embedding_error(error: OperationError) -> CallError<EmbeddingError
     CallError::Route(route)
 }
 
+// The signature routes/embeddings/provider_route.rs still calls, with no self-hosted runtime in reach.
 pub(crate) async fn provider_embedding(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,
@@ -51,9 +52,31 @@ pub(crate) async fn provider_embedding(
     azure: &Arc<Composition>,
     regional: Option<&Arc<RegionalRuntime>>,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
-    let provider = Provider::from_deployment(deployment, azure).map_err(embedding_error)?;
+    provider_embedding_with(
+        executor,
+        deployment,
+        request,
+        Runtimes {
+            anthropic: None,
+            regional,
+            self_hosted: None,
+            azure,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn provider_embedding_with(
+    executor: &ChatExecutor,
+    deployment: &ChatDeployment,
+    request: &EmbeddingRequest,
+    runtimes: Runtimes<'_>,
+) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
+    let provider =
+        Provider::from_deployment(deployment, runtimes.azure).map_err(embedding_error)?;
     let mut inputs = Deployment::from_chat(deployment);
-    inputs.regional = regional.cloned();
+    inputs.regional = runtimes.regional.cloned();
+    inputs.self_hosted = runtimes.self_hosted.cloned();
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: inputs.model.clone(),
         request: request.clone(),

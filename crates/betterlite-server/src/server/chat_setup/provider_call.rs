@@ -16,6 +16,7 @@ use betterlite_provider::operation::{
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use http::HeaderMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,6 +27,7 @@ use thiserror::Error;
 pub(crate) struct Runtimes<'runtime> {
     pub(crate) anthropic: Option<&'runtime Arc<AnthropicRuntime>>,
     pub(crate) regional: Option<&'runtime Arc<RegionalRuntime>>,
+    pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
 }
 
@@ -86,6 +88,7 @@ async fn provider_chat(
     let mut inputs = Deployment::from_chat(deployment);
     inputs.anthropic = runtimes.anthropic.cloned();
     inputs.regional = runtimes.regional.cloned();
+    inputs.self_hosted = runtimes.self_hosted.cloned();
     let operation = OperationRequest::Chat(Box::new(ChatOperation {
         model: inputs.model.clone(),
         request: request.clone(),

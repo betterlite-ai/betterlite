@@ -30,6 +30,7 @@ use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
@@ -56,6 +57,7 @@ pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
     pub(crate) anthropic: Option<&'runtime Arc<AnthropicRuntime>>,
     pub(crate) regional: Option<&'runtime Arc<RegionalRuntime>>,
+    pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
 }
 
@@ -71,6 +73,7 @@ pub(crate) async fn provider_stream(
     let mut inputs = Deployment::from_chat(deployment);
     inputs.anthropic = route.anthropic.cloned();
     inputs.regional = route.regional.cloned();
+    inputs.self_hosted = route.self_hosted.cloned();
     let operation = OperationRequest::Stream(Box::new(ChatOperation {
         model: inputs.model.clone(),
         request: request.clone(),
@@ -213,6 +216,7 @@ pub(super) async fn streamed(
             usage: StreamUsage::Text,
             anthropic: None,
             regional: None,
+            self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
             azure: &calls.state.azure_runtime.composition,
         },
     )
