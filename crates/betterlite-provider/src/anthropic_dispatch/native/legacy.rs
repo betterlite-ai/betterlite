@@ -206,6 +206,7 @@ impl<Client> TryFrom<&CompletionCall<ClientHandle<Client>, Engine>> for ChatResp
             usage: ChatUsage::default(),
             system_fingerprint: call.model_response.system_fingerprint.clone(),
             service_tier: None,
+            extra: IndexMap::new(),
         })
     }
 }

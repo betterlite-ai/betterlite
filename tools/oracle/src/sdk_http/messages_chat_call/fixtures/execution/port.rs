@@ -91,6 +91,7 @@ impl Port<'_> {
                 SdkHttpError::Invalid(String::from("the provider refused the completion"))
             }
             other @ (ChatError::UnknownModel { .. }
+            | ChatError::UnknownProvider { .. }
             | ChatError::Request { .. }
             | ChatError::Streaming
             | ChatError::UnsupportedProvider { .. }

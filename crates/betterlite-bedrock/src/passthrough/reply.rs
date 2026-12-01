@@ -61,6 +61,7 @@ pub(super) fn chat_seed() -> ChatResponse {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 // ModelResponse() as the pass-through transforms receive it: one default choice and no usage.

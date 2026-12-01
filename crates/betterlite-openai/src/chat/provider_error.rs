@@ -25,7 +25,7 @@ impl ChatError {
     #[must_use]
     pub fn failure(&self, redactor: &Redactor) -> ProviderFailure {
         let status = match self {
-            Self::UnknownModel { .. } | Self::Request { .. } => 400,
+            Self::UnknownModel { .. } | Self::UnknownProvider { .. } | Self::Request { .. } => 400,
             Self::UnsupportedProvider { .. } | Self::Streaming => 501,
             Self::MissingApiKey => 401,
             Self::Timeout { .. } => 408,
