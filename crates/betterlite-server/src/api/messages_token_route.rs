@@ -10,9 +10,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::post;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::claude_gateway_policy::{
-    ClaudeGatewayPolicyInput, ensure_gateway_enabled,
-};
+use betterlite_core::api::claude_gateway_policy::ClaudeGatewayPolicyInput;
 
 use crate::state::ServerState;
 
@@ -50,10 +48,4 @@ pub(crate) fn mount(server: &Arc<ServerState>) -> Router {
         // B1087's ApiLimits owns the JSON limit; axum's 2 MB extractor default would answer first
         .layer(DefaultBodyLimit::disable())
         .with_state(state)
-}
-
-// LiteLLM registers the gateway alias with its enable guard, which answers before any auth dependency runs
-pub(crate) fn gateway_enabled(state: &ServerState) -> bool {
-    let policy = ClaudeGatewayPolicyInput::from(&state.config.sections.claude_gateway_policy);
-    ensure_gateway_enabled(&policy).is_ok()
 }
