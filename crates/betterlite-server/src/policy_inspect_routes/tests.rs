@@ -22,6 +22,7 @@ use betterlite_policy::validation::PolicyValidator;
 use betterlite_policy::validation::lookup::{AliasDatabase, GuardrailRegistry, NoRouter};
 use betterlite_policy::validation::types::{PolicyValidationErrorType, PolicyValidationResponse};
 use betterlite_policy::values::{Policy, PolicyAttachment, PolicyGuardrails};
+use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 use tracing::field::{Field, Visit};
@@ -394,16 +395,17 @@ async fn validate_answers_422_for_an_extra_field() {
     assert!(issues[0].msg.contains("unknown field `extra`"));
 }
 
+#[rstest]
+#[case::blank("")]
+#[case::null("null")]
 #[tokio::test]
-async fn validate_answers_422_for_blank_and_null_bodies() {
+async fn validate_answers_422_for_blank_and_null_bodies(#[case] text: &str) {
     let application = routes(state(registry(Vec::new()), AttachmentRegistry::default()));
-    for text in ["", "null"] {
-        let (status, body) = send(&application, post("/policy/validate", text)).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        let issues = detail_issues(&body);
-        assert_eq!(issues[0].kind, "missing");
-        assert_eq!(issues[0].loc, [LocValue::Field("body".to_owned())]);
-    }
+    let (status, body) = send(&application, post("/policy/validate", text)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let issues = detail_issues(&body);
+    assert_eq!(issues[0].kind, "missing");
+    assert_eq!(issues[0].loc, [LocValue::Field("body".to_owned())]);
 }
 
 #[tokio::test]
@@ -854,15 +856,16 @@ fn decode_match_context_rejects_unknown_fields_and_wrong_types() {
     assert_eq!(context.tags, Some(texts(&["a", "b"])));
 }
 
-#[test]
-fn decode_decoders_treat_blank_and_null_bodies_as_missing() {
-    let bodies: [&[u8]; 3] = [b"", b"  ", b"null"];
-    for bytes in bodies {
-        let validate_error = decode_validate_request(bytes).unwrap_err();
-        assert_eq!(validate_error.to_string(), "Field required");
-        let resolve_error = decode_resolve_request(bytes).unwrap_err();
-        assert_eq!(resolve_error.to_string(), "Field required");
-        let context_error = decode_match_context(bytes).unwrap_err();
-        assert_eq!(context_error.to_string(), "Field required");
-    }
+#[rstest]
+#[case::empty("")]
+#[case::blank("  ")]
+#[case::null("null")]
+fn decode_decoders_treat_blank_and_null_bodies_as_missing(#[case] text: &str) {
+    let bytes = text.as_bytes();
+    let validate_error = decode_validate_request(bytes).unwrap_err();
+    assert_eq!(validate_error.to_string(), "Field required");
+    let resolve_error = decode_resolve_request(bytes).unwrap_err();
+    assert_eq!(resolve_error.to_string(), "Field required");
+    let context_error = decode_match_context(bytes).unwrap_err();
+    assert_eq!(context_error.to_string(), "Field required");
 }
