@@ -142,25 +142,20 @@ where
     Ok(job)
 }
 
-async fn sdk_job<K>(flow: &mut Flow<'_, K>, selector: &str) -> Result<TuningJob, Failure>
+async fn sdk_job<K>(flow: &mut Flow<'_, K>, provider: &str) -> Result<TuningJob, Failure>
 where
     K: PreCallKey,
 {
     providers::overlay(
         flow.state.providers.as_ref(),
-        Some(selector),
+        Some(provider),
         &mut flow.data,
     )
     .map_err(Failure::Refused)?;
     let call = retrieve_call(&flow.data).map_err(Failure::Refused)?;
-    let Some(job) = flow
-        .state
-        .sdk
-        .retrieve(&call)
-        .await
-        .map_err(Failure::Refused)?
-    else {
-        return Err(Failure::Refused(invalid_request()));
-    };
-    Ok(job)
+    match flow.state.sdk.retrieve(&call).await {
+        Ok(Some(job)) => Ok(job),
+        Ok(None) => Err(Failure::Refused(invalid_request())),
+        Err(error) => Err(Failure::Refused(error)),
+    }
 }

@@ -25,8 +25,7 @@ async fn tuning_route_hooks_and_errors() {
     assert_success_status_reads_the_hook_data().await;
     assert_hook_failure_uses_the_failure_hook().await;
     assert_sdk_failure_keeps_its_status().await;
-    assert_pre_call_http_failure_is_reported().await;
-    assert_pre_call_proxy_failure_is_reported().await;
+    assert_pre_call_failures_are_reported().await;
     assert_list_never_calls_success().await;
     assert_routes_require_a_key().await;
     assert_success_is_json_with_region_header().await;
@@ -128,57 +127,59 @@ async fn assert_sdk_failure_keeps_its_status() {
     );
 }
 
-async fn assert_pre_call_http_failure_is_reported() {
-    let sdk = Arc::new(Sdk::replying(job("ft_a")));
-    let hooks = Arc::new(Hooks::default());
-    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Http {
+async fn assert_pre_call_failures_are_reported() {
+    let http = PreCallFailure::Http {
         status: 429,
         detail: JsonValue::String(String::from("slow down")),
-    }));
-    let setup = Setup::new(Arc::clone(&sdk))
-        .with_pre_call(pre_call)
-        .with_hooks(Arc::clone(&hooks))
-        .with_config(OPENAI_CONFIG);
-    let reply = call(&state(setup), "POST", V1_JOBS_PATH, CREATE).await;
-    assert_envelope(
-        &reply,
+    };
+    assert_pre_call_failure(
+        http,
         StatusCode::TOO_MANY_REQUESTS,
         "internal_server_error",
         "429",
-    );
-    assert_eq!(text(&reply.body, "/error/message"), "slow down");
-    assert!(sdk.create_calls().is_empty());
-    assert!(hooks.successes().is_empty());
-    assert_eq!(hooks.failures().len(), 1);
-}
-
-async fn assert_pre_call_proxy_failure_is_reported() {
+        "slow down",
+    )
+    .await;
     let proxy = PreCallFailure::Proxy(ProxyFailure {
         message: String::from("the pre-call refused"),
         error_type: String::from("invalid_request_error"),
         param: Some(String::from("None")),
         code: 400,
     });
-    let proxy_hooks = Arc::new(Hooks::default());
-    let proxy_setup = Setup::new(Arc::new(Sdk::replying(job("ft_a"))))
-        .with_pre_call(Arc::new(PreCallFake::failing(proxy)))
-        .with_hooks(Arc::clone(&proxy_hooks))
-        .with_config(OPENAI_CONFIG);
-    let proxy_reply = call(&state(proxy_setup), "POST", V1_JOBS_PATH, CREATE).await;
-    assert_envelope(
-        &proxy_reply,
+    let proxy_hooks = assert_pre_call_failure(
+        proxy,
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
         "400",
-    );
-    assert_eq!(
-        text(&proxy_reply.body, "/error/message"),
-        "the pre-call refused"
-    );
+        "the pre-call refused",
+    )
+    .await;
     assert_eq!(
         proxy_hooks.failures()[0].error,
         "proxy the pre-call refused invalid_request_error null 400"
     );
+}
+
+async fn assert_pre_call_failure(
+    failure: PreCallFailure,
+    status: StatusCode,
+    kind: &str,
+    code: &str,
+    message: &str,
+) -> Arc<Hooks> {
+    let sdk = Arc::new(Sdk::replying(job("ft_a")));
+    let hooks = Arc::new(Hooks::default());
+    let setup = Setup::new(Arc::clone(&sdk))
+        .with_pre_call(Arc::new(PreCallFake::failing(failure)))
+        .with_hooks(Arc::clone(&hooks))
+        .with_config(OPENAI_CONFIG);
+    let reply = call(&state(setup), "POST", V1_JOBS_PATH, CREATE).await;
+    assert_envelope(&reply, status, kind, code);
+    assert_eq!(text(&reply.body, "/error/message"), message);
+    assert!(sdk.create_calls().is_empty());
+    assert!(hooks.successes().is_empty());
+    assert_eq!(hooks.failures().len(), 1);
+    hooks
 }
 
 async fn assert_list_never_calls_success() {
