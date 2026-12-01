@@ -138,23 +138,30 @@ fn summary_is_empty_when_the_policy_registry_is_uninitialized() {
 #[test]
 fn summary_counts_and_describes_policies_and_attachments() {
     let mut described = policy(&["beta"]);
+    described.inherit = Some("other".to_owned());
     described.description = Some("base".to_owned());
+    described.guardrails.remove = Some(texts(&["legacy"]));
     described.condition = Some(PolicyCondition {
         model: Some(ModelPatterns::Many(texts(&["gpt-4", "gpt-4o"]))),
     });
     let policies = policy_map(vec![("base", described), ("other", policy(&[]))]);
     let mut scoped = attachment("base");
+    scoped.scope = Some("*".to_owned());
     scoped.teams = Some(texts(&["team-a"]));
+    scoped.keys = Some(texts(&["key-a"]));
+    scoped.models = Some(texts(&["gpt-4"]));
     let attachments = attachment_registry(vec![scoped, attachment("other")]);
     let summary = get_policies_summary(&registry(policies), &attachments);
     assert!(summary.initialized);
     assert_eq!(summary.policy_count, 2);
     assert_eq!(summary.attachment_count, 2);
     let base = &summary.policies["base"];
+    assert_eq!(base.inherit.as_deref(), Some("other"));
     assert_eq!(base.description.as_deref(), Some("base"));
     assert_eq!(base.guardrails_add, ["beta"]);
-    assert!(base.guardrails_remove.is_empty());
+    assert_eq!(base.guardrails_remove, ["legacy"]);
     assert_eq!(base.resolved_guardrails, ["beta"]);
+    assert_eq!(base.inheritance_chain, ["other", "base"]);
     assert_eq!(
         base.condition,
         Some(JsonObject::from([(
@@ -166,7 +173,10 @@ fn summary_counts_and_describes_policies_and_attachments() {
         )]))
     );
     assert_eq!(summary.attachments[0].policy, "base");
+    assert_eq!(summary.attachments[0].scope.as_deref(), Some("*"));
     assert_eq!(summary.attachments[0].teams, Some(texts(&["team-a"])));
+    assert_eq!(summary.attachments[0].keys, Some(texts(&["key-a"])));
+    assert_eq!(summary.attachments[0].models, Some(texts(&["gpt-4"])));
     assert_eq!(summary.attachments[1].scope, None);
 }
 

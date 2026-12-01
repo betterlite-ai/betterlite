@@ -312,20 +312,39 @@ fn print_treats_non_object_guardrails_and_condition_as_empty() {
 }
 
 #[test]
+fn print_treats_empty_inherit_and_description_as_unset() {
+    let text = render(r#"{"plain":{"inherit":"","description":""}}"#, None);
+    assert!(!text.contains("inherits:"));
+    assert!(!text.contains("description:"));
+}
+
+#[test]
+fn print_skips_empty_guardrail_and_condition_lists() {
+    let text = render(
+        r#"{"empty":{"guardrails":{"add":[],"remove":[]},"condition":{"model":[]}}}"#,
+        None,
+    );
+    assert!(!text.contains("guardrails.add"));
+    assert!(!text.contains("guardrails.remove"));
+    assert!(!text.contains("condition.model"));
+}
+
+#[test]
 fn print_writes_each_attachment_scope_part() {
     let attachments = attachment_values(
-        r#"[{"policy":"global","scope":"*","teams":["team-a"],"keys":["key-a","key-b"],"models":["gpt-4"]},{"policy":"team-only","teams":["team-a","team-b"]},{"teams":["team-c"]},{"policy":"everything"}]"#,
+        r#"[{"policy":"global","scope":"*","teams":["team-a"],"keys":["key-a","key-b"],"models":["gpt-4"]},{"policy":"team-only","teams":["team-a","team-b"]},{"teams":["team-c"]},{"policy":"everything"},{"policy":"empty","teams":[],"keys":[],"models":[]}]"#,
     );
     let text = render("{}", Some(&attachments));
     assert_eq!(
         text,
         concat!(
             "\x1b[92m\nLiteLLM Policy Engine: Loaded 0 policies\x1b[0m\n\n",
-            "\n\x1b[93mPolicy Attachments: 4 attachment(s)\x1b[0m\n",
+            "\n\x1b[93mPolicy Attachments: 5 attachment(s)\x1b[0m\n",
             "  - global -> scope=* (global), teams=['team-a'], keys=['key-a', 'key-b'], models=['gpt-4']\n",
             "  - team-only -> teams=['team-a', 'team-b']\n",
             "  - unknown -> teams=['team-c']\n",
             "  - everything -> all\n",
+            "  - empty -> all\n",
             "\n"
         )
     );
