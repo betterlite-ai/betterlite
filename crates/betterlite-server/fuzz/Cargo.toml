@@ -647,3 +647,17 @@ path = "fuzz_targets/fine_tuning_create.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "inspect_request"
+path = "fuzz_targets/inspect_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_crud_request"
+path = "fuzz_targets/policy_crud_request.rs"
+test = false
+doc = false
+bench = false

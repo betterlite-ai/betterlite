@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_with::skip_serializing_none;
@@ -19,6 +20,9 @@ pub struct ChatResponse {
     pub usage: ChatUsage,
     pub system_fingerprint: Option<String>,
     pub service_tier: Option<String>,
+    // the top-level ModelResponse keys setattr adds, such as a Cohere reply's citations
+    #[serde(flatten, default, skip_deserializing)]
+    pub extra: IndexMap<String, Value>,
 }
 
 // logprobs pass through as the provider sent them, and provider_specific_fields stays empty for OpenAI

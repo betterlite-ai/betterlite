@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use betterlite_openai::chat::response::{
@@ -135,9 +136,10 @@ pub(crate) fn choice(
                 id: (*id).to_owned(),
                 kind: String::from("function"),
                 function: OpenAiChatFunctionCall {
-                    name: (*name).to_owned(),
+                    name: Some((*name).to_owned()),
                     arguments: (*arguments).to_owned(),
                 },
+                passthrough: IndexMap::new(),
             })
             .collect()
     });
@@ -168,5 +170,6 @@ pub(crate) fn response(model: &str, choices: Vec<ChatChoice>) -> ChatResponse {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }

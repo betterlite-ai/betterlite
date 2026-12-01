@@ -92,6 +92,7 @@ fn chat_parts(failure: &ChatFailure) -> (Option<u16>, String) {
                 ChatError::Timeout => Some(408),
                 ChatError::MissingApiKey => Some(401),
                 ChatError::UnknownModel { .. }
+                | ChatError::UnknownProvider { .. }
                 | ChatError::Request { .. }
                 | ChatError::Streaming
                 | ChatError::UnsupportedProvider { .. } => Some(400),

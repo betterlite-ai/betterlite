@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use betterlite_context::provider_message_primitives::CHAT_COMPLETION_ID_PREFIX;
@@ -82,6 +83,7 @@ pub fn transform_response(
         usage: chat_usage(&reply.usage.unwrap_or_default()),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     })
 }
 
@@ -136,9 +138,10 @@ fn convert_function_call(
         id: generated_id(ids, TOOL_CALL_ID_PREFIX, TOOL_CALL_ID_CHARS),
         kind: String::from("function"),
         function: FunctionCall {
-            name: name.to_owned(),
+            name: Some(name.to_owned()),
             arguments,
         },
+        passthrough: IndexMap::new(),
     };
     (
         Some(vec![tool_call]),

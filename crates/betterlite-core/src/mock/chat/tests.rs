@@ -359,7 +359,7 @@ fn tool_calls_fill_litellm_defaults() {
         .as_ref()
         .expect("tool calls");
     assert_eq!(attached[0].kind, "function");
-    assert_eq!(attached[0].function.name, "lookup");
+    assert_eq!(attached[0].function.name.as_deref(), Some("lookup"));
     assert_eq!(attached[0].function.arguments, r#"{"a":1}"#);
     uuid::Uuid::parse_str(&attached[0].id).expect("generated id");
 }

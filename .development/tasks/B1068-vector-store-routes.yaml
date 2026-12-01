@@ -16,8 +16,6 @@ description: >-
   lines, 575 total. Reuse B1100's decode_request_body and corpus for update bytes.
 scope:
   paths:
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/api/vector_store_routes.rs
   - crates/betterlite-server/src/api/vector_store_routes/**
   - crates/betterlite-server/fuzz/corpus/request_body/vector-store-routes-*
