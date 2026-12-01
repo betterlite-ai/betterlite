@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::time::Duration;
 
 use betterlite_config::sections::compatible_embedding_settings::{
@@ -89,17 +88,6 @@ impl SharedEmbedding<'_> {
             mode: self.mode,
         }
     }
-}
-
-// main.py's shared arm: the pre-call log runs with the env, the send leaves it alone, and the post-call log sees the answer
-pub fn shared_embedding<'source>(
-    embedding: &'source SharedEmbedding<'_>,
-    client: &'source ProxiedClient,
-    state: &'source mut LoggingState,
-    env: &'source PrePostEnv<'_>,
-) -> impl Future<Output = Result<EmbeddingResponse, EmbeddingError>> + Send + 'source {
-    let call = embedding.handler_call();
-    send_shared(call, client, state, env)
 }
 
 // The ready call's own pre-call log, send and post-call log, which the self-hosted shared arm sends after its dispatch.
