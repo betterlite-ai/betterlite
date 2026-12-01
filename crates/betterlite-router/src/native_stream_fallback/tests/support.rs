@@ -382,9 +382,16 @@ pub(crate) struct Outcome {
     pub(crate) closes: Vec<String>,
 }
 
+// No scenario yields this many frames; a scripted fake that ignores its steps never ends its stream.
+const MAX_FRAMES: usize = 10_000;
+
 pub(crate) async fn drain(mut service: NativeStreamFallback) -> Outcome {
     let mut frames = Vec::new();
     let error = loop {
+        assert!(
+            frames.len() < MAX_FRAMES,
+            "the stream did not end within {MAX_FRAMES} frames"
+        );
         match service.next().await {
             Ok(Some(frame)) => frames.push(frame),
             Ok(None) => break None,
