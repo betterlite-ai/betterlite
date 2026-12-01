@@ -4,6 +4,7 @@ use secrecy::SecretString;
 
 use self::AuthBackend::MasterKey;
 pub(crate) use self::stage_dispatch::dispatch;
+use crate::auth::auth_admission::rule::AuthAdmissionStageInput;
 use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
 use crate::auth::auth_end_users::EndUserStageInput;
 use crate::auth::auth_key_budgets::KeyBudgetStageInput;
@@ -20,6 +21,7 @@ use crate::auth::auth_resource_grants::ResourceGrantStageInput;
 use crate::auth::auth_route_policy::RoutePolicyStageInput;
 use crate::auth::auth_tag_budgets::TagBudgetStageInput;
 use crate::auth::auth_tenant_budgets::TenantBudgetStageInput;
+use crate::auth::central_auth_checks::rule::CentralAuthChecksStageInput;
 use crate::auth::end_user_identity::EndUserIdentityStageInput;
 use crate::auth::entity_model_access::EntityModelStageInput;
 pub(crate) use crate::auth::failures::StageFailure;
@@ -71,6 +73,8 @@ pub enum AuthBackend {
     ModelGrantIntersection,
     AuthContextSources,
     AuthCommonChecks,
+    AuthAdmission,
+    CentralAuthChecks,
     KeyContext,
 }
 
@@ -108,6 +112,8 @@ pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::AuthRoutePolicy,
     AuthBackend::AuthModelBudgets,
     AuthBackend::AuthCommonChecks,
+    AuthBackend::AuthAdmission,
+    AuthBackend::CentralAuthChecks,
     AuthBackend::KeyContext,
 ];
 
@@ -146,6 +152,8 @@ pub enum StageInput {
     ModelGrantIntersection(Box<GrantStageInput>),
     AuthContextSources(Box<RequestModelStageInput>),
     AuthCommonChecks(Box<CommonChecksStageInput>),
+    AuthAdmission(Box<AuthAdmissionStageInput>),
+    CentralAuthChecks(Box<CentralAuthChecksStageInput>),
     KeyContext(Box<KeyContextStageInput>),
 }
 

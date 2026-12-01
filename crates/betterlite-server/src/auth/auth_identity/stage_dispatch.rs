@@ -52,7 +52,8 @@ impl StageInput {
             | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthContextSources(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
             | Self::AuthOrgLookup(_) | Self::AuthEndUserIdentity(_) | Self::AuthEndUsers(_) | Self::AuthPolicySupport(_)
-            | Self::ModelGrantIntersection(_) | Self::AuthCommonChecks(_) | Self::KeyContext(_)) => Ok(other),
+            | Self::ModelGrantIntersection(_) | Self::AuthCommonChecks(_) | Self::AuthAdmission(_) | Self::CentralAuthChecks(_)
+            | Self::KeyContext(_)) => Ok(other),
         }
     }
 
@@ -101,6 +102,8 @@ impl StageInput {
             Self::ModelGrantIntersection(_) => AuthBackend::ModelGrantIntersection,
             Self::AuthContextSources(_) => AuthBackend::AuthContextSources,
             Self::AuthCommonChecks(_) => AuthBackend::AuthCommonChecks,
+            Self::AuthAdmission(_) => AuthBackend::AuthAdmission,
+            Self::CentralAuthChecks(_) => AuthBackend::CentralAuthChecks,
             Self::KeyContext(_) => AuthBackend::KeyContext,
         }
     }
@@ -155,6 +158,8 @@ pub(crate) fn dispatch(
         | StageInput::AuthEndUsers(_)
         | StageInput::ModelGrantIntersection(_)
         | StageInput::AuthCommonChecks(_)
+        | StageInput::AuthAdmission(_)
+        | StageInput::CentralAuthChecks(_)
         | StageInput::KeyContext(_)) => carried.carried_context(),
     }
 }

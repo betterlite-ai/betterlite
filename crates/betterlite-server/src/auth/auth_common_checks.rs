@@ -178,7 +178,7 @@ fn settings_for(state: Option<&Arc<ServerState>>) -> (CommonSettings, PricingSet
 }
 
 // LiteLLM reads the parsed JSON or form body the auth chain already buffered
-fn request_body(request: &Request<Body>, body: Option<&Bytes>) -> JsonObject {
+pub(crate) fn request_body(request: &Request<Body>, body: Option<&Bytes>) -> JsonObject {
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)

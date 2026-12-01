@@ -44,8 +44,12 @@ pub(crate) enum StageFailure {
     AuthContextSources(Box<ProxyException>),
     OauthTokens(Box<ProxyException>),
     AuthCommonChecks(Box<ProxyException>),
+    AuthAdmission(Box<ProxyException>),
+    CentralAuthChecks(Box<ProxyException>),
     KeyContext(Box<ProxyException>),
     BudgetAdmissionHandoff(Box<ProxyException>),
+    // the failure was already handled, or it was never one the client may see
+    Unhandled,
 }
 
 impl From<AuthenticationFailure> for StageFailure {
@@ -94,9 +98,17 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::AuthContextSources(exception)
         | StageFailure::EndUserIdentity(exception)
         | StageFailure::AuthCommonChecks(exception)
+        | StageFailure::AuthAdmission(exception)
+        | StageFailure::CentralAuthChecks(exception)
         | StageFailure::KeyContext(exception)
         | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
+        StageFailure::Unhandled => internal_failure_response(),
     }
+}
+
+// a failure the client sees as an unhandled exception, and the one a raising callback leaves behind
+pub(crate) fn internal_failure_response() -> Response {
+    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }
 
 // the request model stages share one failure: the caller is known but the request names no model
