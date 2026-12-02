@@ -300,6 +300,11 @@ impl FakeRouting {
             None => Ok(()),
         }
     }
+
+    fn record_async_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
+        lock(&self.checks).push(deployment.model_name.clone());
+        self.async_check_result()
+    }
 }
 
 #[async_trait]
@@ -327,11 +332,9 @@ impl Routing for FakeRouting {
     async fn check(
         &self,
         deployment: &Deployment,
-        request: &RequestMap,
+        _request: &RequestMap,
     ) -> Result<(), RouterError> {
-        black_box(request);
-        lock(&self.checks).push(deployment.model_name.clone());
-        self.async_check_result()
+        self.record_async_check(deployment)
     }
 
     async fn check_sync(
