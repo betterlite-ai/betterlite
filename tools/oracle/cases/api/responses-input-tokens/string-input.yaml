@@ -1,0 +1,29 @@
+kind: helper
+name: string-input
+call:
+  b939:
+    calls:
+      # a non-empty string becomes one user message, counted with call_endpoint=true
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /responses/input_tokens
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /openai/v1/responses/input_tokens
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+env: {}
+compare: {ignore: []}
