@@ -1,0 +1,37 @@
+task: B10246
+deviations:
+  - what: >-
+      A Claude model on bedrock_mantle, vertex_ai, azure_ai or github_copilot answers a 500 whose message names the
+      anthropic_messages_<provider> entry; LiteLLM serves those four with their own native messages configs.
+    why: >-
+      The task files these arms under Unbuilt until their ports land; the entries are the ones the selector names, and
+      every non-Claude model on the same providers still falls through to the chat bridge as LiteLLM does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L8949-L8997
+  - what: >-
+      A JSON provider whose registry entry lists /v1/messages answers the not-built 500; LiteLLM builds a
+      JSONProviderAnthropicMessagesConfig for it and sends the call.
+    why: >-
+      B1440 owns the JSON messages port; this task only selects the provider and names it in the failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9003-L9009
+  - what: >-
+      A deployment that opts into /v1/messages pass-through through model_info.supported_endpoints answers the
+      not-built 500 through this route's native port; LiteLLM sends it through OpenAILikeAnthropicMessagesConfig.
+    why: >-
+      B1134 already classifies such a deployment as OpenAiLike; no port for it exists yet, and the task builds the
+      Anthropic, host and unbuilt arms only.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L571-L580
+  - what: >-
+      An openai or azure deployment without use_chat_completions_url_for_anthropic_messages true answers the not-built
+      500 anthropic_messages_responses; LiteLLM routes those models to its Responses API handler and serves them.
+    why: >-
+      B1134 reports the Responses outcome until its bridge lands; this task renders that outcome as the dispatch
+      boundary's not-built failure and the task text asks for exactly that.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L582-L611
+  - what: >-
+      A request whose tools the MCP expansion claims answers the not-built 500 anthropic_messages_mcp, and until that
+      expansion exists such tools go to the deployment as ordinary tools; LiteLLM sends them to its MCP gateway.
+    why: >-
+      The task sets the MCP seam false until B988 supplies the expansion; the route still renders the outcome it would
+      then receive, as the task text asks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L539-L563
+kept_bugs: []

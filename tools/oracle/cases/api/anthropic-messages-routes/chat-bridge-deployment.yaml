@@ -1,0 +1,47 @@
+name: anthropic-messages-chat-bridge-deployment
+config: |
+  general_settings:
+    master_key: sk-route-test
+  litellm_settings:
+    use_chat_completions_url_for_anthropic_messages: true
+  model_list:
+    - model_name: messages-test
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-bridge-test
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+request:
+  method: POST
+  path: /v1/messages
+  headers:
+    content-type: application/json
+    x-api-key: sk-route-test
+    anthropic-version: "2023-06-01"
+  body:
+    model: messages-test
+    max_tokens: 16
+    messages:
+      - role: user
+        content: hello
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: []
+  ignore: []
