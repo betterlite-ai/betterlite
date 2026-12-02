@@ -44,10 +44,10 @@ impl MessagesSettings {
                 .error_body_call_id
                 .include_call_id_in_error_body,
             gateway: ClaudeGatewayPolicyInput::from(&config.sections.claude_gateway_policy),
-            // ast-grep-ignore: no-long-names - mirrors LiteLLM's configuration key
             keepalive: config
                 .sections
                 .assistant_keepalive
+                // ast-grep-ignore: no-long-names - mirrors LiteLLM's configuration key
                 .sse_keepalive_ping_interval_seconds
                 .clone(),
             detailed_timing: config.sections.detailed_timing.clone(),
