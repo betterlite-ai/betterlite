@@ -150,7 +150,7 @@ where
 }
 
 // is_claude_code_user_agent or is_codex_user_agent; the codex check in identity.rs is private to that module
-fn is_agentic_cli(user_agent: &str) -> bool {
+pub(super) fn is_agentic_cli(user_agent: &str) -> bool {
     user_agent.starts_with(CLAUDE_CLI_PREFIX)
         || user_agent.starts_with(CLAUDE_CODE_PREFIX)
         || (user_agent

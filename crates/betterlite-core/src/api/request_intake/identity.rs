@@ -8,6 +8,7 @@ use super::controls::find_header;
 use super::input::RequestFacts;
 use super::metadata_flow::write_slot;
 use super::settings::IntakeSettings;
+use crate::api::request_setup_options::is_agentic_cli;
 
 const REQUESTER_IP_KEY: &str = "requester_ip_address";
 const USER_AGENT_KEY: &str = "user_agent";
@@ -17,11 +18,6 @@ const CALLER_TAGS_KEY: &str = "caller_tags";
 const METADATA_FIELD: &str = "metadata";
 const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 const USER_AGENT_HEADER: &str = "user-agent";
-const CLAUDE_CODE_PREFIXES: [&str; 2] = [
-    betterlite_anthropic::feature_flags::billing::CLAUDE_CLI_PREFIX,
-    betterlite_anthropic::feature_flags::billing::CLAUDE_CODE_PREFIX,
-];
-const CODEX_PREFIX: &str = "codex";
 
 pub(super) fn apply_identity(
     data: &mut RequestData,
@@ -38,7 +34,7 @@ pub(super) fn apply_identity(
         .unwrap_or_default()
         .to_owned();
     write_slot(data, slot, USER_AGENT_KEY, Json::Text(user_agent.clone()));
-    if agentic_cli(&user_agent)
+    if is_agentic_cli(&user_agent)
         && !data.contains_key(DROP_PARAMS_KEY)
         && !settings.drop_params_configured.0
     {
@@ -92,19 +88,4 @@ fn caller_body_tags(data: &RequestData, slot: MetadataField) -> Option<Vec<Json>
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
         | None => None,
     }
-}
-
-// is_claude_code_user_agent or is_codex_user_agent; B1109 keeps its copy private to its module
-fn agentic_cli(user_agent: &str) -> bool {
-    CLAUDE_CODE_PREFIXES
-        .iter()
-        .any(|prefix| user_agent.starts_with(prefix))
-        || is_codex_user_agent(user_agent)
-}
-
-fn is_codex_user_agent(user_agent: &str) -> bool {
-    let mut characters = user_agent.chars();
-    let prefix: String = characters.by_ref().take(CODEX_PREFIX.len()).collect();
-    prefix.eq_ignore_ascii_case(CODEX_PREFIX)
-        && matches!(characters.next(), Some('-' | '_' | ' ' | '/'))
 }
