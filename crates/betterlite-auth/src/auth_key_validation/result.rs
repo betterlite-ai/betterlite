@@ -5,6 +5,7 @@ use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
+use secrecy::SecretString;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_model_budgets::end_user::EndUserParams;
@@ -36,37 +37,12 @@ pub(super) fn assemble_result(
     input: ResultInput,
     request_data: JsonObject,
 ) -> Result<ResultOutput, AuthFailure> {
-    let Some(token) = input.token else {
-        return Err(errors::other(
-            "Invalid proxy server token passed".to_owned(),
-        ));
-    };
-    let Some(internal_token) = token.view.token.token.clone() else {
-        return Err(AuthFailure::Http {
-            detail: "Invalid API key, no token associated".to_owned(),
-            param: None,
-            status_code: 401,
-            invalid_virtual_key: false,
-        });
-    };
-    let mut fields = token_fields(&token)?;
-    fields.remove("token");
-    if let Some(percentage) = token.extra.budget_throttle_pct {
-        fields.insert("budget_throttle_pct".to_owned(), decimal_json(percentage)?);
-    }
-    if input.end_user_object.is_some() {
-        fields.extend(end_user_fields(&input.end_user_params)?);
-        if let Some(permission) = input
-            .end_user_object
-            .as_ref()
-            .and_then(|row| row.object_permission.as_ref())
-        {
-            fields.insert(
-                "end_user_object_permission".to_owned(),
-                json_of(permission)?,
-            );
-        }
-    }
+    let (token, internal_token) = resolved_token(input.token)?;
+    let fields = result_fields(
+        &token,
+        input.end_user_object.as_ref(),
+        &input.end_user_params,
+    )?;
     let mut key = assemble(
         AssembleInput {
             user: input.user.as_ref(),
@@ -87,6 +63,49 @@ pub(super) fn assemble_result(
         token: key,
         request_data,
     })
+}
+
+// both guards of the source: no token at all is a plain Exception, and a token without its own key is a 401
+fn resolved_token(
+    token: Option<UserAPIKeyAuth>,
+) -> Result<(UserAPIKeyAuth, SecretString), AuthFailure> {
+    let Some(token) = token else {
+        return Err(errors::other(
+            "Invalid proxy server token passed".to_owned(),
+        ));
+    };
+    let Some(internal_token) = token.view.token.token.clone() else {
+        return Err(AuthFailure::Http {
+            detail: "Invalid API key, no token associated".to_owned(),
+            param: None,
+            status_code: 401,
+            invalid_virtual_key: false,
+        });
+    };
+    Ok((token, internal_token))
+}
+
+// the dict the result object is built from: the token's nonnull fields, the request's throttle, and the end-user overlay
+fn result_fields(
+    token: &UserAPIKeyAuth,
+    end_user_object: Option<&LiteLLMEndUserTable>,
+    end_user_params: &EndUserParams,
+) -> Result<BTreeMap<String, JsonData>, AuthFailure> {
+    let mut fields = token_fields(token)?;
+    fields.remove("token");
+    if let Some(percentage) = token.extra.budget_throttle_pct {
+        fields.insert("budget_throttle_pct".to_owned(), decimal_json(percentage)?);
+    }
+    if end_user_object.is_some() {
+        fields.extend(end_user_fields(end_user_params)?);
+        if let Some(permission) = end_user_object.and_then(|row| row.object_permission.as_ref()) {
+            fields.insert(
+                "end_user_object_permission".to_owned(),
+                json_of(permission)?,
+            );
+        }
+    }
+    Ok(fields)
 }
 
 // model_dump(exclude_none=True): a null field is absent from the dict the result object is built from

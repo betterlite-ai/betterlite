@@ -6,6 +6,7 @@ use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTab
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+use betterlite_db::user_repository::projection::user_record_to_model;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::model_registration::JsonObject;
@@ -75,7 +76,7 @@ pub(crate) fn payload(text: &str) -> Payload {
 }
 
 pub(crate) fn model(record: &JsonData) -> LiteLLMUserTable {
-    betterlite_db::user_repository::projection::user_record_to_model(Some(record))
+    user_record_to_model(Some(record))
         .expect("the fixture row is a user row")
         .expect("the fixture row is not null")
 }

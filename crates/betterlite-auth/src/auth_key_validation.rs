@@ -11,6 +11,7 @@ pub(crate) mod tests;
 pub mod ports;
 
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
@@ -58,39 +59,36 @@ pub async fn validate_resolved_virtual_key(
         presented: presented_key.as_ref(),
         end_user_id: end_user_params.end_user_id.as_deref(),
     };
-    let resolved = match token {
-        Some(mut valid) => {
-            let user = flow::validate_token(deps, &mut valid, &mut request_data, &stage).await?;
-            result::assemble_result(
-                deps,
-                result::ResultInput {
-                    token: Some(valid),
-                    user,
-                    end_user_params,
-                    end_user_object,
-                    parent_otel_span,
-                    route,
-                    start_time,
-                },
-                request_data,
-            )?
-        }
-        None => result::assemble_result(
-            deps,
-            result::ResultInput {
-                token: None,
-                user: None,
-                end_user_params,
-                end_user_object,
-                parent_otel_span,
-                route,
-                start_time,
-            },
-            request_data,
-        )?,
-    };
+    let (checked, user) = checked_token(deps, token, &mut request_data, &stage).await?;
+    let resolved = result::assemble_result(
+        deps,
+        result::ResultInput {
+            token: checked,
+            user,
+            end_user_params,
+            end_user_object,
+            parent_otel_span,
+            route,
+            start_time,
+        },
+        request_data,
+    )?;
     Ok(ValidationOutcome {
         token: resolved.token,
         request_data: resolved.request_data,
     })
+}
+
+// a present token runs every shared check and keeps its mutations; an absent one reaches the result builder unchanged
+async fn checked_token(
+    deps: &Dependencies<'_>,
+    token: Option<UserAPIKeyAuth>,
+    request_data: &mut JsonObject,
+    stage: &Stage<'_>,
+) -> Result<(Option<UserAPIKeyAuth>, Option<LiteLLMUserTable>), AuthFailure> {
+    let Some(mut valid) = token else {
+        return Ok((None, None));
+    };
+    let user = flow::validate_token(deps, &mut valid, request_data, stage).await?;
+    Ok((Some(valid), user))
 }

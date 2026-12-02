@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_KEY_ALIAS;
@@ -39,11 +41,7 @@ pub(super) fn master_identity(
         request_data,
     } = request;
     let alias = SecretString::from(LITELLM_PROXY_MASTER_KEY_ALIAS.to_owned());
-    let mut fields = end_user_fields(&end_user_params)?;
-    fields.insert(
-        "user_id".to_owned(),
-        JsonData::String(deps.validation.admin_name.to_owned()),
-    );
+    let fields = master_fields(&end_user_params, deps.validation.admin_name)?;
     let mut key = assemble(
         AssembleInput {
             user: None,
@@ -67,4 +65,17 @@ pub(super) fn master_identity(
         token: key,
         request_data,
     })
+}
+
+// the end-user overlay fields plus the proxy admin's user_id, which the source inserts last
+fn master_fields(
+    end_user_params: &EndUserParams,
+    admin_name: &str,
+) -> Result<BTreeMap<String, JsonData>, AuthFailure> {
+    let mut fields = end_user_fields(end_user_params)?;
+    fields.insert(
+        "user_id".to_owned(),
+        JsonData::String(admin_name.to_owned()),
+    );
+    Ok(fields)
 }

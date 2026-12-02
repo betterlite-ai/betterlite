@@ -35,6 +35,45 @@ pub(super) async fn validate_token(
     request_data: &mut JsonObject,
     stage: &Stage<'_>,
 ) -> Result<Option<LiteLLMUserTable>, AuthFailure> {
+    let Prepared {
+        user,
+        model,
+        skip,
+        budgets,
+    } = prepare(deps, token, request_data, stage).await?;
+    if !skip {
+        let mut checks = BudgetCheck {
+            deps,
+            token,
+            user: user.as_ref(),
+            request_data,
+            route: stage.route,
+            model,
+            budgets,
+        };
+        budget_checks(&mut checks).await?;
+    }
+    session::refresh_team(deps, token).await?;
+    session::refresh_project(deps, token).await?;
+    session::schedule_global_alert(deps, token).await?;
+    Ok(user)
+}
+
+// what the budget checks need from the checks that ran before them
+struct Prepared {
+    user: Option<LiteLLMUserTable>,
+    model: Option<RequestedModels>,
+    skip: bool,
+    budgets: KeyBudgets,
+}
+
+// the checks up to and including expiry, whose verdict decides the budget block
+async fn prepare(
+    deps: &Dependencies<'_>,
+    token: &mut UserAPIKeyAuth,
+    request_data: &mut JsonObject,
+    stage: &Stage<'_>,
+) -> Result<Prepared, AuthFailure> {
     let budgets = apply_temp_budget(deps, token)?;
     if token.view.token.blocked == Some(PydanticBool(true)) {
         return Err(errors::other(BLOCKED_KEY.to_owned()));
@@ -58,22 +97,12 @@ pub(super) async fn validate_token(
             deps.clock.now(),
         )?;
     }
-    if !skip {
-        let mut checks = BudgetCheck {
-            deps,
-            token,
-            user: user.as_ref(),
-            request_data,
-            route: stage.route,
-            model,
-            budgets,
-        };
-        budget_checks(&mut checks).await?;
-    }
-    session::refresh_team(deps, token).await?;
-    session::refresh_project(deps, token).await?;
-    session::schedule_global_alert(deps, token).await?;
-    Ok(user)
+    Ok(Prepared {
+        user,
+        model,
+        skip,
+        budgets,
+    })
 }
 
 // the model_copy keeps the adjusted maximum for every later budget check

@@ -4,6 +4,7 @@ use rust_decimal::Decimal;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::key_budget::BUDGET_EXCEEDED_STATUS;
+use crate::auth_key_budgets::money::Money;
 use crate::auth_key_budgets::team_member::{TeamMemberAlert, team_member_alert_check};
 use crate::current_spend::{SpendQuery, WindowDescriptors};
 use crate::resolved_key::auth::UserAPIKeyAuth;
@@ -14,45 +15,67 @@ use super::ports::Dependencies;
 // the membership cache entry lives for exactly five seconds, as the source's async_set_cache call
 const MEMBER_CACHE_TTL: f64 = 5.0;
 
+// the gates before a team-member spend read: a spend, both ids, a database, a membership and a positive budget
+struct MemberBudget<'token> {
+    user_id: &'token str,
+    team_id: &'token str,
+    max_budget: Decimal,
+    fallback_spend: Decimal,
+}
+
+async fn member_budget<'token>(
+    deps: &Dependencies<'_>,
+    token: &'token UserAPIKeyAuth,
+) -> Result<Option<MemberBudget<'token>>, AuthFailure> {
+    let Some(fallback_spend) = token.view.team_member_spend else {
+        return Ok(None);
+    };
+    let (Some(user_id), Some(team_id)) = (
+        token.view.token.user_id.as_deref(),
+        token.view.token.team_id.as_deref(),
+    ) else {
+        return Ok(None);
+    };
+    if !deps.has_database {
+        return Ok(None);
+    }
+    let Some(members) = deps.members else {
+        return Ok(None);
+    };
+    let Some(member) = membership(members, user_id, team_id).await? else {
+        return Ok(None);
+    };
+    let Some(budget) = member.litellm_budget_table.as_ref() else {
+        return Ok(None);
+    };
+    let Some(max_budget) = effective_budget(budget, deps)? else {
+        return Ok(None);
+    };
+    if max_budget <= Decimal::ZERO {
+        return Ok(None);
+    }
+    Ok(Some(MemberBudget {
+        user_id,
+        team_id,
+        max_budget,
+        fallback_spend,
+    }))
+}
+
 // Check 3: an early team-member budget rejects the request with the team-member alert sent first
 pub(super) async fn check_team_member_budget(
     deps: &Dependencies<'_>,
     token: &UserAPIKeyAuth,
     user_email: Option<&str>,
 ) -> Result<(), AuthFailure> {
-    let Some(fallback_spend) = token.view.team_member_spend else {
+    let Some(context) = member_budget(deps, token).await? else {
         return Ok(());
     };
-    let (Some(user_id), Some(team_id)) = (
-        token.view.token.user_id.as_deref(),
-        token.view.token.team_id.as_deref(),
-    ) else {
-        return Ok(());
-    };
-    if !deps.has_database {
-        return Ok(());
-    }
-    let Some(members) = deps.members else {
-        return Ok(());
-    };
-    let Some(member) = membership(members, user_id, team_id).await? else {
-        return Ok(());
-    };
-    let Some(budget) = member.litellm_budget_table.as_ref() else {
-        return Ok(());
-    };
-    let effective = effective_budget(budget, deps)?;
-    let Some(max_budget) = effective else {
-        return Ok(());
-    };
-    if max_budget <= Decimal::ZERO {
-        return Ok(());
-    }
-    let counter_key = format!("spend:team_member:{user_id}:{team_id}");
+    let counter_key = format!("spend:team_member:{}:{}", context.user_id, context.team_id);
     let query = SpendQuery {
         counter_key: &counter_key,
-        fallback_spend,
-        max_budget: Some(max_budget),
+        fallback_spend: context.fallback_spend,
+        max_budget: Some(context.max_budget),
         window: WindowDescriptors {
             entity_type: None,
             entity_id: None,
@@ -66,9 +89,28 @@ pub(super) async fn check_team_member_budget(
         .read_spend(&query)
         .await
         .map_err(|error| errors::spend_failure(&error))?;
-    if spend < max_budget {
+    if spend < context.max_budget {
         return Ok(());
     }
+    Err(team_member_exceeded(
+        deps, token, user_email, context, spend,
+    ))
+}
+
+// the alert is sent before the rejection, and the counter names the member as user:team
+fn team_member_exceeded(
+    deps: &Dependencies<'_>,
+    token: &UserAPIKeyAuth,
+    user_email: Option<&str>,
+    context: MemberBudget<'_>,
+    spend: Decimal,
+) -> AuthFailure {
+    let MemberBudget {
+        user_id,
+        team_id,
+        max_budget,
+        ..
+    } = context;
     let alert = TeamMemberAlert {
         team_id,
         team_alias: token.view.team_alias.as_deref(),
@@ -77,16 +119,16 @@ pub(super) async fn check_team_member_budget(
         user_id,
         user_email,
         spend,
-        max_budget: crate::auth_key_budgets::money::Money::Finite(max_budget),
+        max_budget: Money::Finite(max_budget),
     };
     team_member_alert_check(&alert, deps.alerts);
-    Err(AuthFailure::BudgetExceeded {
+    AuthFailure::BudgetExceeded {
         message: format!(
             "Budget has been exceeded! TeamMember={user_id}:{team_id} Current cost: {spend}, Max budget: {max_budget}"
         ),
         status_code: Some(BUDGET_EXCEEDED_STATUS),
         llm_provider: String::new(),
-    })
+    }
 }
 
 // the cache read, then the budget-including row query whose result is remembered for five seconds
