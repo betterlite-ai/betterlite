@@ -23,11 +23,9 @@ use crate::api::executed_batch_input::parse::BatchEndpoint as InputEndpoint;
 use crate::api::executed_batch_input::row::{EXPIRED_MESSAGE, RowFailure, proxy_exception_status};
 use crate::api::executed_batch_input::transition::BatchStatus as TransitionStatus;
 use crate::api::executed_batch_runner::error::RunnerError;
-use crate::api::executed_batch_runner::ports::{
-    BatchStore, RandomIds, RouterMethod, RunnerClock, SystemClock,
-};
+use crate::api::executed_batch_runner::ports::{BatchStore, RouterMethod};
 use crate::api::executed_batch_runner::records::{
-    BatchUpdate, apply_update, endpoint_name, set_status_at, status_name,
+    BatchUpdate, apply_update, endpoint_name, status_name,
 };
 use crate::api::executed_batch_runner::{
     CancelExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
@@ -35,6 +33,7 @@ use crate::api::executed_batch_runner::{
 };
 use crate::api::request_principal_metadata::PrincipalFacts;
 
+mod clock_status;
 mod support;
 
 use self::support::{
@@ -474,44 +473,6 @@ fn endpoint_router_methods_and_status_conversion_cover_all_supported_values() {
         BatchStatus::from(TransitionStatus::Expired),
         BatchStatus::Expired
     );
-}
-
-#[test]
-fn system_clock_and_random_ids_supply_live_values() {
-    let clock = SystemClock::new();
-    let wall = clock.wall_time();
-    assert!(wall.whole_seconds > 1_700_000_000);
-    assert!(clock.utc_now().timestamp() > 1_700_000_000);
-    std::thread::sleep(Duration::from_millis(5));
-    let monotonic = clock.monotonic_seconds();
-    assert!(monotonic > 0.0);
-    assert!(monotonic < 1.0);
-    let id = RandomIds.next_hex();
-    assert_eq!(id.len(), 32);
-    assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
-}
-
-#[rstest]
-#[case::in_progress(TransitionStatus::InProgress)]
-#[case::finalizing(TransitionStatus::Finalizing)]
-#[case::completed(TransitionStatus::Completed)]
-#[case::failed(TransitionStatus::Failed)]
-#[case::cancelling(TransitionStatus::Cancelling)]
-#[case::cancelled(TransitionStatus::Cancelled)]
-#[case::expired(TransitionStatus::Expired)]
-fn updates_status_timestamps_and_optional_fields(#[case] status: TransitionStatus) {
-    let mut batch = batch_object("litellm_batch_update", BatchStatus::InProgress);
-    set_status_at(&mut batch, status, 123);
-    let timestamp = match status {
-        TransitionStatus::InProgress => batch.in_progress_at,
-        TransitionStatus::Finalizing => batch.finalizing_at,
-        TransitionStatus::Completed => batch.completed_at,
-        TransitionStatus::Failed => batch.failed_at,
-        TransitionStatus::Cancelling => batch.cancelling_at,
-        TransitionStatus::Cancelled => batch.cancelled_at,
-        TransitionStatus::Expired => batch.expired_at,
-    };
-    assert_eq!(timestamp, Some(123));
 }
 
 #[test]

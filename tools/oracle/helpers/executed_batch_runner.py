@@ -8,7 +8,7 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, tzinfo
 from functools import partial
-from typing import ClassVar, Final, Literal, Self, TypedDict, assert_never, cast
+from typing import ClassVar, Final, Literal, NotRequired, Self, TypedDict, assert_never, cast
 
 from litellm.llms.base_llm.files.storage_backend import BaseFileStorageBackend
 from litellm.models.managed_files import LiteLLM_ManagedFileTable
@@ -29,7 +29,7 @@ from litellm.types.llms.openai import (
 from litellm.types.utils import ExtractedFileData, LiteLLMBatch
 from opentelemetry.trace import Span
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
-from typing_extensions import NotRequired, override
+from typing_extensions import override
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 REQUEST_ID: Final = re.compile(r"(batch_req_|req_)[0-9a-f]{24}")
@@ -114,16 +114,20 @@ class Scripted:
             raise AttributeError(name)
         return RouterCallable(self, name)
 
+    def _record(self, event: dict[str, JsonValue]) -> None:
+        normalized = JSON.validate_python(event)
+        self._events.append(normalized)
+
     async def download_file(self, storage_url: str) -> bytes:
-        self._events.append({"event": "download", "storage_url": storage_url})
+        self._record({"event": "download", "storage_url": storage_url})
         return self._script.content.encode()
 
     async def load_batch(self, unified_batch_id: str) -> LiteLLMBatch | None:
-        self._events.append({"event": "load_batch", "batch_id": unified_batch_id})
+        self._record({"event": "load_batch", "batch_id": unified_batch_id})
         return self.batch
 
     async def load_status(self, unified_batch_id: str) -> str | None:
-        self._events.append({"event": "load_status", "batch_id": unified_batch_id})
+        self._record({"event": "load_status", "batch_id": unified_batch_id})
         return None if self.batch is None else self.batch.status
 
     async def compare_and_set(
@@ -133,7 +137,7 @@ class Scripted:
         if "updated_at" in unchanged:
             bound = unchanged["updated_at"]
             rebuilt["updated_at"] = {"lt": bound["lt"].isoformat()}
-        self._events.append(
+        self._record(
             {
                 "event": "compare_and_set",
                 "unchanged": rebuilt,
@@ -147,7 +151,7 @@ class Scripted:
         return stored
 
     def get_unified_batch_id(self, batch_id: str, model_id: str) -> str:
-        self._events.append(
+        self._record(
             {
                 "event": "unified_batch_id",
                 "batch_id": BATCH_ID.sub("litellm_batch_<hex>", batch_id),
@@ -160,7 +164,7 @@ class Scripted:
         self, file_id: str, litellm_parent_otel_span: Span | None = None
     ) -> LiteLLM_ManagedFileTable | None:
         del litellm_parent_otel_span
-        self._events.append({"event": "load_file", "file_id": file_id})
+        self._record({"event": "load_file", "file_id": file_id})
         return LiteLLM_ManagedFileTable(
             unified_file_id=file_id,
             model_mappings={},
@@ -169,7 +173,7 @@ class Scripted:
             storage_url="s3://bucket/input.jsonl",
         )
 
-    async def store_unified_object_id(  # noqa: FBT001, FBT002, PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L157-L168
+    async def store_unified_object_id(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L157-L168
         self,
         unified_object_id: str,
         file_object: LiteLLMBatch,
@@ -182,7 +186,7 @@ class Scripted:
         batch_processed: bool = False,
     ) -> None:
         del litellm_parent_otel_span, persist_attribution, batch_processed
-        self._events.append(
+        self._record(
             {
                 "event": "store",
                 "unified_object_id": unified_object_id,
@@ -195,11 +199,11 @@ class Scripted:
         self.batch = file_object
 
     def get_model_ids(self, model_name: str) -> list[str]:
-        self._events.append({"event": "model_ids", "model_name": model_name})
+        self._record({"event": "model_ids", "model_name": model_name})
         return []
 
     def answer(self, method: str, params: dict[str, JsonValue]) -> BaseModel:
-        self._events.append({"event": "router", "method": method, "params": params})
+        self._record({"event": "router", "method": method, "params": params})
         found = self._script.answers.pop(0) if self._script.answers else None
         if found is None:
             raise RuntimeError("the provider refused this row")
@@ -218,13 +222,13 @@ class Scripted:
         del proxy_logging_obj, prisma_client, purpose
         filename = file_data["filename"]
         content = file_data["content"]
-        if filename is None or content is None:
-            raise ValueError("uploaded file data needs a filename and content")
+        if filename is None:
+            raise ValueError("uploaded file data needs a filename")
         lines: list[JsonValue] = [
             JSON.validate_json(REQUEST_ID.sub(r"\1<hex>", raw))
             for raw in content.decode().splitlines()
         ]
-        self._events.append(
+        self._record(
             {
                 "event": "upload",
                 "filename": BATCH_ID.sub("litellm_batch_<hex>", filename),
@@ -323,14 +327,10 @@ def run(input_value: dict[str, JsonValue]) -> JsonValue:
     except Exception as error:
         if type(error).__name__ != "ProxyException":
             raise
-        code: int | str | None = getattr(error, "code", None)
-        error_type: str | None = getattr(error, "type", None)
-        message: str = getattr(error, "message", str(error))
+        code: str = getattr(error, "code")
+        error_type: str = getattr(error, "type")
+        message: str = getattr(error, "message")
         param: str | None = getattr(error, "param", None)
-        if not isinstance(code, (int, str)) or not isinstance(error_type, str):
-            raise TypeError("LiteLLM proxy error fields have unexpected types")
-        if not isinstance(message, str) or (param is not None and not isinstance(param, str)):
-            raise TypeError("LiteLLM proxy error fields have unexpected types")
         result = {
             "op": "raised",
             "code": code,
