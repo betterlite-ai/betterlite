@@ -2,16 +2,16 @@ use rstest::rstest;
 use secrecy::SecretString;
 
 use crate::auth_errors::conversion::AuthFailure;
-use crate::auth_key_validation::{ValidationOutcome, validate_resolved_virtual_key};
+use crate::auth_key_validation::{ValidationFailure, ValidationOutcome, validate_with_state};
 
 use super::support::{DepsOptions, Harness, key, validation_request};
 
 const LONG_KEY: &str = "sk-abcdefghijklmnop1234";
 
-fn expired_error(result: Result<ValidationOutcome, Box<AuthFailure>>) -> AuthFailure {
+fn expired_error(result: Result<ValidationOutcome, Box<ValidationFailure>>) -> AuthFailure {
     match result {
         Ok(_) => panic!("the expired key must be rejected"),
-        Err(error) => *error,
+        Err(error) => *error.source,
     }
 }
 
@@ -38,7 +38,7 @@ async fn expiry_datetime_iso_naive_utc_and_equal_now(
     let token = key(&format!(r#"{{"token":"sk-expiry","expires":"{expiry}"}}"#));
     let mut request = validation_request(Some(token));
     request.presented_key = Some(SecretString::from(LONG_KEY.to_owned()));
-    let result = Box::pin(validate_resolved_virtual_key(
+    let result = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         request,
     ))
@@ -81,7 +81,7 @@ async fn expired_long_key() {
         exception,
         invalid_virtual_key,
     } = expired_error(
-        Box::pin(validate_resolved_virtual_key(
+        Box::pin(validate_with_state(
             &harness.deps(DepsOptions::default()),
             request,
         ))
@@ -106,7 +106,7 @@ async fn expired_short_key() {
     let mut request = validation_request(Some(token));
     request.presented_key = Some(SecretString::from("sk-short".to_owned()));
     let AuthFailure::Proxy { exception, .. } = expired_error(
-        Box::pin(validate_resolved_virtual_key(
+        Box::pin(validate_with_state(
             &harness.deps(DepsOptions::default()),
             request,
         ))
@@ -121,7 +121,7 @@ async fn expired_missing_key() {
     let harness = Harness::new();
     let token = key(r#"{"token":"sk-expired","expires":"2026-05-01T00:00:00+00:00"}"#);
     let AuthFailure::Proxy { exception, .. } = expired_error(
-        Box::pin(validate_resolved_virtual_key(
+        Box::pin(validate_with_state(
             &harness.deps(DepsOptions::default()),
             validation_request(Some(token)),
         ))
@@ -142,12 +142,12 @@ async fn malformed_expiry_maps_through_auth_errors(#[case] expiry: &str) {
     let token = key(&format!(
         r#"{{"token":"sk-malformed","expires":"{expiry}"}}"#
     ));
-    let error = Box::pin(validate_resolved_virtual_key(
+    let error = Box::pin(validate_with_state(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
     ))
     .await
-    .map_err(|failure| *failure)
+    .map_err(|failure| *failure.source)
     .unwrap_err();
     let AuthFailure::Other { message, param } = error else {
         panic!("the parse failure is a plain exception");

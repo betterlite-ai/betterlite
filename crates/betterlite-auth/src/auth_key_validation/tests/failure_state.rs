@@ -6,7 +6,7 @@ use betterlite_models::model_registration::JsonObject;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_validation::ports::KeyAccessEnforcer;
-use crate::auth_key_validation::validate_with_state;
+use crate::auth_key_validation::{validate_resolved_virtual_key, validate_with_state};
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::support::{DepsOptions, Harness, key, payload, validation_request};
@@ -55,4 +55,22 @@ async fn failure_retains_mutated_identity_and_body() {
         failed.source.to_string(),
         "User=user-1 has been deactivated via SCIM. Keys owned by this user cannot be used."
     );
+}
+
+#[tokio::test]
+async fn legacy_validation_failure_is_unchanged() {
+    let harness = Harness::new();
+    let deps = harness.deps(DepsOptions::default());
+    let legacy = Box::pin(validate_resolved_virtual_key(
+        &deps,
+        validation_request(None),
+    ))
+    .await
+    .unwrap_err();
+    let retained = Box::pin(validate_with_state(&deps, validation_request(None)))
+        .await
+        .unwrap_err();
+    assert_eq!(*legacy, *retained.source);
+    assert!(retained.identity.is_none());
+    assert!(retained.request_data.is_empty());
 }

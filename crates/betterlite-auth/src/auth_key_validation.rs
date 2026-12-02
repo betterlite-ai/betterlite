@@ -8,7 +8,6 @@ mod team_member;
 pub(crate) mod tests;
 
 pub mod ports;
-pub mod request_identity;
 
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_models::model_registration::JsonObject;
