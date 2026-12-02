@@ -16,11 +16,24 @@ use crate::api::responses_poll_state::store::ResponsePollingStore;
 
 use super::polling::{
     CANCEL_FAILED_DETAIL, DELETE_FAILED_DETAIL, GET_CACHE_DETAIL, MUTATION_CACHE_DETAIL,
-    PollingRoute, PollingRouteError, PollingRouteStore, cancel_polled, delete_polled, get_polled,
+    PollingRoute, PollingRouteError, PollingRouteResult, PollingRouteStore, run_polling_route,
 };
 
 const POLLING_ID: &str = "litellm_poll_get";
 const CACHE_KEY: &str = "litellm:polling:response:litellm_poll_get";
+
+async fn get_polled(
+    store: &dyn PollingRouteStore,
+    id: &str,
+    access: PollAccess<'_>,
+) -> Result<PolledResponse, PollingRouteError> {
+    match run_polling_route(store, id, access, PollingRoute::Get).await? {
+        PollingRouteResult::State(state) => Ok(state),
+        PollingRouteResult::Deleted | PollingRouteResult::Cancelled(_) => {
+            panic!("a GET polling request returned a mutation result")
+        }
+    }
+}
 
 fn record(status: &str) -> PolledResponse {
     IndexMap::from([
@@ -261,12 +274,24 @@ async fn polling_absent_cache() {
         "Redis cache not configured. Polling requires Redis.",
     );
     assert_detail(
-        delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
+        run_polling_route(
+            &store,
+            POLLING_ID,
+            PollAccess::AuthDisabled,
+            PollingRoute::Delete,
+        )
+        .await,
         500,
         "Redis cache not configured.",
     );
     assert_detail(
-        cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
+        run_polling_route(
+            &store,
+            POLLING_ID,
+            PollAccess::AuthDisabled,
+            PollingRoute::Cancel,
+        )
+        .await,
         500,
         "Redis cache not configured.",
     );
@@ -287,12 +312,24 @@ async fn missing_state() {
         "Polling response litellm_poll_get not found or expired",
     );
     assert_detail(
-        delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
+        run_polling_route(
+            &store,
+            POLLING_ID,
+            PollAccess::AuthDisabled,
+            PollingRoute::Delete,
+        )
+        .await,
         404,
         "Polling response litellm_poll_get not found",
     );
     assert_detail(
-        cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
+        run_polling_route(
+            &store,
+            POLLING_ID,
+            PollAccess::AuthDisabled,
+            PollingRoute::Cancel,
+        )
+        .await,
         404,
         "Polling response litellm_poll_get not found",
     );
@@ -321,19 +358,33 @@ async fn factory_get() {
 
 async fn factory_delete() {
     let store = FakeStore::ready();
-    delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
-        .await
-        .expect("the delete succeeds");
+    let result = run_polling_route(
+        &store,
+        POLLING_ID,
+        PollAccess::AuthDisabled,
+        PollingRoute::Delete,
+    )
+    .await
+    .expect("the delete succeeds");
+    assert_eq!(result, PollingRouteResult::Deleted);
     assert_eq!(store.events(), vec!["read", "delete"]);
     assert!(store.state.lock().unwrap().is_none());
 }
 
 async fn factory_cancel() {
     let store = FakeStore::ready();
-    let updated = cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
-        .await
-        .expect("the cancel succeeds")
-        .expect("the reread answers");
+    let result = run_polling_route(
+        &store,
+        POLLING_ID,
+        PollAccess::AuthDisabled,
+        PollingRoute::Cancel,
+    )
+    .await
+    .expect("the cancel succeeds");
+    let updated = match result {
+        PollingRouteResult::Cancelled(Some(state)) => state,
+        _ => panic!("the canceled state should be reread"),
+    };
     assert_eq!(store.events(), vec!["read", "cancel", "read"]);
     assert_eq!(
         updated.get("status"),
@@ -347,7 +398,13 @@ async fn factory_failed_mutations() {
         ..FakeStore::ready()
     };
     assert_detail(
-        delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
+        run_polling_route(
+            &store,
+            POLLING_ID,
+            PollAccess::AuthDisabled,
+            PollingRoute::Delete,
+        )
+        .await,
         500,
         "Failed to delete polling response",
     );
@@ -358,7 +415,13 @@ async fn factory_failed_mutations() {
         ..FakeStore::ready()
     };
     assert_detail(
-        cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
+        run_polling_route(
+            &store,
+            POLLING_ID,
+            PollAccess::AuthDisabled,
+            PollingRoute::Cancel,
+        )
+        .await,
         500,
         "Failed to cancel polling response",
     );
@@ -370,10 +433,15 @@ async fn factory_vanished_reread() {
         vanish_on_cancel: true,
         ..FakeStore::ready()
     };
-    let updated = cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
-        .await
-        .expect("the vanished reread still succeeds");
-    assert_eq!(updated, None);
+    let updated = run_polling_route(
+        &store,
+        POLLING_ID,
+        PollAccess::AuthDisabled,
+        PollingRoute::Cancel,
+    )
+    .await
+    .expect("the vanished reread still succeeds");
+    assert_eq!(updated, PollingRouteResult::Cancelled(None));
     assert_eq!(store.events(), vec!["read", "cancel", "read"]);
 }
 
@@ -386,12 +454,22 @@ async fn denied_state() {
         get_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
             .await
             .err(),
-        delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
-            .await
-            .err(),
-        cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
-            .await
-            .err(),
+        run_polling_route(
+            &store,
+            POLLING_ID,
+            PollAccess::AuthDisabled,
+            PollingRoute::Delete,
+        )
+        .await
+        .err(),
+        run_polling_route(
+            &store,
+            POLLING_ID,
+            PollAccess::AuthDisabled,
+            PollingRoute::Cancel,
+        )
+        .await
+        .err(),
     ] {
         let error = result.expect("the denial fails the route");
         assert_eq!(error.status_code(), 403);
@@ -437,19 +515,32 @@ async fn real_store_empty_object() {
 
 async fn real_store_mutation_failures() {
     let store = real_store(cached_record_failure(CacheFailure::Delete));
-    let error = delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
-        .await
-        .expect_err("a failing delete is an internal error");
+    let error = run_polling_route(
+        &store,
+        POLLING_ID,
+        PollAccess::AuthDisabled,
+        PollingRoute::Delete,
+    )
+    .await
+    .expect_err("a failing delete is an internal error");
     assert_eq!(error.status_code(), 500);
     assert!(matches!(
         error,
         PollingRouteError::Store(PollingError::Cache(_))
     ));
     let store = real_store(cached_record_failure(CacheFailure::Write));
-    let updated = cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
-        .await
-        .expect("the swallowed write still answers")
-        .expect("the unchanged state is reread");
+    let result = run_polling_route(
+        &store,
+        POLLING_ID,
+        PollAccess::AuthDisabled,
+        PollingRoute::Cancel,
+    )
+    .await
+    .expect("the swallowed write still answers");
+    let updated = match result {
+        PollingRouteResult::Cancelled(Some(state)) => state,
+        _ => panic!("the unchanged state should be reread"),
+    };
     assert_eq!(
         updated.get("status"),
         Some(&Json::Text("in_progress".to_owned()))

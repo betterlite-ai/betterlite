@@ -11,7 +11,7 @@ use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_poll_state::access::{PollAccess, PollCaller};
 use betterlite_core::api::responses_poll_state::is_polling_id;
 use betterlite_core::api::responses_read_routes::polling::{
-    PollingRouteError, cancel_polled, delete_polled, get_polled,
+    PollingRoute, PollingRouteError, PollingRouteResult, run_polling_route,
 };
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -97,22 +97,46 @@ async fn polling(
     let access = PollAccess::Caller(&caller);
     match operation {
         ProviderOperation::Get => {
-            match get_polled(state.polling.as_ref(), response_id, access).await {
-                Ok(record) => Json(record).into_response(),
+            match run_polling_route(
+                state.polling.as_ref(),
+                response_id,
+                access,
+                PollingRoute::Get,
+            )
+            .await
+            {
+                Ok(PollingRouteResult::State(record)) => Json(record).into_response(),
                 Err(error) => polling_failure(error),
+                Ok(_) => internal(String::from("GET polling returned a mutation result")),
             }
         }
         ProviderOperation::Delete => {
-            match delete_polled(state.polling.as_ref(), response_id, access).await {
-                Ok(()) => Json(deleted_body(response_id)).into_response(),
+            match run_polling_route(
+                state.polling.as_ref(),
+                response_id,
+                access,
+                PollingRoute::Delete,
+            )
+            .await
+            {
+                Ok(PollingRouteResult::Deleted) => Json(deleted_body(response_id)).into_response(),
                 Err(error) => polling_failure(error),
+                Ok(_) => internal(String::from("DELETE polling returned a non-delete result")),
             }
         }
         ProviderOperation::Cancel => {
-            match cancel_polled(state.polling.as_ref(), response_id, access).await {
-                Ok(Some(record)) => Json(record).into_response(),
-                Ok(None) => Json(DecisionJson::Null).into_response(),
+            match run_polling_route(
+                state.polling.as_ref(),
+                response_id,
+                access,
+                PollingRoute::Cancel,
+            )
+            .await
+            {
+                Ok(PollingRouteResult::Cancelled(Some(record))) => Json(record).into_response(),
+                Ok(PollingRouteResult::Cancelled(None)) => Json(DecisionJson::Null).into_response(),
                 Err(error) => polling_failure(error),
+                Ok(_) => internal(String::from("cancel polling returned a non-cancel result")),
             }
         }
         ProviderOperation::InputItems => internal(String::from(
