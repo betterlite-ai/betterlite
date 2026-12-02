@@ -5,7 +5,8 @@ use std::sync::Arc;
 use betterlite_config::types::RouterSettings;
 use indexmap::IndexMap;
 
-use super::{NoRouter, RouterSource};
+use super::NoRouter;
+use super::RouterSource as _;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
