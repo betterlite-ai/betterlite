@@ -8,7 +8,7 @@ import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, tzinfo
 from functools import partial
-from typing import ClassVar, Final, Literal, NotRequired, Self, TypedDict, assert_never, cast
+from typing import ClassVar, Final, Literal, NotRequired, Protocol, Self, TypedDict, assert_never, cast
 
 from litellm.llms.base_llm.files.storage_backend import BaseFileStorageBackend
 from litellm.models.managed_files import LiteLLM_ManagedFileTable
@@ -78,6 +78,10 @@ class UpdatedBefore(TypedDict):
 class Unchanged(TypedDict):
     status: str
     updated_at: NotRequired[UpdatedBefore]
+
+
+class ProxyExceptionFields(Protocol):
+    def to_dict(self) -> dict[str, JsonValue]: ...
 
 
 class Answer(BaseModel):
@@ -151,27 +155,27 @@ class Scripted:
         return stored
 
     def get_unified_batch_id(self, batch_id: str, model_id: str) -> str:
-        self._record(
-            {
-                "event": "unified_batch_id",
-                "batch_id": BATCH_ID.sub("litellm_batch_<hex>", batch_id),
-                "model_id": model_id,
-            }
-        )
+        event = {
+            "event": "unified_batch_id",
+            "batch_id": BATCH_ID.sub("litellm_batch_<hex>", batch_id),
+            "model_id": model_id,
+        }
+        self._record(event)
         return self._script.unified_batch_id
 
     async def get_unified_file_id(
         self, file_id: str, litellm_parent_otel_span: Span | None = None
     ) -> LiteLLM_ManagedFileTable | None:
         del litellm_parent_otel_span
-        self._record({"event": "load_file", "file_id": file_id})
-        return LiteLLM_ManagedFileTable(
+        stored = LiteLLM_ManagedFileTable(
             unified_file_id=file_id,
             model_mappings={},
             flat_model_file_ids=[],
             storage_backend="litellm_db",
             storage_url="s3://bucket/input.jsonl",
         )
+        self._record({"event": "load_file", "file_id": file_id})
+        return stored
 
     async def store_unified_object_id(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L157-L168
         self,
@@ -182,21 +186,20 @@ class Scripted:
         file_purpose: Literal["batch", "fine-tune", "response"],
         user_api_key_dict: UserAPIKeyAuth,
         request_tags: Sequence[str] | None = None,
-        persist_attribution: bool = False,
-        batch_processed: bool = False,
+        persist_attribution: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L157-L168
+        batch_processed: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L157-L168
     ) -> None:
         del litellm_parent_otel_span, persist_attribution, batch_processed
-        self._record(
-            {
-                "event": "store",
-                "unified_object_id": unified_object_id,
-                "model_object_id": BATCH_ID.sub("litellm_batch_<hex>", model_object_id),
-                "file_purpose": file_purpose,
-                "request_tags": None if request_tags is None else list(request_tags),
-                "user_id": user_api_key_dict.user_id,
-            }
-        )
         self.batch = file_object
+        stored_event = {
+            "event": "store",
+            "unified_object_id": unified_object_id,
+            "model_object_id": BATCH_ID.sub("litellm_batch_<hex>", model_object_id),
+            "file_purpose": file_purpose,
+            "request_tags": None if request_tags is None else list(request_tags),
+            "user_id": user_api_key_dict.user_id,
+        }
+        self._record(stored_event)
 
     def get_model_ids(self, model_name: str) -> list[str]:
         self._record({"event": "model_ids", "model_name": model_name})
@@ -327,15 +330,12 @@ def run(input_value: dict[str, JsonValue]) -> JsonValue:
     except Exception as error:
         if type(error).__name__ != "ProxyException":
             raise
-        code: str = getattr(error, "code")
-        error_type: str = getattr(error, "type")
-        message: str = getattr(error, "message")
-        param: str | None = getattr(error, "param", None)
+        proxy_error = cast(ProxyExceptionFields, error).to_dict()
         result = {
             "op": "raised",
-            "code": code,
-            "type": error_type,
-            "message": message,
-            "param": param,
+            "code": proxy_error["code"],
+            "type": proxy_error["type"],
+            "message": proxy_error["message"],
+            "param": proxy_error["param"],
         }
     return {"result": result, "events": events}
