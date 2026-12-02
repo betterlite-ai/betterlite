@@ -37,6 +37,8 @@ scope:
   - crates/betterlite-sdk/src/router_generic/**
   - crates/betterlite-sdk/src/router_call_contract/error.rs
   - crates/betterlite-core/src/api/messages_native_execute/error.rs
+  - crates/betterlite-sdk/src/router_call_contract/tests.rs
+  - crates/betterlite-sdk/src/router_single_calls/tests/support.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L504-L517
