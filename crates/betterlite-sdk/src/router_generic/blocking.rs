@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 
-use super::support::{argument_error, generic_from_router, take_specific, text_argument};
+use super::support::{argument_error, take_argument, text_argument};
 use super::{
     BLOCKING_FUNCTION, CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT, MESSAGES, METADATA_KEY, MODEL,
-    RouterGeneric, RouterGenericParts,
+    RouterGeneric, RouterGenericParts, SPECIFIC_DEPLOYMENT,
 };
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
@@ -44,9 +44,9 @@ async fn blocking_call(
     parts
         .fallbacks
         .update(group, request, METADATA_KEY)
-        .map_err(generic_from_router)?;
+        .map_err(|error| GenericError::from(error.class))?;
     let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
-    let specific = take_specific(request)?;
+    let specific = take_argument::<Option<String>>(request, SPECIFIC_DEPLOYMENT)?;
     let selection = Selection(group, &messages, specific.as_deref(), request);
     let deployment = parts
         .completion
@@ -54,11 +54,11 @@ async fn blocking_call(
         .routing
         .select_sync(&selection)
         .await
-        .map_err(generic_from_router)?;
+        .map_err(|error| GenericError::from(error.class))?;
     parts
         .deployments
         .update(&deployment, request, BLOCKING_FUNCTION)
-        .map_err(generic_from_router)?;
+        .map_err(|error| GenericError::from(error.class))?;
     let data = deployment.litellm_params.clone();
     let model_name = text_argument(&data, MODEL)?;
     parts.completion.record_count(&model_name, CountKind::Total);
@@ -70,7 +70,7 @@ async fn blocking_call(
         .routing
         .check_sync(&deployment, request)
         .await
-        .map_err(generic_from_router)?;
+        .map_err(|error| GenericError::from(error.class))?;
     let provider = parts.providers.provider(&data);
     let mut args = data;
     args.insert(

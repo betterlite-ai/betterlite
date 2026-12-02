@@ -1,42 +1,31 @@
+#[rstest]
+#[case::messages("messages", json("7"), "the messages argument is not a list")]
+#[case::max_tokens("max_tokens", json("1.5"), "the max_tokens argument is not an integer")]
+#[case::stop_sequences(
+    "stop_sequences",
+    json("[1]"),
+    "the stop_sequences argument is not a list of strings"
+)]
+#[case::stream("stream", text("yes"), "the stream argument is not a boolean")]
+#[case::temperature(
+    "temperature",
+    text("warm"),
+    "the temperature argument is not a number"
+)]
+#[case::tools("tools", text("x"), "the tools argument is not a list")]
+#[case::api_base("api_base", json("7"), "the api_base argument is not a string")]
+#[case::api_key("api_key", json("7"), "the api_key argument is not a string")]
 #[tokio::test]
-async fn generic_attempt_rejects_wrongly_typed_messages_fields() {
+async fn generic_attempt_rejects_wrongly_typed_messages_fields(
+    #[case] field: &str,
+    #[case] value: Json,
+    #[case] message: &str,
+) {
     let h = harness();
-    let cases = [
-        ("messages", json("7"), "the messages argument is not a list"),
-        (
-            "max_tokens",
-            json("1.5"),
-            "the max_tokens argument is not an integer",
-        ),
-        (
-            "stop_sequences",
-            json("[1]"),
-            "the stop_sequences argument is not a list of strings",
-        ),
-        (
-            "stream",
-            text("yes"),
-            "the stream argument is not a boolean",
-        ),
-        (
-            "temperature",
-            text("warm"),
-            "the temperature argument is not a number",
-        ),
-        ("tools", text("x"), "the tools argument is not a list"),
-        (
-            "api_base",
-            json("7"),
-            "the api_base argument is not a string",
-        ),
-        ("api_key", json("7"), "the api_key argument is not a string"),
-    ];
-    for (field, value, message) in cases {
-        let mut request = anthropic_request();
-        request.insert(String::from(field), value);
-        let error = call_error(h.router.anthropic_messages(request).await);
-        assert_eq!(cause_message(error), message);
-    }
+    let mut request = anthropic_request();
+    request.insert(String::from(field), value);
+    let error = call_error(h.router.anthropic_messages(request).await);
+    assert_eq!(cause_message(error), message);
 }
 
 #[tokio::test]

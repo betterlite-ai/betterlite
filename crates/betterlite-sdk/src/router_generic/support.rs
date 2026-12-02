@@ -1,7 +1,7 @@
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
+use secrecy::SecretString;
 
-use super::{PASSTHROUGH_ON_NO_DEPLOYMENT, SPECIFIC_DEPLOYMENT};
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
@@ -20,42 +20,155 @@ pub(super) fn argument_error(key: &str, expected: &'static str) -> GenericError 
     }))
 }
 
-// A required key read as text, or the failure naming it.
+// How a key's declared type reads: absent or null, and a present value; none when the value breaks the type.
+pub(super) trait Argument: Sized {
+    const EXPECTED: &'static str;
+
+    fn read(value: Option<Json>) -> Option<Self>;
+}
+
+// Take a key out of the request as its declared type, or fail naming the key and that type.
+pub(super) fn take_argument<T: Argument>(
+    request: &mut RequestMap,
+    key: &'static str,
+) -> Result<T, GenericError> {
+    let Some(value) = T::read(request.shift_remove(key)) else {
+        return Err(argument_error(key, T::EXPECTED));
+    };
+    Ok(value)
+}
+
+// A required key read as text without taking it out, or the failure naming it.
 pub(super) fn text_argument(map: &RequestMap, key: &'static str) -> Result<String, GenericError> {
-    match map.get(key) {
-        Some(Json::Text(text)) => Ok(text.clone()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(argument_error(key, "a string"))
+    let Some(text) = String::read(map.get(key).cloned()) else {
+        return Err(argument_error(key, String::EXPECTED));
+    };
+    Ok(text)
+}
+
+impl Argument for String {
+    const EXPECTED: &'static str = "a string";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        let Some(Json::Text(text)) = value else {
+            return None;
+        };
+        Some(text)
+    }
+}
+
+impl Argument for Option<String> {
+    const EXPECTED: &'static str = "a string";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        match value {
+            None | Some(Json::Null) => Some(None),
+            Some(Json::Text(text)) => Some(Some(text)),
+            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => None,
         }
     }
 }
 
-// passthrough_on_no_deployment leaves the request before selection: absent or null is false.
-pub(super) fn passthrough_flag(request: &mut RequestMap) -> Result<bool, GenericError> {
-    match request.shift_remove(PASSTHROUGH_ON_NO_DEPLOYMENT) {
-        None | Some(Json::Null) => Ok(false),
-        Some(Json::Bool(flag)) => Ok(flag),
-        Some(Json::Text(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(argument_error(PASSTHROUGH_ON_NO_DEPLOYMENT, "a boolean"))
+impl Argument for Vec<Json> {
+    const EXPECTED: &'static str = "a list";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        let Some(Json::List(items)) = value else {
+            return None;
+        };
+        Some(items)
+    }
+}
+
+impl Argument for Option<Vec<Json>> {
+    const EXPECTED: &'static str = "a list";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        match value {
+            None | Some(Json::Null) => Some(None),
+            Some(Json::List(items)) => Some(Some(items)),
+            Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => None,
         }
     }
 }
 
-// specific_deployment leaves the request before selection: absent or null pins nothing.
-pub(super) fn take_specific(request: &mut RequestMap) -> Result<Option<String>, GenericError> {
-    match request.shift_remove(SPECIFIC_DEPLOYMENT) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(model)) => Ok(Some(model)),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(argument_error(SPECIFIC_DEPLOYMENT, "a string"))
+impl Argument for Option<Vec<String>> {
+    const EXPECTED: &'static str = "a list of strings";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        let items = match value {
+            None | Some(Json::Null) => return Some(None),
+            Some(Json::List(items)) => items,
+            Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => return None,
+        };
+        let mut texts = Vec::with_capacity(items.len());
+        for item in items {
+            let Json::Text(text) = item else {
+                return None;
+            };
+            texts.push(text);
+        }
+        Some(Some(texts))
+    }
+}
+
+impl Argument for Option<i64> {
+    const EXPECTED: &'static str = "an integer";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        match value {
+            None | Some(Json::Null) => Some(None),
+            Some(Json::Number(number)) => number.as_i64().map(Some),
+            Some(Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => None,
         }
     }
 }
 
-// The router error becomes B10154's failure, keeping its class; num_retries and timeout have no place there.
-pub(super) fn generic_from_router(error: RouterError) -> GenericError {
-    GenericError::from(error.class)
+impl Argument for Option<f64> {
+    const EXPECTED: &'static str = "a number";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        match value {
+            None | Some(Json::Null) => Some(None),
+            Some(Json::Number(number)) => number.as_f64().map(Some),
+            Some(Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => None,
+        }
+    }
+}
+
+impl Argument for bool {
+    const EXPECTED: &'static str = "a boolean";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        match value {
+            None | Some(Json::Null) => Some(false),
+            Some(Json::Bool(flag)) => Some(flag),
+            Some(Json::Text(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => None,
+        }
+    }
+}
+
+impl Argument for Option<Json> {
+    const EXPECTED: &'static str = "a value";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        match value {
+            None | Some(Json::Null) => Some(None),
+            Some(value) => Some(Some(value)),
+        }
+    }
+}
+
+impl Argument for Option<SecretString> {
+    const EXPECTED: &'static str = "a string";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        match value {
+            None | Some(Json::Null) => Some(None),
+            Some(Json::Text(text)) => Some(Some(SecretString::from(text))),
+            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => None,
+        }
+    }
 }
 
 // B017's stamp, seeded with the failure's own id so a re-raise never overwrites the first deployment that failed.

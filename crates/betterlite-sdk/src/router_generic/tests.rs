@@ -10,11 +10,12 @@ use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use self::support::{
     DEPLOYMENT_MODEL, ExecutorAnswer, FakeStream, GROUP, Harness, MessagesAnswer, VIDEO, counts,
-    deployment, harness, json, lock, object, parts, request, text,
+    deployment, harness, json, lock, object, request, text,
 };
 use super::messages_stream::MessagesStream;
 use super::ports::MessagesAttempt;
@@ -162,7 +163,7 @@ async fn dispatch_a_duplicate_call_type_is_rejected() {
     let h = harness();
     let duplicate: Arc<dyn GenericCallExecutor> = Arc::clone(&h.fakes.executor);
     let error = RouterGeneric::new(
-        parts(&h.fakes, h.completion.clone()),
+        h.parts.clone(),
         vec![(String::from(ANTHROPIC_MESSAGES), duplicate)],
     )
     .err()
@@ -175,7 +176,7 @@ async fn generic_fallbacks_sets_the_chain_keys_and_metadata() {
     let h = harness();
     let outcome = h
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
@@ -195,7 +196,7 @@ async fn generic_fallbacks_with_an_attempt_stores_the_controls() {
     let attempt: Arc<dyn MessagesAttempt> = Arc::clone(&h.fakes.attempt);
     let outcome = h
         .router
-        .generic_call_with_attempt(VIDEO, executor(&h), attempt, video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&h), Some(attempt), video_request())
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
@@ -221,7 +222,7 @@ async fn generic_fallbacks_returns_the_walk_error_unchanged() {
         Some(GenericError::from(plain_error("the chain is down")));
     let error = call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
             .await,
     );
     assert!(cause_message(error).contains("the chain is down"));
@@ -239,7 +240,7 @@ async fn generic_attempt_builds_the_arguments_in_litellm_order() {
     );
     let outcome = h
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
@@ -283,7 +284,7 @@ async fn generic_attempt_builds_the_arguments_in_litellm_order() {
 async fn generic_attempt_drops_the_helper_function_key_from_the_arguments() {
     let h = harness();
     h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
         .await
         .unwrap();
     let args = executor_args(&h);
@@ -296,7 +297,7 @@ async fn generic_attempt_omits_the_provider_when_none_is_known() {
     let h = harness();
     *lock(&h.fakes.providers.provider) = None;
     h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
         .await
         .unwrap();
     let args = executor_args(&h);
@@ -307,7 +308,7 @@ async fn generic_attempt_omits_the_provider_when_none_is_known() {
 async fn generic_attempt_counts_total_and_success_by_deployment() {
     let h = harness();
     h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
         .await
         .unwrap();
     let used = counts(&h.completion, DEPLOYMENT_MODEL);
@@ -324,7 +325,7 @@ async fn generic_attempt_keeps_an_http_outcome() {
     *lock(&h.fakes.executor.answer) = ExecutorAnswer::Http(204);
     let outcome = h
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
         .await
         .unwrap();
     let GenericOutcome::Http(reply) = outcome else {
@@ -344,7 +345,7 @@ async fn generic_attempt_stamps_and_counts_an_executor_error() {
     *lock(&h.fakes.executor.answer) = ExecutorAnswer::Error(plain_error("upstream broke"));
     let failure = failed(call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
             .await,
     ));
     assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
@@ -361,7 +362,7 @@ async fn generic_attempt_returns_a_selection_error_without_a_stamp() {
     *lock(&h.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
     let error = call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
             .await,
     );
     assert!(failure(error).failed_deployment_id.is_none());
@@ -376,7 +377,7 @@ async fn generic_attempt_counts_and_stamps_a_compaction_failure() {
     *lock(&h.fakes.compaction.fail_with) = Some(RouterError::from("too long"));
     let failure = failed(call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
             .await,
     ));
     assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
@@ -390,7 +391,7 @@ async fn generic_attempt_counts_and_stamps_a_compaction_failure() {
 async fn generic_attempt_passes_the_call_type_to_compaction() {
     let h = harness();
     h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
         .await
         .unwrap();
     let calls = lock(&h.fakes.compaction.calls);
@@ -404,7 +405,7 @@ async fn generic_attempt_rejects_a_non_text_model_as_an_argument() {
     let request = request(&[("model", json("7")), ("prompt", text("a cat"))]);
     let error = call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
             .await,
     );
     assert_eq!(cause_message(error), "the model argument is not a string");
@@ -419,7 +420,7 @@ async fn generic_attempt_rejects_a_non_text_endpoint() {
     request.insert(String::from(ENDPOINT), json("7"));
     let error = call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
             .await,
     );
     assert_eq!(
@@ -430,20 +431,21 @@ async fn generic_attempt_rejects_a_non_text_endpoint() {
     assert_eq!(counts(&h.completion, GROUP).fail, 1);
 }
 
+#[rstest]
+#[case::empty(text(""))]
+#[case::null(Json::Null)]
 #[tokio::test]
-async fn generic_attempt_leaves_an_empty_or_null_endpoint_alone() {
-    for endpoint in [text(""), Json::Null] {
-        let h = harness();
-        let mut request = video_request();
-        request.insert(String::from(ENDPOINT), endpoint.clone());
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
-            .await
-            .unwrap();
-        let args = executor_args(&h);
-        assert_eq!(args.get(ENDPOINT), Some(&endpoint));
-        assert!(lock(&h.fakes.endpoints.rewrites).is_empty());
-    }
+async fn generic_attempt_leaves_an_empty_or_null_endpoint_alone(#[case] endpoint: Json) {
+    let h = harness();
+    let mut request = video_request();
+    request.insert(String::from(ENDPOINT), endpoint.clone());
+    h.router
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        .await
+        .unwrap();
+    let args = executor_args(&h);
+    assert_eq!(args.get(ENDPOINT), Some(&endpoint));
+    assert!(lock(&h.fakes.endpoints.rewrites).is_empty());
 }
 
 #[tokio::test]
@@ -453,7 +455,7 @@ async fn generic_attempt_rejects_a_non_text_specific_deployment() {
     request.insert(String::from("specific_deployment"), json("7"));
     let error = call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
             .await,
     );
     assert_eq!(
@@ -476,7 +478,7 @@ async fn generic_passthrough_calls_the_executor_after_a_failed_selection() {
     request.insert(String::from(ENDPOINT), text("/model/my-group/invoke"));
     let outcome = h
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
@@ -501,7 +503,7 @@ async fn generic_passthrough_counts_an_executor_error_without_a_stamp() {
     );
     let error = call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
             .await,
     );
     assert!(failure(error).failed_deployment_id.is_none());
@@ -515,7 +517,7 @@ async fn generic_passthrough_without_the_flag_returns_the_selection_error() {
     *lock(&h.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
     let error = call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), video_request())
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
             .await,
     );
     assert!(cause_message(error).contains("no deployment"));
@@ -530,7 +532,7 @@ async fn generic_passthrough_rejects_a_non_boolean_flag() {
     request.insert(String::from("passthrough_on_no_deployment"), text("yes"));
     let error = call_error(
         h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
             .await,
     );
     assert_eq!(
@@ -645,20 +647,16 @@ fn session_ignores_an_object_without_a_model() {
     );
 }
 
-#[test]
-fn session_ignores_values_that_are_not_objects() {
-    let values = [
-        None,
-        Some(json("null")),
-        Some(json(r#""alloy""#)),
-        Some(json(r#"["alloy"]"#)),
-    ];
-    for session in &values {
-        assert_eq!(
-            resolved_session_model(session.as_ref(), DEPLOYMENT_MODEL),
-            JsonObject::new()
-        );
-    }
+#[rstest]
+#[case::absent(None)]
+#[case::null(Some(json("null")))]
+#[case::text(Some(json(r#""alloy""#)))]
+#[case::list(Some(json(r#"["alloy"]"#)))]
+fn session_ignores_values_that_are_not_objects(#[case] session: Option<Json>) {
+    assert_eq!(
+        resolved_session_model(session.as_ref(), DEPLOYMENT_MODEL),
+        JsonObject::new()
+    );
 }
 
 #[test]

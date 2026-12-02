@@ -99,12 +99,13 @@ pub(super) fn settings() -> RouterSettings {
 }
 
 pub(super) fn deployment() -> Deployment {
+    let litellm_params = object(&[
+        ("model", text(DEPLOYMENT_MODEL)),
+        ("api_base", text("https://dep.example")),
+    ]);
     Deployment {
         model_name: String::from(GROUP),
-        litellm_params: object(&[
-            ("model", text(DEPLOYMENT_MODEL)),
-            ("api_base", text("https://dep.example")),
-        ]),
+        litellm_params,
         model_info: object(&[("id", text("dep-1"))]),
     }
 }
@@ -311,21 +312,13 @@ impl Routing for FakeRouting {
         false
     }
 
-    async fn check(
-        &self,
-        deployment: &Deployment,
-        _request: &RequestMap,
-    ) -> Result<(), RouterError> {
-        lock(&self.checks).push(deployment.model_name.clone());
+    async fn check(&self, dep: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
+        lock(&self.checks).push(dep.model_name.clone());
         Ok(())
     }
 
-    async fn check_sync(
-        &self,
-        deployment: &Deployment,
-        _request: &RequestMap,
-    ) -> Result<(), RouterError> {
-        lock(&self.sync_checks).push(deployment.model_name.clone());
+    async fn check_sync(&self, dep: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
+        lock(&self.sync_checks).push(dep.model_name.clone());
         Ok(())
     }
 
@@ -431,13 +424,8 @@ pub(super) struct FakeGenericFallbacks {
 
 #[async_trait]
 impl GenericFallbacks for FakeGenericFallbacks {
-    fn update(
-        &self,
-        model: &str,
-        _request: &mut RequestMap,
-        metadata_key: &str,
-    ) -> Result<(), RouterError> {
-        lock(&self.updates).push((model.to_owned(), metadata_key.to_owned()));
+    fn update(&self, model: &str, _: &mut RequestMap, key: &str) -> Result<(), RouterError> {
+        lock(&self.updates).push((model.to_owned(), key.to_owned()));
         Ok(())
     }
 
@@ -457,7 +445,6 @@ impl GenericFallbacks for FakeGenericFallbacks {
 
 pub(super) struct FakeGenericDeployments {
     pub(super) updates: Mutex<Vec<(String, String)>>,
-    pub(super) fail_with: Mutex<Option<RouterError>>,
 }
 
 impl GenericDeployments for FakeGenericDeployments {
@@ -468,10 +455,6 @@ impl GenericDeployments for FakeGenericDeployments {
         function_name: &str,
     ) -> Result<(), RouterError> {
         lock(&self.updates).push((deployment.model_name.clone(), function_name.to_owned()));
-        let failure = lock(&self.fail_with).clone();
-        if let Some(error) = failure {
-            return Err(error);
-        }
         request.insert(
             String::from("model_info"),
             Json::Object(deployment.model_info.clone()),
@@ -625,13 +608,9 @@ impl MessagesEntry for FakeEntry {
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
         lock(&self.calls).push((call.call_type.to_owned(), call.request.clone()));
+        let attempt: Arc<dyn MessagesAttempt> = Arc::clone(&self.attempt);
         call.router
-            .generic_call_with_attempt(
-                call.call_type,
-                call.executor,
-                Arc::clone(&self.attempt),
-                call.request,
-            )
+            .generic_call_with_fallbacks(call.call_type, call.executor, Some(attempt), call.request)
             .await
     }
 }
@@ -732,17 +711,30 @@ pub(super) struct Harness {
     pub(super) fakes: Fakes,
     pub(super) completion: RouterCompletion,
     pub(super) router: RouterGeneric,
+    pub(super) parts: RouterGenericParts,
 }
 
 pub(super) fn harness() -> Harness {
     let fakes = fakes();
     let completion = completion(&fakes);
-    let router = RouterGeneric::new(parts(&fakes, completion.clone()), executors(&fakes))
+    let parts = RouterGenericParts {
+        completion: completion.clone(),
+        fallbacks: Arc::clone(&fakes.fallbacks),
+        deployments: Arc::clone(&fakes.deployments),
+        providers: Arc::clone(&fakes.providers),
+        endpoints: Arc::clone(&fakes.endpoints),
+        controls: Arc::clone(&fakes.controls),
+        refusal: Arc::clone(&fakes.refusal),
+        messages: Arc::clone(&fakes.messages),
+        entry: Arc::clone(&fakes.entry),
+    };
+    let router = RouterGeneric::new(parts.clone(), executors(&fakes))
         .expect("the executor names are unique");
     Harness {
         fakes,
         completion,
         router,
+        parts,
     }
 }
 
@@ -779,7 +771,6 @@ fn fakes() -> Fakes {
         }),
         deployments: Arc::new(FakeGenericDeployments {
             updates: Mutex::new(Vec::new()),
-            fail_with: Mutex::new(None),
         }),
         providers: Arc::new(FakeProviders {
             provider: Mutex::new(Some(String::from("openai"))),
@@ -840,20 +831,6 @@ fn completion_parts(fakes: &Fakes) -> RouterCompletionParts {
         bridge: Arc::new(Unused),
         async_target: Arc::new(Unused),
         sync_target: Arc::new(Unused),
-    }
-}
-
-pub(super) fn parts(fakes: &Fakes, completion: RouterCompletion) -> RouterGenericParts {
-    RouterGenericParts {
-        completion,
-        fallbacks: Arc::clone(&fakes.fallbacks),
-        deployments: Arc::clone(&fakes.deployments),
-        providers: Arc::clone(&fakes.providers),
-        endpoints: Arc::clone(&fakes.endpoints),
-        controls: Arc::clone(&fakes.controls),
-        refusal: Arc::clone(&fakes.refusal),
-        messages: Arc::clone(&fakes.messages),
-        entry: Arc::clone(&fakes.entry),
     }
 }
 

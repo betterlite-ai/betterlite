@@ -100,7 +100,7 @@ impl RouterGeneric {
         if call_type == ANTHROPIC_MESSAGES {
             return self.anthropic_messages(request).await;
         }
-        self.generic_call_with_fallbacks(call_type, executor, request)
+        self.generic_call_with_fallbacks(call_type, executor, None, request)
             .await
     }
 

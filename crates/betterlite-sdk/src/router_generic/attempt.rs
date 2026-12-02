@@ -7,13 +7,11 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 
 use super::session::resolved_session_model;
-use super::support::{
-    argument_error, generic_from_router, passthrough_flag, stamp_failure, take_specific,
-    text_argument,
-};
+use super::support::{argument_error, stamp_failure, take_argument, text_argument};
 use super::{
     CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT, GENERIC_FUNCTION, MESSAGES, MODEL,
-    ORIGINAL_GENERIC_FUNCTION, RouterGenericParts, SESSION,
+    ORIGINAL_GENERIC_FUNCTION, PASSTHROUGH_ON_NO_DEPLOYMENT, RouterGenericParts, SESSION,
+    SPECIFIC_DEPLOYMENT,
 };
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
@@ -37,18 +35,22 @@ pub(super) async fn generic_attempt(
     executor: &Arc<dyn GenericCallExecutor>,
     mut request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
-    let passthrough = passthrough_flag(&mut request)?;
+    let passthrough = take_argument::<bool>(&mut request, PASSTHROUGH_ON_NO_DEPLOYMENT)?;
     let group = text_argument(&request, MODEL)?;
     // the helper's signature binds original_generic_function, so it never joins the provider's arguments
     request.shift_remove(ORIGINAL_GENERIC_FUNCTION);
     let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
-    let specific = take_specific(&mut request)?;
+    let specific = take_argument::<Option<String>>(&mut request, SPECIFIC_DEPLOYMENT)?;
     let selection = Selection(&group, &messages, specific.as_deref(), &request);
     let deployment = match parts.completion.parts.routing.select(&selection).await {
         Ok(deployment) => deployment,
         Err(error) => {
             if !passthrough {
-                return Err(fail_selection(parts, &group, generic_from_router(error)));
+                return Err(fail_selection(
+                    parts,
+                    &group,
+                    GenericError::from(error.class),
+                ));
             }
             return passthrough_call(parts, call_type, executor, &group, request).await;
         }
@@ -130,7 +132,7 @@ async fn build_arguments(
     call.parts
         .deployments
         .update(&call.deployment, request, GENERIC_FUNCTION)
-        .map_err(generic_from_router)?;
+        .map_err(|error| GenericError::from(error.class))?;
     let data = call.deployment.litellm_params.clone();
     let model_name = text_argument(&data, MODEL)?;
     call.parts
@@ -156,7 +158,7 @@ async fn build_arguments(
         .compaction
         .compact(&call.deployment, args, call.call_type)
         .await
-        .map_err(generic_from_router)?;
+        .map_err(|error| GenericError::from(error.class))?;
     Ok((model_name, compacted))
 }
 
