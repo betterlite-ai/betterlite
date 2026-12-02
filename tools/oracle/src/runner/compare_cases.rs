@@ -7,6 +7,7 @@ use crate::artifacts;
 use crate::case::Case;
 use crate::compare;
 use crate::http::Response;
+use betterlite_oracle_runner::compare::Difference;
 use betterlite_oracle_runner::mock::ProviderRequest;
 
 pub(crate) fn compare_group(
@@ -18,13 +19,14 @@ pub(crate) fn compare_group(
     let mut request_offset = 0;
     let mut response_offset = 0;
     for case in cases {
-        outcomes.push(compare_one_case(
-            root,
-            case,
-            captures,
-            response_offset,
-            request_offset,
-        )?);
+        let difference = compare_one_case(root, case, captures, response_offset, request_offset)?;
+        let name = &case.name;
+        match &difference {
+            None => writeln!(io::stdout().lock(), "PASS {name}").map_err(OracleError::Output)?,
+            Some(found) => writeln!(io::stdout().lock(), "FAIL {name}: {}", found.pointer)
+                .map_err(OracleError::Output)?,
+        }
+        outcomes.push(difference.is_some());
         // A steps-based case contributes one response per step, so the offset stays flat.
         let response_count = case.steps.as_ref().map_or(1, Vec::len);
         response_offset = response_offset.saturating_add(response_count);
@@ -74,7 +76,7 @@ fn compare_one_case(
     captures: &GroupCapture,
     response_offset: usize,
     request_offset: usize,
-) -> Result<bool, OracleError> {
+) -> Result<Option<Difference>, OracleError> {
     let (first_responses, second_responses, first_requests, second_requests) =
         case_slices(case, captures, response_offset, request_offset);
     if let Some(steps) = &case.steps {
@@ -110,7 +112,7 @@ fn compare_one_case(
     }
 }
 
-fn compare_case(input: artifacts::ArtifactInput<'_>) -> Result<bool, OracleError> {
+fn compare_case(input: artifacts::ArtifactInput<'_>) -> Result<Option<Difference>, OracleError> {
     let result = compare::compare(
         input.first,
         input.second,
@@ -126,16 +128,5 @@ fn compare_case(input: artifacts::ArtifactInput<'_>) -> Result<bool, OracleError
         &artifact_directory,
         input.case.native_feature_eligibility,
     )?;
-    let name = &input.case.name;
-    match result {
-        Ok(()) => {
-            writeln!(io::stdout().lock(), "PASS {name}").map_err(OracleError::Output)?;
-            Ok(false)
-        }
-        Err(error) => {
-            writeln!(io::stdout().lock(), "FAIL {name}: {}", error.pointer)
-                .map_err(OracleError::Output)?;
-            Ok(true)
-        }
-    }
+    Ok(result.err())
 }
