@@ -2,7 +2,7 @@ use crate::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::identity_rows::key::Expiry;
 use betterlite_models::savings_evidence::billed_at::decode_billed_at;
 use chrono::{DateTime, Utc};
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 mod tests;
 
@@ -32,7 +32,7 @@ pub fn key_identity(key: &UserAPIKeyAuth) -> KeyIdentity<'_> {
             .token
             .token
             .as_ref()
-            .map(|secret| secret.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         user_id: key.view.token.user_id.as_deref(),
         mcp_admitted_user_subject: key.extra.mcp_access.mcp_admitted_user_subject,
     }
