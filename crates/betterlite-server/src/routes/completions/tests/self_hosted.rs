@@ -178,11 +178,7 @@ async fn text_stream(given: StreamInputs) {
     )
     .await;
     assert_eq!(answered.status.as_u16(), 200);
-    assert!(
-        answered.sent.contains(r#""stream":true"#),
-        "{}",
-        answered.sent
-    );
+    assert!(answered.sent.contains(r#""stream":true"#), "no stream key");
     assert!(answered.sent.contains(given.options), "{}", answered.sent);
     assert_eq!(
         answered.sent.contains(r#""include_usage":true"#),
