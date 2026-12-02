@@ -283,6 +283,7 @@ description: >-
   to end, and the shadow eval lifecycle_state test proves its caller keeps api_key and api_base.
 scope:
   paths:
+  - "crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime/tests.rs"
   - crates/betterlite-provider/src/self_hosted_dispatch.rs
   - crates/betterlite-provider/src/self_hosted_dispatch/**
   - crates/betterlite-provider/src/compatible_embedding_call.rs
