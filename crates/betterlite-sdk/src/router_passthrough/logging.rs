@@ -31,6 +31,10 @@ pub(super) fn hop_log(
     map: &mut RequestMap,
     success: Option<Arc<OwnedSuccessHandler>>,
 ) -> Result<PassthroughLog, GenericError> {
+    let call_id = optional_text_at(map.get(LITELLM_CALL_ID), LITELLM_CALL_ID)?
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    // the wrapper writes the call id into the kwargs the original function is called with
+    map.insert(String::from(LITELLM_CALL_ID), Json::Text(call_id.clone()));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| {
         GenericError::from(plain_error(&format!(
             "the secret redactor could not be built: {error}"
@@ -43,7 +47,7 @@ pub(super) fn hop_log(
     };
     let origin = Instant::now();
     let state = LoggingState::new(
-        hop_init(map)?,
+        hop_init(map, call_id)?,
         setup,
         &redactor,
         || Uuid::new_v4().to_string(),
@@ -57,12 +61,8 @@ pub(super) fn hop_log(
     })
 }
 
-// function_setup's kwargs before it builds the logging object: the call id is generated when the map has none
-fn hop_init(map: &mut RequestMap) -> Result<LoggingInit, GenericError> {
-    let call_id = optional_text_at(map.get(LITELLM_CALL_ID), LITELLM_CALL_ID)?
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    // the wrapper writes the call id into the kwargs the original function is called with
-    map.insert(String::from(LITELLM_CALL_ID), Json::Text(call_id.clone()));
+// function_setup's kwargs once the call id is in them, before it builds the logging object
+fn hop_init(map: &RequestMap, call_id: String) -> Result<LoggingInit, GenericError> {
     let kwargs = map.clone();
     Ok(LoggingInit {
         model: text_at(map.get(MODEL), MODEL)?,
