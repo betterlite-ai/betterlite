@@ -129,7 +129,7 @@ impl AnthropicRuntime {
             environment: environment(config),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
-            credentials: credentials(config),
+            credentials: GlobalCredentials::from(config),
             fetcher: fetcher(config, client)?,
             defaults,
             legacy_defaults: legacy_defaults(config),
@@ -173,11 +173,6 @@ fn beta_config(config: &Config, client: &ProxiedClient) -> BetaConfigLoader {
         config.sections.anthropic_beta_config.clone(),
         ApiLimits::default(),
     )
-}
-
-// ast-grep-ignore: no-one-line-functions - the anthropic runtime tests call this fixed name, and the value is GlobalCredentials::from
-fn credentials(config: &Config) -> GlobalCredentials {
-    GlobalCredentials::from(config)
 }
 
 // The Messages surface never reads the legacy prompt factory, so its hub never resolves.

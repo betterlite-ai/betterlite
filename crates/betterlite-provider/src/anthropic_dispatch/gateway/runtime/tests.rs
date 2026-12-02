@@ -9,11 +9,12 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use secrecy::ExposeSecret;
 
 use super::{
-    AnthropicBases, AnthropicRuntime, credentials, environment, legacy_defaults, option_defaults,
-    request_flags, settings,
+    AnthropicBases, AnthropicRuntime, environment, legacy_defaults, option_defaults, request_flags,
+    settings,
 };
 
 fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
@@ -63,7 +64,7 @@ fn the_credentials_read_the_sdk_settings() {
         &[],
         "litellm_settings:\n  api_key: sk-global\n  api_base: https://global.example\n",
     );
-    let credentials = credentials(&config);
+    let credentials = GlobalCredentials::from(&config);
     let api_key = credentials
         .api_key
         .as_ref()
