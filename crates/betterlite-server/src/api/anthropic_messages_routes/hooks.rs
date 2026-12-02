@@ -8,16 +8,19 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use super::key::MessagesKey;
 
 // The exception behind a failure, as post_call_failure_hook sees it
+#[derive(Debug, thiserror::Error)]
 pub enum FailureException<'failure> {
+    #[error("{}", .0.message)]
     ModifyResponse(&'failure ModifyResponseFailure),
+    #[error("{}", .0.message)]
     Proxy(&'failure ProxyException),
+    #[error("{status}: {detail}")]
     Http {
         status: u16,
         detail: &'failure JsonValue,
     },
-    Other {
-        message: &'failure str,
-    },
+    #[error("{message}")]
+    Other { message: &'failure str },
 }
 
 // LiteLLM's ProxyLogging raises these through its hooks; the route maps each one to its answer

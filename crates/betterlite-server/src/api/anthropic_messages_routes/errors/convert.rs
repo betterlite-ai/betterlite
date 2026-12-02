@@ -156,15 +156,13 @@ pub(crate) fn failure_exception(kind: &FailureKind) -> FailureException<'_> {
 
 // str(e) for the log line, and the exact 499 detail log_llm_api_exception treats as a disconnect
 pub(crate) fn failure_text(kind: &FailureKind) -> (String, bool) {
-    match kind {
-        FailureKind::Proxy(exception) => (exception.message.clone(), false),
-        FailureKind::Http { status, detail } => {
-            let disconnected = *status == 499
-                && matches!(detail, JsonValue::String(text) if text == "Client disconnected the request");
-            (format!("{status}: {detail}"), disconnected)
-        }
-        FailureKind::Context(context) => (context.message.clone(), false),
-        FailureKind::Blocked(failure) => (failure.message.clone(), false),
-        FailureKind::Ordinary(ordinary) => (ordinary.message.clone(), false),
-    }
+    let exception = failure_exception(kind);
+    let disconnected = matches!(
+        &exception,
+        FailureException::Http {
+            status: 499,
+            detail: JsonValue::String(text),
+        } if text == "Client disconnected the request"
+    );
+    (exception.to_string(), disconnected)
 }
