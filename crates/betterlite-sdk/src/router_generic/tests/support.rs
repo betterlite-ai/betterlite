@@ -295,10 +295,8 @@ impl FakeRouting {
     }
 
     fn async_check_result(&self) -> Result<(), RouterError> {
-        match lock(&self.check_error).clone() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        let error = lock(&self.check_error).clone();
+        error.map_or_else(|| Ok(()), Err)
     }
 
     fn record_async_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
