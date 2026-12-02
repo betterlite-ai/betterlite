@@ -7,6 +7,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use rstest::rstest;
 use serde_json::from_str;
 use tower::ServiceExt as _;
 
@@ -27,8 +28,12 @@ const COMPACT_BODY: &str = r#"{"model":"gpt-4o","input":"Hello"}"#;
 const NOT_BUILT: &str = "the acompact_responses processor is not built yet";
 
 // B014 and B934 replace the unbuilt port; until then every mounted compact alias answers its 500
+#[rstest]
+#[case::primary("/v1/responses/compact")]
+#[case::alias("/responses/compact")]
+#[case::openai_alias("/openai/v1/responses/compact")]
 #[tokio::test]
-async fn every_compact_alias_reports_the_unbuilt_processor() {
+async fn every_compact_alias_reports_the_unbuilt_processor(#[case] path: &'static str) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -36,20 +41,18 @@ async fn every_compact_alias_reports_the_unbuilt_processor() {
     .unwrap();
     let state = state_for(&config);
     let router = routes(&state);
-    for path in COMPACT_PATHS {
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(path)
-            .header(header::CONTENT_TYPE, "application/json")
-            .extension(master_caller())
-            .body(Body::from(COMPACT_BODY))
-            .unwrap();
-        let response = router.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["detail"], NOT_BUILT);
-    }
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(master_caller())
+        .body(Body::from(COMPACT_BODY))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["detail"], NOT_BUILT);
 }
 
 // the port itself: the pre-call step hands over a logging state and the processor answers its failure

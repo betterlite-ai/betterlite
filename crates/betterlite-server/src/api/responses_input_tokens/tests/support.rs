@@ -69,8 +69,23 @@ pub(super) enum CompactAnswer {
 }
 
 pub(super) fn required() -> Harness {
-    harness_with(
-        Authentication::Required,
+    harness_with_cache(Authentication::Required, Some(cache()))
+}
+
+pub(super) fn without_cache() -> Harness {
+    harness_with_cache(Authentication::Required, None)
+}
+
+fn harness_with_cache(
+    authentication: Authentication,
+    cache: Option<Arc<DualLocalCache>>,
+) -> Harness {
+    let (pre_call, compact, counter) = default_ports();
+    build(authentication, pre_call, compact, counter, cache)
+}
+
+fn default_ports() -> (Arc<FakePreCall>, Arc<FakeCompact>, Arc<FakeCounter>) {
+    (
         FakePreCall::passing(),
         FakeCompact::new(CompactAnswer::Reply),
         FakeCounter::answering(7),
@@ -84,16 +99,6 @@ pub(super) fn harness_with(
     counter: Arc<FakeCounter>,
 ) -> Harness {
     build(authentication, pre_call, compact, counter, Some(cache()))
-}
-
-pub(super) fn without_cache() -> Harness {
-    build(
-        Authentication::Required,
-        FakePreCall::passing(),
-        FakeCompact::new(CompactAnswer::Reply),
-        FakeCounter::answering(7),
-        None,
-    )
 }
 
 fn cache() -> Arc<DualLocalCache> {
@@ -133,7 +138,7 @@ pub(super) fn http_failure(status: u16) -> PreCallFailure {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct RecordedPreCall {
+pub(super) struct RecordedHandoff {
     pub(super) data: JsonMap,
     pub(super) route_type: RouteType,
     pub(super) model: Option<String>,
@@ -142,7 +147,7 @@ pub(super) struct RecordedPreCall {
 }
 
 pub(super) struct FakePreCall {
-    calls: Mutex<Vec<RecordedPreCall>>,
+    calls: Mutex<Vec<RecordedHandoff>>,
     failure: Mutex<Option<PreCallFailure>>,
 }
 
@@ -162,7 +167,7 @@ impl FakePreCall {
         })
     }
 
-    pub(super) fn calls(&self) -> Vec<RecordedPreCall> {
+    pub(super) fn calls(&self) -> Vec<RecordedHandoff> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -180,7 +185,7 @@ impl PreCall<MessagesKey> for FakePreCall {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(RecordedPreCall {
+            .push(RecordedHandoff {
                 data: input.data.clone(),
                 route_type: input.route_type,
                 model: input.model.map(str::to_owned),
@@ -203,17 +208,8 @@ impl PreCall<MessagesKey> for FakePreCall {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct RecordedCompact {
-    pub(super) data: JsonMap,
-    pub(super) route_type: RouteType,
-    pub(super) model: Option<String>,
-    pub(super) version: String,
-    pub(super) path: String,
-}
-
 pub(super) struct FakeCompact {
-    calls: Mutex<Vec<RecordedCompact>>,
+    calls: Mutex<Vec<RecordedHandoff>>,
     answer: CompactAnswer,
     exceptions: Mutex<Vec<PreCallFailure>>,
 }
@@ -235,7 +231,7 @@ impl FakeCompact {
         })
     }
 
-    pub(super) fn calls(&self) -> Vec<RecordedCompact> {
+    pub(super) fn calls(&self) -> Vec<RecordedHandoff> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -256,11 +252,11 @@ impl CompactProcessing for FakeCompact {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(RecordedCompact {
+            .push(RecordedHandoff {
                 data: call.data.clone(),
                 route_type: call.route_type,
                 model: call.model.map(str::to_owned),
-                version: call.version.to_owned(),
+                version: Some(call.version.to_owned()),
                 path: call.request.uri.path().to_owned(),
             });
         match &self.answer {
@@ -496,7 +492,7 @@ pub(super) fn object(text: &str) -> RequestBodyJson {
     from_str(text).unwrap()
 }
 
-pub(super) fn as_json<T: serde::Serialize>(value: &T) -> JsonValue {
+pub(super) fn as_json<Payload: serde::Serialize>(value: &Payload) -> JsonValue {
     serde_json::to_value(value).unwrap()
 }
 
@@ -510,23 +506,19 @@ pub(super) fn assert_conversion_error(body: &JsonValue) {
 }
 
 pub(super) fn assert_single_pre_call(pre_call: &FakePreCall, path: &str) {
-    let calls = pre_call.calls();
+    assert_single_handoff(&pre_call.calls(), path);
+}
+
+pub(super) fn assert_single_compact(compact: &FakeCompact, path: &str) {
+    assert_single_handoff(&compact.calls(), path);
+}
+
+fn assert_single_handoff(calls: &[RecordedHandoff], expected_path: &str) {
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
     assert_eq!(call.route_type, RouteType::CompactResponses);
     assert_eq!(call.model, None);
     assert_eq!(call.version.as_deref(), Some(VERSION));
-    assert_eq!(call.path, path);
-    assert_eq!(JsonValue::Object(call.data.clone()), parsed(COMPACT_BODY));
-}
-
-pub(super) fn assert_single_compact(compact: &FakeCompact, path: &str) {
-    let calls = compact.calls();
-    assert_eq!(calls.len(), 1);
-    let call = &calls[0];
-    assert_eq!(call.route_type, RouteType::CompactResponses);
-    assert_eq!(call.model, None);
-    assert_eq!(call.version, VERSION);
-    assert_eq!(call.path, path);
+    assert_eq!(call.path, expected_path);
     assert_eq!(JsonValue::Object(call.data.clone()), parsed(COMPACT_BODY));
 }

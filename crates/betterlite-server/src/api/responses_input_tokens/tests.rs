@@ -2,10 +2,14 @@
 
 mod support;
 
+use std::io::Error as IoError;
+
+use axum::Error;
 use axum::body::{Body, Bytes};
 use axum::http::Request;
 use axum::http::StatusCode;
 use futures_util::stream;
+use rstest::rstest;
 
 use super::ports::Authentication;
 use super::{COMPACT_PATHS, INPUT_TOKENS_PATHS, OPENAPI_TAG};
@@ -31,17 +35,19 @@ async fn compact_primary() {
     assert_single_compact(&harness.compact, COMPACT_PRIMARY);
 }
 
+#[rstest]
+#[case::primary("/v1/responses/compact")]
+#[case::alias("/responses/compact")]
+#[case::openai_alias("/openai/v1/responses/compact")]
 #[tokio::test]
-async fn compact_aliases() {
-    for path in COMPACT_PATHS {
-        let harness = required();
-        let uri = format!("{path}?model=wrong");
-        let (status, bytes) = call(&harness.router, post(&uri, COMPACT_BODY)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body_json(&bytes), parsed(COMPACT_REPLY));
-        assert_single_pre_call(&harness.pre_call, path);
-        assert_single_compact(&harness.compact, path);
-    }
+async fn compact_aliases(#[case] path: &'static str) {
+    let harness = required();
+    let uri = format!("{path}?model=wrong");
+    let (status, bytes) = call(&harness.router, post(&uri, COMPACT_BODY)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body_json(&bytes), parsed(COMPACT_REPLY));
+    assert_single_pre_call(&harness.pre_call, path);
+    assert_single_compact(&harness.compact, path);
 }
 
 #[tokio::test]
@@ -77,6 +83,7 @@ async fn list_instructions_tools() {
     let (status, _bytes) = call(&harness.router, post(INPUT_PRIMARY, body)).await;
     assert_eq!(status, StatusCode::OK);
     let calls = harness.counter.calls();
+    assert_eq!(calls.len(), 1);
     let request = &calls[0].request;
     let messages = request.messages.as_ref().unwrap();
     let expected =
@@ -85,70 +92,85 @@ async fn list_instructions_tools() {
     let expected_tools = parsed(r#"[{"type":"function","function":{"name":"f"}}]"#);
     assert_eq!(as_json(request.tools.as_ref().unwrap()), expected_tools);
 
-    let harness = required();
-    let body = r#"{"model":"gpt-4o","input":[{"role":"user","content":"hi"}],"instructions":""}"#;
-    let (status, _bytes) = call(&harness.router, post(INPUT_PRIMARY, body)).await;
-    assert_eq!(status, StatusCode::OK);
-    let calls = harness.counter.calls();
-    let messages = calls[0].request.messages.as_ref().unwrap();
+    let empty_harness = required();
+    let empty_body =
+        r#"{"model":"gpt-4o","input":[{"role":"user","content":"hi"}],"instructions":""}"#;
+    let (empty_status, _bytes) = call(&empty_harness.router, post(INPUT_PRIMARY, empty_body)).await;
+    assert_eq!(empty_status, StatusCode::OK);
+    let empty_calls = empty_harness.counter.calls();
+    assert_eq!(empty_calls.len(), 1);
+    let empty_messages = empty_calls[0].request.messages.as_ref().unwrap();
     assert_eq!(
-        as_json(messages),
+        as_json(empty_messages),
         parsed(r#"[{"role":"user","content":"hi"}]"#)
     );
 }
 
+#[rstest]
+#[case::absent_model("/v1/responses/input_tokens", r#"{"input":"Hello"}"#)]
+#[case::null_model("/v1/responses/input_tokens", r#"{"model":null,"input":"Hello"}"#)]
+#[case::numeric_model("/v1/responses/input_tokens", r#"{"model":7,"input":"Hello"}"#)]
+#[case::empty_model("/v1/responses/input_tokens", r#"{"model":"","input":"Hello"}"#)]
+#[case::absent_model_on_alias("/responses/input_tokens", r#"{"input":"Hello"}"#)]
+#[case::empty_model_on_openai_alias(
+    "/openai/v1/responses/input_tokens",
+    r#"{"model":"","input":"Hello"}"#
+)]
 #[tokio::test]
-async fn model_validation() {
-    let bodies = [
-        r#"{"input":"Hello"}"#,
-        r#"{"model":null,"input":"Hello"}"#,
-        r#"{"model":7,"input":"Hello"}"#,
-        r#"{"model":"","input":"Hello"}"#,
-    ];
-    for path in INPUT_TOKENS_PATHS {
-        for body in bodies {
-            let harness = required();
-            let (status, bytes) = call(&harness.router, post(path, body)).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST);
-            assert_eq!(body_json(&bytes), parsed(MISSING_MODEL));
-            assert!(harness.counter.calls().is_empty());
-        }
-    }
+async fn model_validation(#[case] path: &'static str, #[case] body: &'static str) {
+    let harness = required();
+    let (status, bytes) = call(&harness.router, post(path, body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(&bytes), parsed(MISSING_MODEL));
+    assert!(harness.counter.calls().is_empty());
 }
 
+#[rstest]
+#[case::absent_input("/v1/responses/input_tokens", r#"{"model":"gpt-4o"}"#, MISSING_INPUT)]
+#[case::null_input(
+    "/v1/responses/input_tokens",
+    r#"{"model":"gpt-4o","input":null}"#,
+    MISSING_INPUT
+)]
+#[case::empty_string_input(
+    "/v1/responses/input_tokens",
+    r#"{"model":"gpt-4o","input":""}"#,
+    EMPTY_INPUT
+)]
+#[case::empty_list_input(
+    "/v1/responses/input_tokens",
+    r#"{"model":"gpt-4o","input":[]}"#,
+    EMPTY_INPUT
+)]
+#[case::empty_string_input_on_openai_alias(
+    "/openai/v1/responses/input_tokens",
+    r#"{"model":"gpt-4o","input":""}"#,
+    EMPTY_INPUT
+)]
 #[tokio::test]
-async fn input_validation() {
-    let cases = [
-        (r#"{"model":"gpt-4o"}"#, MISSING_INPUT),
-        (r#"{"model":"gpt-4o","input":null}"#, MISSING_INPUT),
-        (r#"{"model":"gpt-4o","input":""}"#, EMPTY_INPUT),
-        (r#"{"model":"gpt-4o","input":[]}"#, EMPTY_INPUT),
-    ];
-    for path in INPUT_TOKENS_PATHS {
-        for (body, expected) in cases {
-            let harness = required();
-            let (status, bytes) = call(&harness.router, post(path, body)).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST);
-            assert_eq!(body_json(&bytes), parsed(expected));
-            assert!(harness.counter.calls().is_empty());
-        }
-    }
+async fn input_validation(
+    #[case] path: &'static str,
+    #[case] body: &'static str,
+    #[case] expected: &'static str,
+) {
+    let harness = required();
+    let (status, bytes) = call(&harness.router, post(path, body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(&bytes), parsed(expected));
+    assert!(harness.counter.calls().is_empty());
 }
 
+#[rstest]
+#[case::non_object_item(r#"{"model":"gpt-4o","input":[1]}"#)]
+#[case::tools_not_a_list(r#"{"model":"gpt-4o","input":"hi","tools":"not-a-list"}"#)]
+#[case::instructions_not_a_string(r#"{"model":"gpt-4o","input":"hi","instructions":42}"#)]
 #[tokio::test]
-async fn conversion_validation() {
-    let cases = [
-        r#"{"model":"gpt-4o","input":[1]}"#,
-        r#"{"model":"gpt-4o","input":"hi","tools":"not-a-list"}"#,
-        r#"{"model":"gpt-4o","input":"hi","instructions":42}"#,
-    ];
-    for body in cases {
-        let harness = required();
-        let (status, bytes) = call(&harness.router, post(INPUT_PRIMARY, body)).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_conversion_error(&body_json(&bytes));
-        assert!(harness.counter.calls().is_empty());
-    }
+async fn conversion_validation(#[case] body: &'static str) {
+    let harness = required();
+    let (status, bytes) = call(&harness.router, post(INPUT_PRIMARY, body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_conversion_error(&body_json(&bytes));
+    assert!(harness.counter.calls().is_empty());
 }
 
 #[tokio::test]
@@ -159,37 +181,47 @@ async fn runtime_shapes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body_json(&bytes), parsed(TOKEN_REPLY));
     let calls = harness.counter.calls();
+    assert_eq!(calls.len(), 1);
     assert!(calls[0].request.messages.as_ref().unwrap().is_empty());
 
+    let unknown_harness = required();
+    let unknown_body = r#"{"model":"does-not-exist","input":"Hello"}"#;
+    let (unknown_status, _bytes) =
+        call(&unknown_harness.router, post(INPUT_PRIMARY, unknown_body)).await;
+    assert_eq!(unknown_status, StatusCode::OK);
+    let unknown_calls = unknown_harness.counter.calls();
+    assert_eq!(unknown_calls.len(), 1);
+    assert_eq!(unknown_calls[0].request.model, "does-not-exist");
+}
+
+#[rstest]
+#[case::compact_primary("/v1/responses/compact")]
+#[case::compact_alias("/responses/compact")]
+#[case::compact_openai_alias("/openai/v1/responses/compact")]
+#[case::input_primary("/v1/responses/input_tokens")]
+#[case::input_alias("/responses/input_tokens")]
+#[case::input_openai_alias("/openai/v1/responses/input_tokens")]
+#[tokio::test]
+async fn authentication(#[case] path: &'static str) {
     let harness = required();
-    let body = r#"{"model":"does-not-exist","input":"Hello"}"#;
-    let (status, _bytes) = call(&harness.router, post(INPUT_PRIMARY, body)).await;
-    assert_eq!(status, StatusCode::OK);
-    let calls = harness.counter.calls();
-    assert_eq!(calls[0].request.model, "does-not-exist");
+    let (missing_status, missing_bytes) =
+        call(&harness.router, unauthenticated(path, COMPACT_BODY)).await;
+    assert_eq!(missing_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(&missing_bytes), parsed(MISSING_KEY));
+    let (invalid_status, invalid_bytes) =
+        call(&harness.router, with_key_header(path, COMPACT_BODY)).await;
+    assert_eq!(invalid_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(&invalid_bytes), parsed(MISSING_KEY));
+    assert!(harness.pre_call.calls().is_empty());
+    assert!(harness.compact.calls().is_empty());
+    assert!(harness.counter.calls().is_empty());
+
+    let (admitted_status, _bytes) = call(&harness.router, post(path, COMPACT_BODY)).await;
+    assert_eq!(admitted_status, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn authentication() {
-    for path in COMPACT_PATHS.into_iter().chain(INPUT_TOKENS_PATHS) {
-        let harness = required();
-        let (status, bytes) = call(&harness.router, unauthenticated(path, COMPACT_BODY)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(body_json(&bytes), parsed(MISSING_KEY));
-        let (status, bytes) = call(&harness.router, with_key_header(path, COMPACT_BODY)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(body_json(&bytes), parsed(MISSING_KEY));
-        assert!(harness.pre_call.calls().is_empty());
-        assert!(harness.compact.calls().is_empty());
-        assert!(harness.counter.calls().is_empty());
-
-        let (status, _bytes) = call(&harness.router, post(path, COMPACT_BODY)).await;
-        assert_eq!(status, StatusCode::OK);
-    }
-}
-
-#[tokio::test]
-async fn route_table_is_post_only_under_both_aliases() {
+#[test]
+fn route_table_is_post_only_under_both_aliases() {
     assert_eq!(OPENAPI_TAG, "responses");
     assert_eq!(
         COMPACT_PATHS,
@@ -207,14 +239,23 @@ async fn route_table_is_post_only_under_both_aliases() {
             "/openai/v1/responses/input_tokens"
         ]
     );
-    for path in COMPACT_PATHS.into_iter().chain(INPUT_TOKENS_PATHS) {
-        let harness = required();
-        let (status, _bytes) = call(&harness.router, get(path)).await;
-        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
-        assert!(harness.pre_call.calls().is_empty());
-        assert!(harness.compact.calls().is_empty());
-        assert!(harness.counter.calls().is_empty());
-    }
+}
+
+#[rstest]
+#[case::compact_primary("/v1/responses/compact")]
+#[case::compact_alias("/responses/compact")]
+#[case::compact_openai_alias("/openai/v1/responses/compact")]
+#[case::input_primary("/v1/responses/input_tokens")]
+#[case::input_alias("/responses/input_tokens")]
+#[case::input_openai_alias("/openai/v1/responses/input_tokens")]
+#[tokio::test]
+async fn every_alias_answers_get_with_method_not_allowed(#[case] path: &'static str) {
+    let harness = required();
+    let (status, _bytes) = call(&harness.router, get(path)).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(harness.pre_call.calls().is_empty());
+    assert!(harness.compact.calls().is_empty());
+    assert!(harness.counter.calls().is_empty());
 }
 
 #[tokio::test]
@@ -278,11 +319,12 @@ async fn cached_body_wins_over_the_stream() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body_json(&bytes), parsed(TOKEN_REPLY));
 
-    let harness = required();
-    let request = cached_post(COMPACT_PRIMARY, "not json at all", COMPACT_BODY);
-    let (status, bytes) = call(&harness.router, request).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_single_pre_call(&harness.pre_call, COMPACT_PRIMARY);
+    let compact_harness = required();
+    let compact_request = cached_post(COMPACT_PRIMARY, "not json at all", COMPACT_BODY);
+    let (compact_status, compact_bytes) = call(&compact_harness.router, compact_request).await;
+    assert_eq!(compact_status, StatusCode::OK);
+    assert_eq!(body_json(&compact_bytes), parsed(COMPACT_REPLY));
+    assert_single_pre_call(&compact_harness.pre_call, COMPACT_PRIMARY);
 }
 
 #[tokio::test]
@@ -299,10 +341,10 @@ async fn unreadable_body_is_a_read_failure() {
     let request = post(INPUT_PRIMARY, COMPACT_BODY);
     let (parts, _body) = request.into_parts();
     let broken = Body::from_stream(stream::once(async {
-        Err::<Bytes, _>(axum::Error::new(std::io::Error::other("boom")))
+        Err::<Bytes, _>(Error::new(IoError::other("boom")))
     }));
-    let request = Request::from_parts(parts, broken);
-    let (status, bytes) = call(&harness.router, request).await;
+    let broken_request = Request::from_parts(parts, broken);
+    let (status, bytes) = call(&harness.router, broken_request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let body = body_json(&bytes);
     assert_eq!(body["error"]["message"].as_str(), Some("boom"));
@@ -323,11 +365,11 @@ async fn optional_authentication_lets_a_keyless_request_through() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _bytes) = call(
+    let (compact_status, _bytes) = call(
         &harness.router,
         unauthenticated(COMPACT_PRIMARY, COMPACT_BODY),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(compact_status, StatusCode::OK);
     assert_single_pre_call(&harness.pre_call, COMPACT_PRIMARY);
 }
