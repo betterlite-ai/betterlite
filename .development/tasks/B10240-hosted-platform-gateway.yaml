@@ -224,6 +224,7 @@ scope:
   - crates/betterlite-provider/src/prepared.rs
   - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
   - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs
+  - crates/betterlite-provider/src/regional_host_dispatch.rs
   - crates/betterlite-provider/src/oci_chat_wire/cohere/reply.rs
   - crates/betterlite-provider/src/oci_chat_wire/generic/reply.rs
   - crates/betterlite-provider/src/adapters/vertex_agent_stream/chunks.rs
