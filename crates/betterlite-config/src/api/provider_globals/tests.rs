@@ -23,10 +23,6 @@ fn globals(source: &str) -> GlobalCredentials {
     GlobalCredentials::from(&config)
 }
 
-fn secret(value: Option<&SecretString>) -> Option<String> {
-    value.map(|key| key.expose_secret().to_owned())
-}
-
 #[rstest]
 #[case::every_key(
     EVERY_KEY,
@@ -42,20 +38,26 @@ fn secret(value: Option<&SecretString>) -> Option<String> {
 fn reads_each_section(#[case] source: &str, #[case] expected: [Option<&str>; 5]) {
     let globals = globals(source);
     assert_eq!(
-        secret(globals.api_key.as_ref()),
-        expected[0].map(str::to_owned)
+        globals.api_key.as_ref().map(SecretString::expose_secret),
+        expected[0]
     );
     assert_eq!(globals.api_base.as_deref(), expected[1]);
     assert_eq!(
-        secret(globals.xai_key.as_ref()),
-        expected[2].map(str::to_owned)
+        globals.xai_key.as_ref().map(SecretString::expose_secret),
+        expected[2]
     );
     assert_eq!(
-        secret(globals.inception_key.as_ref()),
-        expected[3].map(str::to_owned)
+        globals
+            .inception_key
+            .as_ref()
+            .map(SecretString::expose_secret),
+        expected[3]
     );
     assert_eq!(
-        secret(globals.lemonade_key.as_ref()),
-        expected[4].map(str::to_owned)
+        globals
+            .lemonade_key
+            .as_ref()
+            .map(SecretString::expose_secret),
+        expected[4]
     );
 }
