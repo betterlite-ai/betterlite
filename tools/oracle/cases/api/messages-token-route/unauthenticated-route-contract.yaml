@@ -1,0 +1,19 @@
+name: messages-token-unauthenticated-route-contract
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /api/event_logging/batch
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-not-the-master
+  body:
+    events: []
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []
