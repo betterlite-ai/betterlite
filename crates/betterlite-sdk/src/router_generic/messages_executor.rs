@@ -65,20 +65,6 @@ struct RefreshFacts<'a> {
 }
 
 impl<'a> RefreshFacts<'a> {
-    fn new(
-        facts: Arc<dyn MessagesStreamSource>,
-        chunks: &'a mut Option<Vec<Json>>,
-        messages: &'a mut Option<Vec<Json>>,
-        model: &'a mut Option<String>,
-    ) -> Self {
-        RefreshFacts {
-            facts,
-            chunks,
-            messages,
-            model,
-        }
-    }
-
     fn refresh(&mut self) {
         *self.chunks = self.facts.chunks();
         *self.messages = self.facts.messages();
@@ -99,8 +85,12 @@ impl GenericStream for MessagesSource {
             return Ok(None);
         };
         let facts = Arc::clone(&self.facts);
-        let mut refresh =
-            RefreshFacts::new(facts, &mut self.chunks, &mut self.messages, &mut self.model);
+        let mut refresh = RefreshFacts {
+            facts,
+            chunks: &mut self.chunks,
+            messages: &mut self.messages,
+            model: &mut self.model,
+        };
         let result = stream.next_chunk().await;
         refresh.refresh();
         result.map_err(stream_error)
