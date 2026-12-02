@@ -387,6 +387,18 @@ fn build_describes_itself_with_the_settings_only() {
     assert!(described.ends_with(".. }"));
 }
 
+// The entries hold the resolved api_key as plain JSON, so RouterParts' Debug must print the model names and no key.
+#[test]
+fn parts_debug_never_prints_an_api_key() {
+    let config = load_config();
+    let parts = RouterParts::from_config(&config, false);
+    let described = format!("{parts:?}");
+    assert!(described.starts_with("RouterParts {"));
+    assert!(described.contains("chat"));
+    assert!(!described.contains("sk-test"));
+    assert!(!described.contains("api_key"));
+}
+
 #[test]
 fn build_indexes_wildcards_aliases_and_routing_groups() {
     let config = load_config();

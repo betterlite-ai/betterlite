@@ -1,3 +1,5 @@
+use std::fmt;
+
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo, RouterSettings};
@@ -10,7 +12,6 @@ use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 // Everything the proxy hands Router(...): the model list entries, the router settings, the alias map, the routing groups, the search tools and the cache flag.
-#[derive(Debug)]
 pub struct RouterParts {
     pub entries: Vec<ModelEntry>,
     pub settings: RouterSettings,
@@ -99,4 +100,20 @@ fn model_info_entry(info: &ModelInfo) -> JsonObject {
         object.insert("id".to_owned(), Json::Text(id.clone()));
     }
     object
+}
+
+// The entries carry their api_key as plain Json::Text once os.environ is resolved, so Debug shows their names and never their params.
+impl fmt::Debug for RouterParts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let model_names: Vec<&str> = self
+            .entries
+            .iter()
+            .map(|entry| entry.model_name.as_str())
+            .collect();
+        f.debug_struct("RouterParts")
+            .field("model_names", &model_names)
+            .field("settings", &self.settings)
+            .field("cache_responses", &self.cache_responses)
+            .finish_non_exhaustive()
+    }
 }
