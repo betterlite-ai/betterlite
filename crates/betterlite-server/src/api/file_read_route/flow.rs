@@ -254,7 +254,7 @@ pub(super) fn routed_debug(operation: Operation, model: &str, original_file_id: 
 }
 
 pub(super) async fn fail<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
+    flow: &mut Flow<'_, Catalog, Grants>,
     error: FileReadFailure,
 ) -> Response {
     flow.state.hooks.failure(&flow.data, &error).await;
@@ -275,7 +275,7 @@ pub(super) async fn fail<Catalog, Grants>(
 }
 
 pub(super) async fn refuse<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
+    flow: &mut Flow<'_, Catalog, Grants>,
     failure: Failure,
 ) -> Response {
     match failure {

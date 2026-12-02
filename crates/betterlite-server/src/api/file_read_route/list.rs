@@ -47,7 +47,7 @@ where
     };
     match list(&mut flow, provider_path, &query).await {
         Ok(response) => response,
-        Err(failure) => flow::refuse(&flow, failure).await,
+        Err(failure) => flow::refuse(&mut flow, failure).await,
     }
 }
 
