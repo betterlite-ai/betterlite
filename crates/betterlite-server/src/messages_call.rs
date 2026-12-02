@@ -79,6 +79,7 @@ impl MessagesCallSteps {
         };
         let retryable = first
             .model_not_found()
+            // ast-grep-ignore: no-long-names - shared read-through flag
             .is_some_and(|not_found| not_found.retryable_with_model_read_through);
         if retryable && read_through.attempt_model(model_name).await {
             self.attempt(&data, is_proxy_admin).await
@@ -87,7 +88,6 @@ impl MessagesCallSteps {
         }
     }
 
-    // Every attempt starts from the data as it was before the first one
     async fn attempt(
         &self,
         source: &JsonMap,
