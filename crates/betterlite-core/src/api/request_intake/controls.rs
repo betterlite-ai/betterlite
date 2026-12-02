@@ -2,7 +2,6 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
 use crate::api::request_destination::RequestData;
-use crate::api::request_headers::ForwardedHeaders;
 // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
 use crate::api::request_metadata_safety::strip::strip_untrusted_request_header_controls;
 
@@ -12,8 +11,6 @@ const METADATA_FIELD: &str = "metadata";
 const LITELLM_METADATA_FIELD: &str = "litellm_metadata";
 const HEADERS_KEY: &str = "headers";
 const USER_API_KEY_PREFIX: &str = "user_api_key_";
-const MCP_SERVER_AUTH_PREFIX: &str = "x-mcp-";
-const NON_CREDENTIAL_MCP_HEADERS: [&str; 2] = ["x-mcp-servers", "x-mcp-access-groups"];
 
 // every proxy-owned root key a caller may not set, in LiteLLM's tuple order
 pub(super) const UNTRUSTED_ROOT_CONTROL_FIELDS: [&str; 34] = [
@@ -122,15 +119,6 @@ pub(super) fn strip_late_metadata_controls(data: &mut RequestData, allow_opt_out
             });
         }
     }
-}
-
-// the configured MCP credential headers this slice can know without the server's MCP registry
-pub(super) fn strip_mcp_credential_headers(headers: &mut ForwardedHeaders) {
-    headers.retain(|name, _value| {
-        let lower = name.to_lowercase();
-        !(lower.starts_with(MCP_SERVER_AUTH_PREFIX)
-            && !NON_CREDENTIAL_MCP_HEADERS.contains(&lower.as_str()))
-    });
 }
 
 pub(super) fn find_header<'headers, I, V>(headers: I, name: &str) -> Option<&'headers V>

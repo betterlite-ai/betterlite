@@ -62,6 +62,77 @@ pub(super) fn budget_body() -> Json {
     )
 }
 
+#[test]
+fn replay_keeps_provider_controls_out_of_chat_validation() {
+    let configured = fixture(
+        "http://127.0.0.1:9/v1",
+        "general_settings:\n  forward_llm_provider_auth_headers: true\n",
+    );
+    let data = json(r#"{"model":"g","messages":[],"extra_headers":{"x-provider":"value"}}"#);
+    let request = facts_with(
+        &[
+            ("x-api-key", "provider-key"),
+            ("cache-control", "s-maxage=60"),
+            ("user-agent", "ClaudeCode/1.0"),
+        ],
+        None,
+        None,
+    );
+    let result = run_core(&configured, data, request, "{}");
+    let original = ChatRequest::parse(CHAT.as_bytes()).expect("client chat request");
+    let replayed = replay(&result, &original).expect("intake replay");
+    assert_eq!(text(&result.data, "api_version"), None);
+    assert_eq!(text(&result.data, "api_key"), Some("provider-key"));
+    assert_eq!(
+        replayed.passthrough.get("extra_headers"),
+        Some(&serde_json::json!({"x-provider": "value"}))
+    );
+    assert_eq!(
+        replayed.passthrough.get("ttl"),
+        Some(&serde_json::json!("60"))
+    );
+    assert_eq!(
+        replayed.passthrough.get("drop_params"),
+        Some(&serde_json::json!(true))
+    );
+    assert!(!replayed.passthrough.contains_key("api_key"));
+}
+
+#[test]
+fn logging_safe_headers_remove_mcp_and_configured_credentials() {
+    let fixture = fixture("http://127.0.0.1:9/v1", "");
+    let caller = IntakeCaller {
+        server: Some(Arc::clone(&fixture.server)),
+        auth: None,
+        uri: "/v1/chat/completions".parse().expect("a URI"),
+        headers: axum::http::HeaderMap::new(),
+        host: None,
+        client_host: None,
+    };
+    let data = IndexMap::from([(
+        String::from("extra_headers"),
+        Json::Object(IndexMap::from([(
+            String::from("x-provider-token"),
+            Json::Text(String::from("configured")),
+        )])),
+    )]);
+    let raw = IndexMap::from([
+        (
+            String::from("x-mcp-authorization"),
+            String::from("mcp-secret"),
+        ),
+        (
+            String::from("x-provider-token"),
+            String::from("provider-secret"),
+        ),
+        (String::from("x-request-id"), String::from("req_1")),
+    ]);
+    let safe = safe_request_headers(&caller, &data, &raw);
+    assert!(!safe.contains_key("x-mcp-authorization"));
+    assert!(!safe.contains_key("x-provider-token"));
+    assert_eq!(safe.get("x-request-id").map(String::as_str), Some("req_1"));
+}
+
 pub(super) fn assert_provenance(slot: &IndexMap<String, Json>) {
     assert_eq!(
         text_list(slot, "inherited_tags"),
@@ -142,6 +213,30 @@ pub(super) fn assert_budget_fields(result: &RequestIntakeResult) {
         slot.get("llm_api_timing_windows"),
         Some(&Json::List(Vec::new()))
     );
+}
+
+#[tokio::test]
+async fn configured_traceparent_without_otel_logger_is_not_forwarded() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let fixture = listener_fixture(
+        &listener,
+        "litellm_settings:\n  forward_traceparent_to_llm_provider: true\n",
+    );
+    let auth = auth_for(key(r#"{"api_key":"sk-trace"}"#));
+    let request = post(
+        "/v1/chat/completions",
+        json(CHAT),
+        &[(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )],
+    );
+    let (sent, response) = exchange(&fixture, listener, &auth, request, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let sent = sent.expect("the provider is called");
+    assert!(!sent.body.contains_key("extra_headers"));
+    let result = fixture.recorder.single();
+    assert!(!result.data.contains_key("extra_headers"));
 }
 
 #[tokio::test]

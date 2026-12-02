@@ -23,6 +23,20 @@ mod loads_settings {
         Settings::default()
     }
 
+    fn assert_invalid_scalar(yaml: &str, expected_path: &str) {
+        assert!(matches!(
+            load(yaml),
+            Err(ConfigError::InvalidScalar { path, .. }) if path == expected_path
+        ));
+    }
+
+    fn assert_invalid_integer(yaml: &str, expected_path: &str) {
+        assert!(matches!(
+            load(yaml),
+            Err(ConfigError::InvalidInteger { path, .. }) if path == expected_path
+        ));
+    }
+
     #[test]
     fn omitted_keys_take_defaults() {
         assert_eq!(load("{}").unwrap(), defaults());
@@ -100,31 +114,26 @@ litellm_settings:\n\
 
     #[test]
     fn invalid_values_report_named_diagnostics() {
-        assert!(matches!(
-            load("general_settings: {forward_llm_provider_auth_headers: 1}"),
-            Err(ConfigError::InvalidScalar { path, .. })
-                if path == "general_settings.forward_llm_provider_auth_headers"
-        ));
-        assert!(matches!(
-            load("litellm_settings: {turn_off_message_logging: []}"),
-            Err(ConfigError::InvalidScalar { path, .. })
-                if path == "litellm_settings.turn_off_message_logging"
-        ));
-        assert!(matches!(
-            load("general_settings: {litellm_key_header_name: 7}"),
-            Err(ConfigError::InvalidScalar { path, .. })
-                if path == "general_settings.litellm_key_header_name"
-        ));
-        assert!(matches!(
-            load("general_settings: {global_max_parallel_requests: many}"),
-            Err(ConfigError::InvalidInteger { path, .. })
-                if path == "general_settings.global_max_parallel_requests"
-        ));
-        assert!(matches!(
-            load("general_settings: {global_max_parallel_requests: true}"),
-            Err(ConfigError::InvalidScalar { path, .. })
-                if path == "general_settings.global_max_parallel_requests"
-        ));
+        assert_invalid_scalar(
+            "general_settings: {forward_llm_provider_auth_headers: 1}",
+            "general_settings.forward_llm_provider_auth_headers",
+        );
+        assert_invalid_scalar(
+            "litellm_settings: {turn_off_message_logging: []}",
+            "litellm_settings.turn_off_message_logging",
+        );
+        assert_invalid_scalar(
+            "general_settings: {litellm_key_header_name: 7}",
+            "general_settings.litellm_key_header_name",
+        );
+        assert_invalid_integer(
+            "general_settings: {global_max_parallel_requests: many}",
+            "general_settings.global_max_parallel_requests",
+        );
+        assert_invalid_scalar(
+            "general_settings: {global_max_parallel_requests: true}",
+            "general_settings.global_max_parallel_requests",
+        );
         assert!(matches!(
             load("general_settings: {use_x_forwarded_for: \"true\"}"),
             Err(ConfigError::Environment { .. })

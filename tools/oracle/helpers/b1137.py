@@ -55,7 +55,6 @@ class UnavailableQueryRequest(Request):
 JSON: Final = TypeAdapter(JsonValue)
 METADATA: Final = TypeAdapter(dict[str, JsonValue])
 AUTH: Final[TypeAdapter[UserAPIKeyAuth]] = TypeAdapter(UserAPIKeyAuth)
-# the callable's unannotated return types the awaited record as Any until this cast
 INTAKE: Final = cast(Callable[[dict[str, JsonValue], Request, UserAPIKeyAuth, proxy_server.ProxyConfig, dict[str, JsonValue] | None, str | None], Awaitable[dict[str, JsonValue]]], litellm_pre_call_utils.add_litellm_data_to_request)  # noqa: E501  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1993-L2000
 
 

@@ -87,34 +87,17 @@ impl Section for Raw {
     {
         let general = self.general_settings;
         let litellm = self.litellm_settings;
-        let forwarding = ForwardingSettings {
-            general: flag(general.forward_provider_auth, FORWARD_PATH, lookup)?,
-            module: flag(litellm.forward_provider_auth, MODULE_FORWARD_PATH, lookup)?,
-        };
-        let logging = LoggingSettings {
-            overwrite_user_with_key_hash: flag(
-                litellm.overwrite_user_with_key_hash,
-                OVERWRITE_USER_PATH,
-                lookup,
-            )?,
-            turn_off_message_logging: flag(
-                litellm.turn_off_message_logging,
-                TURN_OFF_LOGGING_PATH,
-                lookup,
-            )?,
-        };
-        let key_header = match general.litellm_key_header_name {
-            None => None,
-            Some(RawText::Text(reference)) => {
-                Some(resolve_string(reference, KEY_HEADER_PATH, lookup)?)
-            }
-            Some(RawText::Other(_)) => {
-                return Err(ConfigError::InvalidScalar {
-                    path: KEY_HEADER_PATH.to_owned(),
-                    value: false,
-                });
-            }
-        };
+        let forwarding = forwarding_settings(
+            general.forward_provider_auth,
+            litellm.forward_provider_auth,
+            lookup,
+        )?;
+        let logging = logging_settings(
+            litellm.overwrite_user_with_key_hash,
+            litellm.turn_off_message_logging,
+            lookup,
+        )?;
+        let key_header = key_header(general.litellm_key_header_name, lookup)?;
         let parallel = resolve_number(
             general.global_max_parallel_requests,
             MAX_PARALLEL_PATH,
@@ -129,6 +112,54 @@ impl Section for Raw {
             global_max_parallel_requests: parallel,
             use_x_forwarded_for: forwarded_for,
         })
+    }
+}
+
+fn forwarding_settings<L>(
+    general: Option<RawFlag>,
+    module: Option<RawFlag>,
+    lookup: &L,
+) -> Result<ForwardingSettings, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    Ok(ForwardingSettings {
+        general: flag(general, FORWARD_PATH, lookup)?,
+        module: flag(module, MODULE_FORWARD_PATH, lookup)?,
+    })
+}
+
+fn logging_settings<L>(
+    overwrite_user_with_key_hash: Option<RawFlag>,
+    turn_off_message_logging: Option<RawFlag>,
+    lookup: &L,
+) -> Result<LoggingSettings, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    Ok(LoggingSettings {
+        overwrite_user_with_key_hash: flag(
+            overwrite_user_with_key_hash,
+            OVERWRITE_USER_PATH,
+            lookup,
+        )?,
+        turn_off_message_logging: flag(turn_off_message_logging, TURN_OFF_LOGGING_PATH, lookup)?,
+    })
+}
+
+fn key_header<L>(value: Option<RawText>, lookup: &L) -> Result<Option<String>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    match value {
+        None => Ok(None),
+        Some(RawText::Text(reference)) => {
+            resolve_string(reference, KEY_HEADER_PATH, lookup).map(Some)
+        }
+        Some(RawText::Other(_)) => Err(ConfigError::InvalidScalar {
+            path: KEY_HEADER_PATH.to_owned(),
+            value: false,
+        }),
     }
 }
 

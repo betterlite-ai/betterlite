@@ -24,7 +24,7 @@ use crate::api::request_metadata_safety::identity::stampable_key_hash;
 use crate::api::request_metadata_safety::strip::strip_untrusted_request_header_controls;
 use crate::api::request_principal_metadata::PrincipalFacts;
 
-use super::controls::{credential_fields, find_header, strip_mcp_credential_headers};
+use super::controls::{credential_fields, find_header};
 use super::input::{IntakePrincipal, RequestFacts, text_map};
 use super::json_ext::as_text;
 use super::metadata_flow::headers_object;
@@ -69,11 +69,12 @@ pub(super) fn prepare_headers(
     let mut forwarded = clean_headers(&request.headers, &auth);
     // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
     strip_untrusted_request_header_controls(&mut forwarded, allow_opt_out);
-    strip_mcp_credential_headers(&mut forwarded);
-    let safe = forwarded
-        .iter()
-        .map(|(name, value)| (name.clone(), value.logged().to_owned()))
-        .collect();
+    let safe = request.safe_headers.clone().unwrap_or_else(|| {
+        forwarded
+            .iter()
+            .map(|(name, value)| (name.clone(), value.logged().to_owned()))
+            .collect()
+    });
     HeaderStage { forwarded, safe }
 }
 

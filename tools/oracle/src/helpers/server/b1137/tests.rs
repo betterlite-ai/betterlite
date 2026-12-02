@@ -16,6 +16,10 @@ use rstest::rstest;
 #[case("snapshot-and-metadata-order.yaml")]
 #[case("turn-off-logging-and-agentic-drop.yaml")]
 fn request_intake_helper_cases_match(#[case] name: &str) {
+    assert_request_intake_case(name);
+}
+
+fn assert_request_intake_case(name: &str) {
     let folder = Path::new(ORACLE_DIR).join("cases/api/request-intake");
     let source = fs::read_to_string(folder.join(name)).expect("helper case file");
     let case: HelperCase = serde_saphyr::from_str(&source).expect("helper case");

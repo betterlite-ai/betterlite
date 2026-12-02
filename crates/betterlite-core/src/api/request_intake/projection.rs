@@ -70,7 +70,11 @@ pub(super) fn project_principal(
     project_metadata_sources(data, slot, principal);
     project_budget(data, slot, principal, carried_budget);
     project_transport(data, slot, principal, request, safe_headers);
-    forward_traceparent(data, &request.headers, settings.forward_traceparent.0);
+    forward_traceparent(
+        data,
+        &request.headers,
+        settings.otel_enabled.0 && settings.forward_traceparent.0,
+    );
     if let Some(region) = &principal.allowed_model_region {
         data.insert(
             ALLOWED_MODEL_REGION_KEY.to_owned(),

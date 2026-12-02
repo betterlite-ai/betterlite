@@ -377,6 +377,7 @@ fn facts() -> RequestFacts {
         query: Vec::new(),
         query_unavailable: false,
         headers: IndexMap::new(),
+        safe_headers: None,
         client_host: None,
         received_at: None,
         parent_span: None,
@@ -572,7 +573,7 @@ const AUTH_HEADERS: [(&str, &str); 8] = [
 
 async fn forwarded_by_general_setting() {
     let (sent, result) = extra::auth_case(
-        "general_settings:\n  forward_llm_provider_auth_headers: true\n",
+        "general_settings:\n  forward_llm_provider_auth_headers: true\n  forward_client_headers_to_llm_api: true\n",
         &AUTH_HEADERS,
     )
     .await;
@@ -581,6 +582,10 @@ async fn forwarded_by_general_setting() {
         sent.head
             .to_ascii_lowercase()
             .contains("authorization: bearer provider-key")
+    );
+    assert_eq!(
+        text(object_field(&result.data, "headers"), "x-mcp-authorization"),
+        Some("mcp-secret")
     );
     assert_eq!(text(&result.data, "api_key"), Some("provider-key"));
     assert!(json_text(&result.data).contains("2023-06-01"));
