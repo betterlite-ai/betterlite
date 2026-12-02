@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 
 use axum::Router;
@@ -51,11 +52,11 @@ where
         .with_state(state)
 }
 
-async fn serve<Catalog, Grants>(
+fn serve<Catalog, Grants>(
     State(state): State<Arc<FileReadState<Catalog, Grants>>>,
     params: Option<Path<HashMap<String, String>>>,
     request: Request,
-) -> Response
+) -> impl Future<Output = Response> + Send
 where
     Catalog: CredentialCatalog + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
@@ -63,27 +64,29 @@ where
         + Sync
         + 'static,
 {
-    let Some((principal, auth)) = authorize(&request) else {
-        return fine_tuning_reply::unauthenticated();
-    };
-    let (parts, body) = request.into_parts();
-    let query = match request::decode(&parts.uri) {
-        Ok(query) => query,
-        Err(response) => return response,
-    };
-    let params = params.map(|Path(values)| values).unwrap_or_default();
-    let start = Start {
-        state: state.as_ref(),
-        principal: &principal,
-        auth: &auth,
-        key: ReadKey::from_auth(&auth),
-        parts: &parts,
-        body,
-    };
-    let provider_path = params.get("provider").map(String::as_str);
-    match params.get("file_id") {
-        Some(file_id) => retrieve::run(start, file_id.clone(), provider_path, query).await,
-        None => list::run(start, provider_path, query).await,
+    async move {
+        let Some((principal, auth)) = authorize(&request) else {
+            return fine_tuning_reply::unauthenticated();
+        };
+        let (parts, body) = request.into_parts();
+        let query = match request::decode(&parts.uri) {
+            Ok(query) => query,
+            Err(response) => return response,
+        };
+        let params = params.map(|Path(values)| values).unwrap_or_default();
+        let start = Start {
+            state: state.as_ref(),
+            principal: &principal,
+            auth: &auth,
+            key: ReadKey::from_auth(&auth),
+            parts: &parts,
+            body,
+        };
+        let provider_path = params.get("provider").map(String::as_str);
+        match params.get("file_id") {
+            Some(file_id) => retrieve::run(start, file_id.clone(), provider_path, query).await,
+            None => list::run(start, provider_path, query).await,
+        }
     }
 }
 
