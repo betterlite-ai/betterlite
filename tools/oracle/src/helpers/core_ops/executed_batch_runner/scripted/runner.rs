@@ -66,9 +66,9 @@ impl RunnerClock for Scripted {
         let seconds = {
             let mut wall = self.wall.lock().unwrap_or_else(PoisonError::into_inner);
             if wall.len() > 1 {
-                wall.pop_front().unwrap_or(0.0)
+                wall.pop_front().unwrap_or(0.0_f64)
             } else {
-                wall.front().copied().unwrap_or(0.0)
+                wall.front().copied().unwrap_or(0.0_f64)
             }
         };
         let duration = StdDuration::try_from_secs_f64(seconds).unwrap_or(StdDuration::ZERO);

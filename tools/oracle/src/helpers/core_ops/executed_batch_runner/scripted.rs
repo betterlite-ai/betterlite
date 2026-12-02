@@ -102,7 +102,7 @@ impl BatchStore for Scripted {
                 }),
             },
             updated_by: updated_by.map(str::to_owned),
-            batch: batch.clone(),
+            batch: Box::new(batch.clone()),
         });
         let accepted = self
             .cas

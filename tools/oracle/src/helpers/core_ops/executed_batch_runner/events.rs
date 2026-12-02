@@ -21,7 +21,7 @@ pub(super) enum Event {
     CompareAndSet {
         unchanged: UnchangedEvent,
         updated_by: Option<String>,
-        batch: BatchObject,
+        batch: Box<BatchObject>,
     },
     UnifiedBatchId {
         batch_id: String,

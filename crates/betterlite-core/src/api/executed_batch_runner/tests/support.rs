@@ -864,6 +864,18 @@ pub(crate) fn assert_completed_batch(harness: &Harness) {
     assert_eq!(harness.store.status_loads(), 1);
 }
 
+fn assert_output_lines(upload: &Uploaded) {
+    let lines = uploaded_lines(upload);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].custom_id, "req-1");
+    assert_eq!(lines[1].custom_id, "req-2");
+    let first = lines[0].response.as_ref().unwrap();
+    assert_eq!(first.status_code, 200);
+    assert!(first.request_id.starts_with("req_"));
+    assert!(lines[0].id.starts_with("batch_req_"));
+    assert!(lines[0].error.is_none());
+}
+
 pub(crate) fn assert_published_output(harness: &Harness) {
     let uploads = harness.uploader.uploads();
     assert_eq!(uploads.len(), 1);
@@ -874,15 +886,7 @@ pub(crate) fn assert_published_output(harness: &Harness) {
     assert_eq!(uploads[0].purpose, FilesPurpose::BatchOutput);
     assert_eq!(uploads[0].user_id, None);
     assert!(uploads[0].content.ends_with('\n'));
-    let lines = uploaded_lines(&uploads[0]);
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0].custom_id, "req-1");
-    assert_eq!(lines[1].custom_id, "req-2");
-    let first = lines[0].response.as_ref().unwrap();
-    assert_eq!(first.status_code, 200);
-    assert!(first.request_id.starts_with("req_"));
-    assert!(lines[0].id.starts_with("batch_req_"));
-    assert!(lines[0].error.is_none());
+    assert_output_lines(&uploads[0]);
 }
 
 pub(crate) fn assert_row_dispatch(harness: &Harness) {

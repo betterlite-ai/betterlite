@@ -108,51 +108,69 @@ async fn run_call(input: &Input) -> HelperResult {
         .or_value_error()?
         .with_timezone(&Utc);
     let scripted = Scripted::new(&input.script, utc_now);
-    let settings = ExecutedBatchRunnerSettings {
-        concurrency: 1,
-        heartbeat: Duration::from_secs(30),
-        completion_window_seconds: input.script.completion_window_seconds,
-    };
-    let deps = RunnerDependencies {
-        store: &scripted,
-        files: &scripted,
-        storage: &scripted,
-        uploader: &scripted,
-        router: &scripted,
-        clock: &scripted,
-        metrics: &scripted,
-        ids: &scripted,
-    };
-    let runner = ExecutedBatchRunner::new(deps, ApiLimits::default(), settings);
-    let result = match runner.execute(&input.operation).await {
-        Ok(ExecutedBatchRunnerResult::Created(created)) => {
-            runner.run(&created.run).await;
-            ResultValue::Created {
-                batch: created.batch,
-            }
-        }
-        Ok(ExecutedBatchRunnerResult::Cancelled(batch)) => ResultValue::Cancelled { batch },
-        Ok(ExecutedBatchRunnerResult::Failed(batch)) => ResultValue::Failed { batch },
-        Err(ExecutedBatchRunnerError::Proxy(exception)) => ResultValue::Raised {
-            code: exception.code,
-            error_type: exception.error_type,
-            message: exception.message,
-            param: exception.param,
-        },
-        Err(error) => {
-            return Err(Box::new(HelperError {
-                class: "RuntimeError".to_owned(),
-                status: None,
-                error_type: None,
-                param: None,
-                code: None,
-                message: error.to_string(),
-            }));
-        }
-    };
+    let result = run_operation(&scripted, input).await?;
     serde_json::to_value(Output {
         result,
         events: scripted.events(),
     })
     .or_value_error()
+}
+
+async fn run_operation(
+    scripted: &Scripted,
+    input: &Input,
+) -> Result<ResultValue, Box<HelperError>> {
+    let runner = build_runner(scripted, settings(&input.script));
+    match runner.execute(&input.operation).await {
+        Ok(ExecutedBatchRunnerResult::Created(created)) => {
+            runner.run(&created.run).await;
+            Ok(ResultValue::Created {
+                batch: created.batch,
+            })
+        }
+        Ok(ExecutedBatchRunnerResult::Cancelled(batch)) => Ok(ResultValue::Cancelled { batch }),
+        Ok(ExecutedBatchRunnerResult::Failed(batch)) => Ok(ResultValue::Failed { batch }),
+        Err(ExecutedBatchRunnerError::Proxy(exception)) => Ok(ResultValue::Raised {
+            code: exception.code,
+            error_type: exception.error_type,
+            message: exception.message,
+            param: exception.param,
+        }),
+        Err(error) => Err(Box::new(HelperError {
+            class: "RuntimeError".to_owned(),
+            status: None,
+            error_type: None,
+            param: None,
+            code: None,
+            message: error.to_string(),
+        })),
+    }
+}
+
+fn build_runner<'deps>(
+    scripted: &'deps Scripted,
+    settings: ExecutedBatchRunnerSettings,
+) -> ExecutedBatchRunner<'deps, Scripted, Scripted, Scripted, Scripted> {
+    ExecutedBatchRunner::new(
+        RunnerDependencies {
+            store: scripted,
+            files: scripted,
+            storage: scripted,
+            uploader: scripted,
+            router: scripted,
+            clock: scripted,
+            metrics: scripted,
+            ids: scripted,
+        },
+        ApiLimits::default(),
+        settings,
+    )
+}
+
+fn settings(script: &Script) -> ExecutedBatchRunnerSettings {
+    ExecutedBatchRunnerSettings {
+        concurrency: 1,
+        heartbeat: Duration::from_secs(30),
+        completion_window_seconds: script.completion_window_seconds,
+    }
 }
