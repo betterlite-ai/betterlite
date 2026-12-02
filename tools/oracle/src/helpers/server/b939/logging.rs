@@ -13,13 +13,14 @@ use indexmap::IndexMap;
 
 // the fixed logging state a route hands the processor; the compact pre-call port returns one per call
 pub(crate) fn logging_state() -> Result<LoggingState, LoggingStateError> {
-    let start_time = DateTime::parse_from_rfc3339("2024-01-01T00:00:00+00:00").map_err(|_| {
-        LoggingStateError::FieldType {
-            field: "start_time",
-        }
-    })?;
+    let start_time =
+        DateTime::parse_from_rfc3339("2024-01-01T00:00:00+00:00").map_err(|_source| {
+            LoggingStateError::FieldType {
+                field: "start_time",
+            }
+        })?;
     let redactor =
-        Redactor::new(16).map_err(|_| LoggingStateError::FieldType { field: "redactor" })?;
+        Redactor::new(16).map_err(|_source| LoggingStateError::FieldType { field: "redactor" })?;
     let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
         context: &mut correlation,

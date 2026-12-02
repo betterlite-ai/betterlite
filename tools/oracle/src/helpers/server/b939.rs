@@ -3,6 +3,7 @@ mod input;
 mod logging;
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
@@ -75,7 +76,7 @@ async fn answer(call: &Call) -> HelperResult {
         "body": body,
         "counted": counter.recorded(),
         "processed": compact.recorded(),
-        "handled": compact.handled(),
+        "handled": compact.handled.load(Ordering::Relaxed),
     }))
 }
 

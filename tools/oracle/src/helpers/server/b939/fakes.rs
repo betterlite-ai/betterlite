@@ -45,7 +45,7 @@ pub(crate) struct FakeCompact {
     reply: Value,
     failure: bool,
     calls: Mutex<Vec<Value>>,
-    handled: AtomicU32,
+    pub(crate) handled: AtomicU32,
 }
 
 impl FakeCompact {
@@ -63,10 +63,6 @@ impl FakeCompact {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    pub(crate) fn handled(&self) -> u32 {
-        self.handled.load(Ordering::Relaxed)
     }
 }
 
