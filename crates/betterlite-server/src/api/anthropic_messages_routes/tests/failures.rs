@@ -6,9 +6,11 @@ use axum::http::{HeaderName, HeaderValue, Method, Request, StatusCode};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
+use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::support::*;
+use crate::api::anthropic_messages_routes::errors::blocked::{decision_object, guardrail_object};
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 
 fn block(original: Option<GuardrailValue>) -> ModifyResponseFailure {
@@ -198,5 +200,31 @@ async fn context_errors_use_their_status(
         !events
             .iter()
             .any(|event| event.starts_with("log:") || event.starts_with("close:"))
+    );
+}
+
+#[test]
+fn decision_objects_carry_every_request_field() {
+    let mut data = messages_body(None);
+    data.insert("stream".to_owned(), JsonValue::Bool(true));
+    let object = decision_object(&data);
+    assert_eq!(
+        object.get("model"),
+        Some(&Json::Text("messages-test".to_owned()))
+    );
+    assert_eq!(object.get("stream"), Some(&Json::Bool(true)));
+}
+
+#[test]
+fn guardrail_objects_carry_every_request_field() {
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        "model".to_owned(),
+        GuardrailValue::Text("blocked-context".to_owned()),
+    );
+    let object = guardrail_object(&fields);
+    assert_eq!(
+        object.get("model"),
+        Some(&Json::Text("blocked-context".to_owned()))
     );
 }

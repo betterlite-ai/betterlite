@@ -2,9 +2,11 @@
 
 mod support;
 
+mod diagnostics;
 mod failure_text;
 mod failures;
 mod gateway_and_auth;
+mod key;
 mod methods_and_paths;
 mod ordinary;
 mod restamp;

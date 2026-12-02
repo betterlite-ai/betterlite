@@ -3,12 +3,15 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use axum::http::{Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::support::*;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
+use crate::api::anthropic_messages_routes::hooks::{
+    MessagesHooks, PassThroughHooks, SuccessfulCall,
+};
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::route_type::RouteType;
 
@@ -325,4 +328,26 @@ async fn success_hook_body_is_processed() {
     assert!(body["usage"].get("total_tokens").is_none());
     assert_eq!(answer.headers["x-litellm-model-id"], "model_hidden");
     assert_eq!(fixture.hooks.headers_body(), Some(true));
+}
+
+#[tokio::test]
+async fn pass_through_hooks_keep_the_body_and_add_no_headers() {
+    let key = key();
+    let data = messages_body(None);
+    let body = message_body("gpt-4o");
+    let returned = PassThroughHooks
+        .post_call_success_hook(SuccessfulCall {
+            key: &key,
+            data: &data,
+            route_type: ROUTE_TYPE,
+            body: body.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(returned, body);
+    let headers = PassThroughHooks
+        .post_call_response_headers_hook(&key, ROUTE_TYPE, Some(&body), &HeaderMap::new())
+        .await
+        .unwrap();
+    assert!(headers.is_none());
 }

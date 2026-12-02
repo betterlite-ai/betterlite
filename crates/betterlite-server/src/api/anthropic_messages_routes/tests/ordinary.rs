@@ -10,10 +10,14 @@ use rstest::rstest;
 
 use super::support::*;
 use crate::api::anthropic_messages_routes::errors::FailureKind;
+use crate::api::anthropic_messages_routes::errors::OrdinaryFailure;
+use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
+use crate::api::anthropic_messages_routes::errors::convert::converted;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::pipeline::failures::generic_error;
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
 use crate::first_byte_sse::ProducedResponse;
+use crate::sse_error_frames::SseFailure;
 
 fn body_with_model_info() -> JsonMap {
     let mut model_info = JsonMap::new();
@@ -366,4 +370,62 @@ async fn during_hook_failures_use_error_pipeline(
     let completed = recorded(&events);
     assert!(completed.iter().any(|event| event == failure_event));
     assert!(!completed.contains(&"status:success".to_owned()));
+}
+
+#[rstest]
+#[case::carried(
+    429_u16,
+    Some("custom_error"),
+    Some("team-1"),
+    "custom_error",
+    Some("team-1")
+)]
+#[case::stringified_none(400_u16, Some("None"), Some("None"), "invalid_request_error", None)]
+#[case::unauthorized(401_u16, None, None, "authentication_error", None)]
+#[case::forbidden(403_u16, None, None, "permission_error", None)]
+#[case::rate_limited(429_u16, None, None, "rate_limit_error", None)]
+#[case::client_error(400_u16, None, None, "invalid_request_error", None)]
+#[case::server_error(500_u16, None, None, "internal_server_error", None)]
+#[case::above_server_error(503_u16, None, None, "internal_server_error", None)]
+#[test]
+fn ordinary_failures_convert_with_openai_error_fields(
+    #[case] status: u16,
+    #[case] error_type: Option<&str>,
+    #[case] param: Option<&str>,
+    #[case] expected_type: &str,
+    #[case] expected_param: Option<&str>,
+) {
+    let events = new_events();
+    let data = messages_body(None);
+    let kind = FailureKind::Ordinary(Box::new(OrdinaryFailure {
+        status,
+        message: "failed".to_owned(),
+        error_type: error_type.map(str::to_owned),
+        param: param.map(str::to_owned),
+        timeout: None,
+    }));
+    let (exception, class_name) =
+        converted(kind, key().headers, None, &data, &settings(&events)).unwrap();
+    assert_eq!(class_name, "Exception");
+    assert_eq!(exception.error_type, expected_type);
+    assert_eq!(exception.param.as_deref(), expected_param);
+}
+
+// open_sse_before_first_byte's produce future is infallible, so this wrapper has no route path to it
+#[tokio::test]
+async fn sse_wrap_failure_answers_the_payload_at_its_status() {
+    let failure = SseFailure {
+        status_code: Some(429),
+        code: None,
+        error_type: None,
+        param: None,
+        detail: Some(Box::new(JsonValue::String("limited".to_owned()))),
+        provider_specific_fields: None,
+    };
+    let response = sse_wrap_failure(&failure);
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error"]["message"], "limited");
+    assert_eq!(body["error"]["type"], "rate_limit_error");
 }
