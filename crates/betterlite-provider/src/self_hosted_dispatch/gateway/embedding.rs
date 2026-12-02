@@ -52,10 +52,26 @@ pub(super) fn prepare(
         return Err(unsupported(member));
     }
     let call = embedding_call(member, operation, deployment)?;
-    let context = embedding_context(runtime);
+    let context = EmbeddingContext {
+        settings: DispatchSettings::from(&runtime.settings),
+        environment: &runtime.environment,
+        compatible: &runtime.compatible,
+        globals: &runtime.globals,
+    };
     let request = dispatch_arm(provider_id(member), &call, &context)
         .ok_or_else(|| unsupported(member))?
         .map_err(dispatch_error)?;
+    compatible_request(member, operation, deployment, request, runtime)
+}
+
+// The arm's compatible request, sent over the member's own wire.
+fn compatible_request(
+    member: SelfHosted,
+    operation: &EmbeddingOperation,
+    deployment: &Deployment,
+    request: EmbeddingRequest,
+    runtime: &SelfHostedRuntime,
+) -> Result<PreparedRequest, OperationError> {
     let EmbeddingRequest::Compatible {
         api_base,
         api_key,
@@ -81,16 +97,6 @@ pub(super) fn prepare(
     }
 }
 
-// The runtime's settings, environment and shared module globals, as the embedding arm reads them.
-fn embedding_context(runtime: &SelfHostedRuntime) -> EmbeddingContext<'_> {
-    EmbeddingContext {
-        settings: DispatchSettings::from(&runtime.settings),
-        environment: &runtime.environment,
-        compatible: &runtime.compatible,
-        globals: &runtime.globals,
-    }
-}
-
 // The ready openai_like call that execute re-dispatches and sends over the shared embedding path.
 fn shared_prepared(
     member: SelfHosted,
@@ -110,7 +116,12 @@ pub(super) async fn execute(
 ) -> Result<Upstream, OperationError> {
     let SharedCall { member, call } = &inner.0;
     let runtime = runtime_for(*member, deployment)?;
-    let context = embedding_context(runtime);
+    let context = EmbeddingContext {
+        settings: DispatchSettings::from(&runtime.settings),
+        environment: &runtime.environment,
+        compatible: &runtime.compatible,
+        globals: &runtime.globals,
+    };
     let request = dispatch_arm(provider_id(*member), call, &context)
         .ok_or_else(|| unsupported(*member))?
         .map_err(dispatch_error)?;
