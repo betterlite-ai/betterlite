@@ -22,7 +22,6 @@ pub(super) fn passthrough_answer(
     }
 }
 
-// The exception the router raised, as the Routing error the proxy relays
 fn routing_error(error: GenericError) -> PassthroughCallError {
     let message = error.to_string();
     match error {

@@ -23,7 +23,7 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::GenericRequest;
 use crate::router_generic::{CUSTOM_LLM_PROVIDER, ENDPOINT, MODEL};
 
-// The passthrough branch's keyword arguments, with the deployment's own params under them
+// The deployment's own params go in first, so the call's own keys override them
 pub(super) fn passthrough_request(
     args: PassthroughCallArgs,
 ) -> Result<GenericRequest, PassthroughCallError> {
@@ -66,7 +66,6 @@ pub(super) fn passthrough_request(
     })
 }
 
-// The deployment's own params, converted from the passthrough field's JSON values
 fn extra_map(extra: Object) -> RequestMap {
     extra
         .into_iter()
@@ -74,7 +73,6 @@ fn extra_map(extra: Object) -> RequestMap {
         .collect()
 }
 
-// A named argument's wire value, left out of the map when absent
 fn insert_field<T>(
     map: &mut RequestMap,
     key: &'static str,
