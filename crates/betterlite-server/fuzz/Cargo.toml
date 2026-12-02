@@ -668,3 +668,10 @@ path = "fuzz_targets/policy_version_request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "enrich_request"
+path = "fuzz_targets/enrich_request.rs"
+test = false
+doc = false
+bench = false

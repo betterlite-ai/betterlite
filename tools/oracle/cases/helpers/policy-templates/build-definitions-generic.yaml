@@ -1,0 +1,11 @@
+kind: helper
+name: build-definitions-generic
+call:
+  b3252:
+    function: build_definitions
+    template_id: competitor-mention-detection
+    competitors: []
+    brand_name: Acme
+    variations: {}
+env: {}
+compare: {ignore: []}

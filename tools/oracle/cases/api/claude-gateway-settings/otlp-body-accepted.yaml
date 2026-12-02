@@ -1,0 +1,19 @@
+name: claude-gateway-otlp-body-accepted
+config: |
+  general_settings:
+    master_key: oracle-master-gateway
+    enable_claude_code_gateway: true
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /claude_code_gateway/v1/metrics
+  headers:
+    authorization: Bearer oracle-master-gateway
+  body_kind: bytes
+  body: {fixture: binary-response.bin, content_type: application/x-protobuf}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

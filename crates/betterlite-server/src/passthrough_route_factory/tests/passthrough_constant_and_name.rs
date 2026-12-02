@@ -29,17 +29,6 @@ fn the_call_id_names_match_litellm() {
 }
 
 #[test]
-fn the_openai_error_types_follow_the_status_mapping() {
-    assert_eq!(failure::openai_error_type_for(401), "authentication_error");
-    assert_eq!(failure::openai_error_type_for(403), "permission_error");
-    assert_eq!(failure::openai_error_type_for(429), "rate_limit_error");
-    assert_eq!(failure::openai_error_type_for(400), "invalid_request_error");
-    assert_eq!(failure::openai_error_type_for(404), "invalid_request_error");
-    assert_eq!(failure::openai_error_type_for(500), "internal_server_error");
-    assert_eq!(failure::openai_error_type_for(503), "internal_server_error");
-}
-
-#[test]
 fn the_state_helpers_round_trip_the_typed_value() {
     let mut extensions = http::Extensions::new();
     set_passthrough_state(

@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use axum::body::Body;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
 use rstest::rstest;
 
 use super::support::{Fixture, call, caller, header, post_json, request};
-use crate::guardrails::callback_caps::errors::ProxyException;
 
 #[tokio::test]
 async fn the_target_headers_and_default_version_reach_the_route() {
@@ -290,7 +290,9 @@ async fn a_route_failure_answers_its_denial_with_its_headers() {
         error_type: "server_error".to_owned(),
         param: None,
         code: "500".to_owned(),
+        openai_code: Some("500".to_owned()),
         headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-wx".to_owned())]),
+        provider_specific_fields: BTreeMap::new(),
     });
     let auth = caller(r#"{"user_id":"u1"}"#);
     let reply = call(

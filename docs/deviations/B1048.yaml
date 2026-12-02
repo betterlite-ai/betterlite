@@ -1,0 +1,12 @@
+task: B1048
+deviations:
+  - what: The injected body rejection refuses the URL destination fields (api_base, base_url and the other URL targets) even when general_settings.allow_client_side_credentials is true, where LiteLLM's _check_banned_params returns early under that opt-in and permits every banned param.
+    why: The safety scan is B884's request_body_safety, which keeps URL destinations closed under every opt-in because an admin-set api_base is the SSRF target the opt-in never covers; a proxy that sets the opt-in now gets a 400 row instead of a request to the caller's URL.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L394-L397
+  - what: The invalid-input reason quotes the identifier as a JSON string ("/v1/embeddings") where LiteLLM's repr writes it with single quotes, and the decode reasons are serde's messages where LiteLLM returns pydantic's _validation_reason text.
+    why: The user-visible part is the line number, which matches; the wording follows docs/compatibility.md, which makes output standard JSON rather than Python repr text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L296
+  - what: parse_batch_input checks the injected ApiLimits boundaries (max_json_bytes on the input file, max_event_bytes on each row, max_items on the row count) and fails with ApiLimitError, where LiteLLM splits and validates the file with no size or count limit.
+    why: The limits are B1087's ApiLimits, injected into every boundary this slice reads; an oversized batch file is refused before allocation instead of being read whole.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L305-L320
+kept_bugs: []

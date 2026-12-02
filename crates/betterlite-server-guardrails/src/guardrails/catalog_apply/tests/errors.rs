@@ -3,12 +3,13 @@ use std::io::Error as IoError;
 
 use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 
 use super::super::error::CatalogApplyError;
 use super::support::body_value;
 use super::value;
-use crate::guardrails::callback_caps::errors::{ProxyException, ProxyHookError};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 
 fn proxy_exception() -> CatalogApplyError {
     CatalogApplyError::Hooks(ProxyHookError::Proxy(Box::new(ProxyException {
@@ -16,7 +17,9 @@ fn proxy_exception() -> CatalogApplyError {
         error_type: "RateLimitError".to_owned(),
         param: Some("key".to_owned()),
         code: "429".to_owned(),
+        openai_code: None,
         headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
     })))
 }
 

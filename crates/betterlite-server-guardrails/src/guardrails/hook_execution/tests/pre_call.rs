@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::prometheus_latency::guardrail_series::GuardrailStatus;
 use rstest::rstest;
 use rust_decimal::Decimal;
@@ -14,7 +15,7 @@ use super::support::{
 };
 use super::{Class, NAME, context, http, metadata_field, rerouted, shaped, strings};
 use crate::guardrails::callback_caps::errors::{
-    GuardrailGateError, ModifiedResponseError, ProxyException, ProxyHookError,
+    GuardrailGateError, ModifiedResponseError, ProxyHookError,
 };
 use crate::guardrails::callback_caps::traits::{GuardrailEvent, ProxyCallback};
 use crate::guardrails::hook_execution::pre_call_runners::{
@@ -47,7 +48,9 @@ fn proxy_exception() -> ProxyHookError {
         error_type: "auth_error".to_owned(),
         param: None,
         code: "401".to_owned(),
+        openai_code: None,
         headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
     })
 }
 
