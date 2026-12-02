@@ -9,7 +9,8 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_stream_logging::source::{
-    CloseCall, CloseResult, EmptySource, SourceFailure, StreamSource, SyncByteSource,
+    AsyncByteSource, CloseCall, CloseResult, EmptySource, SourceFailure, StreamSource,
+    SyncByteSource,
 };
 use betterlite_core::api::file_stream_logging::{FileContentStreamingResponse, FileStreamSetup};
 use betterlite_models::model_registration::JsonObject;
@@ -280,7 +281,9 @@ async fn source_error_breaks_the_body() {
     let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let broken = to_bytes(response.into_body(), usize::MAX).await;
-    assert!(broken.is_err());
+    if broken.is_ok() {
+        panic!("a source error reached the client as a whole body");
+    }
     let events = fixture.hooks.events();
     assert_eq!(events.len(), 1);
     assert!(events[0].starts_with("failure:"));
@@ -304,4 +307,69 @@ async fn dropped_stream_closes() {
     timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
     assert!(closed.load(Ordering::SeqCst));
     assert!(hooks.events().is_empty());
+}
+
+// a source whose close waits until the test releases it, so the tracker's wait can prove which tracker owns it
+struct HoldingCloseSource {
+    released: Arc<Notify>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl AsyncByteSource for HoldingCloseSource {
+    async fn next_chunk(&mut self) -> Option<Result<Vec<u8>, SourceFailure>> {
+        None
+    }
+
+    async fn aclose(&mut self) -> Option<CloseResult> {
+        self.released.notified().await;
+        self.closed.store(true, Ordering::SeqCst);
+        Some(Ok(()))
+    }
+
+    fn close(&mut self) -> CloseCall<'_> {
+        CloseCall::Absent
+    }
+}
+
+// the route hands the pump the tracker the server installs, so shutdown can await a dropped stream's close
+#[tokio::test]
+async fn the_route_pump_runs_on_the_servers_task_tracker() {
+    let fixture = support::basic();
+    let released = Arc::new(Notify::new());
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let response = FileContentStreamingResponse::new(
+        FileStreamSetup {
+            source: StreamSource::Async(Box::new(HoldingCloseSource {
+                released: Arc::clone(&released),
+                closed: Arc::clone(&closed),
+            })),
+            file_id: String::from("file-1"),
+            model: None,
+            custom_llm_provider: Some(String::from("openai")),
+            logger: None,
+        },
+        Arc::new(support::FixedClock),
+    );
+    fixture
+        .opener
+        .replies(vec![Ok(OpenedContent::Streamed(Box::new(StreamedReply {
+            headers: IndexMap::new(),
+            response,
+            hidden: StreamHidden::default(),
+        })))]);
+    let tasks = TaskTracker::new();
+    let mut request = support::get("/v1/files/file-1/content");
+    request.extensions_mut().insert(tasks.clone());
+    let response = support::send(&fixture, request).await;
+    drop(response);
+    tasks.close();
+    // the blocked close keeps wait pending only when the pump spawned it on this tracker
+    let blocked = timeout(Duration::from_millis(100), tasks.wait()).await;
+    if blocked.is_ok() {
+        panic!("the pump's close did not wait on the request's tracker");
+    }
+    released.notify_one();
+    timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
+    assert!(closed.load(Ordering::SeqCst));
 }

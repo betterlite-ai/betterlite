@@ -11,6 +11,7 @@ use betterlite_core::api::file_content_stream::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
@@ -30,7 +31,6 @@ use super::ports::{
 };
 use crate::state::ServerState;
 
-// B1030's SDK call, mounted on the proxy's outbound client and the config's provider settings
 pub(crate) struct ProductionOpener {
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
@@ -111,10 +111,8 @@ impl ContentOpener for ProductionOpener {
         let known_models = BTreeSet::new();
         let custom_providers = BTreeSet::new();
         let resolution = self.resolution(&known_models, &custom_providers);
-        let kwargs = match kwargs(&call.data) {
-            Ok(kwargs) => kwargs,
-            Err(error) => return Err(OpenFailure::Failure(error.to_string())),
-        };
+        let kwargs = kwargs(&call.data, call.trusted.as_ref())
+            .map_err(|error| OpenFailure::Kwargs(Box::new(error)))?;
         // afile_content(**data) applies data last, so a pre-call rewrite of the id wins over the route's own
         let content_call = ContentCall {
             file_id: text(&call.data, "file_id").unwrap_or(&call.file_id),
@@ -153,7 +151,6 @@ impl ContentOpener for ProductionOpener {
     }
 }
 
-// B1030's answers carry the provider's status and headers; the streaming exit keeps its own stream
 fn opened(data: &JsonObject, answer: ContentAnswer) -> Result<OpenedContent, OpenFailure> {
     match answer {
         ContentAnswer::Buffered(content) => Ok(OpenedContent::Buffered(BufferedReply {
@@ -174,12 +171,17 @@ fn opened(data: &JsonObject, answer: ContentAnswer) -> Result<OpenedContent, Ope
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("{0} is not the type its field declares")]
-pub(super) struct KwargsError(&'static str);
+#[error("{1} is not the type its field declares: {0}")]
+pub(super) struct KwargsError(#[source] serde_json::Error, &'static str);
 
-pub(super) fn kwargs(data: &JsonObject) -> Result<ContentKwargs, KwargsError> {
+pub(super) fn kwargs(
+    data: &JsonObject,
+    trusted: Option<&TrustedCredentials>,
+) -> Result<ContentKwargs, KwargsError> {
     Ok(ContentKwargs {
-        api_key: text(data, "api_key").map(|key| SecretString::from(key.to_owned())),
+        api_key: trusted
+            .and_then(|trusted| trusted.values.get("api_key").cloned())
+            .or_else(|| text(data, "api_key").map(|key| SecretString::from(key.to_owned()))),
         api_base: text(data, "api_base").map(str::to_owned),
         api_version: text(data, "api_version").map(str::to_owned),
         organization: text(data, "organization").map(str::to_owned),
@@ -199,9 +201,9 @@ fn timeout<T: DeserializeOwned>(
     match data.get(field) {
         None | Some(Json::Null) => Ok(None),
         Some(value) => serde_json::to_value(value)
-            .map_err(|_error| KwargsError(field))
-            .and_then(|raw| serde_json::from_value(raw).map_err(|_error| KwargsError(field)))
-            .map(Some),
+            .and_then(serde_json::from_value)
+            .map(Some)
+            .map_err(|source| KwargsError(source, field)),
     }
 }
 

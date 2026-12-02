@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use axum::Router;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use tokio_util::task::TaskTracker;
 
 use crate::api::file_content_route::catalog::{ConfigCatalog, ConfigGrants};
 use crate::api::file_content_route::key::ContentKey;
@@ -35,7 +34,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         limits: ApiLimits::default(),
         detailed_timing: state.config.sections.detailed_timing,
         version: String::from(env!("CARGO_PKG_VERSION")),
-        tasks: TaskTracker::new(),
     };
     Arc::new(content).router()
 }

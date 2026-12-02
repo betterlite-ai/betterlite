@@ -27,16 +27,19 @@ use betterlite_core::api::model_credentials::CredentialSource;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_success::ports::SuccessClock;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
 use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use super::super::catalog::CredentialSecret;
 use super::super::key::ContentKey;
 use super::super::ports::{
     BufferedReply, ContentHooks, ContentOpener, OpenCall, OpenFailure, OpenedContent, StreamHidden,
@@ -103,12 +106,26 @@ impl Catalog {
 impl CredentialSource for Catalog {
     type Error = ProxyException;
 
+    // the production catalog keeps its api_key out of the credential JSON, so the fake does too
     fn credentials_with_provider(
         &self,
         model_id: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, ProxyException> {
-        Ok(self.credentials.get(model_id).cloned())
+        Ok(self.credentials.get(model_id).map(|credentials| {
+            let mut fields = credentials.clone();
+            fields.shift_remove("api_key");
+            fields
+        }))
+    }
+}
+
+impl CredentialSecret for Catalog {
+    fn secret_for(&self, model_id: &str) -> Option<SecretString> {
+        match self.credentials.get(model_id)?.get("api_key")? {
+            Json::Text(text) => Some(SecretString::from(text.clone())),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        }
     }
 }
 
@@ -252,6 +269,7 @@ pub(crate) struct RecordedOpen {
     pub(crate) stream: bool,
     pub(crate) data: JsonObject,
     pub(crate) trusted: bool,
+    pub(crate) trusted_key: Option<String>,
 }
 
 pub(crate) struct RecordingOpener {
@@ -287,12 +305,18 @@ impl RecordingOpener {
 #[async_trait]
 impl ContentOpener for RecordingOpener {
     async fn open(&self, call: OpenCall) -> Result<OpenedContent, OpenFailure> {
+        let trusted_key = call
+            .trusted
+            .as_ref()
+            .and_then(|trusted| trusted.values.get("api_key"))
+            .map(|key| key.expose_secret().to_owned());
         locked(&self.calls).push(RecordedOpen {
             file_id: call.file_id,
             provider: call.provider,
             stream: call.stream,
             data: call.data,
             trusted: call.trusted.is_some(),
+            trusted_key,
         });
         locked(&self.replies)
             .pop_front()
@@ -303,11 +327,16 @@ impl ContentOpener for RecordingOpener {
 #[derive(Default)]
 pub(crate) struct RecordingHooks {
     events: Mutex<Vec<String>>,
+    failures: Mutex<Vec<JsonObject>>,
 }
 
 impl RecordingHooks {
     pub(crate) fn events(&self) -> Vec<String> {
         locked(&self.events).clone()
+    }
+
+    pub(crate) fn failures(&self) -> Vec<JsonObject> {
+        locked(&self.failures).clone()
     }
 }
 
@@ -316,8 +345,9 @@ impl ContentHooks for RecordingHooks {
         locked(&self.events).push(format!("success:{call_id}"));
     }
 
-    async fn post_call_failure(&self, _data: &JsonObject, _auth: &UserAPIKeyAuth, error: &str) {
+    async fn post_call_failure(&self, data: &JsonObject, _auth: &UserAPIKeyAuth, error: &str) {
         locked(&self.events).push(format!("failure:{error}"));
+        locked(&self.failures).push(data.clone());
     }
 }
 
@@ -355,7 +385,6 @@ pub(crate) fn fixture(
         limits: ApiLimits::default(),
         detailed_timing: DetailedTiming::default(),
         version: String::from("1.105.1"),
-        tasks: TaskTracker::new(),
     });
     Fixture {
         state,
@@ -397,6 +426,8 @@ pub(crate) fn request(
     if let Some(key_fields) = fields {
         built.extensions_mut().insert(context(key_fields));
     }
+    // the server installs its tracker on every request; the route refuses a request without one
+    built.extensions_mut().insert(TaskTracker::new());
     built
 }
 

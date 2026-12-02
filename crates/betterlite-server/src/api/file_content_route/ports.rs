@@ -6,7 +6,8 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::files::error::StatusError;
 use indexmap::IndexMap;
 
-// what litellm.afile_content answered with when it buffered the body
+use super::open::KwargsError;
+
 pub(crate) struct BufferedReply {
     pub(crate) status: u16,
     pub(crate) headers: IndexMap<String, String>,
@@ -40,9 +41,10 @@ pub(crate) enum OpenFailure {
     Status(Box<StatusError>),
     // any other exception LiteLLM's handler catches, reported as a 500
     Failure(String),
+    // the processed data's timeout fields failed to decode, kept typed until the response renders
+    Kwargs(Box<KwargsError>),
 }
 
-// everything the route settled before the provider call: the id, the provider, the data it sends and its trusted snapshot
 pub(crate) struct OpenCall {
     pub(crate) file_id: String,
     pub(crate) provider: String,

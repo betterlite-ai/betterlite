@@ -5,8 +5,9 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
+use secrecy::ExposeSecret as _;
 
-use super::super::catalog::{ConfigCatalog, ConfigGrants};
+use super::super::catalog::{ConfigCatalog, ConfigGrants, CredentialSecret};
 use super::support;
 
 const DEPLOYMENTS: &str = r#"
@@ -55,9 +56,12 @@ fn credentials_carry_the_model_and_its_connection_fields() {
         credentials.get("api_base"),
         Some(&Json::Text(String::from("https://up.test/v1")))
     );
+    assert_eq!(credentials.get("api_key"), None);
     assert_eq!(
-        credentials.get("api_key"),
-        Some(&Json::Text(String::from("sk-up")))
+        catalog
+            .secret_for("chat")
+            .map(|secret| secret.expose_secret().to_owned()),
+        Some(String::from("sk-up"))
     );
     assert_eq!(
         credentials.get("api_version"),

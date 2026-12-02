@@ -2,6 +2,7 @@ use axum::response::Response;
 use betterlite_core::api::file_content_route::merge_stream_headers;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use tokio_util::task::TaskTracker;
 
 use super::super::ports::StreamedReply;
 use super::super::pump::ContentPump;
@@ -17,6 +18,7 @@ pub(super) fn streamed_response<Catalog, Grants>(
     caller: &Caller<'_>,
     data: JsonObject,
     reply: StreamedReply,
+    tasks: &TaskTracker,
 ) -> Response {
     let key = KeyHeaderView::from_key(caller.auth).unwrap_or_default();
     let input = CustomHeadersInput {
@@ -43,7 +45,7 @@ pub(super) fn streamed_response<Catalog, Grants>(
         state.hooks.clone(),
         data,
         caller.auth.clone(),
-        state.tasks.clone(),
+        tasks.clone(),
     );
     stream_response(headers, pump.body())
 }

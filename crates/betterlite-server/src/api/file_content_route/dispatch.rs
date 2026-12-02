@@ -189,7 +189,6 @@ fn open_azure(
     .open()
 }
 
-// nothing is supplied or cached, so the azure handler always builds its client from its own arguments
 struct NoCache;
 
 impl ClientCache for NoCache {

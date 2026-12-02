@@ -14,12 +14,14 @@ use betterlite_core::api::file_content_stream::target::{
 use betterlite_core::api::file_stream_logging::logging::FileStreamLogger as _;
 use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
+use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use chrono::Utc;
 use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
 use uuid::Uuid;
 
 use super::super::dispatch::{ContentDispatch, DispatchError, SilentLogging, deadline};
@@ -127,7 +129,7 @@ fn kwargs_carry_the_fields_the_sdk_accepts() {
     let data = support::object(
         r#"{"api_key":"sk-up","api_base":"https://up.test/v1","api_version":"2024-01-01","organization":"org","max_retries":2,"litellm_call_id":"call-1","id":"file-id","timeout":30,"request_timeout":10}"#,
     );
-    let kwargs = kwargs(&data);
+    let kwargs = kwargs(&data, None);
     assert!(kwargs.api_key.is_some());
     assert_eq!(kwargs.api_base.as_deref(), Some("https://up.test/v1"));
     assert_eq!(kwargs.api_version.as_deref(), Some("2024-01-01"));
@@ -145,20 +147,41 @@ fn kwargs_carry_the_fields_the_sdk_accepts() {
     assert_eq!(request_timeout.as_u64(), Some(10));
 }
 
+// the routed deployment's key rides in the trusted snapshot, so it wins over a key the request data carries
+#[test]
+fn a_trusted_key_precedes_the_data_key() {
+    let data = support::object(r#"{"api_key":"sk-request"}"#);
+    let mut values = BTreeMap::new();
+    values.insert(
+        String::from("api_key"),
+        SecretString::from(String::from("sk-deployment")),
+    );
+    let trusted = TrustedCredentials { values };
+    let kwargs = kwargs(&data, Some(&trusted));
+    assert_eq!(
+        kwargs.api_key.map(|key| key.expose_secret().to_owned()),
+        Some(String::from("sk-deployment"))
+    );
+}
+
 // a timeout of the wrong shape fails the call and names the field the body got wrong
 #[test]
 fn a_timeout_of_the_wrong_shape_names_the_field() {
     let data = support::object(r#"{"timeout":{"connect":"soon"}}"#);
-    let error = kwargs(&data).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "timeout is not the type its field declares"
+    let error = kwargs(&data, None).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("timeout is not the type its field declares: "),
+        "{error}"
     );
     let request = support::object(r#"{"request_timeout":["ten"]}"#);
-    let request_error = kwargs(&request).unwrap_err();
-    assert_eq!(
-        request_error.to_string(),
-        "request_timeout is not the type its field declares"
+    let request_error = kwargs(&request, None).unwrap_err();
+    assert!(
+        request_error
+            .to_string()
+            .starts_with("request_timeout is not the type its field declares: "),
+        "{request_error}"
     );
 }
 

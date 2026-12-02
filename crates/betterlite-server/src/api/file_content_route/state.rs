@@ -9,14 +9,13 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::ModelGrant;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_error::proxy_exception::ProxyException;
-use tokio_util::task::TaskTracker;
 
+use super::catalog::CredentialSecret;
 use super::handler::content;
 use super::key::ContentKey;
 use super::ports::{ContentHooks, ContentOpener};
 use crate::pre_call_step::PreCall;
 
-// Everything get_file_content reads: the router ports, the pre-call step, the opener, the hooks and the body limits
 pub(crate) struct FileContentState<Catalog, Grants> {
     pub(crate) catalog: Option<Arc<Catalog>>,
     pub(crate) grants: Arc<Grants>,
@@ -29,13 +28,11 @@ pub(crate) struct FileContentState<Catalog, Grants> {
     pub(crate) limits: ApiLimits,
     pub(crate) detailed_timing: DetailedTiming,
     pub(crate) version: String,
-    // the server's tracker for the stream cleanup a dropped reply still has to await
-    pub(crate) tasks: TaskTracker,
 }
 
 impl<Catalog, Grants> FileContentState<Catalog, Grants>
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
+    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
     // the three LiteLLM aliases, mounted once and ahead of the generic file-id routes

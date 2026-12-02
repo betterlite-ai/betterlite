@@ -36,7 +36,6 @@ fn insert_headers(target: &mut HeaderMap, source: &indexmap::IndexMap<String, St
     }
 }
 
-// the handler's ProxyException, rendered with the wire status its code names
 pub(super) fn envelope_response(envelope: &ErrorEnvelope) -> Response {
     let exception = ProxyException {
         message: envelope.message.clone(),

@@ -269,13 +269,41 @@ async fn content_encoded_model_overrides_hints() {
     assert_eq!(call.provider, "openai");
     assert!(call.stream);
     assert_eq!(call.data.get("model"), None);
-    assert_eq!(
-        call.data.get("api_key"),
-        Some(&Json::Text(String::from("sk-up")))
-    );
+    assert_eq!(call.data.get("api_key"), None);
+    assert_eq!(call.trusted_key.as_deref(), Some("sk-up"));
     assert!(call.trusted);
     assert_eq!(fixture.grants.asked(), ["gpt-4o"]);
     assert!(logs.text().contains("Using streaming file content helper"));
+}
+
+// the failure hook gets the routed data without the deployment key, which travels only in the trusted snapshot
+#[tokio::test]
+async fn a_routed_failure_hook_never_sees_the_deployment_key() {
+    let fixture = support::fixture(
+        catalog(),
+        support::Grants::default(),
+        false,
+        None,
+        Vec::new(),
+    );
+    fixture
+        .opener
+        .replies(vec![Err(OpenFailure::Failure(String::from(
+            "upstream broke",
+        )))]);
+    let encoded = encode_file_id_with_model("file-7", "gpt-4o", RoutingIdType::File);
+    let response = support::send(
+        &fixture,
+        support::get(&format!("/v1/files/{encoded}/content")),
+    )
+    .await;
+    assert_eq!(
+        support::read(response).await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let failures = fixture.hooks.failures();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].get("api_key"), None);
 }
 
 // the rule the auth stage resolved for a caller, with the key grant the route must enforce

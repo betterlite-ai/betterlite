@@ -14,7 +14,7 @@ use betterlite_core::api::file_stream_logging::handler::{
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
-use super::super::catalog::RuleGrants;
+use super::super::catalog::{CredentialSecret, RuleGrants};
 use super::super::state::FileContentState;
 use super::support::{NoProviders, model_hints, routing_envelope};
 use super::{Chosen, ContentRequest, Refusal};
@@ -94,11 +94,15 @@ where
     }
 }
 
-pub(super) fn stream_params(
+pub(super) fn stream_params<Catalog>(
+    catalog: Option<&Catalog>,
     data: &JsonObject,
     request: &ContentRequest<'_>,
     chosen: &Chosen<'_>,
-) -> Result<ResolvedStreamingParams, Refusal> {
+) -> Result<ResolvedStreamingParams, Refusal>
+where
+    Catalog: CredentialSecret,
+{
     let call = StreamingParamsCall {
         custom_llm_provider: chosen.provider,
         file_id: request.file_id,
@@ -108,7 +112,14 @@ pub(super) fn stream_params(
         credentials: chosen.outcome.credentials.as_ref(),
     };
     match resolve_streaming_params(&call) {
-        Ok(resolved) => Ok(resolved),
+        Ok(mut resolved) => {
+            let model = chosen.outcome.model.as_deref().unwrap_or_default();
+            if let Some(secret) = catalog.and_then(|catalog| catalog.secret_for(model)) {
+                let snapshot = resolved.trusted_credentials.get_or_insert_default();
+                snapshot.values.insert(String::from("api_key"), secret);
+            }
+            Ok(resolved)
+        }
         Err(error) => Err(Refusal {
             data: Box::new(data.clone()),
             envelope: ErrorEnvelope::new(500, error.to_string()),

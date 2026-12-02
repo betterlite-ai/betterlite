@@ -7,13 +7,15 @@ use betterlite_core::api::file_credentials::routing::{ModelGrant, RoutingOutcome
 use betterlite_core::api::model_credentials::{TrustedCredentials, prepare_data_with_credentials};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
+use tokio_util::task::TaskTracker;
 
+use super::super::catalog::CredentialSecret;
 use super::super::open::text;
 use super::super::ports::{ContentHooks, OpenCall, OpenFailure, OpenedContent};
 use super::super::reply::{buffered_response, envelope_response};
 use super::super::state::FileContentState;
-use super::Chosen;
 use super::stream;
+use super::{Chosen, ContentRequest};
 use crate::api::vector_file_resolution::Caller;
 
 const EXCEPTION_TEMPLATE: &str =
@@ -24,22 +26,27 @@ pub(super) async fn buffered<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,
     data: &mut JsonObject,
-    file_id: &str,
+    request: &ContentRequest<'_>,
     chosen: &Chosen<'_>,
 ) -> Response
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
 {
     let (call_file_id, call_provider, trusted) = if chosen.outcome.use_model_routing {
-        match routed_call(data, file_id, chosen.outcome) {
+        match routed_call(
+            state.catalog.as_deref(),
+            data,
+            request.file_id,
+            chosen.outcome,
+        ) {
             Ok(parts) => parts,
             Err(envelope) => {
                 return refuse(state.hooks.as_ref(), caller, data, envelope).await;
             }
         }
     } else {
-        (file_id.to_owned(), chosen.provider.to_owned(), None)
+        (request.file_id.to_owned(), chosen.provider.to_owned(), None)
     };
     let call = OpenCall {
         file_id: call_file_id,
@@ -48,15 +55,19 @@ where
         stream: false,
         trusted,
     };
-    open_answered(state, caller, call, data.clone()).await
+    open_answered(state, caller, call, data.clone(), &request.tasks).await
 }
 
 // get_credentials_for_model's provider and id replace the file id and the provider hint, and the model is logged
-fn routed_call(
+fn routed_call<Catalog>(
+    catalog: Option<&Catalog>,
     data: &mut JsonObject,
     file_id: &str,
     outcome: &RoutingOutcome,
-) -> Result<(String, String, Option<TrustedCredentials>), ErrorEnvelope> {
+) -> Result<(String, String, Option<TrustedCredentials>), ErrorEnvelope>
+where
+    Catalog: CredentialSecret,
+{
     let Some(credentials) = outcome.credentials.as_ref() else {
         return Err(ErrorEnvelope::new(
             500,
@@ -69,9 +80,13 @@ fn routed_call(
             String::from("the model credentials have no custom_llm_provider"),
         ));
     };
-    let trusted =
+    let mut trusted =
         prepare_data_with_credentials(data, credentials, outcome.original_file_id.as_deref(), true);
     let used = outcome.model.as_deref().unwrap_or_default();
+    if let Some(secret) = catalog.and_then(|catalog| catalog.secret_for(used)) {
+        let snapshot = trusted.get_or_insert_default();
+        snapshot.values.insert(String::from("api_key"), secret);
+    }
     match outcome.original_file_id.as_deref() {
         Some(original) => tracing::debug!(
             "Retrieved file content using model: {used}, file_id: {file_id} -> {original}"
@@ -94,13 +109,14 @@ pub(super) async fn open_answered<Catalog, Grants>(
     caller: &Caller<'_>,
     call: OpenCall,
     failure_data: JsonObject,
+    tasks: &TaskTracker,
 ) -> Response {
     match state.opener.open(call).await {
         Ok(OpenedContent::Buffered(reply)) => {
             buffered_answered(state, caller, &failure_data, reply)
         }
         Ok(OpenedContent::Streamed(reply)) => {
-            stream::streamed_response(state, caller, failure_data, *reply)
+            stream::streamed_response(state, caller, failure_data, *reply, tasks)
         }
         Ok(OpenedContent::MissingResponse(display)) => {
             state
@@ -113,6 +129,7 @@ pub(super) async fn open_answered<Catalog, Grants>(
             let envelope = match error {
                 OpenFailure::Status(status) => status_error_envelope(&status),
                 OpenFailure::Failure(message) => ErrorEnvelope::new(500, message),
+                OpenFailure::Kwargs(error) => ErrorEnvelope::new(500, error.to_string()),
             };
             refuse(state.hooks.as_ref(), caller, &failure_data, envelope).await
         }
