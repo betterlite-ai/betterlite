@@ -3,7 +3,7 @@ pub mod chat;
 mod chat_gigachat;
 mod chat_minimax;
 mod chat_nlp_cloud;
-mod compatible_gateway;
+pub(crate) mod compatible_gateway;
 pub mod configs;
 pub mod context;
 pub mod embedding;
