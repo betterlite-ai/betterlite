@@ -71,7 +71,7 @@ fn only_providers_with_a_files_config_reach_the_generic_target() {
 fn deadlines_read_seconds_and_the_first_structured_phase() {
     assert_eq!(
         deadline(FineTuningTimeout::Seconds(2.5_f64)),
-        Some(Duration::from_secs_f64(2.5_f64))
+        Some(Duration::try_from_secs_f64(2.5_f64).unwrap())
     );
     assert_eq!(deadline(FineTuningTimeout::Seconds(f64::NAN)), None);
     let read = StructuredTimeout {
@@ -92,7 +92,7 @@ fn deadlines_read_seconds_and_the_first_structured_phase() {
     };
     assert_eq!(
         deadline(FineTuningTimeout::Structured(connect)),
-        Some(Duration::from_secs_f64(1.5_f64))
+        Some(Duration::try_from_secs_f64(1.5_f64).unwrap())
     );
     let none = StructuredTimeout {
         connect: None,

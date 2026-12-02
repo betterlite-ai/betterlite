@@ -118,7 +118,7 @@ impl ContentOpener for ProductionOpener {
         let content_call = ContentCall {
             file_id: file_id(&call.data, &call),
             model: text(&call.data, "model"),
-            custom_llm_provider: Some(provider(&call.data, &call)),
+            custom_llm_provider: Some(provider(&call.data, &call).to_owned()),
             extra_headers: text_map(&call.data, "extra_headers"),
             extra_body: text_map(&call.data, "extra_body"),
             chunk_size: 0,

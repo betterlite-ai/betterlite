@@ -126,8 +126,8 @@ impl Drop for ContentPump {
             return;
         };
         let _task = self.tasks.spawn(async move {
-            let mut response = response;
-            if let Err(error) = response.aclose().await {
+            let mut stream = response;
+            if let Err(error) = stream.aclose().await {
                 tracing::error!(error = %error, "the file content stream could not be closed");
             }
         });

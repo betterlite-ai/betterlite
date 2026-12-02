@@ -216,7 +216,8 @@ pub(crate) struct RuleGrants<'request, Grants> {
 #[async_trait]
 impl<Catalog, Grants> ModelGrant<Catalog> for RuleGrants<'_, Grants>
 where
-    Grants: ModelGrant<Catalog> + Sync,
+    Catalog: Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
 {
     type Error = ProxyException;
 
