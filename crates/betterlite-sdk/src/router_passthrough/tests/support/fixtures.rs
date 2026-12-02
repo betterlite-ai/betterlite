@@ -233,7 +233,6 @@ pub(crate) fn minimal_args() -> PassthroughCallArgs {
     }
 }
 
-// A map carrying the base64 content and the two uploads
 pub(crate) fn content_map() -> RequestMap {
     let mut map = minimal_map();
     map.insert(
