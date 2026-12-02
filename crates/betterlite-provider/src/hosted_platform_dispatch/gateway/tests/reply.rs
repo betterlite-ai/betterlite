@@ -1,13 +1,14 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+
 use betterlite_http::proxy::UpstreamResponse;
 use http::HeaderMap;
 use rstest::rstest;
-use serde_json::Value;
 
 use crate::operation::{ChatCompletion, OperationResult};
 use crate::prepared::Upstream;
-use crate::provider::{Adapter as _, Provider};
+use crate::provider::Provider;
 
 use super::{HostedPlatform, catalog, chat, deployment};
 
@@ -74,7 +75,7 @@ fn answer_extras(#[case] usage: &str, #[case] expected_details: &str) {
     assert!(reply.extra.is_empty());
     assert!(reply.usage.passthrough.is_empty());
     assert_eq!(
-        serde_json::to_value(&reply.usage.completion_tokens_details).unwrap(),
-        serde_json::from_str::<Value>(expected_details).unwrap()
+        reply.usage.completion_tokens_details,
+        serde_json::from_str::<Option<BTreeMap<String, Option<u64>>>>(expected_details).unwrap()
     );
 }

@@ -148,9 +148,9 @@ fn fill_extras(raw: &Json, reply: &mut ChatResponse) -> Result<(), OperationErro
         if RESPONSE_KEYS.contains(&name.as_str()) {
             continue;
         }
-        let value =
+        let encoded =
             serde_json::to_value(value).map_err(|source| OperationError::Encode { source })?;
-        reply.extra.insert(name.clone(), value);
+        reply.extra.insert(name.clone(), encoded);
     }
     Ok(())
 }
@@ -163,7 +163,7 @@ fn fill_usage(raw: &Json, usage: &mut ChatUsage) -> Result<(), OperationError> {
     let Some(Json::Object(usage_fields)) = fields.get("usage") else {
         return Ok(());
     };
-    reasoning_tokens(usage_fields, usage)?;
+    reasoning_tokens(usage_fields, usage);
     cached_tokens(usage_fields, usage);
     for (name, value) in usage_fields {
         if USAGE_KEYS.contains(&name.as_str()) {
@@ -173,17 +173,17 @@ fn fill_usage(raw: &Json, usage: &mut ChatUsage) -> Result<(), OperationError> {
         if matches!(name.as_str(), "server_tool_use" | "cost") && value == &Json::Null {
             continue;
         }
-        let value =
+        let encoded =
             serde_json::to_value(value).map_err(|source| OperationError::Encode { source })?;
-        usage.passthrough.insert(name.clone(), value);
+        usage.passthrough.insert(name.clone(), encoded);
     }
     Ok(())
 }
 
 // The truthy top-level reasoning_tokens fills the details the provider left unset, and text_tokens follows.
-fn reasoning_tokens(fields: &Object, usage: &mut ChatUsage) -> Result<(), OperationError> {
+fn reasoning_tokens(fields: &Object, usage: &mut ChatUsage) {
     let Some(tokens) = count(fields, "reasoning_tokens").filter(|tokens| *tokens != 0) else {
-        return Ok(());
+        return;
     };
     let details = usage
         .completion_tokens_details
@@ -192,10 +192,10 @@ fn reasoning_tokens(fields: &Object, usage: &mut ChatUsage) -> Result<(), Operat
         details.insert(String::from("reasoning_tokens"), Some(tokens));
     }
     if details.get("text_tokens").is_some_and(Option::is_some) {
-        return Ok(());
+        return;
     }
     let Some(completion) = count(fields, "completion_tokens") else {
-        return Ok(());
+        return;
     };
     let mut text = completion.saturating_sub(tokens);
     for name in ["image_tokens", "audio_tokens"] {
@@ -204,15 +204,12 @@ fn reasoning_tokens(fields: &Object, usage: &mut ChatUsage) -> Result<(), Operat
         }
     }
     details.insert(String::from("text_tokens"), Some(text));
-    Ok(())
 }
 
 // DEEPSEEK and ANTHROPIC token counts fill cached_tokens, cache_read last, and cache_creation cache_write_tokens.
 fn cached_tokens(fields: &Object, usage: &mut ChatUsage) {
-    let mut cached = count(fields, "prompt_cache_hit_tokens");
-    if let Some(read) = count(fields, "cache_read_input_tokens") {
-        cached = Some(read);
-    }
+    let cached = count(fields, "cache_read_input_tokens")
+        .or_else(|| count(fields, "prompt_cache_hit_tokens"));
     if let Some(amount) = cached {
         usage
             .prompt_tokens_details

@@ -75,7 +75,7 @@ fn chunks(
     };
     stream::unfold(source, |mut state| async move {
         let chunk = next_chunk(&mut state).await;
-        chunk.map(|chunk| (chunk, state))
+        chunk.map(|item| (item, state))
     })
     .boxed()
 }
@@ -97,7 +97,7 @@ async fn next_chunk(source: &mut Source) -> Option<Result<ProviderChunk, ChunkEr
         }
     }
     let event = source.pending.pop_front()?;
-    if event.as_slice() == "[DONE]".as_bytes() {
+    if event.as_slice() == b"[DONE]" {
         return None;
     }
     let parsed = match serde_json::from_slice::<Json>(&event) {

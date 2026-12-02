@@ -45,7 +45,7 @@ pub struct RegionalRuntime {
     // the three config sections the embedding and rerank family reads per request
     pub(crate) embedding_rerank: FamilySettings,
     // the six hosted platforms' keys, handler flag and cost map
-    pub hosted: HostedSettings,
+    pub(crate) hosted: HostedSettings,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.

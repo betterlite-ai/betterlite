@@ -100,14 +100,16 @@ fn hosted(
         client_model: operation.request.model.clone(),
     };
     let experimental_handler = runtime.hosted.experimental_handler;
-    Ok(PreparedRequest::HostedPlatform(HostedPlatformPrepared {
-        chat,
-        platform,
-        model: call.model,
-        stream: false,
-        answer: HostedAnswer::Embedding,
-        experimental_handler,
-    }))
+    Ok(PreparedRequest::HostedPlatform(Box::new(
+        HostedPlatformPrepared {
+            chat,
+            platform,
+            model: call.model,
+            stream: false,
+            answer: HostedAnswer::Embedding,
+            experimental_handler,
+        },
+    )))
 }
 
 // the arm's base and key: the deployment's, then litellm's, with the OpenAI credentials never reaching these hosts
@@ -221,8 +223,8 @@ fn drops(deployment: &Deployment) -> bool {
 
 // OpenAIGPTConfig.complete_url: the SDK joins the base and the resource path.
 fn embeddings_url(base: &str) -> Result<Url, OperationError> {
-    let base = base.trim_end_matches('/');
-    Url::parse(&format!("{base}/embeddings")).map_err(|source| OperationError::Encode {
+    let trimmed = base.trim_end_matches('/');
+    Url::parse(&format!("{trimmed}/embeddings")).map_err(|source| OperationError::Encode {
         source: JsonError::io(IoError::other(format!(
             "the embeddings url {base} cannot be read: {source}"
         ))),

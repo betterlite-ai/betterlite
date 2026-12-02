@@ -84,9 +84,9 @@ pub(super) fn resolve_format(optional: &mut Object, configured: Option<&str>) {
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
         });
     let format = explicit.or_else(|| configured.map(str::to_owned));
-    match format.filter(|format| format.trim().to_lowercase() != "none") {
-        Some(format) => {
-            optional.insert(String::from("encoding_format"), Json::Text(format));
+    match format.filter(|candidate| candidate.trim().to_lowercase() != "none") {
+        Some(selected) => {
+            optional.insert(String::from("encoding_format"), Json::Text(selected));
         }
         None => {
             optional.shift_remove("encoding_format");

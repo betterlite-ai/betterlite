@@ -1,27 +1,22 @@
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
 
+use betterlite_models::fireworks_catalog_metadata::Catalog as FireworksCatalog;
 use betterlite_openai::chat::{ChatMessage, ChatRequest};
 use betterlite_openai::chat_content::RefuseDownloads;
-use betterlite_openai::cloudflare_chat;
-use betterlite_openai::fireworks_ai_chat::auth::{FireworksChatEnv, validate_environment};
 use betterlite_openai::fireworks_ai_chat::request::{RequestInput, transform_request};
-use betterlite_openai::fireworks_ai_common::SessionParams;
 use betterlite_openai::groq_chat::messages::{MessageTransform, transform_messages};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::together_ai_chat::TogetherAiChatConfig;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use http::HeaderMap;
-use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Error as JsonError;
 use url::Url;
 
 use crate::hosted_platform_dispatch::call::CompletionCall;
-use crate::hosted_platform_dispatch::context::first_secret;
 use crate::hosted_platform_dispatch::logging;
 use crate::operation::{ChatOperation, OperationError};
-use crate::prepared::body::{authorization_value, header_value};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::compatible_gateway::{
@@ -30,6 +25,7 @@ use crate::regional_host_dispatch::compatible_gateway::{
 use crate::transform_retry::TransformRetry;
 
 use super::chat_call::{self, dispatch_error};
+use super::chat_headers::headers;
 use super::params;
 use super::{HostedAnswer, HostedPlatform, HostedPlatformPrepared, runtime_for};
 
@@ -42,31 +38,8 @@ pub(super) fn prepare(
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
     let runtime = runtime_for(platform, deployment)?;
-    let optional = params::optional_params(
-        platform,
-        &operation.request,
-        params::Context {
-            catalog,
-            hosted: &runtime.hosted,
-            deployment,
-        },
-    )?;
-    let messages: Vec<Message> =
-        logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let call =
-        chat_call::completion_call(platform, deployment, runtime, &optional, &messages, stream)?;
-    let key = match platform {
-        // _complete_fireworks_ai and _complete_together_ai pass no key of their own, so litellm.api_key is next
-        HostedPlatform::FireworksAi | HostedPlatform::TogetherAi => {
-            first_secret([call.api_key.as_ref(), runtime.hosted.keys.api_key.as_ref()])
-        }
-        HostedPlatform::Groq
-        | HostedPlatform::Cloudflare
-        | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => call.api_key.clone(),
-    }
-    .ok_or(OperationError::MissingApiKey)?;
-    let headers = headers(platform, &call, &key)?;
+    let call = resolve_call(platform, operation, deployment, catalog, stream)?;
+    let headers = headers(platform, &call, &runtime.hosted)?;
     let url = url(platform, &call)?;
     let body = request_body(
         platform,
@@ -79,89 +52,20 @@ pub(super) fn prepare(
         Some(Json::Null) | None => None,
         Some(tools) => Some(tools.clone()),
     };
-    let encoded = serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?;
-    let chat = PreparedChat {
-        http: PreparedHttp {
-            method: http::Method::POST,
-            url,
-            headers,
-            body: encoded,
-            deadline: deployment.timeout,
-            body_limit: None,
+    let chat = prepared_chat(&operation.request, deployment, url, headers, &body)?;
+    Ok(PreparedRequest::HostedPlatform(Box::new(
+        HostedPlatformPrepared {
+            chat,
+            platform,
+            model: deployment.model.clone(),
+            stream,
+            answer: HostedAnswer::Chat {
+                request: Box::new(operation.request.clone()),
+                tools,
+            },
+            experimental_handler: runtime.hosted.experimental_handler,
         },
-        retry: TransformRetry::DISABLED,
-        client_model: operation.request.model.clone(),
-    };
-    Ok(PreparedRequest::HostedPlatform(HostedPlatformPrepared {
-        chat,
-        platform,
-        model: deployment.model.clone(),
-        stream,
-        answer: HostedAnswer::Chat {
-            request: operation.request.clone(),
-            tools,
-        },
-        experimental_handler: runtime.hosted.experimental_handler,
-    }))
-}
-
-// validate_environment for the headers, a Bearer key for Together, Groq, Perplexity and NVIDIA.
-fn headers(
-    platform: HostedPlatform,
-    call: &CompletionCall,
-    key: &SecretString,
-) -> Result<HeaderMap, OperationError> {
-    let wire = match platform {
-        HostedPlatform::FireworksAi => {
-            let session = SessionParams::default();
-            let env = FireworksChatEnv::default();
-            validate_environment(
-                Some(key),
-                &call.headers.clone().unwrap_or_default(),
-                &session,
-                &env,
-            )
-            .map_err(|_error| OperationError::MissingApiKey)?
-        }
-        HostedPlatform::Cloudflare => cloudflare_chat::validate_environment(
-            call.headers.clone().unwrap_or_default(),
-            Some(key),
-        )
-        .map_err(|_error| OperationError::MissingApiKey)?,
-        HostedPlatform::TogetherAi
-        | HostedPlatform::Groq
-        | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => {
-            let mut wire = call.headers.clone().unwrap_or_default();
-            wire.insert(
-                String::from("Authorization"),
-                format!("Bearer {}", key.expose_secret()),
-            );
-            if !wire.contains_key("Content-Type") && !wire.contains_key("content-type") {
-                wire.insert(
-                    String::from("Content-Type"),
-                    String::from("application/json"),
-                );
-            }
-            wire
-        }
-    };
-    let mut headers = HeaderMap::new();
-    for (name, value) in &wire {
-        let header =
-            http::HeaderName::try_from(name.as_str()).map_err(|source| OperationError::Encode {
-                source: JsonError::io(IoError::other(format!(
-                    "the header name {name} is invalid: {source}"
-                ))),
-            })?;
-        let value = if name.eq_ignore_ascii_case("authorization") {
-            authorization_value(value)?
-        } else {
-            header_value(value, name)?
-        };
-        headers.insert(header, value);
-    }
-    Ok(headers)
+    )))
 }
 
 fn url(platform: HostedPlatform, call: &CompletionCall) -> Result<Url, OperationError> {
@@ -225,7 +129,7 @@ fn fireworks_body(
     optional: &Object,
 ) -> Result<Object, OperationError> {
     let environment = BTreeMap::new();
-    let catalog = betterlite_models::fireworks_catalog_metadata::Catalog::new();
+    let catalog = FireworksCatalog::new();
     transform_request(&RequestInput {
         model: &deployment.model,
         messages: &request.messages,
@@ -263,4 +167,57 @@ fn transformed_messages(
         | HostedPlatform::Perplexity
         | HostedPlatform::NvidiaNim => Ok(request.messages.clone()),
     }
+}
+
+fn resolve_call(
+    platform: HostedPlatform,
+    operation: &ChatOperation,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+    stream: bool,
+) -> Result<CompletionCall, OperationError> {
+    let runtime = runtime_for(platform, deployment)?;
+    let optional = params::optional_params(
+        platform,
+        &operation.request,
+        params::Context {
+            catalog,
+            hosted: &runtime.hosted,
+            deployment,
+        },
+    )?;
+    let messages: Vec<Message> =
+        logging::convert(&operation.request.messages).map_err(dispatch_error)?;
+    chat_call::completion_call(
+        platform,
+        deployment,
+        runtime,
+        chat_call::Input {
+            optional: &optional,
+            messages: &messages,
+            stream,
+        },
+    )
+}
+
+fn prepared_chat(
+    request: &ChatRequest,
+    deployment: &Deployment,
+    url: Url,
+    headers: HeaderMap,
+    body: &Object,
+) -> Result<PreparedChat, OperationError> {
+    let encoded = serde_json::to_vec(body).map_err(|source| OperationError::Encode { source })?;
+    Ok(PreparedChat {
+        http: PreparedHttp {
+            method: http::Method::POST,
+            url,
+            headers,
+            body: encoded,
+            deadline: deployment.timeout,
+            body_limit: None,
+        },
+        retry: TransformRetry::DISABLED,
+        client_model: request.model.clone(),
+    })
 }

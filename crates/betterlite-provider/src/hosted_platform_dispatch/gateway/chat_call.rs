@@ -36,13 +36,18 @@ impl ChatCompletionHandler for Capture {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Input<'call> {
+    pub(super) optional: &'call Object,
+    pub(super) messages: &'call [Message],
+    pub(super) stream: bool,
+}
+
 pub(super) fn completion_call(
     platform: HostedPlatform,
     deployment: &Deployment,
     runtime: &RegionalRuntime,
-    optional: &Object,
-    messages: &[Message],
-    stream: bool,
+    input: Input<'_>,
 ) -> Result<CompletionCall, OperationError> {
     let empty = Object::new();
     let context = DispatchContext {
@@ -53,11 +58,11 @@ pub(super) fn completion_call(
         groq_config: &empty,
         headers: None,
         litellm_params: &empty,
-        messages,
+        messages: input.messages,
         model: &deployment.model,
-        optional_params: optional,
+        optional_params: input.optional,
         provider_config: Some(tag(platform)),
-        stream: Some(stream),
+        stream: Some(input.stream),
         timeout: Some(deployment.timeout),
         settings: DispatchSettings::from(&runtime.hosted.keys),
     };
@@ -68,33 +73,7 @@ pub(super) fn completion_call(
         HostedPlatform::FireworksAi
         | HostedPlatform::TogetherAi
         | HostedPlatform::Groq
-        | HostedPlatform::Cloudflare => {
-            let (mut state, env) = call_logging::state(
-                &TracingSink,
-                &runtime.redactor,
-                &deployment.model,
-                &Uuid::new_v4().to_string(),
-                Utc::now().fixed_offset(),
-            )
-            .map_err(|source| OperationError::Encode {
-                source: JsonError::io(IoError::other(source.to_string())),
-            })?;
-            let mut log = LogContext {
-                state: &mut state,
-                env: &env,
-            };
-            let mut capabilities = &*runtime.hosted.catalog;
-            let Some(reply) = block_on(chat::dispatch(
-                tag(platform),
-                &context,
-                &mut capabilities,
-                &Capture,
-                &mut log,
-            )) else {
-                return Err(unsupported(platform));
-            };
-            reply.map_err(dispatch_error)
-        }
+        | HostedPlatform::Cloudflare => through_handler(platform, &context, runtime, deployment),
     }
 }
 
@@ -145,4 +124,37 @@ pub(super) fn dispatch_error(error: DispatchError) -> OperationError {
         | DispatchError::PerplexitySearch(_)
         | DispatchError::Decisions(_) => params::provider_error(500, error.to_string()),
     }
+}
+
+fn through_handler(
+    platform: HostedPlatform,
+    context: &DispatchContext<'_>,
+    runtime: &RegionalRuntime,
+    deployment: &Deployment,
+) -> Result<CompletionCall, OperationError> {
+    let (mut state, env) = call_logging::state(
+        &TracingSink,
+        &runtime.redactor,
+        &deployment.model,
+        &Uuid::new_v4().to_string(),
+        Utc::now().fixed_offset(),
+    )
+    .map_err(|source| OperationError::Encode {
+        source: JsonError::io(IoError::other(source.to_string())),
+    })?;
+    let mut log = LogContext {
+        state: &mut state,
+        env: &env,
+    };
+    let mut capabilities = &*runtime.hosted.catalog;
+    let Some(reply) = block_on(chat::dispatch(
+        tag(platform),
+        context,
+        &mut capabilities,
+        &Capture,
+        &mut log,
+    )) else {
+        return Err(unsupported(platform));
+    };
+    reply.map_err(dispatch_error)
 }

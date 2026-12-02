@@ -3,7 +3,6 @@ use std::sync::Arc;
 use betterlite_config::sections::hosted_platform_keys::Settings as SectionSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::Json;
@@ -16,6 +15,7 @@ use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 mod chat;
 mod chat_call;
+mod chat_headers;
 mod embedding;
 mod params;
 mod reply;
@@ -97,7 +97,7 @@ pub struct HostedPlatformPrepared {
 #[derive(Debug, Clone)]
 pub(crate) enum HostedAnswer {
     Chat {
-        request: ChatRequest,
+        request: Box<ChatRequest>,
         tools: Option<Json>,
     },
     Embedding,
@@ -107,13 +107,13 @@ impl Adapter for HostedPlatform {
     const NAME: &'static str = "hosted_platform";
 
     fn from_slug(slug: &str) -> Option<Self> {
-        match slug.parse::<ProviderId>().ok()? {
-            ProviderId::FireworksAi => Some(Self::FireworksAi),
-            ProviderId::TogetherAi => Some(Self::TogetherAi),
-            ProviderId::Groq => Some(Self::Groq),
-            ProviderId::Cloudflare => Some(Self::Cloudflare),
-            ProviderId::Perplexity => Some(Self::Perplexity),
-            ProviderId::NvidiaNim => Some(Self::NvidiaNim),
+        match slug {
+            "fireworks_ai" => Some(Self::FireworksAi),
+            "together_ai" => Some(Self::TogetherAi),
+            "groq" => Some(Self::Groq),
+            "cloudflare" => Some(Self::Cloudflare),
+            "perplexity" => Some(Self::Perplexity),
+            "nvidia_nim" => Some(Self::NvidiaNim),
             _other => None,
         }
     }
@@ -142,10 +142,12 @@ impl Adapter for HostedPlatform {
         prepared: &PreparedRequest,
         _deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
-        match prepared {
-            PreparedRequest::HostedPlatform(sent) => sent.chat.send(client, sent.stream).await,
-            PreparedRequest::Embedding(chat) => chat.send(client, false).await,
-            _other => Err(unsupported(*self)),
+        if let PreparedRequest::HostedPlatform(sent) = prepared {
+            sent.chat.send(client, sent.stream).await
+        } else if let PreparedRequest::Embedding(chat) = prepared {
+            chat.send(client, false).await
+        } else {
+            Err(unsupported(*self))
         }
     }
 
@@ -154,24 +156,22 @@ impl Adapter for HostedPlatform {
         prepared: &PreparedRequest,
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
-        match prepared {
-            PreparedRequest::HostedPlatform(sent) => match (&sent.answer, upstream) {
-                (HostedAnswer::Embedding, upstream) => embedding::decode(sent, upstream),
-                (HostedAnswer::Chat { .. }, Upstream::Buffered(response)) => {
-                    reply::decode(sent, response)
-                }
-                (HostedAnswer::Chat { request, .. }, Upstream::Streaming(response)) => {
-                    Ok(stream::answer(sent, request, response))
-                }
-                (HostedAnswer::Chat { .. }, Upstream::Anthropic(_upstream)) => {
-                    Err(unsupported(*self))
-                }
-            },
-            // a Perplexity embedding keeps its own prepare without the gateway runtime
-            PreparedRequest::Embedding(_) => {
-                super::perplexity::adapter::decode_embedding(prepared, upstream)
+        let PreparedRequest::HostedPlatform(sent) = prepared else {
+            // Perplexity embeddings also work without the gateway runtime.
+            if let PreparedRequest::Embedding(_) = prepared {
+                return super::perplexity::adapter::decode_embedding(prepared, upstream);
             }
-            _other => Err(unsupported(*self)),
+            return Err(unsupported(*self));
+        };
+        match (&sent.answer, upstream) {
+            (HostedAnswer::Embedding, response) => embedding::decode(sent, response),
+            (HostedAnswer::Chat { .. }, Upstream::Buffered(response)) => {
+                reply::decode(sent, response)
+            }
+            (HostedAnswer::Chat { request, .. }, Upstream::Streaming(response)) => {
+                Ok(stream::answer(sent, request, response))
+            }
+            (HostedAnswer::Chat { .. }, Upstream::Anthropic(_response)) => Err(unsupported(*self)),
         }
     }
 }

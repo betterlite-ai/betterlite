@@ -10,16 +10,24 @@ use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::call_params::DropParams;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::{Json, Object};
 use futures_util::StreamExt as _;
+use http::header::AUTHORIZATION;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 
 use crate::azure_dispatch::call::Composition;
 use crate::operation::{
@@ -29,6 +37,7 @@ use crate::operation::{
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::{Adapter as _, Provider};
+use crate::regional_host_dispatch::gateway::RegionalResult;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::HostedPlatform;
@@ -87,8 +96,7 @@ fn runtime_with_lookup(lookup: BTreeMap<String, String>) -> Arc<RegionalRuntime>
 }
 
 fn deployment(model: &str, with_runtime: bool) -> Deployment {
-    let json =
-        |text: &str| betterlite_models::controls::json_value::JsonValue::Text(String::from(text));
+    let json = |text: &str| JsonValue::Text(String::from(text));
     let mut entry = Deployment::from_params(indexmap::IndexMap::from([
         (String::from("model"), json(model)),
         (String::from("api_base"), json("https://host/v1")),
@@ -133,9 +141,9 @@ fn routed_deployment_with_lookup(
         known_model_names: &model_names,
         custom_providers: &custom_providers,
         environment: &environment,
-        registry: Default::default(),
-        policies: Default::default(),
-        globals: Default::default(),
+        registry: JSONProviderRegistry::default(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
     };
     let listed = ModelDeployment {
         model_name: String::from("hosted-model"),
@@ -174,7 +182,7 @@ fn chat(model: &str, stream: bool, extra: &str) -> OperationRequest {
     let operation = Box::new(ChatOperation {
         model: String::from(model),
         request: ChatRequest::parse(body.as_bytes()).unwrap(),
-        control: Default::default(),
+        control: ControlOptions::default(),
     });
     if stream {
         OperationRequest::Stream(operation)
@@ -197,15 +205,11 @@ fn prepare_chat(platform: HostedPlatform, model: &str, stream: bool) {
     assert_eq!(sent.stream, stream);
     assert!(sent.chat.http.url.path().ends_with("/chat/completions"));
     assert_eq!(
-        sent.chat
-            .http
-            .headers
-            .get(http::header::AUTHORIZATION)
-            .unwrap(),
+        sent.chat.http.headers.get(AUTHORIZATION).unwrap(),
         "Bearer key"
     );
-    let body: serde_json::Value = serde_json::from_slice(&sent.chat.http.body).unwrap();
-    assert_eq!(body.get("model").unwrap(), model);
+    let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
+    assert_eq!(body.get("model").and_then(Json::as_str), Some(model));
 }
 
 async fn upstream_reply(
@@ -252,7 +256,8 @@ fn outbound_client() -> ProxiedClient {
 async fn live_chat(platform: HostedPlatform, model: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(upstream_reply(listener, br#"{"id":"reply","object":"chat.completion","created":1,"model":"upstream","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#, "application/json"));
+    let mut server = JoinSet::new();
+    server.spawn(upstream_reply(listener, br#"{"id":"reply","object":"chat.completion","created":1,"model":"upstream","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#, "application/json"));
     let (provider, entry) = routed_deployment(model, &format!("http://{address}/v1"));
     assert_eq!(provider, Provider::HostedPlatform(platform));
     let operation = chat(model, false, "");
@@ -265,7 +270,7 @@ async fn live_chat(platform: HostedPlatform, model: &str) {
         .execute(&outbound_client(), &prepared, &entry)
         .await
         .unwrap();
-    let request = server.await.unwrap();
+    let request = server.join_next().await.unwrap().unwrap();
     assert!(request.contains("/chat/completions"), "{request}");
     assert!(request.contains("Bearer key"), "{request}");
     assert!(request.contains(model), "{request}");
@@ -284,7 +289,8 @@ async fn live_chat(platform: HostedPlatform, model: &str) {
 async fn live_stream(platform: HostedPlatform, model: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(upstream_reply(listener, b"data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream"));
+    let mut server = JoinSet::new();
+    server.spawn(upstream_reply(listener, b"data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream"));
     let (provider, entry) = routed_deployment(model, &format!("http://{address}/v1"));
     assert_eq!(provider, Provider::HostedPlatform(platform));
     let operation = chat(model, true, "");
@@ -293,25 +299,21 @@ async fn live_stream(platform: HostedPlatform, model: &str) {
         .execute(&outbound_client(), &prepared, &entry)
         .await
         .unwrap();
-    let request = server.await.unwrap();
+    let request = server.join_next().await.unwrap().unwrap();
     assert!(request.contains("\"stream\":true"), "{request}");
     let result = provider.decode(&prepared, upstream).unwrap();
     let mut bytes = Vec::new();
-    match result {
-        OperationResult::Regional(
-            crate::regional_host_dispatch::gateway::RegionalResult::Stream(mut frames),
-        ) => {
-            while let Some(frame) = frames.next().await {
-                bytes.extend(frame.unwrap());
-            }
+    if let OperationResult::Regional(RegionalResult::Stream(mut frames)) = result {
+        while let Some(frame) = frames.next().await {
+            bytes.extend(frame.unwrap());
         }
-        OperationResult::Stream(stream) => {
-            let mut chunks = stream.body_stream();
-            while let Some(chunk) = chunks.next().await {
-                bytes.extend(chunk.unwrap());
-            }
+    } else if let OperationResult::Stream(stream) = result {
+        let mut chunks = stream.body_stream();
+        while let Some(chunk) = chunks.next().await {
+            bytes.extend(chunk.unwrap());
         }
-        _other => panic!("hosted streaming result"),
+    } else {
+        panic!("hosted streaming result");
     }
     assert!(String::from_utf8(bytes).unwrap().contains("answer"));
 }
@@ -349,15 +351,13 @@ async fn streamed_chat(#[case] platform: HostedPlatform, #[case] model: &str) {
 
 #[test]
 fn chat_parameter_policy() {
-    assert!(
-        Provider::HostedPlatform(HostedPlatform::Perplexity)
-            .prepare(
-                &chat("sonar", false, ",\"logprobs\":true"),
-                &deployment("sonar", true),
-                &catalog()
-            )
-            .is_err()
-    );
+    Provider::HostedPlatform(HostedPlatform::Perplexity)
+        .prepare(
+            &chat("sonar", false, ",\"logprobs\":true"),
+            &deployment("sonar", true),
+            &catalog(),
+        )
+        .unwrap_err();
     let mut drop_unsupported = deployment("sonar", true);
     drop_unsupported.drop_params = Some(DropParams::Flag(true));
     let dropped = Provider::HostedPlatform(HostedPlatform::Perplexity)
@@ -367,11 +367,15 @@ fn chat_parameter_policy() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::HostedPlatform(dropped) = dropped else {
+    let PreparedRequest::HostedPlatform(dropped_request) = dropped else {
         panic!("Perplexity chat request")
     };
-    let body: serde_json::Value = serde_json::from_slice(&dropped.chat.http.body).unwrap();
+    let body: Object = serde_json::from_slice(&dropped_request.chat.http.body).unwrap();
     assert!(body.get("logprobs").is_none());
+}
+
+#[test]
+fn chat_parameter_policy_nvidia() {
     let nvidia = Provider::HostedPlatform(HostedPlatform::NvidiaNim)
         .prepare(
             &chat(
@@ -383,13 +387,19 @@ fn chat_parameter_policy() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::HostedPlatform(nvidia) = nvidia else {
+    let PreparedRequest::HostedPlatform(nvidia_request) = nvidia else {
         panic!("NVIDIA chat request")
     };
-    let body: serde_json::Value = serde_json::from_slice(&nvidia.chat.http.body).unwrap();
-    assert_eq!(body.get("max_tokens").unwrap(), 64);
+    let body: Object = serde_json::from_slice(&nvidia_request.chat.http.body).unwrap();
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&Json::Number(serde_json::Number::from(64_u64)))
+    );
     assert!(body.get("max_completion_tokens").is_none());
+}
 
+#[test]
+fn chat_parameter_policy_together() {
     let together = Provider::HostedPlatform(HostedPlatform::TogetherAi)
         .prepare(
             &chat(
@@ -401,11 +411,14 @@ fn chat_parameter_policy() {
             &catalog(),
         )
         .unwrap();
-    let PreparedRequest::HostedPlatform(together) = together else {
+    let PreparedRequest::HostedPlatform(together_request) = together else {
         panic!("Together chat request")
     };
-    let body: serde_json::Value = serde_json::from_slice(&together.chat.http.body).unwrap();
-    assert_eq!(body.get("provider_option").unwrap(), "kept");
+    let body: Object = serde_json::from_slice(&together_request.chat.http.body).unwrap();
+    assert_eq!(
+        body.get("provider_option").and_then(Json::as_str),
+        Some("kept")
+    );
 }
 
 #[rstest]
@@ -437,17 +450,16 @@ fn routed_embeddings(#[case] platform: HostedPlatform, #[case] model: &str, #[ca
     let prepared = Provider::HostedPlatform(platform)
         .prepare(&request, &deployment(model, true), &catalog())
         .unwrap();
-    match prepared {
-        PreparedRequest::HostedPlatform(sent) => {
-            assert!(sent.chat.http.url.path().ends_with("/embeddings"));
-            if platform == HostedPlatform::NvidiaNim {
-                let body: serde_json::Value = serde_json::from_slice(&sent.chat.http.body).unwrap();
-                assert_eq!(body.get("input_type").unwrap(), "query");
-                assert_eq!(body.get("truncate").unwrap(), "END");
-            }
+    if let PreparedRequest::HostedPlatform(sent) = prepared {
+        assert!(sent.chat.http.url.path().ends_with("/embeddings"));
+        if platform == HostedPlatform::NvidiaNim {
+            let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
+            assert_eq!(body.get("input_type").and_then(Json::as_str), Some("query"));
+            assert_eq!(body.get("truncate").and_then(Json::as_str), Some("END"));
         }
-        PreparedRequest::Embedding(_) if platform == HostedPlatform::Perplexity => {}
-        _other => panic!("the hosted platform prepares an embedding"),
+    } else {
+        assert_eq!(platform, HostedPlatform::Perplexity);
+        assert!(matches!(prepared, PreparedRequest::Embedding(_)));
     }
 }
 
@@ -491,7 +503,7 @@ fn answer_extras(#[case] platform: HostedPlatform, #[case] model: &str) {
     );
     assert_eq!(
         reply.usage.passthrough.get("citation_tokens"),
-        Some(&serde_json::json!(1)),
+        Some(&serde_json::json!(1_u64)),
         "{platform:?}"
     );
 }
@@ -638,5 +650,29 @@ fn deployments_without_a_base_reach_the_default_host(
             .url
             .as_str()
             .starts_with(platform.endpoint().base.unwrap())
+    );
+}
+
+#[rstest]
+#[case::fireworks(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct"
+)]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+fn chat_parameter_policy_mapped(#[case] platform: HostedPlatform, #[case] model: &str) {
+    let prepared = Provider::HostedPlatform(platform)
+        .prepare(
+            &chat(model, false, ",\"max_tokens\":64"),
+            &deployment(model, true),
+            &catalog(),
+        )
+        .unwrap();
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("hosted chat request");
+    };
+    let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
+    assert_eq!(
+        body.get("max_tokens"),
+        Some(&Json::Number(serde_json::Number::from(64_u64)))
     );
 }

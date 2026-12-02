@@ -108,7 +108,7 @@ pub enum PreparedRequest {
     VertexService(VertexServicePrepared),
     VertexEmbedding(VertexEmbeddingPrepared),
     Regional(RegionalPrepared),
-    HostedPlatform(HostedPlatformPrepared),
+    HostedPlatform(Box<HostedPlatformPrepared>),
 }
 
 // The prepared calls that hold an HTTP request; this one match is where a new prepared variant has to be placed
