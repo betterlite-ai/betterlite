@@ -26,8 +26,7 @@ impl MessagesDiagnostics for TracingDiagnostics {
         );
     }
 
-    // The route has no OTel span slot or server logger until B10156 wires them in, so the shared
-    // close_error_span returns before it does anything; no test can observe this body's mutation.
+    // The route has no OTel span slot or server logger until B10156 wires them in, so the shared close_error_span does nothing here and no test can observe this body.
     #[cfg_attr(test, mutants::skip)]
     fn close_error_span(&self, status: u16, facts: &ExceptionFacts) {
         let mut span = None;
