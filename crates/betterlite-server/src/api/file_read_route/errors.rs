@@ -65,7 +65,7 @@ where
 {
     let lookup: CredentialLookupError<SourceError> = match error {
         AuthorizedCredentialsError::Unauthorized(exception) => {
-            return FileReadFailure::Proxy(Box::new(exception.into()));
+            return FileReadFailure::Proxy(Box::new(ProxyException::from(exception)));
         }
         AuthorizedCredentialsError::Credentials(found) => found,
     };
