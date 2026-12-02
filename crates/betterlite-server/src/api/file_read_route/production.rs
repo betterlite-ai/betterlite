@@ -91,7 +91,7 @@ impl FileReadSdk for ServerSdk {
             }
             if ProviderId::from_str(provider).is_err() {
                 return Err(FileReadFailure::Raised(format!(
-                    "{provider} is not a valid LlmProviders"
+                    "'{provider}' is not a valid LlmProviders"
                 )));
             }
             let function = match call.operation {
