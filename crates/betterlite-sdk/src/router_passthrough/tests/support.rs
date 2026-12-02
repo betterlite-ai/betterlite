@@ -173,7 +173,6 @@ pub(crate) fn generic_request(args: RequestMap) -> GenericRequest {
     }
 }
 
-// One executor call through the fake SDK route, answering with the placeholder reply
 pub(crate) async fn execute(map: RequestMap) -> Arc<RecordingCall> {
     let call = RecordingCall::replying(CallAnswer::Reply(http_reply(200, b"ok")));
     let executor = recording_executor(Arc::clone(&call));
@@ -183,7 +182,6 @@ pub(crate) async fn execute(map: RequestMap) -> Arc<RecordingCall> {
     call
 }
 
-// One passthrough call through the router engine, with the test's answer
 pub(crate) async fn route_answer(
     executor: Arc<RecordingExecutor>,
     run_error: Option<GenericError>,
@@ -351,7 +349,6 @@ pub(crate) fn executor_with_runtime(
     }
 }
 
-// The router's generic call, recording the request the engine builds and answering with the test's shape
 pub(crate) enum ExecutorAnswer {
     Http(PassthroughReply),
     Json(Json),

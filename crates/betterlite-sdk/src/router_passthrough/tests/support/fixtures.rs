@@ -79,7 +79,6 @@ impl WrapperClock for FixedHopClock {
     }
 }
 
-// The call and trace ids hop_log asks for, in the order it asks
 #[derive(Default)]
 struct SequenceIds {
     next: AtomicUsize,
