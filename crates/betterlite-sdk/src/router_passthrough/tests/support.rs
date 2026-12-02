@@ -5,49 +5,25 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
-use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough, AwsReply};
-use betterlite_core::api::passthrough_call::config::ConfigError;
-use betterlite_core::api::passthrough_call::ports::PassthroughPorts;
 use betterlite_core::api::passthrough_call::success::PassthroughLog;
 use betterlite_core::api::passthrough_call::{
-    PassthroughBody, PassthroughCallArgs, PassthroughCallError, PassthroughClient,
-    PassthroughReply, PassthroughRouterCalls, PassthroughUpload,
+    PassthroughBody, PassthroughCallArgs, PassthroughCallError, PassthroughReply,
+    PassthroughRouterCalls,
 };
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
-use betterlite_http::proxy::ProxiedClient;
-use betterlite_logging::fields::payload::StandardLoggingPayload;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
-use betterlite_logging::logging_success::ports::{
-    StandardPayloadBuilder, StreamAssembler, SuccessClock,
-};
-use betterlite_logging::logging_success::types::{SuccessMode, SuccessResult};
-use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
-use betterlite_models::resolution::ResolutionRequest;
-use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
-use betterlite_openai::passthrough::transformation::types::{
-    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
-};
-use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use bytes::Bytes;
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
-use secrecy::SecretString;
 use serde_json::Number;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
-use url::Url;
 
 use super::super::executor::{PassthroughCall, PassthroughCallRequest, PassthroughExecutor};
 use super::super::keys::{
@@ -81,6 +57,10 @@ use crate::router_generic::ports::{
 };
 use crate::router_generic::{RouterGeneric, RouterGenericParts};
 use crate::silent_experiment::SilentExperiments;
+
+mod fixtures;
+
+pub(crate) use self::fixtures::{full_args, minimal_args, ports, proxy_client, success_handler};
 
 const API_BASE_VALUE: &str = "https://api.example.com";
 const API_KEY_VALUE: &str = "sk-test";
@@ -824,195 +804,5 @@ impl MessagesEntry for Unused {
         _call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
         unimplemented!("the passthrough route is not anthropic_messages")
-    }
-}
-
-// The outbound client the executor is built with; no request leaves it in these tests
-pub(crate) fn proxy_client() -> ProxiedClient {
-    let policy = Arc::new(
-        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
-            .expect("the empty proxy policy resolves"),
-    );
-    ProxiedClient::outbound(&policy).expect("the outbound client builds")
-}
-
-pub(crate) fn ports() -> PassthroughPorts {
-    PassthroughPorts {
-        aws: Arc::new(NoAws),
-        counter: CollectedCounter::bundled().expect("the bundled cl100k_base vocabulary loads"),
-    }
-}
-
-// The AWS port is only reached for Bedrock, so a refusal is enough
-struct NoAws;
-
-fn refused() -> ConfigError {
-    ConfigError::ValueError {
-        message: String::from("the fake AWS port answers nothing"),
-    }
-}
-
-#[async_trait]
-impl AwsPassthrough for NoAws {
-    fn mantle_endpoint(
-        &self,
-        _request: &ResolutionRequest<'_>,
-    ) -> Result<MantleEndpoint, ConfigError> {
-        Err(refused())
-    }
-
-    fn complete_url(
-        &self,
-        _flavor: AwsFlavor,
-        _request: &PassthroughUrlRequest<'_>,
-    ) -> Result<(Url, String), ConfigError> {
-        Err(refused())
-    }
-
-    async fn sign_request(
-        &self,
-        _flavor: AwsFlavor,
-        _headers: Headers,
-        _context: &PassthroughSigning<'_>,
-    ) -> Result<(Headers, Option<Vec<u8>>), ConfigError> {
-        Err(refused())
-    }
-
-    fn logged_reply(
-        &self,
-        _reply: AwsReply<'_>,
-        _logging_obj: &mut dyn PassthroughLogging,
-    ) -> Option<Json> {
-        None
-    }
-
-    fn stream_collector<'port>(
-        &'port self,
-        _flavor: AwsFlavor,
-        _target: &PassthroughTarget<'_>,
-    ) -> Box<dyn PassthroughStreamCollector<Logged = Json> + Send + 'port> {
-        unimplemented!("the passthrough route never collects an AWS stream in these tests")
-    }
-}
-
-pub(crate) fn success_handler() -> Arc<OwnedSuccessHandler> {
-    Arc::new(OwnedSuccessHandler {
-        registry: Arc::new(CallbackRegistry::new(64)),
-        payload_builder: Arc::new(NoPayload),
-        stream_assembler: Arc::new(NoStreams),
-        clock: Arc::new(FixedClock),
-        excluded_fields: Vec::new(),
-        known_callback: Arc::new(|_name: &str| false),
-        privacy: PrivacySettings::default(),
-    })
-}
-
-struct NoPayload;
-
-impl StandardPayloadBuilder for NoPayload {
-    fn build(
-        &self,
-        _state: &LoggingState,
-        _response: &Json,
-        _start: DateTime<FixedOffset>,
-        _end: DateTime<FixedOffset>,
-    ) -> Option<StandardLoggingPayload> {
-        None
-    }
-}
-
-struct NoStreams;
-
-impl StreamAssembler for NoStreams {
-    fn assemble(
-        &self,
-        _state: &LoggingState,
-        _result: &SuccessResult,
-        _mode: SuccessMode,
-    ) -> Option<Json> {
-        None
-    }
-}
-
-struct FixedClock;
-
-impl SuccessClock for FixedClock {
-    fn now(&self) -> DateTime<FixedOffset> {
-        Utc::now().fixed_offset()
-    }
-}
-
-pub(crate) fn object(pairs: Vec<(&str, JsonValue)>) -> Object {
-    pairs
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect()
-}
-
-pub(crate) fn minimal_args() -> PassthroughCallArgs {
-    PassthroughCallArgs {
-        method: String::from("POST"),
-        endpoint: String::from("v1/chat/completions"),
-        model: String::from(MODEL_VALUE),
-        custom_llm_provider: None,
-        api_base: None,
-        api_key: None,
-        request_query_params: None,
-        request_headers: None,
-        content: None,
-        data: None,
-        files: None,
-        json: None,
-        params: None,
-        cookies: None,
-        client: None,
-        extra: Object::new(),
-    }
-}
-
-fn upload() -> PassthroughUpload {
-    PassthroughUpload {
-        field: String::from("file"),
-        filename: String::from("a.txt"),
-        content_type: Some(String::from("text/plain")),
-        bytes: Bytes::from_static(b"upload-a"),
-    }
-}
-
-fn client_args() -> PassthroughClient {
-    PassthroughClient {
-        timeout: Duration::from_secs(30),
-        connect_timeout: Duration::try_from_secs_f64(2.5).unwrap(),
-    }
-}
-
-fn temperature_value() -> JsonValue {
-    JsonValue::Object(object(vec![(
-        "temperature",
-        JsonValue::Number(Number::from_f64(0.5).unwrap()),
-    )]))
-}
-
-pub(crate) fn full_args() -> PassthroughCallArgs {
-    let mut extra = Object::new();
-    extra.insert(String::from("aws_region_name"), json_text("us-east-1"));
-    extra.insert(String::from("model_id"), json_text("model-7"));
-    PassthroughCallArgs {
-        method: String::from("POST"),
-        endpoint: String::from("v1/chat/completions"),
-        model: String::from(MODEL_VALUE),
-        custom_llm_provider: Some(String::from("caller-provider")),
-        api_base: Some(String::from(API_BASE_VALUE)),
-        api_key: Some(SecretString::from(API_KEY_VALUE)),
-        request_query_params: Some(IndexMap::from([pair("page", "2")])),
-        request_headers: Some(vec![pair("x-request", "one")]),
-        content: Some(Bytes::from_static(b"raw-bytes")),
-        data: Some(object(vec![("field", json_text("value"))])),
-        files: Some(vec![upload()]),
-        json: Some(temperature_value()),
-        params: Some(vec![pair("param", "one")]),
-        cookies: Some(vec![pair("session", "one")]),
-        client: Some(client_args()),
-        extra,
     }
 }
