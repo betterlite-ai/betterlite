@@ -6,7 +6,7 @@ use streaming::{ChatCalls, render_stream};
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Path, State};
 use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -29,6 +29,9 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
+use crate::api::request_intake::{
+    self, IntakeCaller, IntakeFailure, IntakeOutcome, apply_edge_overrides,
+};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::simple_shuffle::pick_deployment;
@@ -147,7 +150,7 @@ fn parse_chat_request(body: &Bytes, call: &mut CallContext<'_>) -> Result<ChatRe
 async fn chat_completion(
     State(state): State<ChatRouteState>,
     path_model: Option<Path<String>>,
-    server: Option<Extension<Arc<ServerState>>>,
+    caller: IntakeCaller,
     request_headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -172,25 +175,68 @@ async fn chat_completion(
             return failure(&error, &call, None);
         }
     };
+    let (request, intake) = match intake_for(&caller, request, &body) {
+        Ok(applied) => applied,
+        Err(error) => return intake_failure(&error, &call),
+    };
     let model = path_model
         .map(|Path(model)| model)
         .or_else(|| request.model.clone());
-    let deployment = match routed_deployment(&state, model.as_deref(), server).await {
-        Ok(deployment) => deployment,
-        Err(error) => return not_found_failure(&call, &error),
-    };
+    let mut deployment =
+        match routed_deployment(&state, model.as_deref(), caller.server.clone()).await {
+            Ok(deployment) => deployment,
+            Err(error) => return not_found_failure(&call, &error),
+        };
+    if let Some(outcome) = &intake {
+        deployment = apply_edge_overrides(deployment, &outcome.result);
+    }
     let has_content = first_message_has_content(&body);
     execute_chat(&state, &request, has_content, &deployment, &call).await
+}
+
+// intake runs only where the auth stage put a caller on the request; a route test without one stays bare
+fn intake_for(
+    caller: &IntakeCaller,
+    request: ChatRequest,
+    body: &[u8],
+) -> Result<(ChatRequest, Option<IntakeOutcome>), IntakeFailure> {
+    let (Some(server), Some(_auth)) = (caller.server.as_deref(), caller.auth.as_ref()) else {
+        return Ok((request, None));
+    };
+    let outcome = request_intake::run(server, caller, &request, body)?;
+    Ok((outcome.request, Some(outcome)))
+}
+
+fn intake_failure(failure: &IntakeFailure, call: &CallContext<'_>) -> Response {
+    let message = if failure.status.is_server_error() {
+        call.errors
+            .redactor
+            .redact_internal_details(&failure.message)
+    } else {
+        failure.message.clone()
+    };
+    tracing::warn!(error = %message, "chat request failed during intake");
+    plain_failure(
+        call,
+        None,
+        FailureShape {
+            status: failure.status,
+            error_type: failure.error_type,
+            param: failure.param.clone(),
+            message,
+            repeat_message: false,
+        },
+    )
 }
 
 async fn routed_deployment(
     state: &ChatRouteState,
     model: Option<&str>,
-    server: Option<Extension<Arc<ServerState>>>,
+    server: Option<Arc<ServerState>>,
 ) -> Result<ChatDeployment, ProxyModelNotFoundError> {
     let model_text = model.map(str::to_owned);
-    let read_through = server
-        .and_then(|Extension(server_state)| server_state.model_read_through.read_through.clone());
+    let read_through =
+        server.and_then(|server_state| server_state.model_read_through.read_through.clone());
     let executor = Arc::clone(&state.executor);
     // the AsyncFn bound cannot prove Send for a captured reference, so the attempt owns its reads
     let attempt = move || {
