@@ -53,11 +53,14 @@ fn a_text_route_stream_keeps_the_callers_stream_usage_choice() {
         br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     );
     mark_text_route(&mut absent);
-    let prepared = provider
+    let absent_stream = provider
         .prepare(&absent, &built, &catalog())
         .expect("the prepared text stream");
-    let body = body_of(&prepared);
-    assert!(body.get("stream_options").is_none(), "{body:?}");
+    let absent_body = body_of(&absent_stream);
+    assert!(
+        absent_body.get("stream_options").is_none(),
+        "{absent_body:?}"
+    );
 }
 
 // general_settings.always_include_stream_usage false turns the proxy's own usage request off.
@@ -96,25 +99,28 @@ fn always_include_stream_usage_on_asks_every_stream() {
         br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     );
     mark_text_route(&mut absent);
-    let prepared = provider
+    let text_stream = provider
         .prepare(&absent, &built, &catalog())
         .expect("the prepared text stream");
-    let body = body_of(&prepared);
-    let Some(Json::Object(options)) = body.get("stream_options") else {
-        panic!("the text stream asks for usage too: {body:?}");
+    let text_body = body_of(&text_stream);
+    let Some(Json::Object(text_options)) = text_body.get("stream_options") else {
+        panic!("the text stream asks for usage too: {text_body:?}");
     };
-    assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
+    assert_eq!(text_options.get("include_usage"), Some(&Json::Bool(true)));
     let chosen = streamed_chat(
         br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
     );
-    let prepared = provider
+    let chosen_stream = provider
         .prepare(&chosen, &built, &catalog())
         .expect("the prepared chosen stream");
-    let body = body_of(&prepared);
-    let Some(Json::Object(options)) = body.get("stream_options") else {
-        panic!("the caller's options stay: {body:?}");
+    let chosen_body = body_of(&chosen_stream);
+    let Some(Json::Object(chosen_options)) = chosen_body.get("stream_options") else {
+        panic!("the caller's options stay: {chosen_body:?}");
     };
-    assert_eq!(options.get("include_usage"), Some(&Json::Bool(false)));
+    assert_eq!(
+        chosen_options.get("include_usage"),
+        Some(&Json::Bool(false))
+    );
 }
 
 // an empty options object carries no include_usage, so the proxy fills it in on the chat and the text route.
@@ -141,14 +147,17 @@ fn an_empty_stream_options_object_takes_usage_under_always_include() {
         br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}"#,
     );
     mark_text_route(&mut empty_text);
-    let prepared = provider
+    let empty_text_stream = provider
         .prepare(&empty_text, &built, &catalog())
         .expect("the prepared empty-options text stream");
-    let body = body_of(&prepared);
-    let Some(Json::Object(options)) = body.get("stream_options") else {
-        panic!("the text route fills the empty object too: {body:?}");
+    let empty_text_body = body_of(&empty_text_stream);
+    let Some(Json::Object(empty_text_options)) = empty_text_body.get("stream_options") else {
+        panic!("the text route fills the empty object too: {empty_text_body:?}");
     };
-    assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
+    assert_eq!(
+        empty_text_options.get("include_usage"),
+        Some(&Json::Bool(true))
+    );
 }
 
 // an explicit false is the caller's own choice, so always_include_stream_usage leaves it alone on the text route.

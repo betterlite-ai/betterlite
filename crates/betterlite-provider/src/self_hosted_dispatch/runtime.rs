@@ -9,11 +9,11 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
 // One server's self-hosted settings, environment and redactor, built once and shared by every deployment.
 pub struct SelfHostedRuntime {
-    pub(crate) settings: SectionSettings,
-    pub(crate) compatible: compatible_embedding_settings::Settings,
-    pub(crate) globals: compatible_embedding_settings::Globals,
-    pub(crate) environment: BTreeMap<String, String>,
-    pub(crate) redactor: Redactor,
+    pub settings: SectionSettings,
+    pub compatible: compatible_embedding_settings::Settings,
+    pub globals: compatible_embedding_settings::Globals,
+    pub environment: BTreeMap<String, String>,
+    pub redactor: Redactor,
     // general_settings.always_include_stream_usage, which the chat route's stream usage policy and its text cleanup read
     pub always_include_stream_usage: Option<bool>,
 }
