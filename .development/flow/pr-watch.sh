@@ -31,6 +31,7 @@ outside=0
 stuck=0
 rearmed=0
 queued_polls=0
+no_run_polls=0
 cancelled=
 while true; do
   info=$(gh api graphql -F n="${pr}" -f query="${query}" -q '.data.repository.pullRequest | "\(.state) \(.mergeStateStatus) \(.autoMergeRequest != null) \(.mergeQueueEntry != null) \(.mergeCommit.oid // "-") \(.headRefName) \(.headRefOid)"' 2> /dev/null)
@@ -76,6 +77,15 @@ while true; do
     exit 1
   fi
   runs=$(branch_runs "${branch}")
+  # GitHub can drop a push event, so a head with no run after 30 minutes needs a new push; the check-run count guards against the run list lagging (12-02)
+  if awk -v head="${head}" '$6 == head {found = 1} END {exit found}' <<< "${runs}"; then no_run_polls=$((no_run_polls + 1)); else no_run_polls=0; fi
+  if [[ "${no_run_polls}" -ge 15 ]]; then
+    checks=$(gh api "repos/${GH_REPO}/commits/${head}/check-runs" -q .total_count 2> /dev/null)
+    if [[ "${checks}" = 0 ]]; then
+      echo "PR ${pr} has no CI run on its head ${head:0:8} after 30 minutes, so GitHub dropped the push event"
+      exit 1
+    fi
+  fi
   # only runs on the head the PR has now count: the run a push cancels can lead the list, still running with a failed part, for a poll after the push (B10232, 11-30)
   failed=$(awk -v head="${head}" '$3 == "failure" && $6 == head {print $1; exit}' <<< "${runs}")
   if [[ -n "${failed}" ]]; then
