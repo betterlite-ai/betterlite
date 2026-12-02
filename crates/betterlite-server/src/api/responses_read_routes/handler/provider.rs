@@ -3,8 +3,9 @@ use axum::extract::Request;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_id_security::ADDRESSED_RESPONSE_ID_FIELD;
 use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 
@@ -24,7 +25,7 @@ use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::CustomHeadersInput;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::pre_call_step::PreCallInput;
+use crate::pre_call_step::{PreCallInput, PreCallOutput};
 
 pub(super) async fn provider_flow(
     state: &ResponsesReadState,
@@ -33,34 +34,10 @@ pub(super) async fn provider_flow(
     request: Request,
     operation: ProviderOperation,
 ) -> Response {
-    let source_key = context.principal.source_key.0.as_ref();
-    let Ok(auth) = default_management_auth(source_key) else {
-        return internal(String::from("the caller's key cannot be rebuilt"));
+    let (data, parts, key) = match prepare_request(state, &context, response_id, request).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response,
     };
-    let Ok(key) = MessagesKey::new(&auth) else {
-        return internal(String::from("the caller's key fields cannot be read"));
-    };
-    let limit = max_body_bytes(&request);
-    let (parts, body) = request.into_parts();
-    let bytes = match read_body(body, limit).await {
-        Ok(bytes) => bytes,
-        Err(BufferError::TooLarge { observed }) => {
-            return body_too_large_response(observed, limit);
-        }
-        Err(BufferError::Unreadable(error)) => {
-            tracing::warn!(%error, "the request body could not be read");
-            return unreadable_body_response();
-        }
-    };
-    let parsed = match request_json(&parts, &bytes, &state.request_body, &state.limits) {
-        Ok(RequestJson::Object(object)) => object,
-        Ok(RequestJson::NonObject(kind)) => {
-            tracing::warn!(kind, "the responses body is not a JSON object");
-            return internal(String::from("the request body is not a JSON object"));
-        }
-        Err(response) => return *response,
-    };
-    let data = request_data(parsed, &response_id, &parts);
     let input = PreCallInput {
         data,
         request: &parts,
@@ -74,8 +51,59 @@ pub(super) async fn provider_flow(
         Ok(output) => output,
         Err(error) => return pre_call_failure(error),
     };
+    finish_provider(state, &context, &key, operation, output).await
+}
+
+async fn prepare_request(
+    state: &ResponsesReadState,
+    context: &AuthContext,
+    response_id: String,
+    request: Request,
+) -> Result<(JsonMap, Parts, MessagesKey), Response> {
+    let source_key = context.principal.source_key.0.as_ref();
+    let Ok(auth) = default_management_auth(source_key) else {
+        return Err(internal(String::from("the caller's key cannot be rebuilt")));
+    };
+    let Ok(key) = MessagesKey::new(&auth) else {
+        return Err(internal(String::from(
+            "the caller's key fields cannot be read",
+        )));
+    };
+    let limit = max_body_bytes(&request);
+    let (parts, body) = request.into_parts();
+    let bytes = match read_body(body, limit).await {
+        Ok(bytes) => bytes,
+        Err(BufferError::TooLarge { observed }) => {
+            return Err(body_too_large_response(observed, limit));
+        }
+        Err(BufferError::Unreadable(error)) => {
+            tracing::warn!(%error, "the request body could not be read");
+            return Err(unreadable_body_response());
+        }
+    };
+    let parsed = match request_json(&parts, &bytes, &state.request_body, &state.limits) {
+        Ok(RequestJson::Object(object)) => object,
+        Ok(RequestJson::NonObject(kind)) => {
+            tracing::warn!(kind, "the responses body is not a JSON object");
+            return Err(internal(String::from(
+                "the request body is not a JSON object",
+            )));
+        }
+        Err(response) => return Err(*response),
+    };
+    let data = request_data(parsed, &response_id, &parts);
+    Ok((data, parts, key))
+}
+
+async fn finish_provider(
+    state: &ResponsesReadState,
+    context: &AuthContext,
+    key: &MessagesKey,
+    operation: ProviderOperation,
+    output: PreCallOutput,
+) -> Response {
     let call_id = output.logging.litellm_call_id.clone();
-    let routed = match authorize(state, &context, output.data, operation) {
+    let routed = match authorize(state, context, output.data, operation) {
         Ok(routed) => routed,
         Err(error) => return id_denial(&error, Some(&call_id)),
     };
@@ -89,15 +117,15 @@ pub(super) async fn provider_flow(
         Ok(outcome) => outcome,
         Err(failure) => return failure_response(&failure, Some(&call_id)),
     };
-    body_response(
+    body_response(BodyResponse {
         state,
-        &key,
-        &call_id,
-        &context,
+        key,
+        call_id: &call_id,
+        context,
         operation,
-        &outcome,
-        header_data,
-    )
+        outcome: &outcome,
+        request_data: header_data,
+    })
 }
 
 // _read_request_body runs first, then the path id replaces any body response_id; only api-version travels from the query
@@ -118,36 +146,52 @@ fn query_api_version(query: Option<&str>) -> Option<String> {
         .find_map(|(name, value)| (name == "api-version").then(|| value.into_owned()))
 }
 
-// B929 rewrites a managed provider id to its original before any provider traffic and refuses a foreign owner
+// B929 rewrites a managed provider id to its original and refuses a foreign owner; the hook reads and writes response_id and the addressed id
 fn authorize(
     state: &ResponsesReadState,
     context: &AuthContext,
-    data: JsonMap,
+    mut data: JsonMap,
     operation: ProviderOperation,
 ) -> Result<JsonMap, ResponsesIdSecurityError> {
-    let mut decision_data: IndexMap<String, Json> = data
-        .iter()
-        .map(|(name, value)| (name.clone(), to_decision(value)))
-        .collect();
-    let call = responses_call(operation);
+    let mut decision = IndexMap::new();
+    for name in ["response_id", ADDRESSED_RESPONSE_ID_FIELD] {
+        if let Some(JsonValue::String(value)) = data.get(name)
+            && !value.is_empty()
+        {
+            decision.insert(String::from(name), DecisionJson::Text(value.clone()));
+        }
+    }
     state
         .policy
-        .authorize(call, &mut decision_data, &context.principal)?;
-    Ok(decision_data
-        .into_iter()
-        .map(|(name, value)| (name, to_wire(&value)))
-        .collect())
+        .authorize(responses_call(operation), &mut decision, &context.principal)?;
+    for (name, value) in decision {
+        if let DecisionJson::Text(value) = value {
+            data.insert(name, JsonValue::String(value));
+        }
+    }
+    Ok(data)
 }
 
-fn body_response(
-    state: &ResponsesReadState,
-    key: &MessagesKey,
-    call_id: &str,
-    context: &AuthContext,
+struct BodyResponse<'response> {
+    state: &'response ResponsesReadState,
+    key: &'response MessagesKey,
+    call_id: &'response str,
+    context: &'response AuthContext,
     operation: ProviderOperation,
-    outcome: &ProviderOutcome,
+    outcome: &'response ProviderOutcome,
     request_data: JsonMap,
-) -> Response {
+}
+
+fn body_response(input: BodyResponse<'_>) -> Response {
+    let BodyResponse {
+        state,
+        key,
+        call_id,
+        context,
+        operation,
+        outcome,
+        request_data,
+    } = input;
     let body = match &outcome.body {
         ProviderBody::Response(response) => {
             let mut answer = (**response).clone();
@@ -161,49 +205,25 @@ fn body_response(
         ProviderBody::Delete(result) => Json(result.clone()).into_response(),
         ProviderBody::InputItems(items) => Json(items.clone()).into_response(),
     };
-    let input = CustomHeadersInput {
+    let headers_input = CustomHeadersInput {
         key: key.headers.clone(),
         call_id: Some(call_id.to_owned()),
         model_id: Some(outcome.model_id.clone()),
+        cache_key: None,
         api_base: Some(outcome.api_base.clone()),
         version: Some(state.version.clone()),
+        model_region: None,
+        response_cost: None,
+        hidden_params: JsonMap::new(),
+        fastest_batch: None,
         request_data,
-        ..CustomHeadersInput::default()
+        timeout: None,
+        logging: None,
+        read_timing_from_logging: false,
+        extra: Vec::new(),
     };
-    let headers = custom_headers(&input, state.detailed_timing);
+    let headers = custom_headers(&headers_input, state.detailed_timing);
     let mut response = body;
     response.headers_mut().extend(headers);
     response
-}
-
-fn to_decision(value: &JsonValue) -> Json {
-    match value {
-        JsonValue::Null => Json::Null,
-        JsonValue::Bool(flag) => Json::Bool(*flag),
-        JsonValue::Number(number) => Json::Number(number.clone()),
-        JsonValue::String(text) => Json::Text(text.clone()),
-        JsonValue::Array(items) => Json::List(items.iter().map(to_decision).collect()),
-        JsonValue::Object(fields) => Json::Object(
-            fields
-                .iter()
-                .map(|(name, item)| (name.clone(), to_decision(item)))
-                .collect(),
-        ),
-    }
-}
-
-fn to_wire(value: &Json) -> JsonValue {
-    match value {
-        Json::Null => JsonValue::Null,
-        Json::Bool(flag) => JsonValue::Bool(*flag),
-        Json::Number(number) => JsonValue::Number(number.clone()),
-        Json::Text(text) => JsonValue::String(text.clone()),
-        Json::List(items) => JsonValue::Array(items.iter().map(to_wire).collect()),
-        Json::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(name, item)| (name.clone(), to_wire(item)))
-                .collect(),
-        ),
-    }
 }

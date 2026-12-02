@@ -28,14 +28,8 @@ pub(crate) trait ResponsesIdPolicy: Send + Sync {
 }
 
 pub(crate) struct IdSecurity<N, D> {
-    settings: Settings,
-    cipher: Arc<StoredCipher<N, D>>,
-}
-
-impl<N, D> IdSecurity<N, D> {
-    pub(crate) const fn new(settings: Settings, cipher: Arc<StoredCipher<N, D>>) -> Self {
-        Self { settings, cipher }
-    }
+    pub(crate) settings: Settings,
+    pub(crate) cipher: Arc<StoredCipher<N, D>>,
 }
 
 impl<N, D> ResponsesIdPolicy for IdSecurity<N, D>

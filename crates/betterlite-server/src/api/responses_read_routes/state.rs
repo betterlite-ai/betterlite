@@ -44,10 +44,10 @@ impl ResponsesReadState {
             ttl: DEFAULT_TTL,
             limits: ApiLimits::default(),
         });
-        let policy: Arc<dyn ResponsesIdPolicy> = Arc::new(IdSecurity::new(
-            config.sections.responses_id_security.clone(),
-            stored_cipher(config.general_settings.cipher.clone()),
-        ));
+        let policy: Arc<dyn ResponsesIdPolicy> = Arc::new(IdSecurity {
+            settings: config.sections.responses_id_security.clone(),
+            cipher: stored_cipher(config.general_settings.cipher.clone()),
+        });
         Self {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             pre_call: Arc::new(PreCallStep::<MessagesKey>::standalone(settings)),

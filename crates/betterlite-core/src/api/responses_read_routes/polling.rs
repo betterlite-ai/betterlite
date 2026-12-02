@@ -47,8 +47,7 @@ impl PollingRoute {
     }
 }
 
-// the route-level store: a cache read failure answers as a missing state, as B935's handler does, while a
-// cancel only reports cache trouble the way the write does, as success with a vanished reread
+// the route-level store: a read failure answers as a missing state, while a cancel swallows cache trouble as the write does
 #[async_trait]
 pub trait PollingRouteStore: Send + Sync {
     fn cache_configured(&self) -> bool;

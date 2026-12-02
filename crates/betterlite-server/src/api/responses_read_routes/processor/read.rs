@@ -13,11 +13,15 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::response_resources::request::InputItemsOrder;
+use betterlite_redact::secret::Redactor;
 
 use super::{
-    ProviderBody, ProviderFailure, ProviderOutcome, ProviderRequest, ServerProcessor, answered,
-    new_redactor, provider_label, text,
+    ProviderBody, ProviderFailure, ProviderOutcome, ProviderRequest, ProxiedSource,
+    ServerProcessor, answered, new_redactor, provider_label, text,
 };
+
+type ReadLifecycle =
+    ResponsesLifecycle<HttpReadExecutor<OpenAiReadConfig<NoWorkloadIdentity>, ProxiedSource>>;
 
 impl ProviderFailure {
     pub(super) fn from_lifecycle(failure: &LifecycleFailure) -> Self {
@@ -37,32 +41,8 @@ impl ServerProcessor {
         request: ProviderRequest,
         deployment: &ChatDeployment,
     ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let identity = read_identity(&request.data, deployment);
-        let call = ResponsesRetrieveCall {
-            identity,
-            extra_query: None,
-            extra_body: None,
-            aget_responses: None,
-        };
-        let redactor = new_redactor()?;
-        let config = OpenAiReadConfig::new(
-            LiteLlmGlobals::default(),
-            ReadEnvironment {
-                api_key: deployment.api_key.clone(),
-                base_url: None,
-                api_base: None,
-            },
-            NoWorkloadIdentity,
-        );
-        let lifecycle = ResponsesLifecycle {
-            executor: HttpReadExecutor {
-                config,
-                source: self.proxied(),
-            },
-            default_timeout: self.default_timeout,
-            facts: ResponsesModelFacts::default(),
-            redactor,
-        };
+        let call = retrieve_call(&request.data, deployment);
+        let lifecycle = self.read_lifecycle(deployment, new_redactor()?);
         let env = Self::env(&lifecycle.redactor);
         let mut logging = request.logging;
         let log = LifecycleLog {
@@ -84,35 +64,8 @@ impl ServerProcessor {
         request: ProviderRequest,
         deployment: &ChatDeployment,
     ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let identity = read_identity(&request.data, deployment);
-        let call = ResponsesInputItemsCall {
-            identity,
-            after: text(&request.data, "after"),
-            before: text(&request.data, "before"),
-            include: include_field(&request.data),
-            limit: limit_field(&request.data),
-            order: order_field(&request.data),
-            alist_input_items: None,
-        };
-        let redactor = new_redactor()?;
-        let config = OpenAiReadConfig::new(
-            LiteLlmGlobals::default(),
-            ReadEnvironment {
-                api_key: deployment.api_key.clone(),
-                base_url: None,
-                api_base: None,
-            },
-            NoWorkloadIdentity,
-        );
-        let lifecycle = ResponsesLifecycle {
-            executor: HttpReadExecutor {
-                config,
-                source: self.proxied(),
-            },
-            default_timeout: self.default_timeout,
-            facts: ResponsesModelFacts::default(),
-            redactor,
-        };
+        let call = input_items_call(&request.data, deployment);
+        let lifecycle = self.read_lifecycle(deployment, new_redactor()?);
         let env = Self::env(&lifecycle.redactor);
         let mut logging = request.logging;
         let log = LifecycleLog {
@@ -124,6 +77,48 @@ impl ServerProcessor {
             .await
             .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
         Ok(answered(deployment, ProviderBody::InputItems(items)))
+    }
+
+    fn read_lifecycle(&self, deployment: &ChatDeployment, redactor: Redactor) -> ReadLifecycle {
+        let config = OpenAiReadConfig::new(
+            LiteLlmGlobals::default(),
+            ReadEnvironment {
+                api_key: deployment.api_key.clone(),
+                base_url: None,
+                api_base: None,
+            },
+            NoWorkloadIdentity,
+        );
+        ResponsesLifecycle {
+            executor: HttpReadExecutor {
+                config,
+                source: self.proxied(),
+            },
+            default_timeout: self.default_timeout,
+            facts: ResponsesModelFacts::default(),
+            redactor,
+        }
+    }
+}
+
+fn retrieve_call(data: &JsonMap, deployment: &ChatDeployment) -> ResponsesRetrieveCall {
+    ResponsesRetrieveCall {
+        identity: read_identity(data, deployment),
+        extra_query: None,
+        extra_body: None,
+        aget_responses: None,
+    }
+}
+
+fn input_items_call(data: &JsonMap, deployment: &ChatDeployment) -> ResponsesInputItemsCall {
+    ResponsesInputItemsCall {
+        identity: read_identity(data, deployment),
+        after: text(data, "after"),
+        before: text(data, "before"),
+        include: include_field(data),
+        limit: limit_field(data),
+        order: order_field(data),
+        alist_input_items: None,
     }
 }
 

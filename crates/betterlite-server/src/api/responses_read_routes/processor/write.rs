@@ -6,6 +6,7 @@ use betterlite_core::api::responses_write_http::config::OpenAiResponsesConfig;
 use betterlite_core::api::responses_write_http::service::WriteDeps;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
@@ -18,15 +19,17 @@ impl ServerProcessor {
         request: ProviderRequest,
         deployment: &ChatDeployment,
     ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let operation = match request.operation {
-            ProviderOperation::Delete => LifecycleOperation::Delete,
-            ProviderOperation::Cancel => LifecycleOperation::Cancel,
-            ProviderOperation::Get | ProviderOperation::InputItems => {
-                return Err(Box::new(ProviderFailure::internal(String::from(
-                    "the read operation reached the write lifecycle",
-                ))));
-            }
-        };
+        let operation = lifecycle_operation(request.operation)?;
+        let body = self.run_write(operation, request, deployment).await?;
+        Ok(answered(deployment, body))
+    }
+
+    async fn run_write(
+        &self,
+        operation: LifecycleOperation,
+        request: ProviderRequest,
+        deployment: &ChatDeployment,
+    ) -> Result<ProviderBody, Box<ProviderFailure>> {
         let redactor = new_redactor()?;
         let env = Self::env(&redactor);
         let config =
@@ -41,30 +44,12 @@ impl ServerProcessor {
             },
             request_timeout: self.request_timeout,
         };
-        let call = ResponsesLifecycleWriteCall {
-            operation,
-            response_id: text(&request.data, "response_id").unwrap_or_default(),
-            custom_llm_provider: Some(provider_label(deployment)),
-            extra_headers: None,
-            extra_query: None,
-            extra_body: None,
-            timeout: None,
-            params: LifecycleWriteParams {
-                api_base: Some(deployment.api_base.clone()),
-                api_key: deployment.api_key.clone(),
-                ssl_verify: None,
-                litellm_call_id: text(&request.data, "litellm_call_id"),
-                metadata: None,
-                litellm_metadata: None,
-            },
-            adelete_responses: None,
-            acancel_responses: None,
-        };
+        let call = write_call(&request.data, deployment, operation);
         let mut logging = request.logging;
         match operation {
             LifecycleOperation::Delete => {
                 match lifecycle.adelete_responses(&call, &mut logging, &env).await {
-                    Ok(result) => Ok(answered(deployment, ProviderBody::Delete(result))),
+                    Ok(result) => Ok(ProviderBody::Delete(result)),
                     Err(error) => Err(Box::new(ProviderFailure::from_write(&error, &redactor))),
                 }
             }
@@ -73,11 +58,49 @@ impl ServerProcessor {
                     .acancel_responses(&call, &mut logging, &env)
                     .await
                     .map_err(|error| Box::new(ProviderFailure::from_write(&error, &redactor)))?;
-                Ok(answered(
-                    deployment,
-                    ProviderBody::Response(Box::new(reply.response)),
-                ))
+                Ok(ProviderBody::Response(Box::new(reply.response)))
             }
         }
+    }
+}
+
+fn lifecycle_operation(
+    operation: ProviderOperation,
+) -> Result<LifecycleOperation, Box<ProviderFailure>> {
+    match operation {
+        ProviderOperation::Delete => Ok(LifecycleOperation::Delete),
+        ProviderOperation::Cancel => Ok(LifecycleOperation::Cancel),
+        ProviderOperation::Get | ProviderOperation::InputItems => {
+            Err(Box::new(ProviderFailure::status(
+                500,
+                String::from("the read operation reached the write lifecycle"),
+            )))
+        }
+    }
+}
+
+fn write_call(
+    data: &JsonMap,
+    deployment: &ChatDeployment,
+    operation: LifecycleOperation,
+) -> ResponsesLifecycleWriteCall {
+    ResponsesLifecycleWriteCall {
+        operation,
+        response_id: text(data, "response_id").unwrap_or_default(),
+        custom_llm_provider: Some(provider_label(deployment)),
+        extra_headers: None,
+        extra_query: None,
+        extra_body: None,
+        timeout: None,
+        params: LifecycleWriteParams {
+            api_base: Some(deployment.api_base.clone()),
+            api_key: deployment.api_key.clone(),
+            ssl_verify: None,
+            litellm_call_id: text(data, "litellm_call_id"),
+            metadata: None,
+            litellm_metadata: None,
+        },
+        adelete_responses: None,
+        acancel_responses: None,
     }
 }

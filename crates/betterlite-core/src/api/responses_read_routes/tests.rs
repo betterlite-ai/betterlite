@@ -49,7 +49,9 @@ impl FakeStore {
             state: Mutex::new(Some(record("in_progress"))),
             delete_result: true,
             cancel_result: true,
-            ..Self::default()
+            vanish_on_cancel: false,
+            deny: false,
+            events: Mutex::new(Vec::new()),
         }
     }
 
@@ -168,11 +170,10 @@ fn real_store(cache: FakeCache) -> ResponsePollingStore {
     }
 }
 
-fn assert_detail(
-    result: Result<impl std::fmt::Debug, PollingRouteError>,
-    status: u16,
-    detail: &str,
-) {
+fn assert_detail<T>(result: Result<T, PollingRouteError>, status: u16, detail: &str)
+where
+    T: std::fmt::Debug,
+{
     let error = result.expect_err("the route must fail");
     assert_eq!(error.status_code(), status);
     assert_eq!(error.detail(), detail);
@@ -280,6 +281,14 @@ async fn missing_state() {
 }
 
 async fn factory_order() {
+    factory_get().await;
+    factory_delete().await;
+    factory_cancel().await;
+    factory_failed_mutations().await;
+    factory_vanished_reread().await;
+}
+
+async fn factory_get() {
     let store = FakeStore::ready();
     let state = get_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
         .await
@@ -289,14 +298,18 @@ async fn factory_order() {
         Some(&Json::Text("in_progress".to_owned()))
     );
     assert_eq!(store.events(), vec!["read"]);
+}
 
+async fn factory_delete() {
     let store = FakeStore::ready();
     delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
         .await
         .expect("the delete succeeds");
     assert_eq!(store.events(), vec!["read", "delete"]);
     assert!(store.state.lock().unwrap().is_none());
+}
 
+async fn factory_cancel() {
     let store = FakeStore::ready();
     let updated = cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
         .await
@@ -307,7 +320,9 @@ async fn factory_order() {
         updated.get("status"),
         Some(&Json::Text("cancelled".to_owned()))
     );
+}
 
+async fn factory_failed_mutations() {
     let store = FakeStore {
         delete_result: false,
         ..FakeStore::ready()
@@ -329,7 +344,9 @@ async fn factory_order() {
         "Failed to cancel polling response",
     );
     assert_eq!(store.events(), vec!["read", "cancel"]);
+}
 
+async fn factory_vanished_reread() {
     let store = FakeStore {
         vanish_on_cancel: true,
         ..FakeStore::ready()
@@ -367,6 +384,15 @@ async fn denied_state() {
 }
 
 async fn real_store_effects() {
+    real_store_cached_get().await;
+    real_store_absent().await;
+    real_store_empty_object().await;
+    real_store_delete_failure().await;
+    real_store_write_failure().await;
+    real_store_read_failure().await;
+}
+
+async fn real_store_cached_get() {
     let store = real_store(FakeCache::with_record(&record("in_progress")));
     let answer = get_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
         .await
@@ -375,14 +401,18 @@ async fn real_store_effects() {
         answer.get("status"),
         Some(&Json::Text("in_progress".to_owned()))
     );
+}
 
+async fn real_store_absent() {
     let store = real_store(FakeCache::new());
     assert_detail(
         get_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
         404,
         "Polling response litellm_poll_get not found or expired",
     );
+}
 
+async fn real_store_empty_object() {
     let mut empty = FakeCache::new();
     empty
         .values
@@ -395,7 +425,9 @@ async fn real_store_effects() {
         404,
         "Polling response litellm_poll_get not found or expired",
     );
+}
 
+async fn real_store_delete_failure() {
     let cache = FakeCache::with_record(&record("in_progress"));
     let store = real_store(FakeCache {
         fail_delete: true,
@@ -411,8 +443,10 @@ async fn real_store_effects() {
         error,
         PollingRouteError::Store(PollingError::Cache(_))
     ));
+}
 
-    // a failing write leaves the status as it was, as async_set_cache swallows the exception
+// a failing write leaves the status as it was, as async_set_cache swallows the exception
+async fn real_store_write_failure() {
     let store = real_store(FakeCache {
         fail_write: true,
         values: Mutex::new(
@@ -433,8 +467,10 @@ async fn real_store_effects() {
         updated.get("status"),
         Some(&Json::Text("in_progress".to_owned()))
     );
+}
 
-    // a read that raises is an absent state, so GET answers 404 rather than an internal error
+// a read that raises is an absent state, so GET answers 404 rather than an internal error
+async fn real_store_read_failure() {
     let store = real_store(FakeCache {
         fail_read: true,
         ..FakeCache::new()

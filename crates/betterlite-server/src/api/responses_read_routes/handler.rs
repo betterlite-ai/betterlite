@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Extension, Path, Request, State};
+use axum::extract::{Extension, MatchedPath, Path, Request, State};
+use axum::http::Method;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use betterlite_config::sections::settings::JsonValue;
@@ -12,7 +13,7 @@ use betterlite_core::api::responses_poll_state::is_polling_id;
 use betterlite_core::api::responses_read_routes::polling::{
     PollingRouteError, cancel_polled, delete_polled, get_polled,
 };
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::responses_read_routes::error::{internal, missing_key_response, poll_denial};
@@ -24,107 +25,60 @@ use crate::pre_call::route_type::RouteType;
 
 mod provider;
 
+// the three prefixes stay in lockstep: every path is registered under /v1, bare and /openai/v1
 pub(crate) fn router(state: Arc<ResponsesReadState>) -> Router {
-    Router::new()
-        .route(
-            "/v1/responses/{response_id}",
-            get(get_response).delete(delete_response),
-        )
-        .route(
-            "/responses/{response_id}",
-            get(get_response).delete(delete_response),
-        )
-        .route(
-            "/openai/v1/responses/{response_id}",
-            get(get_response).delete(delete_response),
-        )
-        .route("/v1/responses/{response_id}/input_items", get(input_items))
-        .route("/responses/{response_id}/input_items", get(input_items))
-        .route(
-            "/openai/v1/responses/{response_id}/input_items",
-            get(input_items),
-        )
-        .route("/v1/responses/{response_id}/cancel", post(cancel_response))
-        .route("/responses/{response_id}/cancel", post(cancel_response))
-        .route(
-            "/openai/v1/responses/{response_id}/cancel",
-            post(cancel_response),
-        )
-        .with_state(state)
+    let mut router = Router::new();
+    for prefix in ["/v1", "", "/openai/v1"] {
+        router = router
+            .route(
+                &format!("{prefix}/responses/{{response_id}}"),
+                get(dispatch).delete(dispatch),
+            )
+            .route(
+                &format!("{prefix}/responses/{{response_id}}/input_items"),
+                get(dispatch),
+            )
+            .route(
+                &format!("{prefix}/responses/{{response_id}}/cancel"),
+                post(dispatch),
+            );
+    }
+    router.with_state(state)
 }
 
-async fn get_response(
-    State(state): State<Arc<ResponsesReadState>>,
-    caller: Option<Extension<AuthContext>>,
-    Path(response_id): Path<String>,
-    request: Request,
-) -> Response {
-    dispatch(state, caller, response_id, request, ProviderOperation::Get).await
-}
-
-async fn delete_response(
-    State(state): State<Arc<ResponsesReadState>>,
-    caller: Option<Extension<AuthContext>>,
-    Path(response_id): Path<String>,
-    request: Request,
-) -> Response {
-    dispatch(
-        state,
-        caller,
-        response_id,
-        request,
-        ProviderOperation::Delete,
-    )
-    .await
-}
-
-async fn input_items(
-    State(state): State<Arc<ResponsesReadState>>,
-    caller: Option<Extension<AuthContext>>,
-    Path(response_id): Path<String>,
-    request: Request,
-) -> Response {
-    dispatch(
-        state,
-        caller,
-        response_id,
-        request,
-        ProviderOperation::InputItems,
-    )
-    .await
-}
-
-async fn cancel_response(
-    State(state): State<Arc<ResponsesReadState>>,
-    caller: Option<Extension<AuthContext>>,
-    Path(response_id): Path<String>,
-    request: Request,
-) -> Response {
-    dispatch(
-        state,
-        caller,
-        response_id,
-        request,
-        ProviderOperation::Cancel,
-    )
-    .await
-}
-
-// the auth dependency answers before anything else; only a provider id body is read
+// the four routes share one handler; the matched pattern and the method name the operation
 async fn dispatch(
-    state: Arc<ResponsesReadState>,
+    State(state): State<Arc<ResponsesReadState>>,
     caller: Option<Extension<AuthContext>>,
-    response_id: String,
+    Path(response_id): Path<String>,
     request: Request,
-    operation: ProviderOperation,
 ) -> Response {
     let Some(Extension(context)) = caller else {
         return missing_key_response();
     };
+    let operation = matched_operation(&request);
     if operation != ProviderOperation::InputItems && is_polling_id(&response_id) {
         return polling(&state, &context, &response_id, operation).await;
     }
     provider::provider_flow(&state, context, response_id, request, operation).await
+}
+
+// input_items never selects polling; only the id route carries GET and DELETE at the same pattern
+fn matched_operation(request: &Request) -> ProviderOperation {
+    let matched = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map_or("", MatchedPath::as_str);
+    if matched.ends_with("/input_items") {
+        return ProviderOperation::InputItems;
+    }
+    if matched.ends_with("/cancel") {
+        return ProviderOperation::Cancel;
+    }
+    if request.method() == Method::DELETE {
+        return ProviderOperation::Delete;
+    }
+    ProviderOperation::Get
 }
 
 async fn polling(
@@ -157,7 +111,7 @@ async fn polling(
         ProviderOperation::Cancel => {
             match cancel_polled(state.polling.as_ref(), response_id, access).await {
                 Ok(Some(record)) => Json(record).into_response(),
-                Ok(None) => Json(Json::Null).into_response(),
+                Ok(None) => Json(DecisionJson::Null).into_response(),
                 Err(error) => polling_failure(error),
             }
         }

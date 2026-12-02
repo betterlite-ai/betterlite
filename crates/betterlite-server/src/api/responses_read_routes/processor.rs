@@ -60,34 +60,14 @@ pub(crate) struct ProviderOutcome {
 
 // B004's mapped provider exception, as the route renders it
 pub(crate) struct ProviderFailure {
-    message: String,
-    status: u16,
-    error_type: WireField,
-    param: WireField,
-    code: WireField,
+    pub(crate) message: String,
+    pub(crate) status: u16,
+    pub(crate) error_type: WireField,
+    pub(crate) param: WireField,
+    pub(crate) code: WireField,
 }
 
 impl ProviderFailure {
-    pub(crate) const fn status(&self) -> u16 {
-        self.status
-    }
-
-    pub(crate) const fn error_type(&self) -> &WireField {
-        &self.error_type
-    }
-
-    pub(crate) const fn param(&self) -> &WireField {
-        &self.param
-    }
-
-    pub(crate) const fn code(&self) -> &WireField {
-        &self.code
-    }
-
-    pub(crate) fn message(&self) -> &str {
-        &self.message
-    }
-
     pub(crate) fn from_write(error: &ResponsesLifecycleWriteError, redactor: &Redactor) -> Self {
         let class = error.error_class(redactor);
         let metadata = class.metadata();
@@ -124,16 +104,6 @@ impl ProviderFailure {
             error_type: WireField::Text(error_type.to_owned()),
             param: WireField::Null,
             code: WireField::Text(status.to_string()),
-        }
-    }
-
-    pub(crate) fn internal(message: String) -> Self {
-        Self {
-            message,
-            status: 500,
-            error_type: WireField::Text(String::from("internal_server_error")),
-            param: WireField::Null,
-            code: WireField::Text(String::from("500")),
         }
     }
 }
@@ -270,7 +240,7 @@ pub(super) fn provider_label(deployment: &ChatDeployment) -> String {
 
 pub(super) fn new_redactor() -> Result<Redactor, Box<ProviderFailure>> {
     Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .map_err(|error| Box::new(ProviderFailure::internal(error.to_string())))
+        .map_err(|error| Box::new(ProviderFailure::status(500, error.to_string())))
 }
 
 pub(super) fn answered(deployment: &ChatDeployment, body: ProviderBody) -> ProviderOutcome {
