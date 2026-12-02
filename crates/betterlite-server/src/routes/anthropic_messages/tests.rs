@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod auth;
+
 use std::collections::BTreeMap;
 
 use axum::body::{Body, to_bytes};
