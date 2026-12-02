@@ -1,0 +1,19 @@
+kind: helper
+name: master-and-overlay
+call:
+  b2326:
+    presented: sk-master-oracle-123456
+    master_key: sk-master-oracle-123456
+    has_database: true
+    route: /v1/models
+    now: "2026-06-01T12:00:00+00:00"
+    cached_token: null
+    db_token: null
+    end_user_row:
+      user_id: ue-1
+      tpm_limit: 120
+      rpm_limit: 60
+      tpd_limit: 2400
+    user_row: null
+env: {}
+compare: {ignore: []}

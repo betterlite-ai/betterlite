@@ -1,0 +1,26 @@
+kind: helper
+name: invalid-prefix-and-jwt-hint
+call:
+  b2326:
+    presented: aaa.bbb.ccc
+    master_key: sk-master-oracle-123456
+    has_database: true
+    route: /v1/models
+    now: "2026-06-01T12:00:00+00:00"
+    cached_token: null
+    db_token: null
+    end_user_row: null
+    user_row: null
+calls:
+  - b2326:
+      presented: plainkey-with-no-prefix
+      master_key: sk-master-oracle-123456
+      has_database: true
+      route: /v1/models
+      now: "2026-06-01T12:00:00+00:00"
+      cached_token: null
+      db_token: null
+      end_user_row: null
+      user_row: null
+env: {}
+compare: {ignore: []}
