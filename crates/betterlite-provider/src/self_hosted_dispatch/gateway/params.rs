@@ -9,7 +9,6 @@ use betterlite_context::non_default_params::filters::{
     apply_openai_param_overrides, filter_out_litellm_params,
 };
 use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
-use betterlite_models::controls::call_params::normalize_drop_params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::projections::reasoning_effort::ThinkingBudgetThresholds;
 use betterlite_openai::compatible_wire::ChatParams;
@@ -88,20 +87,10 @@ pub(super) fn embedding_options(
     deployment: &Deployment,
 ) -> Result<Object, OperationError> {
     let request = &operation.request;
-    let kwargs: Params = body::convert(request.passthrough.clone())?;
-    // the call's own drop controls, resolved against the deployment's, as get_optional_params_embeddings takes them
-    let call_drop = match kwargs.get("drop_params") {
-        None | Some(JsonValue::Null) => normalize_drop_params(deployment.drop_params.as_ref()),
-        Some(value) => Some(body::convert(value)?),
-    };
-    let dropped: Vec<String> = match kwargs.get("additional_drop_params") {
-        None | Some(JsonValue::Null) => deployment.additional_drop_params.clone(),
-        Some(value) => body::convert(value)?,
-    };
-    let allowed: Vec<String> = match kwargs.get("allowed_openai_params") {
-        None | Some(JsonValue::Null) => Vec::new(),
-        Some(value) => body::convert(value)?,
-    };
+    let fields: IndexMap<String, JsonValue> = body::convert(request.passthrough.clone())?;
+    // the call's drop controls resolve against the deployment's, as get_optional_params takes them
+    let (policy, call_drop) = body::parameter_policy(&fields, deployment)?;
+    let kwargs: Params = body::convert(fields)?;
     let excluded: Vec<&str> = EXCLUDED.split_whitespace().collect();
     // the three controls are named arguments of get_optional_params_embeddings, never provider kwargs
     let mut filtered = filter_out_litellm_params(&kwargs, &excluded);
@@ -128,10 +117,10 @@ pub(super) fn embedding_options(
         custom_llm_provider: member.slug(),
         passed_params: &passed,
         special_params: &filtered,
-        additional_drop_params: &dropped,
-        allowed_openai_params: &allowed,
+        additional_drop_params: &policy.additional_drop_params,
+        allowed_openai_params: &policy.allowed_openai_params,
         drop_policy: DropPolicy {
-            drop_params: call_drop,
+            drop_params: Some(call_drop),
             litellm_drop_params: deployment.global_drop_params,
         },
         provider_config,
