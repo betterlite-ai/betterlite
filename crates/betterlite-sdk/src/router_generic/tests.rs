@@ -611,7 +611,10 @@ async fn generic_refusal_raises_the_safeguard_error() {
             assert_eq!(details.model.as_deref(), Some(GROUP));
             assert_eq!(details.provider.as_deref(), Some("anthropic"));
         }
-        FailureCause::Class(_) | FailureCause::Passthrough(_) | FailureCause::Argument { .. } => {
+        FailureCause::Class(_)
+        | FailureCause::Passthrough(_)
+        | FailureCause::Argument { .. }
+        | FailureCause::Messages { .. } => {
             panic!("a refused answer raises the content policy error")
         }
     }

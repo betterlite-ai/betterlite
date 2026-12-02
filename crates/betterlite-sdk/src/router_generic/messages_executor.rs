@@ -71,9 +71,9 @@ impl GenericStream for MessagesSource {
         let Some(stream) = self.stream.as_mut() else {
             return Ok(None);
         };
-        let chunk = stream.next_chunk().await.map_err(stream_error)?;
+        let result = stream.next_chunk().await;
         self.refresh_facts();
-        Ok(chunk)
+        result.map_err(stream_error)
     }
 
     async fn close(&mut self) {
@@ -104,20 +104,17 @@ impl GenericStream for MessagesSource {
 
 // B011 already classified the provider's exception; a raised one keeps its wire fields, a transform failure keeps its status, and the rest are plain Python Exceptions.
 fn stream_error(error: MessagesExecuteError) -> GenericError {
-    match error {
-        MessagesExecuteError::Classified(class) => GenericError::from(*class),
-        MessagesExecuteError::Raised(raised) => GenericError::from(raised_class(*raised)),
-        MessagesExecuteError::Transform(transform) => {
-            GenericError::from(transform_class(&transform))
-        }
-        other @ (MessagesExecuteError::FakeStream(_)
+    let class = match &error {
+        MessagesExecuteError::Classified(class) => (**class).clone(),
+        MessagesExecuteError::Raised(raised) => raised_class(raised),
+        MessagesExecuteError::Transform(transform) => transform_class(transform),
+        MessagesExecuteError::FakeStream(_)
         | MessagesExecuteError::MissingAttribute { .. }
         | MessagesExecuteError::DuplicateKeyword { .. }
         | MessagesExecuteError::AdvisorNotBuilt
-        | MessagesExecuteError::FieldType { .. }) => {
-            GenericError::from(plain_error(&other.to_string()))
-        }
-    }
+        | MessagesExecuteError::FieldType { .. } => plain_error(&error.to_string()),
+    };
+    GenericError::from(crate::router_call_contract::error::FailureCause::Messages { class, error })
 }
 
 // B982 reports a transform failure as BadRequestError for its 400s and InternalServerError for the rest.
@@ -139,17 +136,17 @@ fn transform_class(error: &TransformError) -> ErrorClass {
 }
 
 // The status, type, param and code @client reads survive on the class the caller and the retry gate inspect.
-fn raised_class(raised: RaisedException) -> ErrorClass {
+fn raised_class(raised: &RaisedException) -> ErrorClass {
     ErrorClass::Api(Box::new(ApiDetails {
         context: ErrorContext {
-            message: raised.message,
+            message: raised.message.clone(),
             model: None,
             provider: None,
             max_retries: None,
             num_retries: None,
-            body_type: raised.kind,
-            body_param: raised.param,
-            body_code: raised.code,
+            body_type: raised.kind.clone(),
+            body_param: raised.param.clone(),
+            body_code: raised.code.clone(),
         },
         status: raised.status.unwrap_or(500),
     }))

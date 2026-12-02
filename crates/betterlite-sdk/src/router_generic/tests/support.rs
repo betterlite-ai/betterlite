@@ -567,6 +567,10 @@ pub(super) enum MessagesAnswer {
         chunks: Vec<Vec<u8>>,
         updates: Vec<LiveFacts>,
     },
+    LiveError {
+        error: MessagesExecuteError,
+        updates: Vec<LiveFacts>,
+    },
     StreamError(ErrorClass),
     StreamRaised(RaisedException),
     StreamFailure,
@@ -595,6 +599,13 @@ impl MessagesCall for FakeMessages {
                 let items = chunks.into_iter().map(Ok).collect();
                 MessagesEntryResult::Stream(Box::new(EntryStream {
                     items,
+                    source: Some(Arc::clone(&self.source)),
+                    updates: VecDeque::from(updates),
+                }))
+            }
+            MessagesAnswer::LiveError { error, updates } => {
+                MessagesEntryResult::Stream(Box::new(EntryStream {
+                    items: VecDeque::from([Err(error)]),
                     source: Some(Arc::clone(&self.source)),
                     updates: VecDeque::from(updates),
                 }))

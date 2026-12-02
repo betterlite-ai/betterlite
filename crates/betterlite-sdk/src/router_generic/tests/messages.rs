@@ -240,9 +240,10 @@ async fn generic_attempt_keeps_a_raised_stream_error_typed() {
     };
     let error = stream.next_chunk().await.err().unwrap();
     let failure = failed(error);
-    let FailureCause::Class(class) = &failure.cause else {
+    let FailureCause::Messages { class, error } = &failure.cause else {
         panic!("a raised stream error keeps its class");
     };
+    assert!(matches!(error, MessagesExecuteError::Raised(_)));
     let metadata = class.metadata();
     assert_eq!(metadata.status_code, 400);
     assert_eq!(
@@ -282,10 +283,40 @@ async fn generic_attempt_keeps_a_transform_stream_error_status(
         panic!("the messages answer is a stream");
     };
     let failure = failed(stream.next_chunk().await.err().unwrap());
-    let FailureCause::Class(class) = &failure.cause else {
+    let FailureCause::Messages { class, error } = &failure.cause else {
         panic!("a transform stream error keeps its class");
     };
     assert_eq!(class.metadata().status_code, status);
+    assert!(matches!(error, MessagesExecuteError::Transform(_)));
+    assert!(std::error::Error::source(error).is_some());
+}
+
+#[tokio::test]
+async fn generic_attempt_refreshes_stream_facts_before_returning_an_error() {
+    let h = harness();
+    *lock(&h.fakes.messages.answer) = MessagesAnswer::LiveError {
+        error: MessagesExecuteError::AdvisorNotBuilt,
+        updates: vec![LiveFacts {
+            chunks: Some(vec![json(r#"{"delta":"buffered"}"#)]),
+            messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
+            model: Some(String::from("buffered-model")),
+            ..LiveFacts::default()
+        }],
+    };
+    let outcome = h
+        .router
+        .anthropic_messages(anthropic_request())
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(mut stream) = outcome else {
+        panic!("the messages answer is a stream");
+    };
+    assert!(stream.next_chunk().await.is_err());
+    assert_eq!(
+        stream.chunks(),
+        Some([json(r#"{"delta":"buffered"}"#)].as_slice())
+    );
+    assert_eq!(stream.model(), Some("buffered-model"));
 }
 
 #[tokio::test]

@@ -245,6 +245,7 @@ pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
         FailureCause::Argument { key, expected } => {
             plain_error(&format!("the {key} argument is not {expected}"))
         }
+        FailureCause::Messages { class, .. } => class.clone(),
     };
     let mut router = RouterError::from(class);
     router.failed_deployment_id = failure

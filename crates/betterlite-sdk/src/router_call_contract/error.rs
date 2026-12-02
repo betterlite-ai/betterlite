@@ -1,3 +1,4 @@
+use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::{ErrorClass, class_message};
 use thiserror::Error;
@@ -28,6 +29,12 @@ pub enum FailureCause {
     Passthrough(PassthroughCallError),
     #[error("the {key} argument is not {expected}")]
     Argument { key: String, expected: &'static str },
+    #[error("{}", class_message(.class))]
+    Messages {
+        class: ErrorClass,
+        #[source]
+        error: MessagesExecuteError,
+    },
 }
 
 impl From<ErrorClass> for GenericError {
@@ -44,6 +51,16 @@ impl From<PassthroughCallError> for GenericError {
     fn from(error: PassthroughCallError) -> Self {
         Self::Failed(Box::new(GenericFailure {
             cause: FailureCause::Passthrough(error),
+            failed_deployment_id: None,
+            retry_skip_deployment_id: None,
+        }))
+    }
+}
+
+impl From<FailureCause> for GenericError {
+    fn from(cause: FailureCause) -> Self {
+        Self::Failed(Box::new(GenericFailure {
+            cause,
             failed_deployment_id: None,
             retry_skip_deployment_id: None,
         }))

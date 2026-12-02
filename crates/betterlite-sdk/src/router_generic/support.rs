@@ -214,5 +214,6 @@ fn class_of(cause: &FailureCause) -> ErrorClass {
         FailureCause::Argument { key, expected } => {
             plain_error(&format!("the {key} argument is not {expected}"))
         }
+        FailureCause::Messages { class, .. } => class.clone(),
     }
 }
