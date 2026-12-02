@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp_rotation::rotation::Rotation;
+use betterlite_server_management::mcp_rotation::rotation::Rotation;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};

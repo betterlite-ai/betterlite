@@ -4,23 +4,23 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::proxy_request_contracts::user::{
+use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_management::proxy_request_contracts::user::{
     NewUserRequest, NewUserTeams, UpdateUserRequest,
 };
-use betterlite_server::user_contracts::bulk_delete::{
+use betterlite_server_management::user_contracts::bulk_delete::{
     BulkDeleteUserRequest, BulkDeleteUsersResponse, UserDeleteResult,
 };
-use betterlite_server::user_contracts::bulk_new::{
+use betterlite_server_management::user_contracts::bulk_new::{
     BulkNewUserMeta, BulkNewUserRequest, BulkNewUserResponse, UserCreateResult,
 };
-use betterlite_server::user_contracts::bulk_update::{
+use betterlite_server_management::user_contracts::bulk_update::{
     BulkUpdateUserRequest, BulkUpdateUserResponse, UserUpdateResult,
 };
-use betterlite_server::user_contracts::decode_user_info_query;
-use betterlite_server::user_contracts::list::UserListResponse;
-use betterlite_server::user_contracts::query::user_id_from_query;
-use betterlite_server::user_contracts::search::UserSearchWhere;
-use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_management::user_contracts::decode_user_info_query;
+use betterlite_server_management::user_contracts::list::UserListResponse;
+use betterlite_server_management::user_contracts::query::user_id_from_query;
+use betterlite_server_management::user_contracts::search::UserSearchWhere;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

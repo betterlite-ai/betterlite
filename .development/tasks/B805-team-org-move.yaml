@@ -63,9 +63,9 @@ description: >-
   and Postgres tests, 75 adapters and 30 wiring lines, 690 within a 725-line gate.
 scope:
   paths:
-    - crates/betterlite-server/src/team_org_move.rs
-    - crates/betterlite-server/src/team_org_move/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/team_org_move.rs
+    - crates/betterlite-server-management/src/team_org_move/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/team_org_move.rs
     - tools/oracle/src/helpers/server/team_org_move/**
     - tools/oracle/helpers/team_org_move.py
@@ -73,8 +73,8 @@ scope:
     - tools/oracle/Cargo.toml
     - tools/oracle/cases/helpers/team-org-move/**
     - tools/oracle/fuzz/corpus/helper_case/team-org-move-*
-    - crates/betterlite-server/src/team_org_move/fixtures.rs
-    - crates/betterlite-server/src/team_org_move/fixtures/**
+    - crates/betterlite-server-management/src/team_org_move/fixtures.rs
+    - crates/betterlite-server-management/src/team_org_move/fixtures/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L1794-L2104
@@ -123,7 +123,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_org_move::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_org_move::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -137,8 +137,8 @@ checks:
         run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_org_move::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_org_move::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_org_move::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_org_move::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/helpers/team-org-move/move-team-org.yaml
   - tools/oracle/cases/helpers/team-org-move/org-move-denied.yaml

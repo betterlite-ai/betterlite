@@ -12,7 +12,7 @@ use betterlite_server::coord_redis_boot::init::config_coordination_params;
 use betterlite_server::coord_redis_boot::settings::{
     CoordinationRedisBlock, CoordinationRedisSettings,
 };
-use betterlite_server::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
+use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::runtime::Builder;

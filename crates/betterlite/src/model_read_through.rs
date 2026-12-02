@@ -11,13 +11,13 @@ use betterlite_db::resource_repository::model::ProxyModelBinding;
 use betterlite_db::resource_repository::table::ResourceActions;
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_server::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::agents::ProxyDbObjects;
 use betterlite_server_base::registry_read_through::resyncs::{
     ModelKey, ModelResync, ModelRow, ModelSync,
 };
 use betterlite_server_base::registry_read_through::{RegistryReadThrough, ResyncError};
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 
 use crate::deployment_sync::DeploymentSync;
 

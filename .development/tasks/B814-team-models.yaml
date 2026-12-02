@@ -49,8 +49,8 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/team_models.rs
-    - crates/betterlite-server/src/team_models/**
+    - crates/betterlite-server-management/src/team_models.rs
+    - crates/betterlite-server-management/src/team_models/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/team_models.rs
     - crates/betterlite-server/src/routes/team_models/**
@@ -88,7 +88,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_models::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_models::tests::/)
         - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/team-models/required-fields-and-empty.yaml

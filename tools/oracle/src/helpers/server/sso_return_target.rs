@@ -1,6 +1,6 @@
-use betterlite_server::sso_return_targets::SsoReturnTargetError;
-use betterlite_server::sso_return_targets::origin::validate_return_to;
-use betterlite_server::sso_return_targets::return_path::is_same_origin_return_path;
+use betterlite_server_management::sso_return_targets::SsoReturnTargetError;
+use betterlite_server_management::sso_return_targets::origin::validate_return_to;
+use betterlite_server_management::sso_return_targets::return_path::is_same_origin_return_path;
 use serde::{Deserialize, Serialize};
 
 use betterlite_oracle_helper_api::error::OrHelperError as _;

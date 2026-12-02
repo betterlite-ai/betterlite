@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::object_permissions::entries::mcp_tool_permission_entries;
+use betterlite_server_management::object_permissions::entries::mcp_tool_permission_entries;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

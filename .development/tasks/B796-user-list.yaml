@@ -116,15 +116,15 @@ description: >-
   B1100 registers routes/user_list.rs as a stub, so fill only crates/betterlite-server/src/routes/user_list.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/user_list.rs
-    - crates/betterlite-server/src/user_list/**
+    - crates/betterlite-server-management/src/user_list.rs
+    - crates/betterlite-server-management/src/user_list/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/user_list.rs
     - crates/betterlite-server/src/routes/user_list/**
     - tools/oracle/cases/management/user-list/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/user_list_query.rs
-    - crates/betterlite-server/fuzz/corpus/user_list_query/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/user_list_query.rs
+    - crates/betterlite-server-management/fuzz/corpus/user_list_query/**
     - tools/oracle/helpers/b796.py
     - tools/oracle/helpers/b796/**
     - tools/oracle/src/helpers/server/b796.rs
@@ -174,18 +174,18 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_list::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_list::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual query/filter and ordered-read tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/user_list::tests::postgres_filter_queries$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/user_list::tests::postgres_read_order$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/user_list::tests::postgres_filter_queries$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/user_list::tests::postgres_read_order$/)'
     - id: query-corpus
       why: The named decoder fuzz target or newly added query corpus is missing or fails replay.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/user_list_query.rs
-        && grep -q user_list_query crates/betterlite-server/fuzz/Cargo.toml
-        && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/user_list_query)"
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_user_list_query_corpus)'
+      run: test -f crates/betterlite-server-management/fuzz/fuzz_targets/user_list_query.rs
+        && grep -q user_list_query crates/betterlite-server-management/fuzz/Cargo.toml
+        && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/user_list_query)"
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_user_list_query_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/user-list/query-defaults.yaml
   - tools/oracle/cases/management/user-list/page-bounds-422.yaml

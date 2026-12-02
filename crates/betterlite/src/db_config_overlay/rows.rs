@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::sections::settings::settings_store::config_ownership_message;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section, SettingsStore};
-use betterlite_server::db_row_decrypt::env::decrypt_and_export_env;
+use betterlite_server_management::db_row_decrypt::env::decrypt_and_export_env;
 
 use super::error::OverlayError;
 use super::scrub::scrub_remote_modules;

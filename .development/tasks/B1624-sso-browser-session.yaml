@@ -33,9 +33,9 @@ description: >-
   capped at 775; all inputs use dependency-owned decoders.
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/sso_browser_session.rs
-    - crates/betterlite-server/src/sso_browser_session/**
+    - crates/betterlite-server-management/Cargo.toml
+    - crates/betterlite-server-management/src/sso_browser_session.rs
+    - crates/betterlite-server-management/src/sso_browser_session/**
     - crates/betterlite-config/src/sso_browser_session.rs
     - crates/betterlite-config/src/sso_browser_session/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/sso-browser-session-*
@@ -68,7 +68,7 @@ checks:
   commands:
     - id: browser-session-tests
       why: SSO session authority, database effects or redirect/token construction differs from its defined policy.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^sso_browser_session::/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^sso_browser_session::/)'
     - id: browser-session-config
       why: A browser-session setting is not accepted and consumed by the real config loader.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sso_browser_session::tests::loads_browser_session_policy/)'

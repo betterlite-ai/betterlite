@@ -53,6 +53,7 @@ betterlite-semantic = { path = "../../../../../crates/betterlite-semantic" }
 betterlite-server = { path = "../../../../../crates/betterlite-server", features = ["testing"] }
 betterlite-server-base = { path = "../../../../../crates/betterlite-server-base" }
 betterlite-server-guardrails = { path = "../../../../../crates/betterlite-server-guardrails" }
+betterlite-server-management = { path = "../../../../../crates/betterlite-server-management", features = ["testing"] }
 betterlite-server-passthrough = { path = "../../../../../crates/betterlite-server-passthrough", features = ["testing"] }
 betterlite-streaming = { path = "../../../../../crates/betterlite-streaming" }
 betterlite-tracing = { path = "../../../../../crates/betterlite-tracing" }

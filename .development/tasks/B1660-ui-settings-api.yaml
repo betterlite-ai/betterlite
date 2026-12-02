@@ -32,11 +32,11 @@ description: >-
   routes/validation, 230 state tests and 210 HTTP/fuzz material within 725 changed lines.
 scope:
   paths:
-    - crates/betterlite-server/src/ui_settings_routes.rs
-    - crates/betterlite-server/src/ui_settings_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/ui_settings_patch.rs
-    - crates/betterlite-server/fuzz/corpus/ui_settings_patch/**
+    - crates/betterlite-server-management/src/ui_settings_routes.rs
+    - crates/betterlite-server-management/src/ui_settings_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/ui_settings_patch.rs
+    - crates/betterlite-server-management/fuzz/corpus/ui_settings_patch/**
     - tools/oracle/cases/management/ui-settings/**
     - tools/oracle/fuzz/corpus/http_case/ui-settings-*
     - tools/oracle/helpers/b1660.py
@@ -61,10 +61,10 @@ checks:
   commands:
     - id: ui-routes-tests
       why: Effective UI settings or administrator patches bypass provenance and write-order rules.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^ui_settings_routes::/) - test(replays_the_ui_settings_patch_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^ui_settings_routes::/) - test(replays_the_ui_settings_patch_corpus)'
     - id: ui-patch-corpus
       why: UI patch parsing has no adversarial object/derived-value replay cases.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/ui_settings_patch)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_ui_settings_patch_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/ui_settings_patch)" && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_ui_settings_patch_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/ui-settings/public-get-and-admin-only-patch.yaml
   - tools/oracle/cases/management/ui-settings/config-wins-over-successfully-written-db-flag.yaml

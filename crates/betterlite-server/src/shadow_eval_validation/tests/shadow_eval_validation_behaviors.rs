@@ -7,7 +7,6 @@ use rstest::rstest;
 
 use crate::judge_targets::call::JudgeCall;
 use crate::judge_targets::router::JudgeRouter as _;
-use crate::model_visibility::testing::{Row, Snapshot};
 use crate::shadow_eval_validation::access::{AdminRole, require_admin};
 use crate::shadow_eval_validation::error::AccessError;
 use crate::shadow_eval_validation::request::{
@@ -16,6 +15,7 @@ use crate::shadow_eval_validation::request::{
 use crate::shadow_eval_validation::router_view::ShadowEvalRouter;
 use crate::shadow_eval_validation::start::{TargetKey, TargetRecords};
 use crate::team_access::error::TeamAccessError;
+use betterlite_server_management::model_visibility::testing::{Row, Snapshot};
 
 use super::support::{
     Credentials, JUDGE, JUDGE_MODEL, ROUTER, TIER, TIER_MODEL, auth, deployments, params, parse,

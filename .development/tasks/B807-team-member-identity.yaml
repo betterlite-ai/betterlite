@@ -62,9 +62,9 @@ description: >-
   scope checks; MIT equality exercises non-admin additions and unchanged policy branches.
 scope:
   paths:
-    - crates/betterlite-server/src/team_member_identity.rs
-    - crates/betterlite-server/src/team_member_identity/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/team_member_identity.rs
+    - crates/betterlite-server-management/src/team_member_identity/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/team_member_identity.rs
     - tools/oracle/src/helpers/server/team_member_identity/**
     - tools/oracle/helpers/team_member_identity.py
@@ -117,7 +117,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_member_identity::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_member_identity::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -131,7 +131,7 @@ checks:
         && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: postgres-tests
       why: Prove the role update rereads and writes the roster under the team lock on Postgres.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_member_identity::tests::postgres_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_member_identity::tests::postgres_/)'
 oracle_cases:
   - tools/oracle/cases/helpers/team-member-identity/duplicate-member.yaml
   - tools/oracle/cases/helpers/team-member-identity/required-input-errors.yaml

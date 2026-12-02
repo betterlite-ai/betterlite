@@ -7,7 +7,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::key_info::access::can_user_query_key_info;
+use betterlite_server_management::key_info::access::can_user_query_key_info;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{Builder, Runtime};
 
