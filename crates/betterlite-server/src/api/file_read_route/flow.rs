@@ -1,6 +1,13 @@
-use std::collections::BTreeMap;
 use std::mem;
 
+use super::ports::{FileReadFailure, FileReadState, ReadKey};
+use super::request::Query;
+use crate::api::fine_tuning_reply;
+use crate::api::request_payload::{RequestJson, request_json};
+use crate::auth::body_buffering::{BufferError, read_body};
+use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use axum::body::Body;
 use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
@@ -8,31 +15,15 @@ use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::file_provider_read::target::{FileListing, ReadAnswer};
-use betterlite_core::api::file_read_route::{
-    FileMetadata, ListedResponse, ProviderHints, ProviderSelection, built_page, select_provider,
-};
 use betterlite_core::api::file_upload_options::error::ResourceKind;
 use betterlite_core::api::file_upload_options::managed::validate_managed_id;
-use betterlite_models::controls::call_params::TrustedCredentials;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
-use serde::Serialize;
 
-use super::errors;
-use super::ports::{FileReadFailure, FileReadState, FileReply, Operation, ReadCall, ReadKey};
-use super::request;
-use super::request::Query;
-use crate::api::fine_tuning_reply;
-use crate::api::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
-use crate::api::request_payload::{RequestJson, request_json};
-use crate::auth::body_buffering::{BufferError, read_body};
-use crate::auth::failures::{body_too_large_response, unreadable_body_response};
-use crate::pre_call::failure::PreCallFailure;
-use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+mod helpers;
+
+pub(super) use helpers::{
+    credentials_provider, fail, listed_response, read, refuse, refused_pre_call, routed_debug,
+};
 
 const CALL_ID: &str = "litellm_call_id";
 
@@ -185,117 +176,5 @@ where
             .unwrap_or_default();
         self.state.hooks.success_status(call_id);
         Ok(response)
-    }
-}
-
-pub(super) fn refused_pre_call(failure: PreCallFailure) -> FileReadFailure {
-    match failure {
-        PreCallFailure::Proxy(exception) => FileReadFailure::Proxy(exception),
-        PreCallFailure::RateLimited(limited) => {
-            FileReadFailure::Proxy(Box::new(errors::rate_limited_exception(&limited)))
-        }
-        PreCallFailure::Http { status, detail } => FileReadFailure::Http {
-            status,
-            detail: detail
-                .as_str()
-                .map_or_else(|| detail.to_string(), str::to_owned),
-        },
-    }
-}
-
-pub(super) fn credentials_provider(credentials: &JsonObject) -> Result<String, FileReadFailure> {
-    match credentials.get("custom_llm_provider") {
-        Some(Json::Text(name)) => Ok(name.clone()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => Err(FileReadFailure::Raised(String::from(
-            "'custom_llm_provider'",
-        ))),
-    }
-}
-
-pub(super) async fn read<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    operation: Operation,
-    file_id: String,
-    purpose: Option<String>,
-    provider: &str,
-    trusted: Option<TrustedCredentials>,
-) -> Result<Option<FileReply>, FileReadFailure>
-where
-    Catalog: Send + Sync,
-    Grants: Send + Sync,
-{
-    let call = ReadCall {
-        operation,
-        file_id,
-        purpose,
-        kwargs: request::read_kwargs(&flow.data, provider),
-        trusted,
-    };
-    flow.state.sdk.read(&call).await
-}
-
-pub(super) fn listed_response(answer: &ReadAnswer) -> ListedResponse {
-    match answer {
-        ReadAnswer::File(file) => ListedResponse::File(FileMetadata::from(file.as_ref())),
-        ReadAnswer::Listing(FileListing::Files(files)) => ListedResponse::Built(built_page(files)),
-        ReadAnswer::Listing(FileListing::Page(page)) => {
-            ListedResponse::Passed(page.as_ref().clone())
-        }
-    }
-}
-
-pub(super) fn routed_debug(operation: Operation, model: &str, original_file_id: Option<&str>) {
-    match operation {
-        Operation::Retrieve => match original_file_id.filter(|original| !original.is_empty()) {
-            Some(original) => {
-                tracing::debug!(
-                    "Retrieved file using model: {}, original_id: {}",
-                    model,
-                    original
-                );
-            }
-            None => tracing::debug!("Retrieved file using model: {}", model),
-        },
-        Operation::List => tracing::debug!("Listed files using model: {}", model),
-    }
-}
-
-pub(super) async fn fail<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    error: FileReadFailure,
-) -> Response
-where
-    Catalog: Send + Sync,
-    Grants: Send + Sync,
-{
-    flow.state.hooks.failure(&flow.data, &error).await;
-    let message = match &error {
-        FileReadFailure::Status(status) => status.message.clone(),
-        FileReadFailure::Http { detail, .. } => detail.clone(),
-        FileReadFailure::Proxy(exception) => exception.message.clone(),
-        FileReadFailure::Raised(text) => text.clone(),
-    };
-    tracing::error!(
-        "litellm.proxy.proxy_server.{}(): Exception occ{}ured - {}",
-        flow.operation.function(),
-        "",
-        message
-    );
-    tracing::debug!("{:?}", error);
-    fine_tuning_reply::exception_response(&errors::exception(&error, flow.operation))
-}
-
-pub(super) async fn refuse<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    failure: Failure,
-) -> Response
-where
-    Catalog: Send + Sync,
-    Grants: Send + Sync,
-{
-    match failure {
-        Failure::Response(response) => *response,
-        Failure::Refused(error) => fail(flow, error).await,
     }
 }
