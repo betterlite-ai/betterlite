@@ -654,7 +654,10 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
     let inputs = lock(&h.fakes.messages.inputs);
     let input = &inputs[0];
     assert_eq!(input.request.model, DEPLOYMENT_MODEL);
-    assert_eq!(input.request.messages.len(), 1);
+    assert_eq!(
+        input.request.messages,
+        vec![json(r#"{"role":"user","content":"hi"}"#)]
+    );
     assert_eq!(input.request.max_tokens, Some(64));
     assert!(input.request.stream);
     assert_eq!(
@@ -670,9 +673,15 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
         input.request.stop_sequences,
         Some(vec![String::from("stop")])
     );
-    assert_eq!(input.request.tools.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        input.request.tools,
+        Some(vec![json(r#"{"name":"lookup"}"#)])
+    );
     assert_eq!(input.request.tool_choice, Some(json(r#"{"type":"auto"}"#)));
     assert_eq!(input.request.system, Some(text("be brief")));
+    assert_eq!(input.request.metadata, Some(json(r#"{"user_id":"u1"}"#)));
+    assert_eq!(input.request.container, Some(text("c-1")));
+    assert_eq!(input.request.thinking, Some(json(r#"{"type":"enabled"}"#)));
     assert_eq!(
         input.request.api_base.as_deref(),
         Some("https://api.example")
@@ -695,11 +704,25 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
 }
 
 #[tokio::test]
-async fn generic_attempt_defaults_the_absent_messages_fields() {
+async fn generic_attempt_defaults_absent_and_null_messages_fields() {
     let h = harness();
     let request = request(&[
         ("model", text(GROUP)),
         ("messages", json(r#"[{"role":"user","content":"hi"}]"#)),
+        ("max_tokens", Json::Null),
+        ("metadata", Json::Null),
+        ("stop_sequences", Json::Null),
+        ("stream", Json::Null),
+        ("system", Json::Null),
+        ("temperature", Json::Null),
+        ("thinking", Json::Null),
+        ("tool_choice", Json::Null),
+        ("tools", Json::Null),
+        ("top_k", Json::Null),
+        ("top_p", Json::Null),
+        ("container", Json::Null),
+        ("api_base", Json::Null),
+        ("api_key", Json::Null),
     ]);
     let outcome = h.router.anthropic_messages(request).await.unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"msg_1","type":"message"}"#));
@@ -717,6 +740,7 @@ async fn generic_attempt_defaults_the_absent_messages_fields() {
     assert_eq!(input.request.top_k, None);
     assert_eq!(input.request.top_p, None);
     assert_eq!(input.request.container, None);
+    assert_eq!(input.request.api_base, None);
     assert!(input.request.api_key.is_none());
 }
 
