@@ -1,5 +1,5 @@
 use super::super::super::{
-    AdmissionGates as _, GateFailure,
+    AdmissionGates as _, AdmissionRequest, GateFailure,
     tests::{key, request},
 };
 use super::super::{LiveAdmissionGates, mapping::GateRejection};
@@ -189,38 +189,81 @@ fn rule(checks: &Arc<Checks>) -> CentralAuthChecksRule {
         applied: Mutex::new(None),
     }
 }
+struct Fixture {
+    checks: Arc<Checks>,
+    rule: CentralAuthChecksRule,
+    policy: PolicySlot,
+    routes: RouteSlot,
+    common: CommonSlot,
+    body_settings: BodySettings,
+    limits: ApiLimits,
+}
+impl Default for Fixture {
+    fn default() -> Self {
+        let checks = Arc::new(Checks::default());
+        let common_rule = rule(&checks);
+        Self {
+            checks,
+            rule: common_rule,
+            policy: PolicySlot {
+                settings: Arc::new(PolicySettings::default()),
+                body_safety: SafetySlot {
+                    settings: Arc::new(SafetySettings::default()),
+                },
+            },
+            routes: RouteSlot {
+                team_allowed_routes: Vec::new(),
+                registry: Arc::new(Mutex::new(PassThroughRegistry {
+                    root_path: String::new(),
+                    registrations: Vec::new(),
+                })),
+            },
+            common: CommonSlot {
+                settings: Arc::new(CommonSettings::default()),
+            },
+            body_settings: BodySettings::default(),
+            limits: ApiLimits::default(),
+        }
+    }
+}
+impl Fixture {
+    fn gates(&self) -> LiveAdmissionGates<'_> {
+        LiveAdmissionGates {
+            pre_db: &self.policy,
+            routes: &self.routes,
+            common: &self.common,
+            common_rule: &self.rule,
+            body_settings: &self.body_settings,
+            limits: &self.limits,
+            database: false,
+        }
+    }
+}
+pub(super) async fn pre_db_entry(
+    slot: &PolicySlot,
+    request: &AdmissionRequest,
+    settings: &BodySettings,
+    limits: &ApiLimits,
+) -> Result<(), GateFailure<GateRejection>> {
+    let fixture = Fixture::default();
+    let gates = LiveAdmissionGates {
+        pre_db: slot,
+        body_settings: settings,
+        limits,
+        ..fixture.gates()
+    };
+    gates.pre_db_read_checks(request).await
+}
+
 #[rstest]
 #[case::success(false)]
 #[case::failure(true)]
 #[tokio::test]
 async fn production_gates(#[case] reject: bool) {
-    let checks = Arc::new(Checks::default());
-    let common_rule = rule(&checks);
-    let policy = PolicySlot {
-        settings: Arc::new(PolicySettings::default()),
-        body_safety: SafetySlot {
-            settings: Arc::new(SafetySettings::default()),
-        },
-    };
-    let routes = RouteSlot {
-        team_allowed_routes: Vec::new(),
-        registry: Arc::new(Mutex::new(PassThroughRegistry {
-            root_path: String::new(),
-            registrations: Vec::new(),
-        })),
-    };
-    let common = CommonSlot {
-        settings: Arc::new(CommonSettings::default()),
-    };
-    let gates = LiveAdmissionGates {
-        pre_db: &policy,
-        routes: &routes,
-        common: &common,
-        common_rule: &common_rule,
-        body_settings: &BodySettings::default(),
-        limits: &ApiLimits::default(),
-        database: false,
-    };
+    let fixture = Fixture::default();
+    let gates = fixture.gates();
+    let checks = &fixture.checks;
+    let common_rule = &fixture.rule;
     let mut input = request();
     input.body = Bytes::from_static(br#"{"probe":true}"#);
     input.method = Method::from_bytes(b"post").unwrap();
@@ -282,7 +325,7 @@ async fn production_gates(#[case] reject: bool) {
     };
     let forbidden = PolicySlot {
         settings: Arc::new(settings),
-        body_safety: policy.body_safety.clone(),
+        body_safety: fixture.policy.body_safety.clone(),
     };
     let denied = LiveAdmissionGates {
         pre_db: &forbidden,

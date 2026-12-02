@@ -44,7 +44,8 @@ impl AdmissionGates for LiveAdmissionGates<'_> {
         &self,
         request: &AdmissionRequest,
     ) -> Result<(), GateFailure<GateRejection>> {
-        pre_db_entry(self.pre_db, request, self.body_settings, self.limits)
+        let body = read_body(request, self.body_settings, self.limits)?;
+        pre_db_checks(self.pre_db, request, &body)
     }
     fn route_allowed(
         &self,
@@ -134,42 +135,36 @@ fn read_body(
     serde_json::from_slice(&encoded).map_err(|_| GateFailure::Unclassified)
 }
 
-fn pre_db_entry(
+fn pre_db_checks(
     slot: &PolicySlot,
     request: &AdmissionRequest,
-    settings: &BodySettings,
-    limits: &ApiLimits,
+    body: &JsonObject,
 ) -> Result<(), GateFailure<GateRejection>> {
-    let body = read_body(request, settings, limits)?;
     let read_header = |name| {
         request
             .headers
             .get(name)
             .and_then(|value| value.to_str().ok())
     };
-    pre_db_read_auth_checks(
-        &PreDbRequest {
-            content_length: read_header("content-length"),
-            body: &request.body,
-            route: &request.route,
-            provenance: RequestProvenance {
-                forwarded_for: read_header("x-forwarded-for"),
-                client_host: request.client_ip.as_deref(),
-            },
-            body_safety: Some(RequestBodySafety {
-                body: &body,
-                model: request_model(&body),
-                allow_client_side_credentials: slot
-                    .body_safety
-                    .settings
-                    .allow_client_side_credentials,
-                allowed_hosts: &slot.body_safety.settings.allowed_hosts,
-                grants: slot,
-                metadata: &CoreMetadata,
-                max_fallbacks: slot.body_safety.settings.max_fallbacks,
-            }),
+    let safety = RequestBodySafety {
+        body,
+        model: request_model(body),
+        allow_client_side_credentials: slot.body_safety.settings.allow_client_side_credentials,
+        allowed_hosts: &slot.body_safety.settings.allowed_hosts,
+        grants: slot,
+        metadata: &CoreMetadata,
+        max_fallbacks: slot.body_safety.settings.max_fallbacks,
+    };
+    let pre_db = PreDbRequest {
+        content_length: read_header("content-length"),
+        body: &request.body,
+        route: &request.route,
+        provenance: RequestProvenance {
+            forwarded_for: read_header("x-forwarded-for"),
+            client_host: request.client_ip.as_deref(),
         },
-        &slot.settings,
-    )
-    .map_err(|error| map_proxy_failure(error.into_proxy_exception()))
+        body_safety: Some(safety),
+    };
+    pre_db_read_auth_checks(&pre_db, &slot.settings)
+        .map_err(|error| map_proxy_failure(error.into_proxy_exception()))
 }

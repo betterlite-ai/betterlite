@@ -1,9 +1,7 @@
 #![cfg(test)]
+use self::adapters::pre_db_entry;
 use super::super::{GateFailure, tests::fault, tests::request};
-use super::{
-    mapping::{GateRejection, map_common_failure},
-    pre_db_entry,
-};
+use super::mapping::{GateRejection, map_common_failure};
 use crate::state::{auth_request_policy::Slot, request_body_safety::Slot as SafetySlot};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
@@ -80,7 +78,8 @@ fn outage_and_unclassified() {
 #[rstest]
 #[case::decode_first(b"broken", 400)]
 #[case::route_after_decode(b"{}", 403)]
-fn decode_before_pre_db(#[case] bytes: &'static [u8], #[case] status: u16) {
+#[tokio::test]
+async fn decode_before_pre_db(#[case] bytes: &'static [u8], #[case] status: u16) {
     let settings = PolicySettings {
         allowed_ips: None,
         use_x_forwarded_for: false,
@@ -102,6 +101,7 @@ fn decode_before_pre_db(#[case] bytes: &'static [u8], #[case] status: u16) {
         &BodySettings::default(),
         &ApiLimits::default(),
     )
+    .await
     .unwrap_err();
     match error {
         GateFailure::Rejected(GateRejection::Body(body)) => assert_eq!(body.facts().status, status),
@@ -113,8 +113,8 @@ fn decode_before_pre_db(#[case] bytes: &'static [u8], #[case] status: u16) {
         | GateFailure::Unclassified) => panic!("wrong error: {other:?}"),
     }
 }
-#[test]
-fn pre_db_accepts_safe_body() {
+#[tokio::test]
+async fn pre_db_accepts_safe_body() {
     let slot = Slot {
         settings: Arc::new(PolicySettings::default()),
         body_safety: SafetySlot {
@@ -127,13 +127,14 @@ fn pre_db_accepts_safe_body() {
         &BodySettings::default(),
         &ApiLimits::default(),
     )
+    .await
     .unwrap();
 }
 
 mod adapters;
 
-#[test]
-fn decoder_limit_keeps_status_and_code() {
+#[tokio::test]
+async fn decoder_limit_keeps_status_and_code() {
     let slot = Slot {
         settings: Arc::new(PolicySettings::default()),
         body_safety: SafetySlot {
@@ -147,7 +148,9 @@ fn decoder_limit_keeps_status_and_code() {
         max_event_bytes: 1,
         max_items: 1,
     };
-    let error = pre_db_entry(&slot, &input, &BodySettings::default(), &limits).unwrap_err();
+    let error = pre_db_entry(&slot, &input, &BodySettings::default(), &limits)
+        .await
+        .unwrap_err();
     let GateFailure::Rejected(GateRejection::Body(body)) = error else {
         panic!("the decoder rejection must survive");
     };
