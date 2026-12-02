@@ -40,14 +40,14 @@ where
     let include_usage = request
         .stream_options
         .as_ref()
-        .is_some_and(|options| options.include_usage);
+        .is_some_and(|options| options.include_usage == Some(true));
     let setup = StreamSetup {
         model: model.to_owned(),
         stream_options: request
             .stream_options
             .as_ref()
             .map(|options| StreamOptions {
-                include_usage: options.include_usage,
+                include_usage: options.include_usage == Some(true),
             }),
         merge_reasoning_in_choices: false,
         is_function_call: false,

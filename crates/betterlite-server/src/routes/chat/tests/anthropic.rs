@@ -21,9 +21,7 @@ use crate::routes::chat::chat_routes_with_call_id;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
-use crate::state::anthropic_runtime;
-use crate::state::azure_runtime;
-use crate::state::regional_runtime;
+use crate::state::ServerState;
 
 use super::{Exchange, header};
 
@@ -88,10 +86,8 @@ pub(super) fn calls(config: &Config, executor: ChatExecutor) -> ChatCalls {
         BTreeMap::new(),
     )
     .unwrap();
-    let slot = anthropic_runtime::Slot::new(config, &shared);
-    let azure = azure_runtime::Slot::new(config);
-    let regional = regional_runtime::Slot::new(config, &shared);
-    ChatCalls::new(config, Arc::new(executor), &slot, &azure, &regional).expect("calls")
+    let state = ServerState::new(config, Arc::new(executor), Arc::new(shared));
+    ChatCalls::new(config, Arc::clone(&state.executor), &state).expect("calls")
 }
 
 fn booted(config: &Config, environment: &BTreeMap<String, String>) -> Router {
