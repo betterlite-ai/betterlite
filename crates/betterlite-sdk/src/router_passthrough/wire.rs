@@ -27,11 +27,7 @@ use crate::router_generic::{CUSTOM_LLM_PROVIDER, ENDPOINT, MODEL};
 pub(super) fn passthrough_request(
     args: PassthroughCallArgs,
 ) -> Result<GenericRequest, PassthroughCallError> {
-    let mut map: RequestMap = args
-        .extra
-        .into_iter()
-        .map(|(name, value)| (name, json_of(value)))
-        .collect();
+    let mut map = extra_map(args.extra);
     map.insert(String::from(METHOD), Json::Text(args.method));
     map.insert(String::from(ENDPOINT), Json::Text(args.endpoint));
     map.insert(String::from(MODEL), Json::Text(args.model));
@@ -66,6 +62,14 @@ pub(super) fn passthrough_request(
         call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
         args: map,
     })
+}
+
+// The deployment's own params, converted from the passthrough field's JSON values
+fn extra_map(extra: Object) -> RequestMap {
+    extra
+        .into_iter()
+        .map(|(name, value)| (name, json_of(value)))
+        .collect()
 }
 
 // A named argument's wire value, left out of the map when absent

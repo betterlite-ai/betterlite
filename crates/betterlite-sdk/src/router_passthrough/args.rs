@@ -63,47 +63,31 @@ pub(super) fn argument_error(key: &str, expected: &'static str) -> GenericError 
 
 // The arguments the router's generic attempt hands the executor, back in B8690's typed form
 pub(super) fn read_args(mut map: RequestMap) -> Result<PassthroughCallArgs, GenericError> {
-    let method = text_at(map.shift_remove(METHOD).as_ref(), METHOD)?;
-    let endpoint = text_at(map.shift_remove(ENDPOINT).as_ref(), ENDPOINT)?;
-    let model = text_at(map.shift_remove(MODEL).as_ref(), MODEL)?;
-    let custom_llm_provider = optional_text_at(
-        map.shift_remove(CUSTOM_LLM_PROVIDER).as_ref(),
-        CUSTOM_LLM_PROVIDER,
-    )?;
-    let api_base = optional_text_at(map.shift_remove(API_BASE).as_ref(), API_BASE)?;
-    let api_key =
-        optional_text_at(map.shift_remove(API_KEY).as_ref(), API_KEY)?.map(SecretString::from);
-    let request_query_params = take_wire::<IndexMap<String, String>>(
-        &mut map,
-        REQUEST_QUERY_PARAMS,
-        "an object of strings",
-    )?;
-    let request_headers = take_wire::<Vec<(String, String)>>(&mut map, REQUEST_HEADERS, PAIRS)?;
-    let content = take_content(&mut map)?;
-    let data = take_wire::<Object>(&mut map, DATA, "an object")?;
-    let files = take_files(&mut map)?;
-    let json = take_json(&mut map)?;
-    let params = take_wire::<Vec<(String, String)>>(&mut map, PARAMS, PAIRS)?;
-    let cookies = take_wire::<Vec<(String, String)>>(&mut map, COOKIES, PAIRS)?;
-    let client = take_client(&mut map)?;
-    let extra = take_extra(map);
     Ok(PassthroughCallArgs {
-        method,
-        endpoint,
-        model,
-        custom_llm_provider,
-        api_base,
-        api_key,
-        request_query_params,
-        request_headers,
-        content,
-        data,
-        files,
-        json,
-        params,
-        cookies,
-        client,
-        extra,
+        method: text_at(map.shift_remove(METHOD).as_ref(), METHOD)?,
+        endpoint: text_at(map.shift_remove(ENDPOINT).as_ref(), ENDPOINT)?,
+        model: text_at(map.shift_remove(MODEL).as_ref(), MODEL)?,
+        custom_llm_provider: optional_text_at(
+            map.shift_remove(CUSTOM_LLM_PROVIDER).as_ref(),
+            CUSTOM_LLM_PROVIDER,
+        )?,
+        api_base: optional_text_at(map.shift_remove(API_BASE).as_ref(), API_BASE)?,
+        api_key: optional_text_at(map.shift_remove(API_KEY).as_ref(), API_KEY)?
+            .map(SecretString::from),
+        request_query_params: take_wire::<IndexMap<String, String>>(
+            &mut map,
+            REQUEST_QUERY_PARAMS,
+            "an object of strings",
+        )?,
+        request_headers: take_wire::<Vec<(String, String)>>(&mut map, REQUEST_HEADERS, PAIRS)?,
+        content: take_content(&mut map)?,
+        data: take_wire::<Object>(&mut map, DATA, "an object")?,
+        files: take_files(&mut map)?,
+        json: take_json(&mut map)?,
+        params: take_wire::<Vec<(String, String)>>(&mut map, PARAMS, PAIRS)?,
+        cookies: take_wire::<Vec<(String, String)>>(&mut map, COOKIES, PAIRS)?,
+        client: take_client(&mut map)?,
+        extra: take_extra(map),
     })
 }
 
