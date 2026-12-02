@@ -37,6 +37,7 @@ use crate::vllm::completion::ENGINE_ERROR;
 
 use super::SharedCall;
 
+mod member_edges;
 mod stream_usage;
 
 const NO_SETTINGS: &str = "model_list: []\n";
