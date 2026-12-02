@@ -59,7 +59,6 @@ AUTH: Final[TypeAdapter[UserAPIKeyAuth]] = TypeAdapter(UserAPIKeyAuth)
 INTAKE: Final = cast(Callable[[dict[str, JsonValue], Request, UserAPIKeyAuth, proxy_server.ProxyConfig, dict[str, JsonValue] | None, str | None], Awaitable[dict[str, JsonValue]]], litellm_pre_call_utils.add_litellm_data_to_request)  # noqa: E501  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1993-L2000
 
 
-# LiteLLM reads the module attribute after the general_settings value, so both dicts set it
 def module_flag(settings: dict[str, JsonValue], name: str) -> JsonValue:
     value = settings.get(name)
     return False if value is None else value
@@ -127,7 +126,7 @@ async def run_call(call: Call) -> JsonValue:
         call["general_settings"],
         call["version"],
     )
-    # UserAPIKeyAuth is a model, not JSON, and the callable stores a datetime for the receive instant
+    # Normalize the model and receive timestamp for JSON output.
     slot.pop("user_api_key_auth", None)
     slot["litellm_received_at"] = spec["received_at"]
     # the callable leaves tuples where JSON has arrays
