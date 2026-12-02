@@ -29,6 +29,7 @@ pub(super) async fn buffered<Catalog, Grants>(
     data: &mut JsonObject,
     request: &ContentRequest<'_>,
     chosen: &Chosen<'_>,
+    team_credentials: Option<TrustedCredentials>,
 ) -> Response
 where
     Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Sync,
@@ -47,7 +48,11 @@ where
             }
         }
     } else {
-        (request.file_id.to_owned(), chosen.provider.to_owned(), None)
+        (
+            request.file_id.to_owned(),
+            chosen.provider.to_owned(),
+            team_credentials,
+        )
     };
     let call = OpenCall {
         file_id: call_file_id,

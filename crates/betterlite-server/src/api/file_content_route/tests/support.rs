@@ -118,6 +118,10 @@ impl CredentialSource for Catalog {
             fields
         }))
     }
+
+    fn provider_secret(&self, model_id: &str, _team_id: Option<&str>) -> Option<SecretString> {
+        CredentialSecret::secret_for(self, model_id)
+    }
 }
 
 impl CredentialSecret for Catalog {
@@ -131,7 +135,7 @@ impl CredentialSecret for Catalog {
 
 impl CredentialCatalog for Catalog {
     fn model_names(&self, _team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
-        Ok(Vec::new())
+        Ok(self.credentials.keys().cloned().collect())
     }
 
     fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {

@@ -90,18 +90,26 @@ where
     Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
 {
     let outcome = routing::grant(state, caller, data, request).await?;
-    if !outcome.use_model_routing {
-        routing::apply_team(state, caller, data, provider)?;
-    }
+    let team_credentials = if outcome.use_model_routing {
+        None
+    } else {
+        routing::apply_team(state, caller, data, provider)?
+    };
     let chosen = Chosen {
         provider,
         outcome: &outcome,
     };
-    let resolved = routing::stream_params(state.catalog.as_deref(), data, request, &chosen)?;
+    let resolved = routing::stream_params(
+        state.catalog.as_deref(),
+        data,
+        request,
+        &chosen,
+        team_credentials.clone(),
+    )?;
     if should_stream_file_content(Some(resolved.provider.as_str())) {
         Ok(streamed(state, caller, resolved, &outcome, &request.tasks).await)
     } else {
-        Ok(buffered(state, caller, data, request, &chosen).await)
+        Ok(buffered(state, caller, data, request, &chosen, team_credentials).await)
     }
 }
 

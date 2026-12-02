@@ -11,14 +11,18 @@ use betterlite_auth::auth_model_lists::wildcard::{ExpansionContext, WildcardErro
 use betterlite_auth::auth_model_patterns::{ALL_PROXY_MODELS, ALL_TEAM_MODELS};
 use betterlite_auth::entity_model_access::grant::text_models;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::controls::call_params::{TRUSTED_CREDENTIALS_KEY, TrustedCredentials};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
-use crate::api::model_credentials::{CredentialSource, prepare_data_with_credentials};
+use crate::api::model_credentials::{
+    CredentialSource, prepare_data_with_credentials, trusted_snapshot,
+};
 
 // The UserAPIKeyAuth fields the provider search reads; a caller with no key, such as a JWT user, has none.
 #[derive(Debug, Default, Deserialize)]
@@ -143,7 +147,7 @@ fn first_provider_credentials<Catalog>(
     candidates: Vec<String>,
     team_id: Option<&str>,
     provider: &str,
-) -> Result<Option<JsonObject>, TeamCredentialError<Catalog::Error>>
+) -> Result<Option<(JsonObject, Option<SecretString>)>, TeamCredentialError<Catalog::Error>>
 where
     Catalog: CredentialSource,
 {
@@ -165,7 +169,10 @@ where
             .into_iter()
             .filter(|(name, _)| name != "model")
             .collect();
-        return Ok(Some(without_model));
+        return Ok(Some((
+            without_model,
+            catalog.provider_secret(&model_id, team_id),
+        )));
     }
     Ok(None)
 }
@@ -234,6 +241,19 @@ pub fn get_team_provider_credentials<Catalog>(
 where
     Catalog: CredentialCatalog,
 {
+    selected_provider_credentials(catalog, principal, provider, expansion)
+        .map(|credentials| credentials.map(|(fields, _secret)| fields))
+}
+
+fn selected_provider_credentials<Catalog>(
+    catalog: Option<&Catalog>,
+    principal: &Principal,
+    provider: &str,
+    expansion: &ExpansionContext<'_>,
+) -> Result<Option<(JsonObject, Option<SecretString>)>, TeamCredentialError<Catalog::Error>>
+where
+    Catalog: CredentialCatalog,
+{
     let Some(router) = catalog else {
         return Ok(None);
     };
@@ -277,4 +297,36 @@ where
     // include_internal_credentials is false, as in the source, so the snapshot it could return is unused
     let _snapshot = prepare_data_with_credentials(data, &credentials, None, false);
     Ok(())
+}
+
+// the route variant keeps deployment keys in the trusted snapshot rather than request data.
+pub fn apply_team_credentials_with_trusted<Catalog>(
+    data: &mut JsonObject,
+    catalog: Option<&Catalog>,
+    principal: &Principal,
+    provider: &str,
+    expansion: &ExpansionContext<'_>,
+) -> Result<Option<TrustedCredentials>, TeamCredentialError<Catalog::Error>>
+where
+    Catalog: CredentialCatalog,
+{
+    let Some((mut credentials, secret)) =
+        selected_provider_credentials(catalog, principal, provider, expansion)?
+    else {
+        return Ok(None);
+    };
+    let api_key = secret.or_else(|| match credentials.shift_remove("api_key") {
+        Some(Json::Text(text)) => Some(SecretString::from(text)),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            None
+        }
+    });
+    credentials.shift_remove(TRUSTED_CREDENTIALS_KEY);
+    let _snapshot = prepare_data_with_credentials(data, &credentials, None, false);
+    let mut trusted = trusted_snapshot(&credentials);
+    if let Some(api_key) = api_key {
+        trusted.values.insert(String::from("api_key"), api_key);
+    }
+    Ok(Some(trusted))
 }

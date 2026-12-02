@@ -62,16 +62,11 @@ impl ConfigCatalog {
             entry_params.shift_remove("api_key");
             let mut extra = input.extra;
             extra.insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
-            let deployment_id = || Uuid::new_v4().to_string();
             let registered = litellm_params(&entry_params)
                 .and_then(|params| {
-                    DeploymentSpec::new(
-                        input.model_name,
-                        params,
-                        input.model_info,
-                        extra,
-                        deployment_id,
-                    )
+                    DeploymentSpec::new(input.model_name, params, input.model_info, extra, || {
+                        Uuid::new_v4().to_string()
+                    })
                 })
                 .map_err(RegistrationError::Invalid)
                 .and_then(|spec| {
@@ -136,6 +131,13 @@ impl CredentialSource for ConfigCatalog {
             return Ok(None);
         };
         Ok(Some(credentials.fields))
+    }
+
+    fn provider_secret(&self, model_id: &str, team_id: Option<&str>) -> Option<SecretString> {
+        let selected = credential_deployment(&self.catalog, model_id, team_id)
+            .ok()
+            .flatten()?;
+        self.secret(&selected.deployment)
     }
 }
 

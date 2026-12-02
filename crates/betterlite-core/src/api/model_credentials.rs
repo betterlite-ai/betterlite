@@ -25,6 +25,10 @@ pub trait CredentialSource {
         model_id: &str,
         team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Self::Error>;
+
+    fn provider_secret(&self, _model_id: &str, _team_id: Option<&str>) -> Option<SecretString> {
+        None
+    }
 }
 
 // the three failures of get_credentials_for_model: two HTTPException branches and the port's own error

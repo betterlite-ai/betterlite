@@ -7,11 +7,12 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
     ModelGrant, RoutingOutcome, RoutingRequest, handle_model_based_routing,
 };
-use betterlite_core::api::file_credentials::team::apply_team_credentials;
+use betterlite_core::api::file_credentials::team::apply_team_credentials_with_trusted;
 use betterlite_core::api::file_stream_logging::handler::{
     ResolvedStreamingParams, StreamingParamsCall, resolve_streaming_params,
 };
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 
 use super::super::catalog::{CredentialSecret, RuleGrants};
@@ -68,7 +69,7 @@ pub(super) fn apply_team<Catalog, Grants>(
     caller: &Caller<'_>,
     data: &mut JsonObject,
     provider: &str,
-) -> Result<(), Refusal>
+) -> Result<Option<TrustedCredentials>, Refusal>
 where
     Catalog: CredentialCatalog<Error = ProxyException>,
 {
@@ -79,14 +80,14 @@ where
         credentials: &credentials,
         deployments: None,
     };
-    match apply_team_credentials(
+    match apply_team_credentials_with_trusted(
         data,
         state.catalog.as_deref(),
         caller.principal,
         provider,
         &expansion,
     ) {
-        Ok(()) => Ok(()),
+        Ok(trusted) => Ok(trusted),
         Err(error) => Err(Refusal {
             data: Box::new(data.clone()),
             envelope: ErrorEnvelope::new(500, error.to_string()),
@@ -99,6 +100,7 @@ pub(super) fn stream_params<Catalog>(
     data: &JsonObject,
     request: &ContentRequest<'_>,
     chosen: &Chosen<'_>,
+    team_credentials: Option<TrustedCredentials>,
 ) -> Result<ResolvedStreamingParams, Refusal>
 where
     Catalog: CredentialSecret,
@@ -117,6 +119,9 @@ where
             if let Some(secret) = catalog.and_then(|source| source.secret_for(model)) {
                 let snapshot = resolved.trusted_credentials.get_or_insert_default();
                 snapshot.values.insert(String::from("api_key"), secret);
+            }
+            if resolved.trusted_credentials.is_none() {
+                resolved.trusted_credentials = team_credentials;
             }
             Ok(resolved)
         }

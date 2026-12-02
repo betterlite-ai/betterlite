@@ -69,6 +69,43 @@ async fn buffered_content_response() {
     missing_response_after_success().await;
 }
 
+#[tokio::test]
+async fn team_provider_key_reaches_buffered_open_as_trusted_credentials() {
+    let fixture = support::fixture(
+        support::Catalog::with(&[(
+            "gpt-4o",
+            r#"{"api_key":"team-secret","custom_llm_provider":"azure","api_base":"https://team.test"}"#,
+        )]),
+        support::Grants::default(),
+        false,
+        None,
+        Vec::new(),
+    );
+    fixture.opener.replies(vec![support::buffered_reply(
+        200,
+        &[("content-type", "application/octet-stream")],
+        b"abc",
+    )]);
+    let response = support::send(
+        &fixture,
+        support::request(
+            "GET",
+            "/v1/files/file-1/content",
+            Some(r#"{"models":["gpt-4o"]}"#),
+            &[],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(support::read(response).await.0, StatusCode::OK);
+    let call = support::locked(fixture.opener.calls())
+        .first()
+        .cloned()
+        .unwrap();
+    assert_eq!(call.trusted_key.as_deref(), Some("team-secret"));
+    assert_eq!(call.data.get("api_key"), None);
+}
+
 fn with_call_id(path: &str) -> Request<Body> {
     support::request(
         "GET",

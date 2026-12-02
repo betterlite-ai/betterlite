@@ -68,6 +68,42 @@ async fn streaming_content_response() {
     hidden_params_headers().await;
 }
 
+#[tokio::test]
+async fn team_provider_key_reaches_streamed_open_as_trusted_credentials() {
+    let fixture = support::fixture(
+        support::Catalog::with(&[(
+            "gpt-4o",
+            r#"{"api_key":"team-secret","custom_llm_provider":"openai","api_base":"https://team.test"}"#,
+        )]),
+        support::Grants::default(),
+        false,
+        None,
+        Vec::new(),
+    );
+    let (reply, _closed) = support::streamed_reply(&["abc"], &[]);
+    fixture
+        .opener
+        .replies(vec![Ok(OpenedContent::Streamed(Box::new(reply)))]);
+    let response = support::send(
+        &fixture,
+        support::request(
+            "GET",
+            "/v1/files/file-1/content",
+            Some(r#"{"models":["gpt-4o"]}"#),
+            &[],
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(support::read(response).await.0, StatusCode::OK);
+    let call = support::locked(fixture.opener.calls())
+        .first()
+        .cloned()
+        .unwrap();
+    assert_eq!(call.trusted_key.as_deref(), Some("team-secret"));
+    assert_eq!(call.data.get("api_key"), None);
+}
+
 fn assert_stream_headers(headers: &HeaderMap) {
     assert_eq!(
         support::header(headers, "content-type").as_deref(),
