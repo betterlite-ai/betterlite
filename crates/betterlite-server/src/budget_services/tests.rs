@@ -613,15 +613,15 @@ async fn a_redis_reset_stays_readable_to_the_next_increment() {
         .await
         .unwrap();
     // redis holds a bare number, so its INCRBYFLOAT accepts the reset value
-    let stored = redis
+    let reset_value = redis
         .async_get_cache(COUNTER)
         .await
         .expect("the redis read")
         .expect("the reset spend");
-    let CachedValue::Number(number) = stored else {
+    let CachedValue::Number(reset) = reset_value else {
         panic!("the reset spend is not a redis number");
     };
-    assert_eq!(number.as_f64(), Some(2.5_f64));
+    assert_eq!(reset.as_f64(), Some(2.5_f64));
 
     let operations = [QueuedIncrement {
         key: COUNTER.to_owned(),
@@ -629,15 +629,15 @@ async fn a_redis_reset_stays_readable_to_the_next_increment() {
         ttl,
     }];
     assert!(windows.write_increments(&operations).await);
-    let stored = redis
+    let after_increment = redis
         .async_get_cache(COUNTER)
         .await
         .expect("the redis read")
         .expect("the incremented spend");
-    let CachedValue::Number(number) = stored else {
+    let CachedValue::Number(incremented) = after_increment else {
         panic!("the incremented spend is not a redis number");
     };
-    assert_eq!(number.as_f64(), Some(2.6_f64));
+    assert_eq!(incremented.as_f64(), Some(2.6_f64));
 
     // the memory tier keeps the exact decimal text and charges the next cost onto it
     assert_eq!(
