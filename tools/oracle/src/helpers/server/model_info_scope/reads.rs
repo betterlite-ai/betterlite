@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server::model_info_scope::compose::{
+use betterlite_server_management::model_info_scope::compose::{
     GroupModels, ModelCreator, ScopeReads, TeamSelection, UserScope,
 };
-use betterlite_server::model_info_scope::error::ScopeError;
-use betterlite_server::model_info_scope::teams::TeamScope;
+use betterlite_server_management::model_info_scope::error::ScopeError;
+use betterlite_server_management::model_info_scope::teams::TeamScope;
 
 use super::records::Input;
 

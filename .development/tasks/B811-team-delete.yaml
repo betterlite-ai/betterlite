@@ -71,14 +71,14 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/team_delete.rs
-    - crates/betterlite-server/src/team_delete/**
+    - crates/betterlite-server-management/src/team_delete.rs
+    - crates/betterlite-server-management/src/team_delete/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/team_delete.rs
     - crates/betterlite-server/src/routes/team_delete/**
     - tools/oracle/cases/management/team-delete/**
-    - crates/betterlite-server/src/team_delete/fixtures.rs
-    - crates/betterlite-server/src/team_delete/fixtures/**
+    - crates/betterlite-server-management/src/team_delete/fixtures.rs
+    - crates/betterlite-server-management/src/team_delete/fixtures/**
     - tools/oracle/helpers/b811.py
     - tools/oracle/helpers/b811/**
     - tools/oracle/src/helpers/server/b811.rs
@@ -136,12 +136,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_delete::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_delete::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_delete::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_delete::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_delete::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_delete::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/management/team-delete/delete-empty-and-null.yaml
   - tools/oracle/cases/management/team-delete/all-targets-before-archive.yaml

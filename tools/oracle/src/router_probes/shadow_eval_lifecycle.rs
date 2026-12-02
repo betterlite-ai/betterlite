@@ -18,12 +18,12 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
-use betterlite_server::model_visibility::testing::{Row, Snapshot};
 use betterlite_server::shadow_eval_lifecycle::body::{
     SHADOW_BODY_MAX_BYTES, ShadowBodyError, decode_shadow_body,
 };
 use betterlite_server::shadow_eval_lifecycle::error::LifecycleError;
 use betterlite_server_base::caller_identity::Identity;
+use betterlite_server_management::model_visibility::testing::{Row, Snapshot};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;

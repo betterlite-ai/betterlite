@@ -83,9 +83,9 @@ description: >-
   350 tests, 75 pure adapters and 30 wiring lines, 790 within an 800-line gate.
 scope:
   paths:
-    - crates/betterlite-server/src/team_member_budgets.rs
-    - crates/betterlite-server/src/team_member_budgets/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/team_member_budgets.rs
+    - crates/betterlite-server-management/src/team_member_budgets/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/team_member_budgets.rs
     - tools/oracle/src/helpers/server/team_member_budgets/**
     - tools/oracle/helpers/team_member_budgets.py
@@ -93,8 +93,8 @@ scope:
     - tools/oracle/Cargo.toml
     - tools/oracle/cases/helpers/team-member-budgets/**
     - tools/oracle/fuzz/corpus/helper_case/team-member-budgets-*
-    - crates/betterlite-server/src/team_member_budgets/fixtures.rs
-    - crates/betterlite-server/src/team_member_budgets/fixtures/**
+    - crates/betterlite-server-management/src/team_member_budgets/fixtures.rs
+    - crates/betterlite-server-management/src/team_member_budgets/fixtures/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L516-L780
@@ -170,7 +170,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_member_budgets::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_member_budgets::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -184,8 +184,8 @@ checks:
         && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_member_budgets::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_member_budgets::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_member_budgets::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_member_budgets::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/helpers/team-member-budgets/server-metadata-and-presence.yaml
   - tools/oracle/cases/helpers/team-member-budgets/roster-identity.yaml

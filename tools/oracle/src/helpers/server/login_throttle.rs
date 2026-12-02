@@ -1,6 +1,6 @@
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::login_throttle::support::{OracleInput, run_oracle};
+use betterlite_server_management::login_throttle::support::{OracleInput, run_oracle};
 
 pub(crate) struct Op;
 

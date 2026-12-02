@@ -20,7 +20,7 @@ case ${name}:${kind} in
   betterlite_server:test)
     exec flock --exclusive "${solo}" "${@}"
     ;;
-  betterlite_core:test | betterlite_logging:test | betterlite_db:test | betterlite_guardrails:test | betterlite_config:test | betterlite_openai:test | betterlite_oracle:test | betterlite_oracle:lib | betterlite_config:lib | betterlite_server:lib)
+  betterlite_server_management:test | betterlite_core:test | betterlite_logging:test | betterlite_db:test | betterlite_guardrails:test | betterlite_config:test | betterlite_openai:test | betterlite_oracle:test | betterlite_oracle:lib | betterlite_config:lib | betterlite_server:lib)
     exec flock --shared "${solo}" flock "${turns}/betterlite-heavy-rustc.lock" "${@}"
     ;;
   *) ;;

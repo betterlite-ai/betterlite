@@ -11,8 +11,8 @@ use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_server::api::vector_file_routes::processing::{
     ProcessorSettings, VectorFileCall, VectorFileProcessing, VectorFileReply,
 };
-use betterlite_server::pre_call::failure::PreCallFailure;
-use betterlite_server::pre_call::route_type::RouteType;
+use betterlite_server_management::pre_call::failure::PreCallFailure;
+use betterlite_server_management::pre_call::route_type::RouteType;
 use serde_json::{Value, json};
 
 use super::failure;

@@ -8,7 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::db_row_decrypt::deployments::decrypt_model_rows;
+use betterlite_server_management::db_row_decrypt::deployments::decrypt_model_rows;
 use secrecy::ExposeSecret as _;
 
 use super::DeploymentSync;

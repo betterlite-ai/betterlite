@@ -546,9 +546,96 @@ spit("deny.toml", $deny);
 my %run = map { basename($_) => 1 } glob "$WT/B*";
 my %fuzzset = map { $_ => 1 } @fuzz;
 my $fuzz_re = join "|", map { quotemeta } @fuzz;
+my %link;
+# where a module named in a check lives after the move: M in the new crate, S in betterlite-server (planned paths count), N in another crate
+sub module_kind {
+    my ($m, $planned) = @_;
+    return "M" if $moved{$m} || ($other{$m} // "") eq $name;
+    return "S" if $srv_lib->{$m} || $planned->{$m};
+    return "N";
+}
+# a corpus replay lives with the module whose tests replay it, as any open task links them
+sub corpus_kind {
+    my ($r, $planned, $planned_fuzz) = @_;
+    return "M" if $fuzzset{$r} || $moved{$r};
+    my @kinds = map { module_kind($_, $planned) } @{ $link{$r} || [] };
+    return "M" if @kinds && !grep { $_ ne "M" } @kinds;
+    return "S" if grep { $_ eq "S" } @kinds;
+    return "S" if $planned_fuzz->{$r} || -f "$S/fuzz/fuzz_targets/$r.rs";
+    return "N";
+}
+# the terms before a nextest filter's first ` - `, as [function, argument] pairs, and the text after it
+sub filter_terms {
+    my $cmd = shift;
+    (my $flat = $cmd) =~ s/\s+/ /g;
+    my (undef, $filter) = $flat =~ /-E (['"])(.*?)\1/;
+    return ([], "") unless defined $filter;
+    my ($pos, $neg) = ($filter, "");
+    ($pos, $neg) = ($1, $2) if $pos =~ /^(.*?\)) - (.*)$/;
+    my @terms;
+    push @terms, [$1, $2] while $pos =~ /\b(test|package)\(([^)]*)\)/g;
+    return (\@terms, $neg);
+}
+sub filter_modules {
+    my $terms = shift;
+    my @mods;
+    for my $term (@$terms) {
+        push @mods, split /\|/, $1 if $term->[0] eq "test" && $term->[1] =~ m{^/\^?\(?([\w|]+)\)?::};
+    }
+    return @mods;
+}
+sub term_kinds {
+    my ($terms, $planned, $planned_fuzz) = @_;
+    my @kinds;
+    for my $term (@$terms) {
+        my ($fn, $arg) = @$term;
+        if ($fn eq "package") { push @kinds, "N"; next }
+        if ($arg =~ m{^/\^?\(?([\w|]+)\)?::}) { push @kinds, map { module_kind($_, $planned) } split /\|/, $1; next }
+        if ($arg =~ m{^/?\^?replays_the_(\w+)_corpus\$?/?$}) { push @kinds, corpus_kind($1, $planned, $planned_fuzz); next }
+        push @kinds, "S";
+    }
+    return @kinds;
+}
+# a run value with its continuation lines, as [first, last] line indexes
+sub run_spans {
+    my $l = shift;
+    my @spans;
+    for (my $i = 0; $i < @$l; $i++) {
+        next unless $l->[$i] =~ /^(\s*)run: /;
+        my $indent = length $1;
+        my $j = $i;
+        $j++ while $j + 1 < @$l && $l->[$j + 1] =~ /^(\s*)\S/ && length($1) > $indent;
+        push @spans, [$i, $j];
+        $i = $j;
+    }
+    return @spans;
+}
+sub planned_corpora {
+    my $t = shift;
+    my %c = map { $_ => 1 } $t =~ m{\Q$S\E/fuzz/(?:fuzz_targets|corpus)/(\w+)}g;
+    return %c;
+}
+# links each corpus a task names to the modules whose test filter excludes its replay, or that its text names as <module>::tests::replays_the_<corpus>_corpus
+sub add_links {
+    my $t = shift;
+    while ($t =~ /\b(\w+)::tests::replays_the_(\w+)_corpus\b/g) { push @{ $link{$2} }, $1 }
+    my %planned_fuzz = planned_corpora($t);
+    my @l = split /^/, $t;
+    for my $span (run_spans(\@l)) {
+        for my $cmd (split /&&/, join "", @l[$span->[0] .. $span->[1]]) {
+            my ($terms, $neg) = filter_terms($cmd);
+            my @mods = filter_modules($terms);
+            next unless @mods;
+            push @{ $link{$_} }, @mods for $neg =~ /replays_the_(\w+)_corpus/g;
+            next unless $neg =~ m{test\(/\^?replays_the_/\)};
+            push @{ $link{$_} }, @mods for keys %planned_fuzz;
+        }
+    }
+}
 sub rewrite_text {
     my ($t, $with_cmds) = @_;
     my $n = 0;
+    my @mixed;
     $n += ($t =~ s{crates/betterlite-server/src/($mod_re)(?![\w])}{crates/$PKG/src/$1}g);
     if (@fuzz) {
         $n += ($t =~ s{crates/betterlite-server/fuzz/fuzz_targets/($fuzz_re)\.rs}{$C/fuzz/fuzz_targets/$1.rs}g);
@@ -556,27 +643,40 @@ sub rewrite_text {
     }
     $n += ($t =~ s/\bbetterlite_server::(?=(?:$mod_re)\b)/${LIB}::/g);
     if ($with_cmds) {
+        my %planned = map { $_ => 1 } $t =~ m{\Q$S\E/src/(\w+)}g;
+        my %planned_fuzz = planned_corpora($t);
         my @l = split /^/, $t;
-        for my $l (@l) {
-            next unless $l =~ /-p betterlite-server(?![-\w])|package\(betterlite-server\)/;
-            my @f = $l =~ /test\(\/\^\(?([\w|]+)\)?::/g;
-            my @r = $l =~ /test\((replays_the_(?:\w+)_corpus)\)/g;
-            next unless @f || @r;
-            my $ok = 1;
-            for my $g (@f) { for my $x (split /\|/, $g) { $ok = 0 unless $moved{$x} } }
-            for my $x (@r) { my ($tn) = $x =~ /^replays_the_(\w+)_corpus$/; $ok = 0 unless $fuzzset{$tn} }
-            my @rest = $l =~ /test\((?!\/\^\(?[\w|]+\)?::)(?!replays_the_)([^)]*)\)/g;
-            $ok = 0 if @rest;
-            next unless $ok;
-            $n++ if $l =~ s/-p betterlite-server(?![-\w])/-p $PKG/g;
-            $n++ if $l =~ s/package\(betterlite-server\)/package($PKG)/g;
+        for my $span (run_spans(\@l)) {
+            my @cmds = split /(&&)/, join "", @l[$span->[0] .. $span->[1]];
+            for my $cmd (@cmds) {
+                next unless $cmd =~ /-p\s+betterlite-server(?![-\w])|package\(betterlite-server\)/;
+                my ($terms) = filter_terms($cmd);
+                my @kinds = term_kinds($terms, \%planned, \%planned_fuzz);
+                next unless grep { $_ eq "M" } @kinds;
+                if (grep { $_ eq "S" } @kinds) {
+                    (my $flat = $cmd) =~ s/\s+/ /g;
+                    push @mixed, $flat;
+                    next;
+                }
+                $n++ if $cmd =~ s/(-p\s+)betterlite-server(?![-\w])/$1$PKG/g;
+                $n++ if $cmd =~ s/package\(betterlite-server\)/package($PKG)/g;
+            }
+            @l[$span->[0] .. $span->[1]] = split /^/, join "", @cmds;
         }
         $t = join "", @l;
+        for my $r (sort keys %planned_fuzz) {
+            next if $fuzzset{$r} || corpus_kind($r, \%planned, {}) ne "M";
+            $n += ($t =~ s{\Q$S\E/fuzz/fuzz_targets/\Q$r\E\.rs}{$C/fuzz/fuzz_targets/$r.rs}g);
+            $n += ($t =~ s{\Q$S\E/fuzz/corpus/\Q$r\E(?![\w])}{$C/fuzz/corpus/$r}g);
+        }
+        if ($t =~ m{\Q$C\E/fuzz/(?:fuzz_targets|corpus)/} && $t !~ m{\Q$S\E/fuzz/(?:fuzz_targets|corpus)/}) {
+            $n += ($t =~ s{\Q$S\E/fuzz/Cargo\.toml}{$C/fuzz/Cargo.toml}g);
+        }
     }
     if ($n && $t !~ m{crates/betterlite-server/(?:src|fuzz|tests)}) { $t =~ s{crates/betterlite-server/Cargo\.toml}{$C/Cargo.toml}g }
-    return ($t, $n);
+    return ($t, $n, \@mixed);
 }
-my (@task_changed, @skipped_running);
+my (@task_changed, @skipped_running, @mixed_checks, @open_tasks);
 for my $b (sort glob ".development/backlog/B*.yaml") {
     my $y = slurp($b);
     my ($id) = $y =~ /^id: (\S+)/m;
@@ -584,8 +684,13 @@ for my $b (sort glob ".development/backlog/B*.yaml") {
     my ($file) = $y =~ /^file: (\S+)/m;
     next unless $id && $st && $st eq "todo" && $file && $file ne "null";
     my $tf = ".development/$file";
-    next unless -f $tf;
-    my (undef, $probe) = rewrite_text(slurp($tf), 1);
+    push @open_tasks, [$id, $tf] if -f $tf;
+}
+add_links(slurp($_->[1])) for @open_tasks;
+for my $task (@open_tasks) {
+    my ($id, $tf) = @$task;
+    my (undef, $probe, $mixed) = rewrite_text(slurp($tf), 1);
+    push @mixed_checks, map { "$id: $_" } @$mixed;
     next unless $probe;
     if ($run{$id}) { push @skipped_running, $id; next }
     my ($t, $n) = rewrite_text(slurp($tf), 1);
@@ -617,6 +722,8 @@ print "fuzz targets moved: " . (@fuzz ? "@fuzz" : "none") . "\n";
 print "alias in betterlite-server: " . ($alias_line || "none") . "\n";
 print "outside packages changed: " . (join(", ", sort keys %changed_pkg) || "none") . "\n";
 print "running flows skipped (their task files still name moved paths): " . (join(" ", @skipped_running) || "none") . "\n";
+print "checks that test moved and staying modules in one command (split them by hand; hold these tasks too):\n";
+print "  $_\n" for @mixed_checks;
 print "running flows: " . join(" ", sort keys %run) . "\n";
 print "task, deviation and lint rule files changed: " . scalar(@task_changed) . "\n";
 print "  $_\n" for @task_changed;

@@ -47,11 +47,11 @@ description: >-
   with a 750-line ceiling.
 scope:
   paths:
-    - crates/betterlite-server/src/sso_settings_routes.rs
-    - crates/betterlite-server/src/sso_settings_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/stored_sso_settings.rs
-    - crates/betterlite-server/fuzz/corpus/stored_sso_settings/**
+    - crates/betterlite-server-management/src/sso_settings_routes.rs
+    - crates/betterlite-server-management/src/sso_settings_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/stored_sso_settings.rs
+    - crates/betterlite-server-management/fuzz/corpus/stored_sso_settings/**
     - crates/betterlite-auth/fuzz/corpus/sso_record/settings-api-*
     - tools/oracle/cases/management/sso-settings/**
     - tools/oracle/fuzz/corpus/http_case/sso-settings-*
@@ -81,10 +81,10 @@ checks:
   commands:
     - id: sso-settings-tests
       why: SSO settings expose secrets on reads or lose the source's replacement and cleanup ordering.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^sso_settings_routes::/) - test(replays_the_stored_sso_settings_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^sso_settings_routes::/) - test(replays_the_stored_sso_settings_corpus)'
     - id: sso-settings-corpora
       why: Stored SSO JSON and reused SSO request records lack route-specific regression inputs.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/stored_sso_settings)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-auth/fuzz/corpus/sso_record/settings-api-*')" && cargo nextest run --locked -p betterlite-server -p betterlite-auth --no-tests=fail -E 'test(replays_the_stored_sso_settings_corpus) | test(replays_the_sso_record_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/stored_sso_settings)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-auth/fuzz/corpus/sso_record/settings-api-*')" && cargo nextest run --locked -p betterlite-server-management -p betterlite-auth --no-tests=fail -E 'test(replays_the_stored_sso_settings_corpus) | test(replays_the_sso_record_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/sso-settings/environment-defaults-and-masked-secret.yaml
   - tools/oracle/cases/management/sso-settings/patch-secret-echo-then-masked-get.yaml

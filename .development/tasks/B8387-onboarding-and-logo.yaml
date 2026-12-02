@@ -2,7 +2,7 @@ id: B8387
 title: Onboarding invitation, logo, image and favicon routes
 description: >-
   Five unauthenticated routes in proxy_server.py serve the admin UI before anyone has logged in: the two invitation
-  onboarding steps and the logo, image and favicon lookups. Build crates/betterlite-server/src/onboarding_routes.rs
+  onboarding steps and the logo, image and favicon lookups. Build crates/betterlite-server-management/src/onboarding_routes.rs
   (declared by the skeleton) with `pub fn routes()` like the sibling route modules; B8671 mounts it outside the auth layers.
   None of them is in the OpenAPI schema. Error enum OnboardingError.
 
@@ -49,8 +49,8 @@ description: >-
   local path, and the /get_image and /get_favicon redirects.
 scope:
   paths:
-    - crates/betterlite-server/src/onboarding_routes.rs
-    - crates/betterlite-server/src/onboarding_routes/**
+    - crates/betterlite-server-management/src/onboarding_routes.rs
+    - crates/betterlite-server-management/src/onboarding_routes/**
     - tools/oracle/helpers/b8387.py
     - tools/oracle/helpers/b8387/**
     - tools/oracle/src/helpers/server/b8387.rs
@@ -76,7 +76,7 @@ checks:
     - id: onboarding-tests
       why: An onboarding check, the claim transaction, the rollback or a logo or favicon fallback is missing or differs from LiteLLM
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^onboarding_routes::/)'
+        cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^onboarding_routes::/)'
 oracle_cases: []
 deviations:
   - what: betterlite bundles no logo or favicon files, so /get_image without a custom or assets-directory logo answers 404 "Default logo not found" and /get_favicon answers LiteLLM's own 404 "Default favicon not found".

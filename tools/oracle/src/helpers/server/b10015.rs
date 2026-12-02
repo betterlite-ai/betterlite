@@ -2,7 +2,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::org_admin_keys::Settings;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::org_admin_keys::{ErrorDetail, check_org_admin_key_generation};
+use betterlite_server_management::org_admin_keys::{ErrorDetail, check_org_admin_key_generation};
 use serde::Deserialize;
 use serde::Serialize;
 

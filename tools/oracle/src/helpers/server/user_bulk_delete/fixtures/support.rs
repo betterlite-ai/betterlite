@@ -4,7 +4,7 @@ use std::fmt::Display;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::user_contracts::bulk_delete::UserDeleteResult;
+use betterlite_server_management::user_contracts::bulk_delete::UserDeleteResult;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]

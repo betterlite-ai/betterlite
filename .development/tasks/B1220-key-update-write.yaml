@@ -73,11 +73,11 @@ description: >-
   exclusions apply; production SQL counts. Do not duplicate dependency implementations.
 scope:
   paths:
-    - crates/betterlite-server/src/key_update_write.rs
-    - crates/betterlite-server/src/key_update_write/**
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/key_update_write/fixtures.rs
-    - crates/betterlite-server/src/key_update_write/fixtures/**
+    - crates/betterlite-server-management/src/key_update_write.rs
+    - crates/betterlite-server-management/src/key_update_write/**
+    - crates/betterlite-server-management/Cargo.toml
+    - crates/betterlite-server-management/src/key_update_write/fixtures.rs
+    - crates/betterlite-server-management/src/key_update_write/fixtures/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2698-L2911
@@ -103,12 +103,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_update_write::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_update_write::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_update_write::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_update_write::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/key_update_write::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/key_update_write::tests::postgres_failure_effects$/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

@@ -34,8 +34,8 @@ description: >-
   B1100 registers routes/model_group_read.rs as a stub, so fill only crates/betterlite-server/src/routes/model_group_read.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/model_group_read.rs
-    - crates/betterlite-server/src/model_group_read/**
+    - crates/betterlite-server-management/src/model_group_read.rs
+    - crates/betterlite-server-management/src/model_group_read/**
     - crates/betterlite-server/src/routes/model_group_read.rs
     - crates/betterlite-server/src/routes/model_group_read/**
     - crates/betterlite-server/Cargo.toml
@@ -62,7 +62,7 @@ checks:
   commands:
     - id: behavior-tests
       why: Read projection, query ordering or error-mapping tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E
         'test(/^model_group_read::tests::/) - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/model-group-read/list-sorted-and-empty.yaml

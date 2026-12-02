@@ -40,11 +40,11 @@ description: >-
   handlers/validation, 200 tests and 200 HTTP/fuzz fixtures within 675 changed lines.
 scope:
   paths:
-    - crates/betterlite-server/src/signup_defaults_routes.rs
-    - crates/betterlite-server/src/signup_defaults_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/signup_defaults.rs
-    - crates/betterlite-server/fuzz/corpus/signup_defaults/**
+    - crates/betterlite-server-management/src/signup_defaults_routes.rs
+    - crates/betterlite-server-management/src/signup_defaults_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/signup_defaults.rs
+    - crates/betterlite-server-management/fuzz/corpus/signup_defaults/**
     - tools/oracle/cases/management/signup-defaults/**
     - tools/oracle/fuzz/corpus/http_case/signup-defaults-*
     - tools/oracle/helpers/b1657.py
@@ -75,10 +75,10 @@ checks:
   commands:
     - id: signup-defaults-tests
       why: Invalid default references are persisted or earlier member-budget effects are incorrectly rolled back.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^signup_defaults_routes::/) - test(replays_the_signup_defaults_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^signup_defaults_routes::/) - test(replays_the_signup_defaults_corpus)'
     - id: signup-defaults-corpus
       why: Signup defaults lack parser regressions for heterogeneous teams and invalid monetary values.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/signup_defaults)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_signup_defaults_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/signup_defaults)" && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_signup_defaults_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/signup-defaults/get-user-and-team-default-schemas.yaml
   - tools/oracle/cases/management/signup-defaults/duplicate-team-ids-before-database-read.yaml
