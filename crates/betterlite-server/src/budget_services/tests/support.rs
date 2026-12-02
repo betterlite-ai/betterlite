@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_limiter::clock::{BudgetClock, SystemClock as UptimeClock};
 use betterlite_auth::model_budget_values::amount_text::amount_from_text;
+use betterlite_auth::model_budget_values::budget_scope::BudgetScope;
 use betterlite_auth::model_budget_values::candidates::BedrockCatalog;
+use betterlite_auth::model_budget_values::spend_keys::model_budget_spend_cache_key;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_auth::spend_reseed::locks::LockRegistry;
@@ -79,6 +81,7 @@ pub(super) fn limiter_parts() -> LimiterParts {
         clock: Box::new(FixedClock),
         spend_clock: Arc::new(|| 1_700_000_000.0_f64),
         budget_exceeded_status: 422,
+        tasks: TaskTracker::new(),
     }
 }
 
@@ -220,6 +223,31 @@ pub(super) fn event(
     })
 }
 
+pub(super) fn batch_event(
+    metadata: IndexMap<String, Json>,
+    batch_id: &str,
+    response: Option<Json>,
+) -> Arc<LoggerEvent> {
+    let mut logged = payload(Some(MODEL), "1", None);
+    logged.id = batch_id.to_owned();
+    logged.call_type = "aretrieve_batch".to_owned();
+    logged.response = response;
+    Arc::new(LoggerEvent {
+        payload: Arc::new(logged),
+        dynamic_params: Arc::new(Json::Object(IndexMap::new())),
+        litellm_metadata: Arc::new(metadata),
+        stream: false,
+        guardrail_snapshot: None,
+    })
+}
+
+pub(super) fn logged_response(id: &str) -> Json {
+    Json::Object(IndexMap::from([(
+        "id".to_owned(),
+        Json::Text(id.to_owned()),
+    )]))
+}
+
 fn payload(
     model_group: Option<&str>,
     response_cost: &str,
@@ -326,8 +354,13 @@ pub(super) async fn counter(cache: &DualCache<LocalMemoryOps>, key: &str) -> Opt
     let stored = cache.async_get_cache(key, true).await?;
     match stored {
         Json::Number(number) => amount_from_text(&number.to_string()),
-        Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
+        Json::Text(text) => amount_from_text(text.trim()),
+        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
     }
+}
+
+pub(super) fn key_spend_key(model: &str) -> String {
+    model_budget_spend_cache_key(BudgetScope::Key, KEY_TOKEN, model, "1d")
 }
 
 pub(super) struct FakeRows;

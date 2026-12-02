@@ -18,6 +18,7 @@ use betterlite_auth::model_budget_values::candidates::BedrockCatalog;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::spend_reseed::reseed::SpendCounterReseed;
 use betterlite_auth::spend_reseed::rows::SpendCounterRows;
+use betterlite_auth::spend_writes::SpendCounterWrites;
 use betterlite_auth::spend_writes::batch::CounterBatch;
 use betterlite_auth::spend_writes::error::SpendWriteError;
 use betterlite_auth::spend_writes::source::SourceSpendCache;
@@ -33,6 +34,7 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_router::routing_value_store::Clock;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser;
 use indexmap::IndexMap;
+use tokio_util::task::TaskTracker;
 
 use self::cache::BudgetCache;
 use self::error::BudgetServicesError;
@@ -52,6 +54,7 @@ pub struct LimiterParts {
     pub clock: Box<dyn BudgetClock>,
     pub spend_clock: Clock,
     pub budget_exceeded_status: u16,
+    pub tasks: TaskTracker,
 }
 
 pub struct SettlementParts<Rows: SpendCounterRows> {
@@ -98,7 +101,11 @@ impl BudgetServices {
         Rows: SpendCounterRows + DbSpendCounterRows + 'static,
     {
         let limiter = Arc::new(ModelBudgetLimiter {
-            cache: BudgetCache::new(Arc::clone(&spend_counter_cache), parts.spend_clock),
+            cache: BudgetCache::new(
+                Arc::clone(&spend_counter_cache),
+                parts.spend_clock,
+                parts.tasks,
+            ),
             durations: parts.durations,
             catalog: parts.catalog,
             clock: parts.clock,
@@ -110,7 +117,10 @@ impl BudgetServices {
         let team_limiter: Arc<dyn TeamModelBudgetLimiter> = Arc::clone(&ports);
         let end_user_limiter: Arc<dyn EndUserModelBudgetLimiter> = Arc::clone(&ports);
         let callback: Arc<dyn CallbackLogger> = ports;
-        let settled = settlement_ports(spend_counter_cache, settlement, reservations_enabled)?;
+        let settled = match settlement {
+            Some(parts) => engine_ports(spend_counter_cache, parts),
+            None => no_settlement(reservations_enabled)?,
+        };
         Ok(Self {
             key_limiter,
             user_limiter,
@@ -186,41 +196,40 @@ impl BudgetServices {
     }
 }
 
-fn settlement_ports<Memory, Rows>(
+fn no_settlement(reservations_enabled: bool) -> Result<SettlementPorts, BudgetServicesError> {
+    if reservations_enabled {
+        return Err(BudgetServicesError::MissingSettlementBackend);
+    }
+    Ok(SettlementPorts {
+        settlement: Arc::new(NoSettlement),
+        releaser: Arc::new(NoSettlement),
+        spend: None,
+    })
+}
+
+fn engine_ports<Memory, Rows>(
     spend_counter_cache: Arc<DualCache<Memory>>,
-    settlement: Option<SettlementParts<Rows>>,
-    reservations_enabled: bool,
-) -> Result<SettlementPorts, BudgetServicesError>
+    parts: SettlementParts<Rows>,
+) -> SettlementPorts
 where
     Memory: MemoryCacheOps + 'static,
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
-    let Some(parts) = settlement else {
-        if reservations_enabled {
-            return Err(BudgetServicesError::MissingSettlementBackend);
-        }
-        return Ok(SettlementPorts {
-            settlement: Arc::new(NoSettlement),
-            releaser: Arc::new(NoSettlement),
-            spend: None,
-        });
+    let engine = Arc::new(SpendCounterEngine {
+        writes: Arc::new(SpendCounterWrites {
+            layers: spend_counter_cache,
+            batch: parts.batch,
+            reseed: parts.reseed,
+            sources: parts.sources,
+        }),
+    });
+    let spend = SpendCounters {
+        reader: Arc::clone(&engine),
+        writer: Arc::clone(&engine),
     };
-    let engine = Arc::new(SpendCounterEngine::new(spend_counter_cache, parts));
-    let reader: Arc<dyn JobSpendReader> = Arc::clone(&engine);
-    let writer: Arc<dyn SpendCounter<Error = SpendWriteError>> = Arc::clone(&engine);
-    let spend = SpendCounters { reader, writer };
-    if !reservations_enabled {
-        return Ok(SettlementPorts {
-            settlement: Arc::new(NoSettlement),
-            releaser: Arc::new(NoSettlement),
-            spend: Some(spend),
-        });
-    }
-    let settlement_port: Arc<dyn ReservationSettlement> = Arc::clone(&engine);
-    let releaser_port: Arc<BudgetReleaser> = Arc::clone(&engine);
-    Ok(SettlementPorts {
-        settlement: settlement_port,
-        releaser: releaser_port,
+    SettlementPorts {
+        settlement: Arc::clone(&engine),
+        releaser: Arc::clone(&engine),
         spend: Some(spend),
-    })
+    }
 }

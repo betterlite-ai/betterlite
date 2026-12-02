@@ -37,10 +37,15 @@ pub(crate) struct BudgetCache<Memory: MemoryCacheOps + 'static> {
 }
 
 impl<Memory: MemoryCacheOps + 'static> BudgetCache<Memory> {
-    pub(crate) fn new(dual: Arc<DualCache<Memory>>, spend_clock: Clock) -> Self {
+    pub(crate) fn new(
+        dual: Arc<DualCache<Memory>>,
+        spend_clock: Clock,
+        tasks: TaskTracker,
+    ) -> Self {
         let windows = BudgetIncrement {
             cache: Arc::new(SpendWindows {
                 dual: Arc::clone(&dual),
+                lock: AsyncMutex::new(()),
             }),
             clock: spend_clock,
             queue: Arc::new(Mutex::new(IncrementQueue::default())),
@@ -49,7 +54,7 @@ impl<Memory: MemoryCacheOps + 'static> BudgetCache<Memory> {
         Self {
             dual,
             windows,
-            tasks: TaskTracker::new(),
+            tasks,
         }
     }
 }

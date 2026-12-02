@@ -11,7 +11,7 @@ use crate::health_shared::cached::json_from_cached;
 // serde writes a float under arbitrary_precision as this one-entry object, and the Redis decoder hands it back that way
 const NUMBER_KEY: &str = "$serde_json::private::Number";
 
-// the in-memory tier keeps a spend as a number, and anything else reads as the TypeError float() would raise
+// the in-memory tier keeps a spend as a number or as exact decimal text, and a list or object reads as the TypeError float() would raise
 pub(crate) fn spend_from_json(value: &Json) -> Option<CachedSpend> {
     match value {
         Json::Null => None,

@@ -27,11 +27,9 @@ use betterlite_auth::spend_writes::increment::increment_spend_counter;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::spend_rows::rows::SpendCounterRows as DbSpendCounterRows;
-use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser;
 use rust_decimal::Decimal;
 
-use super::SettlementParts;
 use super::cache::redis_tier;
 use crate::shadow_eval_job_loading::attempt::{SpendCounter, SpendFuture};
 use crate::shadow_evaluation::pipeline::{JobSpendFuture, JobSpendReader};
@@ -46,37 +44,40 @@ where
     pub(crate) writes: Arc<SpendCounterWrites<DualCache<Memory>, Rows>>,
 }
 
-impl<Memory, Rows> SpendCounterEngine<Memory, Rows>
-where
-    Memory: MemoryCacheOps + 'static,
-    Rows: SpendCounterRows + DbSpendCounterRows + 'static,
-{
-    pub(crate) fn new(cache: Arc<DualCache<Memory>>, parts: SettlementParts<Rows>) -> Self {
-        Self {
-            writes: Arc::new(SpendCounterWrites {
-                layers: cache,
-                batch: parts.batch,
-                reseed: parts.reseed,
-                sources: parts.sources,
-            }),
-        }
-    }
+// the release port's calls, so each one runs over its own fresh scope and backend
+enum SettlementCall {
+    Release,
+    Invalidate,
+    Unbound,
 }
 
-// the request's batch scope is fresh per call, so one settlement never reads another's in-flight values
-fn backend<'engine, Memory, Rows>(
-    engine: &'engine SpendCounterEngine<Memory, Rows>,
-    scope: &'engine SpendCounterScope,
-    redis: &'engine Option<Arc<RedisCache>>,
-) -> SpendCounterBackend<'engine, DualCache<Memory>, Rows>
+async fn settle<Memory, Rows>(
+    engine: &SpendCounterEngine<Memory, Rows>,
+    reservation: &ReservationHandle,
+    call: SettlementCall,
+) -> Result<(), SettlementError>
 where
     Memory: MemoryCacheOps + 'static,
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
-    SpendCounterBackend {
+    let scope = SpendCounterScope::default();
+    let redis = redis_tier(engine.writes.layers.as_ref());
+    let counters = SpendCounterBackend {
         writes: engine.writes.as_ref(),
-        scope,
+        scope: &scope,
         redis: redis.as_ref(),
+    };
+    match call {
+        SettlementCall::Release => release_budget_reservation(&counters, reservation).await,
+        SettlementCall::Invalidate => {
+            invalidate_reservation_keys(&counters, reservation).await;
+            Ok(())
+        }
+        SettlementCall::Unbound => {
+            // release_unbound_budget_reservation decides itself whether a logging callback owns the reservation
+            release_unbound_reservation(&counters, reservation).await;
+            Ok(())
+        }
     }
 }
 
@@ -95,7 +96,11 @@ where
     ) -> Result<(), SettlementError> {
         let scope = SpendCounterScope::default();
         let redis = redis_tier(self.writes.layers.as_ref());
-        let counters = backend(self, &scope, &redis);
+        let counters = SpendCounterBackend {
+            writes: self.writes.as_ref(),
+            scope: &scope,
+            redis: redis.as_ref(),
+        };
         // a Defer reconcile hands its pending increments to the request coordinator B1719, and this port carries no channel for them
         let _pending =
             reconcile_budget_reservation(&counters, reservation, actual_cost, finality, mode)
@@ -104,18 +109,11 @@ where
     }
 
     async fn release(&self, reservation: &ReservationHandle) -> Result<(), SettlementError> {
-        let scope = SpendCounterScope::default();
-        let redis = redis_tier(self.writes.layers.as_ref());
-        let counters = backend(self, &scope, &redis);
-        release_budget_reservation(&counters, reservation).await
+        settle(self, reservation, SettlementCall::Release).await
     }
 
     async fn invalidate(&self, reservation: &ReservationHandle) -> Result<(), SettlementError> {
-        let scope = SpendCounterScope::default();
-        let redis = redis_tier(self.writes.layers.as_ref());
-        let counters = backend(self, &scope, &redis);
-        invalidate_reservation_keys(&counters, reservation).await;
-        Ok(())
+        settle(self, reservation, SettlementCall::Invalidate).await
     }
 }
 
@@ -129,11 +127,8 @@ where
     type Error = Infallible;
 
     async fn release(&self, reservation: &ReservationHandle) -> Result<(), Infallible> {
-        let scope = SpendCounterScope::default();
-        let redis = redis_tier(self.writes.layers.as_ref());
-        let counters = backend(self, &scope, &redis);
-        // release_unbound_budget_reservation decides itself whether a logging callback owns the reservation
-        release_unbound_reservation(&counters, reservation).await;
+        // release_unbound_budget_reservation cannot fail, so the result settles the port's Infallible answer
+        let _settled = settle(self, reservation, SettlementCall::Unbound).await;
         Ok(())
     }
 }
@@ -216,7 +211,7 @@ fn spend_read_error(error: CurrentSpendError<ReseedCacheError>) -> SpendReadErro
     }
 }
 
-// reservations disabled: the ports settle nothing, and the spend counters the engine still owns stay available
+// no settlement backend was supplied, so the ports settle nothing and no spend counters exist
 pub(crate) struct NoSettlement;
 
 #[async_trait]

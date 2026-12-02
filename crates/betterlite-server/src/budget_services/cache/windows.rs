@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_cache::backend::BackendError;
+use betterlite_auth::model_budget_values::amount_text::amount_from_text;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache};
 use betterlite_models::decisions::Json;
@@ -11,14 +11,16 @@ use betterlite_router::budget_increment::queue::QueuedIncrement;
 use betterlite_router::budget_increment::redis_cache_window::RedisCacheWindow;
 use betterlite_router::budget_increment::window::{WindowCache, WindowRedis as _};
 use rust_decimal::Decimal;
-use rust_decimal::prelude::{FromPrimitive as _, ToPrimitive as _};
 use serde_json::Number;
+use tokio::sync::Mutex;
 
 use super::redis_tier;
 
 // B3016's window arithmetic over the one spend_counter_cache, so a model budget window shares its keys with B3006 and B3015
 pub(crate) struct SpendWindows<Memory: MemoryCacheOps> {
     pub(crate) dual: Arc<DualCache<Memory>>,
+    // the read and the write of one increment share this lock, so a concurrent charge cannot lose one
+    pub(crate) lock: Mutex<()>,
 }
 
 #[async_trait]
@@ -56,8 +58,8 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
     }
 
     async fn reset_spend(&self, key: &str, cost: Decimal, ttl: Duration) -> WindowResult<()> {
-        let number = spend_number(key, cost)?;
-        self.store_number(key, number, ttl).await;
+        let _write = self.lock.lock().await;
+        self.store_spend(key, cost, window_options(ttl)).await;
         Ok(())
     }
 
@@ -67,15 +69,34 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         cost: Decimal,
         ttl: Duration,
     ) -> WindowResult<Decimal> {
-        let amount = spend_amount(key, cost)?;
-        let counted = self
-            .dual
-            .in_memory_cache
-            .increment_cache(key, amount, Some(ttl.as_secs_f64()))
-            .map_err(|source| window_error(key, source))?;
-        Decimal::from_f64(counted).ok_or_else(|| IncrementError::SpendOverflow {
-            key: key.to_owned(),
-        })
+        let _write = self.lock.lock().await;
+        let current = match self.dual.async_get_cache(key, true).await {
+            None | Some(Json::Null) => Decimal::ZERO,
+            Some(Json::Number(number)) => {
+                amount_from_text(&number.to_string()).ok_or_else(|| {
+                    IncrementError::InvalidCacheValue {
+                        key: key.to_owned(),
+                    }
+                })?
+            }
+            Some(Json::Text(text)) => {
+                amount_from_text(text.trim()).ok_or_else(|| IncrementError::InvalidCacheValue {
+                    key: key.to_owned(),
+                })?
+            }
+            Some(Json::Bool(_) | Json::List(_) | Json::Object(_)) => {
+                return Err(IncrementError::InvalidCacheValue {
+                    key: key.to_owned(),
+                });
+            }
+        };
+        let next = current
+            .checked_add(cost)
+            .ok_or_else(|| IncrementError::SpendOverflow {
+                key: key.to_owned(),
+            })?;
+        self.store_spend(key, next, memory_options(ttl)).await;
+        Ok(next)
     }
 
     async fn write_increments(&self, operations: &[QueuedIncrement]) -> bool {
@@ -89,6 +110,12 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
 }
 
 impl<Memory: MemoryCacheOps> SpendWindows<Memory> {
+    // Decimal's Display is an exact JSON number, so the text tier holds the spend without a float round trip
+    async fn store_spend(&self, key: &str, cost: Decimal, options: CacheOptions) {
+        let value = Json::Text(cost.to_string());
+        self.dual.async_set_cache(key, &value, options).await;
+    }
+
     async fn store_number(&self, key: &str, number: Number, ttl: Duration) {
         self.dual
             .async_set_cache(key, &Json::Number(number), window_options(ttl))
@@ -96,16 +123,12 @@ impl<Memory: MemoryCacheOps> SpendWindows<Memory> {
     }
 }
 
-fn spend_amount(key: &str, cost: Decimal) -> WindowResult<f64> {
-    cost.to_f64().ok_or_else(|| IncrementError::SpendOverflow {
-        key: key.to_owned(),
-    })
-}
-
-fn spend_number(key: &str, cost: Decimal) -> WindowResult<Number> {
-    Number::from_f64(spend_amount(key, cost)?).ok_or_else(|| IncrementError::SpendOverflow {
-        key: key.to_owned(),
-    })
+fn memory_options(ttl: Duration) -> CacheOptions {
+    CacheOptions {
+        ttl: Some(ttl.as_secs_f64()),
+        local_only: true,
+        refresh_ttl: false,
+    }
 }
 
 fn window_options(ttl: Duration) -> CacheOptions {
@@ -113,20 +136,5 @@ fn window_options(ttl: Duration) -> CacheOptions {
         ttl: Some(ttl.as_secs_f64()),
         local_only: false,
         refresh_ttl: false,
-    }
-}
-
-fn window_error(key: &str, source: BackendError) -> IncrementError {
-    match source {
-        BackendError::Cache { source } => IncrementError::Cache { source },
-        BackendError::IncrementOutOfRange { .. } => IncrementError::SpendOverflow {
-            key: key.to_owned(),
-        },
-        BackendError::Unsupported(_)
-        | BackendError::NotNumeric { .. }
-        | BackendError::InvalidDefaultDuration { .. }
-        | BackendError::InvalidDefaultSeconds { .. } => IncrementError::InvalidCacheValue {
-            key: key.to_owned(),
-        },
     }
 }

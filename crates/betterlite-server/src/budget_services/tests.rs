@@ -28,12 +28,13 @@ use betterlite_router::budget_increment::window::WindowCache as _;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
 use rust_decimal::Decimal;
 use serde_json::Number;
+use tokio::sync::Mutex;
 
 use self::support::{
     CAP_THREE, CAP_TWO, END_USER_ID, FALLBACK_CAPS, FALLBACK_MODEL, FakeRows, KEY_TOKEN, MODEL,
-    OTHER_MODEL, TEAM_ID, USER_ID, ZERO_CAP, budget_map, budget_metadata, cache, capped_auth,
-    counter, disabled_services, event, fallback_auth, limiter_parts, seed_spend, services,
-    zero_auth,
+    OTHER_MODEL, TEAM_ID, USER_ID, ZERO_CAP, batch_event, budget_map, budget_metadata, cache,
+    capped_auth, counter, disabled_services, event, fallback_auth, key_spend_key, limiter_parts,
+    logged_response, seed_spend, services, zero_auth,
 };
 use super::BudgetServices;
 use super::cache::values::{spend_from_cached_value, spend_from_json};
@@ -239,6 +240,55 @@ async fn the_fallback_port_reads_the_chain_off_the_key() {
 }
 
 #[tokio::test]
+async fn a_redacted_batch_retrieval_charges_the_batch_once() {
+    let cache = cache();
+    let services = services(&cache, true);
+    let metadata = budget_metadata(Some(CAP_TWO), None, None, None);
+    let redacted = batch_event(
+        metadata.clone(),
+        "batch-1",
+        Some(logged_response("chatcmpl-redacted-a")),
+    );
+    let redacted_again = batch_event(
+        metadata.clone(),
+        "batch-1",
+        Some(logged_response("chatcmpl-redacted-b")),
+    );
+    let excluded = batch_event(metadata, "batch-1", None);
+    let callback = services.callback();
+    callback.async_log_success_event(redacted).await.unwrap();
+    callback
+        .async_log_success_event(redacted_again)
+        .await
+        .unwrap();
+    callback.async_log_success_event(excluded).await.unwrap();
+    assert_eq!(
+        counter(&cache, &key_spend_key(MODEL)).await,
+        Some(Decimal::ONE)
+    );
+}
+
+#[tokio::test]
+async fn the_spend_increment_keeps_the_decimal_exact() {
+    let cache = cache();
+    let services = services(&cache, true);
+    let metadata = budget_metadata(Some(CAP_TWO), None, None, None);
+    let callback = services.callback();
+    callback
+        .async_log_success_event(event(metadata.clone(), Some(MODEL), "0.1", None))
+        .await
+        .unwrap();
+    callback
+        .async_log_success_event(event(metadata, Some(MODEL), "0.2", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        counter(&cache, &key_spend_key(MODEL)).await,
+        Some(Decimal::new(3, 1))
+    );
+}
+
+#[tokio::test]
 async fn reservations_enabled_need_a_settlement_backend() {
     let cache = cache();
     let error = match BudgetServices::new::<_, FakeRows>(cache, None, limiter_parts(), true) {
@@ -284,14 +334,29 @@ async fn disabled_reservations_without_a_backend_settle_nothing() {
 }
 
 #[tokio::test]
-async fn disabled_reservations_with_a_backend_keep_the_spend_counters() {
+async fn disabled_reservations_with_a_backend_still_settle_supplied_ones() {
     let cache = cache();
     let services = services(&cache, false);
     assert!(services.spend_counters().is_some());
-    let handle = reserved(COUNTER, 5);
+    let released = reserved(COUNTER, 5);
     seed_spend(&cache, COUNTER, 5.0_f64);
-    services.settlement().release(&handle).await.unwrap();
-    assert_eq!(counter(&cache, COUNTER).await, Some(Decimal::from(5_i32)));
+    services.settlement().release(&released).await.unwrap();
+    assert_eq!(counter(&cache, COUNTER).await, Some(Decimal::ZERO));
+    assert!(released.0.lock().unwrap().finalized);
+
+    let reconciled = reserved(COUNTER, 5);
+    services
+        .settlement()
+        .reconcile(
+            &reconciled,
+            Decimal::from(2_i32),
+            ReservationFinality::Finalize,
+            AdjustmentMode::Apply,
+        )
+        .await
+        .unwrap();
+    assert_eq!(counter(&cache, COUNTER).await, Some(Decimal::from(2_i32)));
+    assert!(reconciled.0.lock().unwrap().finalized);
 }
 
 #[tokio::test]
@@ -432,14 +497,17 @@ fn cached_values_map_to_the_spend_shapes_the_limiter_reads() {
 
 #[tokio::test]
 async fn the_window_start_and_the_reset_spend_reach_the_shared_cache() {
-    let windows = SpendWindows { dual: cache() };
+    let windows = SpendWindows {
+        dual: cache(),
+        lock: Mutex::new(()),
+    };
     let ttl = Duration::from_secs(60);
     windows
         .write_start_time("window_start", 1_700_000_000.0_f64, ttl)
         .await
         .unwrap();
     windows
-        .reset_spend("window_spend", Decimal::from(2_i32), ttl)
+        .reset_spend("window_spend", Decimal::new(25, 1), ttl)
         .await
         .unwrap();
     assert_eq!(
@@ -447,15 +515,18 @@ async fn the_window_start_and_the_reset_spend_reach_the_shared_cache() {
         Some(1_700_000_000.0_f64)
     );
     assert_eq!(
-        windows.read_start_time("window_spend").await.unwrap(),
-        Some(2.0_f64)
+        windows.dual.async_get_cache("window_spend", true).await,
+        Some(Json::Text("2.5".to_owned()))
     );
 }
 
 #[tokio::test]
 async fn queued_increments_flush_without_redis() {
     let cache = cache();
-    let windows = SpendWindows { dual: cache };
+    let windows = SpendWindows {
+        dual: cache,
+        lock: Mutex::new(()),
+    };
     let operations = [QueuedIncrement {
         key: COUNTER.to_owned(),
         increment_value: Decimal::ONE,

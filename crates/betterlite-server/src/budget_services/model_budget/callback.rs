@@ -57,7 +57,8 @@ impl<C: ModelBudgetCache + 'static> CallbackLogger for ModelBudgetPorts<C> {
                 end_user_id: payload.metadata.user_api_key_end_user_id.as_deref(),
             },
             call_type: Some(payload.call_type.as_str()),
-            batch_id: response_id(payload.response.as_ref()),
+            // LiteLLM reads the id off the original response object, which message redaction never rewrites
+            batch_id: Some(payload.id.as_str()).filter(|id| !id.is_empty()),
         };
         log_success_event(self.limiter.as_ref(), Some(&success))
             .await
@@ -84,15 +85,4 @@ fn budget_map(value: Option<&Json>) -> Option<BTreeMap<String, JsonData>> {
     };
     let text = serde_json::to_string(stored).ok()?;
     serde_json::from_str(&text).ok()
-}
-
-// response_obj.get("id") for the batch dedup marker, only when the response really carries a string id
-fn response_id(response: Option<&Json>) -> Option<&str> {
-    let Json::Object(fields) = response? else {
-        return None;
-    };
-    match fields.get("id")? {
-        Json::Text(id) => Some(id.as_str()),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-    }
 }
