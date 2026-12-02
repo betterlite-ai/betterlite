@@ -22,6 +22,9 @@ model_list:
   - model_name: azure-chat
     litellm_params:
       model: azure/gpt
+  - model_name: plain
+    litellm_params:
+      model: gpt-4o
 "#;
 
 fn configured() -> ConfigCatalog {
@@ -92,21 +95,60 @@ fn model_names_list_every_configured_deployment() {
     let catalog = configured();
     assert_eq!(
         catalog.model_names(None).unwrap(),
-        vec![String::from("chat"), String::from("azure-chat")]
+        vec![
+            String::from("chat"),
+            String::from("azure-chat"),
+            String::from("plain")
+        ]
     );
+}
+
+// LiteLLM restores the provider from the model prefix and a bare model name defaults to openai
+#[test]
+fn a_bare_model_name_defaults_to_openai() {
+    let catalog = configured();
+    let credentials = catalog
+        .credentials_with_provider("plain", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        credentials.get("custom_llm_provider"),
+        Some(&Json::Text(String::from("openai")))
+    );
+}
+
+// the configured api_key stays a SecretString in the catalog and reaches only the outbound credentials
+#[test]
+fn configured_api_keys_stay_out_of_the_catalog() {
+    let catalog = configured();
+    assert_eq!(
+        catalog.catalog.models[0].litellm_params.get("api_key"),
+        None
+    );
+    assert_eq!(catalog.catalog.models[0].model_info.get("api_key"), None);
+    assert!(catalog.secrets[0].is_some());
+    let exposed = catalog.deployments().unwrap();
+    assert_eq!(exposed[0].model_info.get("api_key"), None);
 }
 
 #[test]
 fn deployments_carry_their_model_info() {
     let catalog = configured();
     let deployments = catalog.deployments().unwrap();
-    assert_eq!(deployments.len(), 2);
+    assert_eq!(deployments.len(), 3);
     assert_eq!(deployments[0].model_name, "chat");
     assert_eq!(
         deployments[0].model_info.get("id"),
         Some(&Json::Text(String::from("dep-1")))
     );
-    assert_eq!(deployments[1].model_info.get("id"), None);
+    assert!(matches!(
+        deployments[1].model_info.get("id"),
+        Some(Json::Text(_))
+    ));
+    assert_eq!(
+        deployments[0].model_info.get("__betterlite_config_entry"),
+        None
+    );
 }
 
 #[test]
@@ -133,9 +175,13 @@ async fn a_restricted_key_cannot_call_another_model() {
         principal: &context.principal,
         router: None,
     };
-    ConfigGrants.authorize(&request).await.unwrap_err();
+    let grants = ConfigGrants {
+        max_recurse_depth: 100,
+    };
+    grants.authorize(&request).await.unwrap_err();
 }
 
+// the production recursion limit, not zero, lets the resolved check reach the key's permissions
 #[tokio::test]
 async fn an_unrestricted_key_can_call_the_model() {
     let context = support::context("{}");
@@ -145,5 +191,41 @@ async fn an_unrestricted_key_can_call_the_model() {
         principal: &context.principal,
         router: None,
     };
-    ConfigGrants.authorize(&request).await.unwrap();
+    let grants = ConfigGrants {
+        max_recurse_depth: 100,
+    };
+    grants.authorize(&request).await.unwrap();
+}
+
+// a stale index is the router's own internal server error, not a missing model
+#[test]
+fn a_stale_catalog_row_is_a_500() {
+    let mut catalog = configured();
+    catalog.catalog.models.clear();
+    let error = catalog
+        .credentials_with_provider("dep-1", None)
+        .unwrap_err();
+    assert_eq!(error.code, "500");
+    assert_eq!(error.error_type, "internal_server_error");
+}
+
+// the grant reads the configured limit: a zero limit stops before the key's permissions are examined
+#[tokio::test]
+async fn a_zero_recursion_limit_rejects_the_model() {
+    let context = support::context("{}");
+    let request: GrantRequest<'_, ConfigCatalog> = GrantRequest {
+        model: "chat",
+        llm_model_list: None,
+        principal: &context.principal,
+        router: None,
+    };
+    let grants = ConfigGrants {
+        max_recurse_depth: 0,
+    };
+    let error = grants.authorize(&request).await.unwrap_err();
+    assert!(
+        error.message.contains("max fallback depth"),
+        "{}",
+        error.message
+    );
 }

@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_routing_ids::RoutingIdType;
 use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
@@ -8,6 +10,8 @@ use betterlite_models::decisions::Json;
 
 use super::super::ports::{OpenFailure, OpenedContent};
 use super::support::{self, Fixture};
+use crate::auth::entity_model_access::EntityModelRule;
+use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::pre_call::route_type::RouteType;
 
 fn buffered() -> Result<OpenedContent, OpenFailure> {
@@ -272,6 +276,49 @@ async fn content_encoded_model_overrides_hints() {
     assert!(call.trusted);
     assert_eq!(fixture.grants.asked(), ["gpt-4o"]);
     assert!(logs.text().contains("Using streaming file content helper"));
+}
+
+// the rule the auth stage resolved for a caller, with the key grant the route must enforce
+fn rule_with_key(fields: &str) -> Arc<EntityModelRule> {
+    let context = support::context(fields);
+    Arc::new(EntityModelRule {
+        key: context.principal.source_key.0,
+        user: None,
+        org: None,
+        model: RequestedModels::One(String::from("hinted")),
+        view: None,
+        provider: None,
+        global_model_aliases: BTreeMap::new(),
+        teams: None,
+        projects: None,
+        member_checks: Arc::new(TeamBudgetRule::default()),
+        now: || 0.0_f64,
+    })
+}
+
+// the rule's resolved key check gates the model the file id encodes, not only the hinted model
+#[tokio::test]
+async fn an_encoded_model_above_the_rule_is_denied() {
+    let fixture = support::fixture(
+        catalog(),
+        support::Grants::default(),
+        false,
+        None,
+        Vec::new(),
+    );
+    let encoded = encode_file_id_with_model("file-5", "gpt-4o", RoutingIdType::File);
+    let mut request = support::get(&format!("/v1/files/{encoded}/content"));
+    request
+        .extensions_mut()
+        .insert(rule_with_key(r#"{"models":["other"]}"#));
+    let response = support::send(&fixture, request).await;
+    let (status, _, body) = support::read(response).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let error = support::error_body(&body);
+    assert_eq!(error["error"]["param"], "model");
+    assert_eq!(error["error"]["code"], "403");
+    assert!(support::locked(fixture.opener.calls()).is_empty());
+    assert!(fixture.grants.asked().is_empty());
 }
 
 #[tokio::test]

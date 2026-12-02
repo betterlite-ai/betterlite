@@ -5,15 +5,16 @@ use betterlite_core::api::file_content_route::{
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{ModelGrant, RoutingOutcome};
 use betterlite_core::api::model_credentials::{TrustedCredentials, prepare_data_with_credentials};
-use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
-use betterlite_models::decisions::Json;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
+use super::super::open::text;
 use super::super::ports::{ContentHooks, OpenCall, OpenFailure, OpenedContent};
 use super::super::reply::{buffered_response, envelope_response};
-use super::super::state::{Caller, FileContentState};
+use super::super::state::FileContentState;
 use super::Chosen;
 use super::stream;
+use crate::api::vector_file_resolution::Caller;
 
 const EXCEPTION_TEMPLATE: &str =
     "litellm.proxy.proxy_server.retrieve_file_content(): Exception occured - ";
@@ -57,17 +58,15 @@ fn routed_call(
     outcome: &RoutingOutcome,
 ) -> Result<(String, String, Option<TrustedCredentials>), ErrorEnvelope> {
     let Some(credentials) = outcome.credentials.as_ref() else {
-        return Err(ErrorEnvelope::new(
+        return Err(ErrorEnvelope::openai(
             500,
             String::from("the model credentials are missing"),
-            openai_error_type_for(500).to_owned(),
         ));
     };
     let Some(credentials_provider) = text(credentials, "custom_llm_provider") else {
-        return Err(ErrorEnvelope::new(
+        return Err(ErrorEnvelope::openai(
             500,
             String::from("the model credentials have no custom_llm_provider"),
-            openai_error_type_for(500).to_owned(),
         ));
     };
     let trusted =
@@ -104,12 +103,17 @@ pub(super) async fn open_answered<Catalog, Grants>(
             stream::streamed_response(state, caller, failure_data, *reply)
         }
         Ok(OpenedContent::MissingResponse(display)) => {
-            state.hooks.success_status(call_id(&failure_data));
+            state
+                .hooks
+                .success_status(text(&failure_data, "litellm_call_id").unwrap_or_default());
             let envelope = ContentLifecycleError::InvalidResponse { response: display }.envelope();
             refuse(state.hooks.as_ref(), caller, &failure_data, envelope).await
         }
         Err(error) => {
-            let envelope = open_envelope(error);
+            let envelope = match error {
+                OpenFailure::Status(status) => status_error_envelope(&status),
+                OpenFailure::Failure(message) => ErrorEnvelope::openai(500, message),
+            };
             refuse(state.hooks.as_ref(), caller, &failure_data, envelope).await
         }
     }
@@ -122,25 +126,10 @@ fn buffered_answered<Catalog, Grants>(
     reply: super::ports::BufferedReply,
 ) -> Response {
     // update_request_status is enqueued before response.response is validated
-    state.hooks.success_status(call_id(data));
+    state
+        .hooks
+        .success_status(text(data, "litellm_call_id").unwrap_or_default());
     buffered_response(reply)
-}
-
-fn call_id(data: &JsonObject) -> &str {
-    match data.get("litellm_call_id") {
-        Some(Json::Text(text)) => text.as_str(),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => "",
-    }
-}
-
-fn open_envelope(error: OpenFailure) -> ErrorEnvelope {
-    match error {
-        OpenFailure::Status(status) => status_error_envelope(&status),
-        OpenFailure::Failure(message) => {
-            ErrorEnvelope::new(500, message, openai_error_type_for(500).to_owned())
-        }
-    }
 }
 
 pub(super) async fn refuse(
@@ -158,11 +147,4 @@ pub(super) async fn refuse(
         "file content traceback"
     );
     envelope_response(&envelope)
-}
-
-fn text<'object>(object: &'object JsonObject, field: &str) -> Option<&'object str> {
-    match object.get(field)? {
-        Json::Text(text) => Some(text),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
-    }
 }

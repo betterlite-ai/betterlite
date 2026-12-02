@@ -4,25 +4,31 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
+use betterlite_azure::azure_files::error::AzureFilesError;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::target::{
     ContentLogging as _, FileContentDispatch as _, StreamIdentity,
 };
 use betterlite_core::api::file_stream_logging::logging::FileStreamLogger as _;
+use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::FilesApi;
+use betterlite_openai::files::error::{FilesError, StatusError};
 use chrono::Utc;
 use indexmap::IndexMap;
 use uuid::Uuid;
 
-use super::super::dispatch::{ContentDispatch, SilentLogging, deadline};
+use super::super::dispatch::{ContentDispatch, DispatchError, SilentLogging, deadline};
 use super::super::flow::support::{NoProviders, pre_call_envelope};
 use super::super::key::ContentKey;
-use super::super::open::{environment_variables, integer, kwargs, text, text_map};
-use super::super::ports::{BufferedReply, OpenFailure, OpenedContent};
+use super::super::open::{
+    environment_variables, failure, file_id, integer, kwargs, provider, stream, text, text_map,
+};
+use super::super::ports::{BufferedReply, OpenCall, OpenFailure, OpenedContent};
 use super::support;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
@@ -129,8 +135,78 @@ fn kwargs_carry_the_fields_the_sdk_accepts() {
     assert_eq!(kwargs.max_retries, Some(2_i64));
     assert_eq!(kwargs.litellm_call_id.as_deref(), Some("call-1"));
     assert_eq!(kwargs.id.as_deref(), Some("file-id"));
-    assert!(kwargs.timeout.is_none());
-    assert!(kwargs.request_timeout.is_none());
+    let Some(ReadTimeout::Plain(ReadTimeoutValue::Number(timeout))) = kwargs.timeout else {
+        panic!("the numeric timeout decodes as a plain number");
+    };
+    assert_eq!(timeout.as_u64(), Some(30));
+    let Some(ReadTimeoutValue::Number(request_timeout)) = kwargs.request_timeout else {
+        panic!("the numeric request timeout decodes as a plain number");
+    };
+    assert_eq!(request_timeout.as_u64(), Some(10));
+}
+
+// a timeout of the wrong shape fails the call and names the field the body got wrong
+#[test]
+fn a_timeout_of_the_wrong_shape_names_the_field() {
+    let data = support::object(r#"{"timeout":{"connect":"soon"}}"#);
+    let error = kwargs(&data).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "timeout is not the type its field declares"
+    );
+    let request = support::object(r#"{"request_timeout":["ten"]}"#);
+    let request_error = kwargs(&request).unwrap_err();
+    assert_eq!(
+        request_error.to_string(),
+        "request_timeout is not the type its field declares"
+    );
+}
+
+// afile_content(**data): a rewrite the pre-call made wins over the route's own id, provider and stream
+#[test]
+fn the_processed_data_overrides_the_route_defaults() {
+    let call = OpenCall {
+        file_id: String::from("route-id"),
+        provider: String::from("openai"),
+        data: JsonObject::new(),
+        stream: true,
+        trusted: None,
+    };
+    let rewritten =
+        support::object(r#"{"file_id":"rewritten","custom_llm_provider":"azure","stream":false}"#);
+    assert_eq!(file_id(&rewritten, &call), "rewritten");
+    assert_eq!(provider(&rewritten, &call), "azure");
+    assert_eq!(stream(&rewritten), Some(false));
+    let empty = support::object("{}");
+    assert_eq!(file_id(&empty, &call), "route-id");
+    assert_eq!(provider(&empty, &call), "openai");
+    assert_eq!(stream(&empty), None);
+    let wrong = support::object(r#"{"file_id":1,"custom_llm_provider":null,"stream":"true"}"#);
+    assert_eq!(file_id(&wrong, &call), "route-id");
+    assert_eq!(provider(&wrong, &call), "openai");
+    assert_eq!(stream(&wrong), None);
+}
+
+// an Azure HTTP error is the provider's own status error, with its type, param and code intact
+#[test]
+fn azure_status_errors_keep_their_fields() {
+    let status = StatusError {
+        status: 429,
+        message: String::from("Error code: 429 - rate limited"),
+        error_type: Some(String::from("rate_limit_error")),
+        param: Some(String::from("file_id")),
+        code: Some(String::from("429")),
+    };
+    let error = FileContentError::Dispatch(DispatchError::Azure(AzureFilesError::Files {
+        source: FilesError::Status(Box::new(status)),
+    }));
+    let OpenFailure::Status(kept) = failure(error) else {
+        panic!("the Azure status error stays a status failure");
+    };
+    assert_eq!(kept.status, 429);
+    assert_eq!(kept.error_type.as_deref(), Some("rate_limit_error"));
+    assert_eq!(kept.param.as_deref(), Some("file_id"));
+    assert_eq!(kept.code.as_deref(), Some("429"));
 }
 
 #[test]

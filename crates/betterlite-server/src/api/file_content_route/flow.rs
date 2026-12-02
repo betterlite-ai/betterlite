@@ -6,14 +6,15 @@ use betterlite_core::api::file_stream_logging::handler::{
     ResolvedStreamingParams, should_stream_file_content,
 };
 use betterlite_core::api::request_body::JsonObject as RequestObject;
-use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use http::request::Parts;
 
 use self::answer::{buffered, open_answered, refuse};
 use super::ports::OpenCall;
-use super::state::{Caller, FileContentState};
+use super::state::FileContentState;
 use crate::api::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
+use crate::api::vector_file_resolution::Caller;
 
 mod answer;
 mod intake;
@@ -27,6 +28,8 @@ pub(super) struct ContentRequest<'request> {
     pub(super) path_provider: Option<&'request str>,
     pub(super) parts: &'request Parts,
     pub(super) body: &'request RequestObject,
+    // the auth stage's configured recursion limit, which the routed model's grant is checked against
+    pub(super) max_recurse_depth: i64,
 }
 
 // the provider that answers the call and the routing outcome that chose it
@@ -152,11 +155,8 @@ fn provider_hint(
         query: query.as_deref(),
         body: provider_from_body(body),
     };
-    hints.provider().map(str::to_owned).map_err(|error| {
-        ErrorEnvelope::new(
-            400,
-            error.to_string(),
-            openai_error_type_for(400).to_owned(),
-        )
-    })
+    hints
+        .provider()
+        .map(str::to_owned)
+        .map_err(|error| ErrorEnvelope::openai(400, error.to_string()))
 }

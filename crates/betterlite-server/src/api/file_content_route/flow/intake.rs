@@ -9,13 +9,14 @@ use betterlite_core::api::file_upload_options::managed::{
     MANAGED_FILE_ID_PREFIX, validate_managed_id,
 };
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
-use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
 use super::super::key::ContentKey;
-use super::super::state::{Caller, FileContentState};
+use super::super::state::FileContentState;
 use super::support::{decision_map, initial_data, pre_call_envelope};
 use super::{ContentRequest, Refusal};
+use crate::api::vector_file_resolution::Caller;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCallInput;
 
@@ -41,11 +42,7 @@ where
     {
         return Err(Refusal {
             data: Box::new(decision_map(&data)),
-            envelope: ErrorEnvelope::new(
-                error.status(),
-                error.to_string(),
-                openai_error_type_for(error.status()).to_owned(),
-            ),
+            envelope: ErrorEnvelope::openai(error.status(), error.to_string()),
         });
     }
     let key = ContentKey;

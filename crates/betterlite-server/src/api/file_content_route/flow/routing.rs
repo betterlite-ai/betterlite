@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_core::api::file_content_route::ErrorEnvelope;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
@@ -8,12 +11,15 @@ use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::file_stream_logging::handler::{
     ResolvedStreamingParams, StreamingParamsCall, resolve_streaming_params,
 };
-use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
-use super::super::state::{Caller, FileContentState};
-use super::support::{NoProviders, model_hints, routing_envelope, team_expansion};
+use super::super::catalog::RuleGrants;
+use super::super::state::FileContentState;
+use super::support::{NoProviders, model_hints, routing_envelope};
 use super::{Chosen, ContentRequest, Refusal};
+use crate::api::vector_file_resolution::Caller;
+use crate::auth::entity_model_access::EntityModelRule;
 
 pub(super) async fn grant<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
@@ -31,9 +37,18 @@ where
         hints: &hints,
         check_file_id_encoding: true,
     };
+    let grants = RuleGrants {
+        shared: state.grants.as_ref(),
+        rule: request
+            .parts
+            .extensions
+            .get::<Arc<EntityModelRule>>()
+            .map(Arc::as_ref),
+        max_recurse_depth: request.max_recurse_depth,
+    };
     match handle_model_based_routing(
         state.catalog.as_deref(),
-        state.grants.as_ref(),
+        &grants,
         &routing,
         caller.principal,
     )
@@ -59,7 +74,11 @@ where
 {
     let providers = NoProviders;
     let credentials = CredentialSnapshot::new(Vec::new());
-    let expansion = team_expansion(&providers, &credentials);
+    let expansion = ExpansionContext {
+        providers: &providers,
+        credentials: &credentials,
+        deployments: None,
+    };
     match apply_team_credentials(
         data,
         state.catalog.as_deref(),
@@ -70,11 +89,7 @@ where
         Ok(()) => Ok(()),
         Err(error) => Err(Refusal {
             data: Box::new(data.clone()),
-            envelope: ErrorEnvelope::new(
-                500,
-                error.to_string(),
-                openai_error_type_for(500).to_owned(),
-            ),
+            envelope: ErrorEnvelope::openai(500, error.to_string()),
         }),
     }
 }
@@ -96,11 +111,7 @@ pub(super) fn stream_params(
         Ok(resolved) => Ok(resolved),
         Err(error) => Err(Refusal {
             data: Box::new(data.clone()),
-            envelope: ErrorEnvelope::new(
-                500,
-                error.to_string(),
-                openai_error_type_for(500).to_owned(),
-            ),
+            envelope: ErrorEnvelope::openai(500, error.to_string()),
         }),
     }
 }

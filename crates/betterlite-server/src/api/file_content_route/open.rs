@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_azure::azure_files::error::AzureFilesError;
 use betterlite_config::sections::azure_endpoints::Settings as EndpointSettings;
 use betterlite_config::sections::resource_sdk_settings::Settings as ResourceSettings;
 use betterlite_core::api::file_content_stream::error::FileContentError;
@@ -20,6 +21,7 @@ use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use super::dispatch::{ContentDispatch, DispatchError};
@@ -109,15 +111,18 @@ impl ContentOpener for ProductionOpener {
         let known_models = BTreeSet::new();
         let custom_providers = BTreeSet::new();
         let resolution = self.resolution(&known_models, &custom_providers);
-        let kwargs = kwargs(&call.data);
+        let kwargs = match kwargs(&call.data) {
+            Ok(kwargs) => kwargs,
+            Err(error) => return Err(OpenFailure::Failure(error.to_string())),
+        };
         let content_call = ContentCall {
-            file_id: &call.file_id,
+            file_id: file_id(&call.data, &call),
             model: text(&call.data, "model"),
-            custom_llm_provider: Some(call.provider),
+            custom_llm_provider: Some(provider(&call.data, &call)),
             extra_headers: text_map(&call.data, "extra_headers"),
             extra_body: text_map(&call.data, "extra_body"),
             chunk_size: 0,
-            stream: call.stream,
+            stream: stream(&call.data).unwrap_or(call.stream),
             kwargs: &kwargs,
         };
         let service = FileContentStream {
@@ -163,17 +168,51 @@ fn opened(data: &JsonObject, answer: ContentAnswer) -> Result<OpenedContent, Ope
     }
 }
 
-pub(super) fn kwargs(data: &JsonObject) -> ContentKwargs {
-    ContentKwargs {
+#[derive(Debug, thiserror::Error)]
+#[error("{0} is not the type its field declares")]
+pub(super) struct KwargsError(&'static str);
+
+pub(super) fn kwargs(data: &JsonObject) -> Result<ContentKwargs, KwargsError> {
+    Ok(ContentKwargs {
         api_key: text(data, "api_key").map(|key| SecretString::from(key.to_owned())),
         api_base: text(data, "api_base").map(str::to_owned),
         api_version: text(data, "api_version").map(str::to_owned),
         organization: text(data, "organization").map(str::to_owned),
-        timeout: None,
-        request_timeout: None,
+        timeout: timeout(data, "timeout")?,
+        request_timeout: timeout(data, "request_timeout")?,
         max_retries: integer(data, "max_retries"),
         litellm_call_id: text(data, "litellm_call_id").map(str::to_owned),
         id: text(data, "id").map(str::to_owned),
+    })
+}
+
+// GenericLiteLLMParams' timeout and request_timeout, decoded with the SDK's own timeout types
+fn timeout<T: DeserializeOwned>(
+    data: &JsonObject,
+    field: &'static str,
+) -> Result<Option<T>, KwargsError> {
+    match data.get(field) {
+        None | Some(Json::Null) => Ok(None),
+        Some(value) => serde_json::to_value(value)
+            .map_err(|_error| KwargsError(field))
+            .and_then(|raw| serde_json::from_value(raw).map_err(|_error| KwargsError(field)))
+            .map(Some),
+    }
+}
+
+// afile_content(**data) applies data last, so a pre-call rewrite of the id wins over the route's own
+pub(super) fn file_id<'call>(data: &'call JsonObject, call: &'call OpenCall) -> &'call str {
+    text(data, "file_id").unwrap_or(&call.file_id)
+}
+
+pub(super) fn provider<'call>(data: &'call JsonObject, call: &'call OpenCall) -> &'call str {
+    text(data, "custom_llm_provider").unwrap_or(&call.provider)
+}
+
+pub(super) fn stream(data: &JsonObject) -> Option<bool> {
+    match data.get("stream")? {
+        Json::Bool(value) => Some(*value),
+        Json::Null | Json::Text(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
 
@@ -213,6 +252,9 @@ fn dispatch_failure(error: DispatchError) -> OpenFailure {
     match error {
         DispatchError::Files(FilesError::Status(status)) => OpenFailure::Status(status),
         DispatchError::Files(error) => OpenFailure::Failure(error.to_string()),
+        DispatchError::Azure(AzureFilesError::Files {
+            source: FilesError::Status(status),
+        }) => OpenFailure::Status(status),
         DispatchError::Azure(error) => OpenFailure::Failure(error.to_string()),
         DispatchError::Unbuilt { config } => OpenFailure::Failure(format!(
             "the {config} file content call is not implemented in this build"
