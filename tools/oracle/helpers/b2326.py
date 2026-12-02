@@ -231,7 +231,7 @@ async def answered(input_value: Input) -> Report:
     request = Request(scope=scope, receive=Body(body))
     bearer = f"Bearer {input_value['presented']}"
     try:
-        authenticated: UserAPIKeyAuth = await user_api_key_auth.user_api_key_auth(
+        authenticated: UserAPIKeyAuth = await user_api_key_auth.user_api_key_auth(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432-L3441
             request=request, api_key=bearer
         )
     except ProxyException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
