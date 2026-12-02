@@ -58,17 +58,12 @@ use crate::auth::trusted_network::{self, TrustedNetworkStageInput};
 use crate::auth::virtual_key_routes::VirtualKeyRouteStageInput;
 use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
 use crate::error_body::AuthenticationFailure;
-
-// The builder already selected this request's credential, so the auth headers stage carries its answer instead of selecting again.
 #[derive(Clone)]
 pub(crate) struct PipelineCredential(pub(crate) Option<SecretString>);
-
-// The backend-dispatch and cached-session stages carry the identity resolved before them until B875 and B876 fill the real work.
 #[derive(Clone, Debug)]
 pub struct CarriedStageInput {
     pub context: AuthContext,
 }
-
 pub(crate) fn carried_stage_input(
     authenticated: Option<&AuthContext>,
 ) -> Result<CarriedStageInput, StageFailure> {

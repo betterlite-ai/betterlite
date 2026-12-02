@@ -84,7 +84,6 @@ async fn run(
     };
     resolve(state, resolver, stage_request, request.master_key).await
 }
-
 pub(crate) async fn resolve(
     state: &Arc<ServerState>,
     resolver: Option<Arc<dyn MasterKeyResolver>>,

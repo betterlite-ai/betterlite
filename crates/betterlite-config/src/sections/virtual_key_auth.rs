@@ -1,17 +1,12 @@
-use betterlite_models::decisions::Json;
-use serde::Deserialize;
-
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
-
+use betterlite_models::decisions::Json;
+use serde::Deserialize;
 mod tests;
-
 const ALLOW_USER_AUTH_PATH: &str = "general_settings.allow_user_auth";
 const CUSTOM_AUTH_PATH: &str = "general_settings.custom_auth";
 const POST_CHECKS_PATH: &str = "litellm_settings.enable_post_custom_auth_checks";
-
-// general_settings and litellm_settings are read by name; the rest of each mapping belongs to other sections.
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -19,40 +14,32 @@ pub struct Raw {
     #[serde(default)]
     litellm_settings: Library,
 }
-
 #[derive(Debug, Default, Deserialize)]
 struct General {
     allow_user_auth: Option<RawFlag>,
     custom_auth: Option<Json>,
 }
-
 #[derive(Debug, Default, Deserialize)]
 struct Library {
     enable_post_custom_auth_checks: Option<RawFlag>,
 }
-
-// LiteLLM compares these with `is True`, so only a YAML true enables them; os.environ/ reads the named flag.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum RawFlag {
     Boolean(bool),
     Text(String),
 }
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Settings {
     pub allow_user_auth: bool,
     pub post_checks: bool,
 }
-
 impl Section for Raw {
     type Settings = Settings;
-
     fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
         L: EnvironmentLookup,
     {
-        // the MIT build has no custom-auth loader, so a configured hook must fail startup by name
         if self
             .general_settings
             .custom_auth
@@ -77,8 +64,6 @@ impl Section for Raw {
         })
     }
 }
-
-// An os.environ reference is read as the flag it names; a literal string is a type error that names the field.
 fn flag<L: EnvironmentLookup>(
     value: Option<RawFlag>,
     path: &str,
@@ -90,7 +75,6 @@ fn flag<L: EnvironmentLookup>(
         Some(RawFlag::Text(text)) => environment_flag(text, path, lookup),
     }
 }
-
 fn environment_flag<L: EnvironmentLookup>(
     text: String,
     path: &str,

@@ -1,13 +1,3 @@
-use std::sync::Arc;
-
-use axum::body::{Body, Bytes};
-use axum::http::{Request, request::Parts};
-use axum::response::Response;
-use betterlite_auth::auth_admission::destinations::seed_request_destinations;
-use betterlite_auth::auth_errors::request_state::{DeferredBody, record_unparsable_body_failure};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use secrecy::SecretString;
-
 use super::Denied;
 use super::intake::Received;
 use super::lifecycle;
@@ -22,7 +12,14 @@ use crate::auth::body_buffering::BufferError;
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::{auth_stage_loop, budget_admission_handoff, rewritten_body};
 use crate::state::ServerState;
-
+use axum::body::{Body, Bytes};
+use axum::http::{Request, request::Parts};
+use axum::response::Response;
+use betterlite_auth::auth_admission::destinations::seed_request_destinations;
+use betterlite_auth::auth_errors::request_state::{DeferredBody, record_unparsable_body_failure};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use secrecy::SecretString;
+use std::sync::Arc;
 pub(super) struct Finish {
     pub(super) state: Arc<ServerState>,
     pub(super) parts: Parts,
@@ -36,7 +33,6 @@ pub(super) struct Finish {
     pub(super) master: Option<SecretString>,
     pub(super) failure_response: fn(&StageFailure) -> Response,
 }
-
 pub(super) async fn finish(answer: Finish) -> Result<Request<Body>, Denied> {
     let Finish {
         state,
@@ -75,7 +71,6 @@ pub(super) async fn finish(answer: Finish) -> Result<Request<Body>, Denied> {
             failure: None,
         });
     }
-    // an OAuth backend answered before the credential gate; the request keeps the answer this server gives it today
     if let Some(context) = dispatched {
         let mut request = Request::from_parts(parts, Body::from(bytes));
         request.extensions_mut().insert(context);
@@ -130,7 +125,6 @@ pub(super) async fn finish(answer: Finish) -> Result<Request<Body>, Denied> {
     lifecycle::restore(&mut staged, rewritten);
     Ok(staged)
 }
-
 pub(super) async fn deny(
     parts: Parts,
     bytes: &Bytes,
@@ -141,7 +135,6 @@ pub(super) async fn deny(
     let request = Request::from_parts(parts, Body::empty());
     let context = FailureContext::of(&request, Some(bytes));
     let response = context.respond(&failure, failure_response).await;
-    // a caller who sent both a bad key and a bad body gets the body's 400, after the auth diagnostics ran
     let answered = parsed
         .parse_failure
         .as_ref()
@@ -151,7 +144,6 @@ pub(super) async fn deny(
         failure: Some(failure),
     }
 }
-
 pub(super) fn buffer_denied(error: BufferError, limit: usize) -> Denied {
     let response = match error {
         BufferError::TooLarge { observed } => body_too_large_response(observed, limit),
@@ -162,7 +154,6 @@ pub(super) fn buffer_denied(error: BufferError, limit: usize) -> Denied {
         failure: None,
     }
 }
-
 async fn run_stages(
     state: &Arc<ServerState>,
     request: Request<Body>,

@@ -1,21 +1,16 @@
-use std::sync::Arc;
-
-use axum::body::Body;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, header};
-use betterlite_auth::auth_errors::conversion::AuthFailure;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use secrecy::SecretString;
-
 use super::{Denied, RouteScope, authorize, header_text};
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::auth_identity::StageFailure;
 use crate::auth::failures::stage_failure_response;
 use crate::state::ServerState;
-
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderValue, Method, Request, header};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use secrecy::SecretString;
+use std::sync::Arc;
 const POLICY_VIOLATION: u16 = 1008;
 const FORBIDDEN: u16 = 403;
-
-// The connection facts the WebSocket adapters pass; B1004 supplies the model body, whose default is query.model.
 pub(crate) struct SocketRequest<'request> {
     pub headers: &'request HeaderMap,
     pub query: Option<&'request str>,
@@ -24,24 +19,18 @@ pub(crate) struct SocketRequest<'request> {
     pub app_root_path: Option<&'request str>,
     pub body: Vec<u8>,
 }
-
 pub(crate) struct SocketDenied {
-    // the connection closes with this code before the HTTP exception is raised, when LiteLLM closes explicitly
     pub close_code: Option<u16>,
     pub exception: SocketException,
 }
-
 pub(crate) enum SocketException {
     Http { status: u16, detail: String },
     WebSocket { code: u16 },
 }
-
 pub(crate) enum SocketAnswer {
     Authenticated(Box<UserAPIKeyAuth>),
     Denied(SocketDenied),
 }
-
-// user_api_key_auth_websocket_for_model: the credential comes from Authorization, api-key or the subprotocol, then root auth.
 pub(crate) async fn authenticate(
     state: Arc<ServerState>,
     master: Option<SecretString>,
@@ -59,7 +48,6 @@ pub(crate) async fn authenticate(
         Some(query) if !query.is_empty() => format!("{path}?{query}"),
         _ => path.to_owned(),
     };
-    // route lookup reads scope.path, so a poisoned Host header cannot move the request
     let scope = RouteScope {
         path: socket.scope_path.unwrap_or_default().to_owned(),
         root_path: socket.root_path.map(str::to_owned),
@@ -90,7 +78,6 @@ pub(crate) async fn authenticate(
         Err(denied) => classify(denied),
     }
 }
-
 fn credential(headers: &HeaderMap) -> Result<String, SocketDenied> {
     if let Some(value) = header_text(headers, "authorization").filter(|text| !text.is_empty()) {
         let Some(token) = value.strip_prefix("Bearer ") else {
@@ -119,11 +106,9 @@ fn credential(headers: &HeaderMap) -> Result<String, SocketDenied> {
     }
     Err(missing())
 }
-
 fn missing() -> SocketDenied {
     other("No API key provided")
 }
-
 fn other(detail: &str) -> SocketDenied {
     SocketDenied {
         close_code: Some(POLICY_VIOLATION),
@@ -133,8 +118,6 @@ fn other(detail: &str) -> SocketDenied {
         },
     }
 }
-
-// An invalid virtual key is the WebSocketException path: it closes with 1008 but adds no log or explicit close.
 fn classify(denied: Denied) -> SocketAnswer {
     let Some(failure) = denied.failure else {
         return SocketAnswer::Denied(other(""));
@@ -157,7 +140,6 @@ fn classify(denied: Denied) -> SocketAnswer {
         },
     })
 }
-
 fn invalid_virtual_key(failure: &StageFailure) -> bool {
     let StageFailure::ResolvedKey(failed) = failure else {
         return false;
@@ -177,8 +159,6 @@ fn invalid_virtual_key(failure: &StageFailure) -> bool {
         | AuthFailure::Other { .. } => false,
     }
 }
-
-// str(error): an auth failure prints as Starlette's "status: detail", a ProxyException as its message.
 fn failure_detail(failure: &StageFailure) -> String {
     if let StageFailure::ResolvedKey(failed) = failure {
         return failed.source.to_string();

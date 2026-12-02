@@ -1,24 +1,19 @@
-use std::sync::Arc;
-
-use betterlite_auth::auth_errors::request_state::ReceivedClock;
-use chrono::{DateTime, Utc};
-
 use crate::state::shared::Shared;
 use crate::virtual_key_auth::ports::{
     AuthScopes, Clock, CustomAuth, IdentitySeal, InternalAdmission, NoIdentitySeal, PostCustomAuth,
     PrincipalProjection, RequestPrincipal, SpendScopes, Telemetry,
 };
+use betterlite_auth::auth_errors::request_state::ReceivedClock;
 use betterlite_config::types::Config;
+use chrono::{DateTime, Utc};
+use std::sync::Arc;
 
 pub struct SystemClock;
-
 impl ReceivedClock for SystemClock {
     fn now(&self) -> DateTime<Utc> {
         Utc::now()
     }
 }
-
-// Ports B054 and B110 install; the clock and the no-op collaborators keep a plain server running.
 pub struct Slot {
     pub custom: Option<Arc<dyn CustomAuth>>,
     pub post: Option<Arc<dyn PostCustomAuth>>,

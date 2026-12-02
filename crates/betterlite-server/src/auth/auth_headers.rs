@@ -54,7 +54,6 @@ pub(crate) fn stage_input(
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
-    // the builder already chose this request's credential; re-running the selector here could only disagree with it
     if request.extensions().get::<PipelineCredential>().is_some() {
         return Ok(StageInput::Authenticated(Box::new(context)));
     }

@@ -63,6 +63,16 @@ pub(crate) async fn stage(
         next.run(request).await
     } else {
         let failure_response: fn(&StageFailure) -> Response = failure_response_for(&path);
+        if let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() {
+            return Box::pin(crate::virtual_key_auth::authenticate(
+                state,
+                settings.master_key,
+                request,
+                next,
+                failure_response,
+            ))
+            .await;
+        }
         Box::pin(super::authenticate(
             State(settings.master_key),
             request,

@@ -30,6 +30,8 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
@@ -39,7 +41,8 @@ use crate::auth::auth_admission::rule::AuthAdmissionRule;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::failures::stage_failure_response;
-use crate::routes::tests::state_for;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
 
@@ -157,6 +160,21 @@ impl MasterKeyResolver for FakeResolver {
                 param: None,
             }),
         }
+    }
+}
+
+// the oracle's database is empty, so the lookup reports the invalid-token 401 LiteLLM's store raises
+struct UnknownKey;
+
+#[async_trait]
+impl MasterKeyResolver for UnknownKey {
+    async fn resolve(&self, _hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+        Err(AuthFailure::Http {
+            detail: "Authentication Error, Invalid proxy server token passed.".to_owned(),
+            param: None,
+            status_code: 401,
+            invalid_virtual_key: false,
+        })
     }
 }
 
@@ -510,7 +528,17 @@ pub fn config(source: &str) -> Config {
 }
 
 pub fn state(config: &Config) -> Arc<ServerState> {
-    state_for(config)
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1))
+        .expect("the test executor builds");
+    let shared = Arc::new(
+        shared(
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            BTreeMap::new(),
+        )
+        .expect("the shared state builds"),
+    );
+    Arc::new(ServerState::new(config, Arc::new(executor), shared))
 }
 
 pub fn state_yaml(source: &str) -> Arc<ServerState> {
@@ -769,6 +797,12 @@ pub async fn observe(input: ObserveInput) -> Result<Observed, String> {
             return Err("the oracle state is shared".to_owned());
         };
         slot.auth_key_validation.has_database = true;
+        // the oracle's database has no rows, so every lookup misses the way LiteLLM's identity store does
+        *slot
+            .master_database_auth
+            .resolver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(UnknownKey));
     }
     let headers = header_map(
         &input

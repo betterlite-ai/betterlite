@@ -4,10 +4,7 @@ use betterlite_auth::auth_headers::mode;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::oauth_tokens::{self, PreStage};
 use crate::state::ServerState;
-
 mod tests;
-
-// An enabled OAuth backend answers before the credential gate; every other request keeps its credential and the main path's answer.
 pub(crate) async fn run(
     state: &ServerState,
     headers: &HeaderMap,

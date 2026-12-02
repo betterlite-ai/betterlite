@@ -10,13 +10,12 @@ pub(crate) mod tests;
 
 pub mod ports;
 
-use std::collections::BTreeMap;
-
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_model_budgets::end_user::EndUserParams;
@@ -54,8 +53,6 @@ pub struct ValidationFailure {
     pub identity: Option<UserAPIKeyAuth>,
     pub request_data: JsonObject,
 }
-
-// The builder's direct identities: the model validator's key hashing runs, and the parent span is set after construction.
 pub fn constructed_identity(
     api_key: Option<&SecretString>,
     role: Option<UserRole>,
@@ -75,8 +72,6 @@ pub fn constructed_identity(
     auth.extra.parent_otel_span = parent_otel_span;
     Ok(auth)
 }
-
-// Existing callers need only the verdict; the authentication boundary retains the failure state.
 pub async fn validate_resolved_virtual_key(
     deps: &Dependencies<'_>,
     request: ValidationRequest,
@@ -87,7 +82,6 @@ pub async fn validate_resolved_virtual_key(
         Err(failure) => Err(failure.source),
     }
 }
-
 pub async fn validate_with_state(
     deps: &Dependencies<'_>,
     mut request: ValidationRequest,
@@ -100,7 +94,6 @@ pub async fn validate_with_state(
         })
     })
 }
-
 async fn validate(
     deps: &Dependencies<'_>,
     request: &mut ValidationRequest,
@@ -115,7 +108,6 @@ async fn validate(
     } else {
         None
     };
-    // Assembly can fail too; retain the post-validation identity until it succeeds.
     let resolved = result::assemble_result(
         deps,
         result::ResultInput {

@@ -1,13 +1,19 @@
-use std::fmt::Display;
-use std::sync::Arc;
-
+use super::intake::{Headers, Received, headers};
+use super::ports::CustomRequest;
+use crate::auth::auth_backend_dispatch;
+use crate::auth::auth_cached_sessions;
+use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::master_database_auth;
+use crate::state::ServerState;
 use axum::http::request::Parts;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::credential::{
     CheckedCredential, CredentialInput, HeaderContainer, check_pass_through, custom_key_header,
     get_api_key,
 };
-use betterlite_auth::auth_headers::public_route::requires_auth_despite_public;
+use betterlite_auth::auth_headers::public_route::{
+    normalize_public_auth_route, requires_auth_despite_public,
+};
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::auth_key_validation::{ValidationFailure, constructed_identity};
 use betterlite_auth::auth_model_budgets::end_user::EndUserParams;
@@ -20,23 +26,13 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::{ExposeSecret as _, SecretString};
-
-use super::intake::{Headers, Received, headers};
-use super::ports::CustomRequest;
-use crate::auth::auth_backend_dispatch;
-use crate::auth::auth_cached_sessions;
-use crate::auth::auth_identity::{AuthContext, StageFailure};
-use crate::auth::master_database_auth;
-use crate::state::ServerState;
-
-// The credential the request presented after every selector ran, and the identity the builder answered with.
+use std::fmt::Display;
+use std::sync::Arc;
 pub(super) struct Resolved {
     pub(super) token: UserAPIKeyAuth,
     pub(super) context: Option<AuthContext>,
     pub(super) presented: Option<SecretString>,
 }
-
-// _user_api_key_auth_builder's preflight, credential selection and credential gate over one parsed request.
 pub(super) struct Builder<'request> {
     pub(super) state: &'request Arc<ServerState>,
     pub(super) route: &'request str,
@@ -46,7 +42,6 @@ pub(super) struct Builder<'request> {
     pub(super) received: &'request Received,
     pub(super) master: Option<&'request SecretString>,
 }
-
 impl Builder<'_> {
     pub(super) async fn run(mut self) -> Result<Resolved, StageFailure> {
         super::preflight(super::Preflight {
@@ -84,8 +79,6 @@ impl Builder<'_> {
         }
         self.credential_gate(selected).await
     }
-
-    // The MIT build has no enterprise string path, so the hook's answer must validate as a user auth object.
     async fn custom(
         &self,
         selected: Option<&SecretString>,
@@ -121,7 +114,6 @@ impl Builder<'_> {
             presented: selected.cloned(),
         }))
     }
-
     fn public_route(
         &self,
         presented: Option<&SecretString>,
@@ -131,7 +123,11 @@ impl Builder<'_> {
             return Ok(None);
         }
         let configured = &self.state.config.sections.auth_route_patterns.public_routes;
-        if !public_routes().contains(self.route) && !is_public_route(self.route, configured) {
+        let metrics_override = normalize_public_auth_route(self.route) == "/metrics";
+        if !metrics_override
+            && !public_routes().contains(self.route)
+            && !is_public_route(self.route, configured)
+        {
             return Ok(None);
         }
         let token = constructed_identity(None, Some(UserRole::InternalUserViewer), None)
@@ -142,7 +138,6 @@ impl Builder<'_> {
             presented: presented.cloned(),
         }))
     }
-
     fn dispatched(
         &self,
         context: AuthContext,
@@ -158,7 +153,6 @@ impl Builder<'_> {
             presented,
         })
     }
-
     fn pass_through(
         &self,
         values: &Headers,
@@ -185,7 +179,6 @@ impl Builder<'_> {
             }
         }
     }
-
     async fn credential_gate(
         &mut self,
         selected: Option<SecretString>,
@@ -203,6 +196,13 @@ impl Builder<'_> {
                 presented: selected,
             });
         };
+        self.master_gate(selected, master).await
+    }
+    async fn master_gate(
+        &mut self,
+        selected: Option<SecretString>,
+        master: &SecretString,
+    ) -> Result<Resolved, StageFailure> {
         let Some(presented) = selected.clone() else {
             return Err(self.failure("No api key passed in.".to_owned()));
         };
@@ -238,7 +238,6 @@ impl Builder<'_> {
             presented: Some(presented),
         })
     }
-
     fn user_auth(&self, presented: SecretString) -> Result<Resolved, StageFailure> {
         if self.state.config.sections.virtual_key_auth.allow_user_auth {
             let token =
@@ -256,7 +255,6 @@ impl Builder<'_> {
             invalid_virtual_key: false,
         }))
     }
-
     fn credential_input<'request>(
         &'request self,
         values: &'request Headers,
@@ -272,7 +270,6 @@ impl Builder<'_> {
             server_root_path: &slot.server_root_path,
         }
     }
-
     fn custom_request(&self, key: Option<&SecretString>) -> CustomRequest<'_> {
         CustomRequest {
             headers: &self.parts.headers,
@@ -281,14 +278,12 @@ impl Builder<'_> {
             api_key: key,
         }
     }
-
     fn failure<M: Display>(&self, message: M) -> StageFailure {
         self.failed(AuthFailure::Other {
             message: message.to_string(),
             param: None,
         })
     }
-
     fn failed(&self, source: AuthFailure) -> StageFailure {
         StageFailure::ResolvedKey(Box::new(ValidationFailure {
             source: Box::new(source),

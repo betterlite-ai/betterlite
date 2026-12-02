@@ -1,5 +1,7 @@
-use std::sync::Arc;
-
+use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::master_database_auth;
+use crate::auth::route_match::decoded_route_path;
+use crate::state::ServerState;
 use axum::http::{HeaderMap, Uri};
 use betterlite_auth::auth_admission::destinations::seed_request_destinations;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -13,13 +15,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::model_registration::JsonObject;
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
-
-use crate::auth::auth_identity::{AuthContext, StageFailure};
-use crate::auth::master_database_auth;
-use crate::auth::route_match::decoded_route_path;
-use crate::state::ServerState;
-
-// A server-owned job's request facts; the key hash comes from its persisted assignment, never a client bearer.
+use std::sync::Arc;
 pub(crate) struct Job<'request> {
     pub key_hash: &'request SecretString,
     pub request_data: JsonObject,
@@ -27,13 +23,10 @@ pub(crate) struct Job<'request> {
     pub headers: &'request HeaderMap,
     pub bytes: &'request [u8],
 }
-
 pub(crate) struct Authorized {
     pub token: UserAPIKeyAuth,
     pub principal: Option<AuthContext>,
 }
-
-// authorize_internal_virtual_key: the persisted key resolves before the route and the pre-db checks.
 pub(crate) async fn authorize(
     state: &Arc<ServerState>,
     master: &SecretString,
@@ -105,7 +98,6 @@ pub(crate) async fn authorize(
         principal: Some(principal),
     })
 }
-
 fn denied(request_data: JsonObject, source: AuthFailure) -> StageFailure {
     StageFailure::ResolvedKey(Box::new(ValidationFailure {
         source: Box::new(source),
