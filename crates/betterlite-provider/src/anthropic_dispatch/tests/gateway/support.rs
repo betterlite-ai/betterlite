@@ -132,6 +132,7 @@ pub(super) fn deployment(
         provider_affinity_header: None,
         anthropic: Some(runtime(client)),
         regional: None,
+        self_hosted: None,
         model_id: None,
     }
 }

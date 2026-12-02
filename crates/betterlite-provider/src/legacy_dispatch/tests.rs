@@ -1,10 +1,9 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use std::{fs, path::PathBuf};
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
@@ -57,6 +56,7 @@ fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment 
         provider_affinity_header: None,
         anthropic: None,
         regional: None,
+        self_hosted: None,
         model_id: None,
     }
 }
