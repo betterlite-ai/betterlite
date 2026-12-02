@@ -180,7 +180,7 @@ pub(super) fn kwargs(
 ) -> Result<ContentKwargs, KwargsError> {
     Ok(ContentKwargs {
         api_key: trusted
-            .and_then(|trusted| trusted.values.get("api_key").cloned())
+            .and_then(|snapshot| snapshot.values.get("api_key").cloned())
             .or_else(|| text(data, "api_key").map(|key| SecretString::from(key.to_owned()))),
         api_base: text(data, "api_base").map(str::to_owned),
         api_version: text(data, "api_version").map(str::to_owned),

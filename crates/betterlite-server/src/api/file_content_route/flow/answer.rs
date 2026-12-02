@@ -125,8 +125,8 @@ pub(super) async fn open_answered<Catalog, Grants>(
             let envelope = ContentLifecycleError::InvalidResponse { response: display }.envelope();
             refuse(state.hooks.as_ref(), caller, &failure_data, envelope).await
         }
-        Err(error) => {
-            let envelope = match error {
+        Err(open_error) => {
+            let envelope = match open_error {
                 OpenFailure::Status(status) => status_error_envelope(&status),
                 OpenFailure::Failure(message) => ErrorEnvelope::new(500, message),
                 OpenFailure::Kwargs(error) => ErrorEnvelope::new(500, error.to_string()),
