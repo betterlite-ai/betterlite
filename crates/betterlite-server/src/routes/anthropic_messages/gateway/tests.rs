@@ -8,7 +8,9 @@ use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector;
+use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::McpExpansion;
+use betterlite_core::api::messages_native_execute::dispatch::MessagesDispatchOutcome;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_native_execute::seams::{
@@ -33,6 +35,7 @@ use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 use super::cache::GatewayCache;
+use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::optional_params::drop_host_params;
 use super::service;
 use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
@@ -97,6 +100,46 @@ fn error_of(result: Result<MessagesOutcome, MessagesCallError>) -> MessagesCallE
         Ok(_) => panic!("the call answered"),
         Err(error) => error,
     }
+}
+
+#[test]
+fn a_classified_native_failure_retains_all_exception_fields() {
+    let failure = NativeMessagesFailure {
+        class: String::from("BadRequestError"),
+        message: String::from("prompt is too long"),
+        status: Some(422_u16),
+        kind: Some(String::from("invalid_request_error")),
+        param: Some(String::from("messages")),
+        code: Some(String::from("too_long")),
+    };
+    let outcome = failure_outcome(GatewayEntryError::Native(failure)).unwrap();
+    let MessagesDispatchOutcome::Raised(raised) = outcome else {
+        panic!("the native failure was reclassified");
+    };
+    assert_eq!(raised.class, "BadRequestError");
+    assert_eq!(raised.message, "prompt is too long");
+    assert_eq!(raised.status, Some(422_u16));
+    assert_eq!(raised.kind.as_deref(), Some("invalid_request_error"));
+    assert_eq!(raised.param.as_deref(), Some("messages"));
+    assert_eq!(raised.code.as_deref(), Some("too_long"));
+}
+
+#[test]
+fn a_plain_native_exception_stays_on_the_base_llm_path() {
+    let failure = NativeMessagesFailure {
+        class: String::from("Exception"),
+        message: String::from("prompt is too long"),
+        status: None,
+        kind: None,
+        param: None,
+        code: None,
+    };
+    let outcome = failure_outcome(GatewayEntryError::Native(failure)).unwrap();
+    let MessagesDispatchOutcome::BaseLlmException(exception) = outcome else {
+        panic!("the plain native exception was not classified on resume");
+    };
+    assert_eq!(exception.status_code, 500_u16);
+    assert_eq!(exception.message, "prompt is too long");
 }
 
 fn entry_of(error: MessagesCallError) -> String {
@@ -279,6 +322,30 @@ async fn a_minimax_deployment_goes_through_the_host_steps() {
     assert!(request.body.contains("hello"));
 }
 
+#[tokio::test]
+async fn a_classified_host_failure_keeps_its_error_class() {
+    let upstream = serve(
+        reply(
+            "400 Bad Request",
+            &[("content-type", "text/plain")],
+            "prompt is too long",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let api_base = format!("http://{}", upstream.address);
+    let state = state_for(&minimax_config(&api_base));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = object(&format!(
+        r#"{{"model":"minimax/MiniMax-M2","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"{api_base}","api_key":"sk-upstream"}}"#
+    ));
+    let failure = failure_of(dispatch.dispatch(data).await);
+    assert_eq!(failure.status, Some(400_u16));
+    assert_eq!(failure.error_type.as_deref(), Some("BaseLLMException"));
+    assert!(failure.message.contains("prompt is too long"));
+    let _request = upstream.finish().unwrap();
+}
+
 #[test]
 fn the_anthropic_selector_matches_every_anthropic_model() {
     let selector = GatewaySelector::new();
@@ -442,6 +509,35 @@ async fn the_chat_bridge_falls_back_to_the_litellm_model_without_metadata() {
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
+}
+
+#[tokio::test]
+async fn the_chat_bridge_consumes_model_info_without_forwarding_it() {
+    let upstream = answering(COMPLETION);
+    let api_base = format!("http://{}/v1", upstream.address);
+    let state = state_for(&chat_config(&api_base));
+    let model_id = state.executor.deployments[0].model_id.clone();
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(
+        r#", "api_base":"{api_base}","model_info":{{"id":"{model_id}","internal_flag":true}}"#
+    ));
+    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    assert_eq!(text_of(&body), Some("bridged"));
+    let request = upstream.finish().unwrap();
+    assert!(!request.body.contains("model_info"));
+}
+
+#[tokio::test]
+async fn the_chat_bridge_rejects_non_object_model_info() {
+    let state = state_for(&chat_config("http://127.0.0.1:1"));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let failure = failure_of(
+        dispatch
+            .dispatch(openai_request(r#", "model_info":"invalid""#))
+            .await,
+    );
+    assert_eq!(failure.status, Some(400_u16));
+    assert!(failure.message.contains("model_info"));
 }
 
 #[tokio::test]

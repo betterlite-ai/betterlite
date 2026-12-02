@@ -134,6 +134,13 @@ impl ChatCompletion for GatewayChatCompletion {
 fn chat_request(fields: &Object) -> Result<(ChatRequest, Option<Duration>), GatewayChatError> {
     let mut kept = fields.clone();
     let timeout = take_timeout(&mut kept)?;
+    if let Some(value) = kept.shift_remove("model_info")
+        && !matches!(value, Json::Null | Json::Object(_))
+    {
+        return Err(GatewayChatError::Request(RequestError::FieldType {
+            name: "model_info",
+        }));
+    }
     for key in CALL_KEYS {
         kept.shift_remove(key);
     }
@@ -194,12 +201,32 @@ fn pick_deployment(
 }
 
 fn model_info_id(fields: &Object) -> Option<&str> {
-    let Some(Json::Object(metadata)) = fields.get("litellm_metadata") else {
-        return None;
-    };
-    let Some(Json::Object(info)) = metadata.get("model_info") else {
-        return None;
-    };
+    let info = fields
+        .get("model_info")
+        .and_then(|value| match value {
+            Json::Object(info) => Some(info),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+        })
+        .or_else(|| {
+            fields
+                .get("litellm_metadata")
+                .and_then(|value| match value {
+                    Json::Object(metadata) => metadata.get("model_info"),
+                    Json::Null
+                    | Json::Bool(_)
+                    | Json::Number(_)
+                    | Json::Text(_)
+                    | Json::List(_) => None,
+                })
+                .and_then(|value| match value {
+                    Json::Object(info) => Some(info),
+                    Json::Null
+                    | Json::Bool(_)
+                    | Json::Number(_)
+                    | Json::Text(_)
+                    | Json::List(_) => None,
+                })
+        })?;
     match info.get("id") {
         Some(Json::Text(id)) => Some(id.as_str()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))

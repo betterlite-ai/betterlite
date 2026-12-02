@@ -32,8 +32,15 @@ pub(super) fn drop_host_params(
             MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
                 .into_native()
         })?;
-    let dropped = apply_nested_drop_params(plain, &nested)
-        .map_err(|error| drop_failure(error.to_string()))?;
+    let dropped =
+        apply_nested_drop_params(plain, &nested).map_err(|error| NativeMessagesFailure {
+            class: String::from("BadRequestError"),
+            message: error.to_string(),
+            status: Some(400_u16),
+            kind: None,
+            param: Some(String::from("additional_drop_params")),
+            code: None,
+        })?;
     let value = serde_json::to_value(dropped).map_err(|error| {
         MessagesFailure::plain(format!("the messages request is not JSON: {error}")).into_native()
     })?;
@@ -50,27 +57,26 @@ fn additional_drops(kwargs: &IndexMap<String, Json>) -> Result<Vec<String>, Nati
             .map(|item| match item {
                 Json::Text(name) => Ok(name.clone()),
                 Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                    Err(drop_failure(String::from(
-                        "the field additional_drop_params must hold strings",
-                    )))
+                    Err(NativeMessagesFailure {
+                        class: String::from("BadRequestError"),
+                        message: String::from("the field additional_drop_params must hold strings"),
+                        status: Some(400_u16),
+                        kind: None,
+                        param: Some(String::from("additional_drop_params")),
+                        code: None,
+                    })
                 }
             })
             .collect(),
         Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-            Err(drop_failure(String::from(
-                "the field additional_drop_params must be a list",
-            )))
+            Err(NativeMessagesFailure {
+                class: String::from("BadRequestError"),
+                message: String::from("the field additional_drop_params must be a list"),
+                status: Some(400_u16),
+                kind: None,
+                param: Some(String::from("additional_drop_params")),
+                code: None,
+            })
         }
-    }
-}
-
-fn drop_failure(message: String) -> NativeMessagesFailure {
-    NativeMessagesFailure {
-        class: String::from("BadRequestError"),
-        message,
-        status: Some(400_u16),
-        kind: None,
-        param: Some(String::from("additional_drop_params")),
-        code: None,
     }
 }
