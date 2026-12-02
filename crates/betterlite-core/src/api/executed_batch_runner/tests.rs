@@ -292,6 +292,7 @@ async fn stale_runner_failed() {
     let ExecutedBatchRunnerResult::Failed(failed) = result else {
         panic!("an abandoned batch answers with the failed row");
     };
+    assert_eq!(failed.id, "litellm_batch_unified");
     assert_eq!(failed.status, BatchStatus::Failed);
     assert_eq!(failed.failed_at, Some(1000));
     let errors = failed.errors.as_ref().unwrap();
