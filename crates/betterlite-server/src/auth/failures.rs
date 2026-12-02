@@ -44,8 +44,12 @@ pub(crate) enum StageFailure {
     AuthContextSources(Box<ProxyException>),
     OauthTokens(Box<ProxyException>),
     AuthCommonChecks(Box<ProxyException>),
+    AuthAdmission(Box<ProxyException>),
+    CentralAuthChecks(Box<ProxyException>),
     KeyContext(Box<ProxyException>),
     BudgetAdmissionHandoff(Box<ProxyException>),
+    // the failure was already handled, or it was never one the client may see
+    Unhandled,
 }
 
 impl From<AuthenticationFailure> for StageFailure {
@@ -59,6 +63,10 @@ impl From<ModelAccessRejection> for StageFailure {
         Self::ModelAccess(Box::new(rejection))
     }
 }
+
+// A failure no client may see: the same bare 500 LiteLLM's uncaught error handler answers.
+const UNHANDLED_ERROR: (StatusCode, &str) =
+    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
 
 pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
     match failure {
@@ -94,8 +102,11 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::AuthContextSources(exception)
         | StageFailure::EndUserIdentity(exception)
         | StageFailure::AuthCommonChecks(exception)
+        | StageFailure::AuthAdmission(exception)
+        | StageFailure::CentralAuthChecks(exception)
         | StageFailure::KeyContext(exception)
         | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
+        StageFailure::Unhandled => UNHANDLED_ERROR.into_response(),
     }
 }
 

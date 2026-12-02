@@ -22,7 +22,6 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use chrono::Utc;
-use secrecy::SecretString;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -54,8 +53,7 @@ struct LifecycleDeps {
 // what start-time model resolution and validation read, resolved once when the router is built
 struct LifecycleState {
     store: Option<Arc<LifecycleDeps>>,
-    api_key: Option<SecretString>,
-    api_base: Option<String>,
+    globals: GlobalCredentials,
     anthropic: AnthropicSettings,
 }
 
@@ -88,7 +86,6 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 // the route's own state construction, which the test drives so a field mapped to its default fails it
 fn lifecycle_state(state: &Arc<ServerState>) -> LifecycleState {
     let credentials = &state.config.sections.anthropic_credentials;
-    let sdk = &state.config.sections.resource_sdk_settings;
     LifecycleState {
         store: store_from_state(state).map(|store| {
             Arc::new(LifecycleDeps {
@@ -104,8 +101,7 @@ fn lifecycle_state(state: &Arc<ServerState>) -> LifecycleState {
                     .ok(),
             })
         }),
-        api_key: sdk.api_key.clone(),
-        api_base: sdk.api_base.clone(),
+        globals: GlobalCredentials::from(&state.config),
         anthropic: AnthropicSettings {
             api_key: credentials.api_key.clone(),
             auth_token: credentials.auth_token.clone(),
@@ -230,13 +226,7 @@ async fn start_job(
         environment: &environment,
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
-        globals: GlobalCredentials {
-            api_key: state.api_key.clone(),
-            api_base: state.api_base.clone(),
-            xai_key: None,
-            inception_key: None,
-            lemonade_key: None,
-        },
+        globals: state.globals.clone(),
     };
     let cache = ProviderCache::default();
     let sdk = UnbuiltJudgeSdk;
@@ -277,7 +267,7 @@ fn start_deps<'deps>(
         resolution,
         credentials: AnthropicCredentials {
             anthropic_key: None,
-            api_key: state.api_key.as_ref(),
+            api_key: state.globals.api_key.as_ref(),
             settings: &state.anthropic,
             secret_state: SecretManagerReadState {
                 client_exists: false,

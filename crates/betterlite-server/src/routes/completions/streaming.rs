@@ -30,6 +30,8 @@ use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
+use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
@@ -56,6 +58,7 @@ pub(crate) struct StreamRoute<'runtime> {
     pub(crate) usage: StreamUsage,
     pub(crate) anthropic: Option<&'runtime Arc<AnthropicRuntime>>,
     pub(crate) regional: Option<&'runtime Arc<RegionalRuntime>>,
+    pub(crate) self_hosted: Option<&'runtime Arc<SelfHostedRuntime>>,
     pub(crate) azure: &'runtime Arc<Composition>,
 }
 
@@ -71,16 +74,27 @@ pub(crate) async fn provider_stream(
     let mut inputs = Deployment::from_chat(deployment);
     inputs.anthropic = route.anthropic.cloned();
     inputs.regional = route.regional.cloned();
+    inputs.self_hosted = route.self_hosted.cloned();
+    let mut chat = request.clone();
+    // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
+    if matches!(route.usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
+        chat.passthrough
+            .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
+    }
     let operation = OperationRequest::Stream(Box::new(ChatOperation {
         model: inputs.model.clone(),
-        request: request.clone(),
+        request: chat,
         control,
     }));
     let mut prepared = provider
         .prepare(&operation, &inputs, &executor.catalog)
         .map_err(chat_error)?;
-    // atext_completion never asks the chat provider for stream usage unless the caller chose it
-    if matches!(route.usage, StreamUsage::Text) && request.stream_options.is_none() {
+    // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
+    let keeps_usage = route
+        .self_hosted
+        .is_some_and(|runtime| runtime.always_include_stream_usage == Some(true));
+    if matches!(route.usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage
+    {
         strip_stream_usage(&mut prepared)?;
     }
     let client = executor
@@ -213,6 +227,7 @@ pub(super) async fn streamed(
             usage: StreamUsage::Text,
             anthropic: None,
             regional: None,
+            self_hosted: calls.state.self_hosted_runtime.runtime.as_ref().ok(),
             azure: &calls.state.azure_runtime.composition,
         },
     )
@@ -270,7 +285,7 @@ fn include_usage(request: &CompletionRequest) -> bool {
     request
         .stream_options
         .as_ref()
-        .is_some_and(|chosen| chosen.include_usage)
+        .is_some_and(|chosen| chosen.include_usage == Some(true))
 }
 
 pub(crate) mod chunks;

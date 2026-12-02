@@ -71,6 +71,7 @@ fn entry(model: &str) -> Deployment {
         provider_affinity_header: None,
         anthropic: None,
         regional: Some(runtime()),
+        self_hosted: None,
         model_id: Some(String::from("dep-embedding")),
     }
 }
