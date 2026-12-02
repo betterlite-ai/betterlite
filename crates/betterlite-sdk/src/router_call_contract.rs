@@ -36,7 +36,7 @@ pub trait GenericStream: Send {
     async fn close(&mut self);
     fn hidden_params(&self) -> HiddenParams;
     fn has_buffered_provider_output(&self) -> bool;
-    fn chunks(&self) -> Option<&[Json]>;
-    fn messages(&self) -> Option<&[Json]>;
-    fn model(&self) -> Option<&str>;
+    fn chunks(&self) -> Option<Vec<Json>>;
+    fn messages(&self) -> Option<Vec<Json>>;
+    fn model(&self) -> Option<String>;
 }

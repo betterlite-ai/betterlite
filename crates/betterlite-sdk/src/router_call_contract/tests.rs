@@ -47,16 +47,16 @@ impl GenericStream for ScriptedStream {
         self.buffered
     }
 
-    fn chunks(&self) -> Option<&[Json]> {
-        Some(self.chunk_dumps.as_slice())
+    fn chunks(&self) -> Option<Vec<Json>> {
+        Some(self.chunk_dumps.clone())
     }
 
-    fn messages(&self) -> Option<&[Json]> {
-        Some(self.messages.as_slice())
+    fn messages(&self) -> Option<Vec<Json>> {
+        Some(self.messages.clone())
     }
 
-    fn model(&self) -> Option<&str> {
-        self.model.as_deref()
+    fn model(&self) -> Option<String> {
+        self.model.clone()
     }
 }
 
@@ -164,9 +164,9 @@ fn outcome_stream_answers_its_readers() {
     };
     assert_eq!(stream.hidden_params(), hidden);
     assert!(stream.has_buffered_provider_output());
-    assert_eq!(stream.chunks(), Some(chunk_dumps.as_slice()));
-    assert_eq!(stream.messages(), Some(messages.as_slice()));
-    assert_eq!(stream.model(), Some("gpt-4o"));
+    assert_eq!(stream.chunks(), Some(chunk_dumps));
+    assert_eq!(stream.messages(), Some(messages));
+    assert_eq!(stream.model(), Some(String::from("gpt-4o")));
 }
 
 #[test]
