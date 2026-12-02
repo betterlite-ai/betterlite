@@ -92,6 +92,7 @@ scope:
   - tools/oracle/src/helpers/core_ops/executed_batch_runner.rs
   - tools/oracle/src/helpers/core_ops/executed_batch_runner/**
   - tools/oracle/helpers/executed_batch_runner.py
+  - tools/oracle/helpers/executed_batch_runner_models.py
   - tools/oracle/helpers/executed_batch_runner/**
   - tools/oracle/fuzz/corpus/helper_case/executed_batch_runner-*
   - tools/oracle/cases/helpers/executed-batch-runner/**
