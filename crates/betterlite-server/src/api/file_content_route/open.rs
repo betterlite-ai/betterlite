@@ -111,7 +111,7 @@ impl ContentOpener for ProductionOpener {
         let known_models = BTreeSet::new();
         let custom_providers = BTreeSet::new();
         let resolution = self.resolution(&known_models, &custom_providers);
-        let kwargs = kwargs(&call.data, call.trusted.as_ref())
+        let sdk_kwargs = kwargs(&call.data, call.trusted.as_ref())
             .map_err(|error| OpenFailure::Kwargs(Box::new(error)))?;
         // afile_content(**data) applies data last, so a pre-call rewrite of the id wins over the route's own
         let content_call = ContentCall {
@@ -126,7 +126,7 @@ impl ContentOpener for ProductionOpener {
             extra_body: text_map(&call.data, "extra_body"),
             chunk_size: 0,
             stream: stream(&call.data).unwrap_or(call.stream),
-            kwargs: &kwargs,
+            kwargs: &sdk_kwargs,
         };
         let service = FileContentStream {
             dispatch: self.dispatch(),

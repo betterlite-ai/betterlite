@@ -361,8 +361,8 @@ async fn the_route_pump_runs_on_the_servers_task_tracker() {
     let tasks = TaskTracker::new();
     let mut request = support::get("/v1/files/file-1/content");
     request.extensions_mut().insert(tasks.clone());
-    let response = support::send(&fixture, request).await;
-    drop(response);
+    let served = support::send(&fixture, request).await;
+    drop(served);
     tasks.close();
     // the blocked close keeps wait pending only when the pump spawned it on this tracker
     let blocked = timeout(Duration::from_millis(100), tasks.wait()).await;

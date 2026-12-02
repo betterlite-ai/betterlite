@@ -83,7 +83,7 @@ where
     let mut trusted =
         prepare_data_with_credentials(data, credentials, outcome.original_file_id.as_deref(), true);
     let used = outcome.model.as_deref().unwrap_or_default();
-    if let Some(secret) = catalog.and_then(|catalog| catalog.secret_for(used)) {
+    if let Some(secret) = catalog.and_then(|source| source.secret_for(used)) {
         let snapshot = trusted.get_or_insert_default();
         snapshot.values.insert(String::from("api_key"), secret);
     }

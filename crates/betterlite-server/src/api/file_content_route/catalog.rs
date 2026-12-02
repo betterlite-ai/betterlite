@@ -58,11 +58,11 @@ impl ConfigCatalog {
             .into_iter()
             .enumerate()
         {
-            let mut params = input.litellm_params;
-            params.shift_remove("api_key");
+            let mut entry_params = input.litellm_params;
+            entry_params.shift_remove("api_key");
             let mut extra = input.extra;
             extra.insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
-            let registered = litellm_params(&params)
+            let registered = litellm_params(&entry_params)
                 .and_then(|params| {
                     DeploymentSpec::new(input.model_name, params, input.model_info, extra, || {
                         Uuid::new_v4().to_string()

@@ -114,7 +114,7 @@ where
     match resolve_streaming_params(&call) {
         Ok(mut resolved) => {
             let model = chosen.outcome.model.as_deref().unwrap_or_default();
-            if let Some(secret) = catalog.and_then(|catalog| catalog.secret_for(model)) {
+            if let Some(secret) = catalog.and_then(|source| source.secret_for(model)) {
                 let snapshot = resolved.trusted_credentials.get_or_insert_default();
                 snapshot.values.insert(String::from("api_key"), secret);
             }
