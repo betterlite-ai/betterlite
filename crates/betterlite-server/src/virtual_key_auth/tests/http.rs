@@ -2,13 +2,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::to_bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::routing::get;
+use betterlite_auth::auth_errors::request_state::BodySource;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_models::model_registration::JsonObject;
 use chrono::{TimeZone as _, Utc};
 use tower::ServiceExt as _;
 
@@ -69,6 +71,26 @@ async fn receive_span_before_body_then_preflight() {
         .await
         .expect("an existing receive timestamp is preserved");
     assert_eq!(received(&authenticated).at, Some(existing));
+    assert_eq!(telemetry.started.load(Ordering::Acquire), 2_usize);
+
+    let mut request = request(
+        "GET",
+        "/v1/models",
+        &[("authorization", "Bearer sk-master")],
+        "",
+    );
+    request.extensions_mut().insert(Received {
+        at: Some(existing),
+        span: Some(ParentOtelSpan::Opaque),
+    });
+    let authenticated = authorized(&state, master("sk-master"), request)
+        .await
+        .expect("an existing parent span is reused");
+    assert!(matches!(
+        received(&authenticated).span,
+        Some(ParentOtelSpan::Opaque)
+    ));
+    assert_eq!(telemetry.started.load(Ordering::Acquire), 2_usize);
 
     let denied_state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  allowed_routes:\n    - /v1/embeddings\n",
@@ -652,6 +674,18 @@ async fn deferred_body_failure_logging() {
         "{}",
         seen[0].error_type
     );
+
+    let request = request("POST", "/v1/models", &[], "");
+    let (parts, _) = request.into_parts();
+    let bytes = Bytes::new();
+    let source = Source {
+        parts: &parts,
+        bytes: &bytes,
+        state: &state,
+    };
+    let body: JsonObject =
+        serde_json::from_str(r#"{"model":"gpt-test"}"#).expect("the source body is valid JSON");
+    assert_eq!(source.populate_path_params(body.clone()).unwrap(), body);
 }
 
 #[tokio::test]
