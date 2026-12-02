@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import io
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, tzinfo
 from functools import partial
 from typing import ClassVar, Literal, Self, cast
@@ -52,12 +52,12 @@ class Scripted:
         self._events = events
         self.batch = script.batch
 
-    def __getattr__(self, name: str) -> Callable[..., Awaitable[BaseModel]]:
+    def __getattr__(self, name: str) -> object:
         if name not in {"acompletion", "aembedding"}:
             raise AttributeError(name)
         return partial(self.answer, name)
 
-    def _record(self, event: Mapping[str, JsonValue]) -> None:
+    def _record(self, event: Mapping[str, object]) -> None:
         normalized = models.JSON.validate_python(event)
         self._events.append(normalized)
 
@@ -135,11 +135,7 @@ class Scripted:
             "unified_object_id": unified_object_id,
             "model_object_id": models.BATCH_ID.sub("litellm_batch_<hex>", model_object_id),
             "file_purpose": file_purpose,
-            "request_tags": (
-                None
-                if request_tags is None
-                else models.JSON.validate_python(list(request_tags))
-            ),
+            "request_tags": None if request_tags is None else list(request_tags),
             "user_id": user_api_key_dict.user_id,
         }
         self._record(stored_event)
@@ -221,7 +217,8 @@ async def answer(request: models.Input, events: list[JsonValue]) -> JsonValue:
         storage_backend_factory=scripted.storage_backend,
         upload_result_file=cast(_ResultFileUploader, scripted),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L424-L424
     )
-    match operation.op:
+    operation_kind = str(operation.op)
+    match operation_kind:
         case "create":
             if (
                 operation.request is None
@@ -251,7 +248,8 @@ async def answer(request: models.Input, events: list[JsonValue]) -> JsonValue:
                 raise ValueError("fail_abandoned needs its batch")
             failed = await runner.fail_abandoned(operation.batch, operation.principal)
             return {"op": "failed", "batch": models.JSON.validate_json(failed.model_dump_json())}
-    assert_never(operation.op)
+        case _:
+            raise AssertionError(f"unknown operation: {operation_kind}")
 
 
 def run(input_value: dict[str, JsonValue]) -> JsonValue:
