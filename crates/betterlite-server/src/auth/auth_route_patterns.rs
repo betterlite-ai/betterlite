@@ -16,6 +16,7 @@ use secrecy::SecretString;
 use super::auth_identity::StageFailure;
 use super::failures::stage_failure_response;
 use super::route_match::{RouteMatchError, decoded_route_path};
+use crate::api::anthropic_messages_routes::handler::{GATEWAY_PATH, MESSAGES_PATH};
 use crate::api::claude_gateway_settings::{
     LOGS_PATH, MANAGED_SETTINGS_PATH, METRICS_PATH, TRACES_PATH,
 };
@@ -44,10 +45,9 @@ pub(crate) async fn stage(
     let Some(path) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
     };
-    // event logging has no auth dependency and the gateway alias's enable guard runs before its auth dependency
-    if path == EVENT_LOGGING_PATH
-        || (path == GATEWAY_COUNT_TOKENS_PATH && gateway_disabled(&request))
-    {
+    // event logging has no auth dependency and a gateway alias's enable guard runs before its auth dependency
+    let gateway_alias = path == GATEWAY_COUNT_TOKENS_PATH || path == GATEWAY_PATH;
+    if path == EVENT_LOGGING_PATH || (gateway_alias && gateway_disabled(&request)) {
         return next.run(request).await;
     }
     // Axum's URI is the dispatched path, including any prefix removal by its enclosing router.
@@ -85,6 +85,8 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
         || gateway_route
         || path == COUNT_TOKENS_PATH
         || path == GATEWAY_COUNT_TOKENS_PATH
+        || path == MESSAGES_PATH
+        || path == GATEWAY_PATH
     {
         dependency_failure_response
     } else {
