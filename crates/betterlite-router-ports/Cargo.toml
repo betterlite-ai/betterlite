@@ -1,0 +1,28 @@
+[package]
+name = "betterlite-router-ports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+betterlite-bedrock = { path = "../betterlite-bedrock" }
+betterlite-config = { path = "../betterlite-config" }
+betterlite-context = { path = "../betterlite-context" }
+betterlite-core = { path = "../betterlite-core" }
+betterlite-models = { path = "../betterlite-models" }
+betterlite-redis = { path = "../betterlite-redis" }
+betterlite-router = { path = "../betterlite-router" }
+indexmap = { version = "2.14.2", features = ["serde"] }
+secrecy = { workspace = true, features = ["serde"] }
+serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

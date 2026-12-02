@@ -3,7 +3,6 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
-use betterlite_config::types::ModelDeployment;
 use betterlite_core::cost::completion::lookup::{
     CatalogLookup as ModelCostLookup, LookupSettings, NoHfConfig,
 };
@@ -37,13 +36,13 @@ use super::parts::RouterParts;
 use super::router::InferredProvider;
 
 // load_config's green block: the header once, then every model name it read, invalid entries included.
-pub(super) fn log_initialized_models(deployments: &[ModelDeployment]) {
-    if deployments.is_empty() {
+pub(super) fn log_initialized_models(entries: &[ModelEntry]) {
+    if entries.is_empty() {
         return;
     }
     tracing::info!("LiteLLM: Proxy initialized with Config, Set models:");
-    for deployment in deployments {
-        tracing::info!("    {}", deployment.model_name);
+    for entry in entries {
+        tracing::info!("    {}", entry.model_name);
     }
 }
 
