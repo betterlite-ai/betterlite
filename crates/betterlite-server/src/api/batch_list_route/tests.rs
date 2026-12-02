@@ -8,10 +8,12 @@ use std::sync::atomic::AtomicBool;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::any;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::batch_list_route::BatchListQuery;
+use betterlite_models::decisions::Json as ProjectedJson;
 use betterlite_openai::batches::records::BatchObject;
 use rstest::rstest;
 use tokio::net::TcpListener;
@@ -89,9 +91,12 @@ async fn batch_list_provider_page() {
         Router::new(),
         Router::new(),
     )
-    .oneshot(authenticated_request(
-        "/v1/batches?model=list-model&after=batch_previous&limit=7",
-    ))
+    .oneshot(
+        Request::get("/v1/batches?after=batch_previous&limit=7")
+            .header("authorization", "Bearer batch-list-test-key")
+            .body(Body::from(r#"{"model":"list-model"}"#))
+            .expect("the request builds"),
+    )
     .await
     .expect("the route answers");
     assert_eq!(response.status(), StatusCode::OK);
@@ -110,6 +115,54 @@ async fn batch_list_provider_page() {
     assert!(query.contains("limit=7"));
     assert_eq!(authorization, "Bearer sk-batch-list");
     server.abort();
+}
+
+#[test]
+fn batch_list_query_projection_reads_model_and_pagination() {
+    let query = super::request::query_params(Some("model=list-model&after=batch_1&limit=7"))
+        .expect("the query decodes");
+    assert_eq!(
+        query,
+        BatchListQuery {
+            model: Some(String::from("list-model")),
+            after: Some(String::from("batch_1")),
+            limit: Some(7),
+            ..BatchListQuery::default()
+        }
+    );
+}
+
+#[test]
+fn batch_list_header_projection_reads_model_header() {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-litellm-model", HeaderValue::from_static("header-model"));
+    assert_eq!(
+        super::request::header_text(&headers, "x-litellm-model"),
+        Some(String::from("header-model"))
+    );
+}
+
+#[tokio::test]
+async fn batch_list_body_projection_reads_model() {
+    let configuration = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: batch-list-test-key\n")
+    .expect("the test config loads");
+    let server = state_for(&configuration);
+    let state = super::BatchListRouteState::new(&server);
+    let body = super::request::request_body(
+        &state,
+        Request::post("/v1/batches")
+            .body(Body::from(r#"{"model":"body-model"}"#))
+            .expect("the request builds"),
+    )
+    .await
+    .expect("the body decodes");
+    assert_eq!(
+        body.get("model"),
+        Some(&ProjectedJson::Text(String::from("body-model")))
+    );
 }
 
 #[rstest]
