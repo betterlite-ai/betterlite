@@ -452,7 +452,7 @@ async fn denied_unified_id() {
         support::Catalog::default(),
         support::Grants::default(),
         true,
-        Some(managed.clone()),
+        Some(Arc::clone(&managed)),
         Vec::new(),
     );
     let request = support::get(&format!("/v1/files/{unified}/content"));

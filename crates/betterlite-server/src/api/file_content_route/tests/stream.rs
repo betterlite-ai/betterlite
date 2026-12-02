@@ -216,7 +216,7 @@ async fn absent_call_id() {
     let (reply, _closed) = support::streamed_reply(&["z"], &[]);
     let pump = ContentPump::new(
         reply.response,
-        hooks.clone(),
+        Arc::<support::RecordingHooks>::clone(&hooks),
         JsonObject::new(),
         support::empty_key(),
         TaskTracker::new(),
@@ -333,7 +333,7 @@ async fn dropped_stream_closes() {
     let tasks = TaskTracker::new();
     let pump = ContentPump::new(
         reply.response,
-        hooks.clone(),
+        Arc::<support::RecordingHooks>::clone(&hooks),
         JsonObject::new(),
         support::empty_key(),
         tasks.clone(),

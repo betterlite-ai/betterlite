@@ -379,9 +379,9 @@ pub(crate) fn fixture(
     let state = Arc::new(FileContentState {
         catalog: Some(Arc::new(catalog)),
         grants: Arc::clone(&shared_grants),
-        opener: opener.clone(),
-        hooks: hooks.clone(),
-        pre_call: pre_call.clone(),
+        opener: Arc::<RecordingOpener>::clone(&opener),
+        hooks: Arc::<RecordingHooks>::clone(&hooks),
+        pre_call: Arc::<RecordingPreCall>::clone(&pre_call),
         managed_files: managed
             .as_ref()
             .map(|checker| -> Arc<dyn ManagedResourceAccessChecker> {
