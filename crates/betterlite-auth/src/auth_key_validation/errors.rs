@@ -110,16 +110,6 @@ pub(crate) fn no_database() -> AuthFailure {
     }
 }
 
-// the malformed key 401 carries the invalid-key provenance B744 stamps at its raise site
-pub(super) fn invalid_prefix(detail: String) -> AuthFailure {
-    AuthFailure::Http {
-        detail,
-        param: None,
-        status_code: UNAUTHORIZED,
-        invalid_virtual_key: true,
-    }
-}
-
 fn exception(
     message: &str,
     error_type: ProxyErrorTypes,
