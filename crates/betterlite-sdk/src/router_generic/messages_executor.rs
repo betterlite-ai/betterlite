@@ -64,7 +64,7 @@ struct RefreshFacts<'a> {
     model: &'a mut Option<String>,
 }
 
-impl<'a> RefreshFacts<'a> {
+impl RefreshFacts<'_> {
     fn refresh(&mut self) {
         *self.chunks = self.facts.chunks();
         *self.messages = self.facts.messages();
