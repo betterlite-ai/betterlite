@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "admission-error-proxy-code-401",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "error",
+      "code": "401"
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

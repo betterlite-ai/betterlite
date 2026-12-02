@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "admitted-key-no-expiry",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "active",
+      "key": {}
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}
