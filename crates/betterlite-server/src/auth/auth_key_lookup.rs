@@ -28,6 +28,8 @@ pub struct KeyLookupStageInput {
     pub(crate) presented: Option<SecretString>,
     pub(crate) authenticator: Option<Arc<dyn KeyAuthenticator>>,
     master_key: Option<SecretString>,
+    state: Option<Arc<ServerState>>,
+    route: String,
 }
 
 impl fmt::Debug for KeyLookupStageInput {
@@ -36,6 +38,8 @@ impl fmt::Debug for KeyLookupStageInput {
             .field("presented", &self.presented.is_some())
             .field("authenticator", &self.authenticator.is_some())
             .field("master_key", &self.master_key.is_some())
+            .field("state", &self.state.is_some())
+            .field("route", &self.route)
             .finish()
     }
 }
@@ -45,7 +49,17 @@ pub(crate) fn lookup_stage_input(request: &Request<Body>) -> StageInput {
         presented: super::extract_key(request.headers()),
         authenticator: authenticator_for(request),
         master_key: master_key_for(request),
+        state: state_for(request),
+        route: request.uri().path().to_owned(),
     }))
+}
+
+// The composition root's state reaches the request as an extension, and the master_and_database stage reads its slots from there.
+fn state_for(request: &Request<Body>) -> Option<Arc<ServerState>> {
+    request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .map(Arc::clone)
 }
 
 // An earlier stage that read the key leaves the identity here, and the master key stage only forwards it.
@@ -82,7 +96,19 @@ fn master_key_for(request: &Request<Body>) -> Option<SecretString> {
 }
 
 // The master key wins as it does in LiteLLM, then the virtual key is read through get_key_object.
+// A composition that installed the master_and_database collaborators answers through that stage first.
 pub(crate) async fn prefetch(stage: KeyLookupStageInput) -> Result<StageInput, StageFailure> {
+    if let (Some(state), Some(master_key)) = (stage.state.as_ref(), stage.master_key.as_ref())
+        && let Some(context) = super::master_database_auth::prefetch(
+            state,
+            stage.presented.as_ref(),
+            master_key,
+            &stage.route,
+        )
+        .await?
+    {
+        return Ok(StageInput::Authenticated(Box::new(context)));
+    }
     let master = match stage.master_key.as_ref() {
         Some(key) => master_key_context(stage.presented.as_ref(), key)?,
         None => None,

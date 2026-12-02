@@ -211,6 +211,8 @@ fn stage_input_debug_redacts_keys() {
         presented: Some(SecretString::from("sk-presented-secret".to_owned())),
         authenticator: None,
         master_key: Some(SecretString::from("master-key-secret".to_owned())),
+        state: None,
+        route: "/v1/chat/completions".to_owned(),
     };
     let text = format!("{input:?}");
     assert!(text.contains("presented: true"));
