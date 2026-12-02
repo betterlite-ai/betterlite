@@ -1,6 +1,7 @@
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_redact::secret::Redactor;
 use serde_json::Value;
@@ -25,7 +26,7 @@ impl ChatError {
     #[must_use]
     pub fn failure(&self, redactor: &Redactor) -> ProviderFailure {
         let status = match self {
-            Self::UnknownModel { .. } | Self::Request { .. } => 400,
+            Self::UnknownModel { .. } | Self::UnknownProvider { .. } | Self::Request { .. } => 400,
             Self::UnsupportedProvider { .. } | Self::Streaming => 501,
             Self::MissingApiKey => 401,
             Self::Timeout { .. } => 408,
@@ -36,7 +37,7 @@ impl ChatError {
         };
         ProviderFailure {
             status,
-            error_type: fallback_type(status).to_owned(),
+            error_type: openai_error_type_for(status).to_owned(),
             param: None,
         }
     }
@@ -67,7 +68,7 @@ pub fn rendered(class: &ErrorClass) -> ProviderFailure {
     let error_type = match metadata.error_type {
         WireField::Text(text) if text != "None" => text,
         WireField::Text(_) | WireField::Missing(_) | WireField::Null => {
-            fallback_type(status).to_owned()
+            openai_error_type_for(status).to_owned()
         }
     };
     let param = match metadata.param {
@@ -78,16 +79,6 @@ pub fn rendered(class: &ErrorClass) -> ProviderFailure {
         status,
         error_type,
         param,
-    }
-}
-
-const fn fallback_type(status: u16) -> &'static str {
-    match status {
-        401 => "authentication_error",
-        403 => "permission_error",
-        429 => "rate_limit_error",
-        0..500 => "invalid_request_error",
-        _ => "internal_server_error",
     }
 }
 

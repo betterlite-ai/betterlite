@@ -1,0 +1,29 @@
+name: chat-voyage-unknown-provider
+config: |
+  model_list:
+    - model_name: voyage-chat-model
+      litellm_params:
+        model: voyage/voyage-3
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-voyage-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-voyage-chat
+  body:
+    model: voyage-chat-model
+    messages:
+      - {role: user, content: Say hello.}
+upstream: []
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: LiteLLM names the unmapped provider in its own words, and rule errors-match-litellm keeps betterlite's wording out of the comparison while type, param and code stay compared.

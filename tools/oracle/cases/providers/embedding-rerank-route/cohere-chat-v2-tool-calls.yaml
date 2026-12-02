@@ -1,0 +1,65 @@
+name: chat-cohere-v2-tool-calls
+config: |
+  model_list:
+    - model_name: cohere-tools-model
+      litellm_params:
+        model: cohere/command-r
+        api_base: "{{upstream}}/v2/chat"
+        api_key: oracle-cohere-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-cohere-tools
+  body:
+    model: cohere-tools-model
+    messages:
+      - {role: user, content: Look it up.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-cohere-tools}
+    body:
+      id: cohere-tools-id
+      message:
+        role: assistant
+        content: []
+        tool_calls:
+          - id: call_1
+            type: function
+            function: {name: lookup, arguments: '{"q":1}'}
+          - id: call_2
+            type: function
+            function: {arguments: "{}"}
+      finish_reason: TOOL_CALL
+      usage: {tokens: {input_tokens: 5, output_tokens: 1}}
+compare:
+  headers:
+    - content-type
+    - llm_provider-content-type
+    - llm_provider-x-request-id
+    - x-litellm-call-id
+    - x-litellm-model-group
+    - x-litellm-model-id
+    - x-litellm-model-name
+    - x-litellm-model-api-base
+    - x-litellm-attempted-retries
+    - x-litellm-attempted-fallbacks
+  headers_present:
+    - x-litellm-response-duration-ms
+    - x-litellm-overhead-duration-ms
+    - x-litellm-callback-duration-ms
+    - x-litellm-version
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /id
+      why: LiteLLM mints a chat completion id for every Cohere answer, so each side names its own.
+    - pointer: /created
+      why: LiteLLM timestamps the answer when it converts the reply, so each side stamps its own second.
+    - pointer: /choices/0/provider_specific_fields
+      why: betterlite always writes the empty map its shared choice type carries, and the Cohere transforms never set one.
+    - pointer: /choices/0/message/provider_specific_fields
+      why: betterlite always writes the refusal holder its shared message type carries, and the Cohere transforms never set one.

@@ -68,7 +68,10 @@ fn assistant_dump(message: &AssistantMessage) -> Result<Json, ChatFollowupError>
 
 fn tool_call(call: &ToolCall) -> Json {
     let mut function = IndexMap::new();
-    function.insert(String::from("name"), Json::Text(call.function.name.clone()));
+    function.insert(
+        String::from("name"),
+        call.function.name.clone().map_or(Json::Null, Json::Text),
+    );
     function.insert(
         String::from("arguments"),
         Json::Text(call.function.arguments.clone()),

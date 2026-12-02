@@ -7,6 +7,7 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_input_content::is_truthy;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -18,7 +19,6 @@ use super::ports::{
     RequestView, RouterFacts,
 };
 use super::read_request_body;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pre_call::rewrites::resolve_call_id;
 
 mod model;
@@ -37,7 +37,7 @@ pub(super) async fn chat_completion_endpoint(
     service: &CompletionService,
     adapter_id: &str,
     call: EndpointCall<'_>,
-) -> Result<Response, ProxyException> {
+) -> Result<Response, Box<ProxyException>> {
     let request = call.request;
     let key = call.auth;
     let call_id = header_call_id(request);
@@ -46,7 +46,7 @@ pub(super) async fn chat_completion_endpoint(
     let outcome = complete(service, adapter_id, request, key, &mut data).await;
     match outcome {
         Ok(answer) => with_body(call.response, answer),
-        Err(error) => Err(failure::rebuilt(service, key, &call_id, error, &data).await),
+        Err(error) => Err(failure::rebuilt(service, key, &call_id, *error, &data).await),
     }
 }
 
@@ -56,7 +56,7 @@ async fn complete(
     request: &mut Request,
     key: &UserAPIKeyAuth,
     data: &mut JsonMap,
-) -> Result<CompletionOutcome, ProxyException> {
+) -> Result<CompletionOutcome, Box<ProxyException>> {
     let call_id = data
         .get(CALL_ID_FIELD)
         .and_then(JsonValue::as_str)
@@ -90,7 +90,7 @@ async fn read_body(
     request: &mut Request,
     data: &mut JsonMap,
     call_id: &str,
-) -> Result<(), ProxyException> {
+) -> Result<(), Box<ProxyException>> {
     let bytes = read_request_body(request).await?;
     let parsed: JsonValue = serde_json::from_slice(&bytes).map_err(|source| {
         failure::with_status(format!("the request body is not JSON: {source}"), 400_u16)
@@ -116,7 +116,7 @@ async fn enrich(
     view: RequestView<'_>,
     key: &UserAPIKeyAuth,
     data: &mut JsonMap,
-) -> Result<(), ProxyException> {
+) -> Result<(), Box<ProxyException>> {
     let enriched = service
         .runtime
         .add_litellm_data(EnrichCall {
@@ -135,7 +135,7 @@ async fn enrich(
 async fn route(
     service: &CompletionService,
     data: &JsonMap,
-) -> Result<AdapterAnswer, ProxyException> {
+) -> Result<AdapterAnswer, Box<ProxyException>> {
     let model = data
         .get(MODEL_FIELD)
         .and_then(JsonValue::as_str)
@@ -187,7 +187,7 @@ async fn finish(
     key: &UserAPIKeyAuth,
     call_id: &str,
     answer: AdapterAnswer,
-) -> Result<CompletionOutcome, ProxyException> {
+) -> Result<CompletionOutcome, Box<ProxyException>> {
     let hidden = answer.hidden_params.unwrap_or_default();
     let model_id = hidden_text(&hidden, "model_id");
     let cache_key = hidden_text(&hidden, "cache_key");
@@ -217,7 +217,7 @@ async fn finish(
 fn with_body(
     mut response: Response,
     outcome: CompletionOutcome,
-) -> Result<Response, ProxyException> {
+) -> Result<Response, Box<ProxyException>> {
     let bytes = serde_json::to_vec(&outcome.body).map_err(|source| {
         failure::with_status(
             format!("the completion response cannot be serialized: {source}"),

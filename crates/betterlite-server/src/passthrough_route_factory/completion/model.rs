@@ -2,18 +2,18 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::super::failure;
 use super::super::ports::CompletionService;
 use super::MODEL_FIELD;
-use crate::guardrails::callback_caps::errors::ProxyException;
 
 // completion_model or user_model, whichever is set, then the request's model; user_model wins over both
 pub(super) fn select_model(
     service: &CompletionService,
     data: &mut JsonMap,
-) -> Result<(), ProxyException> {
+) -> Result<(), Box<ProxyException>> {
     let request_model = match data.get(MODEL_FIELD) {
         None | Some(JsonValue::Null) => None,
         Some(JsonValue::String(text)) => Some(text.clone()),

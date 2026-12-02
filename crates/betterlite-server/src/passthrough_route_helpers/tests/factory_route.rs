@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
 
 use super::super::factory_route::{ProviderRouteCall, ProviderRouteDeps, provider_factory_route};
 use super::super::routes::PassThroughRoutes;
@@ -14,7 +15,6 @@ use super::support::{
     FakeInfo, FakeProviders, RecordingRoutes, auth as key_auth, body as raw_body,
     credentials as router_credentials, request as build_request, response_bytes,
 };
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 
@@ -30,7 +30,7 @@ async fn run(
     credentials: &PassthroughEndpointRouter,
     routes: &dyn PassThroughRoutes,
     invocation: Invocation<'_>,
-) -> Result<Response, ProxyException> {
+) -> Result<Response, Box<ProxyException>> {
     let Invocation {
         provider,
         endpoint,
@@ -79,14 +79,16 @@ impl PassThroughRoutes for FailingRoutes {
         &self,
         _params: PassThroughRouteParams,
         _call: EndpointCall<'_>,
-    ) -> Result<Response, ProxyException> {
-        Err(ProxyException {
+    ) -> Result<Response, Box<ProxyException>> {
+        Err(Box::new(ProxyException {
             message: "route broke".to_owned(),
             error_type: "server_error".to_owned(),
             param: None,
             code: "500".to_owned(),
+            openai_code: Some("500".to_owned()),
             headers: BTreeMap::new(),
-        })
+            provider_specific_fields: BTreeMap::new(),
+        }))
     }
 }
 

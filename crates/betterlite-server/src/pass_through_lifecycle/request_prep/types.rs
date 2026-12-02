@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_form::values::FormParts;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::query_merge::QueryParameters;
@@ -18,9 +19,7 @@ use url::Url;
 
 use super::errors::PassThroughError;
 use super::logging::PassThroughLoggingObject;
-use crate::guardrails::callback_caps::errors::{
-    HttpException, ModifiedResponseError, ProxyException,
-};
+use crate::guardrails::callback_caps::errors::{HttpException, ModifiedResponseError};
 use crate::pass_through_logging::success_completion::state::PassThroughRequestState;
 use crate::passthrough::EndpointType;
 use crate::passthrough::request_context::PassThroughKwargs;

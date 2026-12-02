@@ -62,6 +62,54 @@ async fn a_failure_with_a_non_numeric_code_becomes_a_server_error() {
 }
 
 #[tokio::test]
+async fn routing_message_no_deployments_available() {
+    let scripted = support::scripted();
+    scripted.state().failure = Some(support::proxy_error(
+        "500",
+        "internal_server_error",
+        "No deployments available for selected model",
+    ));
+    let (endpoint, _adapter_id) = support::adapter_endpoint(&scripted);
+    let mut request = support::request(r#"{"model": "gpt-4"}"#);
+    let error = support::call_default(&endpoint, &mut request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "429");
+}
+
+#[tokio::test]
+async fn routing_message_no_healthy_deployment_available() {
+    let scripted = support::scripted();
+    scripted.state().failure = Some(support::proxy_error(
+        "500",
+        "internal_server_error",
+        "No healthy deployment available",
+    ));
+    let (endpoint, _adapter_id) = support::adapter_endpoint(&scripted);
+    let mut request = support::request(r#"{"model": "gpt-4"}"#);
+    let error = support::call_default(&endpoint, &mut request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "429");
+}
+
+#[tokio::test]
+async fn routing_message_tags_configuration() {
+    let scripted = support::scripted();
+    scripted.state().failure = Some(support::proxy_error(
+        "500",
+        "internal_server_error",
+        "Not allowed to access model due to tags configuration",
+    ));
+    let (endpoint, _adapter_id) = support::adapter_endpoint(&scripted);
+    let mut request = support::request(r#"{"model": "gpt-4"}"#);
+    let error = support::call_default(&endpoint, &mut request)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "401");
+}
+
+#[tokio::test]
 async fn the_model_not_found_error_carries_the_call_id() {
     let scripted = support::scripted();
     let (endpoint, _adapter_id) = support::adapter_endpoint(&scripted);

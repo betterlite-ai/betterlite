@@ -5,10 +5,10 @@ use axum::http::StatusCode;
 use axum::http::header::{ALLOW, HeaderName, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::proxy_exception::ProxyException;
 use serde::Serialize;
 
 use crate::error_body::json_error;
-use crate::guardrails::callback_caps::errors::ProxyException;
 
 // Starlette's answers carry a detail body, and B003's fallback sends the same one
 pub(super) fn detail_response(status: StatusCode, detail: &str) -> Response {

@@ -1,0 +1,45 @@
+task: B10235
+deviations:
+  - what: >-
+      A Cohere chat answer carries provider_specific_fields on the choice (an empty object) and on the message
+      ({"refusal": null}), where LiteLLM's answer leaves both out.
+    why: >-
+      betterlite's shared chat answer types always write the two holders, while LiteLLM writes them only when a
+      provider transform sets them and neither Cohere transform does; the buffered chat oracle cases ignore the two
+      pointers, and cohere_answer_fields proves the keys betterlite writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/chat/v2_transformation.py#L183-L258
+  - what: >-
+      A Cohere embedding answer writes usage.prompt_tokens_details as null, where LiteLLM reports an object with
+      text_tokens and image_tokens (null when absent).
+    why: >-
+      betterlite's shared embeddings usage has no field for Cohere's text and image token split, so the details
+      cannot be carried; the cohere-embedding oracle case ignores that pointer, and
+      cohere_embedding_usage_writes_null_prompt_details proves the null betterlite writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/embed/transformation.py#L143-L169
+  - what: >-
+      A Cohere chat stream refuses a line longer than 1 MiB with a stream error, where LiteLLM passes every
+      httpx aiter_lines line to the Cohere chunk parser whatever its length.
+    why: >-
+      httpx's aiter_lines buffers a line until its newline arrives, so a provider that never sends one grows the
+      gateway's memory without bound; betterlite stops the partial line at the same 1 MiB its Cohere chunk
+      decoder already refuses, after answering the lines the read completed. a_line_over_the_byte_limit_ends_the_stream
+      and a_line_before_the_over_long_one_still_arrives prove both halves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L1074-L1076
+  - what: >-
+      An empty x-litellm-model-api-base is left out of every chat, embeddings and completions answer, except the
+      answer of a regional deployment, which keeps the present and empty header B10230's route answered with.
+    why: >-
+      LiteLLM drops a header whose value is "", None or "None", so a deployment without a base of its own now
+      answers like LiteLLM does; the regional slugs main.py sends to a regional arm resolve their base from the
+      environment at call time, and docs/deviations/B10230.yaml documents that empty header. This narrows the
+      general empty header docs/deviations/B9990.yaml recorded for every provider to those regional deployments,
+      and api_base_header_follows_the_provider_family proves both sides.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1746
+kept_bugs:
+  - what: >-
+      A Cohere v1 tool call whose name is missing answers function.name "" instead of leaving the call out or
+      failing it.
+    why: >-
+      the v1 transform reads tool.get("name", ""), so a client that already reads Cohere v1 tool calls sees the
+      same empty name from betterlite; changing it would break those clients for no gain.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/chat/transformation.py#L243-L265
