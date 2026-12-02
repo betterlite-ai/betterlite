@@ -12,10 +12,10 @@ use betterlite_mcp::envelope::EnvelopeIdentity;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::mcp::live_admission::envelope_match::{
-    AdmissionErrorCode,
     // ast-grep-ignore: no-long-names
     explicit_credential_matches_envelope as matches_envelope,
-    is_auth_admission_error,
+    is_auth_admission_code,
+    is_auth_admission_status,
 };
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
@@ -78,11 +78,11 @@ impl Helper for Op {
                 identity
             ))),
             Input::Error { status, code } => {
-                let input_code = status.map_or(
-                    AdmissionErrorCode::ProxyCode(code.as_deref()),
-                    AdmissionErrorCode::HttpStatus,
+                let admission_error = status.map_or_else(
+                    || is_auth_admission_code(code.as_deref()),
+                    is_auth_admission_status,
                 );
-                Ok(json!(is_auth_admission_error(input_code)))
+                Ok(json!(admission_error))
             }
         }
     }

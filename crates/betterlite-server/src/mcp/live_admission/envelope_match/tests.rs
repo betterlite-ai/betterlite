@@ -1,6 +1,8 @@
 #![cfg(test)]
 use super::super::tests::key;
-use super::{AdmissionErrorCode, explicit_credential_matches_envelope, is_auth_admission_error};
+use super::{
+    explicit_credential_matches_envelope, is_auth_admission_code, is_auth_admission_status,
+};
 use betterlite_mcp::envelope::{EnvelopeIdentity, models::SubjectType};
 use rstest::rstest;
 
@@ -44,16 +46,20 @@ fn envelope_missing_user() {
     ));
 }
 #[rstest]
-#[case::http401(AdmissionErrorCode::HttpStatus(401), true)]
-#[case::http403(AdmissionErrorCode::HttpStatus(403), false)]
-#[case::proxy401(AdmissionErrorCode::ProxyCode(Some("401")), true)]
-#[case::whitespace(AdmissionErrorCode::ProxyCode(Some(" +00401 \t")), true)]
-#[case::other(AdmissionErrorCode::ProxyCode(Some("403")), false)]
-#[case::text(AdmissionErrorCode::ProxyCode(Some("abc")), false)]
-#[case::none(AdmissionErrorCode::ProxyCode(None), false)]
-#[case::empty(AdmissionErrorCode::ProxyCode(Some("")), false)]
-#[case::underscore(AdmissionErrorCode::ProxyCode(Some("4_01")), false)]
-#[case::unicode(AdmissionErrorCode::ProxyCode(Some("\u{664}\u{660}\u{661}")), false)]
-fn admission_error_code(#[case] code: AdmissionErrorCode<'_>, #[case] expected: bool) {
-    assert_eq!(is_auth_admission_error(code), expected);
+#[case::http401(401, true)]
+#[case::http403(403, false)]
+fn admission_error_status(#[case] status: u16, #[case] expected: bool) {
+    assert_eq!(is_auth_admission_status(status), expected);
+}
+#[rstest]
+#[case::proxy401(Some("401"), true)]
+#[case::whitespace(Some(" +00401 \t"), true)]
+#[case::other(Some("403"), false)]
+#[case::text(Some("abc"), false)]
+#[case::none(None, false)]
+#[case::empty(Some(""), false)]
+#[case::underscore(Some("4_01"), false)]
+#[case::unicode(Some("\u{664}\u{660}\u{661}"), false)]
+fn admission_error_code(#[case] code: Option<&str>, #[case] expected: bool) {
+    assert_eq!(is_auth_admission_code(code), expected);
 }

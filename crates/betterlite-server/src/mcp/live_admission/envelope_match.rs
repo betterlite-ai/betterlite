@@ -20,17 +20,13 @@ pub fn explicit_credential_matches_envelope(
         SubjectType::UserId => stored.user_id == Some(identity.subject.as_str()),
     }
 }
-#[derive(Clone, Copy, Debug)]
-pub enum AdmissionErrorCode<'code> {
-    HttpStatus(u16),
-    ProxyCode(Option<&'code str>),
+#[must_use]
+// ast-grep-ignore: no-one-line-functions - B4679 requires separate public checks for HTTP and proxy errors.
+pub fn is_auth_admission_status(status: u16) -> bool {
+    status == 401
 }
 #[must_use]
-pub fn is_auth_admission_error(error: AdmissionErrorCode<'_>) -> bool {
-    match error {
-        AdmissionErrorCode::HttpStatus(status) => status == 401,
-        AdmissionErrorCode::ProxyCode(code) => {
-            code.is_some_and(|text| text.trim().parse::<u16>() == Ok(401))
-        }
-    }
+// ast-grep-ignore: no-one-line-functions - B4679 requires separate public checks for HTTP and proxy errors.
+pub fn is_auth_admission_code(code: Option<&str>) -> bool {
+    code.is_some_and(|text| text.trim().parse::<u16>() == Ok(401))
 }
