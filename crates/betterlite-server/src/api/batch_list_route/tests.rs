@@ -11,11 +11,14 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::any;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_model_patterns::grant::ModelGrantPattern;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::batch_list_route::BatchListQuery;
 use betterlite_core::api::batch_list_route::BatchListRouteError;
 use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_error::proxy_error_types::ModelAccessObject;
 use betterlite_models::decisions::Json as ProjectedJson;
 use betterlite_openai::batches::records::BatchObject;
 use rstest::rstest;
@@ -292,6 +295,33 @@ async fn batch_list_error_envelopes_keep_status_and_nullable_fields() {
     assert_eq!(body["error"]["type"], "internal_server_error");
     assert_eq!(body["error"]["param"], serde_json::Value::Null);
     assert_eq!(body["error"]["code"], "401");
+}
+
+#[tokio::test]
+async fn batch_list_model_grant_denial_is_forbidden() {
+    let principal = serde_json::from_str::<Principal>(
+        r#"{"principal_type":"human","subject":"caller","auth_method":"api_key"}"#,
+    )
+    .expect("the principal decodes");
+    let caller = crate::auth::auth_identity::AuthContext { principal };
+    let rule = super::ModelPatternRule {
+        object: ModelAccessObject::Key,
+        grant: ModelGrantPattern {
+            models: vec![String::from("allowed-model")],
+            team_model_aliases: BTreeMap::new(),
+            key_model_aliases: BTreeMap::new(),
+            team_id: None,
+        },
+        view: None,
+        provider: None,
+        global_model_aliases: BTreeMap::new(),
+    };
+    let Some(response) =
+        super::authorize_model(Some(caller), Arc::new(rule), 100, "forbidden-model")
+    else {
+        panic!("a model outside the key grant is denied");
+    };
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 async fn response_json(response: axum::response::Response) -> (StatusCode, serde_json::Value) {
