@@ -5,7 +5,7 @@ use betterlite_openai::batches::records::BatchObject;
 
 use super::error::BatchRouteSupportError;
 use super::input::CreateProviderBatchCall;
-use super::lookup::{ManagedFileStorageLookup, resolve_managed_input_file_storage_url};
+use super::lookup::{ManagedFileStorageLookup, resolve_managed_storage_url};
 use super::result::CreatedProviderBatch;
 
 // Router.acreate_batch behind a port: betterlite-core cannot depend on the SDK crate that owns the router
@@ -19,7 +19,7 @@ pub trait ProviderBatchCreate: Send + Sync {
 }
 
 // _create_provider_batch_for_managed_file: the router creates the batch and the answer keeps the two ids the caller knows
-pub async fn create_provider_batch_for_managed_file<Provider>(
+pub async fn create_provider_batch<Provider>(
     provider: &Provider,
     files: Option<&dyn ManagedFileStorageLookup>,
     call: &CreateProviderBatchCall,
@@ -28,7 +28,7 @@ where
     Provider: ProviderBatchCreate,
 {
     let (resolved_storage_url, diagnostics) =
-        resolve_managed_input_file_storage_url(files, &call.input_file_id).await;
+        resolve_managed_storage_url(files, &call.input_file_id).await;
     let encoded = serde_json::to_value(&call.create_batch_data)
         .map_err(|source| BatchRouteSupportError::Encode { source })?;
     let mut request = serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(encoded)

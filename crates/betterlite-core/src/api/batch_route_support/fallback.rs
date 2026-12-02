@@ -5,7 +5,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::api::executed_batch_input::row::batch_error;
 
 // _raise_not_found_when_openai_fallback_unservable: a provider-less request is a 404 unless some key can serve the fake fallback
-pub fn check_openai_fallback_unservable(
+pub fn check_fallback_unservable(
     requested_provider: Option<&str>,
     request_api_key: Option<&SecretString>,
     settings: &Settings,

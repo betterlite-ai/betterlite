@@ -8,12 +8,12 @@ use crate::api::executed_batch_runner::UPLOAD_GUIDANCE;
 use crate::api::executed_batch_runner::ports::RunnerClock;
 
 use super::error::BatchRouteSupportError;
-use super::fallback::check_openai_fallback_unservable;
+use super::fallback::check_fallback_unservable;
 use super::input::{
     BatchRouteSupportInput, CreateProviderBatchCall, FallbackCall, StoredBatchCall,
 };
-use super::lookup::{ManagedFileStorageLookup, resolve_managed_input_file_storage_url};
-use super::provider::{ProviderBatchCreate, create_provider_batch_for_managed_file};
+use super::lookup::{ManagedFileStorageLookup, resolve_managed_storage_url};
+use super::provider::{ProviderBatchCreate, create_provider_batch};
 use super::result::{BatchRouteSupportResult, ResolvedInputFileStorageUrl};
 use super::runner::{DATABASE_REQUIRED_MESSAGE, batch_from_database};
 use super::tags::{litellm_metadata_of, request_tags};
@@ -93,7 +93,7 @@ where
         &self,
         call: &FallbackCall,
     ) -> Result<BatchRouteSupportResult, BatchRouteSupportError<Provider::Error>> {
-        check_openai_fallback_unservable(
+        check_fallback_unservable(
             call.requested_provider.as_deref(),
             call.api_key.as_ref(),
             self.settings,
@@ -106,8 +106,7 @@ where
         &self,
         input_file_id: &str,
     ) -> Result<BatchRouteSupportResult, BatchRouteSupportError<Provider::Error>> {
-        let (url, diagnostics) =
-            resolve_managed_input_file_storage_url(self.files, input_file_id).await;
+        let (url, diagnostics) = resolve_managed_storage_url(self.files, input_file_id).await;
         Ok(BatchRouteSupportResult::ResolvedInputFileStorageUrl(
             ResolvedInputFileStorageUrl { url, diagnostics },
         ))
@@ -117,8 +116,7 @@ where
         &self,
         call: &CreateProviderBatchCall,
     ) -> Result<BatchRouteSupportResult, BatchRouteSupportError<Provider::Error>> {
-        let created =
-            create_provider_batch_for_managed_file(self.provider, self.files, call).await?;
+        let created = create_provider_batch(self.provider, self.files, call).await?;
         Ok(BatchRouteSupportResult::CreatedProviderBatch(created))
     }
 }
