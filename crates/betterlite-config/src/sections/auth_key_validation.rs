@@ -20,10 +20,10 @@ impl Default for Settings {
     }
 }
 
-// the same pinned key the other readers resolve, through the one production decoder
+// delegate directly so serde_ignored still reports unknown keys to the loader
 #[derive(Debug, Default, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Raw {
-    #[serde(flatten)]
     settings: ModelBudgetRaw,
 }
 

@@ -79,3 +79,21 @@ fn invalid_budget_rejected(#[case] value: &str) {
     );
     assert_eq!(error.category(), "invalid_scalar", "{value}");
 }
+
+#[rstest]
+#[case::root("public_routes: ['/api/*']", "public_routes")]
+#[case::general(
+    "general_settings: {public_routez: ['/v1/models']}",
+    "general_settings.public_routez"
+)]
+#[case::budget(
+    "litellm_settings: {max_budget_typo: 5}",
+    "litellm_settings.max_budget_typo"
+)]
+fn shared_budget_decoder_preserves_unknown_keys(#[case] source: &str, #[case] path: &str) {
+    let error = load(source, &[]).unwrap_err();
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("the loader must reject unsupported keys");
+    };
+    assert_eq!(paths, vec![path.to_owned()]);
+}

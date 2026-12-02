@@ -34,17 +34,14 @@ async fn temp_increase_before_blocked_key(
         validation_request(Some(token)),
     ))
     .await;
-    match expected_error {
-        Some(message) => {
-            assert_eq!(result.unwrap_err().to_string(), message);
-            assert!(harness.budgets.spend.queries().is_empty());
-        }
-        None => {
-            assert_eq!(result.unwrap().token.view.token.max_budget, Some(dec(15)));
-            let queries = harness.budgets.spend.queries();
-            assert_eq!(queries.len(), 1_usize);
-            assert_eq!(queries[0].max_budget, Some(dec(15)));
-        }
+    if let Some(message) = expected_error {
+        assert_eq!(result.unwrap_err().to_string(), message);
+        assert!(harness.budgets.spend.queries().is_empty());
+    } else {
+        assert_eq!(result.unwrap().token.view.token.max_budget, Some(dec(15)));
+        let queries = harness.budgets.spend.queries();
+        assert_eq!(queries.len(), 1_usize);
+        assert_eq!(queries[0].max_budget, Some(dec(15)));
     }
 }
 
