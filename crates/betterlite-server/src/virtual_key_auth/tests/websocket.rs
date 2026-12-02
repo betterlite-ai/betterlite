@@ -69,6 +69,7 @@ async fn websocket_header_precedence_and_case() {
         ("AUTHORIZATION", "Bearer sk-master"),
         ("API-KEY", "sk-wrong"),
         ("SEC-WEBSOCKET-PROTOCOL", "openai-insecure-api-key.sk-worse"),
+        ("x-litellm-api-key", "sk-wrong"),
     ]);
     let token =
         authenticated(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
@@ -76,6 +77,25 @@ async fn websocket_header_precedence_and_case() {
         token_view(&token).api_key.as_deref(),
         Some("litellm_proxy_master_key")
     );
+
+    let state = state_yaml(
+        "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: x-litellm-api-key\n",
+    );
+    let headers = header_map(&[
+        ("authorization", "Bearer sk-master"),
+        ("x-litellm-api-key", "sk-other"),
+    ]);
+    let denial =
+        denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    match denial.exception {
+        SocketException::Http { status, detail } => {
+            assert_eq!(status, 403);
+            assert_eq!(detail, "No connected db.");
+        }
+        SocketException::WebSocket { code } => {
+            panic!("a custom key header takes precedence, got WebSocket {code}")
+        }
+    }
 
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[

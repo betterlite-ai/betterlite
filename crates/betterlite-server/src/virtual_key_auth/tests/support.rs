@@ -14,9 +14,7 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_auth::auth_errors::request_state::{ReceivedClock, RequestTelemetry};
 use betterlite_auth::auth_request_models::catalog::CatalogError;
-use betterlite_auth::auth_route_patterns::canonical::{
-    RequestRouteSource, ScopeError, ScopeFields, get_request_route,
-};
+use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_auth::central_auth_checks::input::EndUserIdResolution;
 use betterlite_auth::key_context::model_access::ModelNameRules;
@@ -635,7 +633,7 @@ pub async fn build(
         .await
         .expect("the test body is readable");
     let route = get_request_route(&RequestRouteSource {
-        scope: scope_of(&parts),
+        scope: Ok(None),
         url_path: parts.uri.path(),
     });
     builder::Builder {
@@ -649,17 +647,6 @@ pub async fn build(
     }
     .run()
     .await
-}
-
-fn scope_of(parts: &Parts) -> Result<Option<ScopeFields<'_>>, ScopeError> {
-    Ok(parts
-        .extensions
-        .get::<super::RouteScope>()
-        .map(|scope| ScopeFields {
-            path: Some(scope.path.as_str()),
-            root_path: scope.root_path.as_deref(),
-            app_root_path: scope.app_root_path.as_deref(),
-        }))
 }
 
 pub async fn authorized(

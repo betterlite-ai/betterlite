@@ -52,7 +52,7 @@ async fn receive_span_before_body_then_preflight() {
         ),
     )
     .await
-    .expect("the master key authenticates");
+    .unwrap_or_else(|_| panic!("the master key authenticates"));
     assert_eq!(telemetry.started.load(Ordering::Acquire), 1_usize);
     let stamp = received(&authenticated);
     assert_eq!(stamp.at, Some(moment));
@@ -71,7 +71,7 @@ async fn receive_span_before_body_then_preflight() {
     });
     let authenticated = authorized(&state, master("sk-master"), request)
         .await
-        .expect("an existing receive timestamp is preserved");
+        .unwrap_or_else(|_| panic!("an existing receive timestamp is preserved"));
     assert_eq!(received(&authenticated).at, Some(existing));
     assert_eq!(telemetry.started.load(Ordering::Acquire), 2_usize);
 
@@ -87,7 +87,7 @@ async fn receive_span_before_body_then_preflight() {
     });
     let authenticated = authorized(&state, master("sk-master"), request)
         .await
-        .expect("an existing parent span is reused");
+        .unwrap_or_else(|_| panic!("an existing parent span is reused"));
     assert!(matches!(
         received(&authenticated).span,
         Some(ParentOtelSpan::Opaque)
@@ -593,7 +593,7 @@ async fn recovered_admission_early_return() {
     req.extensions_mut().insert(Arc::clone(&rule));
     let authenticated = authorized(&state, master("secret-master-key"), req)
         .await
-        .expect("the outage recovery lets the request through");
+        .unwrap_or_else(|_| panic!("the outage recovery lets the request through"));
     assert!(rule.recovered.load(Ordering::Acquire));
     assert_eq!(gate.runs.load(Ordering::Acquire), 1_usize);
     let applied = rule
@@ -636,7 +636,7 @@ async fn scopes_close_before_identity_baggage() {
         ),
     )
     .await
-    .expect("the master request passes the scopes");
+    .unwrap_or_else(|_| panic!("the master request passes the scopes"));
     assert_eq!(
         *order.lock().expect("the order log locks"),
         vec!["enter", "close", "seal"]
@@ -711,7 +711,7 @@ async fn principal_projection_warns_without_second_lookup() {
         ),
     )
     .await
-    .expect("a projection failure never rejects the request");
+    .unwrap_or_else(|_| panic!("a projection failure never rejects the request"));
     assert!(principal_subject(&authenticated).is_none());
     assert_eq!(principal.calls.load(Ordering::Acquire), 1_usize);
     assert!(token_view(&extension(&authenticated)).api_key.is_some());
@@ -772,8 +772,8 @@ async fn concurrent_request_isolation() {
         authorized(&state, None, first),
         authorized(&state, None, second)
     );
-    let first = first.expect("the first request authenticates");
-    let second = second.expect("the second request authenticates");
+    let first = first.unwrap_or_else(|_| panic!("the first request authenticates"));
+    let second = second.unwrap_or_else(|_| panic!("the second request authenticates"));
     assert_eq!(
         token_view(&extension(&first)).user_id.as_deref(),
         Some("sk-first")

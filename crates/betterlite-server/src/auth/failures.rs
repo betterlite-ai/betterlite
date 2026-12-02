@@ -13,6 +13,7 @@ use crate::auth::auth_model_patterns::{ModelAccessRejection, rejection_response}
 use crate::auth::auth_resource_grants::denial_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 
+#[derive(Debug)]
 pub(crate) enum StageFailure {
     ResolvedKey(Box<ValidationFailure>),
     JwtKeys(Box<ProxyException>),
@@ -53,14 +54,6 @@ pub(crate) enum StageFailure {
     BudgetAdmissionHandoff(Box<ProxyException>),
     // the failure was already handled, or it was never one the client may see
     Unhandled,
-}
-impl std::fmt::Debug for StageFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_tuple("StageFailure")
-            .field(&std::mem::discriminant(self))
-            .finish()
-    }
 }
 
 impl From<AuthenticationFailure> for StageFailure {
