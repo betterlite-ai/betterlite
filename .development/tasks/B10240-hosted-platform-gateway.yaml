@@ -214,6 +214,7 @@ scope:
   - crates/betterlite-router/src/chat_stream_fallback/usage.rs
   - crates/betterlite-router/src/chat_stream_fallback/tests/support.rs
   - tools/oracle/src/router_probes/chat_stream_fallback/report.rs
+  - docs/deviations/B10240.yaml
   - crates/betterlite-provider/src/hosted_platform_dispatch/gateway.rs
   - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/**
   - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/adapter.rs
