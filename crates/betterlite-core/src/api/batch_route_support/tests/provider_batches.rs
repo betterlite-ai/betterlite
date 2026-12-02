@@ -14,7 +14,7 @@ fn a_failed_lookup_warning_survives_a_provider_failure() {
     let mut deps = Deps::new(Settings::default(), Some(FakeFiles::failing()));
     deps.provider.refusal = Some("the router refused the batch create");
     let input = BatchRouteSupportInput::CreateProviderBatch {
-        call: create_call(),
+        call: Box::new(create_call()),
     };
     match deps.run(&input) {
         Err(BatchRouteSupportError::Provider {
@@ -65,7 +65,7 @@ fn a_stranded_provider_create_is_cut_off() {
     deps.provider.stranded = true;
     deps.deadline = Duration::from_millis(1);
     let input = BatchRouteSupportInput::CreateProviderBatch {
-        call: create_call(),
+        call: Box::new(create_call()),
     };
     match deps.run(&input) {
         Err(BatchRouteSupportError::ProviderDeadline {

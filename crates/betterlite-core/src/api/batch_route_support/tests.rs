@@ -17,14 +17,13 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::api::batch_records::LiteLLMBatchCreateRequest;
 use betterlite_openai::batches::records::{BatchObject, BatchObjectKind, BatchStatus};
 use chrono::{DateTime, TimeDelta, Utc};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Builder;
 
-use crate::api::api_boundaries::{ApiLimitError, ApiLimits};
+use crate::api::api_boundaries::ApiLimits;
 use crate::api::batch_managed_records::error::ManagedFileLookupError;
 use crate::api::executed_batch_input::provider::FilesApiProbe;
 use crate::api::executed_batch_input::row::proxy_exception_status;
@@ -42,8 +41,8 @@ use super::provider::ProviderBatchCreate;
 use super::result::{BatchFromDatabaseAnswer, BatchRouteSupportResult, RouteDiagnostic};
 use super::runner::DATABASE_REQUIRED_MESSAGE;
 use super::service::{BatchRouteSupport, PORT_DEADLINE};
-use super::tags::MetadataError;
 
+mod boundaries;
 mod provider_batches;
 
 fn request(source: &str) -> JsonObject {
@@ -110,7 +109,13 @@ fn aged_call(seconds: i64, status: BatchStatus) -> StoredBatchCall {
 }
 
 fn database_call(call: StoredBatchCall) -> BatchRouteSupportInput {
-    BatchRouteSupportInput::BatchFromDatabase { call }
+    BatchRouteSupportInput::BatchFromDatabase {
+        call: Box::new(call),
+    }
+}
+
+fn as_lookup(files: &FakeFiles) -> &dyn ManagedFileStorageLookup {
+    files
 }
 
 fn settings(api_key: Option<&str>, openai_key: Option<&str>, env_key: Option<&str>) -> Settings {
@@ -217,10 +222,7 @@ impl ProviderBatchCreate for FakeProvider {
             if stranded {
                 return std::future::pending().await;
             }
-            match refusal {
-                Some(message) => Err(io::Error::other(message)),
-                None => Ok(answer),
-            }
+            refusal.map_or_else(|| Ok(answer), |message| Err(io::Error::other(message)))
         }
     }
 }
@@ -405,10 +407,7 @@ impl Deps {
         let service = BatchRouteSupport {
             settings: &self.settings,
             provider: &self.provider,
-            files: self
-                .files
-                .as_ref()
-                .map(|files| files as &dyn ManagedFileStorageLookup),
+            files: self.files.as_ref().map(as_lookup),
             probe: &self.probe,
             resolution: &context,
             clock: &clock,
@@ -652,8 +651,8 @@ fn request_tags_follow_the_request_and_the_key(
     };
     match Deps::new(Settings::default(), None).run(&input) {
         Ok(BatchRouteSupportResult::RequestTags { tags }) => {
-            let wanted =
-                expected.map(|tags| tags.iter().map(|tag| (*tag).to_owned()).collect::<Vec<String>>());
+            let wanted = expected
+                .map(|names| names.iter().map(|tag| (*tag).to_owned()).collect::<Vec<String>>());
             assert_eq!(tags, wanted, "{body}");
         }
         mutated => panic!("{body}: expected tags, got {mutated:?}"),
@@ -786,7 +785,7 @@ fn a_provider_batch_uses_the_managed_storage_url() {
     let files = FakeFiles::answering(Some(managed_file(Some("s3://bucket/input.jsonl"))));
     let deps = Deps::new(Settings::default(), Some(files));
     let input = BatchRouteSupportInput::CreateProviderBatch {
-        call: create_call(),
+        call: Box::new(create_call()),
     };
     match deps.run(&input) {
         Ok(BatchRouteSupportResult::CreatedProviderBatch(created)) => {
@@ -807,7 +806,7 @@ fn a_provider_batch_uses_the_managed_storage_url() {
     );
     assert_eq!(
         sent.get("disable_fallbacks")
-            .and_then(|value| value.as_bool()),
+            .and_then(serde_json::Value::as_bool),
         Some(true)
     );
     assert_eq!(
@@ -825,7 +824,7 @@ fn a_provider_batch_uses_the_managed_storage_url() {
 fn a_provider_batch_keeps_the_original_id_without_a_storage_url() {
     let deps = Deps::new(Settings::default(), None);
     let input = BatchRouteSupportInput::CreateProviderBatch {
-        call: create_call(),
+        call: Box::new(create_call()),
     };
     match deps.run(&input) {
         Ok(BatchRouteSupportResult::CreatedProviderBatch(created)) => {
@@ -848,7 +847,7 @@ fn a_provider_batch_failure_is_carried() {
     let mut deps = Deps::new(Settings::default(), None);
     deps.provider.refusal = Some("the router refused the batch create");
     let input = BatchRouteSupportInput::CreateProviderBatch {
-        call: create_call(),
+        call: Box::new(create_call()),
     };
     match deps.run(&input) {
         Err(BatchRouteSupportError::Provider {
@@ -891,84 +890,4 @@ fn the_api_key_reaches_the_files_probe() {
         "{result:?}"
     );
     assert_eq!(deps.probe.seen_keys(), vec![Some("sk-secret".to_owned())]);
-}
-
-#[test]
-fn a_request_over_the_byte_limit_is_refused() {
-    let mut deps = Deps::new(Settings::default(), None);
-    deps.limits = ApiLimits {
-        max_json_bytes: 8,
-        max_event_bytes: 8,
-        max_items: 8,
-    };
-    let input = BatchRouteSupportInput::RequestTags {
-        data: request(r#"{"litellm_metadata": {"tags": ["a"]}}"#),
-    };
-    match deps.run(&input) {
-        Err(BatchRouteSupportError::Limits(ApiLimitError::JsonTooLarge { observed, limit })) => {
-            assert_eq!(limit, 8);
-            assert!(observed > limit, "{observed} is over {limit}");
-        }
-        mutated => panic!("expected the byte refusal, got {mutated:?}"),
-    }
-}
-
-#[test]
-fn metadata_over_the_byte_limit_is_not_cloned() {
-    let mut deps = Deps::new(Settings::default(), None);
-    deps.limits = ApiLimits {
-        max_json_bytes: 8,
-        max_event_bytes: 8,
-        max_items: 8,
-    };
-    let input = BatchRouteSupportInput::LitellmMetadataOf {
-        data: request(r#"{"messages": []}"#),
-    };
-    match deps.run(&input) {
-        Err(BatchRouteSupportError::Limits(ApiLimitError::JsonTooLarge { limit, .. })) => {
-            assert_eq!(limit, 8)
-        }
-        mutated => panic!("expected the byte refusal, got {mutated:?}"),
-    }
-}
-
-#[test]
-fn tags_over_the_item_limit_are_refused() {
-    let mut deps = Deps::new(Settings::default(), None);
-    deps.limits = ApiLimits {
-        max_json_bytes: 1024,
-        max_event_bytes: 1024,
-        max_items: 2,
-    };
-    let input = BatchRouteSupportInput::RequestTags {
-        data: request(r#"{"litellm_metadata": {"tags": ["a", "b", "c"]}}"#),
-    };
-    match deps.run(&input) {
-        Err(BatchRouteSupportError::Metadata(MetadataError::Limits(
-            ApiLimitError::TooManyItems { observed, limit },
-        ))) => {
-            assert_eq!(observed, 3);
-            assert_eq!(limit, 2);
-        }
-        mutated => panic!("expected the item refusal, got {mutated:?}"),
-    }
-}
-
-#[test]
-fn tags_at_the_item_limit_are_kept() {
-    let mut deps = Deps::new(Settings::default(), None);
-    deps.limits = ApiLimits {
-        max_json_bytes: 1024,
-        max_event_bytes: 1024,
-        max_items: 2,
-    };
-    let input = BatchRouteSupportInput::RequestTags {
-        data: request(r#"{"litellm_metadata": {"tags": ["a", "b"]}}"#),
-    };
-    match deps.run(&input) {
-        Ok(BatchRouteSupportResult::RequestTags { tags }) => {
-            assert_eq!(tags, Some(vec!["a".to_owned(), "b".to_owned()]));
-        }
-        mutated => panic!("expected the tags, got {mutated:?}"),
-    }
 }

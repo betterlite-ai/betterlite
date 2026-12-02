@@ -10,7 +10,7 @@ pub fn check_fallback_unservable(
     request_api_key: Option<&SecretString>,
     settings: &Settings,
     not_found_message: &str,
-) -> Result<(), ProxyException> {
+) -> Result<(), Box<ProxyException>> {
     if requested_provider.is_some() {
         return Ok(());
     }
@@ -30,5 +30,5 @@ pub fn check_fallback_unservable(
     if request_key || configured_key || configured_openai_key || environment_key {
         return Ok(());
     }
-    Err(batch_error(404, not_found_message))
+    Err(Box::new(batch_error(404, not_found_message)))
 }

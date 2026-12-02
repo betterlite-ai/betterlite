@@ -14,7 +14,7 @@ pub const DATABASE_REQUIRED_MESSAGE: &str = "betterlite-executed batches need a 
 pub fn batch_from_database(
     call: &StoredBatchCall,
     now: DateTime<Utc>,
-) -> Result<BatchFromDatabaseAnswer, ProxyException> {
+) -> Result<BatchFromDatabaseAnswer, Box<ProxyException>> {
     let answer = BatchFromDatabaseAnswer {
         row: call.row.clone(),
         batch: call.batch.clone(),
@@ -39,7 +39,7 @@ pub fn batch_from_database(
         BatchStatus::Cancelled => "cancelled",
     };
     if runner_lost(status, updated_at, now) {
-        return Err(batch_error(400, DATABASE_REQUIRED_MESSAGE));
+        return Err(Box::new(batch_error(400, DATABASE_REQUIRED_MESSAGE)));
     }
     Ok(answer)
 }

@@ -4,6 +4,6 @@ deviations:
     why: "A stalled database or provider would otherwise leave the batch route pending forever. A lookup that times out keeps LiteLLM's warn-and-fall-back path, and a provider create that times out answers an error instead of hanging."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L191-L212
   - what: "The request metadata and its tag lists are refused past ApiLimits: a request body over max_json_bytes and a tag list over max_items answer an error, where LiteLLM accepts any size."
-    why: "A gateway must not allocate in proportion to unbounded untrusted input. The body and collection caps are the project's ApiLimits from B1087, checked before the request is cloned or its tags collected."
+    why: "A gateway must not allocate in proportion to unbounded untrusted input. The body is measured with a counting writer that stops at the cap from B1087, so an over-size body is refused before it is materialized, and no tag list is collected past max_items."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L82-L86
 kept_bugs: []
