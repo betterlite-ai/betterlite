@@ -10,7 +10,7 @@ use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput
 use betterlite_core::api::passthrough_call::success::PassthroughLog;
 use betterlite_core::api::passthrough_call::{
     PassthroughBody, PassthroughCallArgs, PassthroughCallError, PassthroughReply,
-    PassthroughRouterCalls,
+    PassthroughRouterCalls as _,
 };
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -477,7 +477,7 @@ impl Routing for NoDeployment {
     }
 
     async fn select_sync(&self, _selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        unimplemented!("the passthrough route selects asynchronously")
+        panic!("the passthrough route selects asynchronously")
     }
 
     fn model_names_contains(&self, _model: &str) -> bool {
@@ -501,7 +501,7 @@ impl Routing for NoDeployment {
         _deployment: &Deployment,
         _request: &RequestMap,
     ) -> Result<(), RouterError> {
-        unimplemented!("the passthrough route checks asynchronously")
+        panic!("the passthrough route checks asynchronously")
     }
 
     fn blocks(&self, _model: &str, _response: &Json, _request: &RequestMap) -> bool {
@@ -547,14 +547,14 @@ struct Unused;
 
 impl ErrorStamps for Unused {
     fn stamp(&self, _error: &mut RouterError, _deployment: &Deployment, _request: &RequestMap) {
-        unimplemented!("the passthrough route never stamps an error")
+        panic!("the passthrough route never stamps an error")
     }
 }
 
 #[async_trait]
 impl FallbackRuns for Unused {
     fn update(&self, _model: &str, _request: &mut RequestMap) -> Result<(), RouterError> {
-        unimplemented!("the passthrough route takes B6021's generic fallback walk")
+        panic!("the passthrough route takes B6021's generic fallback walk")
     }
 
     async fn run(
@@ -562,7 +562,7 @@ impl FallbackRuns for Unused {
         _run: Box<FallbackRun>,
         _attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
-        unimplemented!("the passthrough route takes B6021's generic fallback walk")
+        panic!("the passthrough route takes B6021's generic fallback walk")
     }
 
     async fn run_sync(
@@ -570,19 +570,19 @@ impl FallbackRuns for Unused {
         _run: Box<FallbackRun>,
         _attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
-        unimplemented!("the passthrough route takes B6021's generic fallback walk")
+        panic!("the passthrough route takes B6021's generic fallback walk")
     }
 }
 
 impl StreamWrappers for Unused {
     fn wrap(&self, _takeover: Box<StreamTakeover>) -> Box<dyn RouterStream> {
-        unimplemented!("a passthrough answer is an http reply, never a wrapped chat stream")
+        panic!("a passthrough answer is an http reply, never a wrapped chat stream")
     }
 }
 
 impl FallbackStreamHelpers for Unused {
     fn partial_usage(&self, _chunks: &[Json]) -> Option<JsonObject> {
-        unimplemented!("a passthrough answer is an http reply, never a chat stream")
+        panic!("a passthrough answer is an http reply, never a chat stream")
     }
 
     fn combine_usage(
@@ -590,33 +590,33 @@ impl FallbackStreamHelpers for Unused {
         _fallback: &JsonObject,
         _partial: &JsonObject,
     ) -> Result<JsonObject, RouterError> {
-        unimplemented!("a passthrough answer is an http reply, never a chat stream")
+        panic!("a passthrough answer is an http reply, never a chat stream")
     }
 
     fn has_generated_content(&self, _chunks: &[Json]) -> bool {
-        unimplemented!("a passthrough answer is an http reply, never a chat stream")
+        panic!("a passthrough answer is an http reply, never a chat stream")
     }
 
     fn prepare_hidden(&self, _hidden: JsonObject) -> PreparedHidden {
-        unimplemented!("a passthrough answer is an http reply, never a chat stream")
+        panic!("a passthrough answer is an http reply, never a chat stream")
     }
 
     fn adopted_hidden(&self, _prepared: &PreparedHidden) -> Option<(JsonObject, JsonObject)> {
-        unimplemented!("a passthrough answer is an http reply, never a chat stream")
+        panic!("a passthrough answer is an http reply, never a chat stream")
     }
 
     fn apply_to_item(&self, _item: &mut Json, _prepared: &PreparedHidden) {
-        unimplemented!("a passthrough answer is an http reply, never a chat stream")
+        panic!("a passthrough answer is an http reply, never a chat stream")
     }
 }
 
 impl ReasoningSteps for Unused {
     fn drop_effort(&self, _deployment: &Deployment, _model: &str, _request: &mut RequestMap) {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 
     fn params(&self, _deployment: &Deployment, _request: &RequestMap) -> JsonObject {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 }
 
@@ -628,7 +628,7 @@ impl Compaction for Unused {
         _request: RequestMap,
         _surface: &str,
     ) -> Result<RequestMap, RouterError> {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 }
 
@@ -640,7 +640,7 @@ impl Schedulers for Unused {
         _priority: i64,
         _call: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
-        unimplemented!("the passthrough route never queues a call")
+        panic!("the passthrough route never queues a call")
     }
 }
 
@@ -651,11 +651,11 @@ impl RouterMetrics for Unused {
         _start: DateTime<FixedOffset>,
         _end: DateTime<FixedOffset>,
     ) {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 
     fn track_deployment(&self, _deployment: &Deployment) {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 }
 
@@ -665,15 +665,15 @@ impl DeploymentClients for Unused {
         _deployment: &Deployment,
         _request: &mut RequestMap,
     ) -> Result<(), RouterError> {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 
     fn sync_client(&self, _deployment: &Deployment, _request: &RequestMap) -> Json {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 
     fn async_client(&self, _deployment: &Deployment, _request: &RequestMap) -> Json {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 
     fn slot(
@@ -681,28 +681,28 @@ impl DeploymentClients for Unused {
         _deployment: &Deployment,
         _request: &RequestMap,
     ) -> Option<Box<dyn DeploymentSlot>> {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 }
 
 #[async_trait]
 impl PromptManagement for Unused {
     fn is_prompt_management_model(&self, _model: &str) -> bool {
-        unimplemented!("the passthrough route never reaches prompt management")
+        panic!("the passthrough route never reaches prompt management")
     }
 
     async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        unimplemented!("the passthrough route never reaches prompt management")
+        panic!("the passthrough route never reaches prompt management")
     }
 }
 
 impl WrapperClock for Unused {
     fn now(&self) -> DateTime<FixedOffset> {
-        unimplemented!("the passthrough route never reads the router clock")
+        panic!("the passthrough route never reads the router clock")
     }
 
     fn monotonic(&self) -> Duration {
-        unimplemented!("the passthrough route never reads the router clock")
+        panic!("the passthrough route never reads the router clock")
     }
 }
 
@@ -711,14 +711,14 @@ impl SyncBridge for Unused {
         &self,
         _future: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + '_>>,
     ) -> Result<SyncAnswer, RouterError> {
-        unimplemented!("the passthrough route is asynchronous")
+        panic!("the passthrough route is asynchronous")
     }
 }
 
 #[async_trait]
 impl CallTarget for Unused {
     fn name(&self) -> &str {
-        unimplemented!("the passthrough route never calls a decorator target")
+        panic!("the passthrough route never calls a decorator target")
     }
 
     async fn call(
@@ -726,7 +726,7 @@ impl CallTarget for Unused {
         _request: RequestMap,
         _logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        unimplemented!("the passthrough route never calls a decorator target")
+        panic!("the passthrough route never calls a decorator target")
     }
 
     async fn retry(
@@ -734,7 +734,7 @@ impl CallTarget for Unused {
         _request: RequestMap,
         _logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        unimplemented!("the passthrough route never calls a decorator target")
+        panic!("the passthrough route never calls a decorator target")
     }
 }
 
@@ -745,13 +745,13 @@ impl GenericDeployments for Unused {
         _request: &mut RequestMap,
         _function_name: &str,
     ) -> Result<(), RouterError> {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 }
 
 impl GenericProviders for Unused {
     fn provider(&self, _litellm_params: &JsonObject) -> Option<String> {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 }
 
@@ -763,13 +763,13 @@ impl EndpointModels for Unused {
         _model_name: &str,
         _request: &RequestMap,
     ) -> String {
-        unimplemented!("the passthrough route selects no deployment")
+        panic!("the passthrough route selects no deployment")
     }
 }
 
 impl FallbackControls for Unused {
     fn controls(&self, _request: &RequestMap) -> JsonObject {
-        unimplemented!("the passthrough route takes the plain attempt")
+        panic!("the passthrough route takes the plain attempt")
     }
 }
 
@@ -791,7 +791,7 @@ impl MessagesCall for Unused {
         &self,
         _input: MessagesNativeCallInput,
     ) -> Result<MessagesCallAnswer, ErrorClass> {
-        unimplemented!("the passthrough route is not anthropic_messages")
+        panic!("the passthrough route is not anthropic_messages")
     }
 }
 
@@ -801,6 +801,6 @@ impl MessagesEntry for Unused {
         &self,
         _call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
-        unimplemented!("the passthrough route is not anthropic_messages")
+        panic!("the passthrough route is not anthropic_messages")
     }
 }

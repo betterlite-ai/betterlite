@@ -153,7 +153,7 @@ impl AwsPassthrough for NoAws {
         _flavor: AwsFlavor,
         _target: &PassthroughTarget<'_>,
     ) -> Box<dyn PassthroughStreamCollector<Logged = Json> + Send + 'port> {
-        unimplemented!("the passthrough route never collects an AWS stream in these tests")
+        panic!("the passthrough route never collects an AWS stream in these tests")
     }
 }
 

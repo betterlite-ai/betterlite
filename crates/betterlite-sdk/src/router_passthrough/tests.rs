@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::passthrough_call::{
-    PassthroughBody, PassthroughCallError, PassthroughRouterCalls,
+    PassthroughBody, PassthroughCallError, PassthroughRouterCalls as _,
 };
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_logging::dynamic_callbacks::error::DynamicCallbackError;
@@ -21,8 +21,9 @@ use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use serde_json::Number;
+use tokio::sync::Mutex;
 
 use self::support::{
     CallAnswer, ExecutorAnswer, MODEL_VALUE, PLAIN_ATTEMPT_VALUE, PROVIDER_VALUE, RecordingCall,
@@ -34,7 +35,7 @@ use self::support::{
     success_handler, text, text_object, upstream_failure,
 };
 use super::args::read_args;
-use super::executor::{PassthroughCall, PassthroughCallRequest, SdkPassthroughCall};
+use super::executor::{PassthroughCall as _, PassthroughCallRequest, SdkPassthroughCall};
 use super::logging::{HopError, hop_log};
 use super::wire::passthrough_request;
 use super::{
@@ -79,6 +80,7 @@ async fn executor_reads_the_named_arguments() {
     assert_eq!(args.content, None);
     assert!(args.files.is_none());
     assert!(args.client.is_none());
+    drop(calls);
 }
 
 #[tokio::test]
@@ -101,8 +103,9 @@ async fn executor_reads_the_body_arguments() {
             .as_ref()
             .and_then(|json| json.get("temperature"))
             .and_then(JsonValue::as_f64),
-        Some(0.5)
+        Some(0.5_f64)
     );
+    drop(calls);
 }
 
 #[tokio::test]
@@ -133,6 +136,7 @@ async fn executor_leaves_absent_arguments_unset() {
         Some(&json_text("generated-0"))
     );
     assert_eq!(args.extra.len(), 1);
+    drop(calls);
 }
 
 #[tokio::test]
@@ -158,6 +162,7 @@ async fn executor_decodes_the_base64_content_and_uploads() {
     assert_eq!(second.filename, "b.bin");
     assert_eq!(second.content_type, None);
     assert_eq!(second.bytes, Bytes::from_static(b"upload-b"));
+    drop(calls);
 }
 
 #[tokio::test]
@@ -176,6 +181,7 @@ async fn executor_reads_the_client_timeouts() {
         client.connect_timeout,
         Duration::try_from_secs_f64(2.5).unwrap()
     );
+    drop(calls);
 }
 
 #[tokio::test]
@@ -211,6 +217,7 @@ async fn executor_keeps_unknown_keys_in_extra() {
     assert!(!extra.contains_key("method"));
     assert!(!extra.contains_key("endpoint"));
     assert!(!extra.contains_key("model"));
+    drop(calls);
 }
 
 #[rstest]
@@ -218,128 +225,30 @@ async fn executor_keeps_unknown_keys_in_extra() {
 #[case::null_model("model", Json::Null, "model")]
 #[case::optional_text("api_key", Json::Bool(true), "api_key")]
 #[case::query_params("request_query_params", Json::List(Vec::new()), "request_query_params")]
-#[case::header_pair(
-    "request_headers",
-    Json::List(vec![Json::Text(String::from("one"))]),
-    "request_headers"
-)]
-#[case::form_data("data", Json::Text(String::from("x")), "data")]
+#[case::header_pair("request_headers", Json::List(vec![text("one")]), "request_headers")]
+#[case::form_data("data", text("x"), "data")]
 #[case::form_params("params", Json::Object(IndexMap::new()), "params")]
 #[case::cookies("cookies", Json::Number(Number::from(1_u8)), "cookies")]
-#[case::content_shape("content", Json::Text(String::from("x")), "content")]
+#[case::content_shape("content", text("x"), "content")]
 #[case::content_payload("content", Json::Object(IndexMap::new()), "content")]
 #[case::files_shape("files", Json::Object(IndexMap::new()), "files")]
-#[case::upload_shape(
-    "files",
-    Json::List(vec![Json::Text(String::from("x"))]),
-    "files"
-)]
-#[case::upload_filename(
-    "files",
-    Json::List(vec![Json::Object(IndexMap::from([(
-        String::from("field"),
-        Json::Text(String::from("file"))
-    )]))]),
-    "files"
-)]
-#[case::upload_unknown(
-    "files",
-    Json::List(vec![Json::Object(IndexMap::from([
-        (String::from("field"), Json::Text(String::from("file"))),
-        (String::from("filename"), Json::Text(String::from("a.txt"))),
-        (
-            String::from("data_base64"),
-            Json::Text(String::from("dXBsb2FkLWE="))
-        ),
-        (String::from("size"), Json::Number(Number::from(1_u8)))
-    ]))]),
-    "size"
-)]
+#[case::upload_shape("files", Json::List(vec![text("x")]), "files")]
+#[case::upload_filename("files", Json::List(vec![Json::Object(IndexMap::from([(String::from("field"), text("file"))]))]), "files")]
+#[case::upload_unknown("files", Json::List(vec![Json::Object(IndexMap::from([(String::from("field"), text("file")), (String::from("filename"), text("a.txt")), (String::from("data_base64"), text("dXBsb2FkLWE=")), (String::from("size"), Json::Number(Number::from(1_u8)))]))]), "size")]
 #[case::client_shape("client", Json::List(Vec::new()), "client")]
-#[case::client_timeout(
-    "client",
-    Json::Object(IndexMap::from([
-        (
-            String::from("timeout_seconds"),
-            Json::Text(String::from("30"))
-        ),
-        (
-            String::from("connect_timeout_seconds"),
-            Json::Number(Number::from(1_u8))
-        )
-    ])),
-    "client"
-)]
-#[case::client_negative(
-    "client",
-    Json::Object(IndexMap::from([
-        (
-            String::from("timeout_seconds"),
-            Json::Number(Number::from(-1_i8))
-        ),
-        (
-            String::from("connect_timeout_seconds"),
-            Json::Number(Number::from(1_u8))
-        )
-    ])),
-    "timeout_seconds"
-)]
-#[case::client_unknown(
-    "client",
-    Json::Object(IndexMap::from([
-        (
-            String::from("timeout_seconds"),
-            Json::Number(Number::from(1_u8))
-        ),
-        (
-            String::from("connect_timeout_seconds"),
-            Json::Number(Number::from(1_u8))
-        ),
-        (
-            String::from("retries"),
-            Json::Number(Number::from(2_u8))
-        )
-    ])),
-    "retries"
-)]
-#[case::content_base64(
-    "content",
-    Json::Object(IndexMap::from([(
-        String::from("data_base64"),
-        Json::Text(String::from("!!"))
-    )])),
-    "data_base64"
-)]
-#[case::content_unknown(
-    "content",
-    Json::Object(IndexMap::from([
-        (
-            String::from("data_base64"),
-            Json::Text(String::from("cmF3"))
-        ),
-        (String::from("url"), Json::Text(String::from("https://x")))
-    ])),
-    "url"
-)]
-#[case::query_value(
-    "request_query_params",
-    Json::Object(IndexMap::from([(
-        String::from("page"),
-        Json::Number(Number::from(1_u8))
-    )])),
-    "request_query_params"
-)]
-#[case::pair_shape(
-    "request_headers",
-    Json::List(vec![Json::List(vec![Json::Text(String::from("one"))])]),
-    "request_headers"
-)]
+#[case::client_timeout("client", Json::Object(IndexMap::from([(String::from("timeout_seconds"), text("30")), (String::from("connect_timeout_seconds"), Json::Number(Number::from(1_u8)))])), "client")]
+#[case::client_negative("client", Json::Object(IndexMap::from([(String::from("timeout_seconds"), Json::Number(Number::from(-1_i8))), (String::from("connect_timeout_seconds"), Json::Number(Number::from(1_u8)))])), "timeout_seconds")]
+#[case::client_unknown("client", Json::Object(IndexMap::from([(String::from("timeout_seconds"), Json::Number(Number::from(1_u8))), (String::from("connect_timeout_seconds"), Json::Number(Number::from(1_u8))), (String::from("retries"), Json::Number(Number::from(2_u8)))])), "retries")]
+#[case::content_base64("content", Json::Object(IndexMap::from([(String::from("data_base64"), text("!!"))])), "data_base64")]
+#[case::content_unknown("content", Json::Object(IndexMap::from([(String::from("data_base64"), text("cmF3")), (String::from("url"), text("https://x"))])), "url")]
+#[case::query_value("request_query_params", Json::Object(IndexMap::from([(String::from("page"), Json::Number(Number::from(1_u8)))])), "request_query_params")]
+#[case::pair_shape("request_headers", Json::List(vec![Json::List(vec![text("one")])]), "request_headers")]
 #[case::session_id(
     "litellm_session_id",
     Json::Number(Number::from(1_u8)),
     "litellm_session_id"
 )]
-#[case::metadata_shape("litellm_metadata", Json::Text(String::from("x")), "litellm_metadata")]
+#[case::metadata_shape("litellm_metadata", text("x"), "litellm_metadata")]
 #[tokio::test]
 async fn executor_rejects_a_wrong_type(
     #[case] key: &str,
@@ -348,10 +257,10 @@ async fn executor_rejects_a_wrong_type(
 ) {
     let mut map = minimal_map();
     map.insert(key.to_owned(), value);
-    match rejected_before_the_call(map).await {
-        FailureCause::Argument { key: named, .. } => assert_eq!(named, rejected),
-        other => panic!("expected an argument error, got {other:?}"),
-    }
+    let FailureCause::Argument { key: named, .. } = rejected_before_the_call(map).await else {
+        panic!("expected an argument error");
+    };
+    assert_eq!(named, rejected);
 }
 
 #[tokio::test]
@@ -400,7 +309,7 @@ async fn executor_builds_the_hop_logging_state() {
     assert_eq!(state.litellm_call_id, "call-1");
     assert_eq!(state.litellm_trace_id, "trace-1");
     assert_eq!(state.start_time, fixed_now());
-    assert_eq!(state.message_copy_duration_ms, 0.0);
+    assert_eq!(state.message_copy_duration_ms.to_bits(), 0.0_f64.to_bits());
     assert_eq!(
         state
             .callback_dynamic_params
@@ -467,7 +376,7 @@ async fn executor_reads_the_litellm_params_metadata() {
                 .get("turn_off_message_logging"),
             Some(&Json::Bool(true))
         );
-    }
+    };
     let calls = call
         .calls
         .lock()
@@ -482,6 +391,7 @@ async fn executor_reads_the_litellm_params_metadata() {
         .and_then(JsonValue::as_object)
         .expect("the arguments keep the deployment parameters");
     assert_eq!(params.get("timeout").and_then(JsonValue::as_u64), Some(30));
+    drop(calls);
 }
 
 #[tokio::test]
@@ -509,6 +419,7 @@ async fn executor_keeps_the_trusted_callback_vars() {
     let (name, secret) = trusted.first().expect("the trusted variable is kept");
     assert_eq!(name.as_str(), "newrelic_api_key");
     assert_eq!(secret.expose_secret(), "trusted-key");
+    drop(logging);
 }
 
 #[tokio::test]
@@ -556,6 +467,7 @@ async fn executor_copies_the_explicit_metadata() {
         panic!("metadata stays an object in litellm_params");
     };
     assert_eq!(metadata.get("team"), Some(&text("payments")));
+    drop(logging);
 }
 
 #[tokio::test]
@@ -569,7 +481,9 @@ async fn executor_generates_a_call_id_when_none_is_given() {
         assert_eq!(state.litellm_trace_id, "generated-1");
         assert_eq!(state.function_id, "");
         assert_eq!(state.stream, Some(false));
-        state.litellm_call_id.clone()
+        let call_id = state.litellm_call_id.clone();
+        drop(logging);
+        call_id
     };
     let calls = call
         .calls
@@ -582,6 +496,7 @@ async fn executor_generates_a_call_id_when_none_is_given() {
         record.args.extra.get("litellm_call_id"),
         Some(&JsonValue::String(call_id))
     );
+    drop(calls);
 }
 
 #[tokio::test]
@@ -599,6 +514,7 @@ async fn executor_holds_the_success_handler() {
         .as_ref()
         .expect("the log holds the success handler");
     assert!(Arc::ptr_eq(held, &handler));
+    drop(logging);
 }
 
 #[tokio::test]
@@ -619,7 +535,8 @@ async fn executor_returns_the_http_reply() {
     let PassthroughBody::Full(body) = reply.body else {
         panic!("the fake route answers with a full body");
     };
-    assert_eq!(&body[..], b"created");
+    let bytes: &[u8] = &body;
+    assert_eq!(bytes, b"created");
 }
 
 #[tokio::test]
@@ -630,21 +547,20 @@ async fn executor_keeps_a_passthrough_call_error() {
     else {
         panic!("the upstream status is an error");
     };
-    match cause_of(error) {
-        FailureCause::Passthrough(PassthroughCallError::UpstreamStatus {
-            status,
-            headers,
-            body,
-        }) => {
-            assert_eq!(status, 418);
-            assert_eq!(
-                headers,
-                vec![(String::from("x-upstream"), String::from("teapot"))]
-            );
-            assert_eq!(&body[..], b"short and stout");
-        }
-        other => panic!("expected the upstream status unchanged, got {other:?}"),
-    }
+    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus {
+        status,
+        headers,
+        body,
+    }) = cause_of(error)
+    else {
+        panic!("expected the upstream status unchanged");
+    };
+    assert_eq!(status, 418);
+    assert_eq!(
+        headers,
+        vec![(String::from("x-upstream"), String::from("teapot"))]
+    );
+    assert_eq!(&*body, b"short and stout");
 }
 
 #[tokio::test]
@@ -654,7 +570,7 @@ async fn executor_calls_the_sdk_route() {
         ("endpoint", Json::Text(String::from("v1/chat/completions"))),
         ("model", Json::Text(String::from("no-such-model"))),
     ]);
-    let logging = Arc::new(tokio::sync::Mutex::new(
+    let logging = Arc::new(Mutex::new(
         hop_log(&mut map, None, &runtime()).expect("the hop log builds"),
     ));
     let args = read_args(map).expect("the arguments read");
@@ -671,10 +587,9 @@ async fn executor_calls_the_sdk_route() {
     let Err(error) = SdkPassthroughCall.call(request).await else {
         panic!("an unknown model resolves no provider");
     };
-    match error {
-        PassthroughCallError::Resolution(_) => {}
-        other => panic!("expected a resolution error, got {other:?}"),
-    }
+    let PassthroughCallError::Resolution(_) = error else {
+        panic!("expected a resolution error");
+    };
 }
 
 #[tokio::test]
@@ -695,10 +610,9 @@ async fn executor_names_return_one_executor() {
     else {
         panic!("the registered executor is the passthrough executor");
     };
-    match cause_of(error) {
-        FailureCause::Passthrough(PassthroughCallError::Resolution(_)) => {}
-        other => panic!("expected a resolution error, got {other:?}"),
-    }
+    let FailureCause::Passthrough(PassthroughCallError::Resolution(_)) = cause_of(error) else {
+        panic!("expected a resolution error");
+    };
 }
 
 #[tokio::test]
@@ -721,18 +635,19 @@ async fn trait_sends_the_call_type_and_map() {
         .first()
         .expect("the engine calls the executor once");
     assert_eq!(call.call_type, ALLM_PASSTHROUGH_ROUTE);
-    let args = &call.args;
-    assert_eq!(args.get("method"), Some(&text("POST")));
-    assert_eq!(args.get("endpoint"), Some(&text("v1/chat/completions")));
-    assert_eq!(args.get("model"), Some(&text(MODEL_VALUE)));
-    assert_eq!(args.get("api_base"), Some(&text("https://api.example.com")));
-    assert_eq!(args.get("api_key"), Some(&text("sk-test")));
+    let sent = &call.args;
+    assert_eq!(sent.get("method"), Some(&text("POST")));
+    assert_eq!(sent.get("endpoint"), Some(&text("v1/chat/completions")));
+    assert_eq!(sent.get("model"), Some(&text(MODEL_VALUE)));
+    assert_eq!(sent.get("api_base"), Some(&text("https://api.example.com")));
+    assert_eq!(sent.get("api_key"), Some(&text("sk-test")));
     assert_eq!(
-        args.get("original_function"),
+        sent.get("original_function"),
         Some(&text(PLAIN_ATTEMPT_VALUE))
     );
-    assert_eq!(args.get("aws_region_name"), Some(&text("us-east-1")));
-    assert_eq!(args.get("model_id"), Some(&text("model-7")));
+    assert_eq!(sent.get("aws_region_name"), Some(&text("us-east-1")));
+    assert_eq!(sent.get("model_id"), Some(&text("model-7")));
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -771,6 +686,7 @@ async fn trait_writes_the_content_and_uploads() {
         first.get("data_base64"),
         Some(&text(&STANDARD.encode(b"upload-a")))
     );
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -796,11 +712,12 @@ async fn trait_drops_the_provider_and_keeps_the_client() {
         panic!("the client crosses as an object");
     };
     let timeout = fields.get("timeout_seconds").expect("the timeout crosses");
-    assert_eq!(number_of(timeout), 30.0);
+    assert_eq!(number_of(timeout).to_bits(), 30.0_f64.to_bits());
     let connect = fields
         .get("connect_timeout_seconds")
         .expect("the connect timeout crosses");
-    assert_eq!(number_of(connect), 2.5);
+    assert_eq!(number_of(connect).to_bits(), 2.5_f64.to_bits());
+    drop(recorded);
 }
 
 #[tokio::test]
@@ -822,7 +739,8 @@ async fn trait_returns_the_http_reply_as_it_is() {
     let PassthroughBody::Full(body) = reply.body else {
         panic!("the fake route answers with a full body");
     };
-    assert_eq!(&body[..], b"created");
+    let bytes: &[u8] = &body;
+    assert_eq!(bytes, b"created");
 }
 
 #[tokio::test]
@@ -837,21 +755,20 @@ async fn trait_keeps_a_passthrough_error() {
     let Err(error) = calls.allm_passthrough_route(minimal_args()).await else {
         panic!("the upstream status is an error");
     };
-    match error {
-        PassthroughCallError::UpstreamStatus {
-            status,
-            headers,
-            body,
-        } => {
-            assert_eq!(status, 418);
-            assert_eq!(
-                headers,
-                vec![(String::from("x-upstream"), String::from("teapot"))]
-            );
-            assert_eq!(&body[..], b"short and stout");
-        }
-        other => panic!("expected the upstream status unchanged, got {other:?}"),
-    }
+    let PassthroughCallError::UpstreamStatus {
+        status,
+        headers,
+        body,
+    } = error
+    else {
+        panic!("expected the upstream status unchanged");
+    };
+    assert_eq!(status, 418);
+    assert_eq!(
+        headers,
+        vec![(String::from("x-upstream"), String::from("teapot"))]
+    );
+    assert_eq!(&*body, b"short and stout");
 }
 
 #[rstest]
@@ -868,16 +785,15 @@ async fn trait_maps_a_router_failure_to_routing(#[case] class: ErrorClass, #[cas
     let Err(error) = calls.allm_passthrough_route(minimal_args()).await else {
         panic!("the router failure is an error");
     };
-    match error {
-        PassthroughCallError::Routing {
-            status: reported,
-            message: reported_message,
-        } => {
-            assert_eq!(reported, status);
-            assert_eq!(reported_message, message);
-        }
-        other => panic!("expected a routing error, got {other:?}"),
-    }
+    let PassthroughCallError::Routing {
+        status: reported,
+        message: reported_message,
+    } = error
+    else {
+        panic!("expected a routing error");
+    };
+    assert_eq!(reported, status);
+    assert_eq!(reported_message, message);
 }
 
 #[tokio::test]
@@ -895,13 +811,11 @@ async fn trait_maps_an_unknown_call_type_to_routing() {
     else {
         panic!("an unknown call type is an error");
     };
-    match error {
-        PassthroughCallError::Routing { status, message } => {
-            assert_eq!(status, 500);
-            assert!(message.contains("video_generation"), "{message}");
-        }
-        other => panic!("expected a routing error, got {other:?}"),
-    }
+    let PassthroughCallError::Routing { status, message } = error else {
+        panic!("expected a routing error");
+    };
+    assert_eq!(status, 500);
+    assert!(message.contains("video_generation"), "{message}");
 }
 
 #[tokio::test]
@@ -914,13 +828,11 @@ async fn trait_rejects_a_non_http_answer() {
     let Err(error) = calls.allm_passthrough_route(minimal_args()).await else {
         panic!("a json answer is not a passthrough reply");
     };
-    match error {
-        PassthroughCallError::Routing { status, message } => {
-            assert_eq!(status, 500);
-            assert!(message.contains("not an http reply"), "{message}");
-        }
-        other => panic!("expected a routing error, got {other:?}"),
-    }
+    let PassthroughCallError::Routing { status, message } = error else {
+        panic!("expected a routing error");
+    };
+    assert_eq!(status, 500);
+    assert!(message.contains("not an http reply"), "{message}");
 }
 
 #[test]
@@ -929,23 +841,32 @@ fn roundtrip_minimal_arguments_and_back() {
     assert_eq!(request.call_type, ALLM_PASSTHROUGH_ROUTE);
     let read = read_args(request.args).expect("the arguments read");
     let expected = minimal_args();
-    assert_eq!(read.method, expected.method);
-    assert_eq!(read.endpoint, expected.endpoint);
-    assert_eq!(read.model, expected.model);
-    assert_eq!(read.custom_llm_provider, expected.custom_llm_provider);
-    assert_eq!(read.api_base, expected.api_base);
     assert_eq!(
-        read.api_key.as_ref().map(|key| key.expose_secret()),
-        expected.api_key.as_ref().map(|key| key.expose_secret())
+        (read.method, read.endpoint),
+        (expected.method, expected.endpoint)
     );
-    assert_eq!(read.request_query_params, expected.request_query_params);
-    assert_eq!(read.request_headers, expected.request_headers);
-    assert_eq!(read.content, expected.content);
-    assert_eq!(read.data, expected.data);
+    assert_eq!(
+        (read.model, read.api_base),
+        (expected.model, expected.api_base)
+    );
+    assert_eq!(
+        (read.custom_llm_provider, read.content),
+        (expected.custom_llm_provider, expected.content)
+    );
+    assert_eq!(
+        read.api_key.as_ref().map(ExposeSecret::expose_secret),
+        expected.api_key.as_ref().map(ExposeSecret::expose_secret)
+    );
+    assert_eq!(
+        (read.request_query_params, read.request_headers),
+        (expected.request_query_params, expected.request_headers)
+    );
+    assert_eq!((read.data, read.json), (expected.data, expected.json));
+    assert_eq!(
+        (read.params, read.cookies),
+        (expected.params, expected.cookies)
+    );
     assert!(read.files.is_none());
-    assert_eq!(read.json, expected.json);
-    assert_eq!(read.params, expected.params);
-    assert_eq!(read.cookies, expected.cookies);
     assert!(read.client.is_none());
     assert_eq!(read.extra, expected.extra);
 }
@@ -955,34 +876,55 @@ fn roundtrip_every_argument_and_back() {
     let request = passthrough_request(full_args()).expect("the arguments write");
     let read = read_args(request.args).expect("the arguments read");
     let expected = full_args();
-    assert_eq!(read.method, expected.method);
-    assert_eq!(read.endpoint, expected.endpoint);
-    assert_eq!(read.model, expected.model);
-    assert_eq!(read.custom_llm_provider, expected.custom_llm_provider);
-    assert_eq!(read.api_base, expected.api_base);
     assert_eq!(
-        read.api_key.as_ref().map(|key| key.expose_secret()),
-        expected.api_key.as_ref().map(|key| key.expose_secret())
+        (read.method, read.endpoint),
+        (expected.method, expected.endpoint)
     );
-    assert_eq!(read.request_query_params, expected.request_query_params);
-    assert_eq!(read.request_headers, expected.request_headers);
-    assert_eq!(read.content, expected.content);
-    assert_eq!(read.data, expected.data);
-    assert_eq!(read.json, expected.json);
-    assert_eq!(read.params, expected.params);
-    assert_eq!(read.cookies, expected.cookies);
+    assert_eq!(
+        (read.model, read.api_base),
+        (expected.model, expected.api_base)
+    );
+    assert_eq!(
+        (read.custom_llm_provider, read.content),
+        (expected.custom_llm_provider, expected.content)
+    );
+    assert_eq!(
+        read.api_key.as_ref().map(ExposeSecret::expose_secret),
+        expected.api_key.as_ref().map(ExposeSecret::expose_secret)
+    );
+    assert_eq!(
+        (read.request_query_params, read.request_headers),
+        (expected.request_query_params, expected.request_headers)
+    );
+    assert_eq!((read.data, read.json), (expected.data, expected.json));
+    assert_eq!(
+        (read.params, read.cookies),
+        (expected.params, expected.cookies)
+    );
     let client = read.client.expect("the client is read back");
     let expected_client = expected.client.expect("the expected client is set");
-    assert_eq!(client.timeout, expected_client.timeout);
-    assert_eq!(client.connect_timeout, expected_client.connect_timeout);
+    assert_eq!(
+        (client.timeout, client.connect_timeout),
+        (expected_client.timeout, expected_client.connect_timeout)
+    );
     let files = read.files.expect("the uploads are read back");
     let expected_files = expected.files.expect("the expected uploads are set");
     assert_eq!(files.len(), expected_files.len());
     let upload = files.first().expect("the upload is read back");
     let expected_upload = expected_files.first().expect("the expected upload is set");
-    assert_eq!(upload.field, expected_upload.field);
-    assert_eq!(upload.filename, expected_upload.filename);
-    assert_eq!(upload.content_type, expected_upload.content_type);
-    assert_eq!(upload.bytes, expected_upload.bytes);
+    assert_eq!(
+        (upload.field.as_str(), upload.filename.as_str()),
+        (
+            expected_upload.field.as_str(),
+            expected_upload.filename.as_str()
+        )
+    );
+    assert_eq!(
+        (upload.content_type.as_deref(), upload.bytes.as_ref()),
+        (
+            expected_upload.content_type.as_deref(),
+            expected_upload.bytes.as_ref()
+        )
+    );
     assert_eq!(read.extra, expected.extra);
 }
