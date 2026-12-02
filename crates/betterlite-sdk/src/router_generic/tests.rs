@@ -413,6 +413,64 @@ async fn generic_attempt_rejects_a_non_text_model_as_an_argument() {
 }
 
 #[tokio::test]
+async fn generic_attempt_rejects_a_non_text_specific_deployment() {
+    let h = harness();
+    let mut request = video_request();
+    request.insert(String::from("specific_deployment"), json("7"));
+    let error = call_error(
+        h.router
+            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .await,
+    );
+    assert_eq!(
+        cause_message(error),
+        "the specific_deployment argument is not a string"
+    );
+    assert!(lock(&h.fakes.routing.selections).is_empty());
+}
+
+#[tokio::test]
+async fn generic_attempt_rejects_wrongly_typed_messages_fields() {
+    let h = harness();
+    let cases = [
+        ("messages", json("7"), "the messages argument is not a list"),
+        (
+            "max_tokens",
+            json("1.5"),
+            "the max_tokens argument is not an integer",
+        ),
+        (
+            "stop_sequences",
+            json("[1]"),
+            "the stop_sequences argument is not a list of strings",
+        ),
+        (
+            "stream",
+            text("yes"),
+            "the stream argument is not a boolean",
+        ),
+        (
+            "temperature",
+            text("warm"),
+            "the temperature argument is not a number",
+        ),
+        ("tools", text("x"), "the tools argument is not a list"),
+        (
+            "api_base",
+            json("7"),
+            "the api_base argument is not a string",
+        ),
+        ("api_key", json("7"), "the api_key argument is not a string"),
+    ];
+    for (field, value, message) in cases {
+        let mut request = anthropic_request();
+        request.insert(String::from(field), value);
+        let error = call_error(h.router.anthropic_messages(request).await);
+        assert_eq!(cause_message(error), message);
+    }
+}
+
+#[tokio::test]
 async fn generic_passthrough_calls_the_executor_after_a_failed_selection() {
     let h = harness();
     *lock(&h.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
@@ -470,6 +528,24 @@ async fn generic_passthrough_without_the_flag_returns_the_selection_error() {
     assert!(cause_message(error).contains("no deployment"));
     assert!(lock(&h.fakes.executor.calls).is_empty());
     assert_eq!(counts(&h.completion, GROUP).fail, 1);
+}
+
+#[tokio::test]
+async fn generic_passthrough_rejects_a_non_boolean_flag() {
+    let h = harness();
+    let mut request = video_request();
+    request.insert(String::from("passthrough_on_no_deployment"), text("yes"));
+    let error = call_error(
+        h.router
+            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .await,
+    );
+    assert_eq!(
+        cause_message(error),
+        "the passthrough_on_no_deployment argument is not a boolean"
+    );
+    assert!(lock(&h.fakes.routing.selections).is_empty());
+    assert!(lock(&h.fakes.executor.calls).is_empty());
 }
 
 #[tokio::test]
