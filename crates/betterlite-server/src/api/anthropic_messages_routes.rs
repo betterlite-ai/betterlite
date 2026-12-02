@@ -5,3 +5,5 @@ pub(crate) mod key;
 pub(crate) mod pipeline;
 pub(crate) mod restamp;
 pub(crate) mod state;
+
+mod tests;

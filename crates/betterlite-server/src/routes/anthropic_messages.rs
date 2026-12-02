@@ -23,6 +23,7 @@ use crate::state::ServerState;
 
 use self::unbuilt::UnbuiltDispatch;
 
+mod tests;
 mod unbuilt;
 
 // B10246 swaps the unbuilt dispatch, the routing and the pre-call step for their production ports here
