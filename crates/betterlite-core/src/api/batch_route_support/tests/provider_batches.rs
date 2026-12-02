@@ -49,6 +49,7 @@ fn a_stranded_lookup_falls_back_with_a_warning() {
                 .diagnostics
                 .first()
                 .expect("the timeout warning is present");
+            assert_eq!(diagnostic.level, DiagnosticLevel::Warning);
             assert!(
                 diagnostic.message.contains("did not finish within"),
                 "{}",
