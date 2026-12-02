@@ -19,10 +19,7 @@ use std::collections::BTreeMap;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_model_budgets::end_user::EndUserParams;
-use crate::resolved_key::auth::{
-    ApiKeySecret, AuthError, AuthExtra, AuthInput, ParentOtelSpan, UserAPIKeyAuth,
-};
-use crate::resolved_key::view::VerificationTokenView;
+use crate::resolved_key::auth::{AuthError, AuthInput, ParentOtelSpan, UserAPIKeyAuth};
 use crate::user_roles::UserRole;
 
 use self::flow::Stage;
@@ -65,8 +62,11 @@ pub fn constructed_identity(
             JsonData::String(key.expose_secret().to_owned()),
         );
     }
-    if let Some(role) = role {
-        fields.insert("user_role".to_owned(), JsonData::String(role.to_string()));
+    if let Some(user_role) = role {
+        fields.insert(
+            "user_role".to_owned(),
+            JsonData::String(user_role.to_string()),
+        );
     }
     let mut auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields))?;
     auth.extra.parent_otel_span = parent_otel_span;
@@ -76,7 +76,7 @@ pub async fn validate_resolved_virtual_key(
     deps: &Dependencies<'_>,
     request: ValidationRequest,
 ) -> Result<ValidationOutcome, Box<AuthFailure>> {
-    let checked = validate_with_state(deps, request).await;
+    let checked = Box::pin(validate_with_state(deps, request)).await;
     match checked {
         Ok(outcome) => Ok(outcome),
         Err(failure) => Err(failure.source),

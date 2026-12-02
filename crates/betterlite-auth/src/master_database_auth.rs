@@ -92,7 +92,7 @@ async fn nonmaster_outcome(
         request.resolved_token = Some(fetched);
         request.presented = PresentedCredential::Text(resolved.presented);
     }
-    let checked = validate_with_state(
+    let checked = Box::pin(validate_with_state(
         deps.validation,
         ValidationRequest {
             token: request.resolved_token.take(),
@@ -104,7 +104,7 @@ async fn nonmaster_outcome(
             end_user_params: request.end_user_params.clone(),
             end_user_object: request.end_user_object.clone(),
         },
-    )
+    ))
     .await;
     match checked {
         Ok(outcome) => Ok(MasterOutcome {

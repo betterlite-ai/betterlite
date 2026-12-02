@@ -17,10 +17,10 @@ impl KeyAccessEnforcer for Rewrite {
     async fn enforce(
         &self,
         _token: &UserAPIKeyAuth,
-        body: &mut JsonObject,
+        request_data: &mut JsonObject,
         _route: &str,
     ) -> Result<(), AuthFailure> {
-        body.insert("model".to_owned(), Json::Text("rewritten".to_owned()));
+        request_data.insert("model".to_owned(), Json::Text("rewritten".to_owned()));
         Ok(())
     }
 }
