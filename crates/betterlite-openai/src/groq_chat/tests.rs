@@ -54,7 +54,10 @@ fn answer(lookup: Lookup, name: &'static str, model: &str) -> Result<bool, Capab
         Lookup::Fail => Err(CapabilityError {
             name,
             model: model.to_owned(),
-            message: String::from("the catalog is unavailable"),
+            source: betterlite_models::lookup::info::ModelInfoError::Unmapped {
+                model: model.to_owned(),
+                provider: String::from("groq"),
+            },
         }),
     }
 }
