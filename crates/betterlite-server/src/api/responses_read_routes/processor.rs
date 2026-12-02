@@ -205,8 +205,9 @@ impl ResponsesProcessor for ServerProcessor {
         };
         let deployment = self.deployment(&model)?;
         match request.operation {
-            ProviderOperation::Get => self.read_retrieve(request, deployment).await,
-            ProviderOperation::InputItems => self.read_input_items(request, deployment).await,
+            ProviderOperation::Get | ProviderOperation::InputItems => {
+                self.read(request, deployment).await
+            }
             ProviderOperation::Delete | ProviderOperation::Cancel => {
                 self.write(request, deployment).await
             }

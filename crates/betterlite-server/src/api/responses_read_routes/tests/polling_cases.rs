@@ -64,21 +64,28 @@ fn owner_callers() -> (AuthContext, AuthContext) {
     (caller_a, caller_b)
 }
 
-async fn polling_get_record(server: &Arc<ServerState>, caller: &AuthContext) {
+async fn poll_request(
+    router: &Router,
+    method: Method,
+    id: &str,
+    suffix: &str,
+    caller: &AuthContext,
+) -> Answer {
+    let path = format!("/v1/responses/{id}{suffix}");
+    let request = provider_request(method, &path, "", caller, "poll-call");
+    send(router, request).await
+}
+
+fn seeded_cache(id: &str) -> Arc<MemoryCache> {
     let cache = Arc::new(MemoryCache::default());
-    cache.seed(
-        "litellm_poll_get",
-        &record_for("litellm_poll_get", "in_progress"),
-    );
+    cache.seed(id, &record_for(id, "in_progress"));
+    cache
+}
+
+async fn polling_get_record(server: &Arc<ServerState>, caller: &AuthContext) {
+    let cache = seeded_cache("litellm_poll_get");
     let (router, fake) = polling_router(server, memory_store(Arc::clone(&cache)));
-    let request = provider_request(
-        Method::GET,
-        "/v1/responses/litellm_poll_get",
-        "",
-        caller,
-        "poll-call",
-    );
-    let answer = send(&router, request).await;
+    let answer = poll_request(&router, Method::GET, "litellm_poll_get", "", caller).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
         answer.json(),
@@ -92,11 +99,7 @@ async fn polling_get_record(server: &Arc<ServerState>, caller: &AuthContext) {
 }
 
 async fn polling_get_aliases(server: &Arc<ServerState>, caller: &AuthContext) {
-    let cache = Arc::new(MemoryCache::default());
-    cache.seed(
-        "litellm_poll_alias",
-        &record_for("litellm_poll_alias", "in_progress"),
-    );
+    let cache = seeded_cache("litellm_poll_alias");
     let (router, _fake) = polling_router(server, memory_store(Arc::clone(&cache)));
     for prefix in ["/responses", "/openai/v1/responses"] {
         let path = format!("{prefix}/litellm_poll_alias");
@@ -117,37 +120,38 @@ async fn polling_get_aliases(server: &Arc<ServerState>, caller: &AuthContext) {
 async fn polling_get_missing(server: &Arc<ServerState>, caller: &AuthContext) {
     let cache = Arc::new(MemoryCache::default());
     let (router, _fake) = polling_router(server, memory_store(cache));
-    let request = provider_request(
-        Method::GET,
-        "/v1/responses/litellm_poll_missing",
-        "",
+    assert_polling_error(
+        &router,
         caller,
-        "poll-call",
-    );
-    let answer = send(&router, request).await;
-    assert_eq!(answer.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        detail_text(&answer),
-        "Polling response litellm_poll_missing not found or expired"
-    );
-    assert!(answer.json().get("error").is_none());
+        "litellm_poll_missing",
+        StatusCode::NOT_FOUND,
+        "Polling response litellm_poll_missing not found or expired",
+    )
+    .await;
 }
 
 async fn polling_get_without_cache(server: &Arc<ServerState>, caller: &AuthContext) {
     let (router, _fake) = polling_router(server, no_cache_store());
-    let request = provider_request(
-        Method::GET,
-        "/v1/responses/litellm_poll_absent",
-        "",
+    assert_polling_error(
+        &router,
         caller,
-        "poll-call",
-    );
-    let answer = send(&router, request).await;
-    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        detail_text(&answer),
-        "Redis cache not configured. Polling requires Redis."
-    );
+        "litellm_poll_absent",
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Redis cache not configured. Polling requires Redis.",
+    )
+    .await;
+}
+
+async fn assert_polling_error(
+    router: &Router,
+    caller: &AuthContext,
+    id: &str,
+    status: StatusCode,
+    detail: &str,
+) {
+    let answer = poll_request(router, Method::GET, id, "", caller).await;
+    assert_eq!(answer.status, status);
+    assert_eq!(detail_text(&answer), detail);
     assert!(answer.json().get("error").is_none());
 }
 
@@ -161,20 +165,9 @@ pub(super) async fn polling_get() {
 }
 
 async fn delete_reads_then_deletes(server: &Arc<ServerState>, caller: &AuthContext) {
-    let cache = Arc::new(MemoryCache::default());
-    cache.seed(
-        "litellm_poll_mutate",
-        &record_for("litellm_poll_mutate", "in_progress"),
-    );
+    let cache = seeded_cache("litellm_poll_mutate");
     let (router, fake) = polling_router(server, memory_store(Arc::clone(&cache)));
-    let request = provider_request(
-        Method::DELETE,
-        "/v1/responses/litellm_poll_mutate",
-        "",
-        caller,
-        "poll-call",
-    );
-    let answer = send(&router, request).await;
+    let answer = poll_request(&router, Method::DELETE, "litellm_poll_mutate", "", caller).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
         answer.json(),
@@ -194,15 +187,7 @@ async fn cancel_rereads_cancelled(server: &Arc<ServerState>, caller: &AuthContex
         "litellm_poll_cancel",
         &record_for("litellm_poll_cancel", "in_progress"),
     );
-    let (router, _fake) = polling_router(server, memory_store(Arc::clone(&cache)));
-    let request = provider_request(
-        Method::POST,
-        "/v1/responses/litellm_poll_cancel/cancel",
-        "",
-        caller,
-        "poll-call",
-    );
-    let answer = send(&router, request).await;
+    let (answer, cache) = cancel_answer(server, caller, "litellm_poll_cancel", cache).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
         answer.json().get("status").and_then(JsonValue::as_str),
@@ -230,15 +215,7 @@ async fn cancel_rereads_null_when_vanished(server: &Arc<ServerState>, caller: &A
         "litellm_poll_vanish",
         &record_for("litellm_poll_vanish", "in_progress"),
     );
-    let (router, _fake) = polling_router(server, memory_store(Arc::clone(&cache)));
-    let request = provider_request(
-        Method::POST,
-        "/v1/responses/litellm_poll_vanish/cancel",
-        "",
-        caller,
-        "poll-call",
-    );
-    let answer = send(&router, request).await;
+    let (answer, cache) = cancel_answer(server, caller, "litellm_poll_vanish", cache).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.json(), JsonValue::Null);
     let written = cache.last_write().expect("the cancel write");
@@ -248,101 +225,77 @@ async fn cancel_rereads_null_when_vanished(server: &Arc<ServerState>, caller: &A
     );
 }
 
+async fn cancel_answer(
+    server: &Arc<ServerState>,
+    caller: &AuthContext,
+    id: &str,
+    cache: Arc<MemoryCache>,
+) -> (Answer, Arc<MemoryCache>) {
+    let (router, _fake) = polling_router(server, memory_store(Arc::clone(&cache)));
+    let answer = poll_request(&router, Method::POST, id, "/cancel", caller).await;
+    (answer, cache)
+}
+
 async fn failed_mutations_answer_500(server: &Arc<ServerState>, caller: &AuthContext) {
     let (router, _fake) = polling_router(server, Arc::new(FalseStore));
-    let delete = send(
+    assert_mutation_errors(
         &router,
-        provider_request(
-            Method::DELETE,
-            "/v1/responses/litellm_poll_false",
-            "",
-            caller,
-            "poll-call",
-        ),
+        caller,
+        "litellm_poll_false",
+        "litellm_poll_false",
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Failed to delete polling response",
+        "Failed to cancel polling response",
     )
     .await;
-    assert_eq!(delete.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(detail_text(&delete), "Failed to delete polling response");
-    let cancel = send(
-        &router,
-        provider_request(
-            Method::POST,
-            "/v1/responses/litellm_poll_false/cancel",
-            "",
-            caller,
-            "poll-call",
-        ),
-    )
-    .await;
-    assert_eq!(cancel.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(detail_text(&cancel), "Failed to cancel polling response");
 }
 
 async fn mutations_without_cache_answer_500(server: &Arc<ServerState>, caller: &AuthContext) {
     let (router, _fake) = polling_router(server, no_cache_store());
-    let delete = send(
+    assert_mutation_errors(
         &router,
-        provider_request(
-            Method::DELETE,
-            "/v1/responses/litellm_poll_nocache",
-            "",
-            caller,
-            "poll-call",
-        ),
+        caller,
+        "litellm_poll_nocache",
+        "litellm_poll_nocache",
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Redis cache not configured.",
+        "Redis cache not configured.",
     )
     .await;
-    assert_eq!(delete.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(detail_text(&delete), "Redis cache not configured.");
-    let cancel = send(
-        &router,
-        provider_request(
-            Method::POST,
-            "/v1/responses/litellm_poll_nocache/cancel",
-            "",
-            caller,
-            "poll-call",
-        ),
-    )
-    .await;
-    assert_eq!(cancel.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(detail_text(&cancel), "Redis cache not configured.");
 }
 
 async fn missing_mutations_answer_404(server: &Arc<ServerState>, caller: &AuthContext) {
     let cache = Arc::new(MemoryCache::default());
     let (router, _fake) = polling_router(server, memory_store(cache));
-    let delete = send(
+    assert_mutation_errors(
         &router,
-        provider_request(
-            Method::DELETE,
-            "/v1/responses/litellm_poll_delete_missing",
-            "",
-            caller,
-            "poll-call",
-        ),
+        caller,
+        "litellm_poll_delete_missing",
+        "litellm_poll_cancel_missing",
+        StatusCode::NOT_FOUND,
+        "Polling response litellm_poll_delete_missing not found",
+        "Polling response litellm_poll_delete_missing not found",
     )
     .await;
-    assert_eq!(delete.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        detail_text(&delete),
-        "Polling response litellm_poll_delete_missing not found"
-    );
-    let cancel = send(
-        &router,
-        provider_request(
-            Method::POST,
-            "/v1/responses/litellm_poll_cancel_missing/cancel",
-            "",
-            caller,
-            "poll-call",
-        ),
-    )
-    .await;
-    assert_eq!(cancel.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        detail_text(&cancel),
-        "Polling response litellm_poll_cancel_missing not found"
-    );
+}
+
+async fn assert_mutation_errors(
+    router: &Router,
+    caller: &AuthContext,
+    delete_id: &str,
+    cancel_id: &str,
+    status: StatusCode,
+    delete_detail: &str,
+    cancel_detail: &str,
+) {
+    for (method, id, suffix, detail) in [
+        (Method::DELETE, delete_id, "", delete_detail),
+        (Method::POST, cancel_id, "/cancel", cancel_detail),
+    ] {
+        let answer = poll_request(router, method, id, suffix, caller).await;
+        assert_eq!(answer.status, status);
+        assert_eq!(detail_text(&answer), detail);
+    }
 }
 
 pub(super) async fn polling_mutations() {
@@ -423,11 +376,7 @@ async fn same_owner_provider_success(
 }
 
 async fn polling_denials(server: &Arc<ServerState>, caller: &AuthContext) {
-    let cache = Arc::new(MemoryCache::default());
-    cache.seed(
-        "litellm_poll_owned",
-        &record_for("litellm_poll_owned", "in_progress"),
-    );
+    let cache = seeded_cache("litellm_poll_owned");
     let (router, _fake) = polling_router(server, memory_store(Arc::clone(&cache)));
     let cases = [
         (Method::GET, "/v1/responses/litellm_poll_owned"),
@@ -447,11 +396,7 @@ async fn polling_denials(server: &Arc<ServerState>, caller: &AuthContext) {
 }
 
 async fn polling_owner_success(server: &Arc<ServerState>, caller: &AuthContext) {
-    let cache = Arc::new(MemoryCache::default());
-    cache.seed(
-        "litellm_poll_owned",
-        &record_for("litellm_poll_owned", "in_progress"),
-    );
+    let cache = seeded_cache("litellm_poll_owned");
     let (router, _fake) = polling_router(server, memory_store(Arc::clone(&cache)));
     owner_get(&router, caller).await;
     owner_cancel(&router, caller).await;
@@ -459,40 +404,25 @@ async fn polling_owner_success(server: &Arc<ServerState>, caller: &AuthContext) 
 }
 
 async fn owner_get(router: &Router, caller: &AuthContext) {
-    let get = send(
-        router,
-        provider_request(
-            Method::GET,
-            "/v1/responses/litellm_poll_owned",
-            "",
-            caller,
-            "owner-call",
-        ),
-    )
-    .await;
-    assert_eq!(get.status, StatusCode::OK);
-    assert_eq!(
-        get.json().get("status").and_then(JsonValue::as_str),
-        Some("in_progress")
-    );
+    assert_owned_poll_state(router, caller, Method::GET, "", "in_progress").await;
 }
 
 async fn owner_cancel(router: &Router, caller: &AuthContext) {
-    let cancel = send(
-        router,
-        provider_request(
-            Method::POST,
-            "/v1/responses/litellm_poll_owned/cancel",
-            "",
-            caller,
-            "owner-call",
-        ),
-    )
-    .await;
-    assert_eq!(cancel.status, StatusCode::OK);
+    assert_owned_poll_state(router, caller, Method::POST, "/cancel", "cancelled").await;
+}
+
+async fn assert_owned_poll_state(
+    router: &Router,
+    caller: &AuthContext,
+    method: Method,
+    suffix: &str,
+    status: &str,
+) {
+    let answer = poll_request(router, method, "litellm_poll_owned", suffix, caller).await;
+    assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
-        cancel.json().get("status").and_then(JsonValue::as_str),
-        Some("cancelled")
+        answer.json().get("status").and_then(JsonValue::as_str),
+        Some(status)
     );
 }
 
@@ -521,60 +451,48 @@ async fn polling_missing_state(server: &Arc<ServerState>, caller: &AuthContext) 
 }
 
 async fn missing_get(router: &Router, caller: &AuthContext) {
-    let get = send(
+    assert_missing_poll_route(
         router,
-        provider_request(
-            Method::GET,
-            "/v1/responses/litellm_poll_absent",
-            "",
-            caller,
-            "owner-call",
-        ),
+        caller,
+        Method::GET,
+        "",
+        "Polling response litellm_poll_absent not found or expired",
     )
     .await;
-    assert_eq!(get.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        detail_text(&get),
-        "Polling response litellm_poll_absent not found or expired"
-    );
 }
 
 async fn missing_delete(router: &Router, caller: &AuthContext) {
-    let delete = send(
+    assert_missing_poll_route(
         router,
-        provider_request(
-            Method::DELETE,
-            "/v1/responses/litellm_poll_absent",
-            "",
-            caller,
-            "owner-call",
-        ),
+        caller,
+        Method::DELETE,
+        "",
+        "Polling response litellm_poll_absent not found",
     )
     .await;
-    assert_eq!(delete.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        detail_text(&delete),
-        "Polling response litellm_poll_absent not found"
-    );
 }
 
 async fn missing_cancel(router: &Router, caller: &AuthContext) {
-    let cancel = send(
+    assert_missing_poll_route(
         router,
-        provider_request(
-            Method::POST,
-            "/v1/responses/litellm_poll_absent/cancel",
-            "",
-            caller,
-            "owner-call",
-        ),
+        caller,
+        Method::POST,
+        "/cancel",
+        "Polling response litellm_poll_absent not found",
     )
     .await;
-    assert_eq!(cancel.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        detail_text(&cancel),
-        "Polling response litellm_poll_absent not found"
-    );
+}
+
+async fn assert_missing_poll_route(
+    router: &Router,
+    caller: &AuthContext,
+    method: Method,
+    suffix: &str,
+    detail: &str,
+) {
+    let answer = poll_request(router, method, "litellm_poll_absent", suffix, caller).await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    assert_eq!(detail_text(&answer), detail);
 }
 
 pub(super) async fn polling_owner_denial() {

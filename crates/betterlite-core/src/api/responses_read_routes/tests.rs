@@ -49,10 +49,16 @@ impl FakeStore {
             state: Mutex::new(Some(record("in_progress"))),
             delete_result: true,
             cancel_result: true,
-            vanish_on_cancel: false,
-            deny: false,
-            events: Mutex::new(Vec::new()),
+            ..Self::default()
         }
+    }
+
+    fn check(&self, event: &'static str) -> Result<(), PollingError> {
+        self.events.lock().unwrap().push(event);
+        if self.deny {
+            return Err(PollingError::Forbidden(PollDenial::User));
+        }
+        Ok(())
     }
 
     fn events(&self) -> Vec<&'static str> {
@@ -71,10 +77,7 @@ impl PollingRouteStore for FakeStore {
         _polling_id: &str,
         _access: PollAccess<'_>,
     ) -> Result<Option<PolledResponse>, PollingError> {
-        self.events.lock().unwrap().push("read");
-        if self.deny {
-            return Err(PollingError::Forbidden(PollDenial::User));
-        }
+        self.check("read")?;
         Ok(self.state.lock().unwrap().clone())
     }
 
@@ -91,7 +94,7 @@ impl PollingRouteStore for FakeStore {
         _polling_id: &str,
         _access: PollAccess<'_>,
     ) -> Result<bool, PollingError> {
-        self.events.lock().unwrap().push("cancel");
+        self.check("cancel")?;
         if self.vanish_on_cancel {
             *self.state.lock().unwrap() = None;
             return Ok(true);
@@ -168,6 +171,39 @@ fn real_store(cache: FakeCache) -> ResponsePollingStore {
         ttl: 3600,
         limits: ApiLimits::default(),
     }
+}
+
+#[derive(Clone, Copy)]
+enum CacheFailure {
+    Read,
+    Write,
+    Delete,
+}
+
+fn cached_record_failure(failure: CacheFailure) -> FakeCache {
+    let cache = FakeCache::with_record(&record("in_progress"));
+    match failure {
+        CacheFailure::Read => FakeCache {
+            fail_read: true,
+            ..cache
+        },
+        CacheFailure::Write => FakeCache {
+            fail_write: true,
+            ..cache
+        },
+        CacheFailure::Delete => FakeCache {
+            fail_delete: true,
+            ..cache
+        },
+    }
+}
+
+async fn assert_missing_cache(cache: FakeCache) {
+    assert_detail(
+        get_polled(&real_store(cache), POLLING_ID, PollAccess::AuthDisabled).await,
+        404,
+        "Polling response litellm_poll_get not found or expired",
+    );
 }
 
 fn assert_detail<T>(result: Result<T, PollingRouteError>, status: u16, detail: &str)
@@ -404,12 +440,7 @@ async fn real_store_cached_get() {
 }
 
 async fn real_store_absent() {
-    let store = real_store(FakeCache::new());
-    assert_detail(
-        get_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
-        404,
-        "Polling response litellm_poll_get not found or expired",
-    );
+    assert_missing_cache(FakeCache::new()).await;
 }
 
 async fn real_store_empty_object() {
@@ -419,22 +450,11 @@ async fn real_store_empty_object() {
         .lock()
         .unwrap()
         .insert(CACHE_KEY.to_owned(), b"{}".to_vec());
-    let store = real_store(empty);
-    assert_detail(
-        get_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
-        404,
-        "Polling response litellm_poll_get not found or expired",
-    );
+    assert_missing_cache(empty).await;
 }
 
 async fn real_store_delete_failure() {
-    let cache = FakeCache::with_record(&record("in_progress"));
-    let store = real_store(FakeCache {
-        fail_delete: true,
-        values: Mutex::new(cache.values.lock().unwrap().clone()),
-        fail_read: false,
-        fail_write: false,
-    });
+    let store = real_store(cached_record_failure(CacheFailure::Delete));
     let error = delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
         .await
         .expect_err("a failing delete is an internal error");
@@ -447,18 +467,7 @@ async fn real_store_delete_failure() {
 
 // a failing write leaves the status as it was, as async_set_cache swallows the exception
 async fn real_store_write_failure() {
-    let store = real_store(FakeCache {
-        fail_write: true,
-        values: Mutex::new(
-            FakeCache::with_record(&record("in_progress"))
-                .values
-                .lock()
-                .unwrap()
-                .clone(),
-        ),
-        fail_read: false,
-        fail_delete: false,
-    });
+    let store = real_store(cached_record_failure(CacheFailure::Write));
     let updated = cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
         .await
         .expect("the swallowed write still answers")
@@ -471,13 +480,5 @@ async fn real_store_write_failure() {
 
 // a read that raises is an absent state, so GET answers 404 rather than an internal error
 async fn real_store_read_failure() {
-    let store = real_store(FakeCache {
-        fail_read: true,
-        ..FakeCache::new()
-    });
-    assert_detail(
-        get_polled(&store, POLLING_ID, PollAccess::AuthDisabled).await,
-        404,
-        "Polling response litellm_poll_get not found or expired",
-    );
+    assert_missing_cache(cached_record_failure(CacheFailure::Read)).await;
 }

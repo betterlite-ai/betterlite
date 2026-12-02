@@ -319,6 +319,13 @@ impl MemoryCache {
     pub(super) fn ops(&self) -> Vec<String> {
         self.ops.lock().expect("the cache log").clone()
     }
+
+    fn log(&self, operation: &str, key: &str) {
+        self.ops
+            .lock()
+            .expect("the cache log")
+            .push(format!("{operation}:{key}"));
+    }
 }
 
 impl Default for MemoryCache {
@@ -335,10 +342,7 @@ impl Default for MemoryCache {
 #[async_trait]
 impl PollingCache for MemoryCache {
     async fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PollingCacheError> {
-        self.ops
-            .lock()
-            .expect("the cache log")
-            .push(format!("read:{key}"));
+        self.log("read", key);
         let written = !self.writes.lock().expect("the write log").is_empty();
         if self.vanish_after_write && written {
             return Ok(None);
@@ -348,10 +352,7 @@ impl PollingCache for MemoryCache {
     }
 
     async fn write(&self, key: &str, value: &str, _ttl: i64) -> Result<(), PollingCacheError> {
-        self.ops
-            .lock()
-            .expect("the cache log")
-            .push(format!("write:{key}"));
+        self.log("write", key);
         self.writes
             .lock()
             .expect("the write log")
@@ -364,10 +365,7 @@ impl PollingCache for MemoryCache {
     }
 
     async fn delete(&self, key: &str) -> Result<i64, PollingCacheError> {
-        self.ops
-            .lock()
-            .expect("the cache log")
-            .push(format!("delete:{key}"));
+        self.log("delete", key);
         let removed = self
             .entries
             .lock()
@@ -388,17 +386,16 @@ pub(super) fn op_kinds(cache: &MemoryCache) -> Vec<String> {
 
 pub(super) fn memory_store(cache: Arc<MemoryCache>) -> Arc<dyn PollingRouteStore> {
     let cache: Arc<dyn PollingCache> = cache;
-    let store: Arc<dyn PollingRouteStore> = Arc::new(ResponsePollingStore {
-        cache: Some(cache),
-        ttl: DEFAULT_TTL,
-        limits: ApiLimits::default(),
-    });
-    store
+    polling_store(Some(cache))
 }
 
 pub(super) fn no_cache_store() -> Arc<dyn PollingRouteStore> {
+    polling_store(None)
+}
+
+fn polling_store(cache: Option<Arc<dyn PollingCache>>) -> Arc<dyn PollingRouteStore> {
     let store: Arc<dyn PollingRouteStore> = Arc::new(ResponsePollingStore {
-        cache: None,
+        cache,
         ttl: DEFAULT_TTL,
         limits: ApiLimits::default(),
     });

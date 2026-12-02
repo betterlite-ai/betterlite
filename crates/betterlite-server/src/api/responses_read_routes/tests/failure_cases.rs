@@ -93,39 +93,34 @@ async fn failing_pre_call(server: &Arc<ServerState>, failure: PreCallFailure) ->
     send(&router, request).await
 }
 
-async fn http_pre_call_failure(server: &Arc<ServerState>) {
-    let answer = failing_pre_call(
-        server,
-        PreCallFailure::Http {
-            status: 418,
-            detail: JsonValue::String(String::from("expired")),
-        },
-    )
-    .await;
-    assert_eq!(answer.status, StatusCode::IM_A_TEAPOT);
-    assert_eq!(detail_text(&answer), "expired");
-    assert!(answer.header("x-litellm-call-id").is_none());
-}
-
-async fn rate_limited_pre_call_failure(server: &Arc<ServerState>) {
-    let answer = failing_pre_call(
-        server,
-        PreCallFailure::RateLimited(rate_limited_failure("slow down")),
-    )
-    .await;
-    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        error_member(&answer.json(), "message"),
-        JsonValue::String(String::from("slow down"))
-    );
-    assert_eq!(
-        error_member(&answer.json(), "type"),
-        JsonValue::String(String::from("rate_limit_error"))
-    );
-    assert_eq!(
-        error_member(&answer.json(), "code"),
-        JsonValue::String(String::from("429"))
-    );
+async fn assert_pre_call_failure(
+    server: &Arc<ServerState>,
+    failure: PreCallFailure,
+    expected_status: StatusCode,
+) {
+    let answer = failing_pre_call(server, failure).await;
+    assert_eq!(answer.status, expected_status);
+    match expected_status {
+        StatusCode::IM_A_TEAPOT => {
+            assert_eq!(detail_text(&answer), "expired");
+            assert!(answer.header("x-litellm-call-id").is_none());
+        }
+        StatusCode::TOO_MANY_REQUESTS => {
+            assert_eq!(
+                error_member(&answer.json(), "message"),
+                JsonValue::String(String::from("slow down"))
+            );
+            assert_eq!(
+                error_member(&answer.json(), "type"),
+                JsonValue::String(String::from("rate_limit_error"))
+            );
+            assert_eq!(
+                error_member(&answer.json(), "code"),
+                JsonValue::String(String::from("429"))
+            );
+        }
+        _ => unreachable!("only the two pre-call failure cases are constructed"),
+    }
 }
 
 async fn non_object_body_is_internal(server: &Arc<ServerState>) {
@@ -175,9 +170,17 @@ fn assert_encrypted_echo(
     assert_eq!(text_at(&data, "response_id").as_deref(), Some(plain));
 }
 
-async fn managed_get_echo(server: &Arc<ServerState>, caller: &AuthContext) {
+async fn assert_managed_echo(
+    server: &Arc<ServerState>,
+    caller: &AuthContext,
+    method: Method,
+    suffix: &str,
+    reply: FakeReply,
+    call: ResponsesCall,
+    original_id: &str,
+) {
     let managed = managed_id(server, &caller.principal);
-    let fake = FakeProcessor::new(FakeReply::Get);
+    let fake = FakeProcessor::new(reply);
     let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
     let (state, _recorder) = read_state(
         server,
@@ -186,8 +189,8 @@ async fn managed_get_echo(server: &Arc<ServerState>, caller: &AuthContext) {
         no_cache_store(),
     );
     let router = router_for(state);
-    let path = format!("/v1/responses/{managed}");
-    let request = provider_request(Method::GET, &path, MODEL_BODY, caller, "echo-call");
+    let path = format!("/v1/responses/{managed}{suffix}");
+    let request = provider_request(method, &path, MODEL_BODY, caller, "echo-call");
     let answer = send(&router, request).await;
     assert_eq!(answer.status, StatusCode::OK);
     let returned = answer
@@ -200,51 +203,52 @@ async fn managed_get_echo(server: &Arc<ServerState>, caller: &AuthContext) {
         &ResponsesReadState::from_server(server),
         caller,
         &returned,
-        ResponsesCall::Get,
-        "resp_ok",
-    );
-}
-
-async fn managed_cancel_echo(server: &Arc<ServerState>, caller: &AuthContext) {
-    let managed = managed_id(server, &caller.principal);
-    let fake = FakeProcessor::new(FakeReply::Cancel);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
-    let (state, _recorder) = read_state(
-        server,
-        ModelDefaults::default(),
-        processor,
-        no_cache_store(),
-    );
-    let router = router_for(state);
-    let path = format!("/v1/responses/{managed}/cancel");
-    let request = provider_request(Method::POST, &path, MODEL_BODY, caller, "echo-call");
-    let answer = send(&router, request).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    let returned = answer
-        .json()
-        .get("id")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-        .expect("the response id");
-    assert_encrypted_echo(
-        &ResponsesReadState::from_server(server),
-        caller,
-        &returned,
-        ResponsesCall::Cancel,
-        "resp_cancelled",
+        call,
+        original_id,
     );
 }
 
 pub(super) async fn failure_and_echo_cases() {
     status_mapping();
     let plain = state_for(&config(""));
-    http_pre_call_failure(&plain).await;
-    rate_limited_pre_call_failure(&plain).await;
+    assert_pre_call_failure(
+        &plain,
+        PreCallFailure::Http {
+            status: 418,
+            detail: JsonValue::String(String::from("expired")),
+        },
+        StatusCode::IM_A_TEAPOT,
+    )
+    .await;
+    assert_pre_call_failure(
+        &plain,
+        PreCallFailure::RateLimited(rate_limited_failure("slow down")),
+        StatusCode::TOO_MANY_REQUESTS,
+    )
+    .await;
     non_object_body_is_internal(&plain).await;
     let modeled = state_for(&config(MOCK_MODEL_CONFIG));
     provider_label_is_openai(&modeled);
     let master = state_for(&master_config());
     let caller = master_caller();
-    managed_get_echo(&master, &caller).await;
-    managed_cancel_echo(&master, &caller).await;
+    assert_managed_echo(
+        &master,
+        &caller,
+        Method::GET,
+        "",
+        FakeReply::Get,
+        ResponsesCall::Get,
+        "resp_ok",
+    )
+    .await;
+    assert_managed_echo(
+        &master,
+        &caller,
+        Method::POST,
+        "/cancel",
+        FakeReply::Cancel,
+        ResponsesCall::Cancel,
+        "resp_cancelled",
+    )
+    .await;
 }

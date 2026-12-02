@@ -135,14 +135,7 @@ impl PollingRouteError {
 
     #[must_use]
     pub fn detail(&self) -> String {
-        match self {
-            Self::CacheUnavailable { detail } | Self::MutationFailed { detail } => {
-                (*detail).to_owned()
-            }
-            Self::NotFound { detail } => detail.clone(),
-            Self::Forbidden(denial) => denial.to_string(),
-            Self::Store(error) => error.to_string(),
-        }
+        self.to_string()
     }
 }
 
@@ -151,18 +144,7 @@ pub async fn get_polled(
     polling_id: &str,
     access: PollAccess<'_>,
 ) -> Result<PolledResponse, PollingRouteError> {
-    let route = PollingRoute::Get;
-    if !store.cache_configured() {
-        return Err(PollingRouteError::CacheUnavailable {
-            detail: route.cache_detail(),
-        });
-    }
-    match store.read(polling_id, access).await? {
-        Some(state) => Ok(state),
-        None => Err(PollingRouteError::NotFound {
-            detail: route.missing_detail(polling_id),
-        }),
-    }
+    required_state(store, polling_id, access, PollingRoute::Get).await
 }
 
 pub async fn delete_polled(
@@ -170,17 +152,7 @@ pub async fn delete_polled(
     polling_id: &str,
     access: PollAccess<'_>,
 ) -> Result<(), PollingRouteError> {
-    let route = PollingRoute::Delete;
-    if !store.cache_configured() {
-        return Err(PollingRouteError::CacheUnavailable {
-            detail: route.cache_detail(),
-        });
-    }
-    if store.read(polling_id, access).await?.is_none() {
-        return Err(PollingRouteError::NotFound {
-            detail: route.missing_detail(polling_id),
-        });
-    }
+    required_state(store, polling_id, access, PollingRoute::Delete).await?;
     if !store.delete(polling_id).await? {
         return Err(PollingRouteError::MutationFailed {
             detail: DELETE_FAILED_DETAIL,
@@ -194,17 +166,7 @@ pub async fn cancel_polled(
     polling_id: &str,
     access: PollAccess<'_>,
 ) -> Result<Option<PolledResponse>, PollingRouteError> {
-    let route = PollingRoute::Cancel;
-    if !store.cache_configured() {
-        return Err(PollingRouteError::CacheUnavailable {
-            detail: route.cache_detail(),
-        });
-    }
-    if store.read(polling_id, access).await?.is_none() {
-        return Err(PollingRouteError::NotFound {
-            detail: route.missing_detail(polling_id),
-        });
-    }
+    required_state(store, polling_id, access, PollingRoute::Cancel).await?;
     if !store.cancel(polling_id, access).await? {
         return Err(PollingRouteError::MutationFailed {
             detail: CANCEL_FAILED_DETAIL,
@@ -212,4 +174,23 @@ pub async fn cancel_polled(
     }
     // a cache that lost the record between the write and this read answers JSON null
     Ok(store.read(polling_id, access).await?)
+}
+
+async fn required_state(
+    store: &dyn PollingRouteStore,
+    polling_id: &str,
+    access: PollAccess<'_>,
+    route: PollingRoute,
+) -> Result<PolledResponse, PollingRouteError> {
+    if !store.cache_configured() {
+        return Err(PollingRouteError::CacheUnavailable {
+            detail: route.cache_detail(),
+        });
+    }
+    store
+        .read(polling_id, access)
+        .await?
+        .ok_or_else(|| PollingRouteError::NotFound {
+            detail: route.missing_detail(polling_id),
+        })
 }

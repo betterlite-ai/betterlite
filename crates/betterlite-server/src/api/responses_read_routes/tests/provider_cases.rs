@@ -185,63 +185,42 @@ fn assert_override(
     );
 }
 
-async fn override_get(server: &Arc<ServerState>) {
-    let request = provider_request(
-        Method::GET,
-        "/v1/responses/resp_path",
-        OVERRIDE_BODY,
-        &master_caller(),
-        "body-call",
-    );
-    let (answer, pre_calls, provider_calls) = fake_exchange(server, request, FakeReply::Get).await;
-    assert_override(&answer, &pre_calls, &provider_calls);
-}
-
-async fn override_delete(server: &Arc<ServerState>) {
-    let request = provider_request(
-        Method::DELETE,
-        "/v1/responses/resp_path",
-        OVERRIDE_BODY,
-        &master_caller(),
-        "body-call",
-    );
-    let (answer, pre_calls, provider_calls) =
-        fake_exchange(server, request, FakeReply::Delete).await;
-    assert_override(&answer, &pre_calls, &provider_calls);
-}
-
-async fn override_cancel(server: &Arc<ServerState>) {
-    let request = provider_request(
-        Method::POST,
-        "/v1/responses/resp_path/cancel",
-        OVERRIDE_BODY,
-        &master_caller(),
-        "body-call",
-    );
-    let (answer, pre_calls, provider_calls) =
-        fake_exchange(server, request, FakeReply::Cancel).await;
-    assert_override(&answer, &pre_calls, &provider_calls);
-}
-
-async fn override_input_items(server: &Arc<ServerState>) {
-    let request = provider_request(
-        Method::GET,
-        "/v1/responses/resp_path/input_items",
-        OVERRIDE_BODY,
-        &master_caller(),
-        "body-call",
-    );
-    let (answer, pre_calls, provider_calls) =
-        fake_exchange(server, request, FakeReply::Items).await;
+async fn check_override(server: &Arc<ServerState>, method: Method, path: &str, reply: FakeReply) {
+    let request = provider_request(method, path, OVERRIDE_BODY, &master_caller(), "body-call");
+    let (answer, pre_calls, provider_calls) = fake_exchange(server, request, reply).await;
     assert_override(&answer, &pre_calls, &provider_calls);
 }
 
 pub(super) async fn provider_body_precedence() {
     let server = state_for(&config(""));
-    override_get(&server).await;
-    override_delete(&server).await;
-    override_cancel(&server).await;
-    override_input_items(&server).await;
+    check_override(
+        &server,
+        Method::GET,
+        "/v1/responses/resp_path",
+        FakeReply::Get,
+    )
+    .await;
+    check_override(
+        &server,
+        Method::DELETE,
+        "/v1/responses/resp_path",
+        FakeReply::Delete,
+    )
+    .await;
+    check_override(
+        &server,
+        Method::POST,
+        "/v1/responses/resp_path/cancel",
+        FakeReply::Cancel,
+    )
+    .await;
+    check_override(
+        &server,
+        Method::GET,
+        "/v1/responses/resp_path/input_items",
+        FakeReply::Items,
+    )
+    .await;
 }
 
 fn default_items_params() -> BTreeMap<String, String> {
@@ -295,30 +274,16 @@ async fn items_body_values(
     recorder: &Arc<RecordingPreCall>,
     caller: &AuthContext,
 ) {
-    let body = r#"{"model":"mock-model","after":"item_body","before":"before_body","include":["message.input_image.image_url"],"limit":2,"order":"asc"}"#;
-    let request = provider_request(
-        Method::GET,
-        "/v1/responses/resp_items_body/input_items",
-        body,
+    assert_items_body_case(
+        listener,
+        router,
+        recorder,
         caller,
-        "items-call",
-    );
-    let (answer, call) = exchange(router, request, listener, 200, ITEMS_BODY).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    let (path, params) = query_params(&call.target);
-    assert_eq!(path, "/v1/responses/resp_items_body/input_items");
-    assert_eq!(params, items_body_params());
-    let pre_calls = recorder.calls();
-    let data = &pre_calls.last().expect("the pre-call ran").data;
-    assert_eq!(text_at(data, "after").as_deref(), Some("item_body"));
-    assert_eq!(text_at(data, "before").as_deref(), Some("before_body"));
-    assert_eq!(data.get("limit").and_then(JsonValue::as_i64), Some(2));
-    assert_eq!(
-        data.get("include")
-            .and_then(JsonValue::as_array)
-            .map(Vec::len),
-        Some(1)
-    );
+        r#"{"model":"mock-model","after":"item_body","before":"before_body","include":["message.input_image.image_url"],"limit":2,"order":"asc"}"#,
+        items_body_params(),
+        ItemBodyCase::Values,
+    )
+    .await;
 }
 
 async fn items_nulls_and_empty_include(
@@ -327,7 +292,33 @@ async fn items_nulls_and_empty_include(
     recorder: &Arc<RecordingPreCall>,
     caller: &AuthContext,
 ) {
-    let body = r#"{"model":"mock-model","after":null,"before":null,"include":[],"limit":null,"order":null}"#;
+    assert_items_body_case(
+        listener,
+        router,
+        recorder,
+        caller,
+        r#"{"model":"mock-model","after":null,"before":null,"include":[],"limit":null,"order":null}"#,
+        BTreeMap::new(),
+        ItemBodyCase::Nulls,
+    )
+    .await;
+}
+
+#[derive(Clone, Copy)]
+enum ItemBodyCase {
+    Values,
+    Nulls,
+}
+
+async fn assert_items_body_case(
+    listener: &TcpListener,
+    router: &Router,
+    recorder: &Arc<RecordingPreCall>,
+    caller: &AuthContext,
+    body: &str,
+    expected_params: BTreeMap<String, String>,
+    case: ItemBodyCase,
+) {
     let request = provider_request(
         Method::GET,
         "/v1/responses/resp_items_body/input_items",
@@ -339,19 +330,34 @@ async fn items_nulls_and_empty_include(
     assert_eq!(answer.status, StatusCode::OK);
     let (path, params) = query_params(&call.target);
     assert_eq!(path, "/v1/responses/resp_items_body/input_items");
-    assert!(params.is_empty());
+    assert_eq!(params, expected_params);
     let pre_calls = recorder.calls();
     let data = &pre_calls.last().expect("the pre-call ran").data;
-    assert_eq!(data.get("after"), Some(&JsonValue::Null));
-    assert_eq!(data.get("before"), Some(&JsonValue::Null));
-    assert_eq!(data.get("limit"), Some(&JsonValue::Null));
-    assert_eq!(data.get("order"), Some(&JsonValue::Null));
-    assert_eq!(
-        data.get("include")
-            .and_then(JsonValue::as_array)
-            .map(Vec::len),
-        Some(0)
-    );
+    match case {
+        ItemBodyCase::Values => {
+            assert_eq!(text_at(data, "after").as_deref(), Some("item_body"));
+            assert_eq!(text_at(data, "before").as_deref(), Some("before_body"));
+            assert_eq!(data.get("limit").and_then(JsonValue::as_i64), Some(2));
+            assert_eq!(
+                data.get("include")
+                    .and_then(JsonValue::as_array)
+                    .map(Vec::len),
+                Some(1)
+            );
+        }
+        ItemBodyCase::Nulls => {
+            assert_eq!(data.get("after"), Some(&JsonValue::Null));
+            assert_eq!(data.get("before"), Some(&JsonValue::Null));
+            assert_eq!(data.get("limit"), Some(&JsonValue::Null));
+            assert_eq!(data.get("order"), Some(&JsonValue::Null));
+            assert_eq!(
+                data.get("include")
+                    .and_then(JsonValue::as_array)
+                    .map(Vec::len),
+                Some(0)
+            );
+        }
+    }
 }
 
 async fn items_polling_id_stays_provider(
@@ -391,161 +397,116 @@ pub(super) async fn input_items_query_and_body() {
     items_polling_id_stays_provider(&listener, &router, &recorder, &caller).await;
 }
 
-async fn get_success(
+#[derive(Clone, Copy)]
+enum SuccessRoute {
+    Get,
+    Delete,
+    Cancel,
+    Items,
+}
+
+async fn assert_success_case(
     listener: &TcpListener,
     router: &Router,
     server: &Arc<ServerState>,
     caller: &AuthContext,
     managed: &str,
+    route: SuccessRoute,
+) {
+    let (method, suffix, reply, upstream, request_body) = match route {
+        SuccessRoute::Get => (Method::GET, "", GET_BODY, "/v1/responses/resp_ok", ""),
+        SuccessRoute::Delete => (
+            Method::DELETE,
+            "",
+            DELETE_BODY,
+            "/v1/responses/resp_del",
+            "",
+        ),
+        SuccessRoute::Cancel => (
+            Method::POST,
+            "/cancel",
+            CANCEL_BODY,
+            "/v1/responses/resp_cancel/cancel",
+            "{}",
+        ),
+        SuccessRoute::Items => (
+            Method::GET,
+            "/input_items",
+            ITEMS_BODY,
+            "/v1/responses/resp_items/input_items",
+            "",
+        ),
+    };
+    let path = format!("/v1/responses/{managed}{suffix}");
+    let request = provider_request(method.clone(), &path, MODEL_BODY, caller, "live-call");
+    let (answer, call) = exchange(router, request, listener, 200, reply).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.header("x-litellm-call-id").as_deref(),
+        Some("live-call")
+    );
+    assert_eq!(call.method, method.as_str());
+    assert_eq!(query_params(&call.target).0, upstream);
+    assert_eq!(call.body, request_body);
+    match route {
+        SuccessRoute::Get => {
+            assert_eq!(
+                answer.json().get("status").and_then(JsonValue::as_str),
+                Some("completed")
+            );
+            let deployment =
+                pick_deployment(server.executor.as_ref(), "mock-model").expect("deployment");
+            assert_eq!(
+                answer.header("x-litellm-model-id").as_deref(),
+                Some(deployment.model_id.as_str())
+            );
+            assert_eq!(
+                answer.header("x-litellm-model-api-base").as_deref(),
+                Some(deployment.api_base.as_str())
+            );
+            assert_eq!(
+                answer.header("x-litellm-version").as_deref(),
+                Some(env!("CARGO_PKG_VERSION"))
+            );
+        }
+        SuccessRoute::Delete => assert_eq!(
+            answer.json().get("deleted").and_then(JsonValue::as_bool),
+            Some(true)
+        ),
+        SuccessRoute::Cancel => assert_eq!(
+            answer.json().get("status").and_then(JsonValue::as_str),
+            Some("cancelled")
+        ),
+        SuccessRoute::Items => assert_eq!(
+            answer.json().get("object").and_then(JsonValue::as_str),
+            Some("list")
+        ),
+    }
+}
+
+async fn assert_provider_error(
+    listener: &TcpListener,
+    router: &Router,
+    caller: &AuthContext,
+    managed: &str,
+    method: Method,
+    upstream_status: u16,
+    reply: &str,
+    error_type: JsonValue,
+    error_code: JsonValue,
 ) {
     let path = format!("/v1/responses/{managed}");
-    let request = provider_request(Method::GET, &path, MODEL_BODY, caller, "live-call");
-    let (answer, call) = exchange(router, request, listener, 200, GET_BODY).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(
-        answer.json().get("status").and_then(JsonValue::as_str),
-        Some("completed")
-    );
-    let deployment = pick_deployment(server.executor.as_ref(), "mock-model").expect("deployment");
-    assert_eq!(
-        answer.header("x-litellm-model-id").as_deref(),
-        Some(deployment.model_id.as_str())
-    );
-    assert_eq!(
-        answer.header("x-litellm-model-api-base").as_deref(),
-        Some(deployment.api_base.as_str())
-    );
-    assert_eq!(
-        answer.header("x-litellm-version").as_deref(),
-        Some(env!("CARGO_PKG_VERSION"))
-    );
-    assert_eq!(
-        answer.header("x-litellm-call-id").as_deref(),
-        Some("live-call")
-    );
-    assert_eq!(call.method, "GET");
-    assert_eq!(query_params(&call.target).0, "/v1/responses/resp_ok");
-    assert!(call.body.is_empty());
-}
-
-async fn delete_success(
-    listener: &TcpListener,
-    router: &Router,
-    caller: &AuthContext,
-    managed: &str,
-) {
-    let path = format!("/v1/responses/{managed}");
-    let request = provider_request(Method::DELETE, &path, MODEL_BODY, caller, "live-call");
-    let (answer, call) = exchange(router, request, listener, 200, DELETE_BODY).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(
-        answer.json().get("deleted").and_then(JsonValue::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        answer.header("x-litellm-call-id").as_deref(),
-        Some("live-call")
-    );
-    assert_eq!(call.method, "DELETE");
-    assert_eq!(query_params(&call.target).0, "/v1/responses/resp_del");
-    assert!(call.body.is_empty());
-}
-
-async fn cancel_success(
-    listener: &TcpListener,
-    router: &Router,
-    caller: &AuthContext,
-    managed: &str,
-) {
-    let path = format!("/v1/responses/{managed}/cancel");
-    let request = provider_request(Method::POST, &path, MODEL_BODY, caller, "live-call");
-    let (answer, call) = exchange(router, request, listener, 200, CANCEL_BODY).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(
-        answer.json().get("status").and_then(JsonValue::as_str),
-        Some("cancelled")
-    );
-    assert_eq!(
-        answer.header("x-litellm-call-id").as_deref(),
-        Some("live-call")
-    );
-    assert_eq!(call.method, "POST");
-    assert_eq!(
-        query_params(&call.target).0,
-        "/v1/responses/resp_cancel/cancel"
-    );
-    assert_eq!(call.body, "{}");
-}
-
-async fn items_success(
-    listener: &TcpListener,
-    router: &Router,
-    caller: &AuthContext,
-    managed: &str,
-) {
-    let path = format!("/v1/responses/{managed}/input_items");
-    let request = provider_request(Method::GET, &path, MODEL_BODY, caller, "live-call");
-    let (answer, call) = exchange(router, request, listener, 200, ITEMS_BODY).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(
-        answer.json().get("object").and_then(JsonValue::as_str),
-        Some("list")
-    );
-    assert_eq!(
-        answer.header("x-litellm-call-id").as_deref(),
-        Some("live-call")
-    );
-    assert_eq!(call.method, "GET");
-    assert_eq!(
-        query_params(&call.target).0,
-        "/v1/responses/resp_items/input_items"
-    );
-    assert!(call.body.is_empty());
-}
-
-async fn rate_limit_error(
-    listener: &TcpListener,
-    router: &Router,
-    caller: &AuthContext,
-    managed: &str,
-) {
-    let path = format!("/v1/responses/{managed}");
-    let request = provider_request(Method::GET, &path, MODEL_BODY, caller, "live-call");
-    let (answer, _call) = exchange(router, request, listener, 429, PROVIDER_BUSY).await;
-    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        error_member(&answer.json(), "type"),
-        JsonValue::String(String::from("throttling_error"))
-    );
+    let request = provider_request(method.clone(), &path, MODEL_BODY, caller, "live-call");
+    let (answer, call) = exchange(router, request, listener, upstream_status, reply).await;
+    assert_eq!(answer.status.as_u16(), upstream_status);
+    assert_eq!(error_member(&answer.json(), "type"), error_type);
     assert_eq!(error_member(&answer.json(), "param"), JsonValue::Null);
-    assert_eq!(
-        error_member(&answer.json(), "code"),
-        JsonValue::String(String::from("429"))
-    );
+    assert_eq!(error_member(&answer.json(), "code"), error_code);
     assert_eq!(
         answer.header("x-litellm-call-id").as_deref(),
         Some("live-call")
     );
-}
-
-async fn bad_request_error(
-    listener: &TcpListener,
-    router: &Router,
-    caller: &AuthContext,
-    managed: &str,
-) {
-    let path = format!("/v1/responses/{managed}");
-    let request = provider_request(Method::DELETE, &path, MODEL_BODY, caller, "live-call");
-    let (answer, call) = exchange(router, request, listener, 400, DELETE_REJECTED).await;
-    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
-    assert_eq!(error_member(&answer.json(), "type"), JsonValue::Null);
-    assert_eq!(error_member(&answer.json(), "param"), JsonValue::Null);
-    assert_eq!(error_member(&answer.json(), "code"), JsonValue::Null);
-    assert_eq!(
-        answer.header("x-litellm-call-id").as_deref(),
-        Some("live-call")
-    );
-    assert_eq!(call.method, "DELETE");
+    assert_eq!(call.method, method.as_str());
 }
 
 pub(super) async fn provider_flow_headers_and_errors() {
@@ -558,12 +519,66 @@ pub(super) async fn provider_flow_headers_and_errors() {
     let items_id = managed_response_id(&server, principal, "resp_items");
     let rate_id = managed_response_id(&server, principal, "resp_rate");
     let bad_id = managed_response_id(&server, principal, "resp_bad");
-    get_success(&listener, &router, &server, &caller, &get_id).await;
-    delete_success(&listener, &router, &caller, &delete_id).await;
-    cancel_success(&listener, &router, &caller, &cancel_id).await;
-    items_success(&listener, &router, &caller, &items_id).await;
-    rate_limit_error(&listener, &router, &caller, &rate_id).await;
-    bad_request_error(&listener, &router, &caller, &bad_id).await;
+    assert_success_case(
+        &listener,
+        &router,
+        &server,
+        &caller,
+        &get_id,
+        SuccessRoute::Get,
+    )
+    .await;
+    assert_success_case(
+        &listener,
+        &router,
+        &server,
+        &caller,
+        &delete_id,
+        SuccessRoute::Delete,
+    )
+    .await;
+    assert_success_case(
+        &listener,
+        &router,
+        &server,
+        &caller,
+        &cancel_id,
+        SuccessRoute::Cancel,
+    )
+    .await;
+    assert_success_case(
+        &listener,
+        &router,
+        &server,
+        &caller,
+        &items_id,
+        SuccessRoute::Items,
+    )
+    .await;
+    assert_provider_error(
+        &listener,
+        &router,
+        &caller,
+        &rate_id,
+        Method::GET,
+        429,
+        PROVIDER_BUSY,
+        JsonValue::String(String::from("throttling_error")),
+        JsonValue::String(String::from("429")),
+    )
+    .await;
+    assert_provider_error(
+        &listener,
+        &router,
+        &caller,
+        &bad_id,
+        Method::DELETE,
+        400,
+        DELETE_REJECTED,
+        JsonValue::Null,
+        JsonValue::Null,
+    )
+    .await;
     let routes: Vec<&str> = recorder
         .calls()
         .iter()

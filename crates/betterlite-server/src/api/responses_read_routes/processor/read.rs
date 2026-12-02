@@ -36,12 +36,37 @@ impl ProviderFailure {
 }
 
 impl ServerProcessor {
-    pub(super) async fn read_retrieve(
+    pub(super) async fn read(
         &self,
         request: ProviderRequest,
         deployment: &ChatDeployment,
     ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let call = retrieve_call(&request.data, deployment);
+        let call = match request.operation {
+            super::ProviderOperation::Get => ReadCall::Retrieve(ResponsesRetrieveCall {
+                identity: read_identity(&request.data, deployment),
+                extra_query: None,
+                extra_body: None,
+                aget_responses: None,
+            }),
+            super::ProviderOperation::InputItems => {
+                let fields = input_items_fields(&request.data);
+                ReadCall::InputItems(ResponsesInputItemsCall {
+                    identity: read_identity(&request.data, deployment),
+                    after: text(&request.data, "after"),
+                    before: text(&request.data, "before"),
+                    include: fields.include,
+                    limit: fields.limit,
+                    order: fields.order,
+                    alist_input_items: None,
+                })
+            }
+            super::ProviderOperation::Delete | super::ProviderOperation::Cancel => {
+                return Err(Box::new(ProviderFailure::status(
+                    500,
+                    String::from("a write operation reached the read lifecycle"),
+                )));
+            }
+        };
         let lifecycle = self.read_lifecycle(deployment, new_redactor()?);
         let env = Self::env(&lifecycle.redactor);
         let mut logging = request.logging;
@@ -49,34 +74,25 @@ impl ServerProcessor {
             state: &mut logging,
             env,
         };
-        let reply = lifecycle
-            .aget_responses(&call, log)
-            .await
-            .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
-        Ok(answered(
-            deployment,
-            ProviderBody::Response(Box::new(reply.response)),
-        ))
-    }
-
-    pub(super) async fn read_input_items(
-        &self,
-        request: ProviderRequest,
-        deployment: &ChatDeployment,
-    ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let call = input_items_call(&request.data, deployment);
-        let lifecycle = self.read_lifecycle(deployment, new_redactor()?);
-        let env = Self::env(&lifecycle.redactor);
-        let mut logging = request.logging;
-        let log = LifecycleLog {
-            state: &mut logging,
-            env,
-        };
-        let items = lifecycle
-            .alist_input_items(call, log)
-            .await
-            .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
-        Ok(answered(deployment, ProviderBody::InputItems(items)))
+        match call {
+            ReadCall::Retrieve(call) => {
+                let reply = lifecycle
+                    .aget_responses(&call, log)
+                    .await
+                    .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
+                Ok(answered(
+                    deployment,
+                    ProviderBody::Response(Box::new(reply.response)),
+                ))
+            }
+            ReadCall::InputItems(call) => {
+                let items = lifecycle
+                    .alist_input_items(call, log)
+                    .await
+                    .map_err(|error| Box::new(ProviderFailure::from_lifecycle(error.as_ref())))?;
+                Ok(answered(deployment, ProviderBody::InputItems(items)))
+            }
+        }
     }
 
     fn read_lifecycle(&self, deployment: &ChatDeployment, redactor: Redactor) -> ReadLifecycle {
@@ -101,25 +117,9 @@ impl ServerProcessor {
     }
 }
 
-fn retrieve_call(data: &JsonMap, deployment: &ChatDeployment) -> ResponsesRetrieveCall {
-    ResponsesRetrieveCall {
-        identity: read_identity(data, deployment),
-        extra_query: None,
-        extra_body: None,
-        aget_responses: None,
-    }
-}
-
-fn input_items_call(data: &JsonMap, deployment: &ChatDeployment) -> ResponsesInputItemsCall {
-    ResponsesInputItemsCall {
-        identity: read_identity(data, deployment),
-        after: text(data, "after"),
-        before: text(data, "before"),
-        include: include_field(data),
-        limit: limit_field(data),
-        order: order_field(data),
-        alist_input_items: None,
-    }
+enum ReadCall {
+    Retrieve(ResponsesRetrieveCall),
+    InputItems(ResponsesInputItemsCall),
 }
 
 fn read_identity(data: &JsonMap, deployment: &ChatDeployment) -> ReadIdentity {
@@ -137,38 +137,45 @@ fn read_identity(data: &JsonMap, deployment: &ChatDeployment) -> ReadIdentity {
     }
 }
 
-fn include_field(data: &JsonMap) -> Option<Vec<String>> {
-    let Some(JsonValue::Array(items)) = data.get("include") else {
-        return None;
-    };
-    Some(
-        items
-            .iter()
-            .filter_map(|item| match item {
-                JsonValue::String(text) => Some(text.clone()),
-                JsonValue::Null
-                | JsonValue::Bool(_)
-                | JsonValue::Number(_)
-                | JsonValue::Array(_)
-                | JsonValue::Object(_) => None,
-            })
-            .collect(),
-    )
+struct InputItemsFields {
+    include: Option<Vec<String>>,
+    limit: Option<Option<i64>>,
+    order: Option<Option<InputItemsOrder>>,
 }
 
-fn limit_field(data: &JsonMap) -> Option<Option<i64>> {
-    match data.get("limit") {
+fn input_items_fields(data: &JsonMap) -> InputItemsFields {
+    let include = match data.get("include") {
+        Some(JsonValue::Array(items)) => Some(
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    JsonValue::String(text) => Some(text.clone()),
+                    JsonValue::Null
+                    | JsonValue::Bool(_)
+                    | JsonValue::Number(_)
+                    | JsonValue::Array(_)
+                    | JsonValue::Object(_) => None,
+                })
+                .collect(),
+        ),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::String(_)
+            | JsonValue::Object(_),
+        )
+        | None => None,
+    };
+    let limit = match data.get("limit") {
         None => None,
         Some(JsonValue::Null) => Some(None),
         Some(JsonValue::Number(number)) => Some(number.as_i64()),
         Some(
             JsonValue::String(_) | JsonValue::Bool(_) | JsonValue::Array(_) | JsonValue::Object(_),
         ) => Some(None),
-    }
-}
-
-fn order_field(data: &JsonMap) -> Option<Option<InputItemsOrder>> {
-    match data.get("order") {
+    };
+    let order = match data.get("order") {
         None => None,
         Some(JsonValue::Null) => Some(None),
         Some(JsonValue::String(text)) => Some(match text.as_str() {
@@ -179,5 +186,10 @@ fn order_field(data: &JsonMap) -> Option<Option<InputItemsOrder>> {
         Some(
             JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
         ) => Some(None),
+    };
+    InputItemsFields {
+        include,
+        limit,
+        order,
     }
 }
