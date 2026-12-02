@@ -29,6 +29,8 @@ description: >-
   B1100 registers routes/file_content.rs as a stub, so fill only crates/betterlite-server/src/routes/file_content.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+  - "crates/betterlite-core/src/api/model_credentials.rs"
+  - "crates/betterlite-core/src/api/file_credentials/team.rs"
   - "crates/betterlite-server/src/state/**"
   - "crates/betterlite-server/src/auth.rs"
   - "crates/betterlite-server/src/auth/entity_model_access/tests.rs"
