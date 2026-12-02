@@ -228,7 +228,10 @@ pub fn get_team_provider_credentials<Catalog>(
 where
     Catalog: CredentialCatalog,
 {
-    apply_provider_credentials(None, catalog, principal, provider, expansion)
+    match selected_provider_credentials(catalog, principal, provider, expansion)? {
+        Some((credentials, _secret)) => Ok(Some(credentials)),
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn selected_provider_credentials<Catalog>(
