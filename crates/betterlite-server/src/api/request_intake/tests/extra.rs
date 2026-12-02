@@ -1,6 +1,9 @@
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
+use betterlite_logging::logging_service_events::types::{ServiceEvent, ServiceType};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use std::sync::Mutex;
+use tokio_util::task::TaskTracker;
 
 use super::*;
 
@@ -27,6 +30,59 @@ pub(super) fn logging_body() -> Json {
     json(
         r#"{"model":"g","messages":[],"turn_off_message_logging":"off","metadata":{"turn_off_message_logging":"false"}}"#,
     )
+}
+
+#[derive(Default)]
+struct RecordedIntakeEvents(Mutex<Vec<ServiceEvent>>);
+
+impl IntakeServiceEventRecorder for RecordedIntakeEvents {
+    fn record(&self, event: ServiceEvent) {
+        self.0.lock().expect("event lock").push(event);
+    }
+}
+
+pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
+    let fixture = fixture("http://127.0.0.1:9/v1", "");
+    let recorder = Arc::new(RecordedIntakeEvents::default());
+    let tasks = TaskTracker::new();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "x-litellm-call-id",
+        axum::http::HeaderValue::from_static("call-1"),
+    );
+    let event_recorder: Arc<dyn IntakeServiceEventRecorder> = recorder.clone();
+    let caller = IntakeCaller {
+        server: Some(Arc::clone(&fixture.server)),
+        auth: None,
+        uri: "/v1/chat/completions".parse().expect("a URI"),
+        headers,
+        host: None,
+        client_host: None,
+        event_recorder: Some(event_recorder),
+        tasks: Some(tasks.clone()),
+    };
+    let original = ChatRequest::parse(CHAT.as_bytes()).expect("client chat request");
+    let outcome = run(
+        caller.server.as_deref().expect("server state"),
+        &caller,
+        &original,
+        CHAT.as_bytes(),
+    )
+    .expect("request intake succeeds");
+    tasks.close();
+    tasks.wait().await;
+
+    let events = recorder.0.lock().expect("event lock");
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.call_id, "call-1");
+    assert_eq!(event.payload.service, ServiceType::ProxyPreCall);
+    assert_eq!(event.payload.call_type, "add_litellm_data_to_request");
+    assert!(!event.payload.is_error);
+    assert_eq!(
+        event.payload.duration,
+        outcome.result.event.duration_seconds
+    );
 }
 
 pub(super) fn slot_key(result: &RequestIntakeResult) -> Option<&Json> {
@@ -108,6 +164,8 @@ fn logging_safe_headers_remove_mcp_and_configured_credentials() {
         headers: axum::http::HeaderMap::new(),
         host: None,
         client_host: None,
+        event_recorder: None,
+        tasks: None,
     };
     let data = IndexMap::from([(
         String::from("extra_headers"),
@@ -228,7 +286,7 @@ async fn configured_traceparent_without_otel_logger_is_not_forwarded() {
         json(CHAT),
         &[(
             "traceparent",
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ea902b7-01",
         )],
     );
     let (sent, response) = exchange(&fixture, listener, &auth, request, None).await;

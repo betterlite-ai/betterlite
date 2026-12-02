@@ -1,7 +1,5 @@
-use betterlite_models::decisions::Json;
-use indexmap::IndexMap;
-
 use crate::api::request_destination::RequestData;
+use betterlite_models::decisions::Json;
 // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
 use crate::api::request_metadata_safety::strip::strip_untrusted_request_header_controls;
 
@@ -121,7 +119,7 @@ pub(super) fn strip_late_metadata_controls(data: &mut RequestData, allow_opt_out
     }
 }
 
-pub(super) fn find_header<'headers, I, V>(headers: I, name: &str) -> Option<&'headers V>
+pub(super) fn find_header<'headers, I, V>(mut headers: I, name: &str) -> Option<&'headers V>
 where
     I: Iterator<Item = (&'headers String, &'headers V)>,
 {

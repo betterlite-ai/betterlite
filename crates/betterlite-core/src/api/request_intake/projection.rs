@@ -221,7 +221,7 @@ fn merge_spend_logs(data: &mut RequestData, slot: MetadataField, team: &Metadata
 fn write_inherited_tags(data: &mut RequestData, slot: MetadataField, principal: &IntakePrincipal) {
     let facts = &principal.facts;
     let mut inherited: Vec<Json> = Vec::new();
-    for tag in list_of(&facts.metadata, TAGS_KEY)
+    for tag in list_of(Some(&facts.metadata), TAGS_KEY)
         .into_iter()
         .chain(list_of(facts.team_metadata.as_ref(), TAGS_KEY))
         .chain(list_of(facts.project_metadata.as_ref(), TAGS_KEY))

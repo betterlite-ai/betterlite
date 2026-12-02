@@ -31,8 +31,8 @@ pub(super) fn apply_identity(
     };
     write_slot(data, slot, REQUESTER_IP_KEY, Json::Text(requester_ip));
     let user_agent = find_header(request.headers.iter(), USER_AGENT_HEADER)
-        .unwrap_or_default()
-        .to_owned();
+        .cloned()
+        .unwrap_or_default();
     write_slot(data, slot, USER_AGENT_KEY, Json::Text(user_agent.clone()));
     if is_agentic_cli(&user_agent)
         && !data.contains_key(DROP_PARAMS_KEY)

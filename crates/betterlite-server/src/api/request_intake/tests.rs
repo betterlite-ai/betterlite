@@ -929,6 +929,7 @@ fn agentic_drop_cases() {
 
 #[tokio::test]
 async fn final_handoff_order() {
+    extra::assert_proxy_pre_call_event_is_scheduled().await;
     let fixture = fixture("http://127.0.0.1:9/v1", "");
     let principal = r#"{
         "api_key": "sk-handoff",

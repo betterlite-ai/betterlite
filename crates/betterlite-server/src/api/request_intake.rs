@@ -5,7 +5,7 @@ use std::fmt::Display;
 use std::future::ready;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri};
@@ -18,11 +18,17 @@ use betterlite_core::api::request_intake::error::RequestIntakeError;
 use betterlite_core::api::request_intake::input::{
     IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult,
 };
+use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
+use betterlite_logging::logging_service_events::types::{
+    ServiceEvent, ServiceLoggerPayload, ServiceType,
+};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use tokio_util::task::TaskTracker;
 use url::form_urlencoded;
 
 use crate::auth::auth_identity::AuthContext;
@@ -50,6 +56,18 @@ pub(crate) struct IntakeCaller {
     pub(crate) headers: HeaderMap,
     pub(crate) host: Option<String>,
     pub(crate) client_host: Option<String>,
+    pub(crate) event_recorder: Option<Arc<dyn IntakeServiceEventRecorder>>,
+    pub(crate) tasks: Option<TaskTracker>,
+}
+
+pub(crate) trait IntakeServiceEventRecorder: Send + Sync {
+    fn record(&self, event: ServiceEvent);
+}
+
+impl IntakeServiceEventRecorder for ServicePipeline {
+    fn record(&self, event: ServiceEvent) {
+        ServicePipeline::record(self, event);
+    }
 }
 
 impl<S> FromRequestParts<S> for IntakeCaller
@@ -81,6 +99,11 @@ where
                 .extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|ConnectInfo(address)| address.ip().to_string()),
+            event_recorder: parts
+                .extensions
+                .get::<Arc<dyn IntakeServiceEventRecorder>>()
+                .cloned(),
+            tasks: parts.extensions.get::<TaskTracker>().cloned(),
         }))
     }
 }
@@ -145,10 +168,47 @@ pub(crate) fn run(
         .request_intake
         .run(input)
         .map_err(|error| IntakeFailure::from_intake(&error))?;
+    schedule_service_success(caller, &result);
     Ok(IntakeOutcome {
         request: replay(&result, original)?,
         result,
     })
+}
+
+fn schedule_service_success(caller: &IntakeCaller, result: &RequestIntakeResult) {
+    let (Some(recorder), Some(tasks)) = (&caller.event_recorder, &caller.tasks) else {
+        return;
+    };
+    let call_id = caller
+        .headers
+        .get("x-litellm-call-id")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let event = ServiceEvent {
+        call_id,
+        payload: ServiceLoggerPayload {
+            is_error: false,
+            error: None,
+            service: ServiceType::ProxyPreCall,
+            duration: result.event.duration_seconds,
+            call_type: result.event.call_type.to_owned(),
+            caller: None,
+            event_metadata: None,
+        },
+        start_time: event_time(result.event.start_time),
+        end_time: event_time(result.event.end_time),
+    };
+    let recorder = Arc::clone(recorder);
+    let _task = tasks.spawn(async move {
+        recorder.record(event);
+    });
+}
+
+fn event_time(seconds: f64) -> chrono::DateTime<chrono::FixedOffset> {
+    let duration = Duration::try_from_secs_f64(seconds).unwrap_or_default();
+    let timestamp = UNIX_EPOCH.checked_add(duration).unwrap_or(UNIX_EPOCH);
+    chrono::DateTime::<Utc>::from(timestamp).fixed_offset()
 }
 
 fn decode_body(body: &[u8]) -> Result<RequestData, IntakeFailure> {
