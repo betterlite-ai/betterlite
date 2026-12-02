@@ -1,7 +1,7 @@
 id: B052
 milestone: M4 keys, spend and management
 title: Wire virtual key authentication into the server
-status: todo
+status: done
 depends_on: [B001, B002, B003, B3869, B732, B741, B744, B2326, B756, B757, B855, B860, B870, B1004, B1100, B2313, B2316]
 file: tasks/B052-virtual-key-auth.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/agent_endpoints/auth/agent_caller.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3685
