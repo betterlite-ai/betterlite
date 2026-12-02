@@ -75,7 +75,8 @@ fn runtime() -> Arc<RegionalRuntime> {
 }
 
 fn deployment(model: &str, with_runtime: bool) -> Deployment {
-    let json = |text: &str| betterlite_models::controls::json_value::JsonValue::Text(text.into());
+    let json =
+        |text: &str| betterlite_models::controls::json_value::JsonValue::Text(String::from(text));
     let mut entry = Deployment::from_params(indexmap::IndexMap::from([
         (String::from("model"), json(model)),
         (String::from("api_base"), json("https://host/v1")),
@@ -98,7 +99,7 @@ fn catalog() -> CatalogCapabilities {
 fn chat(model: &str, stream: bool, extra: &str) -> OperationRequest {
     let body = format!("{{\"model\":\"client\",\"messages\":[],\"stream\":{stream}{extra}}}");
     let operation = Box::new(ChatOperation {
-        model: model.into(),
+        model: String::from(model),
         request: ChatRequest::parse(body.as_bytes()).unwrap(),
         control: Default::default(),
     });
