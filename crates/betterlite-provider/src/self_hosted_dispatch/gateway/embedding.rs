@@ -52,12 +52,7 @@ pub(super) fn prepare(
         return Err(unsupported(member));
     }
     let call = embedding_call(member, operation, deployment)?;
-    let context = EmbeddingContext {
-        settings: DispatchSettings::from(&runtime.settings),
-        environment: &runtime.environment,
-        compatible: &runtime.compatible,
-        globals: &runtime.globals,
-    };
+    let context = embedding_context(runtime);
     let request = dispatch_arm(provider_id(member), &call, &context)
         .ok_or_else(|| unsupported(member))?
         .map_err(dispatch_error)?;
@@ -78,11 +73,21 @@ pub(super) fn prepare(
         optional_params,
     };
     if member == SelfHosted::HostedVllm {
-        request::hosted_vllm_request(operation, deployment, compatible, runtime)
+        request::hosted_vllm_request(operation, deployment, &compatible, runtime)
     } else if member == SelfHosted::Oobabooga {
-        request::oobabooga_request(operation, deployment, compatible)
+        request::oobabooga_request(operation, deployment, &compatible)
     } else {
         request::xinference_request(operation, deployment, compatible)
+    }
+}
+
+// The runtime's settings, environment and shared module globals, as the embedding arm reads them.
+fn embedding_context(runtime: &SelfHostedRuntime) -> EmbeddingContext<'_> {
+    EmbeddingContext {
+        settings: DispatchSettings::from(&runtime.settings),
+        environment: &runtime.environment,
+        compatible: &runtime.compatible,
+        globals: &runtime.globals,
     }
 }
 
@@ -105,12 +110,7 @@ pub(super) async fn execute(
 ) -> Result<Upstream, OperationError> {
     let SharedCall { member, call } = &inner.0;
     let runtime = runtime_for(*member, deployment)?;
-    let context = EmbeddingContext {
-        settings: DispatchSettings::from(&runtime.settings),
-        environment: &runtime.environment,
-        compatible: &runtime.compatible,
-        globals: &runtime.globals,
-    };
+    let context = embedding_context(runtime);
     let request = dispatch_arm(provider_id(*member), call, &context)
         .ok_or_else(|| unsupported(*member))?
         .map_err(dispatch_error)?;
@@ -179,7 +179,7 @@ fn oobabooga_decode(
     let text = String::from_utf8(checked.body).map_err(|error| raised(None, error.to_string()))?;
     let model = client_model(prepared).unwrap_or_default();
     let reply =
-        oobabooga::reply::transform_embedding_response(&model, &text).map_err(reply_error)?;
+        oobabooga::reply::transform_embedding_response(model, &text).map_err(reply_error)?;
     let mut decoded = EmbeddingResponse {
         object: String::from("list"),
         data: vec![EmbeddingRecord {

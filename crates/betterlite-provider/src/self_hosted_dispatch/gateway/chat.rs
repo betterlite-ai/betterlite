@@ -87,12 +87,23 @@ pub(super) fn prepare(
         settings: DispatchSettings::from(&prepare.runtime.settings),
     };
     let resolved = prepare.resolve(&context)?;
-    let body = prepare.body(operation, &resolved.optional_params)?;
     let (url, headers) = prepare.wire(&resolved)?;
+    assemble(prepare, operation, &resolved.optional_params, &url, headers)
+}
+
+// The call's body, URL and headers assembled into the request the executor sends or streams.
+fn assemble(
+    prepare: &ChatPrepare<'_>,
+    operation: &ChatOperation,
+    optional_params: &Object,
+    url: &str,
+    headers: HeaderMap,
+) -> Result<PreparedRequest, OperationError> {
+    let body = prepare.body(operation, optional_params)?;
     let prepared = PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
-            url: Url::parse(&url)
+            url: Url::parse(url)
                 .map_err(|source| failure(format!("the {url} is not a URL: {source}")))?,
             headers,
             body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
@@ -148,10 +159,10 @@ impl ChatPrepare<'_> {
         } else {
             return Ok(None);
         };
-        match reply {
-            Some(result) => result.map(Some).map_err(dispatch_error),
-            None => Ok(None),
-        }
+        reply.map_or_else(
+            || Ok(None),
+            |result| result.map(Some).map_err(dispatch_error),
+        )
     }
 
     fn body(&self, operation: &ChatOperation, optional: &Object) -> Result<Object, OperationError> {

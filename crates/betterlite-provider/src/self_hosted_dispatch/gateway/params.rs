@@ -86,8 +86,7 @@ pub(super) fn embedding_options(
     operation: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<Object, OperationError> {
-    let request = &operation.request;
-    let fields: IndexMap<String, JsonValue> = body::convert(request.passthrough.clone())?;
+    let fields: IndexMap<String, JsonValue> = body::convert(operation.request.passthrough.clone())?;
     // the call's drop controls resolve against the deployment's, as get_optional_params takes them
     let (policy, call_drop) = body::parameter_policy(&fields, deployment)?;
     let kwargs: Params = body::convert(fields)?;
@@ -100,7 +99,7 @@ pub(super) fn embedding_options(
             "drop_params" | "additional_drop_params" | "allowed_openai_params"
         )
     });
-    let passed = passed_params(request, &deployment.model, &filtered);
+    let passed = passed_params(&operation.request, &deployment.model, &filtered);
     let config = EmbeddingConfig { member };
     let (provider_config, mapper): (
         Option<&dyn OptionalParamsMapper>,
@@ -256,14 +255,15 @@ impl OptionalParamsMapper for EmbeddingConfig {
             return Ok(optional_params);
         }
         let requested: OpenAiObject =
-            body::convert(non_default_params.clone()).map_err(mapper_error)?;
-        let mut existing: OpenAiObject = body::convert(optional_params).map_err(mapper_error)?;
+            body::convert(non_default_params.clone()).map_err(|error| mapper_error(&error))?;
+        let mut existing: OpenAiObject =
+            body::convert(optional_params).map_err(|error| mapper_error(&error))?;
         hosted_vllm::embedding::map_openai_params(&requested, &mut existing);
-        body::convert(existing).map_err(mapper_error)
+        body::convert(existing).map_err(|error| mapper_error(&error))
     }
 }
 
-fn mapper_error(error: OperationError) -> MapperError {
+fn mapper_error(error: &OperationError) -> MapperError {
     MapperError {
         status_code: 500,
         message: error.to_string(),

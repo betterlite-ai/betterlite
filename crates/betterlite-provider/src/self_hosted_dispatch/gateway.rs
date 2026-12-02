@@ -73,7 +73,14 @@ pub(super) fn prepare(
 pub(super) fn dispatch_error(error: DispatchError) -> OperationError {
     match error {
         DispatchError::Encode { source } => OperationError::Encode { source },
-        other => raised(other.status(), other.to_string()),
+        other @ (DispatchError::Vllm(_)
+        | DispatchError::Petals(_)
+        | DispatchError::Handler(_)
+        | DispatchError::Lemonade(_)
+        | DispatchError::MissingTritonApiBase
+        | DispatchError::MissingApiBase { .. }
+        | DispatchError::OllamaEmbeddingInput
+        | DispatchError::StreamFlag) => raised(other.status(), other.to_string()),
     }
 }
 
@@ -108,10 +115,10 @@ pub(super) fn decode(
 }
 
 // The runtime the built arms read; the four native members wait for B10234 and every member needs the server's slot.
-pub(super) fn runtime_for<'deployment>(
+pub(super) fn runtime_for(
     member: SelfHosted,
-    deployment: &'deployment Deployment,
-) -> Result<&'deployment SelfHostedRuntime, OperationError> {
+    deployment: &Deployment,
+) -> Result<&SelfHostedRuntime, OperationError> {
     if matches!(
         member,
         SelfHosted::Ollama | SelfHosted::OllamaChat | SelfHosted::Triton | SelfHosted::Petals

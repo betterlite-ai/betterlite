@@ -25,7 +25,7 @@ const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
 pub(super) fn hosted_vllm_request(
     operation: &EmbeddingOperation,
     deployment: &Deployment,
-    compatible: Compatible,
+    compatible: &Compatible,
     runtime: &SelfHostedRuntime,
 ) -> Result<PreparedRequest, OperationError> {
     let environment = &runtime.environment;
@@ -44,7 +44,7 @@ pub(super) fn hosted_vllm_request(
     );
     let mut body: Object = body::convert(transformed)?;
     flatten_extra(&mut body)?;
-    prepared(&url, &headers, body, deployment, operation)
+    prepared(&url, &headers, &body, deployment, operation)
 }
 
 // xinference is an OpenAI embedding: {api_base}/embeddings with the Bearer key the arm resolved.
@@ -64,21 +64,21 @@ pub(super) fn xinference_request(
     body.insert(String::from("input"), body::convert(&compatible.input)?);
     body.extend(compatible.optional_params);
     flatten_extra(&mut body)?;
-    prepared(&url, &headers, body, deployment, operation)
+    prepared(&url, &headers, &body, deployment, operation)
 }
 
 // oobabooga posts only the input and the optional params, with its Token header and no model.
 pub(super) fn oobabooga_request(
     operation: &EmbeddingOperation,
     deployment: &Deployment,
-    compatible: Compatible,
+    compatible: &Compatible,
 ) -> Result<PreparedRequest, OperationError> {
     let url = oobabooga::embeddings_url(&deployment.model, compatible.api_base.as_deref())
         .map_err(|error| raised(Some(error.status_code), error.message))?;
     let headers = oobabooga::validate_environment(compatible.api_key.as_ref());
     let body = oobabooga::embedding_body(&compatible.input, &compatible.optional_params)
         .map_err(|error| raised(None, error.to_string()))?;
-    prepared(&url, &headers, body, deployment, operation)
+    prepared(&url, &headers, &body, deployment, operation)
 }
 
 fn embeddings_url(base: &str) -> String {
@@ -92,15 +92,15 @@ fn embeddings_url(base: &str) -> String {
 
 fn prepared(
     url: &str,
-    headers: &OpenAiHeaders,
-    body: Object,
+    openai_headers: &OpenAiHeaders,
+    body: &Object,
     deployment: &Deployment,
     operation: &EmbeddingOperation,
 ) -> Result<PreparedRequest, OperationError> {
     let parsed =
         Url::parse(url).map_err(|source| failure(format!("the {url} is not a URL: {source}")))?;
     let headers = sensitive_credentials(
-        header_map(headers).map_err(|error| raised(None, error.to_string()))?,
+        header_map(openai_headers).map_err(|error| raised(None, error.to_string()))?,
     );
     Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
         http: PreparedHttp {
