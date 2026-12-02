@@ -6,7 +6,7 @@ use crate::api::request_model_overrides::diagnostics::DiagnosticLevel;
 use super::input::StoredBatchRow;
 
 // One batch-route answer: tags, the request's metadata mapping, the stored row pair, or the provider's created batch
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchRouteSupportResult {
     RequestTags { tags: Option<Vec<String>> },
     LitellmMetadataOf { data: JsonObject },

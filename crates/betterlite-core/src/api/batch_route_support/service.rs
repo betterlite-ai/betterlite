@@ -31,13 +31,13 @@ struct CountingWriter {
 }
 
 impl io::Write for CountingWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.written = self.written.saturating_add(bytes.len());
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
         if self.written > self.limit {
             self.over = true;
             return Err(io::Error::other("the request body is over its byte limit"));
         }
-        Ok(bytes.len())
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {

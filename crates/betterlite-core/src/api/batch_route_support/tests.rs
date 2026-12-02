@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
+use std::future::{Future, pending};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -220,7 +220,7 @@ impl ProviderBatchCreate for FakeProvider {
         let answer = self.answer.clone();
         async move {
             if stranded {
-                return std::future::pending().await;
+                return pending().await;
             }
             refusal.map_or_else(|| Ok(answer), |message| Err(io::Error::other(message)))
         }
@@ -328,7 +328,7 @@ impl ManagedFileStorageLookup for FakeFiles {
             .expect("the asked ids are not poisoned")
             .push(unified_file_id.to_owned());
         if self.stranded {
-            return std::future::pending().await;
+            return pending().await;
         }
         if self.failing {
             return Err(ManagedFileLookupError::Lookup(TableError::MissingRow));
@@ -795,8 +795,11 @@ fn a_provider_batch_uses_the_managed_storage_url() {
         }
         mutated => panic!("expected the provider batch, got {mutated:?}"),
     }
-    let files = deps.files.as_ref().expect("the fake files are present");
-    assert_eq!(files.asked_ids(), vec!["litellm_file_lookup".to_owned()]);
+    let stored_files = deps.files.as_ref().expect("the fake files are present");
+    assert_eq!(
+        stored_files.asked_ids(),
+        vec!["litellm_file_lookup".to_owned()]
+    );
     let requests = deps.provider.requests();
     assert_eq!(requests.len(), 1);
     let sent = &requests[0];
