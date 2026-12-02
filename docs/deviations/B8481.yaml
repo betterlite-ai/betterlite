@@ -35,4 +35,14 @@ deviations:
       charges once. For a plain retrieve_batch call both ids are the same value; they differ only when the payload
       carries a cache-hit suffix or the response had no id.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/model_max_budget_limiter.py#L128-L132
+  - what: >-
+      With no settlement backend the settlement and release ports refuse a reservation that still carries spend and
+      only no-op an empty or already finalized one. LiteLLM's release functions return early on a None reservation or
+      a finalized dict, and every non-None dict it can see there has a live counter cache behind it.
+    why: >-
+      Reservations enabled without a backend fail construction, so these ports are only reachable while reservations
+      are disabled, and a handle that still pins counters cannot be released through them. Refusing it surfaces the
+      misconfiguration instead of reporting a release that never happened and leaving the reserved spend on the
+      counters until their TTL. An empty or finalized handle has nothing to release, so it keeps LiteLLM's no-op.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L468-L478
 kept_bugs: []
