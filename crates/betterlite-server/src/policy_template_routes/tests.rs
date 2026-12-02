@@ -2,8 +2,10 @@
 #![cfg_attr(
     test,
     expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
         clippy::too_many_lines,
-        reason = "each test states one LiteLLM behavior as a single scenario"
+        reason = "each test states one LiteLLM behavior as a single scenario, and serde_json's json! macro builds the JSON bodies LiteLLM exchanges"
     )
 )]
 
@@ -11,6 +13,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::future::{Future, ready};
 use std::path::PathBuf;
+use std::str;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -82,12 +85,7 @@ impl CompetitorModelClient for FakeClient {
         let deltas = self.deltas.clone();
         let failure = self.stream_error.clone();
         let delay = self.delay;
-        async move {
-            match failure {
-                Some(error) => Err(error),
-                None => Ok(delta_stream(deltas, delay)),
-            }
-        }
+        async move { failure.map_or_else(|| Ok(delta_stream(deltas, delay)), Err) }
     }
 }
 
@@ -127,8 +125,8 @@ fn app(client: FakeClient) -> Router {
 
 fn body_for(
     template_id: &str,
-    parameters: TemplateRecord,
-    competitors: Option<Vec<String>>,
+    parameters: &TemplateRecord,
+    competitors: Option<&[String]>,
     instruction: Option<&str>,
 ) -> String {
     json!({
@@ -390,8 +388,8 @@ async fn enrich_returns_the_three_keys_for_given_competitors() {
     };
     let body = body_for(
         "aviation-operations-security",
-        json!({"brand_name": "Brand"}),
-        Some(vec![String::from("Acme"), String::from("Globex")]),
+        &json!({"brand_name": "Brand"}),
+        Some(&[String::from("Acme"), String::from("Globex")][..]),
         None,
     );
     let (status, text) = post(fake, ENRICH_PATH, body).await;
@@ -441,8 +439,8 @@ async fn enrich_discovers_competitors_when_the_list_is_absent_or_empty(
     };
     let body = body_for(
         "competitor-mention-detection",
-        json!({"brand_name": "Acme"}),
-        competitors,
+        &json!({"brand_name": "Acme"}),
+        competitors.as_deref(),
         None,
     );
     let (status, text) = post(fake, ENRICH_PATH, body).await;
@@ -467,7 +465,7 @@ async fn enrich_caps_discovered_names_at_the_maximum() {
     };
     let payload = body_for(
         "competitor-mention-detection",
-        json!({"brand_name": "Acme"}),
+        &json!({"brand_name": "Acme"}),
         None,
         None,
     );
@@ -481,7 +479,7 @@ async fn enrich_caps_discovered_names_at_the_maximum() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let answer = parsed(&String::from_utf8(bytes.to_vec()).unwrap());
+    let answer = parsed(str::from_utf8(&bytes).unwrap());
     assert_eq!(answer["competitors"], json!(["Acme", "Globex"]));
 }
 
@@ -497,7 +495,7 @@ async fn enrich_swallows_a_discovery_error_into_an_empty_list() {
     };
     let body = body_for(
         "aviation-operations-security",
-        json!({"brand_name": "Brand"}),
+        &json!({"brand_name": "Brand"}),
         None,
         None,
     );
@@ -525,8 +523,8 @@ async fn enrich_swallows_a_variation_error_into_an_empty_map() {
     };
     let body = body_for(
         "aviation-operations-security",
-        json!({"brand_name": "Brand"}),
-        Some(vec![String::from("Acme")]),
+        &json!({"brand_name": "Brand"}),
+        Some(&[String::from("Acme")][..]),
         None,
     );
     let (status, text) = post(fake, ENRICH_PATH, body).await;
@@ -552,8 +550,8 @@ async fn stream_emits_given_competitors_without_a_model_when_no_instruction() {
     };
     let body = body_for(
         "competitor-mention-detection",
-        json!({"brand_name": "Acme"}),
-        Some(vec![String::from("Acme")]),
+        &json!({"brand_name": "Acme"}),
+        Some(&[String::from("Acme")][..]),
         None,
     );
     let (status, text) = post(fake, STREAM_PATH, body).await;
@@ -596,8 +594,8 @@ async fn stream_streams_new_refinement_names_in_arrival_order() {
     };
     let body = body_for(
         "competitor-mention-detection",
-        json!({"brand_name": "Acme"}),
-        Some(vec![String::from("Acme")]),
+        &json!({"brand_name": "Acme"}),
+        Some(&[String::from("Acme")][..]),
         Some("add more"),
     );
     let (status, text) = post(fake, STREAM_PATH, body).await;
@@ -626,7 +624,7 @@ async fn stream_discovers_names_when_no_competitors_are_given() {
     };
     let body = body_for(
         "competitor-mention-detection",
-        json!({"brand_name": "Acme"}),
+        &json!({"brand_name": "Acme"}),
         None,
         None,
     );
@@ -653,7 +651,7 @@ async fn stream_emits_an_error_event_without_done_on_a_streaming_failure() {
     };
     let body = body_for(
         "competitor-mention-detection",
-        json!({"brand_name": "Acme"}),
+        &json!({"brand_name": "Acme"}),
         None,
         None,
     );
@@ -676,8 +674,8 @@ async fn stream_emits_an_error_event_without_done_on_a_refinement_failure() {
     };
     let body = body_for(
         "competitor-mention-detection",
-        json!({"brand_name": "Acme"}),
-        Some(vec![String::from("Acme")]),
+        &json!({"brand_name": "Acme"}),
+        Some(&[String::from("Acme")][..]),
         Some("add more"),
     );
     let (status, text) = post(fake, STREAM_PATH, body).await;
@@ -701,8 +699,8 @@ async fn stream_dedupes_and_caps_names() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body_for(
             "competitor-mention-detection",
-            json!({"brand_name": "Acme"}),
-            Some(vec![String::from("Acme")]),
+            &json!({"brand_name": "Acme"}),
+            Some(&[String::from("Acme")][..]),
             Some("add more"),
         )))
         .unwrap();
@@ -735,7 +733,7 @@ async fn stream_sends_the_event_stream_headers_and_keepalive_pings() {
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body_for(
             "competitor-mention-detection",
-            json!({"brand_name": "Acme"}),
+            &json!({"brand_name": "Acme"}),
             None,
             None,
         )))
@@ -801,7 +799,7 @@ async fn enrich_and_stream_send_the_request_model_or_the_default() {
     send(router.clone(), ENRICH_PATH, without_competitors.to_string()).await;
     let defaulted = body_for(
         "competitor-mention-detection",
-        json!({"brand_name": "Acme"}),
+        &json!({"brand_name": "Acme"}),
         None,
         None,
     );
