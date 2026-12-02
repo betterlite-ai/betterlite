@@ -76,9 +76,10 @@ fn mark_text_stream_absent(
     if call.request.stream.is_none()
         && matches!(
             Provider::from_deployment(&call.deployment, runtimes.azure),
-            Ok(Provider::Regional(
-                Regional::Gigachat | Regional::Minimax | Regional::NlpCloud
-            ))
+            Ok(
+                Provider::Regional(Regional::Gigachat | Regional::Minimax | Regional::NlpCloud)
+                    | Provider::SelfHosted(_)
+            )
         )
     {
         chat.passthrough.insert(
@@ -102,11 +103,14 @@ pub(super) async fn chat_bridge(
         .runtime
         .as_ref()
         .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+    // a self-hosted runtime the server could not build leaves the adapter unavailable, never the route broken
+    let self_hosted = calls.state.self_hosted_runtime.runtime.as_ref().ok();
     let mut chat = chat_request(call.request).map_err(bridge_failure)?;
     let control = ControlOptions::default();
     let runtimes = Runtimes {
         anthropic: Some(runtime),
         regional: Some(regional),
+        self_hosted,
         azure: &calls.state.azure_runtime.composition,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
@@ -144,6 +148,7 @@ async fn streamed_answer(
         usage: StreamUsage::Text,
         anthropic: runtimes.anthropic,
         regional: runtimes.regional,
+        self_hosted: runtimes.self_hosted,
         azure: runtimes.azure,
     };
     let started = Instant::now();
@@ -152,7 +157,7 @@ async fn streamed_answer(
     // a MiniMax or compatible arm answers the provider's own OpenAI stream, read by the route's shared path
     if let OperationResult::Stream(stream) = result {
         let options = call.request.stream_options.as_ref();
-        let usage = options.is_some_and(|flag| flag.include_usage);
+        let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
         return Ok(chat_stream_answer(
             *stream,
             call.request.model.as_deref(),

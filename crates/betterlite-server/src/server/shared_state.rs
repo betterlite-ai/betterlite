@@ -18,11 +18,12 @@ pub(crate) fn shared(
 ) -> Result<Shared, ChainError> {
     let secrets = SecretLookup::environment_only();
     let aws_credentials =
-        AwsCredentialChain::from_environment(environment, &client, Arc::new(secrets))?;
+        AwsCredentialChain::from_environment(environment.clone(), &client, Arc::new(secrets))?;
     Ok(Shared {
         bundled_catalog,
         client,
         aws_credentials,
+        environment,
     })
 }
 

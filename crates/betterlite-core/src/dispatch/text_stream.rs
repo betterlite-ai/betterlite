@@ -79,7 +79,7 @@ fn stream_options(request: &CompletionRequest) -> Option<Json> {
     request.stream_options.as_ref().map(|options| {
         Json::Object(IndexMap::from([(
             String::from("include_usage"),
-            Json::Bool(options.include_usage),
+            Json::Bool(options.include_usage == Some(true)),
         )]))
     })
 }

@@ -1,0 +1,6 @@
+general_settings:
+  pass_through_endpoints:
+    - path: os.environ/CENTRAL_AUTH_PASSTHROUGH_PATH
+      auth: null
+  custom_auth_run_common_checks: os.environ/CENTRAL_AUTH_COMMON_CHECKS
+model_list: []

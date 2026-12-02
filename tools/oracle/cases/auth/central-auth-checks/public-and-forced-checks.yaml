@@ -1,0 +1,27 @@
+# general_settings.pass_through_endpoints loads with its auth literals, and a public route answers
+# without a key on both proxies, so the exemption list never turns an unauthenticated health check
+# into a refusal. central_auth_checks::tests::public_exemption proves a public route skips the
+# checks, forced_checks_override_skips proves force_virtual_key_checks bypasses every exemption,
+# and pass_through_auth_not_true proves only a literal true authenticates a pass-through path.
+name: central-auth-checks-public-and-forced-checks
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - path: /v1/custom/passthrough
+        auth: false
+      - path: /v1/metered/passthrough
+        auth: true
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /health/liveness
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

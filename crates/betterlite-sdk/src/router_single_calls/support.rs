@@ -240,7 +240,9 @@ pub(crate) fn router_from_generic(error: GenericError) -> RouterError {
         GenericError::Failed(failure) => failure,
     };
     let class = match &failure.cause {
-        FailureCause::Class(class) | FailureCause::Messages { class, .. } => class.clone(),
+        FailureCause::Class(class)
+        | FailureCause::Messages { class, .. }
+        | FailureCause::Hop { class, .. } => class.clone(),
         FailureCause::Passthrough(passthrough) => plain_error(&passthrough.to_string()),
         FailureCause::Argument { key, expected } => {
             plain_error(&format!("the {key} argument is not {expected}"))
