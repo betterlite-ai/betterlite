@@ -53,8 +53,8 @@ async fn blocked(
     block: Box<ModifyResponseFailure>,
 ) -> ProducedResponse {
     let request_data = guardrail_map(&block.request_data);
-    let hooks = Arc::clone(&pipeline.hooks);
-    if let Err(error) = hooks
+    if let Err(error) = pipeline
+        .hooks
         .post_call_failure_hook(
             &key,
             &request_data,
@@ -88,9 +88,9 @@ async fn context_error(
     context: Context,
     parts: Parts,
 ) -> ProducedResponse {
-    let hooks = Arc::clone(&pipeline.hooks);
     if context.status >= 500
-        && hooks
+        && pipeline
+            .hooks
             .post_call_failure_hook(
                 &key,
                 &data,
@@ -124,8 +124,8 @@ pub(crate) async fn generic_error(
     kind: FailureKind,
     parts: Parts,
 ) -> ProducedResponse {
-    let hooks = Arc::clone(&pipeline.hooks);
-    if let Err(error) = hooks
+    if let Err(error) = pipeline
+        .hooks
         .post_call_failure_hook(&key, &data, failure_exception(&kind))
         .await
     {
