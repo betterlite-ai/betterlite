@@ -1,0 +1,117 @@
+kind: http_scenario
+name: content-provider-and-model-selection
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+  environment_variables:
+    AZURE_API_BASE: "{{upstream}}"
+    AZURE_API_KEY: sk-azure
+    AZURE_API_VERSION: "2024-02-01"
+    OPENAI_API_BASE: "{{upstream}}"
+    OPENAI_API_KEY: sk-upstream
+env: {}
+steps:
+  - name: provider-in-the-path
+    request:
+      method: GET
+      path: /azure/v1/files/f1/content
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: path
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: provider-header-beats-query
+    request:
+      method: GET
+      path: /v1/files/f2/content?custom_llm_provider=openai
+      headers:
+        authorization: Bearer sk-test
+        custom-llm-provider: azure
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: header
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: provider-query
+    request:
+      method: GET
+      path: /v1/files/f3/content?custom_llm_provider=azure
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: query
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: provider-body
+    request:
+      method: GET
+      path: /v1/files/f4/content
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        custom_llm_provider: azure
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: body
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: empty-query-falls-to-the-body
+    request:
+      method: GET
+      path: /v1/files/f5/content?custom_llm_provider=
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        custom_llm_provider: azure
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: empty-query
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: default-provider-streams
+    request:
+      method: GET
+      path: /v1/files/f6/content
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: default
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: the-stream-query-never-selects-streaming
+    request:
+      method: GET
+      path: /v1/files/f7/content?stream=false
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: stream-false
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: the-stream-query-never-buffers-azure
+    request:
+      method: GET
+      path: /azure/v1/files/f8/content?stream=true
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: stream-true
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
