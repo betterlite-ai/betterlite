@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod deviation_cases;
+mod failure_cases;
 mod harness;
 mod polling_cases;
 mod provider_cases;
@@ -48,4 +49,9 @@ async fn provider_flow_headers_and_errors() {
 #[tokio::test]
 async fn compatibility_deviations() {
     deviation_cases::compatibility_deviations().await;
+}
+
+#[tokio::test]
+async fn failure_and_echo_cases() {
+    failure_cases::failure_and_echo_cases().await;
 }
