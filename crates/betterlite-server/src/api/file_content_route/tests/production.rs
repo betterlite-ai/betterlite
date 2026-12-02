@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::state::entity_model_access::content::production_rule;
 use axum::http::StatusCode;
 use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
 use betterlite_azure::azure_files::error::AzureFilesError;
@@ -22,6 +23,7 @@ use betterlite_openai::files::error::{FilesError, StatusError};
 use chrono::Utc;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::super::dispatch::{ContentDispatch, DispatchError, SilentLogging, deadline};
@@ -50,6 +52,67 @@ fn dispatch() -> ContentDispatch {
         environment: BTreeMap::new(),
         endpoints: state.config.sections.azure_endpoints.clone(),
     }
+}
+
+#[tokio::test]
+async fn production_grants_have_entity_sources() {
+    let config = ConfigLoader { lookup: BTreeMap::new() }
+        .load("general_settings:\n  database_url: postgresql://postgres:postgres@localhost:5432/content\n")
+        .unwrap();
+    let state = state_for(&config);
+    let key = support::empty_key();
+    let rule = production_rule(&state, &key, &TaskTracker::new());
+    assert!(rule.key.is_some());
+    assert!(rule.teams.as_ref().unwrap().database.is_some());
+    assert!(rule.projects.as_ref().unwrap().store.is_some());
+    assert!(rule.member_checks.memberships.is_some());
+    assert!((rule.now)() > 1.0_f64);
+    let teams = rule.teams.as_ref().unwrap();
+    assert!(teams.cache.read_team("team").await.unwrap().is_none());
+    assert!(
+        teams
+            .cache
+            .read_access_group("group")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        teams
+            .permission_cache
+            .read("permission")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(teams.permission_cache.management_ttl(), 0.0_f64);
+    let projects = rule.projects.as_ref().unwrap();
+    assert!(
+        projects
+            .cache
+            .read_org("org", false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        projects
+            .cache
+            .read_project("project")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(projects.cache.management_ttl(), 0.0_f64);
+    let missing = state_for(
+        &ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load("{}")
+        .unwrap(),
+    );
+    let unconfigured = production_rule(&missing, &key, &TaskTracker::new());
+    assert!(unconfigured.projects.as_ref().unwrap().store.is_some());
 }
 
 fn reply_with_empty_body() -> Result<OpenedContent, OpenFailure> {

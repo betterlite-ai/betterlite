@@ -8,7 +8,6 @@ use betterlite_error::proxy_exception::ProxyException;
 
 use super::ports::BufferedReply;
 
-// The buffered reply is a new Response, so the custom headers written on fastapi_response never reach the client
 pub(super) fn buffered_response(reply: BufferedReply) -> Response {
     let mut response = Response::new(Body::from(reply.body));
     *response.status_mut() =
@@ -49,7 +48,6 @@ pub(super) fn envelope_response(envelope: &ErrorEnvelope) -> Response {
     crate::auth::auth_resource_grants::denial_response(&exception)
 }
 
-// an exception raised below this route keeps its own fields; the literal "None" param is absent
 pub(super) fn exception_envelope(exception: &ProxyException) -> ErrorEnvelope {
     ErrorEnvelope {
         status: exception.code.parse::<u16>().unwrap_or(500),

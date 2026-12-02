@@ -42,7 +42,6 @@ pub(super) struct Chosen<'chosen> {
     pub(super) team_credentials: Option<TrustedCredentials>,
 }
 
-// a step that gave up: the data its failure hook sees, boxed under result_large_err's limit, and the envelope it renders
 struct Refusal {
     data: Box<JsonObject>,
     envelope: ErrorEnvelope,
@@ -107,7 +106,6 @@ where
     }
 }
 
-// the streaming helper's provider decides the call, and ?stream never does
 async fn streamed<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,

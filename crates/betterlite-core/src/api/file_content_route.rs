@@ -16,7 +16,6 @@ pub const STREAM_MEDIA_TYPE: &str = "application/octet-stream";
 const STRINGIFIED_NONE: &str = "None";
 const PROVIDER_FIELD: &str = "custom_llm_provider";
 
-// provider = provider or the header or the query or the body or "openai"; each empty or null hint falls through
 pub struct ProviderHints<'hint> {
     pub path: Option<&'hint str>,
     pub header: Option<&'hint str>,
@@ -51,7 +50,6 @@ impl<'hint> ProviderHints<'hint> {
     }
 }
 
-// The error object the proxy's handler renders: status, message, OpenAI type, param and code
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorEnvelope {
     pub status: u16,
@@ -74,7 +72,6 @@ impl ErrorEnvelope {
     }
 }
 
-// openai_error_type: a carried type wins unless it is the literal "None", then the status decides
 #[must_use]
 pub fn error_type_for(carried: Option<&str>, status: u16) -> String {
     carried
@@ -82,7 +79,6 @@ pub fn error_type_for(carried: Option<&str>, status: u16) -> String {
         .map_or_else(|| openai_error_type_for(status).to_owned(), str::to_owned)
 }
 
-// openai_error_param: the literal "None" is LiteLLM's absent param, and anything else is kept as given
 #[must_use]
 pub fn error_param_for(carried: Option<&str>) -> Option<String> {
     carried
@@ -90,7 +86,6 @@ pub fn error_param_for(carried: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-// an openai SDK error keeps the body's type, param and message, while its code is the HTTP status
 #[must_use]
 pub fn status_error_envelope(error: &StatusError) -> ErrorEnvelope {
     ErrorEnvelope {
@@ -102,7 +97,6 @@ pub fn status_error_envelope(error: &StatusError) -> ErrorEnvelope {
     }
 }
 
-// LiteLLM's own exception carries the provider body's message, while the SDK's text prefixes the status
 fn status_message(error: &StatusError) -> String {
     let Some((_prefix, body)) = error.message.split_once(" - ") else {
         return error.message.clone();
@@ -116,7 +110,6 @@ fn status_message(error: &StatusError) -> String {
         .map_or_else(|| error.message.clone(), str::to_owned)
 }
 
-// The three failures the route raises itself after LiteLLM's own checks
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentLifecycleError {
     ManagedHookMissing,
@@ -140,7 +133,6 @@ impl ContentLifecycleError {
     }
 }
 
-// the route, not the upstream, decides the media type, so a provider that sends none streams as octet-stream
 #[must_use]
 pub fn merge_stream_headers(provider: &IndexMap<String, String>, custom: &HeaderMap) -> HeaderMap {
     let mut merged = HeaderMap::new();
@@ -162,7 +154,6 @@ pub fn merge_stream_headers(provider: &IndexMap<String, String>, custom: &Header
     merged
 }
 
-// /{provider}/v1/files/{file_id:path}/content and its two aliases: the file id is everything before the last /content
 #[must_use]
 pub fn content_file_id(rest: &str) -> Option<&str> {
     rest.strip_suffix("/content")

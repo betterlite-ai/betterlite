@@ -18,7 +18,7 @@ fn buffered() -> Result<OpenedContent, OpenFailure> {
     Ok(support::buffered_reply(
         200,
         &[("content-type", "text/plain")],
-        b"raw bytes",
+        b"\0abc\xff",
     ))
 }
 
@@ -34,7 +34,7 @@ async fn assert_alias_body(fixture: &Fixture, path: &str) {
     let response = support::send(fixture, support::get(path)).await;
     let (status, headers, body) = support::read(response).await;
     assert_eq!(status, StatusCode::OK, "{path}");
-    assert_eq!(body, b"raw bytes", "{path}");
+    assert_eq!(body, b"\0abc\xff", "{path}");
     assert_eq!(
         support::header(&headers, "content-type").as_deref(),
         Some("text/plain"),
@@ -55,7 +55,7 @@ async fn content_route_aliases() {
     let slashed = support::send(&fixture, support::get("/v1/files/dir/file-2/content")).await;
     let (slashed_status, _, slashed_body) = support::read(slashed).await;
     assert_eq!(slashed_status, StatusCode::OK);
-    assert_eq!(slashed_body, b"raw bytes");
+    assert_eq!(slashed_body, b"\0abc\xff");
     missing_and_anonymous(&fixture).await;
     let calls = recorded(&fixture);
     assert_eq!(

@@ -90,7 +90,6 @@ impl ProductionOpener {
     }
 }
 
-// `environment_variables:` is the proxy's own env source; an unset reference keeps the name only.
 pub(super) fn environment_variables(state: &ServerState) -> BTreeMap<String, String> {
     state
         .config
@@ -193,7 +192,6 @@ pub(super) fn kwargs(
     })
 }
 
-// GenericLiteLLMParams' timeout and request_timeout, decoded with the SDK's own timeout types
 fn timeout<T>(data: &JsonObject, field: &'static str) -> Result<Option<T>, KwargsError>
 where
     T: DeserializeOwned,
@@ -277,7 +275,6 @@ pub(super) fn integer(object: &JsonObject, field: &str) -> Option<i64> {
     }
 }
 
-// afile_content(**data) forwards extra_headers and extra_body as the SDK's own arguments
 pub(super) fn text_map(object: &JsonObject, field: &str) -> Option<BTreeMap<String, String>> {
     let Json::Object(entries) = object.get(field)? else {
         return None;

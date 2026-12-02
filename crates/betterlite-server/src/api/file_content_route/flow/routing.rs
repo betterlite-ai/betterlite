@@ -21,6 +21,8 @@ use super::support::{NoProviders, model_hints, routing_envelope};
 use super::{Chosen, ContentRequest, Refusal};
 use crate::api::vector_file_resolution::Caller;
 use crate::auth::entity_model_access::EntityModelRule;
+use crate::state::ServerState;
+use crate::state::entity_model_access::content::production_rule;
 
 pub(super) async fn grant<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
@@ -38,13 +40,21 @@ where
         hints: &hints,
         check_file_id_encoding: true,
     };
+    let rule = request
+        .parts
+        .extensions
+        .get::<Arc<EntityModelRule>>()
+        .cloned()
+        .or_else(|| {
+            request
+                .parts
+                .extensions
+                .get::<Arc<ServerState>>()
+                .map(|server| production_rule(server, caller.auth, &request.tasks))
+        });
     let grants = RuleGrants {
         shared: state.grants.as_ref(),
-        rule: request
-            .parts
-            .extensions
-            .get::<Arc<EntityModelRule>>()
-            .map(Arc::as_ref),
+        rule: rule.as_deref(),
         max_recurse_depth: request.max_recurse_depth,
     };
     match handle_model_based_routing(

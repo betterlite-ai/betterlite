@@ -33,11 +33,9 @@ use uuid::Uuid;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::key_context::errors::model_exception;
 
-// The config entry a deployment was built from, carried in model_info so its api_key stays a SecretString.
 const ENTRY_KEY: &str = "__betterlite_config_entry";
 static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
 
-// A config deployment the router refused while loading; LiteLLM logs it and goes on with the rest.
 #[derive(Debug, thiserror::Error)]
 enum RegistrationError {
     #[error(transparent)]
@@ -46,7 +44,6 @@ enum RegistrationError {
     Patterns(#[from] PatternCatalogError),
 }
 
-// The router's model list, built from the loaded config with every api_key kept out of the catalog itself.
 pub(crate) struct ConfigCatalog {
     pub(super) catalog: DeploymentCatalog,
     pub(super) secrets: Vec<Option<SecretString>>,
@@ -106,7 +103,6 @@ fn register_deployment(
     Ok(())
 }
 
-// The deployment's api_key, which never enters the credential JSON the routing layer hands on.
 pub(crate) trait CredentialSecret {
     fn secret_for(&self, model_id: &str) -> Option<SecretString>;
 }
@@ -212,7 +208,6 @@ impl ModelGrant<ConfigCatalog> for ConfigGrants {
     }
 }
 
-// the per-request grant: the rule the auth stage left behind, or the shared key-level check without one
 pub(crate) struct RuleGrants<'request, Grants> {
     pub(crate) shared: &'request Grants,
     pub(crate) rule: Option<&'request EntityModelRule>,
@@ -250,7 +245,6 @@ async fn authorize_key<Catalog>(
     key_grant(rule, key, request.model, max_recurse_depth).await
 }
 
-// can_key_call_resolved_model over the routed model: key, team, member scope and project with a rule, key grants without one
 async fn key_grant(
     rule: Option<&EntityModelRule>,
     key: Option<&UserAPIKeyAuth>,

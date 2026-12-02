@@ -16,7 +16,6 @@ use super::super::reply::exception_envelope;
 use crate::mcp::oauth_routes::wire::query_parameters;
 use crate::pre_call::failure::PreCallFailure;
 
-// LiteLLM starts the content handler from the path id alone
 #[must_use]
 pub(super) fn initial_data(file_id: &str) -> JsonMap {
     let mut data = JsonMap::new();
@@ -27,14 +26,12 @@ pub(super) fn initial_data(file_id: &str) -> JsonMap {
     data
 }
 
-// the pre-call step works on serde_json values and the routing layer on decisions' Json
 #[must_use]
 pub(super) fn decision_map(map: &JsonMap) -> JsonObject {
     serde_json::from_value(AgentJson::Object(map.clone()))
         .unwrap_or_else(|_error| JsonObject::new())
 }
 
-// extract_model_from_sources' three request hints: the body's model, then the query, then the header
 #[must_use]
 pub(super) fn model_hints(parts: &Parts, body: &RequestObject) -> ModelHints {
     ModelHints {
@@ -56,7 +53,6 @@ pub(super) fn header_text(parts: &Parts, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-// the handler's except block turns each routing failure back into its status, type, param and message
 #[must_use]
 pub(super) fn routing_envelope(
     error: &AuthorizedCredentialsError<ProxyException, ProxyException>,
@@ -99,7 +95,6 @@ fn detail_text(detail: &JsonValue) -> String {
         .map_or_else(|| detail.to_string(), str::to_owned)
 }
 
-// apply_team_provider_credentials expands through the model list without any provider endpoint catalogue
 pub(crate) struct NoProviders;
 
 impl ProviderModels for NoProviders {

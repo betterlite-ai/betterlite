@@ -13,7 +13,6 @@ use tokio_util::task::TaskTracker;
 use super::open::text;
 use super::ports::ContentHooks;
 
-// stream_file_content_with_logging: the SDK iterator, then the status, failure hook and aclose LiteLLM wraps it in
 pub(super) struct ContentPump {
     response: Option<FileContentStreamingResponse>,
     hooks: Arc<dyn ContentHooks>,
@@ -116,7 +115,6 @@ impl ContentPump {
     }
 }
 
-// a stream the client abandoned still closes the upstream, with no success or failure callback invented
 impl Drop for ContentPump {
     fn drop(&mut self) {
         let Some(response) = self.response.take() else {
