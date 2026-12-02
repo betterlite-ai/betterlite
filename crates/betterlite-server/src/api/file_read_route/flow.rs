@@ -7,9 +7,9 @@ use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::file_provider_read::target::ReadAnswer;
+use betterlite_core::api::file_provider_read::target::{FileListing, ReadAnswer};
 use betterlite_core::api::file_read_route::{
-    FileMetadata, ListedResponse, ProviderHints, ProviderSelection, select_provider,
+    FileMetadata, ListedResponse, ProviderHints, ProviderSelection, built_page, select_provider,
 };
 use betterlite_core::api::file_upload_options::error::ResourceKind;
 use betterlite_core::api::file_upload_options::managed::validate_managed_id;
@@ -119,30 +119,28 @@ impl<'flow, Catalog, Grants> Flow<'flow, Catalog, Grants> {
 
     pub(super) async fn absorb(&mut self) -> Result<(), Failure> {
         let limit = self.state.limits.max_json_bytes;
-        let bytes = match read_body(mem::take(&mut self.body), limit).await {
-            Ok(bytes) => bytes,
-            Err(BufferError::TooLarge { observed }) => {
-                return Err(Failure::Response(Box::new(body_too_large_response(
-                    observed, limit,
-                ))));
-            }
-            Err(BufferError::Unreadable(_reason)) => {
-                return Err(Failure::Response(Box::new(unreadable_body_response())));
-            }
-        };
-        match request_json(
+        let bytes =
+            read_body(mem::take(&mut self.body), limit)
+                .await
+                .map_err(|error| match error {
+                    BufferError::TooLarge { observed } => {
+                        Failure::Response(Box::new(body_too_large_response(observed, limit)))
+                    }
+                    BufferError::Unreadable(_reason) => {
+                        Failure::Response(Box::new(unreadable_body_response()))
+                    }
+                })?;
+        let parsed = request_json(
             self.parts,
             &bytes,
             &self.state.request_body,
             &self.state.limits,
-        ) {
-            Ok(RequestJson::Object(object)) => {
-                self.body_data = object;
-                Ok(())
-            }
-            Ok(RequestJson::NonObject(_kind)) => Ok(()),
-            Err(response) => Err(Failure::Response(response)),
+        )
+        .map_err(Failure::Response)?;
+        if let RequestJson::Object(object) = parsed {
+            self.body_data = object;
         }
+        Ok(())
     }
 
     pub(super) fn provider(
@@ -242,7 +240,12 @@ pub(super) async fn read<Catalog, Grants>(
 pub(super) fn listed_response(answer: &ReadAnswer) -> ListedResponse {
     match answer {
         ReadAnswer::File(file) => ListedResponse::File(FileMetadata::from(file.as_ref())),
-        ReadAnswer::Listing(listing) => ListedResponse::from(listing.clone()),
+        ReadAnswer::Listing(FileListing::Files(files)) => {
+            ListedResponse::Built(built_page(files.clone()))
+        }
+        ReadAnswer::Listing(FileListing::Page(page)) => {
+            ListedResponse::Passed(page.as_ref().clone())
+        }
     }
 }
 

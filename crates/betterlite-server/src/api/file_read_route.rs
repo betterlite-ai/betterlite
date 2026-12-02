@@ -7,7 +7,6 @@ use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::types::Config;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::ModelGrant;
 
@@ -16,13 +15,12 @@ use self::ports::{FileReadState, ReadKey};
 use crate::api::fine_tuning_reply;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
-use crate::state::Shared;
 
 mod errors;
 mod flow;
 mod list;
 pub mod ports;
-mod production;
+pub(crate) mod production;
 mod request;
 mod retrieve;
 mod team;
@@ -48,11 +46,6 @@ where
         .route(V1_FILE_PATH, get(serve::<Catalog, Grants>))
         .route(PROVIDER_FILE_PATH, get(serve::<Catalog, Grants>))
         .with_state(state)
-}
-
-pub(crate) fn production_routes(config: &Config, shared: &Shared) -> Router {
-    let state = Arc::new(production::state(config, shared));
-    routes(state)
 }
 
 async fn serve<Catalog, Grants>(

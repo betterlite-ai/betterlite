@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use betterlite_core::api::file_credentials::routing::AuthorizedCredentialsError;
-use betterlite_core::api::file_credentials::team::TeamCredentialError;
 use betterlite_core::api::file_read_route::MANAGED_HOOK_MISSING_MESSAGE;
 use betterlite_core::api::file_routing_ids::error::FileRoutingIdsError;
 use betterlite_core::api::file_upload_options::error::FileUploadOptionsError;
@@ -54,13 +53,6 @@ pub(super) fn invalid_limit(error: FileRoutingIdsError) -> FileReadFailure {
     if let FileRoutingIdsError::InvalidLimit(exception) = error {
         return FileReadFailure::Proxy(exception);
     }
-    FileReadFailure::Raised(error.to_string())
-}
-
-pub(super) fn team<SourceError>(error: TeamCredentialError<SourceError>) -> FileReadFailure
-where
-    SourceError: Error + 'static,
-{
     FileReadFailure::Raised(error.to_string())
 }
 

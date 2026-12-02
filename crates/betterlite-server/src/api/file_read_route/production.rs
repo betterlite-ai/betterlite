@@ -28,7 +28,7 @@ use super::ports::{
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::Shared;
 
-mod catalog;
+pub(crate) mod catalog;
 
 const COMPATIBLE_PROVIDERS: [&str; 3] = ["openai", "hosted_vllm", "litellm_proxy"];
 // LiteLLM's get_provider_files_config covers these; B1029 implements only the openai-compatible reads
@@ -43,13 +43,16 @@ const PROVIDER_CONFIG_PROVIDERS: [&str; 8] = [
     "xai",
 ];
 
-pub(super) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
+pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
 #[cfg_attr(test, mutants::skip)]
-pub(super) fn state(config: &Config, shared: &Shared) -> ProductionState {
+pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
     // LiteLLM leaves llm_router None when the model list is empty, and every router-based branch answers for that
-    let catalog =
-        (!config.model_list.is_empty()).then(|| Arc::new(ConfigCatalog::new(config.clone())));
+    let catalog = (!config.model_list.is_empty()).then(|| {
+        Arc::new(ConfigCatalog {
+            config: config.clone(),
+        })
+    });
     FileReadState {
         pre_call: Arc::new(PreCallStep::<ReadKey>::standalone(
             PreCallSettings::default(),

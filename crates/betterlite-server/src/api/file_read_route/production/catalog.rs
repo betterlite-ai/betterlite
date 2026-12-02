@@ -17,16 +17,11 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::ExposeSecret as _;
 
-pub(super) struct ConfigCatalog {
-    config: Config,
+pub(crate) struct ConfigCatalog {
+    pub(super) config: Config,
 }
 
 impl ConfigCatalog {
-    #[cfg_attr(test, mutants::skip)]
-    pub(super) fn new(config: Config) -> Self {
-        Self { config }
-    }
-
     #[cfg_attr(test, mutants::skip)]
     fn deployment(&self, model_id: &str) -> Option<&ModelDeployment> {
         self.config
@@ -126,7 +121,7 @@ impl CredentialCatalog for ConfigCatalog {
     }
 }
 
-pub(super) struct ConfigGrants;
+pub(crate) struct ConfigGrants;
 
 #[async_trait]
 impl ModelGrant<ConfigCatalog> for ConfigGrants {

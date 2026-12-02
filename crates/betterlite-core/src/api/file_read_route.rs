@@ -1,12 +1,8 @@
-use std::num::FpCategory;
-
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::files::records::{
     FileKind, FileObject, FilePage, FileStatus, FilesPurpose, ListKind,
 };
 use serde::Serialize;
-
-use crate::api::file_provider_read::target::FileListing;
 
 mod tests;
 
@@ -15,7 +11,7 @@ pub const TARGET_NAMES_MESSAGE: &str =
 pub const ROUTER_NOT_INITIALIZED_MESSAGE: &str =
     "LLM Router not initialized. Ensure models added to proxy.";
 pub const MANAGED_HOOK_MISSING_MESSAGE: &str = "Managed files hook not found";
-pub const PROVIDER_OR_TARGET_REQUIRED_MESSAGE: &str =
+pub const PROVIDER_OR_TARGET_MESSAGE: &str =
     "Either 'provider' or 'target_model_names' must be provided e.g. `?target_model_names=gpt-4o`";
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -42,25 +38,13 @@ pub fn select_provider(hints: ProviderHints<'_>, fallback: Option<&str>) -> Prov
     {
         return ProviderSelection::Named(text.to_owned());
     }
-    match hints.body.filter(|value| python_truthy(value)) {
-        Some(JsonValue::String(text)) => ProviderSelection::Named(text.clone()),
+    match hints.body {
+        Some(JsonValue::String(text)) if !text.is_empty() => ProviderSelection::Named(text.clone()),
+        Some(JsonValue::String(_)) | Some(JsonValue::Null) | None => fallback
+            .map_or(ProviderSelection::Missing, |name| {
+                ProviderSelection::Named(name.to_owned())
+            }),
         Some(value) => ProviderSelection::NotText(value.clone()),
-        None => fallback.map_or(ProviderSelection::Missing, |name| {
-            ProviderSelection::Named(name.to_owned())
-        }),
-    }
-}
-
-fn python_truthy(value: &JsonValue) -> bool {
-    match value {
-        JsonValue::Null => false,
-        JsonValue::Bool(flag) => *flag,
-        JsonValue::Number(number) => number
-            .as_f64()
-            .is_some_and(|amount| !matches!(amount.classify(), FpCategory::Zero)),
-        JsonValue::String(text) => !text.is_empty(),
-        JsonValue::Array(items) => !items.is_empty(),
-        JsonValue::Object(fields) => !fields.is_empty(),
     }
 }
 
@@ -119,38 +103,11 @@ pub struct BuiltPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PassedPage {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub object: Option<ListKind>,
-    pub data: Vec<FileMetadata>,
-    pub has_more: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub first_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum ListedResponse {
     Built(BuiltPage),
-    Passed(PassedPage),
+    Passed(FilePage),
     File(FileMetadata),
-}
-
-impl From<FileListing> for ListedResponse {
-    fn from(listing: FileListing) -> Self {
-        match listing {
-            FileListing::Files(files) => Self::Built(built_page(files)),
-            FileListing::Page(page) => Self::Passed(PassedPage {
-                object: page.object,
-                data: page.data.iter().map(FileMetadata::from).collect(),
-                has_more: page.has_more,
-                first_id: page.first_id,
-                last_id: page.last_id,
-            }),
-        }
-    }
 }
 
 #[must_use]

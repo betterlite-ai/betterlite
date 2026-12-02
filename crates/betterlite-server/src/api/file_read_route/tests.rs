@@ -9,8 +9,8 @@ use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_provider_read::target::{FileListing, ReadAnswer};
 use betterlite_core::api::file_read_route::{
-    FileMetadata, ListedResponse, MANAGED_HOOK_MISSING_MESSAGE,
-    PROVIDER_OR_TARGET_REQUIRED_MESSAGE, ROUTER_NOT_INITIALIZED_MESSAGE, TARGET_NAMES_MESSAGE,
+    FileMetadata, ListedResponse, MANAGED_HOOK_MISSING_MESSAGE, PROVIDER_OR_TARGET_MESSAGE,
+    ROUTER_NOT_INITIALIZED_MESSAGE, TARGET_NAMES_MESSAGE, built_page,
 };
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::files::error::StatusError;
@@ -36,19 +36,39 @@ async fn recorded_retrieve(uri: &str, payload: &str, headers: &[(&str, &str)]) -
 async fn read_route_aliases() {
     let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
     let state = Setup::new(Arc::clone(&sdk)).state();
-    for uri in ["/files/f", "/v1/files/f", "/openai/v1/files/f"] {
-        let reply = call(&state, Some(&caller()), uri).await;
-        assert_eq!(reply.status, StatusCode::OK, "{uri}");
-        assert_eq!(text(&reply.body, "/id"), "f");
-        assert_eq!(text(&reply.body, "/object"), "file");
-        assert_eq!(number(&reply.body, "/bytes"), 3);
-        assert_eq!(number(&reply.body, "/created_at"), 1);
-        assert_eq!(text(&reply.body, "/filename"), "a.txt");
-        assert_eq!(text(&reply.body, "/purpose"), "assistants");
-        null_at(&reply.body, "/status");
-        null_at(&reply.body, "/expires_at");
-        null_at(&reply.body, "/status_details");
-    }
+    let reply = call(&state, Some(&caller()), "/files/f").await;
+    assert_eq!(reply.status, StatusCode::OK, "/files/f");
+    assert_eq!(text(&reply.body, "/id"), "f");
+    assert_eq!(text(&reply.body, "/object"), "file");
+    assert_eq!(number(&reply.body, "/bytes"), 3);
+    assert_eq!(number(&reply.body, "/created_at"), 1);
+    assert_eq!(text(&reply.body, "/filename"), "a.txt");
+    assert_eq!(text(&reply.body, "/purpose"), "assistants");
+    null_at(&reply.body, "/status");
+    null_at(&reply.body, "/expires_at");
+    null_at(&reply.body, "/status_details");
+    let reply = call(&state, Some(&caller()), "/v1/files/f").await;
+    assert_eq!(reply.status, StatusCode::OK, "/v1/files/f");
+    assert_eq!(text(&reply.body, "/id"), "f");
+    assert_eq!(text(&reply.body, "/object"), "file");
+    assert_eq!(number(&reply.body, "/bytes"), 3);
+    assert_eq!(number(&reply.body, "/created_at"), 1);
+    assert_eq!(text(&reply.body, "/filename"), "a.txt");
+    assert_eq!(text(&reply.body, "/purpose"), "assistants");
+    null_at(&reply.body, "/status");
+    null_at(&reply.body, "/expires_at");
+    null_at(&reply.body, "/status_details");
+    let reply = call(&state, Some(&caller()), "/openai/v1/files/f").await;
+    assert_eq!(reply.status, StatusCode::OK, "/openai/v1/files/f");
+    assert_eq!(text(&reply.body, "/id"), "f");
+    assert_eq!(text(&reply.body, "/object"), "file");
+    assert_eq!(number(&reply.body, "/bytes"), 3);
+    assert_eq!(number(&reply.body, "/created_at"), 1);
+    assert_eq!(text(&reply.body, "/filename"), "a.txt");
+    assert_eq!(text(&reply.body, "/purpose"), "assistants");
+    null_at(&reply.body, "/status");
+    null_at(&reply.body, "/expires_at");
+    null_at(&reply.body, "/status_details");
     let nested = call(&state, Some(&caller()), "/files/folder/f").await;
     assert_eq!(nested.status, StatusCode::OK);
     assert_eq!(
@@ -59,18 +79,36 @@ async fn read_route_aliases() {
     let listing = FileListing::Files(vec![file(FILE)]);
     let list_sdk = Arc::new(Sdk::replying(Some(listing_reply(listing))));
     let list_state = Setup::new(Arc::clone(&list_sdk)).state();
-    for uri in ["/files", "/v1/files", "/openai/v1/files"] {
-        let reply = call(&list_state, Some(&caller()), uri).await;
-        assert_eq!(reply.status, StatusCode::OK, "{uri}");
-        assert_eq!(text(&reply.body, "/object"), "list");
-        assert_eq!(text(&reply.body, "/data/0/id"), "f");
-        assert_eq!(text(&reply.body, "/first_id"), "f");
-        assert_eq!(text(&reply.body, "/last_id"), "f");
-        assert_eq!(
-            reply.body.pointer("/has_more").and_then(JsonValue::as_bool),
-            Some(false)
-        );
-    }
+    let reply = call(&list_state, Some(&caller()), "/files").await;
+    assert_eq!(reply.status, StatusCode::OK, "/files");
+    assert_eq!(text(&reply.body, "/object"), "list");
+    assert_eq!(text(&reply.body, "/data/0/id"), "f");
+    assert_eq!(text(&reply.body, "/first_id"), "f");
+    assert_eq!(text(&reply.body, "/last_id"), "f");
+    assert_eq!(
+        reply.body.pointer("/has_more").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    let reply = call(&list_state, Some(&caller()), "/v1/files").await;
+    assert_eq!(reply.status, StatusCode::OK, "/v1/files");
+    assert_eq!(text(&reply.body, "/object"), "list");
+    assert_eq!(text(&reply.body, "/data/0/id"), "f");
+    assert_eq!(text(&reply.body, "/first_id"), "f");
+    assert_eq!(text(&reply.body, "/last_id"), "f");
+    assert_eq!(
+        reply.body.pointer("/has_more").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    let reply = call(&list_state, Some(&caller()), "/openai/v1/files").await;
+    assert_eq!(reply.status, StatusCode::OK, "/openai/v1/files");
+    assert_eq!(text(&reply.body, "/object"), "list");
+    assert_eq!(text(&reply.body, "/data/0/id"), "f");
+    assert_eq!(text(&reply.body, "/first_id"), "f");
+    assert_eq!(text(&reply.body, "/last_id"), "f");
+    assert_eq!(
+        reply.body.pointer("/has_more").and_then(JsonValue::as_bool),
+        Some(false)
+    );
     assert!(
         list_sdk
             .answers()
@@ -346,43 +384,60 @@ async fn list_limits_and_ignored_cursor() {
     let state = Setup::new(Arc::clone(&sdk))
         .with_pre_call(Arc::clone(&pre_call))
         .state();
-    for uri in ["/files", "/files?limit=1", "/files?limit=10000&after=f"] {
-        let reply = call(&state, Some(&caller()), uri).await;
-        assert_eq!(reply.status, StatusCode::OK, "{uri}");
-        assert_eq!(text(&reply.body, "/data/1/id"), "g");
-        assert_eq!(text(&reply.body, "/first_id"), "f");
-        assert_eq!(text(&reply.body, "/last_id"), "g");
-    }
-    for recorded in sdk.answers() {
-        assert_eq!(recorded.kwargs.limit, None);
-        assert_eq!(recorded.kwargs.after, None);
-        assert_eq!(recorded.purpose, None);
-    }
+    let reply = call(&state, Some(&caller()), "/files").await;
+    assert_eq!(reply.status, StatusCode::OK, "/files");
+    assert_eq!(text(&reply.body, "/data/1/id"), "g");
+    assert_eq!(text(&reply.body, "/first_id"), "f");
+    assert_eq!(text(&reply.body, "/last_id"), "g");
+    let reply = call(&state, Some(&caller()), "/files?limit=1").await;
+    assert_eq!(reply.status, StatusCode::OK, "/files?limit=1");
+    assert_eq!(text(&reply.body, "/data/1/id"), "g");
+    assert_eq!(text(&reply.body, "/first_id"), "f");
+    assert_eq!(text(&reply.body, "/last_id"), "g");
+    let reply = call(&state, Some(&caller()), "/files?limit=10000&after=f").await;
+    assert_eq!(reply.status, StatusCode::OK, "/files?limit=10000&after=f");
+    assert_eq!(text(&reply.body, "/data/1/id"), "g");
+    assert_eq!(text(&reply.body, "/first_id"), "f");
+    assert_eq!(text(&reply.body, "/last_id"), "g");
+    let recorded = sdk.answers();
+    assert_eq!(recorded[0].kwargs.limit, None);
+    assert_eq!(recorded[0].kwargs.after, None);
+    assert_eq!(recorded[0].purpose, None);
+    assert_eq!(recorded[1].kwargs.limit, None);
+    assert_eq!(recorded[1].kwargs.after, None);
+    assert_eq!(recorded[1].purpose, None);
+    assert_eq!(recorded[2].kwargs.limit, None);
+    assert_eq!(recorded[2].kwargs.after, None);
+    assert_eq!(recorded[2].purpose, None);
 
     let limit_pre_call = Arc::new(PreCallFake::default());
     let state = Setup::new(Arc::new(Sdk::default()))
         .with_pre_call(Arc::clone(&limit_pre_call))
         .state();
-    for (uri, expected) in [
-        (
-            "/files?limit=0",
-            "Invalid 'limit': integer below minimum value. Expected a value >= 1, but got 0 instead.",
-        ),
-        (
-            "/files?limit=10001",
-            "Invalid 'limit': integer above maximum value. Expected a value <= 10000, but got 10001 instead.",
-        ),
-    ] {
-        let reply = call(&state, Some(&caller()), uri).await;
-        assert_envelope(
-            &reply,
-            StatusCode::BAD_REQUEST,
-            "invalid_request_error",
-            Some("limit"),
-            "400",
-        );
-        assert_eq!(text(&reply.body, "/error/message"), expected);
-    }
+    let reply = call(&state, Some(&caller()), "/files?limit=0").await;
+    assert_envelope(
+        &reply,
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        Some("limit"),
+        "400",
+    );
+    assert_eq!(
+        text(&reply.body, "/error/message"),
+        "Invalid 'limit': integer below minimum value. Expected a value >= 1, but got 0 instead."
+    );
+    let reply = call(&state, Some(&caller()), "/files?limit=10001").await;
+    assert_envelope(
+        &reply,
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        Some("limit"),
+        "400",
+    );
+    assert_eq!(
+        text(&reply.body, "/error/message"),
+        "Invalid 'limit': integer above maximum value. Expected a value <= 10000, but got 10001 instead."
+    );
     let reply = call(&state, Some(&caller()), "/files?limit=abc").await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(text(&reply.body, "/detail/0/loc/0"), "query");
@@ -432,22 +487,24 @@ async fn list_target_selection() {
             credentials("openai", "sk-a", "https://a.mock"),
         )]))
         .state();
-    for target in ["a%2Cb", "a%2C"] {
-        let reply = call(
-            &state,
-            Some(&caller()),
-            &format!("/files?target_model_names={target}"),
-        )
-        .await;
-        assert_envelope(
-            &reply,
-            StatusCode::BAD_REQUEST,
-            "invalid_request_error",
-            None,
-            "400",
-        );
-        assert_eq!(text(&reply.body, "/error/message"), TARGET_NAMES_MESSAGE);
-    }
+    let reply = call(&state, Some(&caller()), "/files?target_model_names=a%2Cb").await;
+    assert_envelope(
+        &reply,
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        None,
+        "400",
+    );
+    assert_eq!(text(&reply.body, "/error/message"), TARGET_NAMES_MESSAGE);
+    let reply = call(&state, Some(&caller()), "/files?target_model_names=a%2C").await;
+    assert_envelope(
+        &reply,
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        None,
+        "400",
+    );
+    assert_eq!(text(&reply.body, "/error/message"), TARGET_NAMES_MESSAGE);
 
     let state = Setup::new(Arc::new(Sdk::default())).state();
     let reply = call(&state, Some(&caller()), "/files?target_model_names=a").await;
@@ -595,7 +652,7 @@ async fn list_page_and_hooks() {
     );
     assert_eq!(
         text(&reply.body, "/error/message"),
-        PROVIDER_OR_TARGET_REQUIRED_MESSAGE
+        PROVIDER_OR_TARGET_MESSAGE
     );
 
     let hooks = Arc::new(Hooks::replacing(ListedResponse::File(FileMetadata::from(
@@ -611,9 +668,9 @@ async fn list_page_and_hooks() {
     assert_eq!(text(&reply.body, "/id"), "g");
     assert_eq!(hooks.successes().len(), 1);
 
-    let hooks = Arc::new(Hooks::replacing(ListedResponse::from(FileListing::Files(
-        vec![file(SECOND)],
-    ))));
+    let hooks = Arc::new(Hooks::replacing(ListedResponse::Built(built_page(vec![
+        file(SECOND),
+    ]))));
     let state = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
         FileListing::Files(vec![file(FILE)]),
     )))))

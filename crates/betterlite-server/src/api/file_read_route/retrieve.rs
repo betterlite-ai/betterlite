@@ -13,7 +13,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
-use super::ports::{FileReply, Operation};
+use super::ports::{FileReadFailure, FileReply, Operation};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
@@ -116,7 +116,7 @@ where
         &custom_llm_provider,
         &team.get(),
     )
-    .map_err(|error| Failure::Refused(errors::team(error)))?;
+    .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
     flow.data = request::untyped(&data);
     let answer = flow::read(
         flow,

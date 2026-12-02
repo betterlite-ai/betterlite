@@ -5,7 +5,7 @@ use betterlite_core::api::file_credentials::routing::{
 };
 use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::file_read_route::{
-    ListedResponse, PROVIDER_OR_TARGET_REQUIRED_MESSAGE, ROUTER_NOT_INITIALIZED_MESSAGE,
+    ListedResponse, PROVIDER_OR_TARGET_MESSAGE, ROUTER_NOT_INITIALIZED_MESSAGE,
     TARGET_NAMES_MESSAGE, TargetSelection, select_target,
 };
 use betterlite_core::api::file_routing_ids::validate_file_list_limit;
@@ -15,7 +15,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
-use super::ports::{FileReply, Operation};
+use super::ports::{FileReadFailure, FileReply, Operation};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
@@ -103,7 +103,7 @@ where
                     &provider,
                     &team.get(),
                 )
-                .map_err(|error| Failure::Refused(errors::team(error)))?;
+                .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
                 flow.data = request::untyped(&data);
                 flow::read(
                     flow,
@@ -124,7 +124,7 @@ where
     let Some(reply) = reply else {
         return Err(Failure::Refused(errors::http(
             500,
-            PROVIDER_OR_TARGET_REQUIRED_MESSAGE,
+            PROVIDER_OR_TARGET_MESSAGE,
         )));
     };
     flow.hidden = reply.hidden;

@@ -6,8 +6,6 @@ use betterlite_openai::files::records::{
 };
 use serde_json::to_string;
 
-use crate::api::file_provider_read::target::FileListing;
-
 use super::{
     FileMetadata, ListedResponse, ProviderHints, ProviderSelection, TargetSelection, built_page,
     restore_file_id, select_provider, select_target,
@@ -101,8 +99,10 @@ fn falsy_provider_hints_fall_through() {
 fn a_truthy_non_text_body_provider_is_not_a_name() {
     let number = JsonValue::from(7_i32);
     let hints = ProviderHints {
+        path: None,
+        header: None,
+        query: None,
         body: Some(&number),
-        ..ProviderHints::default()
     };
     assert_eq!(
         select_provider(hints, Some("openai")),
@@ -122,11 +122,7 @@ fn target_names_are_not_trimmed_and_need_exactly_one() {
 
 #[test]
 fn native_list_becomes_a_constructed_page() {
-    let page = ListedResponse::from(FileListing::Files(vec![file("f"), file("g")]));
-    assert_eq!(
-        page,
-        ListedResponse::Built(built_page(vec![file("f"), file("g")]))
-    );
+    let page = ListedResponse::Built(built_page(vec![file("f"), file("g")]));
     let text = to_string(&page).unwrap();
     assert_eq!(
         text,
@@ -136,7 +132,7 @@ fn native_list_becomes_a_constructed_page() {
 
 #[test]
 fn empty_native_list_has_null_cursors() {
-    let page = ListedResponse::from(FileListing::Files(Vec::new()));
+    let page = ListedResponse::Built(built_page(Vec::new()));
     let text = to_string(&page).unwrap();
     assert_eq!(
         text,
@@ -153,7 +149,7 @@ fn a_passed_page_keeps_its_own_fields() {
         first_id: Some(String::from("f")),
         last_id: None,
     };
-    let body = ListedResponse::from(FileListing::Page(Box::new(page)));
+    let body = ListedResponse::Passed(page);
     let text = to_string(&body).unwrap();
     assert_eq!(
         text,
@@ -192,7 +188,7 @@ fn leaves_an_empty_returned_id_empty() {
 
 #[test]
 fn a_file_listing_serializes_as_a_page_or_a_file() {
-    let page = ListedResponse::from(FileListing::Files(Vec::new()));
+    let page = ListedResponse::Built(built_page(Vec::new()));
     assert!(
         to_string(&page)
             .unwrap()

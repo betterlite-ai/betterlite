@@ -71,8 +71,7 @@ fn invalid_limit(input: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-// LiteLLM's data dict on these two routes is the endpoint's own dict plus proxy fields, never the
-// request body, so only the query and x-litellm-model header name a model here
+// These two routes hold the endpoint's own data plus proxy fields, never the body, so only the query and x-litellm-model header name a model
 pub(super) fn model_hints(query: &Query, headers: &HeaderMap) -> ModelHints {
     ModelHints {
         body: None,
@@ -85,21 +84,25 @@ pub(super) fn model_hints(query: &Query, headers: &HeaderMap) -> ModelHints {
 }
 
 pub(super) fn typed(data: &JsonMap) -> JsonObject {
-    data.iter()
-        .filter_map(|(name, value)| {
-            let parsed = serde_json::from_value::<TypedJson>(value.clone()).ok()?;
-            Some((name.clone(), parsed))
-        })
-        .collect()
+    let mut converted = JsonObject::new();
+    for (name, value) in data {
+        if let Ok(parsed) = serde_json::from_value::<TypedJson>(value.clone()) {
+            converted.insert(name.clone(), parsed);
+        }
+    }
+    converted
 }
 
 pub(super) fn untyped(data: &JsonObject) -> JsonMap {
-    data.iter()
-        .filter_map(|(name, value)| {
-            let parsed = serde_json::to_value(value).ok()?;
-            Some((name.clone(), parsed))
-        })
-        .collect()
+    let value = serde_json::to_value(data).unwrap_or_default();
+    match value {
+        JsonValue::Object(map) => map,
+        JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)
+        | JsonValue::Array(_) => JsonMap::new(),
+    }
 }
 
 pub(super) fn read_kwargs(data: &JsonMap, provider: &str) -> ReadKwargs {
