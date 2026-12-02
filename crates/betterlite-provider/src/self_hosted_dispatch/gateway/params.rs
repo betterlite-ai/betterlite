@@ -116,9 +116,9 @@ pub(super) fn embedding_options(
     let (provider_config, mapper): (
         Option<&dyn OptionalParamsMapper>,
         Option<&dyn OptionalParamsMapper>,
-    ) = if member == SelfHosted::HostedVllm {
+    ) = if matches!(member, SelfHosted::HostedVllm) {
         (Some(&config), None)
-    } else if member == SelfHosted::LmStudio {
+    } else if matches!(member, SelfHosted::LmStudio) {
         (None, Some(&config))
     } else {
         (None, None)
@@ -176,24 +176,17 @@ fn supported_names(
     model: &str,
     catalog: &CatalogCapabilities,
 ) -> Vec<&'static str> {
-    if member == SelfHosted::HostedVllm {
+    if matches!(member, SelfHosted::HostedVllm) {
         return hosted_vllm::chat::supported_params(model, catalog);
     }
     let base = OpenAiConfig {
-        // every self-hosted member extends LiteLLM's plain OpenAIGPTConfig, without OpenAIConfig's unknown-model reasoning_effort
+        // every other member extends LiteLLM's plain OpenAIGPTConfig, without OpenAIConfig's unknown-model reasoning_effort
         family: ConfigFamily::Other,
         api_key: None,
         headers: OpenAiHeaders::new(),
         settings: OpenAiSettings::default(),
     };
-    if member == SelfHosted::DockerModelRunner {
-        return docker_model_runner::ChatConfig { base }
-            .base
-            .supported_params(model, catalog);
-    }
-    lm_studio::ChatConfig { base }
-        .base
-        .supported_params(model, catalog)
+    base.supported_params(model, catalog)
 }
 
 // the member's own map_openai_params over the listed names
@@ -211,14 +204,14 @@ fn mapped(
         settings: OpenAiSettings::default(),
     };
     let mut optional = OpenAiObject::new();
-    if member == SelfHosted::HostedVllm {
+    if matches!(member, SelfHosted::HostedVllm) {
         hosted_vllm::chat::ChatConfig {
             base,
             thresholds: ThinkingBudgetThresholds::default(),
         }
         .map_openai_params(model, standard, &mut optional, catalog)
         .map_err(|error| raised(None, error.to_string()))?;
-    } else if member == SelfHosted::DockerModelRunner {
+    } else if matches!(member, SelfHosted::DockerModelRunner) {
         let requested = body::convert(standard.clone())?;
         docker_model_runner::ChatConfig { base }.map_openai_params(
             model,
@@ -226,14 +219,14 @@ fn mapped(
             &mut optional,
             catalog,
         );
-    } else if member == SelfHosted::Lemonade {
+    } else if matches!(member, SelfHosted::Lemonade) {
         ChatParams {
             config: &base,
             catalog,
             replace_max_completion_tokens: true,
         }
         .map(model, standard, &mut optional);
-    } else if member == SelfHosted::LmStudio {
+    } else if matches!(member, SelfHosted::LmStudio) {
         lm_studio::ChatConfig { base }.map_openai_params(model, standard, &mut optional, catalog);
     } else {
         base.map_params(model, standard, &mut optional, catalog);
@@ -248,13 +241,13 @@ struct EmbeddingConfig {
 
 impl OptionalParamsMapper for EmbeddingConfig {
     fn supported_openai_params(&self, _model: &str) -> Vec<String> {
-        if self.member == SelfHosted::HostedVllm {
+        if matches!(self.member, SelfHosted::HostedVllm) {
             return hosted_vllm::embedding::SUPPORTED_OPENAI_PARAMS
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect();
         }
-        if self.member == SelfHosted::LmStudio {
+        if matches!(self.member, SelfHosted::LmStudio) {
             return lm_studio::EMBEDDING_SUPPORTED_PARAMS
                 .iter()
                 .map(|name| (*name).to_owned())
@@ -270,7 +263,7 @@ impl OptionalParamsMapper for EmbeddingConfig {
         _model: &str,
         _drop_params: bool,
     ) -> Result<Params, MapperError> {
-        if self.member != SelfHosted::HostedVllm {
+        if !matches!(self.member, SelfHosted::HostedVllm) {
             return Ok(optional_params);
         }
         let requested: OpenAiObject =

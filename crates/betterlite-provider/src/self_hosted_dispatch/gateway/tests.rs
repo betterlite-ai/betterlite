@@ -791,6 +791,54 @@ fn embedding_requests_carry_the_advertised_optional_params() {
     );
 }
 
+// An OpenAI-compatible member keeps the embedding names get_optional_params_embeddings passes through.
+#[test]
+fn xinference_embedding_carries_the_openai_embedding_params() {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:9997/v1", Some("sk-x"), Some(&runtime));
+    let request =
+        EmbeddingRequest::parse(br#"{"model":"emb","input":"hello","user":"u","dimensions":2}"#)
+            .expect("the embedding request");
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("emb"),
+        request,
+    }));
+    let prepared = Provider::SelfHosted(SelfHosted::Xinference)
+        .prepare(&operation, &built, &catalog())
+        .expect("the prepared embedding");
+    let body = body_of(&prepared);
+    assert_eq!(body.get("user"), Some(&Json::Text(String::from("u"))));
+    assert_eq!(
+        body.get("dimensions"),
+        Some(&Json::Number(Number::from(2_u32)))
+    );
+}
+
+// hosted_vllm's map turns an enabled thinking budget into the reasoning_effort the body carries.
+#[test]
+fn hosted_vllm_chat_maps_thinking_to_reasoning_effort() {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:8000/v1", Some("sk-own"), Some(&runtime));
+    let request = ChatRequest::parse(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":4096}}"#,
+    )
+    .expect("the chat request");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up-model"),
+        request,
+        control: ControlOptions::default(),
+    }));
+    let prepared = Provider::SelfHosted(SelfHosted::HostedVllm)
+        .prepare(&operation, &built, &catalog())
+        .expect("the prepared call");
+    let body = body_of(&prepared);
+    assert_eq!(
+        body.get("reasoning_effort"),
+        Some(&Json::Text(String::from("high")))
+    );
+    assert!(!body.contains_key("thinking"), "{body:?}");
+}
+
 // The member's map drops a name it does not know; get_optional_params restores an explicitly allowed one after it.
 #[test]
 fn allowed_openai_params_survive_the_member_map() {
