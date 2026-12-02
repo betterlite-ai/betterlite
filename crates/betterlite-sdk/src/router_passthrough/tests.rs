@@ -701,7 +701,12 @@ async fn executor_names_return_one_executor() {
 #[tokio::test]
 async fn trait_sends_the_call_type_and_map() {
     let executor = RecordingExecutor::answering(ExecutorAnswer::Http(http_reply(200, b"ok")));
-    let reply = route_answer(Arc::clone(&executor), None, full_args())
+    let mut args = full_args();
+    args.extra.insert(
+        String::from("api_base"),
+        JsonValue::String(String::from("https://deployment")),
+    );
+    let reply = route_answer(Arc::clone(&executor), None, args)
         .await
         .expect("the passthrough call answers");
     assert_eq!(reply.status, 200);
