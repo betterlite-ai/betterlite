@@ -6,7 +6,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::file_provider_read::FileProviderRead;
 use betterlite_core::api::file_provider_read::error::FileReadError;
 use betterlite_core::api::file_provider_read::target::{
-    FileListing, FileReadDispatch, ReadAnswer, ReadOperation, ReadTarget,
+    CompatibleRead, FileListing, FileReadDispatch, ReadAnswer, ReadOperation, ReadTarget,
 };
 use betterlite_core::api::file_provider_read::{ReadContext, ReadEntry};
 use betterlite_core::api::file_read_route::ListedResponse;
@@ -14,7 +14,9 @@ use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::FileQuery;
-use betterlite_openai::files::{ClientArgs, FilesApi, get_openai_client, select_client};
+use betterlite_openai::files::{
+    ClientArgs, FilesApi, FilesClient, get_openai_client, select_client,
+};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
@@ -89,6 +91,28 @@ struct ServerReadDispatch {
     files: FilesApi<betterlite_http::proxy::ProxiedClient>,
 }
 
+fn compatible_client(read: &CompatibleRead) -> Result<FilesClient, FilesError> {
+    let timeout = match read.mode.timeout {
+        FineTuningTimeout::Seconds(seconds) => std::time::Duration::try_from_secs_f64(seconds).ok(),
+        FineTuningTimeout::Structured(phases) => phases
+            .read
+            .or(phases.connect)
+            .or(phases.write)
+            .or(phases.pool)
+            .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok()),
+    };
+    let args = ClientArgs {
+        api_key: read.api_key.clone(),
+        api_base: Some(read.api_base.clone()),
+        timeout,
+        max_retries: read.max_retries.and_then(|count| u32::try_from(count).ok()),
+        organization: read.organization.clone(),
+    };
+    let asynchronous = read.mode.is_async;
+    let client = get_openai_client(args, None, asynchronous)?;
+    select_client(client, asynchronous)
+}
+
 impl FileReadDispatch for ServerReadDispatch {
     type Config = FileProviderConfig;
     type Client = ();
@@ -105,34 +129,7 @@ impl FileReadDispatch for ServerReadDispatch {
     ) -> Result<ReadAnswer, Self::Error> {
         match target {
             ReadTarget::Compatible(read) => {
-                let client = select_client(
-                    get_openai_client(
-                        ClientArgs {
-                            api_key: read.api_key.clone(),
-                            api_base: Some(read.api_base),
-                            timeout: match read.mode.timeout {
-                                FineTuningTimeout::Seconds(seconds) => {
-                                    std::time::Duration::try_from_secs_f64(seconds).ok()
-                                }
-                                FineTuningTimeout::Structured(phases) => phases
-                                    .read
-                                    .or(phases.connect)
-                                    .or(phases.write)
-                                    .or(phases.pool)
-                                    .and_then(|seconds| {
-                                        std::time::Duration::try_from_secs_f64(seconds).ok()
-                                    }),
-                            },
-                            max_retries: read
-                                .max_retries
-                                .and_then(|count| u32::try_from(count).ok()),
-                            organization: read.organization,
-                        },
-                        None,
-                        read.mode.is_async,
-                    )?,
-                    read.mode.is_async,
-                )?;
+                let client = compatible_client(&read)?;
                 match operation {
                     ReadOperation::Retrieve { file_id } => Ok(ReadAnswer::File(Box::new(
                         self.files.retrieve_file(&client, file_id).await?,
