@@ -273,6 +273,8 @@ async fn the_spend_increment_keeps_the_decimal_exact() {
     let cache = cache();
     let services = services(&cache, true);
     let metadata = budget_metadata(Some(CAP_TWO), None, None, None);
+    // a spend written before the text representation, as a float, still reads back exactly
+    seed_spend(&cache, &key_spend_key(MODEL), 0.0_f64);
     let callback = services.callback();
     callback
         .async_log_success_event(event(metadata.clone(), Some(MODEL), "0.1", None))
