@@ -53,6 +53,36 @@ async fn pipeline_runs_in_order() {
 }
 
 #[tokio::test]
+async fn pipeline_waits_for_during_hook_and_dispatch() {
+    let events = new_events();
+    let hooks = FakeHooks::new(
+        Arc::clone(&events),
+        DuringReply::Delayed(std::time::Duration::from_millis(20)),
+    );
+    let harness = harness_with(
+        message_reply("gpt-4o"),
+        hooks,
+        settings(&events),
+        None,
+        Some("messages-test".to_owned()),
+    );
+
+    let answer = answer_message(&harness).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    let events = recorded(&events);
+    let during_done = events
+        .iter()
+        .position(|event| event == "during:done")
+        .expect("the during-call hook must finish");
+    let success = events
+        .iter()
+        .position(|event| event == "status:success")
+        .expect("the call must reach its success status");
+    assert!(during_done < success);
+}
+
+#[tokio::test]
 async fn message_answers_with_restamped_model_and_headers() {
     let harness = harness(message_reply("gpt-4o"));
     let answer = answer_message(&harness).await;

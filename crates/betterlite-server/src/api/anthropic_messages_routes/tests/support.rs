@@ -471,6 +471,7 @@ impl MessagesRouting for FakeRouting {
 pub(crate) enum DuringReply {
     #[default]
     Ok,
+    Delayed(Duration),
     Blocked(Box<ModifyResponseFailure>),
     Http {
         status: u16,
@@ -534,6 +535,11 @@ impl MessagesHooks for FakeHooks {
         record(&self.events, "during".to_owned());
         match &self.during {
             DuringReply::Ok => Ok(()),
+            DuringReply::Delayed(delay) => {
+                tokio::time::sleep(*delay).await;
+                record(&self.events, "during:done".to_owned());
+                Ok(())
+            }
             DuringReply::Blocked(failure) => Err(HookError::ModifyResponse(failure.clone())),
             DuringReply::Http { status, detail } => Err(HookError::Http {
                 status: *status,

@@ -97,7 +97,14 @@ impl MessagesPipeline {
         };
         let call_id = output.logging.litellm_call_id;
         let data = output.data;
-        let outcome = match Arc::clone(&self).run_call(key.clone(), data.clone()).await {
+        let outcome = match run_call(
+            Arc::clone(&self.hooks),
+            Arc::clone(&self.calls),
+            key.clone(),
+            data.clone(),
+        )
+        .await
+        {
             Ok(outcome) => outcome,
             Err(failure) => return self.fail(key, failure, parts).await,
         };
@@ -142,46 +149,52 @@ impl MessagesPipeline {
             .map_err(MessagesFailure::from_pre_call);
         (parts, key, output)
     }
+}
 
-    // LiteLLM's gather(next(during), next(route_request)): the first failure cancels the other
-    async fn run_call(
-        self: Arc<Self>,
-        key: MessagesKey,
-        data: JsonMap,
-    ) -> Result<MessagesOutcome, MessagesFailure> {
-        let hooks = Arc::clone(&self.hooks);
-        let calls = Arc::clone(&self.calls);
-        let mut during = Box::pin(hooks.during_call_hook(DuringCall {
-            key: &key,
-            data: &data,
-            route_type: ROUTE_TYPE,
-        }));
-        let mut call = Box::pin(calls.call(data.clone(), key.is_proxy_admin));
-        let mut during_done = false;
-        let mut call_done: Option<MessagesOutcome> = None;
-        loop {
-            tokio::select! {
-                result = &mut during, if !during_done => {
-                    match result {
-                        Ok(()) => during_done = true,
-                        Err(error) => {
-                            return Err(MessagesFailure {
-                                kind: FailureKind::from(error),
-                                data: data.clone(),
-                            });
-                        }
-                    }
-                }
-                result = &mut call, if call_done.is_none() => {
-                    match result {
-                        Ok(outcome) => call_done = Some(outcome),
-                        Err(error) => return Err(MessagesFailure::from_call(error, data.clone())),
+// LiteLLM's gather(next(during), next(route_request)): the first failure cancels the other.
+async fn run_call(
+    hooks: Arc<dyn MessagesHooks>,
+    calls: Arc<MessagesCallSteps>,
+    key: MessagesKey,
+    data: JsonMap,
+) -> Result<MessagesOutcome, MessagesFailure> {
+    let is_proxy_admin = key.is_proxy_admin;
+    let during_data = data.clone();
+    let mut during = Box::pin(async move {
+        hooks
+            .during_call_hook(DuringCall {
+                key: &key,
+                data: &during_data,
+                route_type: ROUTE_TYPE,
+            })
+            .await
+    });
+    let route_data = data.clone();
+    let mut call = Box::pin(async move { calls.call(route_data, is_proxy_admin).await });
+    let mut during_done = false;
+    let mut call_done: Option<MessagesOutcome> = None;
+    loop {
+        tokio::select! {
+            result = &mut during, if !during_done => {
+                match result {
+                    Ok(()) => during_done = true,
+                    Err(error) => {
+                        return Err(MessagesFailure {
+                            kind: FailureKind::from(error),
+                            data: data.clone(),
+                        });
                     }
                 }
             }
-            if during_done && let Some(outcome) = call_done.take() {
-                return Ok(outcome);
+            result = &mut call, if call_done.is_none() => {
+                match result {
+                    Ok(outcome) => call_done = Some(outcome),
+                    Err(error) => return Err(MessagesFailure::from_call(error, data.clone())),
+                }
             }
+        }
+        if during_done && let Some(outcome) = call_done.take() {
+            return Ok(outcome);
         }
     }
 }
