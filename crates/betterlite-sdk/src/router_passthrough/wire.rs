@@ -35,21 +35,32 @@ pub(super) fn passthrough_request(
     map.insert(String::from(METHOD), Json::Text(args.method));
     map.insert(String::from(ENDPOINT), Json::Text(args.endpoint));
     map.insert(String::from(MODEL), Json::Text(args.model));
-    insert_optional_text(&mut map, CUSTOM_LLM_PROVIDER, args.custom_llm_provider);
-    insert_optional_text(&mut map, API_BASE, args.api_base);
-    insert_optional_text(
+    insert_field(
+        &mut map,
+        CUSTOM_LLM_PROVIDER,
+        args.custom_llm_provider,
+        Json::Text,
+    );
+    insert_field(&mut map, API_BASE, args.api_base, Json::Text);
+    insert_field(
         &mut map,
         API_KEY,
         args.api_key.map(|key| key.expose_secret().to_owned()),
+        Json::Text,
     );
-    insert_query_params(&mut map, args.request_query_params);
-    insert_pairs(&mut map, REQUEST_HEADERS, args.request_headers);
-    insert_content(&mut map, args.content);
-    insert_data(&mut map, args.data);
-    insert_files(&mut map, args.files);
-    insert_json(&mut map, args.json);
-    insert_pairs(&mut map, PARAMS, args.params);
-    insert_pairs(&mut map, COOKIES, args.cookies);
+    insert_field(
+        &mut map,
+        REQUEST_QUERY_PARAMS,
+        args.request_query_params,
+        query_params_json,
+    );
+    insert_field(&mut map, REQUEST_HEADERS, args.request_headers, pairs_json);
+    insert_field(&mut map, CONTENT, args.content, content_json);
+    insert_field(&mut map, DATA, args.data, data_json);
+    insert_field(&mut map, FILES, args.files, files_json);
+    insert_field(&mut map, JSON, args.json, json_of);
+    insert_field(&mut map, PARAMS, args.params, pairs_json);
+    insert_field(&mut map, COOKIES, args.cookies, pairs_json);
     insert_client(&mut map, args.client)?;
     Ok(GenericRequest {
         call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
@@ -57,62 +68,53 @@ pub(super) fn passthrough_request(
     })
 }
 
-fn insert_optional_text(map: &mut RequestMap, key: &'static str, value: Option<String>) {
-    if let Some(text) = value {
-        map.insert(String::from(key), Json::Text(text));
+// A named argument's wire value, left out of the map when absent
+fn insert_field<T>(
+    map: &mut RequestMap,
+    key: &'static str,
+    value: Option<T>,
+    encode: fn(T) -> Json,
+) {
+    if let Some(value) = value {
+        map.insert(String::from(key), encode(value));
     }
 }
 
-fn insert_query_params(map: &mut RequestMap, params: Option<IndexMap<String, String>>) {
-    let Some(params) = params else {
-        return;
-    };
-    let fields = params
-        .into_iter()
-        .map(|(name, value)| (name, Json::Text(value)))
-        .collect();
-    map.insert(String::from(REQUEST_QUERY_PARAMS), Json::Object(fields));
+fn query_params_json(params: IndexMap<String, String>) -> Json {
+    Json::Object(
+        params
+            .into_iter()
+            .map(|(name, value)| (name, Json::Text(value)))
+            .collect(),
+    )
 }
 
-fn insert_pairs(map: &mut RequestMap, key: &'static str, pairs: Option<Vec<(String, String)>>) {
-    let Some(pairs) = pairs else {
-        return;
-    };
-    let entries = pairs
-        .into_iter()
-        .map(|(name, value)| Json::List(vec![Json::Text(name), Json::Text(value)]))
-        .collect();
-    map.insert(String::from(key), Json::List(entries));
+fn pairs_json(pairs: Vec<(String, String)>) -> Json {
+    Json::List(
+        pairs
+            .into_iter()
+            .map(|(name, value)| Json::List(vec![Json::Text(name), Json::Text(value)]))
+            .collect(),
+    )
 }
 
-fn insert_content(map: &mut RequestMap, content: Option<Bytes>) {
-    let Some(content) = content else {
-        return;
-    };
-    let fields = IndexMap::from([(
+fn content_json(content: Bytes) -> Json {
+    Json::Object(IndexMap::from([(
         String::from(DATA_BASE64),
         Json::Text(STANDARD.encode(content)),
-    )]);
-    map.insert(String::from(CONTENT), Json::Object(fields));
+    )]))
 }
 
-fn insert_data(map: &mut RequestMap, data: Option<Object>) {
-    let Some(data) = data else {
-        return;
-    };
-    let fields = data
-        .into_iter()
-        .map(|(name, value)| (name, json_of(value)))
-        .collect();
-    map.insert(String::from(DATA), Json::Object(fields));
+fn data_json(data: Object) -> Json {
+    Json::Object(
+        data.into_iter()
+            .map(|(name, value)| (name, json_of(value)))
+            .collect(),
+    )
 }
 
-fn insert_files(map: &mut RequestMap, files: Option<Vec<PassthroughUpload>>) {
-    let Some(files) = files else {
-        return;
-    };
-    let entries = files.into_iter().map(upload_json).collect();
-    map.insert(String::from(FILES), Json::List(entries));
+fn files_json(files: Vec<PassthroughUpload>) -> Json {
+    Json::List(files.into_iter().map(upload_json).collect())
 }
 
 fn upload_json(upload: PassthroughUpload) -> Json {
@@ -128,12 +130,6 @@ fn upload_json(upload: PassthroughUpload) -> Json {
         Json::Text(STANDARD.encode(upload.bytes)),
     );
     Json::Object(fields)
-}
-
-fn insert_json(map: &mut RequestMap, json: Option<JsonValue>) {
-    if let Some(value) = json {
-        map.insert(String::from(JSON), json_of(value));
-    }
 }
 
 fn insert_client(
