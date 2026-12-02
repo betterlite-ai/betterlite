@@ -8,7 +8,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use super::key::MessagesKey;
 
 // The exception behind a failure, as post_call_failure_hook sees it
-pub(crate) enum FailureException<'failure> {
+pub enum FailureException<'failure> {
     ModifyResponse(&'failure ModifyResponseFailure),
     Proxy(&'failure ProxyException),
     Http {
@@ -22,7 +22,7 @@ pub(crate) enum FailureException<'failure> {
 
 // LiteLLM's ProxyLogging raises these through its hooks; the route maps each one to its answer
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum HookError {
+pub enum HookError {
     #[error("{}", .0.message)]
     ModifyResponse(Box<ModifyResponseFailure>),
     #[error("{status}: {detail}")]
@@ -31,22 +31,22 @@ pub(crate) enum HookError {
     Other { message: String },
 }
 
-pub(crate) struct DuringCall<'call> {
-    pub(crate) key: &'call MessagesKey,
-    pub(crate) data: &'call JsonMap,
-    pub(crate) route_type: &'call str,
+pub struct DuringCall<'call> {
+    pub key: &'call MessagesKey,
+    pub data: &'call JsonMap,
+    pub route_type: &'call str,
 }
 
-pub(crate) struct SuccessfulCall<'call> {
-    pub(crate) key: &'call MessagesKey,
-    pub(crate) data: &'call JsonMap,
-    pub(crate) route_type: &'call str,
-    pub(crate) body: JsonMap,
+pub struct SuccessfulCall<'call> {
+    pub key: &'call MessagesKey,
+    pub data: &'call JsonMap,
+    pub route_type: &'call str,
+    pub body: JsonMap,
 }
 
 // The slice of LiteLLM's ProxyLogging this route calls; B8399 swaps its ProxyLogging in later
 #[async_trait]
-pub(crate) trait MessagesHooks: Send + Sync {
+pub trait MessagesHooks: Send + Sync {
     async fn during_call_hook(&self, call: DuringCall<'_>) -> Result<(), HookError>;
 
     fn update_request_status(&self, call_id: &str, status: &str);
@@ -71,7 +71,7 @@ pub(crate) trait MessagesHooks: Send + Sync {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct PassThroughHooks;
+pub struct PassThroughHooks;
 
 #[async_trait]
 impl MessagesHooks for PassThroughHooks {

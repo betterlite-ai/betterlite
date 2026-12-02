@@ -36,7 +36,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             dispatch,
             routing: routing.clone(),
             read_through: None,
-            mock: config.sections.mock_testing_params.clone(),
+            mock: config.sections.mock_testing_params,
             user_model: None,
         },
     );

@@ -9,7 +9,7 @@ const PROXY_ADMIN: &str = "proxy_admin";
 
 // LiteLLM reads the user's key in the handler, the pre-call step and the headers; this is the one view of it
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum KeyError {
+pub enum KeyError {
     #[error("the key's fields cannot be read")]
     Fields(#[source] serde_json::Error),
     #[error(transparent)]
@@ -17,18 +17,17 @@ pub(crate) enum KeyError {
 }
 
 #[derive(Clone)]
-pub(crate) struct MessagesKey {
+pub struct MessagesKey {
     team_id: Option<String>,
     aliases: Option<JsonMap>,
     router_settings: Option<JsonValue>,
-    pub(crate) is_proxy_admin: bool,
-    pub(crate) headers: KeyHeaderView,
+    pub is_proxy_admin: bool,
+    pub headers: KeyHeaderView,
 }
 
 impl MessagesKey {
-    #[must_use]
-    pub(crate) fn new(auth: UserAPIKeyAuth) -> Result<Self, KeyError> {
-        let encoded = serde_json::to_value(&auth).map_err(KeyError::Fields)?;
+    pub fn new(auth: &UserAPIKeyAuth) -> Result<Self, KeyError> {
+        let encoded = serde_json::to_value(auth).map_err(KeyError::Fields)?;
         let team_id = encoded
             .get("team_id")
             .and_then(JsonValue::as_str)
@@ -40,7 +39,7 @@ impl MessagesKey {
         let router_settings = encoded.get("router_settings").cloned();
         let is_proxy_admin =
             encoded.get("user_role").and_then(JsonValue::as_str) == Some(PROXY_ADMIN);
-        let headers = KeyHeaderView::from_key(&auth)?;
+        let headers = KeyHeaderView::from_key(auth)?;
         Ok(Self {
             team_id,
             aliases,

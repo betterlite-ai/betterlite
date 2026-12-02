@@ -67,32 +67,25 @@ pub(crate) fn guardrail_map(fields: &BTreeMap<String, GuardrailValue>) -> JsonMa
 pub(crate) fn guardrail_object(fields: &BTreeMap<String, GuardrailValue>) -> JsonObject {
     guardrail_map(fields)
         .into_iter()
-        .filter_map(|(name, value)| decision_json(&value).map(|value| (name, value)))
+        .map(|(name, value)| (name, decision_json(&value)))
         .collect()
 }
 
-// The generator's request data keeps LiteLLM's insertion order, so a sorted map becomes an ordered one here
+// The generator keeps insertion order, so the sorted request map becomes an ordered one here.
 pub(crate) fn decision_object(data: &JsonMap) -> JsonObject {
     data.iter()
-        .filter_map(|(name, value)| decision_json(value).map(|value| (name.clone(), value)))
+        .map(|(name, value)| (name.clone(), decision_json(value)))
         .collect()
 }
 
-fn decision_json(value: &JsonValue) -> Option<Json> {
+fn decision_json(value: &JsonValue) -> Json {
     match value {
-        JsonValue::Null => Some(Json::Null),
-        JsonValue::Bool(flag) => Some(Json::Bool(*flag)),
-        JsonValue::Number(number) => Some(Json::Number(number.clone())),
-        JsonValue::String(text) => Some(Json::Text(text.clone())),
-        JsonValue::Array(items) => {
-            Some(Json::List(items.iter().filter_map(decision_json).collect()))
-        }
-        JsonValue::Object(fields) => Some(Json::Object(
-            fields
-                .iter()
-                .filter_map(|(name, value)| decision_json(value).map(|value| (name.clone(), value)))
-                .collect(),
-        )),
+        JsonValue::Null => Json::Null,
+        JsonValue::Bool(flag) => Json::Bool(*flag),
+        JsonValue::Number(number) => Json::Number(number.clone()),
+        JsonValue::String(text) => Json::Text(text.clone()),
+        JsonValue::Array(items) => Json::List(items.iter().map(decision_json).collect()),
+        JsonValue::Object(fields) => Json::Object(decision_object(fields)),
     }
 }
 

@@ -11,6 +11,7 @@ use rstest::rstest;
 use super::support::*;
 use crate::api::anthropic_messages_routes::errors::FailureKind;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
+use crate::api::anthropic_messages_routes::pipeline::failures::generic_error;
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
 use crate::first_byte_sse::ProducedResponse;
 
@@ -205,20 +206,18 @@ fn proxy_harness(events: &Events, route_settings: MessagesSettings) -> Harness {
 async fn proxy_errors_keep_headers_and_optional_details() {
     let events = new_events();
     let harness = proxy_harness(&events, settings(&events));
-    let produced = harness
-        .services
-        .pipeline
-        .generic_error(
-            key(),
-            data_with_call_id(),
-            FailureKind::Proxy(Box::new(proxy_exception(
-                ExceptionCode::Status(429),
-                proxy_headers(),
-                provider_fields(),
-            ))),
-            parts(&[]),
-        )
-        .await;
+    let produced = generic_error(
+        Arc::clone(&harness.services.pipeline),
+        key(),
+        data_with_call_id(),
+        FailureKind::Proxy(Box::new(proxy_exception(
+            ExceptionCode::Status(429),
+            proxy_headers(),
+            provider_fields(),
+        ))),
+        parts(&[]),
+    )
+    .await;
     let answer = plain_answer(produced).await;
     assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
     let body = answer.json();
@@ -243,20 +242,18 @@ async fn proxy_errors_add_the_body_call_id_only_on_request() {
     let mut with_body_id = settings(&events);
     with_body_id.include_call_id_in_error_body = true;
     let harness = proxy_harness(&events, with_body_id);
-    let produced = harness
-        .services
-        .pipeline
-        .generic_error(
-            key(),
-            data_with_call_id(),
-            FailureKind::Proxy(Box::new(proxy_exception(
-                ExceptionCode::Status(429),
-                proxy_headers(),
-                provider_fields(),
-            ))),
-            parts(&[]),
-        )
-        .await;
+    let produced = generic_error(
+        Arc::clone(&harness.services.pipeline),
+        key(),
+        data_with_call_id(),
+        FailureKind::Proxy(Box::new(proxy_exception(
+            ExceptionCode::Status(429),
+            proxy_headers(),
+            provider_fields(),
+        ))),
+        parts(&[]),
+    )
+    .await;
     let body = plain_answer(produced).await.json();
     assert_eq!(body["error"]["litellm_call_id"], CALL_ID);
 
@@ -264,20 +261,18 @@ async fn proxy_errors_add_the_body_call_id_only_on_request() {
     let mut empty_header = proxy_headers();
     empty_header.insert("x-litellm-call-id".to_owned(), String::new());
     let harness = proxy_harness(&events, settings(&events));
-    let produced = harness
-        .services
-        .pipeline
-        .generic_error(
-            key(),
-            data_with_call_id(),
-            FailureKind::Proxy(Box::new(proxy_exception(
-                ExceptionCode::Status(429),
-                empty_header,
-                BTreeMap::new(),
-            ))),
-            parts(&[]),
-        )
-        .await;
+    let produced = generic_error(
+        Arc::clone(&harness.services.pipeline),
+        key(),
+        data_with_call_id(),
+        FailureKind::Proxy(Box::new(proxy_exception(
+            ExceptionCode::Status(429),
+            empty_header,
+            BTreeMap::new(),
+        ))),
+        parts(&[]),
+    )
+    .await;
     let answer = plain_answer(produced).await;
     let body = answer.json();
     assert!(body["error"].get("litellm_call_id").is_none());
@@ -292,38 +287,34 @@ async fn proxy_errors_add_the_body_call_id_only_on_request() {
 async fn proxy_error_codes_that_are_not_statuses_answer_500(#[case] code: ExceptionCode) {
     let events = new_events();
     let harness = proxy_harness(&events, settings(&events));
-    let produced = harness
-        .services
-        .pipeline
-        .generic_error(
-            key(),
-            data_with_call_id(),
-            FailureKind::Proxy(Box::new(proxy_exception(
-                code,
-                BTreeMap::new(),
-                BTreeMap::new(),
-            ))),
-            parts(&[]),
-        )
-        .await;
+    let produced = generic_error(
+        Arc::clone(&harness.services.pipeline),
+        key(),
+        data_with_call_id(),
+        FailureKind::Proxy(Box::new(proxy_exception(
+            code,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        ))),
+        parts(&[]),
+    )
+    .await;
     let answer = plain_answer(produced).await;
     assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(answer.json()["error"]["type"], "api_error");
 
-    let produced = harness
-        .services
-        .pipeline
-        .generic_error(
-            key(),
-            data_with_call_id(),
-            FailureKind::Proxy(Box::new(proxy_exception(
-                ExceptionCode::Text("0400".to_owned()),
-                BTreeMap::new(),
-                BTreeMap::new(),
-            ))),
-            parts(&[]),
-        )
-        .await;
+    let produced = generic_error(
+        Arc::clone(&harness.services.pipeline),
+        key(),
+        data_with_call_id(),
+        FailureKind::Proxy(Box::new(proxy_exception(
+            ExceptionCode::Text("0400".to_owned()),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        ))),
+        parts(&[]),
+    )
+    .await;
     let answer = plain_answer(produced).await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     assert_eq!(answer.json()["error"]["type"], "invalid_request_error");

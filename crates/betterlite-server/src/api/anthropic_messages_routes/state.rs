@@ -17,6 +17,12 @@ use crate::pre_call_step::PreCall;
 use crate::shared_stream::generator::{DEFAULT_LIMITS, SharedStreamGenerator};
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Authentication {
+    Required,
+    Optional,
+}
+
 // Everything the handler needs from config, snapshotted once when the router is built
 pub(crate) struct MessagesSettings {
     pub(crate) strip_anthropic_total_tokens: bool,
@@ -27,7 +33,7 @@ pub(crate) struct MessagesSettings {
     pub(crate) request_body: RequestBodySettings,
     pub(crate) wire_limits: WireDecodeLimits,
     pub(crate) version: String,
-    pub(crate) require_auth: bool,
+    pub(crate) authentication: Authentication,
     pub(crate) max_response_size_mb: Option<f64>,
     pub(crate) diagnostics: Arc<dyn MessagesDiagnostics>,
 }
@@ -51,11 +57,15 @@ impl MessagesSettings {
                 // ast-grep-ignore: no-long-names - mirrors LiteLLM's configuration key
                 .sse_keepalive_ping_interval_seconds
                 .clone(),
-            detailed_timing: config.sections.detailed_timing.clone(),
-            request_body: config.sections.request_body.clone(),
+            detailed_timing: config.sections.detailed_timing,
+            request_body: config.sections.request_body,
             wire_limits: DEFAULT_LIMITS,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            require_auth: config.general_settings.master_key.is_some(),
+            authentication: if config.general_settings.master_key.is_some() {
+                Authentication::Required
+            } else {
+                Authentication::Optional
+            },
             max_response_size_mb: config.sections.auth_request_policy.max_response_size_mb,
             diagnostics,
         }
@@ -74,16 +84,19 @@ pub(crate) struct MessagesRouteParts {
 impl MessagesRouteServices {
     #[must_use]
     pub(crate) fn new(parts: MessagesRouteParts, settings: MessagesSettings) -> Self {
-        let settings = Arc::new(settings);
+        let shared_settings = Arc::new(settings);
         let pipeline = Arc::new(MessagesPipeline {
             pre_call: parts.pre_call,
             generator: parts.generator,
             calls: Arc::new(parts.calls),
             routing: parts.routing,
             hooks: parts.hooks,
-            settings: Arc::clone(&settings),
+            settings: Arc::clone(&shared_settings),
         });
-        Self { pipeline, settings }
+        Self {
+            pipeline,
+            settings: shared_settings,
+        }
     }
 }
 

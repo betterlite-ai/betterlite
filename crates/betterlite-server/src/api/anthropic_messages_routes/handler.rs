@@ -15,7 +15,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::anthropic_messages_routes::state::MessagesRouteServices;
+use crate::api::anthropic_messages_routes::state::{Authentication, MessagesRouteServices};
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::auth::auth_identity::AuthContext;
@@ -39,17 +39,16 @@ async fn messages(
     caller: Option<Extension<AuthContext>>,
     request: Request,
 ) -> Response {
-    if request.uri().path() == GATEWAY_PATH {
-        if let Err(ClaudeGatewayPolicyError::Disabled {
+    if request.uri().path() == GATEWAY_PATH
+        && let Err(ClaudeGatewayPolicyError::Disabled {
             status_code,
             detail,
         }) = ensure_gateway_enabled(&services.settings.gateway)
-        {
-            return detail_response(status_code, detail);
-        }
+    {
+        return detail_response(status_code, detail);
     }
     let identity = caller.map(|Extension(context)| context);
-    if services.settings.require_auth && identity.is_none() {
+    if services.settings.authentication == Authentication::Required && identity.is_none() {
         return missing_key_response();
     }
     let source_key = identity
@@ -58,31 +57,31 @@ async fn messages(
     let Ok(auth) = default_management_auth(source_key) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
-    let Ok(key) = MessagesKey::new(auth) else {
+    let Ok(key) = MessagesKey::new(&auth) else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let (parts, data) = match messages_body(&services, request).await {
         Ok(read) => read,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
-    services.pipeline.respond(parts, key, data).await
+    Box::pin(services.pipeline.respond(parts, key, data)).await
 }
 
 // The auth read runs first, so the body is buffered and parsed only for a request that carries a key
 async fn messages_body(
     services: &MessagesRouteServices,
     request: Request,
-) -> Result<(Parts, JsonMap), Response> {
+) -> Result<(Parts, JsonMap), Box<Response>> {
     let limit = max_body_bytes(&request);
     let (parts, body) = request.into_parts();
     let bytes = match read_body(body, limit).await {
         Ok(bytes) => bytes,
         Err(BufferError::TooLarge { observed }) => {
-            return Err(body_too_large_response(observed, limit));
+            return Err(Box::new(body_too_large_response(observed, limit)));
         }
         Err(BufferError::Unreadable(error)) => {
             tracing::warn!(%error, "the request body could not be read");
-            return Err(unreadable_body_response());
+            return Err(Box::new(unreadable_body_response()));
         }
     };
     match request_json(
@@ -94,9 +93,11 @@ async fn messages_body(
         Ok(RequestJson::Object(data)) => Ok((parts, data)),
         Ok(RequestJson::NonObject(kind)) => {
             tracing::warn!(kind, "the messages body is not a JSON object");
-            Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response())
+            Err(Box::new(
+                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+            ))
         }
-        Err(response) => Err(*response),
+        Err(response) => Err(response),
     }
 }
 

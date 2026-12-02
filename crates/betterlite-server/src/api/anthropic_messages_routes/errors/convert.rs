@@ -72,11 +72,11 @@ fn failure_headers(
     custom_headers(&input, settings.detailed_timing)
         .into_iter()
         .filter_map(|(name, value)| {
-            let name = name?;
+            let header_name = name?;
             value
                 .to_str()
                 .ok()
-                .map(|text| (name.as_str().to_owned(), text.to_owned()))
+                .map(|text| (header_name.as_str().to_owned(), text.to_owned()))
         })
         .collect()
 }
@@ -137,9 +137,7 @@ pub(crate) fn converted(
     }
 }
 
-pub(crate) fn failure_exception<'failure>(
-    kind: &'failure FailureKind,
-) -> FailureException<'failure> {
+pub(crate) fn failure_exception(kind: &FailureKind) -> FailureException<'_> {
     match kind {
         FailureKind::Proxy(exception) => FailureException::Proxy(exception.as_ref()),
         FailureKind::Http { status, detail } => FailureException::Http {

@@ -27,16 +27,19 @@ pub(crate) fn override_model(
     if attempted_fallbacks(additional).is_some_and(|count| count > 0_i64) {
         return;
     }
-    let Some(requested) = requested_model(hidden, additional, requested) else {
+    let Some(response_model) = requested_model(hidden, additional, requested) else {
         return;
     };
-    if is_model_router(hidden, requested) {
+    if is_model_router(hidden, response_model) {
         return;
     }
     if !body.contains_key("model") {
         return;
     }
-    body.insert("model".to_owned(), JsonValue::String(requested.to_owned()));
+    body.insert(
+        "model".to_owned(),
+        JsonValue::String(response_model.to_owned()),
+    );
 }
 
 fn additional_headers(hidden: &JsonMap) -> Option<&JsonMap> {

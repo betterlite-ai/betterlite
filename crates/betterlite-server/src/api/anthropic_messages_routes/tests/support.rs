@@ -724,7 +724,7 @@ pub(crate) async fn send(router: &Router, request: Request<Body>) -> Answer {
 }
 
 pub(crate) fn key() -> MessagesKey {
-    MessagesKey::new(default_management_auth(None).unwrap()).unwrap()
+    MessagesKey::new(&default_management_auth(None).unwrap()).unwrap()
 }
 
 pub(crate) fn parts(headers: &[(&str, &str)]) -> Parts {

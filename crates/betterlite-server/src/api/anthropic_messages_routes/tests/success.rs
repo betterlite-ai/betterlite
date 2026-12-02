@@ -1,4 +1,7 @@
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use axum::http::{Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
@@ -57,7 +60,7 @@ async fn pipeline_waits_for_during_hook_and_dispatch() {
     let events = new_events();
     let hooks = FakeHooks::new(
         Arc::clone(&events),
-        DuringReply::Delayed(std::time::Duration::from_millis(20)),
+        DuringReply::Delayed(Duration::from_millis(20)),
     );
     let harness = harness_with(
         message_reply("gpt-4o"),
@@ -256,4 +259,42 @@ async fn strip_leaves_missing_and_null_usage_alone() {
     );
     let body = answer_message(&harness).await.json();
     assert!(body["usage"].is_null());
+}
+
+#[tokio::test(start_paused = true)]
+async fn dispatch_failure_cancels_pending_hook() {
+    let events = new_events();
+    let hooks = FakeHooks::new(
+        Arc::clone(&events),
+        DuringReply::Delayed(Duration::from_secs(60)),
+    );
+    let fixture = harness_with(
+        DispatchReply::Ordinary {
+            status: Some(503),
+            message: "unavailable",
+            timeout: None,
+        },
+        hooks,
+        settings(&events),
+        None,
+        Some("messages-test".to_owned()),
+    );
+    let started = Instant::now();
+    let answer = send(
+        &fixture.router(),
+        request(
+            Method::POST,
+            MESSAGES_PATH,
+            Some(&messages_body(None)),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let completed = recorded(&events);
+    assert!(completed.contains(&"during".to_owned()));
+    assert!(completed.contains(&"dispatch".to_owned()));
+    assert!(!completed.contains(&"during:done".to_owned()));
+    assert!(!completed.contains(&"status:success".to_owned()));
 }

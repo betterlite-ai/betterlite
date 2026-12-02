@@ -30,139 +30,150 @@ use crate::shared_stream::call::{SharedCall, SharedSource};
 use crate::sse_data_generator::types::{ItemStream, StreamFailure};
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
-impl MessagesPipeline {
-    pub(super) async fn fail(
-        self: Arc<Self>,
-        key: MessagesKey,
-        failure: MessagesFailure,
-        parts: Parts,
-    ) -> ProducedResponse {
-        let MessagesFailure { kind, data } = failure;
-        match kind {
-            FailureKind::Blocked(block) => self.blocked(key, data, block).await,
-            FailureKind::Context(context) => self.context_error(key, data, context, parts).await,
-            other => self.generic_error(key, data, other, parts).await,
+pub(super) async fn fail(
+    pipeline: Arc<MessagesPipeline>,
+    key: MessagesKey,
+    failure: MessagesFailure,
+    parts: Parts,
+) -> ProducedResponse {
+    let MessagesFailure { kind, data } = failure;
+    match kind {
+        FailureKind::Blocked(block) => blocked(pipeline, key, data, block).await,
+        FailureKind::Context(context) => context_error(pipeline, key, data, context, parts).await,
+        other @ (FailureKind::Proxy(_) | FailureKind::Http { .. } | FailureKind::Ordinary(_)) => {
+            generic_error(pipeline, key, data, other, parts).await
         }
     }
+}
 
-    async fn blocked(
-        self: Arc<Self>,
-        key: MessagesKey,
-        data: JsonMap,
-        block: Box<ModifyResponseFailure>,
-    ) -> ProducedResponse {
-        let request_data = guardrail_map(&block.request_data);
-        let hooks = Arc::clone(&self.hooks);
-        if let Err(error) = hooks
+async fn blocked(
+    pipeline: Arc<MessagesPipeline>,
+    key: MessagesKey,
+    data: JsonMap,
+    block: Box<ModifyResponseFailure>,
+) -> ProducedResponse {
+    let request_data = guardrail_map(&block.request_data);
+    let hooks = Arc::clone(&pipeline.hooks);
+    if let Err(error) = hooks
+        .post_call_failure_hook(
+            &key,
+            &request_data,
+            FailureException::ModifyResponse(&block),
+        )
+        .await
+    {
+        tracing::error!(%error, "the blocked response's failure hook failed");
+        return ProducedResponse::Plain(
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+        );
+    }
+    if data.get("stream") == Some(&JsonValue::Bool(true)) {
+        let source = blocked_source(blocked_message(&block));
+        let call = SharedCall {
+            source,
+            key,
+            request_data: guardrail_object(&block.request_data),
+            request: None,
+        };
+        let body = pipeline.generator.messages_stream(call, None);
+        return first_chunk_answer(body, HeaderMap::new(), None, false).await;
+    }
+    ProducedResponse::Plain((StatusCode::OK, AxumJson(blocked_message(&block))).into_response())
+}
+
+async fn context_error(
+    pipeline: Arc<MessagesPipeline>,
+    key: MessagesKey,
+    data: JsonMap,
+    context: Context,
+    parts: Parts,
+) -> ProducedResponse {
+    let hooks = Arc::clone(&pipeline.hooks);
+    if context.status >= 500
+        && hooks
             .post_call_failure_hook(
                 &key,
-                &request_data,
-                FailureException::ModifyResponse(&block),
+                &data,
+                FailureException::Other {
+                    message: &context.message,
+                },
             )
             .await
-        {
-            tracing::error!(%error, "the blocked response's failure hook failed");
-            return ProducedResponse::Plain(
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
-            );
-        }
-        if data.get("stream") == Some(&JsonValue::Bool(true)) {
-            let source = blocked_source(blocked_message(&block));
-            let call = SharedCall {
-                source,
-                key,
-                request_data: guardrail_object(&block.request_data),
-                request: None,
-            };
-            let body = self.generator.messages_stream(call, None);
-            return first_chunk_answer(body, HeaderMap::new(), None, false).await;
-        }
-        ProducedResponse::Plain((StatusCode::OK, AxumJson(blocked_message(&block))).into_response())
+            .is_err()
+    {
+        return ProducedResponse::Plain(
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+        );
     }
+    let request_id = parts
+        .headers
+        .get(REQUEST_ID_HEADER)
+        .and_then(|value| value.to_str().ok());
+    ProducedResponse::Plain(context_answer(
+        context.status,
+        &context.message,
+        request_id,
+        &pipeline.settings,
+    ))
+}
 
-    async fn context_error(
-        self: Arc<Self>,
-        key: MessagesKey,
-        data: JsonMap,
-        context: Context,
-        parts: Parts,
-    ) -> ProducedResponse {
-        let hooks = Arc::clone(&self.hooks);
-        if context.status >= 500
-            && hooks
-                .post_call_failure_hook(
-                    &key,
-                    &data,
-                    FailureException::Other {
-                        message: &context.message,
-                    },
-                )
-                .await
-                .is_err()
-        {
-            return ProducedResponse::Plain(
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
-            );
-        }
-        let request_id = parts
-            .headers
-            .get(REQUEST_ID_HEADER)
-            .and_then(|value| value.to_str().ok());
-        ProducedResponse::Plain(context_answer(
-            context.status,
-            &context.message,
-            request_id,
-            &self.settings,
-        ))
+pub(crate) async fn generic_error(
+    pipeline: Arc<MessagesPipeline>,
+    key: MessagesKey,
+    data: JsonMap,
+    kind: FailureKind,
+    parts: Parts,
+) -> ProducedResponse {
+    let hooks = Arc::clone(&pipeline.hooks);
+    if let Err(error) = hooks
+        .post_call_failure_hook(&key, &data, failure_exception(&kind))
+        .await
+    {
+        tracing::error!(%error, "the failure hook failed while reporting an error");
+        return ProducedResponse::Plain(
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+        );
     }
+    render_error(&pipeline, key, &data, kind, &parts)
+}
 
-    pub(crate) async fn generic_error(
-        self: Arc<Self>,
-        key: MessagesKey,
-        data: JsonMap,
-        kind: FailureKind,
-        parts: Parts,
-    ) -> ProducedResponse {
-        let hooks = Arc::clone(&self.hooks);
-        if let Err(error) = hooks
-            .post_call_failure_hook(&key, &data, failure_exception(&kind))
-            .await
-        {
-            tracing::error!(%error, "the failure hook failed while reporting an error");
-            return ProducedResponse::Plain(
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
-            );
-        }
-        let call_id = data
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let (text, disconnected) = failure_text(&kind);
-        self.settings
-            .diagnostics
-            .log_exception(call_id.as_deref(), &text, disconnected);
-        let Some((exception, class_name)) = converted(
-            kind,
-            key.headers.clone(),
-            call_id.as_deref(),
-            &data,
-            &self.settings,
-        ) else {
-            return ProducedResponse::Plain(
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
-            );
-        };
-        let request_id = parts
-            .headers
-            .get(REQUEST_ID_HEADER)
-            .and_then(|value| value.to_str().ok());
-        ProducedResponse::Plain(json_answer(
-            &exception,
-            class_name,
-            request_id,
-            &self.settings,
-        ))
-    }
+fn render_error(
+    pipeline: &MessagesPipeline,
+    key: MessagesKey,
+    data: &JsonMap,
+    kind: FailureKind,
+    parts: &Parts,
+) -> ProducedResponse {
+    let call_id = data
+        .get("litellm_call_id")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
+    let (text, disconnected) = failure_text(&kind);
+    pipeline
+        .settings
+        .diagnostics
+        .log_exception(call_id.as_deref(), &text, disconnected);
+    let Some((exception, class_name)) = converted(
+        kind,
+        key.headers,
+        call_id.as_deref(),
+        data,
+        &pipeline.settings,
+    ) else {
+        return ProducedResponse::Plain(
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+        );
+    };
+    let request_id = parts
+        .headers
+        .get(REQUEST_ID_HEADER)
+        .and_then(|value| value.to_str().ok());
+    ProducedResponse::Plain(json_answer(
+        &exception,
+        class_name,
+        request_id,
+        &pipeline.settings,
+    ))
 }
 
 fn blocked_source(message: JsonObject) -> SharedSource {
