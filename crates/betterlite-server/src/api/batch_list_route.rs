@@ -1,3 +1,5 @@
+mod credentials;
+mod managed;
 mod request;
 mod response;
 mod transport;
@@ -10,7 +12,9 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::auth_request_models::RequestedModels;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
@@ -20,9 +24,7 @@ use betterlite_core::api::batch_list_route::{
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_model_patterns::{
-    ModelPatternRule, ModelPatternStageInput, rejection_response, run_stage,
-};
+use crate::auth::auth_model_patterns::ModelPatternRule;
 use crate::state::ServerState;
 
 pub const BATCHES_PATH: &str = "/batches";
@@ -31,6 +33,7 @@ pub const PROVIDER_BATCHES_PATH: &str = "/{provider}/v1/batches";
 
 pub(crate) struct BatchListRouteState {
     server: Arc<ServerState>,
+    managed_store: Option<Arc<betterlite_db::postgres_store::session::PostgresStore>>,
     limits: ApiLimits,
     provider_settings: ResourceSdkSettings,
     xai_settings: XaiSettings,
@@ -40,6 +43,10 @@ impl BatchListRouteState {
     pub(crate) fn new(server: &Arc<ServerState>) -> Self {
         Self {
             server: Arc::clone(server),
+            managed_store: server
+                .managed_batch_store
+                .get_or_init(|| crate::app::spend::cli_writer_store(server))
+                .clone(),
             limits: ApiLimits::default(),
             provider_settings: ResourceSdkSettings::from(
                 server.config.sections.batch_provider_list.clone(),
@@ -79,6 +86,7 @@ pub(crate) async fn list(
         .unwrap_or_else(|| Arc::new(ModelPatternRule::default()));
     let max_recurse_depth =
         crate::auth::auth_model_patterns::max_recurse_depth_for_request(&request);
+    let principal = caller.as_ref().map(|context| context.principal.clone());
     let body = match request::request_body(&state, request).await {
         Ok(body) => body,
         Err(response) => return response,
@@ -92,56 +100,72 @@ pub(crate) async fn list(
         },
         provider: path_provider,
     };
+    match managed::list(&state, &input, principal.as_ref()).await {
+        Ok(Some(page)) => return Json(page).into_response(),
+        Ok(None) => {}
+        Err(error) => return managed::failure_response(error),
+    }
     match plan(&input) {
         Err(error) => response::typed_input_failure(&error),
         Ok(BatchListPlan::Model { model }) => {
-            if let Some(failure) = authorize_model(
-                caller.clone(),
-                Arc::clone(&model_rule),
-                max_recurse_depth,
+            list_model(
+                &state,
+                &input,
                 &model,
-            ) {
-                return failure;
-            }
-            list_model(&state, &input, &model).await
+                principal.as_ref(),
+                model_rule,
+                max_recurse_depth,
+            )
+            .await
         }
         Ok(BatchListPlan::Target { model, .. }) => {
-            if let Some(failure) = authorize_model(caller, model_rule, max_recurse_depth, &model) {
-                return failure;
-            }
-            list_target(&state, &input, &model).await
+            list_target(
+                &state,
+                &input,
+                &model,
+                principal.as_ref(),
+                model_rule,
+                max_recurse_depth,
+            )
+            .await
         }
         Ok(BatchListPlan::Provider { provider }) => {
-            list_provider_page(&state, &input, &provider).await
+            list_provider_page(&state, &input, &provider, principal.as_ref()).await
         }
     }
-}
-
-fn authorize_model(
-    caller: Option<AuthContext>,
-    rule: Arc<ModelPatternRule>,
-    max_recurse_depth: i64,
-    model: &str,
-) -> Option<Response> {
-    let context = caller?;
-    let stage = ModelPatternStageInput {
-        context,
-        requested: RequestedModels::One(model.to_owned()),
-        rule,
-        max_recurse_depth,
-    };
-    run_stage(&stage)
-        .err()
-        .map(|rejection| rejection_response(&rejection))
 }
 
 async fn list_target(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
     model: &str,
+    principal: Option<&Principal>,
+    rule: Arc<ModelPatternRule>,
+    max_recurse_depth: i64,
 ) -> Response {
     if state.server.executor.deployments.is_empty() {
         return response::no_router_failure();
+    }
+    let Some(principal) = principal else {
+        return response::no_router_failure();
+    };
+    let catalog = credentials::RouteCatalog {
+        server: &state.server,
+    };
+    let grants = credentials::RouteModelGrant {
+        rule,
+        max_recurse_depth,
+    };
+    if let Err(error) = betterlite_core::api::file_credentials::routing::authorized_credentials(
+        Some(&catalog),
+        &grants,
+        model,
+        principal,
+        "batch listing",
+    )
+    .await
+    {
+        return credentials::failure_response(error, model);
     }
     let deployments: Vec<_> = state
         .server
@@ -188,33 +212,43 @@ async fn list_model(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
     model: &str,
+    principal: Option<&Principal>,
+    rule: Arc<ModelPatternRule>,
+    max_recurse_depth: i64,
 ) -> Response {
     if state.server.executor.deployments.is_empty() {
         return response::no_router_failure();
     }
-    let Some(deployment) = state
-        .server
-        .executor
-        .deployments
-        .iter()
-        .find(|deployment| deployment.model_group == model)
-    else {
-        return response::model_failure(model, response::ModelFailure::NotFound);
+    let Some(principal) = principal else {
+        return response::no_router_failure();
     };
-    let provider = match &deployment.provider {
-        betterlite_openai::chat::deployment::Provider::OpenAi { .. } => "openai",
-        betterlite_openai::chat::deployment::Provider::Unsupported {
-            model: provider_model,
-        } => {
-            return response::model_failure(provider_model, response::ModelFailure::Unsupported);
-        }
+    let catalog = credentials::RouteCatalog {
+        server: &state.server,
     };
+    let grants = credentials::RouteModelGrant {
+        rule,
+        max_recurse_depth,
+    };
+    let credentials = match betterlite_core::api::file_credentials::routing::authorized_credentials(
+        Some(&catalog),
+        &grants,
+        model,
+        principal,
+        "batch listing",
+    )
+    .await
+    {
+        Ok(credentials) => credentials,
+        Err(error) => return credentials::failure_response(error, model),
+    };
+    let provider = credentials::text_field(&credentials, "custom_llm_provider")
+        .unwrap_or_else(|| String::from("openai"));
     let provider_input = transport::provider_input(
-        provider,
+        &provider,
         input,
-        Some(deployment.api_base.clone()),
-        deployment.api_key.clone(),
-        deployment.organization.clone(),
+        credentials::text_field(&credentials, "api_base"),
+        credentials::text_field(&credentials, "api_key").map(secrecy::SecretString::from),
+        credentials::text_field(&credentials, "organization"),
     );
     match transport::list(
         &state.server.shared.client,
@@ -233,11 +267,44 @@ async fn list_provider_page(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
     provider: &str,
+    principal: Option<&Principal>,
 ) -> Response {
     if state.server.executor.deployments.is_empty() {
         return response::no_router_failure();
     }
-    let provider_input = transport::provider_input(provider, input, None, None, None);
+    let mut data = input.data.clone();
+    if let Some(principal) = principal {
+        let catalog = credentials::RouteCatalog {
+            server: &state.server,
+        };
+        let expansion = ExpansionContext {
+            providers: &credentials::NoProviders,
+            credentials: &CredentialSnapshot::default(),
+            deployments: None,
+        };
+        if let Err(error) = betterlite_core::api::file_credentials::team::apply_team_credentials(
+            &mut data,
+            Some(&catalog),
+            principal,
+            provider,
+            &expansion,
+        ) {
+            return response::proxy_failure(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_server_error",
+                None,
+                "500",
+                &error.to_string(),
+            );
+        }
+    }
+    let provider_input = transport::provider_input(
+        provider,
+        input,
+        credentials::text_field(&data, "api_base"),
+        credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
+        credentials::text_field(&data, "organization"),
+    );
     match transport::list(
         &state.server.shared.client,
         &state.provider_settings,

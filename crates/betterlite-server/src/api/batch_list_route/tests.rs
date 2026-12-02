@@ -12,24 +12,82 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::IntoResponse as _;
 use axum::routing::any;
-use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_identity::records::{
+    CredentialRef, NetworkContext, Principal, SourceKey, TeamIdentity, UserIdentity,
+};
+use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, TeamRole};
 use betterlite_auth::auth_model_patterns::grant::ModelGrantPattern;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_core::api::batch_list_route::BatchListQuery;
 use betterlite_core::api::batch_list_route::BatchListRouteError;
+use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
+use betterlite_core::api::batch_list_route::{BatchListHeaders, BatchListQuery};
+use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
 use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::ModelAccessObject;
 use betterlite_models::decisions::Json as ProjectedJson;
 use betterlite_openai::batches::records::BatchObject;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
+use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use crate::routes;
 use crate::routes::tests::state_for;
 
 const PAGE: &str = r#"{"object":"list","data":[{"id":"batch_abc","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000000,"output_file_id":"file_out","error_file_id":""}],"first_id":"batch_abc","last_id":"batch_abc","has_more":false}"#;
+const MANAGED_BATCH_SCHEMA: &str = r#"
+CREATE TABLE "LiteLLM_ManagedObjectTable" (
+    id TEXT PRIMARY KEY,
+    unified_object_id TEXT NOT NULL,
+    model_object_id TEXT NOT NULL,
+    file_object JSONB NOT NULL,
+    file_purpose TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    created_by TEXT,
+    updated_at TIMESTAMP NOT NULL,
+    team_id TEXT,
+    api_key TEXT
+);
+"#;
+
+#[derive(Parser)]
+struct PostgresEnvironment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+async fn managed_batch_database() -> (PostgresFixture, Pool) {
+    let url = PostgresEnvironment::parse_from(["batch-list-route-tests"])
+        .url
+        .map(SecretString::from);
+    let fixture = PostgresFixture::provision_with_statements(
+        url.as_ref(),
+        vec![MANAGED_BATCH_SCHEMA.to_owned()],
+    )
+    .resolve()
+    .await
+    .expect("the managed batch database provisions");
+    let manager = Manager::new(
+        fixture
+            .options
+            .url
+            .expose_secret()
+            .parse()
+            .expect("the fixture URL parses"),
+        NoTls,
+    );
+    let pool = Pool::builder(manager)
+        .max_size(1)
+        .build()
+        .expect("the managed batch pool builds");
+    (fixture, pool)
+}
 
 #[derive(serde::Deserialize)]
 struct PageResponse {
@@ -92,8 +150,62 @@ async fn batch_list_provider_page() {
         "general_settings:\n  master_key: batch-list-test-key\nmodel_list:\n  - model_name: list-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: sk-batch-list\n"
     ))
     .expect("the provider config loads");
+    let server_state = state_for(&config);
+    let catalog = super::credentials::RouteCatalog {
+        server: &server_state,
+    };
+    assert_eq!(
+        betterlite_core::api::file_credentials::catalog::CredentialCatalog::model_names(
+            &catalog, None
+        )
+        .expect("the model catalog reads"),
+        vec![String::from("list-model")]
+    );
+    assert_eq!(
+        betterlite_core::api::file_credentials::catalog::CredentialCatalog::model_access_groups(
+            &catalog
+        )
+        .expect("the model access groups read"),
+        indexmap::IndexMap::<String, Vec<String>>::new()
+    );
+    let deployment_rows =
+        betterlite_core::api::file_credentials::catalog::CredentialCatalog::deployments(&catalog)
+            .expect("the deployment rows read");
+    assert_eq!(deployment_rows.len(), 1);
+    assert!(
+        deployment_rows
+            .first()
+            .and_then(|row| row.info_text("id"))
+            .is_some()
+    );
+    assert_eq!(
+        betterlite_core::api::file_credentials::catalog::CredentialCatalog::resolved_model_info(
+            &catalog,
+            "list-model"
+        )
+        .expect("resolved model info reads"),
+        None
+    );
+    assert_eq!(
+        betterlite_core::api::model_credentials::CredentialSource::credentials_with_provider(
+            &catalog,
+            "list-model",
+            None
+        )
+        .expect("model credentials resolve")
+        .and_then(|values| super::credentials::text_field(&values, "api_key")),
+        Some(String::from("sk-batch-list"))
+    );
+    assert_eq!(
+        betterlite_auth::auth_model_lists::providers::ProviderModels::valid_models(
+            &super::credentials::NoProviders,
+            None,
+            None
+        ),
+        None
+    );
     let response = routes::router(
-        state_for(&config),
+        server_state,
         Arc::new(AtomicBool::new(false)),
         Router::new(),
         Router::new(),
@@ -122,6 +234,210 @@ async fn batch_list_provider_page() {
     assert!(query.contains("limit=7"));
     assert_eq!(authorization, "Bearer sk-batch-list");
     server.abort();
+}
+
+#[tokio::test]
+async fn batch_list_provider_fallback_uses_the_configured_credential_catalog() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the upstream listener binds");
+    let address = listener.local_addr().expect("the listener has an address");
+    let captured = Arc::new(Mutex::new(None));
+    let upstream_capture = Arc::clone(&captured);
+    let upstream = Router::new().route(
+        "/v1/batches",
+        any(move |request: Request<Body>| {
+            let captured = Arc::clone(&upstream_capture);
+            async move {
+                *captured.lock().expect("the capture lock is available") = request
+                    .headers()
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                (StatusCode::OK, [(CONTENT_TYPE, "application/json")], PAGE).into_response()
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await });
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  master_key: batch-list-test-key\nmodel_list:\n  - model_name: list-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: sk-batch-list\n"
+    ))
+    .expect("the provider config loads");
+    let response = routes::router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    )
+    .oneshot(
+        Request::get("/v1/batches?provider=openai")
+            .header("authorization", "Bearer batch-list-test-key")
+            .body(Body::empty())
+            .expect("the request builds"),
+    )
+    .await
+    .expect("the route answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        *captured.lock().expect("the capture lock is available"),
+        Some(String::from("Bearer sk-batch-list"))
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn managed_batch_list_scopes_visibility_and_encodes_ids() {
+    let (_fixture, pool) = managed_batch_database().await;
+    let client = pool.get().await.expect("the database client is available");
+    client
+        .batch_execute(
+            r#"
+            INSERT INTO "LiteLLM_ManagedObjectTable"
+                (id, unified_object_id, model_object_id, file_object, file_purpose,
+                 created_at, created_by, updated_at, team_id, api_key)
+            VALUES
+                ('own', 'model_id:model-a;llm_batch_id:batch-own', 'batch-own',
+                 '{"id":"batch-own","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file-own","completion_window":"24h","created_at":1700000000}',
+                 'batch', '2026-01-01 00:00:01', 'user-1', '2026-01-01 00:00:01', NULL, NULL),
+                ('team', 'model_id:model-a;llm_batch_id:batch-team', 'batch-team',
+                 '{"id":"batch-team","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file-team","completion_window":"24h","created_at":1700000001}',
+                 'batch', '2026-01-01 00:00:02', NULL, '2026-01-01 00:00:02', 'team-1', NULL),
+                ('key', 'model_id:model-a;llm_batch_id:batch-key', 'batch-key',
+                 '{"id":"batch-key","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file-key","completion_window":"24h","created_at":1700000002}',
+                 'batch', '2026-01-01 00:00:03', NULL, '2026-01-01 00:00:03', NULL, 'key-1'),
+                ('other', 'model_id:model-a;llm_batch_id:batch-other', 'batch-other',
+                 '{"id":"batch-other","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file-other","completion_window":"24h","created_at":1700000003}',
+                 'batch', '2026-01-01 00:00:04', 'user-2', '2026-01-01 00:00:04', 'team-2', 'key-2');
+            "#,
+        )
+        .await
+        .expect("the managed batch rows insert");
+    drop(client);
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: batch-list-test-key\n")
+    .expect("the test config loads");
+    let server = state_for(&config);
+    match server
+        .managed_batch_store
+        .set(Some(Arc::new(PostgresStore { pool: Some(pool) })))
+    {
+        Ok(()) => {}
+        Err(_store) => panic!("the managed batch store was not initialized"),
+    }
+    let state = super::BatchListRouteState::new(&server);
+    let principal = Principal {
+        principal_type: PrincipalType::Human,
+        subject: String::from("user-1"),
+        issuer: None,
+        audience: Vec::new(),
+        user: Some(UserIdentity {
+            id: String::from("user-1"),
+            external_id: None,
+            user_name: None,
+            email: None,
+            display_name: None,
+        }),
+        organization: None,
+        teams: vec![TeamIdentity {
+            id: String::from("team-1"),
+            name: None,
+            role: TeamRole::Member,
+        }],
+        project: None,
+        end_user: None,
+        roles: Vec::new(),
+        scopes: Vec::new(),
+        auth_method: AuthMethod::ApiKey,
+        credential_ref: CredentialRef {
+            key_id: None,
+            token_id: Some(String::from("key-1")),
+        },
+        network: NetworkContext::default(),
+        source_key: SourceKey::default(),
+    };
+    let input = BatchListRouteInput {
+        data: Default::default(),
+        query: BatchListQuery {
+            model: None,
+            target_model_names: Some(String::from("model-a,model-b")),
+            provider: None,
+            custom_llm_provider: None,
+            after: None,
+            limit: Some(3),
+        },
+        headers: BatchListHeaders::default(),
+        provider: None,
+    };
+    let Some(page) = super::managed::list(&state, &input, Some(&principal))
+        .await
+        .expect("the managed batches load")
+    else {
+        panic!("the configured managed repository returns a page");
+    };
+    assert_eq!(page.data.len(), 3);
+    assert_eq!(page.has_more, Some(false));
+    assert_eq!(
+        page.data
+            .iter()
+            .map(|batch| get_original_file_id(&batch.id))
+            .collect::<Vec<_>>(),
+        vec![
+            String::from("batch-key"),
+            String::from("batch-team"),
+            String::from("batch-own")
+        ]
+    );
+    let mut anonymous = principal.clone();
+    anonymous.user = None;
+    anonymous.teams.clear();
+    anonymous.credential_ref = CredentialRef::default();
+    assert!(
+        super::managed::list(&state, &input, Some(&anonymous))
+            .await
+            .expect("an anonymous principal does not query managed batches")
+            .is_none()
+    );
+    let mut paged_input = input;
+    paged_input.query.limit = Some(2);
+    let Some(first_page) = super::managed::list(&state, &paged_input, Some(&principal))
+        .await
+        .expect("the managed first page loads")
+    else {
+        panic!("the configured managed repository returns the first page");
+    };
+    assert_eq!(first_page.data.len(), 2);
+    assert_eq!(first_page.has_more, Some(true));
+    paged_input.query.after = Some(String::from("batch-team"));
+    let Some(after_page) = super::managed::list(&state, &paged_input, Some(&principal))
+        .await
+        .expect("the managed page after the cursor loads")
+    else {
+        panic!("the configured managed repository returns the page after the cursor");
+    };
+    assert_eq!(after_page.data.len(), 1);
+    assert_eq!(get_original_file_id(&after_page.data[0].id), "batch-own");
+    let unavailable_server = state_for(&config);
+    match unavailable_server
+        .managed_batch_store
+        .set(Some(Arc::new(PostgresStore { pool: None })))
+    {
+        Ok(()) => {}
+        Err(_store) => panic!("the managed batch store was not initialized"),
+    }
+    let unavailable_state = super::BatchListRouteState::new(&unavailable_server);
+    let error = super::managed::list(&unavailable_state, &paged_input, Some(&principal))
+        .await
+        .expect_err("a configured database without a pool fails");
+    let (status, body) = response_json(super::managed::failure_response(error)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"]["type"], "internal_server_error");
+    assert_eq!(body["error"]["param"], serde_json::Value::Null);
+    assert_eq!(body["error"]["code"], "500");
 }
 
 #[tokio::test]
@@ -193,10 +509,11 @@ fn batch_list_query_projection_reads_model_and_pagination() {
         query,
         BatchListQuery {
             model: Some(String::from("list-model")),
+            target_model_names: None,
             provider: Some(String::from("azure")),
+            custom_llm_provider: None,
             after: Some(String::from("batch_1")),
             limit: Some(7),
-            ..BatchListQuery::default()
         }
     );
 }
@@ -376,11 +693,29 @@ async fn batch_list_model_grant_denial_is_forbidden() {
         provider: None,
         global_model_aliases: BTreeMap::new(),
     };
-    let Some(response) =
-        super::authorize_model(Some(caller), Arc::new(rule), 100, "forbidden-model")
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: batch-list-test-key\n")
+    .expect("the test config loads");
+    let server = state_for(&config);
+    let catalog = super::credentials::RouteCatalog { server: &server };
+    let grants = super::credentials::RouteModelGrant {
+        rule: Arc::new(rule),
+        max_recurse_depth: 100,
+    };
+    let Err(error) = betterlite_core::api::file_credentials::routing::authorized_credentials(
+        Some(&catalog),
+        &grants,
+        "forbidden-model",
+        &caller.principal,
+        "batch listing",
+    )
+    .await
     else {
         panic!("a model outside the key grant is denied");
     };
+    let response = super::credentials::failure_response(error, "forbidden-model");
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 

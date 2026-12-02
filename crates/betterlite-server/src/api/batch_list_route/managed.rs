@@ -1,0 +1,150 @@
+use std::convert::TryFrom as _;
+
+use axum::http::StatusCode;
+use axum::response::Response;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_core::api::batch_list_route::BatchListRouteInput;
+use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
+use betterlite_core::api::file_routing_ids::batch::encode_batch_response_ids;
+use betterlite_core::api::file_routing_ids::legacy::unified_batch_model_id;
+use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
+use betterlite_db::auxiliary_repository::decoder::decode_managed_batch_record;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::proxy_exception::body::ProxyErrorBody;
+use betterlite_openai::batches::records::BatchObject;
+use betterlite_openai::xai_batches::transformation::BatchListObject;
+use thiserror::Error;
+
+use super::BatchListRouteState;
+
+const DEFAULT_PAGE_LIMIT: usize = 20;
+
+const USER_BATCHES_SQL: &str = "SELECT unified_object_id, model_object_id, file_object::text \
+     FROM \"LiteLLM_ManagedObjectTable\" \
+     WHERE file_purpose = 'batch' \
+       AND (($1::text IS NOT NULL AND created_by = $1) \
+         OR ($2::text IS NOT NULL AND api_key = $2) \
+         OR team_id = ANY($3::text[])) \
+     ORDER BY created_at DESC";
+
+#[derive(Debug, Error)]
+pub(super) enum ManagedListError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error("the managed batch row is not readable: {0}")]
+    Row(#[source] tokio_postgres::Error),
+    #[error(transparent)]
+    Decode(#[from] betterlite_db::auxiliary_repository::decoder::ManagedBatchRecordError),
+}
+
+pub(super) async fn list(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    principal: Option<&Principal>,
+) -> Result<Option<BatchListRouteResult>, ManagedListError> {
+    let Some(store) = state.managed_store.as_deref() else {
+        return Ok(None);
+    };
+    let Some(principal) = principal else {
+        return Ok(None);
+    };
+    let user_id = principal.user.as_ref().map(|user| user.id.as_str());
+    let api_key = principal.credential_ref.token_id.as_deref();
+    let team_ids: Vec<String> = principal.teams.iter().map(|team| team.id.clone()).collect();
+    if user_id.is_none() && api_key.is_none() && team_ids.is_empty() {
+        return Ok(None);
+    }
+    let mut batches = read_batches(store, user_id, api_key, &team_ids).await?;
+    let target_model = input
+        .query
+        .target_model_names
+        .as_deref()
+        .or_else(|| {
+            input
+                .data
+                .get("target_model_names")
+                .and_then(|value| value.as_str())
+        })
+        .map(|names| names.split(',').next().unwrap_or_default());
+    if let Some(target) = target_model {
+        batches.retain(|(model, _batch)| model.as_deref() == Some(target));
+    }
+    let after = input.query.after.as_deref().map(get_original_file_id);
+    if let Some(after) = after.as_deref() {
+        if let Some(position) = batches.iter().position(|(_model, batch)| batch.id == after) {
+            batches.drain(..=position);
+        }
+    }
+    let page_limit = input
+        .query
+        .limit
+        .and_then(|limit| usize::try_from(limit).ok())
+        .unwrap_or(DEFAULT_PAGE_LIMIT);
+    let has_more = batches.len() > page_limit;
+    batches.truncate(page_limit);
+    let mut data = Vec::with_capacity(batches.len());
+    for (model, mut batch) in batches {
+        if let Some(model) = model.as_deref() {
+            encode_batch_response_ids(&mut batch, model);
+        }
+        data.push(batch);
+    }
+    let first_id = data.first().map(|batch| batch.id.clone());
+    let last_id = data.last().map(|batch| batch.id.clone());
+    Ok(Some(BatchListRouteResult {
+        data,
+        object: Some(BatchListObject::List),
+        first_id: Some(first_id),
+        last_id: Some(last_id),
+        has_more: Some(has_more),
+        next_page_token: Some(None),
+        extra: Default::default(),
+    }))
+}
+
+async fn read_batches(
+    store: &PostgresStore,
+    user_id: Option<&str>,
+    api_key: Option<&str>,
+    team_ids: &[String],
+) -> Result<Vec<(Option<String>, BatchObject)>, ManagedListError> {
+    let client = store.session().await?;
+    let rows = client
+        .query(USER_BATCHES_SQL, &[&user_id, &api_key, &team_ids])
+        .await
+        .map_err(|source| ManagedListError::Row { source })?;
+    let mut batches = Vec::with_capacity(rows.len());
+    for row in rows {
+        let unified_id: String = row
+            .try_get(0)
+            .map_err(|source| ManagedListError::Row { source })?;
+        let model_object_id: String = row
+            .try_get(1)
+            .map_err(|source| ManagedListError::Row { source })?;
+        let file_object: String = row
+            .try_get(2)
+            .map_err(|source| ManagedListError::Row { source })?;
+        let Some(mut batch) = decode_managed_batch_record::<BatchObject>(file_object.as_bytes())?
+        else {
+            continue;
+        };
+        if batch.id.is_empty() {
+            batch.id = model_object_id;
+        }
+        let model = unified_batch_model_id(&unified_id);
+        batches.push((model, batch));
+    }
+    Ok(batches)
+}
+
+pub(super) fn failure_response(error: ManagedListError) -> Response {
+    let body = ProxyErrorBody {
+        message: error.to_string(),
+        error_type: String::from("internal_server_error"),
+        param: None,
+        code: String::from("500"),
+        provider_specific_fields: Default::default(),
+    };
+    super::response::proxy_error_response(StatusCode::INTERNAL_SERVER_ERROR, body)
+}
