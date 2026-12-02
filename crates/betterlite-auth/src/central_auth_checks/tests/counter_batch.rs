@@ -15,7 +15,8 @@ use crate::test_support::{RecordingGate, dead_redis};
 #[tokio::test]
 async fn counter_batch_trait_forwards_to_the_request_batch() {
     let gate = Arc::new(RecordingGate::default());
-    let recording: Arc<dyn BreakerGate> = Arc::clone(&gate);
+    let concrete: Arc<RecordingGate> = Arc::clone(&gate);
+    let recording: Arc<dyn BreakerGate> = concrete;
     let cache = Arc::new(dead_redis(recording).await);
     let scope = SpendCounterScope::default();
     let _guard = scope.enter(Some(&cache), &BTreeSet::new());
