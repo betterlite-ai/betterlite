@@ -1,0 +1,36 @@
+name: hosted-perplexity-chat-citations
+config: |
+  model_list:
+    - model_name: pplx
+      litellm_params:
+        model: perplexity/sonar
+        api_base: "{{upstream}}"
+        api_key: oracle-pplx-key
+  router_settings: {num_retries: 0}
+env: {OPENAI_API_KEY: oracle-openai-key, OPENAI_ORGANIZATION: oracle-org, OPENAI_API_BASE: https://openai.invalid/v1}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-pplx}
+  body:
+    model: pplx
+    messages: [{role: user, content: Search the web.}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: pplx-reply
+      object: chat.completion
+      created: 1700000000
+      model: sonar
+      choices: [{index: 0, message: {role: assistant, content: "Answer [1]."}, finish_reason: stop}]
+      citations: [https://example.com/source]
+      search_results: [{title: Source, url: https://example.com/source}]
+      usage: {prompt_tokens: 4, completion_tokens: 3, total_tokens: 7, citation_tokens: 1, num_search_queries: 1, search_context_size: low}
+compare:
+  headers: [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-api-base]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: LiteLLM and betterlite mint response ids independently.}
+    - {pointer: /created, why: LiteLLM and betterlite timestamp responses independently.}
