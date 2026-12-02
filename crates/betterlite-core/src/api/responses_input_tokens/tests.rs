@@ -2,6 +2,7 @@
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use rstest::rstest;
 use serde_json::{from_str, to_value};
 
 use super::{InputTokensCall, InputTokensError, project};
@@ -36,45 +37,36 @@ fn missing_model_wins_over_missing_input() {
     assert_eq!(error, InputTokensError::MissingModel);
 }
 
-#[test]
-fn a_model_that_is_not_a_nonempty_string_is_missing() {
-    for text in [
-        r#"{"input":"hi"}"#,
-        r#"{"model":null,"input":"hi"}"#,
-        r#"{"model":42,"input":"hi"}"#,
-        r#"{"model":"","input":"hi"}"#,
-    ] {
-        assert_eq!(
-            project_text(text).unwrap_err(),
-            InputTokensError::MissingModel
-        );
-    }
+#[rstest]
+#[case::absent(r#"{"input":"hi"}"#)]
+#[case::null(r#"{"model":null,"input":"hi"}"#)]
+#[case::numeric(r#"{"model":42,"input":"hi"}"#)]
+#[case::empty(r#"{"model":"","input":"hi"}"#)]
+fn a_model_that_is_not_a_nonempty_string_is_missing(#[case] text: &'static str) {
+    assert_eq!(
+        project_text(text).unwrap_err(),
+        InputTokensError::MissingModel
+    );
 }
 
-#[test]
-fn input_absent_or_null_is_missing() {
-    for text in [
-        r#"{"model":"gpt-4o"}"#,
-        r#"{"model":"gpt-4o","input":null}"#,
-    ] {
-        assert_eq!(
-            project_text(text).unwrap_err(),
-            InputTokensError::MissingInput
-        );
-    }
+#[rstest]
+#[case::absent(r#"{"model":"gpt-4o"}"#)]
+#[case::null(r#"{"model":"gpt-4o","input":null}"#)]
+fn input_absent_or_null_is_missing(#[case] text: &'static str) {
+    assert_eq!(
+        project_text(text).unwrap_err(),
+        InputTokensError::MissingInput
+    );
 }
 
-#[test]
-fn empty_string_or_list_input_is_rejected() {
-    for text in [
-        r#"{"model":"gpt-4o","input":""}"#,
-        r#"{"model":"gpt-4o","input":[]}"#,
-    ] {
-        assert_eq!(
-            project_text(text).unwrap_err(),
-            InputTokensError::EmptyInput
-        );
-    }
+#[rstest]
+#[case::empty_string(r#"{"model":"gpt-4o","input":""}"#)]
+#[case::empty_list(r#"{"model":"gpt-4o","input":[]}"#)]
+fn empty_string_or_list_input_is_rejected(#[case] text: &'static str) {
+    assert_eq!(
+        project_text(text).unwrap_err(),
+        InputTokensError::EmptyInput
+    );
 }
 
 #[test]
@@ -104,13 +96,18 @@ fn instructions_precede_a_list_input_and_an_empty_one_adds_nothing() {
     );
 }
 
+#[rstest]
+#[case::number("42")]
+#[case::boolean("true")]
+#[case::object("{}")]
+fn a_scalar_or_object_input_contributes_no_messages(#[case] input: &'static str) {
+    let text = format!(r#"{{"model":"gpt-4o","input":{input}}}"#);
+    let call = project_text(&text).unwrap();
+    assert!(call.messages.is_empty());
+}
+
 #[test]
-fn a_scalar_or_object_input_contributes_no_messages() {
-    for input in ["42", "true", "{}"] {
-        let text = format!(r#"{{"model":"gpt-4o","input":{input}}}"#);
-        let call = project_text(&text).unwrap();
-        assert_eq!(call.messages, Vec::new());
-    }
+fn instructions_with_a_scalar_input_still_come_first() {
     assert_eq!(
         messages_of(r#"{"model":"gpt-4o","input":42,"instructions":"be brief"}"#),
         as_json(r#"[{"role":"system","content":"be brief"}]"#)
@@ -147,15 +144,12 @@ fn tools_go_through_absent_null_and_present() {
     assert_eq!(tools.tools.unwrap().len(), 1);
 }
 
-#[test]
-fn tools_that_are_not_a_list_of_objects_are_a_conversion_error() {
-    for text in [
-        r#"{"model":"gpt-4o","input":"hi","tools":"not-a-list"}"#,
-        r#"{"model":"gpt-4o","input":"hi","tools":[1]}"#,
-    ] {
-        let error = project_text(text).unwrap_err();
-        assert!(matches!(error, InputTokensError::Conversion { .. }));
-    }
+#[rstest]
+#[case::tools_not_a_list(r#"{"model":"gpt-4o","input":"hi","tools":"not-a-list"}"#)]
+#[case::tools_with_a_number(r#"{"model":"gpt-4o","input":"hi","tools":[1]}"#)]
+fn tools_that_are_not_a_list_of_objects_are_a_conversion_error(#[case] text: &'static str) {
+    let error = project_text(text).unwrap_err();
+    assert!(matches!(error, InputTokensError::Conversion { .. }));
 }
 
 #[test]

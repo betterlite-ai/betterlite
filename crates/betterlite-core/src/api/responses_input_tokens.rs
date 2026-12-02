@@ -78,9 +78,15 @@ pub fn project(
         instructions: instructions(body.get("instructions"))?,
     };
     let messages = input_messages(&request, false, limits, cache)
-        .map_err(|error| conversion(error.to_string()))?
+        .map_err(|error| InputTokensError::Conversion {
+            message: error.to_string(),
+        })?
         .into_iter()
-        .map(message_object)
+        .map(|message| {
+            from_value::<JsonObject>(message).map_err(|error| InputTokensError::Conversion {
+                message: error.to_string(),
+            })
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(InputTokensCall {
         model,
@@ -92,37 +98,33 @@ pub fn project(
 // LiteLLM forwards only a string or a list to the message builder; a bool, number or object contributes nothing
 fn count_input(input: &JsonValue) -> Result<Option<Json>, InputTokensError> {
     match input {
-        JsonValue::String(_) | JsonValue::Array(_) => from_value(input.clone())
-            .map(Some)
-            .map_err(|error| conversion(error.to_string())),
+        JsonValue::String(_) | JsonValue::Array(_) => {
+            from_value(input.clone())
+                .map(Some)
+                .map_err(|error| InputTokensError::Conversion {
+                    message: error.to_string(),
+                })
+        }
         JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_) => {
             Ok(None)
         }
     }
 }
 
-fn instructions(value: Option<&JsonValue>) -> Result<Option<String>, InputTokensError> {
-    match value {
+fn instructions(setting: Option<&JsonValue>) -> Result<Option<String>, InputTokensError> {
+    match setting {
         None | Some(JsonValue::Null) => Ok(None),
-        Some(value) => {
-            from_value(value.clone()).map_err(|error| conversion(format!("instructions: {error}")))
-        }
+        Some(value) => from_value(value.clone()).map_err(|error| InputTokensError::Conversion {
+            message: format!("instructions: {error}"),
+        }),
     }
 }
 
-fn tools(value: Option<&JsonValue>) -> Result<Option<Vec<JsonObject>>, InputTokensError> {
-    match value {
+fn tools(setting: Option<&JsonValue>) -> Result<Option<Vec<JsonObject>>, InputTokensError> {
+    match setting {
         None | Some(JsonValue::Null) => Ok(None),
-        Some(value) => {
-            from_value(value.clone()).map_err(|error| conversion(format!("tools: {error}")))
-        }
+        Some(value) => from_value(value.clone()).map_err(|error| InputTokensError::Conversion {
+            message: format!("tools: {error}"),
+        }),
     }
-}
-
-fn message_object(message: JsonValue) -> Result<JsonObject, InputTokensError> {
-    from_value(message).map_err(|error| conversion(error.to_string()))
-}
-
-fn conversion(message: String) -> InputTokensError {
-    InputTokensError::Conversion { message }
 }
