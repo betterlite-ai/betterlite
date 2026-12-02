@@ -221,8 +221,10 @@ fn entry_request(
     };
     Ok(MessagesEntryRequest {
         max_tokens,
-        messages: required(&mut fields, "messages")?,
-        model: required(&mut fields, "model")?,
+        messages: optional(&mut fields, "messages")?
+            .ok_or_else(|| field_error("messages", "is required"))?,
+        model: optional(&mut fields, "model")?
+            .ok_or_else(|| field_error("model", "is required"))?,
         metadata: optional(&mut fields, "metadata")?,
         stop_sequences: optional(&mut fields, "stop_sequences")?,
         stream: optional(&mut fields, "stream")?,
@@ -259,16 +261,6 @@ fn optional<T: DeserializeOwned>(
         Some(value) => typed(value, name).map(Some),
     }
 }
-fn required<T: DeserializeOwned>(
-    fields: &mut IndexMap<String, Json>,
-    name: &'static str,
-) -> Result<T, MessagesCallError> {
-    match optional(fields, name)? {
-        Some(value) => Ok(value),
-        None => Err(field_error(name, "is required")),
-    }
-}
-
 fn typed<T: DeserializeOwned>(value: Json, name: &'static str) -> Result<T, MessagesCallError> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
@@ -278,9 +270,10 @@ fn number<T: DeserializeOwned>(
     value: Option<Json>,
     name: &'static str,
 ) -> Result<Option<T>, MessagesCallError> {
-    value
-        .filter(|candidate| !matches!(candidate, Json::Null))
-        .map_or(Ok(None), |candidate| typed(candidate, name).map(Some))
+    let Some(candidate) = value.filter(|candidate| !matches!(candidate, Json::Null)) else {
+        return Ok(None);
+    };
+    typed(candidate, name).map(Some)
 }
 
 fn field_error(name: &'static str, what: &'static str) -> MessagesCallError {

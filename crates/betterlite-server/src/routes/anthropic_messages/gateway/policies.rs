@@ -132,28 +132,25 @@ struct BridgeFacts {
 }
 impl BridgeFacts {
     fn of(request: &SeamsBridgeRequest<'_>) -> Result<Self, ModelInfoError> {
-        let unknown = || ModelInfoError::Unknown {
+        let unknown = |_error| ModelInfoError::Unknown {
             model: request.model.to_owned(),
         };
-        let tools = request
-            .tools
-            .unwrap_or_default()
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<_, _>>()
-            .map_err(|_error| unknown())?;
-        let web_search = request
-            .web_search_options
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|_error| unknown())?;
-        let reasoning: Option<Object> = serde_json::to_value(request.reasoning_effort)
-            .and_then(serde_json::from_value)
-            .map_err(|_error| unknown())?;
         Ok(Self {
-            tools,
-            web_search,
-            reasoning,
+            tools: request
+                .tools
+                .unwrap_or_default()
+                .iter()
+                .map(serde_json::to_value)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(unknown)?,
+            web_search: request
+                .web_search_options
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(unknown)?,
+            reasoning: serde_json::to_value(request.reasoning_effort)
+                .and_then(serde_json::from_value)
+                .map_err(unknown)?,
         })
     }
 }
