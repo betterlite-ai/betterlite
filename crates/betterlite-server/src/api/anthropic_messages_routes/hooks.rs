@@ -1,0 +1,111 @@
+use async_trait::async_trait;
+use axum::http::HeaderMap;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+
+use super::key::MessagesKey;
+
+// The exception behind a failure, as post_call_failure_hook sees it
+pub(crate) enum FailureException<'a> {
+    ModifyResponse(&'a ModifyResponseFailure),
+    Proxy(&'a ProxyException),
+    Http { status: u16, detail: &'a JsonValue },
+    Other { message: &'a str },
+}
+
+// LiteLLM's ProxyLogging raises these through its hooks; the route maps each one to its answer
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum HookError {
+    #[error("{}", .0.message)]
+    ModifyResponse(Box<ModifyResponseFailure>),
+    #[error("{status}: {detail}")]
+    Http { status: u16, detail: JsonValue },
+    #[error("{message}")]
+    Other { message: String },
+}
+
+// The slice of LiteLLM's ProxyLogging this route calls; B8399 swaps its ProxyLogging in later
+#[async_trait]
+pub(crate) trait MessagesHooks: Send + Sync {
+    async fn during_call_hook(
+        &self,
+        key: &MessagesKey,
+        data: &JsonMap,
+        route_type: &str,
+    ) -> Result<(), HookError>;
+
+    fn update_request_status(&self, call_id: &str, status: &str);
+
+    async fn post_call_success_hook(
+        &self,
+        key: &MessagesKey,
+        data: &JsonMap,
+        route_type: &str,
+        body: JsonMap,
+    ) -> Result<JsonMap, HookError>;
+
+    // ast-grep-ignore: no-long-names - LiteLLM's hook name
+    async fn post_call_response_headers_hook(
+        &self,
+        key: &MessagesKey,
+        route_type: &str,
+        body: Option<&JsonMap>,
+        request_headers: &HeaderMap,
+    ) -> Result<Option<HeaderMap>, HookError>;
+
+    async fn post_call_failure_hook(
+        &self,
+        key: &MessagesKey,
+        data: &JsonMap,
+        exception: FailureException<'_>,
+    ) -> Result<(), HookError>;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PassThroughHooks;
+
+#[async_trait]
+impl MessagesHooks for PassThroughHooks {
+    async fn during_call_hook(
+        &self,
+        _key: &MessagesKey,
+        _data: &JsonMap,
+        _route_type: &str,
+    ) -> Result<(), HookError> {
+        Ok(())
+    }
+
+    fn update_request_status(&self, _call_id: &str, _status: &str) {}
+
+    async fn post_call_success_hook(
+        &self,
+        _key: &MessagesKey,
+        _data: &JsonMap,
+        _route_type: &str,
+        body: JsonMap,
+    ) -> Result<JsonMap, HookError> {
+        Ok(body)
+    }
+
+    // ast-grep-ignore: no-long-names - LiteLLM's hook name
+    async fn post_call_response_headers_hook(
+        &self,
+        _key: &MessagesKey,
+        _route_type: &str,
+        _body: Option<&JsonMap>,
+        _request_headers: &HeaderMap,
+    ) -> Result<Option<HeaderMap>, HookError> {
+        Ok(None)
+    }
+
+    async fn post_call_failure_hook(
+        &self,
+        _key: &MessagesKey,
+        _data: &JsonMap,
+        _exception: FailureException<'_>,
+    ) -> Result<(), HookError> {
+        Ok(())
+    }
+}

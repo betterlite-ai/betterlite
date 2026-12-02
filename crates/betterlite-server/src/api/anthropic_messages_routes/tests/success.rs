@@ -1,0 +1,181 @@
+use std::sync::Arc;
+
+use axum::http::{Method, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+
+use super::support::*;
+use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
+use crate::pre_call::route_type::RouteType;
+
+fn message_reply(model: &str) -> DispatchReply {
+    DispatchReply::Message {
+        body: message_body(model),
+        hidden: hidden(),
+    }
+}
+
+async fn answer_message(harness: &Harness) -> Answer {
+    let answer = send(
+        &harness.router(),
+        request(
+            Method::POST,
+            MESSAGES_PATH,
+            Some(&messages_body(None)),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    answer
+}
+
+#[tokio::test]
+async fn pipeline_runs_in_order() {
+    let harness = harness(message_reply("gpt-4o"));
+    let answer = answer_message(&harness).await;
+    assert_eq!(answer.json()["model"], "messages-test");
+    let events = recorded(&harness.events);
+    assert_eq!(events.len(), 6);
+    assert_eq!(events[0], "pre_call");
+    assert!(events[1..3].contains(&"during".to_owned()));
+    assert!(events[1..3].contains(&"dispatch".to_owned()));
+    assert_eq!(events[3], "status:success");
+    assert_eq!(events[4], "success");
+    assert_eq!(events[5], "headers:true");
+    assert_eq!(harness.hooks.headers_body(), Some(true));
+    let calls = harness.pre_call.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].route_type, RouteType::AnthropicMessages);
+    assert_eq!(calls[0].version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+    assert_eq!(calls[0].model, None);
+}
+
+#[tokio::test]
+async fn message_answers_with_restamped_model_and_headers() {
+    let harness = harness(message_reply("gpt-4o"));
+    let answer = answer_message(&harness).await;
+    let body = answer.json();
+    assert_eq!(body["model"], "messages-test");
+    assert_eq!(body["usage"]["total_tokens"], 2);
+    assert_eq!(body["metadata"]["usage"]["total_tokens"], 9);
+    assert_eq!(body["stop_reason"], "end_turn");
+    assert_eq!(answer.headers["x-litellm-call-id"], CALL_ID);
+    assert_eq!(answer.headers["x-litellm-model-id"], "model_hidden");
+    assert_eq!(answer.headers["x-litellm-key-spend"], "0");
+    assert_eq!(answer.headers["x-litellm-response-cost"], "0.5");
+    assert_eq!(
+        answer.headers["x-litellm-version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        answer.headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("application/json")
+    );
+}
+
+#[tokio::test]
+async fn restamp_skips_attempted_fallbacks() {
+    let mut reply_hidden = hidden();
+    let mut additional = JsonMap::new();
+    additional.insert(
+        "x-litellm-attempted-fallbacks".to_owned(),
+        JsonValue::from(1_i64),
+    );
+    reply_hidden.insert(
+        "additional_headers".to_owned(),
+        JsonValue::Object(additional),
+    );
+    let harness = harness(DispatchReply::Message {
+        body: message_body("gpt-4o"),
+        hidden: reply_hidden,
+    });
+    let answer = answer_message(&harness).await;
+    assert_eq!(answer.json()["model"], "gpt-4o");
+}
+
+#[tokio::test]
+async fn restamp_skips_model_router_calls() {
+    let mut reply_hidden = hidden();
+    reply_hidden.insert(
+        "azure_model_router_selected_model".to_owned(),
+        JsonValue::String("chat".to_owned()),
+    );
+    let harness = harness(DispatchReply::Message {
+        body: message_body("gpt-4o"),
+        hidden: reply_hidden,
+    });
+    let answer = answer_message(&harness).await;
+    assert_eq!(answer.json()["model"], "gpt-4o");
+}
+
+#[tokio::test]
+async fn restamp_skips_a_body_without_a_model() {
+    let mut reply = message_body("gpt-4o");
+    reply.remove("model");
+    let harness = harness(DispatchReply::Message {
+        body: reply,
+        hidden: hidden(),
+    });
+    let answer = answer_message(&harness).await;
+    assert!(answer.json().get("model").is_none());
+}
+
+fn stripped_harness(reply: DispatchReply, events: &Events) -> Harness {
+    let mut settings = settings(events);
+    settings.strip_anthropic_total_tokens = true;
+    let hooks = FakeHooks::passthrough(Arc::clone(events));
+    harness_with(
+        reply,
+        hooks,
+        settings,
+        None,
+        Some("messages-test".to_owned()),
+    )
+}
+
+#[tokio::test]
+async fn strips_only_dictionary_usage() {
+    let harness = harness(message_reply("gpt-4o"));
+    let body = answer_message(&harness).await.json();
+    assert_eq!(body["usage"]["total_tokens"], 2);
+    assert_eq!(body["metadata"]["usage"]["total_tokens"], 9);
+
+    let events = new_events();
+    let stripped = stripped_harness(message_reply("gpt-4o"), &events);
+    let body = answer_message(&stripped).await.json();
+    assert!(body["usage"].get("total_tokens").is_none());
+    assert_eq!(body["usage"]["input_tokens"], 1);
+    assert_eq!(body["metadata"]["usage"]["total_tokens"], 9);
+}
+
+#[tokio::test]
+async fn strip_leaves_missing_and_null_usage_alone() {
+    let mut missing = message_body("gpt-4o");
+    missing.remove("usage");
+    let events = new_events();
+    let harness = stripped_harness(
+        DispatchReply::Message {
+            body: missing,
+            hidden: hidden(),
+        },
+        &events,
+    );
+    let body = answer_message(&harness).await.json();
+    assert!(body.get("usage").is_none());
+
+    let mut null_usage = message_body("gpt-4o");
+    null_usage.insert("usage".to_owned(), JsonValue::Null);
+    let events = new_events();
+    let harness = stripped_harness(
+        DispatchReply::Message {
+            body: null_usage,
+            hidden: hidden(),
+        },
+        &events,
+    );
+    let body = answer_message(&harness).await.json();
+    assert!(body["usage"].is_null());
+}

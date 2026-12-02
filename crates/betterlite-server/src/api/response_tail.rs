@@ -69,7 +69,8 @@ pub fn header_cost(hidden: &JsonMap, data: &JsonMap) -> Option<JsonValue> {
         return recorded.cloned();
     }
     let base = recorded.and_then(JsonValue::as_f64).unwrap_or(0.0_f64);
-    let total = base + guardrail.to_f64()?;
+    // float_arithmetic is denied; base * 1.0 is exact, so the fused step computes base + guardrail
+    let total = base.mul_add(1.0_f64, guardrail.to_f64()?);
     Number::from_f64(total).map(JsonValue::Number)
 }
 

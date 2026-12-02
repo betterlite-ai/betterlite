@@ -20,4 +20,13 @@ deviations:
       only carries an SseFailure back and the three failure branches need the typed error; the fast path, without
       keepalives, answers exactly as LiteLLM does.
     link: ""
+  - what: >-
+      A request with no key to /claude_code_gateway/v1/messages while the gateway setting is off answers the
+      authentication failure (401) here, where LiteLLM answers the gateway guard's 404.
+    why: >-
+      LiteLLM attaches the guard as a route dependency, and FastAPI runs route dependencies before the handler's
+      own user_api_key_auth dependency (gateway_endpoints.py L137-L150). betterlite authenticates in the server's
+      auth middleware, which runs before any handler, and the guard then runs inside the handler; a request that
+      carries a valid key gets the same 404 on both.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/gateway_endpoints.py#L137-L150
 kept_bugs: []

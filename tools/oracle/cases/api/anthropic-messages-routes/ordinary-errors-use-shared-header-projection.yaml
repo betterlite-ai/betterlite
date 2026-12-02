@@ -1,0 +1,46 @@
+name: anthropic-messages-ordinary-errors-use-shared-header-projection
+config: |
+  general_settings:
+    master_key: sk-route-test
+  model_list:
+    - model_name: messages-test
+      litellm_params:
+        model: openai/messages-test
+        api_base: https://upstream.mock
+        api_key: sk-upstream
+env: {}
+upstream: []
+steps:
+  # an unknown model never reaches a provider, so the ordinary failure carries the shared headers
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer sk-route-test, anthropic-version: "2023-06-01"}
+      body:
+        model: unknown-model
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id, x-litellm-key-spend, x-litellm-response-cost]
+      upstream_headers: []
+      ignore: []
+  # the mock gate raises the same HTTPException shape the shared projection expects
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, authorization: Bearer sk-route-test, anthropic-version: "2023-06-01"}
+      body:
+        model: messages-test
+        max_tokens: 16
+        mock_timeout: 1
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id, x-litellm-key-spend, x-litellm-response-cost]
+      upstream_headers: []
+      ignore: []
