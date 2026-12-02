@@ -44,8 +44,10 @@ class Input(TypedDict):
 
 
 class ProxyServer(ModuleType):
-    prisma_client: PrismaClient | None
-    general_settings: dict[str, JsonValue]
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.prisma_client: PrismaClient | None = None
+        self.general_settings: dict[str, JsonValue] = {}
 
 
 def apply_environment(environment: dict[str, str]) -> None:
@@ -56,8 +58,6 @@ def apply_environment(environment: dict[str, str]) -> None:
 
 def executed_batch_runner() -> None:
     server = ProxyServer(PROXY_MODULE)
-    server.prisma_client = None
-    server.general_settings = {}
     sys.modules[PROXY_MODULE] = server
     proxy_logging_obj = ProxyLogging(user_api_key_cache=UserApiKeyCache())
     _litellm_executed_batch_runner(Router(model_list=[]), proxy_logging_obj)
