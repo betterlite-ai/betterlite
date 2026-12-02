@@ -124,6 +124,7 @@ pub mod sso_resolution;
 pub mod sso_types;
 pub mod subject_state;
 pub mod team_budget_admission;
+pub(crate) mod test_support;
 pub mod tiering;
 pub mod toolset_scope;
 pub mod trusted_network;
@@ -131,6 +132,3 @@ pub mod ui_session_identity;
 pub mod user_roles;
 pub mod vector_index_admin;
 pub mod virtual_key_routes;
-
-#[cfg(test)]
-pub(crate) mod test_support;
