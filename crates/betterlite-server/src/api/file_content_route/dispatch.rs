@@ -80,7 +80,19 @@ impl FileContentDispatch for ContentDispatch {
                 ContentTarget::Compatible(content) => {
                     compatible_answer(&self.openai, &content, operation).await
                 }
-                ContentTarget::Azure(content) => azure_answer(self, &content, operation).await,
+                ContentTarget::Azure(content) => {
+                    let opened = open_azure(self, &content)?;
+                    // azure is outside the streaming set, so file_content_streaming never selects it
+                    let ContentOperation::Buffered { request } = operation else {
+                        return Err(DispatchError::Reply);
+                    };
+                    let AzureReply::Content(binary) =
+                        call(&opened, &self.client, AzureOperation::Content(request)).await?
+                    else {
+                        return Err(DispatchError::Reply);
+                    };
+                    Ok(ContentReply::Buffered(Box::new(binary)))
+                }
                 ContentTarget::Generic(content) => Err(DispatchError::Unbuilt {
                     config: content.config.class_name(),
                 }),
@@ -140,24 +152,6 @@ pub(super) fn deadline(timeout: FineTuningTimeout) -> Option<Duration> {
             Duration::try_from_secs_f64(seconds).ok()
         }
     }
-}
-
-async fn azure_answer(
-    dispatch: &ContentDispatch,
-    content: &AzureContent,
-    operation: ContentOperation<'_>,
-) -> Result<ContentReply, DispatchError> {
-    let opened = open_azure(dispatch, content)?;
-    // azure is outside the streaming set, so file_content_streaming never selects it
-    let ContentOperation::Buffered { request } = operation else {
-        return Err(DispatchError::Reply);
-    };
-    let AzureReply::Content(binary) =
-        call(&opened, &dispatch.client, AzureOperation::Content(request)).await?
-    else {
-        return Err(DispatchError::Reply);
-    };
-    Ok(ContentReply::Buffered(Box::new(binary)))
 }
 
 fn open_azure(
