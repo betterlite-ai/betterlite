@@ -132,9 +132,9 @@ scope:
     - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
     - crates/betterlite-provider/src/provider/tests/openai.rs
     - crates/betterlite-provider/src/operation/tests.rs
-    - crates/betterlite-server/src/python_hooks.rs
-    - crates/betterlite-server/src/python_hooks/load.rs
-    - crates/betterlite-server/src/python_hooks/load/tests.rs
+    - crates/betterlite-server-management/src/python_hooks.rs
+    - crates/betterlite-server-management/src/python_hooks/load.rs
+    - crates/betterlite-server-management/src/python_hooks/load/tests.rs
     - crates/betterlite-server/src/server/chat_setup.rs
     - crates/betterlite-server/src/server/chat_setup/tests.rs
     - crates/betterlite-server/src/server/chat_setup/legacy_providers.rs
@@ -212,7 +212,7 @@ checks:
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/custom_provider_map*')" && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
     - id: legacy-providers-tests
       why: handlers load out of order, the first duplicate wins, the unknown provider is not a 400, a handler call misses a keyword, or the hook loader tests break
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::legacy_providers::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^python_hooks::load::/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::legacy_providers::/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^python_hooks::load::/)'
     - id: seam-tests
       why: a fallback chain ignores the configured flags, the custom endpoint keeps the deployment base first, a Deployment literal breaks, or a deviation row that this task closes is still there
       run: test -z "$(grep -l B10006 docs/deviations/B044.yaml)" && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::seam_/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^legacy_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^provider::tests::/) | test(/^operation::/)'

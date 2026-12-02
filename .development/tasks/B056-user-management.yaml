@@ -49,8 +49,8 @@ description: >-
   B1100 registers routes/user_management.rs as a stub, so fill only crates/betterlite-server/src/routes/user_management.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/user_management.rs
-    - crates/betterlite-server/src/user_management/**
+    - crates/betterlite-server-management/src/user_management.rs
+    - crates/betterlite-server-management/src/user_management/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/user_management.rs
     - crates/betterlite-server/src/routes/user_management/**
@@ -85,10 +85,10 @@ checks:
   commands:
     - id: behavior-tests
       why: Ordered creation, public errors or partial writes differ from the source.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_management::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_management::tests::/) - test(/replays_the_/)'
     - id: default-team-port-installed
       why: The auth user lookup still runs with NoDefaultTeams, so upserted users join no default team.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_management::tests::upserted_user_joins_default_teams$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_management::tests::upserted_user_joins_default_teams$/)'
 oracle_cases:
   - tools/oracle/cases/management/user-management/new-user-with-and-without-key.yaml
   - tools/oracle/cases/management/user-management/password-and-duplicate-errors.yaml

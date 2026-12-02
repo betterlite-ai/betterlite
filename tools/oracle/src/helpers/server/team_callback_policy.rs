@@ -9,13 +9,13 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_secrets::callback_vars::{Transform, transform_callback_vars};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredCipher};
-use betterlite_server::member_request_contracts::callbacks::TeamCallbackMetadata;
-use betterlite_server::team_callback_policy::error::{
+use betterlite_server_management::member_request_contracts::callbacks::TeamCallbackMetadata;
+use betterlite_server_management::team_callback_policy::error::{
     ErrorDetail, TeamCallbackError, unknown_team_error,
 };
-use betterlite_server::team_callback_policy::redaction::redact_callback_secrets;
-use betterlite_server::team_callback_policy::resolve::resolve_team_callbacks;
-use betterlite_server::team_callback_policy::validate_team_callback;
+use betterlite_server_management::team_callback_policy::redaction::redact_callback_secrets;
+use betterlite_server_management::team_callback_policy::resolve::resolve_team_callbacks;
+use betterlite_server_management::team_callback_policy::validate_team_callback;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{Builder, Runtime};

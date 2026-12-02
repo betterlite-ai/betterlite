@@ -20,13 +20,13 @@ use secrecy::SecretString;
 use crate::judge_targets::call::JudgeCall;
 use crate::judge_targets::error::JudgeDispatchError;
 use crate::judge_targets::sdk::JudgeSdk;
-use crate::model_visibility::testing::{Row, Snapshot};
 use crate::shadow_eval_validation::error::{ShadowEvalRequestError, ShadowEvalValidationError};
 use crate::shadow_eval_validation::request::{StartShadowEvalRequest, parse_shadow_eval_request};
 use crate::shadow_eval_validation::router_view::{AnthropicCredentials, ShadowEvalRouter};
 use crate::shadow_eval_validation::start::{
     StartContext, TargetKey, TargetRecords, validate_start,
 };
+use betterlite_server_management::model_visibility::testing::{Row, Snapshot};
 
 static NO_NAMES: BTreeSet<String> = BTreeSet::new();
 static NO_ENVIRONMENT: BTreeMap<String, String> = BTreeMap::new();

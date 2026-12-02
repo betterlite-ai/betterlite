@@ -1,5 +1,5 @@
-use betterlite_server::model_allowlist_rename::cache::cache_keys;
-use betterlite_server::model_allowlist_rename::statement::{AllowlistKind, TouchedRow};
+use betterlite_server_management::model_allowlist_rename::cache::cache_keys;
+use betterlite_server_management::model_allowlist_rename::statement::{AllowlistKind, TouchedRow};
 use serde::Deserialize;
 use serde_json::json;
 

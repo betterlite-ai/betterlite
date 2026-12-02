@@ -4,7 +4,7 @@ use std::error::Error;
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::key_patch_fields::Row;
+use betterlite_server_management::key_patch_fields::Row;
 use serde::Deserialize;
 use serde_json::Value;
 

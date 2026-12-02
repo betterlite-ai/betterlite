@@ -74,8 +74,8 @@ description: >-
   B1100 registers routes/customer_create.rs as a stub, so fill only crates/betterlite-server/src/routes/customer_create.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/customer_create.rs
-    - crates/betterlite-server/src/customer_create/**
+    - crates/betterlite-server-management/src/customer_create.rs
+    - crates/betterlite-server-management/src/customer_create/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/customer_create.rs
     - crates/betterlite-server/src/routes/customer_create/**
@@ -108,10 +108,10 @@ checks:
   commands:
     - id: behavior-tests
       why: Require customer-specific tests beyond fixture replay.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_create::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_create::tests::/) - test(/replays_the_/)'
     - id: postgres-tests
       why: Check customer and budget state after success and failure.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_create::tests::postgres_customer_rows$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_create::tests::postgres_customer_failures$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_create::tests::postgres_customer_rows$/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_create::tests::postgres_customer_failures$/)'
 oracle_cases:
   - tools/oracle/cases/management/customer-create/new-defaults.yaml
   - tools/oracle/cases/management/customer-create/end-user-new-alias.yaml

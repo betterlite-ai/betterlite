@@ -13,7 +13,6 @@ cargo-fuzz = true
 [dependencies]
 axum.workspace = true
 betterlite-auth = { path = "../../betterlite-auth" }
-betterlite-config = { path = "../../betterlite-config" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }
@@ -54,13 +53,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "scim_resource"
-path = "fuzz_targets/scim_resource.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "cache_settings_parser"
 path = "fuzz_targets/cache_settings_parser.rs"
 test = false
@@ -70,13 +62,6 @@ bench = false
 [[bin]]
 name = "route_path"
 path = "fuzz_targets/route_path.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "list_query"
-path = "fuzz_targets/list_query.rs"
 test = false
 doc = false
 bench = false
@@ -138,13 +123,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "first_chunk_error"
-path = "fuzz_targets/first_chunk_error.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "request_body"
 path = "fuzz_targets/request_body.rs"
 test = false
@@ -173,13 +151,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "bucket_config_yaml"
-path = "fuzz_targets/bucket_config_yaml.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "workflow_event_body"
 path = "fuzz_targets/workflow_event_body.rs"
 test = false
@@ -189,13 +160,6 @@ bench = false
 [[bin]]
 name = "workflow_run_body"
 path = "fuzz_targets/workflow_run_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "mcp_rotation_blob"
-path = "fuzz_targets/mcp_rotation_blob.rs"
 test = false
 doc = false
 bench = false
@@ -229,34 +193,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "proxy_request_contracts"
-path = "fuzz_targets/proxy_request_contracts.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "member_request_contracts"
-path = "fuzz_targets/member_request_contracts.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "user_contracts"
-path = "fuzz_targets/user_contracts.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "model_deprecation"
-path = "fuzz_targets/model_deprecation.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "roi_settings_body"
 path = "fuzz_targets/roi_settings_body.rs"
 test = false
@@ -280,13 +216,6 @@ bench = false
 [[bin]]
 name = "credential_request"
 path = "fuzz_targets/credential_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "team_request_contracts"
-path = "fuzz_targets/team_request_contracts.rs"
 test = false
 doc = false
 bench = false
@@ -334,20 +263,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "team_admin_object"
-path = "fuzz_targets/team_admin_object.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "key_policy_json_column"
-path = "fuzz_targets/key_policy_json_column.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "compliance_request"
 path = "fuzz_targets/compliance_request.rs"
 test = false
@@ -376,13 +291,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "object_permissions"
-path = "fuzz_targets/object_permissions.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "search_tool_body"
 path = "fuzz_targets/search_tool_body.rs"
 test = false
@@ -399,13 +307,6 @@ bench = false
 [[bin]]
 name = "router_read"
 path = "fuzz_targets/router_read.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "stored_ui_settings"
-path = "fuzz_targets/stored_ui_settings.rs"
 test = false
 doc = false
 bench = false
@@ -488,13 +389,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "mcp_tool_grants"
-path = "fuzz_targets/mcp_tool_grants.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "scoped_report_query"
 path = "fuzz_targets/scoped_report_query.rs"
 test = false
@@ -530,13 +424,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "config_override"
-path = "fuzz_targets/config_override.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "management_json"
 path = "fuzz_targets/management_json.rs"
 test = false
@@ -553,20 +440,6 @@ bench = false
 [[bin]]
 name = "auto_router_read_api"
 path = "fuzz_targets/auto_router_read_api.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "oauth_callback_query"
-path = "fuzz_targets/oauth_callback_query.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "login_return"
-path = "fuzz_targets/login_return.rs"
 test = false
 doc = false
 bench = false
@@ -593,13 +466,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "sso_return_target"
-path = "fuzz_targets/sso_return_target.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "mcp_session_cookie"
 path = "fuzz_targets/mcp_session_cookie.rs"
 test = false
@@ -609,13 +475,6 @@ bench = false
 [[bin]]
 name = "dcr_registration_body"
 path = "fuzz_targets/dcr_registration_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "sso_login_query"
-path = "fuzz_targets/sso_login_query.rs"
 test = false
 doc = false
 bench = false

@@ -1,7 +1,7 @@
 use std::io;
 
 use betterlite_auth::resolved_key::auth::AuthError;
-use betterlite_server::model_visibility::testing::FixtureError;
+use betterlite_server_management::model_visibility::testing::FixtureError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum HealthError {

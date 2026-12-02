@@ -124,8 +124,8 @@ description: >-
   B1100 registers routes/user_fields.rs as a stub, so fill only crates/betterlite-server/src/routes/user_fields.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/user_fields.rs
-    - crates/betterlite-server/src/user_fields/**
+    - crates/betterlite-server-management/src/user_fields.rs
+    - crates/betterlite-server-management/src/user_fields/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/user_fields.rs
     - crates/betterlite-server/src/routes/user_fields/**
@@ -243,7 +243,7 @@ checks:
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/user-fields-*')" && grep -rlq user_fields tools/oracle/fuzz/corpus/helper_case/user-fields-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_fields::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_fields::tests::/)
         - test(/replays_the_/)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.

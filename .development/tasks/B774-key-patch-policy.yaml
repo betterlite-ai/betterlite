@@ -95,9 +95,9 @@ description: >-
   licensing deviation. The B771 no-paid-tier behavior is tested by that dependency.
 scope:
   paths:
-    - crates/betterlite-server/src/key_patch_policy.rs
-    - crates/betterlite-server/src/key_patch_policy/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/key_patch_policy.rs
+    - crates/betterlite-server-management/src/key_patch_policy/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/key_patch_policy.rs
     - tools/oracle/src/helpers/server/key_patch_policy/**
     - tools/oracle/helpers/key_patch_policy.py
@@ -144,7 +144,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_patch_policy::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_patch_policy::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.

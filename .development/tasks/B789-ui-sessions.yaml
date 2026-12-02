@@ -80,14 +80,14 @@ description: >-
   B1100 registers routes/ui_sessions.rs as a stub, so fill only crates/betterlite-server/src/routes/ui_sessions.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/ui_sessions.rs
-    - crates/betterlite-server/src/ui_sessions/**
+    - crates/betterlite-server-management/src/ui_sessions.rs
+    - crates/betterlite-server-management/src/ui_sessions/**
     - crates/betterlite-server/src/routes/ui_sessions.rs
     - crates/betterlite-server/src/routes/ui_sessions/**
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/ui_sessions.rs
-    - crates/betterlite-server/fuzz/corpus/ui_sessions/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/ui_sessions.rs
+    - crates/betterlite-server-management/fuzz/corpus/ui_sessions/**
     - tools/oracle/cases/management/ui-sessions/**
     - tools/oracle/helpers/b789.py
     - tools/oracle/helpers/b789/**
@@ -113,13 +113,13 @@ checks:
   commands:
     - id: behavior-tests
       why: A password/session branch or secret-redaction case is missing.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^ui_sessions::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^ui_sessions::tests::/) - test(/replays_the_/)'
     - id: postgres-tests
       why: Password writes and archive/delete/cache partial effects are unproved.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/ui_sessions::tests::postgres_rows_and_failures$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/ui_sessions::tests::postgres_rows_and_failures$/)'
     - id: parser-corpus
       why: The password decoder fuzz target or replay is absent.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/ui_sessions.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_ui_sessions_corpus)'
+      run: test -f crates/betterlite-server-management/fuzz/fuzz_targets/ui_sessions.rs && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_ui_sessions_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/ui-sessions/password-validation-order.yaml
   - tools/oracle/cases/management/ui-sessions/password-write-and-retained-session.yaml

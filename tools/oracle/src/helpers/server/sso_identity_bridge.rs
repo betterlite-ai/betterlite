@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sso_identity_bridge::load_bridge_settings;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::sso_identity_bridge::microsoft_subject::microsoft_interactive_subject;
-use betterlite_server::sso_identity_bridge::provider::{
+use betterlite_server_management::sso_identity_bridge::microsoft_subject::microsoft_interactive_subject;
+use betterlite_server_management::sso_identity_bridge::provider::{
     active_sso_provider,
     id_jag_assertion_capture_gap,
     // ast-grep-ignore: no-long-names

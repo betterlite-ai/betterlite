@@ -54,7 +54,7 @@ ignores:
   - crates/betterlite-router/src/routing_decision_headers/python_text.rs
   - crates/betterlite-server-base/src/model_query.rs
   - crates/betterlite-server/src/routes/chat/headers.rs
-  - crates/betterlite-server/src/scim_records/lax_bool.rs
+  - crates/betterlite-server-management/src/scim_records/lax_bool.rs
   - crates/betterlite-streaming/src/stream_tool_assembly.rs
 rule:
   any:

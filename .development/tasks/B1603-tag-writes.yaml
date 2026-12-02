@@ -25,11 +25,11 @@ scope:
   paths:
     - crates/betterlite-server/src/routes/tag_writes.rs
     - crates/betterlite-server/src/routes/tag_writes/**
-    - crates/betterlite-server/src/tag_writes.rs
-    - crates/betterlite-server/src/tag_writes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/tag_request.rs
-    - crates/betterlite-server/fuzz/corpus/tag_request/**
+    - crates/betterlite-server-management/src/tag_writes.rs
+    - crates/betterlite-server-management/src/tag_writes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/tag_request.rs
+    - crates/betterlite-server-management/fuzz/corpus/tag_request/**
     - tools/oracle/cases/management/tag-writes/**
     - tools/oracle/helpers/b1603.py
     - tools/oracle/helpers/b1603/**
@@ -55,10 +55,10 @@ checks:
   commands:
     - id: tag-write-tests
       why: Tag mutations fail their Postgres, cache or route-order assertions.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^tag_writes::/) - test(replays_the_tag_request_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^tag_writes::/) - test(replays_the_tag_request_corpus)'
     - id: tag-write-corpus
       why: Tag request parsing lacks new corpus files or cannot replay them.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/tag_request.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/tag_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_tag_request_corpus)'
+      run: test -f crates/betterlite-server-management/fuzz/fuzz_targets/tag_request.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/tag_request)" && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_tag_request_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/tag-writes/create-model-id-and-name.yaml
   - tools/oracle/cases/management/tag-writes/duplicate-is-server-error.yaml

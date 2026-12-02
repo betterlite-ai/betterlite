@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sso_pkce::load_pkce_settings;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
-use betterlite_server::generic_sso_callback::failure::{
+use betterlite_server_management::generic_sso_callback::failure::{
     GenericSsoErrorResponse, classify_generic_sso_error,
 };
 use serde::Deserialize;

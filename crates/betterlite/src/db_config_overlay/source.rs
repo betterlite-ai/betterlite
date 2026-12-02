@@ -6,9 +6,9 @@ use std::sync::Arc;
 use betterlite_config::sections::includes::{ConfigMap, resolve_includes};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_pyhost::json_values::JsonObject;
-use betterlite_server::bucket_config::includes::load_config_from_bucket;
-use betterlite_server::bucket_config::object::BucketObjectReader;
-use betterlite_server::bucket_config::source::BucketConfigSource;
+use betterlite_server_management::bucket_config::includes::load_config_from_bucket;
+use betterlite_server_management::bucket_config::object::BucketObjectReader;
+use betterlite_server_management::bucket_config::source::BucketConfigSource;
 use tokio::fs;
 
 use super::environ::{Workers, off_runtime};
