@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 
 use super::{
     ContentLifecycleError, ErrorEnvelope, ProviderHintError, ProviderHints, content_file_id,
-    error_param_for, error_type_for, merge_stream_headers, raised_envelope, status_error_envelope,
+    error_param_for, error_type_for, merge_stream_headers, status_error_envelope,
 };
 use betterlite_openai::files::error::StatusError;
 
@@ -188,14 +188,6 @@ fn lifecycle_failures_carry_litellms_status_type_and_code() {
         "Invalid response - response.response is None - got None"
     );
     assert_eq!(invalid.error_type, "internal_server_error");
-}
-
-#[test]
-fn raised_envelopes_take_their_type_from_the_status() {
-    let forbidden = raised_envelope(403, String::from("denied"));
-    assert_eq!(forbidden.error_type, "permission_error");
-    assert_eq!(forbidden.code, "403");
-    assert_eq!(forbidden.param, None);
 }
 
 #[test]

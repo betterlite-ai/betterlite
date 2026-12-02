@@ -118,12 +118,6 @@ fn status_message(error: &StatusError) -> String {
     }
 }
 
-// an HTTPException or ValueError: its detail is the message and its status starts the fallbacks
-#[must_use]
-pub fn raised_envelope(status: u16, message: String) -> ErrorEnvelope {
-    ErrorEnvelope::new(status, message, openai_error_type_for(status).to_owned())
-}
-
 // The three failures the route raises itself after LiteLLM's own checks
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentLifecycleError {
@@ -133,16 +127,18 @@ pub enum ContentLifecycleError {
 }
 
 impl ContentLifecycleError {
+    // an HTTPException or ValueError: its detail is the message and its status starts the fallbacks
     #[must_use]
     pub fn envelope(&self) -> ErrorEnvelope {
-        match self {
-            Self::ManagedHookMissing => raised_envelope(500, String::from(MANAGED_HOOK_MESSAGE)),
-            Self::RawStorageUri => raised_envelope(400, String::from(RAW_STORAGE_MESSAGE)),
-            Self::InvalidResponse { response } => raised_envelope(
+        let (status, message) = match self {
+            Self::ManagedHookMissing => (500, String::from(MANAGED_HOOK_MESSAGE)),
+            Self::RawStorageUri => (400, String::from(RAW_STORAGE_MESSAGE)),
+            Self::InvalidResponse { response } => (
                 500,
                 format!("Invalid response - response.response is None - got {response}"),
             ),
-        }
+        };
+        ErrorEnvelope::new(status, message, openai_error_type_for(status).to_owned())
     }
 }
 
