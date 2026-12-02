@@ -11,7 +11,8 @@ use betterlite_core::api::messages_compaction::convert::{
     SystemShapeError, prompt_json, system_prompt,
 };
 use betterlite_core::api::messages_compaction::dispatch::{
-    CompactCall, ContextEditor, DispatchRequest, EditCall, EditorOutcome, apply_context_management,
+    ClearCall, CompactCall, ContextEditor, DispatchRequest, EditCall, EditorOutcome,
+    apply_context_management,
 };
 use betterlite_core::api::messages_compaction::error::DispatchError;
 use betterlite_core::api::messages_context_clear::counter::TokenizerCounter;
@@ -155,24 +156,7 @@ impl ContextEditor for GatewayPolyfill {
                     let blocking = Handle::current();
                     let counting = blocking.clone();
                     let outcome = blocking
-                        .spawn_blocking(move || {
-                            let spec: ClearToolUsesEditSpec = parse_spec(&call.edit_spec)?;
-                            let state = TokenizerCounter {
-                                counter,
-                                runtime: counting,
-                            };
-                            apply_clear_tool_uses_20250919(
-                                ClearEditorRequest {
-                                    model: &call.model,
-                                    messages: call.messages,
-                                    tools: call.tools.as_deref(),
-                                    system: call.system.as_ref(),
-                                    edit_spec: &spec,
-                                },
-                                &state,
-                            )
-                            .map_err(GatewayEditorFailure::Clear)
-                        })
+                        .spawn_blocking(move || clear_call(counter, counting, call))
                         .await
                         .map_err(GatewayEditorFailure::Task)??;
                     Ok(legacy(outcome))
@@ -181,6 +165,26 @@ impl ContextEditor for GatewayPolyfill {
             }
         }
     }
+}
+
+pub(super) fn clear_call(
+    counter: Arc<Counter>,
+    runtime: Handle,
+    call: ClearCall,
+) -> Result<ClearToolUsesOutcome, GatewayEditorFailure> {
+    let spec: ClearToolUsesEditSpec = parse_spec(&call.edit_spec)?;
+    let state = TokenizerCounter { counter, runtime };
+    apply_clear_tool_uses_20250919(
+        ClearEditorRequest {
+            model: &call.model,
+            messages: call.messages,
+            tools: call.tools.as_deref(),
+            system: call.system.as_ref(),
+            edit_spec: &spec,
+        },
+        &state,
+    )
+    .map_err(GatewayEditorFailure::Clear)
 }
 
 #[async_trait]

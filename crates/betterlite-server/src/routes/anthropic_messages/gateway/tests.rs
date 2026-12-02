@@ -7,6 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_core::api::messages_compaction::dispatch::ClearCall;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::McpExpansion;
@@ -21,10 +22,12 @@ use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::arguments::json::Object as PromptObject;
+use betterlite_tokenizer::count::runtime::runtime_counter;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use tokio::runtime::Handle;
 
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
 use crate::messages_call::{CallFailure, MessagesCallError};
@@ -35,6 +38,7 @@ use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
 use super::cache::GatewayCache;
+use super::context::{GatewayEditorFailure, clear_call};
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::optional_params::drop_host_params;
 use super::service;
@@ -140,6 +144,31 @@ fn a_plain_native_exception_stays_on_the_base_llm_path() {
     };
     assert_eq!(exception.status_code, 500_u16);
     assert_eq!(exception.message, "prompt is too long");
+}
+
+#[tokio::test]
+async fn the_clear_editor_rejects_an_invalid_spec() {
+    let config = load("");
+    let state = state_for(&config);
+    let client = Arc::new(state.executor.client.clone());
+    let counter = runtime_counter(
+        &config,
+        &client,
+        &betterlite_models::catalog::BundledCatalog::default().get(),
+    )
+    .unwrap();
+    let result = clear_call(
+        Arc::new(counter),
+        Handle::current(),
+        ClearCall {
+            model: String::from("gpt-4o-mini"),
+            messages: Vec::new(),
+            tools: None,
+            system: None,
+            edit_spec: Json::Text(String::from("invalid")),
+        },
+    );
+    assert!(matches!(result, Err(GatewayEditorFailure::Spec(_))));
 }
 
 fn entry_of(error: MessagesCallError) -> String {

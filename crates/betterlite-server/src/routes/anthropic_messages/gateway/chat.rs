@@ -11,10 +11,12 @@ use betterlite_core::api::messages_chat_call::records::CompletionArguments;
 use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
+use betterlite_http::error::HttpError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_prompts::arguments::json::{Json, Object};
+use futures_util::stream::BoxStream;
 use thiserror::Error;
 
 // acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects
@@ -144,7 +146,7 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, Option<Duration>), Gate
     for key in CALL_KEYS {
         kept.shift_remove(key);
     }
-    if let Some(name) = REFUSED_KEYS.iter().find(|name| kept.contains_key(*name)) {
+    if let Some(name) = REFUSED_KEYS.iter().find(|name| kept.contains_key(**name)) {
         return Err(GatewayChatError::Request(RequestError::Unsupported {
             name: (*name).to_owned(),
         }));
