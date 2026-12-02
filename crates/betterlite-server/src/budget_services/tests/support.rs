@@ -107,16 +107,12 @@ pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
     Arc::new(cache)
 }
 
-pub(super) async fn redis_number(redis: &RedisCache, key: &str) -> f64 {
-    let value = redis
-        .async_get_cache(key)
-        .await
-        .expect("the redis read")
-        .expect("the stored spend");
+pub(super) async fn redis_number(redis: &RedisCache, key: &str) -> Option<f64> {
+    let value = redis.async_get_cache(key).await.expect("the redis read")?;
     let CachedValue::Number(number) = value else {
         panic!("the stored spend is not a redis number");
     };
-    number.as_f64().expect("the number as f64")
+    Some(number.as_f64().expect("the number as f64"))
 }
 
 struct NoHooks;
