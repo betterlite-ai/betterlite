@@ -40,7 +40,8 @@ pub(super) fn row_metadata(run: &BatchRun) -> Result<JsonObject, serde_json::Err
     let mut metadata: JsonObject = serde_json::from_str(&encoded)?;
     metadata.insert(
         "user_api_key".to_owned(),
-        text_or_null(logged_api_key(&run.principal)),
+        logged_api_key(&run.principal)
+            .map_or_else(|| Json::Null, |text| Json::Text(text.to_owned())),
     );
     metadata.insert(
         "user_api_end_user_max_budget".to_owned(),
@@ -55,10 +56,6 @@ pub(super) fn row_metadata(run: &BatchRun) -> Result<JsonObject, serde_json::Err
         Json::Text(run.unified_batch_id.clone()),
     );
     Ok(metadata)
-}
-
-pub(super) fn text_or_null(value: Option<&str>) -> Json {
-    value.map_or_else(|| Json::Null, |text| Json::Text(text.to_owned()))
 }
 
 // UserAPIKeyAuth declares end_user_max_budget as a float, and a float prints a whole amount as 4.0

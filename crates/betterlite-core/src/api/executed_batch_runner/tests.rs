@@ -28,7 +28,7 @@ use crate::api::executed_batch_runner::records::{
     BatchUpdate, OptionalFileUpdate, apply_update, endpoint_name, status_name,
 };
 use crate::api::executed_batch_runner::{
-    CancelExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
+    BatchRun, CancelExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
     ExecutedBatchRunnerSettings, FailAbandonedExecutedBatch, RUNNER_LOST_MESSAGE,
 };
 use crate::api::request_principal_metadata::PrincipalFacts;
@@ -373,10 +373,23 @@ fn metadata_budget_preserves_float_precision_and_optional_key() {
         super::rows::budget_number(Some(Decimal::new(425, 2))).unwrap(),
         Json::Number(serde_json::Number::from_f64(4.25).unwrap())
     );
-    assert_eq!(super::rows::text_or_null(None), Json::Null);
+    let mut run = BatchRun {
+        unified_batch_id: "litellm_batch_unified".to_owned(),
+        llm_batch_id: "litellm_batch_abc123".to_owned(),
+        model: "gpt-4o".to_owned(),
+        endpoint: InputEndpoint::ChatCompletions,
+        lines: Vec::new(),
+        principal: PrincipalFacts::default(),
+        request_tags: Vec::new(),
+        deadline: 0.0,
+    };
+    let without_key = super::rows::row_metadata(&run).unwrap();
+    assert_eq!(without_key.get("user_api_key"), Some(&Json::Null));
+    run.principal = serde_json::from_str(r#"{"api_key":"key"}"#).unwrap();
+    let with_key = super::rows::row_metadata(&run).unwrap();
     assert_eq!(
-        super::rows::text_or_null(Some("key")),
-        Json::Text("key".to_owned())
+        with_key.get("user_api_key"),
+        Some(&Json::Text("key".to_owned()))
     );
 }
 
