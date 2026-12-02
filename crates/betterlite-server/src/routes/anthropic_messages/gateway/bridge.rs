@@ -1,3 +1,5 @@
+use std::str::from_utf8;
+
 use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_core::api::messages_chat_call::ANTHROPIC_ADAPTER;
@@ -193,8 +195,8 @@ fn chat_failure(
         MessagesChatCallError::Completion(GatewayChatError::Failure(ChatFailure::Route(
             ChatError::Provider { response },
         ))) => {
-            let text = String::from_utf8_lossy(&response.body);
-            render::failure(context.status(response.status, text.as_ref()))
+            let text = from_utf8(&response.body).unwrap_or("");
+            render::failure(context.status(response.status, text))
         }
         MessagesChatCallError::Completion(GatewayChatError::Failure(ChatFailure::Route(route))) => {
             let facts = route.failure(context.redactor);
