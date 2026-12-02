@@ -320,6 +320,45 @@ async fn generic_attempt_refreshes_stream_facts_before_returning_an_error() {
 }
 
 #[tokio::test]
+async fn generic_attempt_refreshes_stream_facts_when_read_is_cancelled() {
+    let h = harness();
+    *lock(&h.fakes.messages.answer) = MessagesAnswer::LivePending {
+        updates: vec![LiveFacts {
+            chunks: Some(vec![json(r#"{"delta":"buffered"}"#)]),
+            messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
+            model: Some(String::from("buffered-model")),
+            ..LiveFacts::default()
+        }],
+    };
+    let outcome = h
+        .router
+        .anthropic_messages(anthropic_request())
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(mut stream) = outcome else {
+        panic!("the messages answer is a stream");
+    };
+    {
+        let read = stream.next_chunk();
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            result = &mut read => panic!("the provider read unexpectedly completed: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+    assert_eq!(
+        stream.chunks(),
+        Some([json(r#"{"delta":"buffered"}"#)].as_slice())
+    );
+    assert_eq!(
+        stream.messages(),
+        Some([json(r#"{"role":"assistant"}"#)].as_slice())
+    );
+    assert_eq!(stream.model(), Some("buffered-model"));
+}
+
+#[tokio::test]
 async fn generic_attempt_carries_the_messages_stream_source() {
     let h = harness();
     *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);

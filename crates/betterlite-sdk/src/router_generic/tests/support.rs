@@ -571,6 +571,9 @@ pub(super) enum MessagesAnswer {
         error: MessagesExecuteError,
         updates: Vec<LiveFacts>,
     },
+    LivePending {
+        updates: Vec<LiveFacts>,
+    },
     StreamError(ErrorClass),
     StreamRaised(RaisedException),
     StreamFailure,
@@ -601,6 +604,7 @@ impl MessagesCall for FakeMessages {
                     items,
                     source: Some(Arc::clone(&self.source)),
                     updates: VecDeque::from(updates),
+                    pending_after_update: false,
                 }))
             }
             MessagesAnswer::LiveError { error, updates } => {
@@ -608,6 +612,15 @@ impl MessagesCall for FakeMessages {
                     items: VecDeque::from([Err(error)]),
                     source: Some(Arc::clone(&self.source)),
                     updates: VecDeque::from(updates),
+                    pending_after_update: false,
+                }))
+            }
+            MessagesAnswer::LivePending { updates } => {
+                MessagesEntryResult::Stream(Box::new(EntryStream {
+                    items: VecDeque::new(),
+                    source: Some(Arc::clone(&self.source)),
+                    updates: VecDeque::from(updates),
+                    pending_after_update: true,
                 }))
             }
             MessagesAnswer::StreamError(class) => {
@@ -640,6 +653,7 @@ struct EntryStream {
     items: VecDeque<Result<Vec<u8>, MessagesExecuteError>>,
     source: Option<Arc<FakeStreamSource>>,
     updates: VecDeque<LiveFacts>,
+    pending_after_update: bool,
 }
 
 impl EntryStream {
@@ -648,6 +662,7 @@ impl EntryStream {
             items: chunks.into_iter().map(Ok).collect(),
             source: None,
             updates: VecDeque::new(),
+            pending_after_update: false,
         }
     }
 
@@ -656,6 +671,7 @@ impl EntryStream {
             items,
             source: None,
             updates: VecDeque::new(),
+            pending_after_update: false,
         }
     }
 }
@@ -666,6 +682,9 @@ impl MessagesExecuteStream for EntryStream {
         let update = self.updates.pop_front();
         if let (Some(source), Some(facts)) = (self.source.as_ref(), update) {
             *lock(&source.facts) = facts;
+        }
+        if self.pending_after_update {
+            std::future::pending::<()>().await;
         }
         match self.items.pop_front() {
             None => Ok(None),

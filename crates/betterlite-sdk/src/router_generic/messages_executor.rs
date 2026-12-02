@@ -57,11 +57,38 @@ struct MessagesSource {
     model: Option<String>,
 }
 
-impl MessagesSource {
-    fn refresh_facts(&mut self) {
-        self.chunks = self.facts.chunks();
-        self.messages = self.facts.messages();
-        self.model = self.facts.model();
+struct RefreshFacts<'a> {
+    facts: Arc<dyn MessagesStreamSource>,
+    chunks: &'a mut Option<Vec<Json>>,
+    messages: &'a mut Option<Vec<Json>>,
+    model: &'a mut Option<String>,
+}
+
+impl<'a> RefreshFacts<'a> {
+    fn new(
+        facts: Arc<dyn MessagesStreamSource>,
+        chunks: &'a mut Option<Vec<Json>>,
+        messages: &'a mut Option<Vec<Json>>,
+        model: &'a mut Option<String>,
+    ) -> Self {
+        RefreshFacts {
+            facts,
+            chunks,
+            messages,
+            model,
+        }
+    }
+
+    fn refresh(&mut self) {
+        *self.chunks = self.facts.chunks();
+        *self.messages = self.facts.messages();
+        *self.model = self.facts.model();
+    }
+}
+
+impl Drop for RefreshFacts<'_> {
+    fn drop(&mut self) {
+        self.refresh();
     }
 }
 
@@ -71,8 +98,11 @@ impl GenericStream for MessagesSource {
         let Some(stream) = self.stream.as_mut() else {
             return Ok(None);
         };
+        let facts = Arc::clone(&self.facts);
+        let mut refresh =
+            RefreshFacts::new(facts, &mut self.chunks, &mut self.messages, &mut self.model);
         let result = stream.next_chunk().await;
-        self.refresh_facts();
+        refresh.refresh();
         result.map_err(stream_error)
     }
 
