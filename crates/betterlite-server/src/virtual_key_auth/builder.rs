@@ -1,7 +1,8 @@
-use super::intake::{Headers, Received, headers};
+use super::intake::{Headers, Received};
 use super::ports::CustomRequest;
 use crate::auth::auth_backend_dispatch;
 use crate::auth::auth_cached_sessions;
+use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::master_database_auth;
 use crate::state::ServerState;
@@ -51,7 +52,7 @@ impl Builder<'_> {
             body: &*self.body,
             bytes: self.bytes,
         })?;
-        let values = headers(self.parts);
+        let values = lowercased_headers(&self.parts.headers);
         let query = self.parts.uri.query().map(str::to_owned);
         let input = self.credential_input(&values, query.as_deref());
         let mut selected = match input.custom_key_header_name {

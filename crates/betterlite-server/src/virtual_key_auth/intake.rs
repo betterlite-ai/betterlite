@@ -1,4 +1,5 @@
 use crate::api::request_body::read_request_body;
+use crate::auth::auth_headers::lowercased_headers;
 use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -64,7 +65,7 @@ fn request_body_input(parts: &Parts, bytes: &Bytes) -> RequestBodyInput {
     RequestBodyInput {
         method: parts.method.to_string(),
         route_path: parts.uri.path().to_owned(),
-        headers: headers(parts),
+        headers: lowercased_headers(&parts.headers),
         body: bytes.to_vec(),
         query_params: BTreeMap::new(),
         client_requested_model: None,
@@ -83,17 +84,4 @@ fn parse_exception(error: &betterlite_core::api::request_body::RequestBodyError)
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
-}
-pub(crate) fn headers(parts: &Parts) -> Headers {
-    let mut result = Headers::new();
-    for (name, value) in &parts.headers {
-        result.entry(name.to_string()).or_insert_with(|| {
-            value
-                .as_bytes()
-                .iter()
-                .map(|byte| char::from(*byte))
-                .collect()
-        });
-    }
-    result
 }

@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use rstest::rstest;
 
 use crate::loader::ConfigLoader;
+use crate::types::Config;
 
-fn load(source: &str) -> crate::types::Config {
+fn load(source: &str) -> Config {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }

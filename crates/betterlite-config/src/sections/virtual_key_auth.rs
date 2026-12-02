@@ -64,22 +64,20 @@ impl Section for Raw {
         })
     }
 }
-fn flag<L: EnvironmentLookup>(
-    value: Option<RawFlag>,
-    path: &str,
-    lookup: &L,
-) -> Result<bool, ConfigError> {
+fn flag<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
     match value {
         None => Ok(false),
         Some(RawFlag::Boolean(enabled)) => Ok(enabled),
         Some(RawFlag::Text(text)) => environment_flag(text, path, lookup),
     }
 }
-fn environment_flag<L: EnvironmentLookup>(
-    text: String,
-    path: &str,
-    lookup: &L,
-) -> Result<bool, ConfigError> {
+fn environment_flag<L>(text: String, path: &str, lookup: &L) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
     let Some(reference) = text.strip_prefix("os.environ/") else {
         return Err(ConfigError::InvalidScalar {
             path: path.to_owned(),

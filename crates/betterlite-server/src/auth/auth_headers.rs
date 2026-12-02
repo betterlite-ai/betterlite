@@ -116,7 +116,7 @@ fn run_stage(
 }
 
 // Starlette lowercases header names and keeps the first value of a repeated header, which B003's extraction reads.
-fn lowercased_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
+pub(crate) fn lowercased_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
     for (name, value) in headers {
         let text: String = value
