@@ -397,6 +397,16 @@ case "${result}" in
     LAND_ONLY='' CI_ROUNDS=$((${CI_ROUNDS:-0} + 1)) exec bash "${P}/dispatch-flow.sh" "${id}" "${run}c" "CI run https://github.com/betterlite-ai/betterlite/actions/runs/${run_id} failed on PR #${pr}.
 ${report} Fix the cause and finish as usual. The final gate here builds nothing; CI runs clippy and the tests again once the branch is pushed."
     ;;
+  # a new head starts CI: the land merges main, and the empty commit gives a new head when main is already in
+  *" has no CI run "*)
+    [[ "${DROPPED:-0}" -lt 3 ]] || {
+      park "PR #${pr} got no CI run on 3 heads in a row"
+      exit 5
+    }
+    say "PR #${pr} has no CI run on its head, GitHub dropped the push event; pushing a new head"
+    git -C "${worktree}" commit -q --allow-empty -m "ci: push again, GitHub dropped the last push event"
+    DROPPED=$((${DROPPED:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
+    ;;
   # main moved under the open PR; the land path merges main again and stops when the merge needs a person, eight rounds at most, since main keeps adding bins next to a task's in a fuzz manifest while its CI runs (B8171, B6414, B3790 on 11-15)
   *" conflicts with main"*)
     [[ "${CONFLICTS:-0}" -lt 8 ]] || {
