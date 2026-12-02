@@ -16,12 +16,9 @@ pub struct EgressHeaders {
 }
 
 #[must_use]
-// ast-grep-ignore: no-long-names
+// ast-grep-ignore: no-long-names, no-one-line-functions - B4679 requires this public credential predicate
 pub fn is_gateway_admission_credential(value: Option<&str>) -> bool {
-    match value {
-        Some(token) => is_session_bearer_shaped(token) || is_bridge_envelope_shaped(token),
-        None => false,
-    }
+    value.is_some_and(|token| is_session_bearer_shaped(token) || is_bridge_envelope_shaped(token))
 }
 
 #[must_use]
@@ -41,7 +38,7 @@ pub fn scrub_gateway_admission_credentials(
         headers.oauth2_headers.clear();
     }
     headers.raw_headers.retain(|(name, value)| {
-        !(admitted && name.eq_ignore_ascii_case("authorization")) && !is_gateway(Some(value))
+        !(is_gateway(Some(value)) || admitted && name.eq_ignore_ascii_case("authorization"))
     });
     if is_gateway(headers.mcp_auth_header.as_deref()) {
         headers.mcp_auth_header = None;

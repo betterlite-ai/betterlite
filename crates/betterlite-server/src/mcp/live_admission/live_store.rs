@@ -75,10 +75,9 @@ impl<Clock: InvalidationClock> AdmittedKeyStore for LiveAdmittedKeyStore<'_, Clo
 
 pub fn map_key_failure(error: KeyLookupError) -> KeyReadFailure<KeyLookupError> {
     if let KeyLookupError::Read(KeyReadError::Database(DatabaseFailure::Driver(driver))) = &error {
-        return match driver_outage(&driver.driver) {
-            Some(message) => KeyReadFailure::DatabaseUnavailable { message },
-            None => KeyReadFailure::Other(error),
-        };
+        return driver_outage(&driver.driver).map_or(KeyReadFailure::Other(error), |message| {
+            KeyReadFailure::DatabaseUnavailable { message }
+        });
     }
     if matches!(
         &error,
@@ -102,12 +101,10 @@ pub fn map_key_failure(error: KeyLookupError) -> KeyReadFailure<KeyLookupError> 
                 KeyReadFailure::Other(error)
             }
         }
-        AuthFailure::BudgetExceeded { .. } | AuthFailure::Other { .. } => {
-            match outage_message(&error) {
-                Some(message) => KeyReadFailure::DatabaseUnavailable { message },
-                None => KeyReadFailure::Other(error),
-            }
-        }
+        AuthFailure::BudgetExceeded { .. } | AuthFailure::Other { .. } => outage_message(&error)
+            .map_or(KeyReadFailure::Other(error), |message| {
+                KeyReadFailure::DatabaseUnavailable { message }
+            }),
     }
 }
 
@@ -118,13 +115,16 @@ pub(super) fn outage_message(error: &(dyn Error + 'static)) -> Option<String> {
         let Some(link) = current else {
             break;
         };
-        let origin = if let Some(fault) = link.downcast_ref::<DbError>() {
-            Origin::Database(fault.clone())
-        } else if link.is::<IoError>() {
-            Origin::Os
-        } else {
-            Origin::Other
-        };
+        let origin = link.downcast_ref::<DbError>().map_or_else(
+            || {
+                if link.is::<IoError>() {
+                    Origin::Os
+                } else {
+                    Origin::Other
+                }
+            },
+            |fault| Origin::Database(fault.clone()),
+        );
         let next = chain.failures.len().checked_add(1);
         chain.failures.push(Failure {
             origin,
