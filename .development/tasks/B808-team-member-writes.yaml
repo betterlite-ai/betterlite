@@ -72,14 +72,14 @@ description: >-
   B1100 registers routes/team_member_writes.rs as a stub, so fill only crates/betterlite-server/src/routes/team_member_writes.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/team_member_writes.rs
-    - crates/betterlite-server/src/team_member_writes/**
+    - crates/betterlite-server-management/src/team_member_writes.rs
+    - crates/betterlite-server-management/src/team_member_writes/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/team_member_writes.rs
     - crates/betterlite-server/src/routes/team_member_writes/**
     - tools/oracle/cases/management/team-member-writes/**
-    - crates/betterlite-server/src/team_member_writes/fixtures.rs
-    - crates/betterlite-server/src/team_member_writes/fixtures/**
+    - crates/betterlite-server-management/src/team_member_writes/fixtures.rs
+    - crates/betterlite-server-management/src/team_member_writes/fixtures/**
     - tools/oracle/helpers/b808.py
     - tools/oracle/helpers/b808/**
     - tools/oracle/src/helpers/server/b808.rs
@@ -128,12 +128,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_member_writes::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_member_writes::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_member_writes::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_member_writes::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_member_writes::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_member_writes::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/management/team-member-writes/add-member.yaml
   - tools/oracle/cases/management/team-member-writes/update-role.yaml

@@ -1,8 +1,10 @@
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::scim_records::discovery::{ResourceType, Schema};
-use betterlite_server::scim_records::user::{Active, User};
-use betterlite_server::scim_records::{ResourceKind, ScimResource, decode_scim_resource};
+use betterlite_server_management::scim_records::discovery::{ResourceType, Schema};
+use betterlite_server_management::scim_records::user::{Active, User};
+use betterlite_server_management::scim_records::{
+    ResourceKind, ScimResource, decode_scim_resource,
+};
 use serde::de::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;

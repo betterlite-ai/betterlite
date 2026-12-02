@@ -50,11 +50,11 @@ description: >-
   model/function lines budget 250 routes/files, 80 config, 220 tests and 190 fuzz/HTTP, cap 800.
 scope:
   paths:
-    - crates/betterlite-server/src/ui_theme_routes.rs
-    - crates/betterlite-server/src/ui_theme_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/ui_theme_input.rs
-    - crates/betterlite-server/fuzz/corpus/ui_theme_input/**
+    - crates/betterlite-server-management/src/ui_theme_routes.rs
+    - crates/betterlite-server-management/src/ui_theme_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/ui_theme_input.rs
+    - crates/betterlite-server-management/fuzz/corpus/ui_theme_input/**
     - crates/betterlite-config/src/ui_theme.rs
     - crates/betterlite-config/src/ui_theme/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/ui-theme-*
@@ -87,13 +87,13 @@ checks:
   commands:
     - id: ui-theme-tests
       why: Theme saves disclose environment-only local paths or logo uploads bypass source limits.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^ui_theme_routes::/) - test(replays_the_ui_theme_input_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^ui_theme_routes::/) - test(replays_the_ui_theme_input_corpus)'
     - id: ui-theme-config
       why: Theme records exist without their real YAML and environment bindings.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^ui_theme::tests::loads_ui_theme_settings/)'
     - id: ui-theme-corpora
       why: Theme URLs, logo payloads and branding configuration lack new replay seeds.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/ui_theme_input)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/ui-theme-*')" && cargo nextest run --locked -p betterlite-server -p betterlite-config --no-tests=fail -E 'test(replays_the_ui_theme_input_corpus) | test(replays_the_config_yaml_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/ui_theme_input)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/ui-theme-*')" && cargo nextest run --locked -p betterlite-server-management -p betterlite-config --no-tests=fail -E 'test(replays_the_ui_theme_input_corpus) | test(replays_the_config_yaml_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/ui-theme/public-stored-values-versus-environment-paths.yaml
   - tools/oracle/cases/management/ui-theme/null-blank-and-whitespace-replacement.yaml

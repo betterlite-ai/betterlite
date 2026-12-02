@@ -9,7 +9,7 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use betterlite_server::model_reload::cache::{
+use betterlite_server_management::model_reload::cache::{
     PublishedModel, ReconcileOutcome, ReloadFailure, ServingRouter,
 };
 use secrecy::SecretString;

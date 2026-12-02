@@ -31,12 +31,12 @@ scope:
     - crates/betterlite-server/src/agent_endpoints/agent_lookup/**
     - crates/betterlite-server/src/agent_endpoints/agent_models.rs
     - crates/betterlite-server/src/agent_endpoints/agent_models/**
-    - crates/betterlite-server/src/model_management.rs
-    - crates/betterlite-server/src/model_management/**
+    - crates/betterlite-server-management/src/model_management.rs
+    - crates/betterlite-server-management/src/model_management/**
     - crates/betterlite-server/src/routes/model_management.rs
     - crates/betterlite-server/src/routes/model_management/**
-    - crates/betterlite-server/src/model_info_v2.rs
-    - crates/betterlite-server/src/model_info_v2/**
+    - crates/betterlite-server-management/src/model_info_v2.rs
+    - crates/betterlite-server-management/src/model_info_v2/**
     - crates/betterlite-server/src/routes/model_info_v2.rs
     - crates/betterlite-server/src/routes/model_info_v2/**
     - tools/oracle/helpers/b4784.py

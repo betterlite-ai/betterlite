@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
-use betterlite_server::key_event_sinks::ports::TeamDirectory;
+use betterlite_server_management::key_event_sinks::ports::TeamDirectory;
 use serde_json::json;
 
 use super::board::Board;

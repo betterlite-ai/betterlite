@@ -29,7 +29,7 @@ description: >-
   Owned callback/helper logic is 235 source lines plus attribute constants; estimate 300
   implementation, 240 tests and 140 decoder/config/wiring lines within 775.
   B063 composes the SSO routers without this one and B8770 mounts them, both before this task: add this router to
-  B063's public_routes in crates/betterlite-server/src/sso, and write the ten SAML callback HTTP cases B8770 left
+  B063's public_routes in crates/betterlite-server-management/src/sso, and write the ten SAML callback HTTP cases B8770 left
   out (signed-browser-login, unsigned-wrong-key-and-expired, wrong-audience-and-destination,
   subject-confirmation-request-id, wrong-browser-cookie, reused-assertion, unsolicited-disabled-without-redis,
   attribute-overrides-and-nameid-fallback, missing-and-oversize-form and relative-relay-state-ignored under tools/oracle/cases/sso/saml-callback/) with B1631's signer.
@@ -43,8 +43,8 @@ scope:
     - crates/betterlite-auth/fuzz/Cargo.toml
     - crates/betterlite-auth/fuzz/fuzz_targets/saml_assertion_input.rs
     - crates/betterlite-auth/fuzz/corpus/saml_assertion_input/**
-    - crates/betterlite-server/src/saml_callback.rs
-    - crates/betterlite-server/src/saml_callback/**
+    - crates/betterlite-server-management/src/saml_callback.rs
+    - crates/betterlite-server-management/src/saml_callback/**
     - crates/betterlite-config/src/saml_assertion.rs
     - crates/betterlite-config/src/saml_assertion/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/saml-assertion-*
@@ -53,8 +53,8 @@ scope:
     - tools/oracle/helpers/b1626/**
     - tools/oracle/src/helpers/auth/b1626.rs
     - tools/oracle/src/helpers/auth/b1626/**
-    - crates/betterlite-server/src/sso.rs
-    - crates/betterlite-server/src/sso/**
+    - crates/betterlite-server-management/src/sso.rs
+    - crates/betterlite-server-management/src/sso/**
     - tools/oracle/cases/sso/saml-callback/**
   lint_tables: false
 references:
@@ -80,7 +80,7 @@ checks:
   commands:
     - id: saml-assertion-tests
       why: SAML verification, identity projection, browser binding or replay storage is missing or unsafe.
-      run: cargo nextest run --locked -p betterlite-auth -p betterlite-server --no-tests=fail -E '(test(/^saml_assertion::/) | test(/^saml_callback::/)) - test(replays_the_saml_assertion_input_corpus)'
+      run: cargo nextest run --locked -p betterlite-auth -p betterlite-server-management --no-tests=fail -E '(test(/^saml_assertion::/) | test(/^saml_callback::/)) - test(replays_the_saml_assertion_input_corpus)'
     - id: saml-assertion-config
       why: SAML attribute overrides or unsolicited-response policy cannot be loaded into the real handler.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^saml_assertion::tests::loads_saml_attribute_policy/)'

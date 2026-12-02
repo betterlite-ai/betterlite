@@ -1,5 +1,5 @@
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
+use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use serde::Serialize;
 use serde_json::Value;
 

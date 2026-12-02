@@ -25,6 +25,7 @@ betterlite-provider = { path = "../../../../../crates/betterlite-provider" }
 betterlite-redact = { path = "../../../../../crates/betterlite-redact" }
 betterlite-server = { path = "../../../../../crates/betterlite-server", features = ["testing"] }
 betterlite-server-base = { path = "../../../../../crates/betterlite-server-base" }
+betterlite-server-management = { path = "../../../../../crates/betterlite-server-management", features = ["testing"] }
 betterlite-streaming = { path = "../../../../../crates/betterlite-streaming" }
 betterlite-tokenizer = { path = "../../../../../crates/betterlite-tokenizer" }
 chrono.workspace = true

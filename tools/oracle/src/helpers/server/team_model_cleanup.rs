@@ -3,8 +3,8 @@ mod support;
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::team_model_cleanup::alias::AliasRow;
-use betterlite_server::team_model_cleanup::deployments::DeploymentRow;
+use betterlite_server_management::team_model_cleanup::alias::AliasRow;
+use betterlite_server_management::team_model_cleanup::deployments::DeploymentRow;
 use serde::Deserialize;
 use tokio::runtime::Builder;
 

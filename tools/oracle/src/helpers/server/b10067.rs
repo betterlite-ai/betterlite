@@ -1,7 +1,7 @@
 use betterlite_config::sections::env_credential_login::Settings;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::env_credential_login::is_enabled;
+use betterlite_server_management::env_credential_login::is_enabled;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

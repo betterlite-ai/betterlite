@@ -1,8 +1,8 @@
 use betterlite_logging::analytics::python::repr;
 use betterlite_models::decisions::Json;
-use betterlite_server::ui_settings_state::cache::sync_ui_settings as apply_ui_settings;
-use betterlite_server::ui_settings_state::projection::GeneralSettingsTarget;
-use betterlite_server::ui_settings_state::repository::UiSettingsRepository;
+use betterlite_server_management::ui_settings_state::cache::sync_ui_settings as apply_ui_settings;
+use betterlite_server_management::ui_settings_state::projection::GeneralSettingsTarget;
+use betterlite_server_management::ui_settings_state::repository::UiSettingsRepository;
 use tracing::info;
 
 pub async fn sync_ui_settings(

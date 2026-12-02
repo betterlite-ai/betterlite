@@ -8,7 +8,7 @@ use betterlite_secret_managers::secret_contracts::options::{
 use betterlite_secret_managers::secret_contracts::{
     BaseSecretManager, RotationError, SecretFuture,
 };
-use betterlite_server::key_event_sinks::team_params::TeamSecretSettings;
+use betterlite_server_management::key_event_sinks::team_params::TeamSecretSettings;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 

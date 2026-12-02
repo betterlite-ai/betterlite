@@ -5,15 +5,15 @@ use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::team_parent_limits::allocation::{
+use betterlite_server_management::team_parent_limits::allocation::{
     check_model_allocations, check_rate_allocations,
 };
-use betterlite_server::team_parent_limits::error::{
+use betterlite_server_management::team_parent_limits::error::{
     REJECTION_STATUS, RejectionDetail, TeamLimitError,
 };
-use betterlite_server::team_parent_limits::request::TeamLimitRequest;
-use betterlite_server::team_request_contracts::create::NewTeamRequest;
-use betterlite_server::team_request_contracts::update::UpdateTeamRequest;
+use betterlite_server_management::team_parent_limits::request::TeamLimitRequest;
+use betterlite_server_management::team_request_contracts::create::NewTeamRequest;
+use betterlite_server_management::team_request_contracts::update::UpdateTeamRequest;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]

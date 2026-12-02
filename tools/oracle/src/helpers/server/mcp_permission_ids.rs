@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp_permission_ids::cleanup::{
+use betterlite_server_management::mcp_permission_ids::cleanup::{
     dedupe_preserving_order,
     // ast-grep-ignore: no-long-names - the LiteLLM function this task owns
     drop_stale_object_permission_mcp_identifiers,

@@ -51,11 +51,11 @@ scope:
     - crates/betterlite-server/src/settings_api/**
     - crates/betterlite-server/src/callback_metadata_routes.rs
     - crates/betterlite-server/src/callback_metadata_routes/**
-    - crates/betterlite-server/src/user_banner_routes.rs
-    - crates/betterlite-server/src/user_banner_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/user_banner_input.rs
-    - crates/betterlite-server/fuzz/corpus/user_banner_input/**
+    - crates/betterlite-server-management/src/user_banner_routes.rs
+    - crates/betterlite-server-management/src/user_banner_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/user_banner_input.rs
+    - crates/betterlite-server-management/fuzz/corpus/user_banner_input/**
     - tools/oracle/helpers/b066.py
     - tools/oracle/helpers/b066/**
     - tools/oracle/src/helpers/server/b066.rs
@@ -90,10 +90,10 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^callback_metadata_routes::/)'
     - id: user-banner-tests
       why: Banner edits lose publication identity or permit unauthorized writes.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_banner_routes::/) - test(replays_the_user_banner_input_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_banner_routes::/) - test(replays_the_user_banner_input_corpus)'
     - id: user-banner-corpus
       why: Banner request and stored-row decoders lack newly added validation and corruption examples.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/user_banner_input)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_user_banner_input_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/user_banner_input)" && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_user_banner_input_corpus)'
 oracle_cases: []
 deviations:
   - what: A saved banner can succeed without its audit row when audit admission is full; the omission is warned and counted.

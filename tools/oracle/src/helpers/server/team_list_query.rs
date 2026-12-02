@@ -8,8 +8,10 @@ use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 // ast-grep-ignore: no-long-names - the production operation keeps LiteLLM's function name
-use betterlite_server::team_list_query::response::convert_teams_to_response_models;
-use betterlite_server::team_request_contracts::team_list::{TeamListEntry, TeamListItem};
+use betterlite_server_management::team_list_query::response::convert_teams_to_response_models;
+use betterlite_server_management::team_request_contracts::team_list::{
+    TeamListEntry, TeamListItem,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

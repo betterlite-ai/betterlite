@@ -143,14 +143,14 @@ description: >-
   B1100 registers routes/user_update.rs as a stub, so fill only crates/betterlite-server/src/routes/user_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/user_update.rs
-    - crates/betterlite-server/src/user_update/**
+    - crates/betterlite-server-management/src/user_update.rs
+    - crates/betterlite-server-management/src/user_update/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/user_update.rs
     - crates/betterlite-server/src/routes/user_update/**
     - tools/oracle/cases/management/user-update/**
-    - crates/betterlite-server/src/user_update/fixtures.rs
-    - crates/betterlite-server/src/user_update/fixtures/**
+    - crates/betterlite-server-management/src/user_update/fixtures.rs
+    - crates/betterlite-server-management/src/user_update/fixtures/**
     - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/user-update-*
     - crates/betterlite-config/src/sections/user_update.rs
@@ -220,12 +220,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_update::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_update::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/user_update::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/user_update::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/user_update::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/user_update::tests::postgres_failure_effects$/)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::user_update::tests::/)

@@ -76,8 +76,8 @@ description: >-
   B1100 registers routes/team_callbacks.rs as a stub, so fill only crates/betterlite-server/src/routes/team_callbacks.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/team_callbacks.rs
-    - crates/betterlite-server/src/team_callbacks/**
+    - crates/betterlite-server-management/src/team_callbacks.rs
+    - crates/betterlite-server-management/src/team_callbacks/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/team_callbacks.rs
     - crates/betterlite-server/src/routes/team_callbacks/**
@@ -123,7 +123,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_callbacks::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_callbacks::tests::/)
         - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/team-callbacks/add-callback.yaml

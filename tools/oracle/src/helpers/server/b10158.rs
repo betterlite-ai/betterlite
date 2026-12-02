@@ -5,9 +5,9 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::user_activity_scope::error::UserActivityScopeError;
+use betterlite_server_management::user_activity_scope::error::UserActivityScopeError;
 // ast-grep-ignore: no-long-names
-use betterlite_server::user_activity_scope::resolve_user_daily_activity_entity_ids;
+use betterlite_server_management::user_activity_scope::resolve_user_daily_activity_entity_ids;
 use serde::Deserialize;
 use serde_json::json;
 
