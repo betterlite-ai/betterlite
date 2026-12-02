@@ -1,0 +1,21 @@
+task: B1033
+deviations:
+  - what: Legacy managed file content returns 500 internal_server_error/code="500" without fetching stored content; require_managed_files changes the message to ownership validation unavailable.
+    why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1004-L1013
+  - what: A provider with a files config (gemini, vertex_ai, bedrock, manus, anthropic, mistral, xai) reaches the generic target and answers 500 "the <config class> file content call is not implemented in this build".
+    why: B2464 supplies the config selection only; no provider file handler exists in betterlite, and the SDK bridge answers the same way for these configs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L938-L954
+  - what: An xai batch-results file id answers 500 "the xai batch results file content call is not implemented in this build".
+    why: The xai batch results handler is not built in betterlite, so the target is selected but cannot be executed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L929-L936
+kept_bugs:
+  - what: A buffered content reply is a new Response carrying only the upstream status and headers; the x-litellm custom headers LiteLLM writes on fastapi_response never reach the client.
+    why: LiteLLM updates fastapi_response.headers and then returns a fresh Response built from the httpx response, so a caller can observe only the upstream headers and existing setups rely on that exact shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1187-L1211
+  - what: The stream query parameter never selects the streaming reply; only the resolved provider does, so ?stream=false on openai still streams and ?stream=true on azure still buffers.
+    why: LiteLLM calls should_stream_file_content with the provider alone and never reads the request's stream flag, and a caller that passes the parameter today still gets the provider's own reply kind.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1136-L1153
+  - what: The success request status is enqueued before response.response is validated, so a native missing response object reports success and then fails with the invalid-response 500.
+    why: LiteLLM creates the update_request_status task at L1183-L1185 and validates response.response only at L1203-L1205, and callbacks watching the status rely on that order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1182-L1211
