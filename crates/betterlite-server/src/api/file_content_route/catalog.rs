@@ -196,26 +196,8 @@ impl ModelGrant<ConfigCatalog> for ConfigGrants {
         &self,
         request: &GrantRequest<'_, ConfigCatalog>,
     ) -> Result<(), ProxyException> {
-        let context = ModelAccessContext {
-            view: None,
-            global_model_aliases: &EMPTY_ALIASES,
-            compaction: None,
-            provider: &UNRESOLVED_PROVIDER,
-            max_recurse_depth: self.max_recurse_depth,
-        };
-        let deps = ResolvedDeps {
-            teams: None,
-            projects: None,
-            admission: None,
-            now: 0.0_f64,
-        };
-        key_grant(
-            request.principal.source_key.0.as_ref(),
-            request.model,
-            &context,
-            &deps,
-        )
-        .await
+        let key = request.principal.source_key.0.as_ref();
+        key_grant(None, key, request.model, self.max_recurse_depth).await
     }
 }
 
@@ -238,43 +220,51 @@ where
         let Some(rule) = self.rule else {
             return self.shared.authorize(request).await;
         };
-        // can_key_call_resolved_model over the routed model: key, team, member scope and project
-        let context = ModelAccessContext {
-            view: rule.view.as_deref(),
-            global_model_aliases: &rule.global_model_aliases,
-            compaction: None,
-            provider: rule.provider.as_deref().unwrap_or(&UNRESOLVED_PROVIDER),
-            max_recurse_depth: self.max_recurse_depth,
-        };
-        let admission = rule.member_checks.admission(&context);
-        let deps = ResolvedDeps {
-            teams: rule.teams.as_deref(),
-            projects: rule.projects.as_deref(),
-            admission: Some(&admission),
-            now: (rule.now)(),
-        };
-        key_grant(rule.key.as_ref(), request.model, &context, &deps).await
+        key_grant(
+            Some(rule),
+            rule.key.as_ref(),
+            request.model,
+            self.max_recurse_depth,
+        )
+        .await
     }
 }
 
 static EMPTY_ALIASES: BTreeMap<String, String> = BTreeMap::new();
 static UNRESOLVED_PROVIDER: UnresolvedProviderInference = UnresolvedProviderInference;
 
-// both grants end in the proxy's resolved-model check, which has nothing to check without a key
+// can_key_call_resolved_model over the routed model: the key, its team's grant, the member scope
+// and the project when the auth stage left a rule behind, the key's own grants only without one
 async fn key_grant(
+    rule: Option<&EntityModelRule>,
     key: Option<&UserAPIKeyAuth>,
     model: &str,
-    context: &ModelAccessContext<'_>,
-    deps: &ResolvedDeps<'_>,
+    max_recurse_depth: i64,
 ) -> Result<(), ProxyException> {
+    let context = ModelAccessContext {
+        view: rule.and_then(|entry| entry.view.as_deref()),
+        global_model_aliases: rule.map_or(&EMPTY_ALIASES, |entry| &entry.global_model_aliases),
+        compaction: None,
+        provider: rule
+            .and_then(|entry| entry.provider.as_deref())
+            .unwrap_or(&UNRESOLVED_PROVIDER),
+        max_recurse_depth,
+    };
+    let admission = rule.map(|entry| entry.member_checks.admission(&context));
+    let deps = ResolvedDeps {
+        teams: rule.and_then(|entry| entry.teams.as_deref()),
+        projects: rule.and_then(|entry| entry.projects.as_deref()),
+        admission: admission.as_ref(),
+        now: rule.map_or(0.0_f64, |entry| (entry.now)()),
+    };
     let Some(token) = key else {
         return Ok(());
     };
     can_key_call_resolved_model(
         &RequestedModels::One(model.to_owned()),
         token,
-        context,
-        deps,
+        &context,
+        &deps,
     )
     .await
     .map_err(|error| model_exception(&ModelAccessError::Authorize(error)))
