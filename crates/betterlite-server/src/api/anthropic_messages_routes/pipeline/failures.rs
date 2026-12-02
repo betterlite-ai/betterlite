@@ -145,7 +145,7 @@ impl MessagesPipeline {
             kind,
             key.headers.clone(),
             call_id.as_deref(),
-            data,
+            &data,
             &self.settings,
         ) else {
             return ProducedResponse::Plain(

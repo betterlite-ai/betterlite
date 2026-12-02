@@ -209,14 +209,14 @@ async fn proxy_errors_keep_headers_and_optional_details() {
         .services
         .pipeline
         .generic_error(
-            &key(),
-            &data_with_call_id(),
+            key(),
+            data_with_call_id(),
             FailureKind::Proxy(Box::new(proxy_exception(
                 ExceptionCode::Status(429),
                 proxy_headers(),
                 provider_fields(),
             ))),
-            &parts(&[]),
+            parts(&[]),
         )
         .await;
     let answer = plain_answer(produced).await;
@@ -247,14 +247,14 @@ async fn proxy_errors_add_the_body_call_id_only_on_request() {
         .services
         .pipeline
         .generic_error(
-            &key(),
-            &data_with_call_id(),
+            key(),
+            data_with_call_id(),
             FailureKind::Proxy(Box::new(proxy_exception(
                 ExceptionCode::Status(429),
                 proxy_headers(),
                 provider_fields(),
             ))),
-            &parts(&[]),
+            parts(&[]),
         )
         .await;
     let body = plain_answer(produced).await.json();
@@ -268,14 +268,14 @@ async fn proxy_errors_add_the_body_call_id_only_on_request() {
         .services
         .pipeline
         .generic_error(
-            &key(),
-            &data_with_call_id(),
+            key(),
+            data_with_call_id(),
             FailureKind::Proxy(Box::new(proxy_exception(
                 ExceptionCode::Status(429),
                 empty_header,
                 BTreeMap::new(),
             ))),
-            &parts(&[]),
+            parts(&[]),
         )
         .await;
     let answer = plain_answer(produced).await;
@@ -296,14 +296,14 @@ async fn proxy_error_codes_that_are_not_statuses_answer_500(#[case] code: Except
         .services
         .pipeline
         .generic_error(
-            &key(),
-            &data_with_call_id(),
+            key(),
+            data_with_call_id(),
             FailureKind::Proxy(Box::new(proxy_exception(
                 code,
                 BTreeMap::new(),
                 BTreeMap::new(),
             ))),
-            &parts(&[]),
+            parts(&[]),
         )
         .await;
     let answer = plain_answer(produced).await;
@@ -314,14 +314,14 @@ async fn proxy_error_codes_that_are_not_statuses_answer_500(#[case] code: Except
         .services
         .pipeline
         .generic_error(
-            &key(),
-            &data_with_call_id(),
+            key(),
+            data_with_call_id(),
             FailureKind::Proxy(Box::new(proxy_exception(
                 ExceptionCode::Text("0400".to_owned()),
                 BTreeMap::new(),
                 BTreeMap::new(),
             ))),
-            &parts(&[]),
+            parts(&[]),
         )
         .await;
     let answer = plain_answer(produced).await;

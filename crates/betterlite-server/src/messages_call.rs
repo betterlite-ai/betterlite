@@ -6,7 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough, route_with_read_through};
+use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
 pub mod outcome;
 pub mod plan;
@@ -73,8 +73,25 @@ impl MessagesCallSteps {
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
         let source = Arc::new(data);
-        let attempt = async || self.attempt(&source, is_proxy_admin).await;
-        route_with_read_through(model.as_deref(), self.read_through.as_deref(), attempt).await
+        let first = match self.attempt(&source, is_proxy_admin).await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let Some((model_name, read_through)) = model
+            .as_deref()
+            .filter(|model| !model.is_empty())
+            .zip(self.read_through.as_deref())
+        else {
+            return Err(first);
+        };
+        let retryable = first
+            .model_not_found()
+            .is_some_and(|not_found| not_found.retryable_with_model_read_through);
+        if retryable && read_through.attempt_model(model_name).await {
+            self.attempt(&source, is_proxy_admin).await
+        } else {
+            Err(first)
+        }
     }
 
     // Every attempt starts from the data as it was before the first one
