@@ -605,6 +605,11 @@ async fn forwarded_by_general_setting() {
             .map(String::as_str),
         Some("provider-key")
     );
+    let secret_fields = object_field(&result.data, "secret_fields");
+    assert_eq!(
+        text(object_field(secret_fields, "raw_headers"), "x-api-key"),
+        Some("provider-key")
+    );
     assert_eq!(
         format!("{:?}", result.secret_fields),
         "RedactedDict(REDACTED)"
@@ -690,6 +695,14 @@ async fn snapshot_and_metadata_order() {
         "{}",
     );
     let snapshot = object_field(&result.data, "proxy_server_request");
+    assert_eq!(
+        text_list(snapshot, "credential_fields"),
+        vec![
+            String::from("api_key"),
+            String::from("headers"),
+            String::from("provider_specific_header")
+        ]
+    );
     let body_snapshot = object_field(snapshot, "body");
     let excluded = [
         "secret_fields",
