@@ -598,3 +598,18 @@ async fn native_invalid_prefix_names_betterlite() {
     assert!(detail.starts_with("betterlite Virtual Key expected."));
     assert!(!detail.contains("LiteLLM Virtual Key expected"));
 }
+
+#[tokio::test]
+async fn supplied_expired_token_keeps_presented_mask() {
+    let harness = MasterHarness::text_master();
+    let mut supplied = request(PresentedCredential::Text(secret(LONG_KEY)));
+    supplied.resolved_token = Some(key(
+        r#"{"token":"sk-cached","expires":"2020-01-01T00:00:00Z"}"#,
+    ));
+    let AuthFailure::Proxy { exception, .. } = harness.run(supplied).await.unwrap_err() else {
+        panic!("a supplied expired token still returns the expiry failure");
+    };
+    assert_eq!(exception.error_type, "expired_key");
+    assert_eq!(exception.param.as_deref(), Some("sk-...1234"));
+    assert!(harness.resolver.hashed().is_empty());
+}
