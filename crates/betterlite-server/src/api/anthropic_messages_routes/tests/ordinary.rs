@@ -34,9 +34,9 @@ fn ordinary_reply(status: Option<u16>, timeout: Option<f64>) -> DispatchReply {
 
 #[tokio::test]
 async fn ordinary_errors_use_shared_header_projection() {
-    let harness = harness(ordinary_reply(Some(500), Some(7.0)));
+    let first_harness = harness(ordinary_reply(Some(500), Some(7.0)));
     let answer = send(
-        &harness.router(),
+        &first_harness.router(),
         request(
             Method::POST,
             MESSAGES_PATH,
@@ -55,7 +55,7 @@ async fn ordinary_errors_use_shared_header_projection() {
     assert_eq!(answer.headers["x-litellm-response-cost"], "0");
     assert_eq!(answer.headers["x-litellm-model-id"], "model_meta");
     assert_eq!(answer.headers["x-litellm-timeout"], "7.0");
-    let events = recorded(&harness.events);
+    let events = recorded(&first_harness.events);
     let failure = events
         .iter()
         .position(|event| event == "failure:other")

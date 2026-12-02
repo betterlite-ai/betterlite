@@ -5,7 +5,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header, request::Parts,
+};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::mock_testing_params::Settings as MockTestingParams;
 use betterlite_config::sections::settings::JsonValue;
@@ -104,11 +106,7 @@ pub(crate) fn settings(events: &Events) -> MessagesSettings {
     settings_from(&auth_config(), events)
 }
 
-pub(crate) fn add_header(
-    request: &mut Request<Body>,
-    name: axum::http::HeaderName,
-    value: axum::http::HeaderValue,
-) {
+pub(crate) fn add_header(request: &mut Request<Body>, name: HeaderName, value: HeaderValue) {
     request.headers_mut().insert(name, value);
 }
 
@@ -310,6 +308,7 @@ impl MessagesDispatch for FakeDispatch {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct RecordedPreCall {
     pub(crate) data: JsonMap,
     pub(crate) route_type: RouteType,
@@ -623,7 +622,7 @@ pub(crate) fn harness_with(
     let calls = MessagesCallSteps::new(
         ROUTE_TYPE,
         MessagesCallParts {
-            dispatch: Arc::clone(&dispatch),
+            dispatch: Arc::clone(&dispatch) as Arc<dyn MessagesDispatch>,
             routing: routing.clone(),
             read_through: None,
             mock: MockTestingParams::default(),
@@ -631,11 +630,11 @@ pub(crate) fn harness_with(
         },
     );
     let parts = MessagesRouteParts {
-        pre_call: Arc::clone(&pre_call),
+        pre_call: Arc::clone(&pre_call) as Arc<dyn PreCall<MessagesKey>>,
         generator: SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(None),
         calls,
         routing,
-        hooks: Arc::clone(&hooks),
+        hooks: Arc::clone(&hooks) as Arc<dyn MessagesHooks>,
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {
@@ -719,7 +718,7 @@ pub(crate) fn key() -> MessagesKey {
     MessagesKey::new(default_management_auth(None).unwrap()).unwrap()
 }
 
-pub(crate) fn parts(headers: &[(&str, &str)]) -> axum::http::request::Parts {
+pub(crate) fn parts(headers: &[(&str, &str)]) -> Parts {
     let mut builder = Request::builder().uri("/v1/messages");
     for (name, value) in headers {
         builder = builder.header(*name, *value);

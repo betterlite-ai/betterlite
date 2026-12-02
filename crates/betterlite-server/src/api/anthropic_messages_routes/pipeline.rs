@@ -10,8 +10,9 @@ use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
-use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
+use crate::keepalive_interval::{PingSetting, ttft_interval_for};
 use crate::messages_call::MessagesCallSteps;
 use crate::messages_call::outcome::{MessagesOutcome, MessagesRouting};
 use crate::pre_call::route_type::RouteType;
@@ -53,10 +54,15 @@ impl MessagesPipeline {
         key: MessagesKey,
         data: JsonMap,
     ) -> Response {
-        let client_model = data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned);
+        let client_model = parts
+            .extensions
+            .get::<Markers>()
+            .and_then(|markers| markers.client_model.clone())
+            .or_else(|| {
+                data.get("model")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_owned)
+            });
         let request_value = JsonValue::Object(data.clone());
         let routing_port = self.routing.as_deref();
         let keepalive = self.settings.keepalive.as_ref();
@@ -113,10 +119,10 @@ impl MessagesPipeline {
         }
     }
 
-    async fn run_pre_call(
-        &self,
-        parts: &Parts,
-        key: &MessagesKey,
+    async fn run_pre_call<'call>(
+        &'call self,
+        parts: &'call Parts,
+        key: &'call MessagesKey,
         data: JsonMap,
     ) -> Result<PreCallOutput, MessagesFailure> {
         let input = PreCallInput {

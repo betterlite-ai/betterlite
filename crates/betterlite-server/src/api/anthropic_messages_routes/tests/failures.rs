@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
+use axum::body::Body;
+use axum::http::{HeaderName, HeaderValue, Method, Request, StatusCode};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
 
@@ -152,7 +153,7 @@ fn context_harness(status: u16) -> Harness {
     })
 }
 
-fn context_request() -> axum::http::Request<axum::body::Body> {
+fn context_request() -> Request<Body> {
     let mut request = request(
         Method::POST,
         MESSAGES_PATH,

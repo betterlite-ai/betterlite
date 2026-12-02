@@ -42,7 +42,7 @@ pub(crate) fn override_model(
 fn additional_headers(hidden: &JsonMap) -> Option<&JsonMap> {
     match hidden.get("additional_headers") {
         Some(JsonValue::Object(headers)) => Some(headers),
-        Some(_other) | None => None,
+        Some(_) | None => None,
     }
 }
 

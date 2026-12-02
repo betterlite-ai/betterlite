@@ -32,15 +32,18 @@ const STRIP_MAPPING: &str = "litellm_settings:\n  strip_anthropic_total_tokens:\
 #[case::strip_text(STRIP_TEXT, Err("invalid_scalar"))]
 #[case::strip_number(STRIP_NUMBER, Err("invalid_scalar"))]
 #[case::strip_mapping(STRIP_MAPPING, Err("invalid_scalar"))]
-fn loads_message_route_settings(#[case] yaml: &str, #[case] expected: Result<bool, &'static str>) {
-    match (load(yaml), expected) {
+fn loads_message_route_settings(
+    #[case] yaml: &str,
+    #[case] expected_value: Result<bool, &'static str>,
+) {
+    match (load(yaml), expected_value) {
         (Ok(settings), Ok(strip)) => {
             assert_eq!(settings.strip_anthropic_total_tokens, strip);
         }
         (Err(ConfigError::InvalidScalar { path, .. }), Err("invalid_scalar")) => {
             assert_eq!(path, "litellm_settings.strip_anthropic_total_tokens");
         }
-        (other, expected) => panic!("expected {expected:?}, got {other:?}"),
+        (other, actual) => panic!("expected {actual:?}, got {other:?}"),
     }
 }
 

@@ -2,11 +2,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::support::*;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
-use crate::stream_chunks::StreamItem;
+use crate::auth::auth_context_sources::rewrite::Markers;
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 const START_FRAME: &str =
     "event: message_start\ndata: {\"type\":\"message_start\",\"usage\":{\"total_tokens\":2}}\n\n";
@@ -69,6 +72,47 @@ async fn stream_answers_with_sse_headers() {
     assert!(events[1..3].contains(&"dispatch".to_owned()));
     assert_eq!(events[3], "status:success");
     assert_eq!(events[4], "headers:false");
+}
+
+#[tokio::test]
+async fn stream_restamps_pre_rewrite_client_model() {
+    let mut event = JsonMap::new();
+    event.insert(
+        "type".to_owned(),
+        JsonValue::String("message_start".to_owned()),
+    );
+    event.insert(
+        "model".to_owned(),
+        JsonValue::String("resolved-model".to_owned()),
+    );
+    let events = new_events();
+    let harness = harness_with(
+        DispatchReply::Stream {
+            items: vec![StreamItem::Chunk(StreamChunk {
+                body: event,
+                kind: ChunkKind::Plain,
+                hidden: JsonMap::new(),
+            })],
+            hidden: hidden(),
+        },
+        FakeHooks::passthrough(Arc::clone(&events)),
+        settings(&events),
+        None,
+        Some("messages-test".to_owned()),
+    );
+    let mut request = request(
+        Method::POST,
+        MESSAGES_PATH,
+        Some(&messages_body(Some(true))),
+        true,
+    );
+    request.extensions_mut().insert(Markers {
+        client_model: Some("client-alias".to_owned()),
+        ..Markers::default()
+    });
+    let answer = send(&harness.router(), request).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(answer.text().contains("\"model\":\"client-alias\""));
 }
 
 #[tokio::test]

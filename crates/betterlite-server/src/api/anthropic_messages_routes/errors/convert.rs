@@ -72,6 +72,7 @@ fn failure_headers(
     custom_headers(&input, settings.detailed_timing)
         .into_iter()
         .filter_map(|(name, value)| {
+            let name = name?;
             value
                 .to_str()
                 .ok()

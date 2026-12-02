@@ -28,6 +28,7 @@ pub(crate) struct MessagesSettings {
     pub(crate) wire_limits: WireDecodeLimits,
     pub(crate) version: String,
     pub(crate) require_auth: bool,
+    pub(crate) max_response_size_mb: Option<f64>,
     pub(crate) diagnostics: Arc<dyn MessagesDiagnostics>,
 }
 
@@ -55,6 +56,7 @@ impl MessagesSettings {
             wire_limits: DEFAULT_LIMITS,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             require_auth: config.general_settings.master_key.is_some(),
+            max_response_size_mb: config.sections.auth_request_policy.max_response_size_mb,
             diagnostics,
         }
     }

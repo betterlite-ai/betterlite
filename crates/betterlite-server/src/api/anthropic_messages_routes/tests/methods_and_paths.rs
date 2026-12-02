@@ -16,7 +16,7 @@ fn normal_reply() -> DispatchReply {
     }
 }
 
-async fn method_not_allowed(router: &axum::Router, path: &str, harness: &Harness) -> Answer {
+async fn method_not_allowed(router: &Router, path: &str, harness: &Harness) -> Answer {
     let answer = send(router, request(Method::GET, path, None, true)).await;
     assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(answer.json()["detail"], "Method Not Allowed");

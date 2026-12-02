@@ -15,7 +15,6 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use serde_json::value::to_raw_value;
 
 use super::CALL_ID_HEADER;
-use super::diagnostics::MessagesDiagnostics;
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
 use crate::request_error_span::exception_facts;
 use crate::sse_error_frames::{SseFailure, sse_error_payload};

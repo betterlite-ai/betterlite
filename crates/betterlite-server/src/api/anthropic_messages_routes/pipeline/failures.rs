@@ -18,9 +18,8 @@ use crate::api::anthropic_messages_routes::errors::blocked::{
 use crate::api::anthropic_messages_routes::errors::convert::{
     converted, failure_exception, failure_text,
 };
-use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
-use crate::api::anthropic_messages_routes::hooks::{FailureException, MessagesHooks};
+use crate::api::anthropic_messages_routes::hooks::FailureException;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_call::Context;

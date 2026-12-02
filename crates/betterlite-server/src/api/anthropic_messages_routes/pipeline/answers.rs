@@ -9,9 +9,9 @@ use super::AnswerInputs;
 use super::CLIENT_MODEL_KEY;
 use super::MessagesPipeline;
 use super::ROUTE_TYPE;
-use crate::api::anthropic_messages_routes::errors::blocked::{decision_object, strip_total_tokens};
+use crate::api::anthropic_messages_routes::errors::blocked::strip_total_tokens;
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
-use crate::api::anthropic_messages_routes::hooks::{MessagesHooks, SuccessfulCall};
+use crate::api::anthropic_messages_routes::hooks::SuccessfulCall;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
@@ -54,7 +54,18 @@ impl MessagesPipeline {
         if let Some(callback) = callback {
             headers.extend(callback);
         }
-        let call = messages_call(key, client_model.as_deref(), &mut data, source, parts);
+        if let Some(model) = client_model.as_deref() {
+            data.insert(
+                CLIENT_MODEL_KEY.to_owned(),
+                JsonValue::String(model.to_owned()),
+            );
+        }
+        let call = SharedCall {
+            source,
+            key,
+            request_data: data,
+            request: Some(parts),
+        };
         let body = self
             .generator
             .messages_stream(call, client_model.as_deref());
@@ -110,6 +121,17 @@ impl MessagesPipeline {
             Ok(Some(callback)) => headers.extend(callback),
             Ok(None) => {}
             Err(failure) => return self.fail(key, failure, parts).await,
+        }
+        let serialized = JsonValue::Object(body.clone()).to_string();
+        if let Err(error) = betterlite_auth::auth_request_policy::bytes::check_response_size(
+            serialized.as_bytes(),
+            self.settings.max_response_size_mb,
+        ) {
+            let failure = MessagesFailure {
+                kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
+                data,
+            };
+            return self.fail(key, failure, parts).await;
         }
         if self.settings.strip_anthropic_total_tokens {
             strip_total_tokens(&mut body);

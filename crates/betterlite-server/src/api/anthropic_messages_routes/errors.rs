@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::anthropic_messages_routes::hooks::HookError;
 use crate::messages_call::steps::CallStepError;
 use crate::messages_call::{CallFailure, Context, MessagesCallError};
-use crate::pre_call::failure::{PreCallError, PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
 
 pub(crate) mod answer;
 pub(crate) mod blocked;
@@ -43,8 +44,9 @@ pub(crate) struct OrdinaryFailure {
 impl MessagesFailure {
     pub(crate) fn from_pre_call(error: PreCallError) -> Self {
         let kind = match error.failure {
-            PreCallFailure::Proxy(failure) | PreCallFailure::RateLimited(failure) => {
-                FailureKind::Proxy(Box::new(proxy_exception(failure)))
+            PreCallFailure::Proxy(failure) => FailureKind::Proxy(failure),
+            PreCallFailure::RateLimited(failure) => {
+                FailureKind::Proxy(Box::new(rate_limited_exception(&failure)))
             }
             PreCallFailure::Http { status, detail } => FailureKind::Http { status, detail },
         };
@@ -99,13 +101,26 @@ impl From<HookError> for FailureKind {
     }
 }
 
-fn proxy_exception(failure: ProxyFailure) -> ProxyException {
+fn rate_limited_exception(failure: &ProxyRateLimitError) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
-        message: failure.message,
-        error_type: failure.error_type,
-        param: failure.param,
-        code: ExceptionCode::Status(i64::from(failure.code)),
-        headers: BTreeMap::new(),
+        message: failure.message.clone(),
+        error_type: "rate_limit_error".to_owned(),
+        param: None,
+        code: ExceptionCode::Status(429),
+        headers: failure
+            .headers
+            .as_ref()
+            .map_or_else(BTreeMap::new, |headers| {
+                headers
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        value
+                            .to_str()
+                            .ok()
+                            .map(|text| (name.as_str().to_owned(), text.to_owned()))
+                    })
+                    .collect()
+            }),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })

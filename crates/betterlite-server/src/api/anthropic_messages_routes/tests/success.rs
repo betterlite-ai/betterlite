@@ -6,6 +6,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::support::*;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::route_type::RouteType;
 
 fn message_reply(model: &str) -> DispatchReply {
@@ -74,6 +75,52 @@ async fn message_answers_with_restamped_model_and_headers() {
             .unwrap()
             .starts_with("application/json")
     );
+}
+
+#[tokio::test]
+async fn client_requested_model_marker_wins_over_rewritten_body() {
+    let harness = harness(message_reply("resolved-model"));
+    let mut request = request(
+        Method::POST,
+        MESSAGES_PATH,
+        Some(&messages_body(None)),
+        true,
+    );
+    request.extensions_mut().insert(Markers {
+        client_model: Some("client-alias".to_owned()),
+        ..Markers::default()
+    });
+    let answer = send(&harness.router(), request).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.json()["model"], "client-alias");
+}
+
+#[tokio::test]
+async fn oversized_message_answers_with_bad_request_error() {
+    let events = new_events();
+    let config =
+        config("general_settings:\n  master_key: sk-route-test\n  max_response_size_mb: 0\n");
+    let settings = settings_from(&config, &events);
+    let harness = harness_with(
+        message_reply("gpt-4o"),
+        FakeHooks::passthrough(Arc::clone(&events)),
+        settings,
+        None,
+        Some("messages-test".to_owned()),
+    );
+    let answer = send(
+        &harness.router(),
+        request(
+            Method::POST,
+            MESSAGES_PATH,
+            Some(&messages_body(None)),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.json()["error"]["type"], "invalid_request_error");
+    assert_eq!(answer.json()["error"]["param"], "content-length");
 }
 
 #[tokio::test]
