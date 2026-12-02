@@ -127,7 +127,7 @@ impl CredentialSource for ConfigCatalog {
     ) -> Result<Option<JsonObject>, ProxyException> {
         let Some(credentials) =
             credentials_with_provider(&self.catalog, model_id, team_id, &NO_CREDENTIALS)
-                .map_err(failed)?
+                .map_err(|error| failed(&error))?
         else {
             return Ok(None);
         };
@@ -142,7 +142,7 @@ impl CredentialSource for ConfigCatalog {
     }
 }
 
-fn failed(error: CredentialError) -> ProxyException {
+fn failed(error: &CredentialError) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message: error.to_string(),
         error_type: String::from("internal_server_error"),
@@ -184,7 +184,7 @@ impl CredentialCatalog for ConfigCatalog {
 
     fn resolved_model_info(&self, model_id: &str) -> Result<Option<JsonObject>, ProxyException> {
         let Some(selected) =
-            credential_deployment(&self.catalog, model_id, None).map_err(failed)?
+            credential_deployment(&self.catalog, model_id, None).map_err(|error| failed(&error))?
         else {
             return Ok(None);
         };
@@ -204,7 +204,9 @@ impl ModelGrant<ConfigCatalog> for ConfigGrants {
         &self,
         request: &GrantRequest<'_, ConfigCatalog>,
     ) -> Result<(), ProxyException> {
-        authorize_key(request, None, self.max_recurse_depth).await
+        authorize_key(request, None, self.max_recurse_depth)
+            .await
+            .map_err(|error| *error)
     }
 }
 
@@ -224,7 +226,9 @@ where
 
     async fn authorize(&self, request: &GrantRequest<'_, Catalog>) -> Result<(), ProxyException> {
         match self.rule {
-            Some(rule) => authorize_key(request, Some(rule), self.max_recurse_depth).await,
+            Some(rule) => authorize_key(request, Some(rule), self.max_recurse_depth)
+                .await
+                .map_err(|error| *error),
             None => self.shared.authorize(request).await,
         }
     }
@@ -233,11 +237,11 @@ where
 static EMPTY_ALIASES: BTreeMap<String, String> = BTreeMap::new();
 static UNRESOLVED_PROVIDER: UnresolvedProviderInference = UnresolvedProviderInference;
 
-async fn authorize_key<Catalog>(
+async fn authorize_key<Catalog: Sync>(
     request: &GrantRequest<'_, Catalog>,
     rule: Option<&EntityModelRule>,
     max_recurse_depth: i64,
-) -> Result<(), ProxyException> {
+) -> Result<(), Box<ProxyException>> {
     let key = rule.map_or_else(
         || request.principal.source_key.0.as_ref(),
         |entry| entry.key.as_ref(),
@@ -250,7 +254,7 @@ async fn key_grant(
     key: Option<&UserAPIKeyAuth>,
     model: &str,
     max_recurse_depth: i64,
-) -> Result<(), ProxyException> {
+) -> Result<(), Box<ProxyException>> {
     let context = ModelAccessContext {
         view: rule.and_then(|entry| entry.view.as_deref()),
         global_model_aliases: rule.map_or(&EMPTY_ALIASES, |entry| &entry.global_model_aliases),
@@ -277,5 +281,5 @@ async fn key_grant(
         &deps,
     )
     .await
-    .map_err(|error| model_exception(&ModelAccessError::Authorize(error)))
+    .map_err(|error| Box::new(model_exception(&ModelAccessError::Authorize(error))))
 }

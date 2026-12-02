@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::response::Response;
 use betterlite_core::api::file_content_route::merge_stream_headers;
 use betterlite_models::model_registration::JsonObject;
@@ -42,7 +44,7 @@ pub(super) fn streamed_response<Catalog, Grants>(
     let headers = merge_stream_headers(&reply.headers, &custom);
     let pump = ContentPump::new(
         reply.response,
-        state.hooks.clone(),
+        Arc::clone(&state.hooks),
         data,
         caller.auth.clone(),
         tasks.clone(),

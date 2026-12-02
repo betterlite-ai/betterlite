@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -70,24 +69,22 @@ impl FileContentDispatch for ContentDispatch {
         Arc::new(SilentLogging)
     }
 
-    fn content(
+    async fn content(
         &self,
         target: ContentTarget<'_, FileProviderConfig, ()>,
         operation: ContentOperation<'_>,
-    ) -> impl Future<Output = Result<ContentReply, DispatchError>> + Send {
-        async move {
-            match target {
-                ContentTarget::Compatible(content) => {
-                    compatible_answer(&self.openai, &content, operation).await
-                }
-                ContentTarget::Azure(content) => azure_answer(self, &content, operation).await,
-                ContentTarget::Generic(content) => Err(DispatchError::Unbuilt {
-                    config: content.config.class_name(),
-                }),
-                ContentTarget::XaiBatch(_content) => Err(DispatchError::Unbuilt {
-                    config: "xai batch results",
-                }),
+    ) -> Result<ContentReply, DispatchError> {
+        match target {
+            ContentTarget::Compatible(content) => {
+                compatible_answer(&self.openai, &content, operation).await
             }
+            ContentTarget::Azure(content) => azure_answer(self, &content, operation).await,
+            ContentTarget::Generic(content) => Err(DispatchError::Unbuilt {
+                config: content.config.class_name(),
+            }),
+            ContentTarget::XaiBatch(_content) => Err(DispatchError::Unbuilt {
+                config: "xai batch results",
+            }),
         }
     }
 }

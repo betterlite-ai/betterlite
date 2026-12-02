@@ -21,7 +21,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use chrono::Utc;
-use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -30,7 +29,7 @@ use super::super::dispatch::{ContentDispatch, DispatchError, SilentLogging, dead
 use super::super::flow::support::{NoProviders, pre_call_envelope};
 use super::super::key::ContentKey;
 use super::super::open::{environment_variables, failure, integer, kwargs, stream, text, text_map};
-use super::super::ports::{BufferedReply, OpenCall, OpenFailure, OpenedContent};
+use super::super::ports::{OpenCall, OpenFailure};
 use super::support;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
@@ -113,14 +112,6 @@ async fn production_grants_have_entity_sources() {
     );
     let unconfigured = production_rule(&missing, &key, &TaskTracker::new());
     assert!(unconfigured.projects.as_ref().unwrap().store.is_some());
-}
-
-fn reply_with_empty_body() -> Result<OpenedContent, OpenFailure> {
-    Ok(OpenedContent::Buffered(BufferedReply {
-        status: 200,
-        headers: IndexMap::new(),
-        body: Vec::new(),
-    }))
 }
 
 #[test]
@@ -390,7 +381,9 @@ fn an_http_pre_call_failure_renders_its_detail() {
 #[tokio::test]
 async fn the_pre_call_data_starts_from_the_path_file_id() {
     let fixture = support::basic();
-    fixture.opener.replies(vec![reply_with_empty_body()]);
+    fixture
+        .opener
+        .replies(vec![Ok(support::buffered_reply(200, &[], b""))]);
     let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
     assert_eq!(support::read(response).await.0, StatusCode::OK);
     let calls = support::locked(fixture.opener.calls()).clone();
@@ -409,7 +402,9 @@ async fn a_query_model_hint_routes_the_call() {
         None,
         Vec::new(),
     );
-    fixture.opener.replies(vec![reply_with_empty_body()]);
+    fixture
+        .opener
+        .replies(vec![Ok(support::buffered_reply(200, &[], b""))]);
     let response = support::send(
         &fixture,
         support::get("/v1/files/file-7/content?model=azure-model"),
@@ -431,7 +426,9 @@ async fn a_header_model_hint_routes_the_call() {
         None,
         Vec::new(),
     );
-    fixture.opener.replies(vec![reply_with_empty_body()]);
+    fixture
+        .opener
+        .replies(vec![Ok(support::buffered_reply(200, &[], b""))]);
     let request = support::request(
         "GET",
         "/v1/files/file-6/content",

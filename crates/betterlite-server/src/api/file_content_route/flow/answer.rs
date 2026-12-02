@@ -22,7 +22,6 @@ use crate::api::vector_file_resolution::Caller;
 const EXCEPTION_TEMPLATE: &str =
     "litellm.proxy.proxy_server.retrieve_file_content(): Exception occured - ";
 
-// the buffered call: model-routed credentials first, the provider hint otherwise, then the status and the raw bytes
 pub(super) async fn buffered<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,
@@ -31,8 +30,8 @@ pub(super) async fn buffered<Catalog, Grants>(
     chosen: &Chosen<'_>,
 ) -> Response
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     let (call_file_id, call_provider, trusted) = if chosen.outcome.use_model_routing {
         match routed_call(
@@ -63,7 +62,6 @@ where
     open_answered(state, caller, call, data.clone(), &request.tasks).await
 }
 
-// get_credentials_for_model's provider and id replace the file id and the provider hint, and the model is logged
 fn routed_call<Catalog>(
     catalog: Option<&Catalog>,
     data: &mut JsonObject,
@@ -92,11 +90,12 @@ where
         let snapshot = trusted.get_or_insert_default();
         snapshot.values.insert(String::from("api_key"), secret);
     }
-    match outcome.original_file_id.as_deref() {
-        Some(original) => tracing::debug!(
+    if let Some(original) = outcome.original_file_id.as_deref() {
+        tracing::debug!(
             "Retrieved file content using model: {used}, file_id: {file_id} -> {original}"
-        ),
-        None => tracing::debug!("Retrieved file content using model: {used}"),
+        );
+    } else {
+        tracing::debug!("Retrieved file content using model: {used}");
     }
     Ok((
         outcome
@@ -108,8 +107,7 @@ where
     ))
 }
 
-// both calls answer the same way: a failure envelope or the opened content, after the status the handler enqueues
-pub(super) async fn open_answered<Catalog, Grants>(
+pub(super) async fn open_answered<Catalog: Send + Sync, Grants: Send + Sync>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,
     call: OpenCall,
@@ -117,11 +115,13 @@ pub(super) async fn open_answered<Catalog, Grants>(
     tasks: &TaskTracker,
 ) -> Response {
     match state.opener.open(call).await {
-        Ok(OpenedContent::Buffered(reply)) => buffered_answered(state, &failure_data, reply),
+        Ok(OpenedContent::Buffered(Some(reply), _display)) => {
+            buffered_answered(state, &failure_data, reply)
+        }
         Ok(OpenedContent::Streamed(reply)) => {
             stream::streamed_response(state, caller, failure_data, *reply, tasks)
         }
-        Ok(OpenedContent::MissingResponse(display)) => {
+        Ok(OpenedContent::Buffered(None, display)) => {
             state
                 .hooks
                 .success_status(text(&failure_data, "litellm_call_id").unwrap_or_default());
@@ -144,7 +144,6 @@ fn buffered_answered<Catalog, Grants>(
     data: &JsonObject,
     reply: BufferedReply,
 ) -> Response {
-    // update_request_status is enqueued before response.response is validated
     state
         .hooks
         .success_status(text(data, "litellm_call_id").unwrap_or_default());

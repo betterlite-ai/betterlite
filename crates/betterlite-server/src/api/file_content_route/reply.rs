@@ -7,6 +7,7 @@ use betterlite_core::api::file_content_route::ErrorEnvelope;
 use betterlite_error::proxy_exception::ProxyException;
 
 use super::ports::BufferedReply;
+use crate::auth::auth_resource_grants::denial_response;
 
 pub(super) fn buffered_response(reply: BufferedReply) -> Response {
     let mut response = Response::new(Body::from(reply.body));
@@ -25,13 +26,13 @@ pub(super) fn stream_response(headers: HeaderMap, body: Body) -> Response {
 
 fn insert_headers(target: &mut HeaderMap, source: &indexmap::IndexMap<String, String>) {
     for (name, value) in source {
-        let (Ok(name), Ok(value)) = (
+        let (Ok(header), Ok(content)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_bytes(value.as_bytes()),
         ) else {
             continue;
         };
-        target.insert(name, value);
+        target.insert(header, content);
     }
 }
 
@@ -45,7 +46,7 @@ pub(super) fn envelope_response(envelope: &ErrorEnvelope) -> Response {
         headers: BTreeMap::new(),
         provider_specific_fields: BTreeMap::new(),
     };
-    crate::auth::auth_resource_grants::denial_response(&exception)
+    denial_response(&exception)
 }
 
 pub(super) fn exception_envelope(exception: &ProxyException) -> ErrorEnvelope {

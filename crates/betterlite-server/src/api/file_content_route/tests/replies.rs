@@ -119,11 +119,10 @@ fn with_call_id(path: &str) -> Request<Body> {
 // response.response is validated only after the success status was enqueued
 async fn missing_response_after_success() {
     let fixture = support::basic();
-    fixture
-        .opener
-        .replies(vec![Ok(OpenedContent::MissingResponse(String::from(
-            "None",
-        )))]);
+    fixture.opener.replies(vec![Ok(OpenedContent::Buffered(
+        None,
+        String::from("None"),
+    ))]);
     let response = support::send(&fixture, with_call_id("/azure/v1/files/file-1/content")).await;
     let (status, _, body) = support::read(response).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

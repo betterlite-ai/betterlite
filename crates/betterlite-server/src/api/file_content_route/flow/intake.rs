@@ -27,8 +27,8 @@ pub(super) async fn prepare<Catalog, Grants>(
     request: &ContentRequest<'_>,
 ) -> Result<JsonObject, Refusal>
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     let mut data = initial_data(request.file_id);
     if let Err(error) = validate_managed_id(

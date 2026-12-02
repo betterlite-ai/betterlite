@@ -593,14 +593,17 @@ pub(crate) fn cancelled_reply() -> (StreamedReply, Arc<AtomicBool>) {
 }
 
 pub(crate) fn buffered_reply(status: u16, headers: &[(&str, &str)], body: &[u8]) -> OpenedContent {
-    OpenedContent::Buffered(BufferedReply {
-        status,
-        headers: headers
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect(),
-        body: body.to_vec(),
-    })
+    OpenedContent::Buffered(
+        Some(BufferedReply {
+            status,
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            body: body.to_vec(),
+        }),
+        String::new(),
+    )
 }
 
 // the route's tracing events, captured on the test thread so parallel suites never share a buffer

@@ -53,8 +53,8 @@ pub(super) async fn run<Catalog, Grants>(
     request: ContentRequest<'_>,
 ) -> Response
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     match route(state, caller, request).await {
         Ok(response) => response,
@@ -70,8 +70,8 @@ async fn route<Catalog, Grants>(
     request: ContentRequest<'_>,
 ) -> Result<Response, Refusal>
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     let mut data = intake::prepare(state, caller, &request).await?;
     let provider =
@@ -106,7 +106,7 @@ where
     }
 }
 
-async fn streamed<Catalog, Grants>(
+async fn streamed<Catalog: Send + Sync, Grants: Send + Sync>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,
     resolved: ResolvedStreamingParams,

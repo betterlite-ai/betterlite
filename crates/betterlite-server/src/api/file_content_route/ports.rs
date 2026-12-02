@@ -14,7 +14,6 @@ pub(crate) struct BufferedReply {
     pub(crate) body: Vec<u8>,
 }
 
-// the values get_streaming_file_content_response reads off the stream's hidden params
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StreamHidden {
     pub(crate) model_id: String,
@@ -29,19 +28,14 @@ pub(crate) struct StreamedReply {
 }
 
 pub(crate) enum OpenedContent {
-    Buffered(BufferedReply),
+    Buffered(Option<BufferedReply>, String),
     Streamed(Box<StreamedReply>),
-    // the SDK answered without response.response, which only reachable after the success status was enqueued
-    MissingResponse(String),
 }
 
 #[derive(Debug)]
 pub(crate) enum OpenFailure {
-    // the provider's own status, type, param and message
     Status(Box<StatusError>),
-    // any other exception LiteLLM's handler catches, reported as a 500
     Failure(String),
-    // the processed data's timeout fields failed to decode, kept typed until the response renders
     Kwargs(Box<KwargsError>),
 }
 
@@ -58,7 +52,6 @@ pub(crate) trait ContentOpener: Send + Sync {
     async fn open(&self, call: OpenCall) -> Result<OpenedContent, OpenFailure>;
 }
 
-// B124's update_request_status and post_call_failure_hook, injected until the proxy hook object exists
 #[async_trait]
 pub(crate) trait ContentHooks: Send + Sync {
     fn success_status(&self, call_id: &str);
@@ -66,7 +59,6 @@ pub(crate) trait ContentHooks: Send + Sync {
     async fn post_call_failure(&self, data: &JsonObject, auth: &UserAPIKeyAuth, error: &str);
 }
 
-// the production hooks are silent until B124 wires the proxy hook object into this route
 #[derive(Debug, Default)]
 pub(crate) struct SilentHooks;
 

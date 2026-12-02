@@ -144,20 +144,23 @@ impl ContentOpener for ProductionOpener {
             .run(ContentEntry::Async, &content_call, context)
             .await
         {
-            Ok(answer) => opened(&call.data, answer),
+            Ok(answer) => Ok(opened(&call.data, answer)),
             Err(error) => Err(failure(error)),
         }
     }
 }
 
-fn opened(data: &JsonObject, answer: ContentAnswer) -> Result<OpenedContent, OpenFailure> {
+fn opened(data: &JsonObject, answer: ContentAnswer) -> OpenedContent {
     match answer {
-        ContentAnswer::Buffered(content) => Ok(OpenedContent::Buffered(BufferedReply {
-            status: content.status,
-            headers: content.headers,
-            body: content.body,
-        })),
-        ContentAnswer::Streamed(streamed) => Ok(OpenedContent::Streamed(Box::new(StreamedReply {
+        ContentAnswer::Buffered(content) => OpenedContent::Buffered(
+            Some(BufferedReply {
+                status: content.status,
+                headers: content.headers,
+                body: content.body,
+            }),
+            String::new(),
+        ),
+        ContentAnswer::Streamed(streamed) => OpenedContent::Streamed(Box::new(StreamedReply {
             headers: streamed.headers,
             response: streamed.response,
             hidden: StreamHidden {
@@ -165,13 +168,13 @@ fn opened(data: &JsonObject, answer: ContentAnswer) -> Result<OpenedContent, Ope
                 cache_key: String::new(),
                 api_base: text(data, "api_base").map_or_else(String::new, str::to_owned),
             },
-        }))),
+        })),
     }
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("{1} is not the type its field declares: {0}")]
-pub(super) struct KwargsError(#[source] serde_json::Error, &'static str);
+pub(crate) struct KwargsError(#[source] serde_json::Error, &'static str);
 
 pub(super) fn kwargs(
     data: &JsonObject,
@@ -224,8 +227,8 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
         }));
     }
     match error {
-        FileContentError::Dispatch(error) => dispatch_failure(error),
-        FileContentError::Timeout(error) => OpenFailure::Failure(error.to_string()),
+        FileContentError::Dispatch(dispatch) => dispatch_failure(dispatch),
+        FileContentError::Timeout(timeout) => OpenFailure::Failure(timeout.to_string()),
         FileContentError::UnknownProvider { provider } => {
             OpenFailure::Failure(format!("{provider} is not a valid LlmProviders"))
         }
@@ -246,12 +249,12 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
 
 fn dispatch_failure(error: DispatchError) -> OpenFailure {
     match error {
-        DispatchError::Files(FilesError::Status(status)) => OpenFailure::Status(status),
-        DispatchError::Files(error) => OpenFailure::Failure(error.to_string()),
-        DispatchError::Azure(AzureFilesError::Files {
+        DispatchError::Files(FilesError::Status(status))
+        | DispatchError::Azure(AzureFilesError::Files {
             source: FilesError::Status(status),
         }) => OpenFailure::Status(status),
-        DispatchError::Azure(error) => OpenFailure::Failure(error.to_string()),
+        DispatchError::Files(files) => OpenFailure::Failure(files.to_string()),
+        DispatchError::Azure(azure) => OpenFailure::Failure(azure.to_string()),
         DispatchError::Unbuilt { config } => OpenFailure::Failure(format!(
             "the {config} file content call is not implemented in this build"
         )),

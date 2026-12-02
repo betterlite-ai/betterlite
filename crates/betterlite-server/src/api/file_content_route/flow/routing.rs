@@ -31,8 +31,8 @@ pub(super) async fn grant<Catalog, Grants>(
     request: &ContentRequest<'_>,
 ) -> Result<RoutingOutcome, Refusal>
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     let hints = model_hints(request.parts, request.body);
     let routing = RoutingRequest {

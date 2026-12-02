@@ -65,7 +65,9 @@ pub(super) fn routing_envelope(
 
 fn credential_envelope(source: &CredentialLookupError<ProxyException>) -> ErrorEnvelope {
     match source {
-        CredentialLookupError::Source { source, .. } => exception_envelope(source),
+        CredentialLookupError::Source {
+            source: failure, ..
+        } => exception_envelope(failure),
         CredentialLookupError::RouterMissing | CredentialLookupError::ModelNotFound(_) => {
             let status = source.status().unwrap_or(500);
             let detail = source.detail_error().unwrap_or_default();

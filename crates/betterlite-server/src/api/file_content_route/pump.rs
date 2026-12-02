@@ -62,9 +62,7 @@ impl ContentPump {
 
     async fn next_chunk(&mut self) -> Option<Result<Bytes, IoError>> {
         let step = {
-            let Some(response) = self.response.as_mut() else {
-                return None;
-            };
+            let response = self.response.as_mut()?;
             match response.async_iter() {
                 Ok(mut iter) => match iter.next_chunk().await {
                     Some(Ok(chunk)) => Step::Chunk(chunk),
