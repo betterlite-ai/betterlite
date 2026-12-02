@@ -22,7 +22,7 @@ pub struct ProviderHints<'hint> {
     pub body: Option<&'hint JsonValue>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderSelection {
     Named(String),
     Missing,
@@ -40,7 +40,7 @@ pub fn select_provider(hints: ProviderHints<'_>, fallback: Option<&str>) -> Prov
     }
     match hints.body {
         Some(JsonValue::String(text)) if !text.is_empty() => ProviderSelection::Named(text.clone()),
-        Some(JsonValue::String(_)) | Some(JsonValue::Null) | None => fallback
+        Some(JsonValue::String(_) | JsonValue::Null) | None => fallback
             .map_or(ProviderSelection::Missing, |name| {
                 ProviderSelection::Named(name.to_owned())
             }),
@@ -111,7 +111,7 @@ pub enum ListedResponse {
 }
 
 #[must_use]
-pub fn built_page(files: Vec<FileObject>) -> BuiltPage {
+pub fn built_page(files: &[FileObject]) -> BuiltPage {
     BuiltPage {
         object: ListKind::List,
         first_id: files.first().map(|file| file.id.clone()),
@@ -123,6 +123,6 @@ pub fn built_page(files: Vec<FileObject>) -> BuiltPage {
 
 pub fn restore_file_id(file: &mut FileObject, requested: &str, original_file_id: Option<&str>) {
     if original_file_id.is_some_and(|original| !original.is_empty()) && !file.id.is_empty() {
-        file.id = requested.to_owned();
+        requested.clone_into(&mut file.id);
     }
 }

@@ -9,7 +9,7 @@ use betterlite_core::api::file_read_route::{
     ListedResponse, PROVIDER_OR_TARGET_MESSAGE, ROUTER_NOT_INITIALIZED_MESSAGE,
     TARGET_NAMES_MESSAGE, TargetSelection, select_target,
 };
-use betterlite_core::api::file_routing_ids::validate_file_list_limit;
+use betterlite_core::api::file_routing_ids::legacy::validate_file_list_limit;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;

@@ -56,15 +56,16 @@ pub(super) fn invalid_limit(error: FileRoutingIdsError) -> FileReadFailure {
     FileReadFailure::Raised(error.to_string())
 }
 
-pub(super) fn routing<SourceError>(
-    error: AuthorizedCredentialsError<ProxyException, SourceError>,
+pub(super) fn routing<GrantError, SourceError>(
+    error: AuthorizedCredentialsError<GrantError, SourceError>,
 ) -> FileReadFailure
 where
+    GrantError: Error + Into<ProxyException> + 'static,
     SourceError: Error + 'static,
 {
     let lookup: CredentialLookupError<SourceError> = match error {
         AuthorizedCredentialsError::Unauthorized(exception) => {
-            return FileReadFailure::Proxy(Box::new(exception));
+            return FileReadFailure::Proxy(Box::new(exception.into()));
         }
         AuthorizedCredentialsError::Credentials(found) => found,
     };

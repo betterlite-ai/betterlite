@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::mem;
 
 use axum::body::Body;
+use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -63,7 +64,7 @@ pub(super) struct Flow<'flow, Catalog, Grants> {
     pub(super) body: Body,
 }
 
-impl<'flow, Catalog, Grants> Flow<'flow, Catalog, Grants> {
+impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
     pub(super) async fn pre_call(&mut self, route_type: RouteType) -> Result<(), Failure> {
         let input = PreCallInput {
             data: mem::take(&mut self.data),
@@ -132,11 +133,16 @@ impl<'flow, Catalog, Grants> Flow<'flow, Catalog, Grants> {
     ) -> Result<Option<String>, Failure> {
         let query_provider = provider_from_query(self.parts.uri.query());
         let header = provider_from_headers(&self.parts.headers);
+        let body = self
+            .body_data
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>();
         let hints = ProviderHints {
             path: provider_path.or(query.provider.as_deref()),
             header: header.as_deref(),
             query: query_provider.as_deref(),
-            body: provider_from_body(&self.body_data),
+            body: provider_from_body(&body),
         };
         match select_provider(hints, fallback) {
             ProviderSelection::Named(name) => Ok(Some(name)),
@@ -221,9 +227,7 @@ pub(super) async fn read<Catalog, Grants>(
 pub(super) fn listed_response(answer: &ReadAnswer) -> ListedResponse {
     match answer {
         ReadAnswer::File(file) => ListedResponse::File(FileMetadata::from(file.as_ref())),
-        ReadAnswer::Listing(FileListing::Files(files)) => {
-            ListedResponse::Built(built_page(files.clone()))
-        }
+        ReadAnswer::Listing(FileListing::Files(files)) => ListedResponse::Built(built_page(files)),
         ReadAnswer::Listing(FileListing::Page(page)) => {
             ListedResponse::Passed(page.as_ref().clone())
         }

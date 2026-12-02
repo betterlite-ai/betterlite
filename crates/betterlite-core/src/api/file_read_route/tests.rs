@@ -122,7 +122,8 @@ fn target_names_are_not_trimmed_and_need_exactly_one() {
 
 #[test]
 fn native_list_becomes_a_constructed_page() {
-    let page = ListedResponse::Built(built_page(vec![file("f"), file("g")]));
+    let files = [file("f"), file("g")];
+    let page = ListedResponse::Built(built_page(&files));
     let text = to_string(&page).unwrap();
     assert_eq!(
         text,
@@ -132,7 +133,7 @@ fn native_list_becomes_a_constructed_page() {
 
 #[test]
 fn empty_native_list_has_null_cursors() {
-    let page = ListedResponse::Built(built_page(Vec::new()));
+    let page = ListedResponse::Built(built_page(&[]));
     let text = to_string(&page).unwrap();
     assert_eq!(
         text,
@@ -188,7 +189,7 @@ fn leaves_an_empty_returned_id_empty() {
 
 #[test]
 fn a_file_listing_serializes_as_a_page_or_a_file() {
-    let page = ListedResponse::Built(built_page(Vec::new()));
+    let page = ListedResponse::Built(built_page(&[]));
     assert!(
         to_string(&page)
             .unwrap()

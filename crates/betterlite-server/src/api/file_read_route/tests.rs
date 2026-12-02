@@ -668,7 +668,7 @@ async fn list_page_and_hooks() {
     assert_eq!(text(&reply.body, "/id"), "g");
     assert_eq!(hooks.successes().len(), 1);
 
-    let hooks = Arc::new(Hooks::replacing(ListedResponse::Built(built_page(vec![
+    let hooks = Arc::new(Hooks::replacing(ListedResponse::Built(built_page(&[
         file(SECOND),
     ]))));
     let state = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(

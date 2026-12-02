@@ -32,7 +32,7 @@ use super::ports::{
     ReadKey,
 };
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
-use crate::state::Shared;
+use crate::state::shared::Shared;
 
 pub(crate) mod catalog;
 
