@@ -12,6 +12,7 @@ use crate::state::ServerState;
 use super::{CHAT_STREAM, answered};
 
 const BUFFERED: &str = r#"{"model":"text-model","prompt":"Once upon a time"}"#;
+const EXPLICIT_FALSE: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":false}"#;
 const STREAMED: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":true}"#;
 const STREAMED_WITH_CHOSEN_USAGE: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":true,"stream_options":{"include_usage":false}}"#;
 const STREAMED_WITH_EMPTY_OPTIONS: &str =
@@ -71,11 +72,39 @@ async fn hosted_vllm_buffered() {
         "{}",
         answered.sent
     );
+    // the text arm's client named no stream, so the chat body names none and the bridge's marker never reaches the member
+    assert!(!answered.sent.contains(r#""stream""#), "{}", answered.sent);
+    assert!(
+        !answered.sent.contains("text_completion_stream_absent"),
+        "{}",
+        answered.sent
+    );
     assert!(
         answered
             .sent
             .to_lowercase()
             .contains("authorization: bearer fake-api-key"),
+        "{}",
+        answered.sent
+    );
+}
+
+// The text arm keeps a client's explicit false, so the member's chat body names stream false.
+async fn text_buffered_explicit_false() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = state(&format!("http://{address}/v1"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        EXPLICIT_FALSE,
+        (200, REPLY),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered.sent.contains(r#""stream":false"#),
         "{}",
         answered.sent
     );
@@ -172,6 +201,7 @@ async fn text_stream(given: StreamInputs) {
 #[derive(Clone, Copy)]
 enum Scenario {
     Buffered,
+    BufferedExplicitFalse,
     TextStreamKeepsUsage,
     TextStreamAlwaysIncludesUsage,
     TextStreamEmptyOptions,
@@ -181,6 +211,7 @@ enum Scenario {
 
 #[rstest]
 #[case::hosted_vllm_buffered(Scenario::Buffered)]
+#[case::hosted_vllm_buffered_explicit_false(Scenario::BufferedExplicitFalse)]
 #[case::hosted_vllm_text_stream_keeps_usage(Scenario::TextStreamKeepsUsage)]
 #[case::hosted_vllm_text_stream_always_includes_usage(Scenario::TextStreamAlwaysIncludesUsage)]
 #[case::hosted_vllm_text_stream_empty_options(Scenario::TextStreamEmptyOptions)]
@@ -193,6 +224,9 @@ async fn self_hosted_text_cases(#[case] scenario: Scenario) {
     match scenario {
         Scenario::Buffered => {
             hosted_vllm_buffered().await;
+        }
+        Scenario::BufferedExplicitFalse => {
+            text_buffered_explicit_false().await;
         }
         Scenario::TextStreamKeepsUsage => {
             text_stream(KEEPS_CHOICE).await;

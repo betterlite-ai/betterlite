@@ -427,6 +427,11 @@ fn chat_requests(#[case] case: ChatCase<'_>) {
     );
     assert_message(&body);
     assert_temperature(&body);
+    assert_eq!(
+        body.get("stream"),
+        Some(&Json::Bool(case.streamed)),
+        "{body:?}"
+    );
     if case.streamed {
         let Some(Json::Object(options)) = body.get("stream_options") else {
             panic!("the chat stream asks the member for usage: {body:?}");

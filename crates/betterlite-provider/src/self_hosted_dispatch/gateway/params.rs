@@ -26,6 +26,7 @@ use serde_json::Number;
 use crate::operation::{ChatOperation, EmbeddingOperation, OperationError};
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as STREAM_ABSENT;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::logging;
 
@@ -58,17 +59,19 @@ pub(super) fn chat_options(
     let mut fields = body::chat_request_fields(&operation.request)?;
     // the text route's streaming path names this key, so the policy never mistakes /v1/completions for the chat route
     let text_route = fields.params.shift_remove(TEXT_COMPLETION_ROUTE).is_some();
+    // the bridge names this when the text arm's client sent no stream, and LiteLLM's text arm then sends none
+    let absent = fields.params.shift_remove(STREAM_ABSENT).is_some();
     let supported = supported_names(member, &deployment.model, catalog);
     apply_stream_usage(&mut fields.params, usage, text_route, &supported);
     let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
     let mapping =
         body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
     let mut standard: OpenAiObject = body::convert(mapping.standard)?;
-    // the router's stream flag is a request kwarg, so the member's map sees it like any other name
-    if usage.stream {
+    // the chat route names its stream flag like any other kwarg, and the text arm names it only when its client did
+    if !absent {
         standard.insert(
             String::from("stream"),
-            body::convert(JsonValue::Bool(true))?,
+            body::convert(JsonValue::Bool(usage.stream))?,
         );
     }
     let mut optional_params: Params =

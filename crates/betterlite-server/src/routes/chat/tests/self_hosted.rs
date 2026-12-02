@@ -234,6 +234,8 @@ fn assert_reply(given: &Inputs, status: u16, headers: &HeaderMap, sent: &str, bo
         assert_stream_reply(headers, sent, body);
         return;
     }
+    // the chat route names its stream flag even when it is false, since the router hands completion() one
+    assert!(sent.contains(r#""stream":false"#), "{sent}");
     let reply: Reply = serde_json::from_slice(&body).expect("reply");
     assert_eq!(reply.object, "chat.completion");
     assert_eq!(reply.model, "g");
@@ -256,6 +258,7 @@ fn assert_stream_reply(headers: &HeaderMap, sent: &str, body: Vec<u8>) {
         sent.contains(r#""stream_options":{"include_usage":true}"#),
         "{sent}"
     );
+    assert!(sent.contains(r#""stream":true"#), "{sent}");
 }
 
 #[rstest]
