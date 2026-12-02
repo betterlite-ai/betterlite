@@ -4,8 +4,8 @@ use betterlite_auth::auth_context_sources::sso::{SsoConfiguration, has_user_setu
 use betterlite_config::loader::ConfigLoader;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::login_form::should_hide_credentials_hint;
-use betterlite_server::ui_discovery::{UiDiscovery, UiDiscoveryInputs};
+use betterlite_server_management::login_form::should_hide_credentials_hint;
+use betterlite_server_management::ui_discovery::{UiDiscovery, UiDiscoveryInputs};
 use serde::Deserialize;
 
 pub(crate) struct Op;

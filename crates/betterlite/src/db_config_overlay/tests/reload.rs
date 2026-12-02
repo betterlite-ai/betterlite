@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server::bucket_config::error::BucketConfigError;
+use betterlite_server_management::bucket_config::error::BucketConfigError;
 use rstest::rstest;
 use tempfile::TempDir;
 

@@ -27,8 +27,8 @@ description: >-
   B1100 registers routes/team_merge_patch.rs as a stub, so fill only crates/betterlite-server/src/routes/team_merge_patch.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/team_merge_patch.rs
-    - crates/betterlite-server/src/team_merge_patch/**
+    - crates/betterlite-server-management/src/team_merge_patch.rs
+    - crates/betterlite-server-management/src/team_merge_patch/**
     - crates/betterlite-server/src/routes/team_merge_patch.rs
     - crates/betterlite-server/src/routes/team_merge_patch/**
     - crates/betterlite-server/Cargo.toml
@@ -59,7 +59,7 @@ checks:
   commands:
     - id: behavior-tests
       why: Team merge-patch behavior and write inspection must execute.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_merge_patch::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_merge_patch::/) - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/team-merge-patch/database-before-mismatch.yaml
   - tools/oracle/cases/management/team-merge-patch/body-id-mismatch.yaml

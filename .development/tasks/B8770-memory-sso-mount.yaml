@@ -2,7 +2,7 @@ id: B8770
 title: Mount the memory API and the SSO routes and prove the login entry and callbacks over HTTP
 description: >-
   The SSO routers are built and never mounted, so their paths answer 404. B063 composes them in
-  crates/betterlite-server/src/sso from the route owners B1615, B1625, B1627 and B1628 (B1613, B1614 and B1626 add
+  crates/betterlite-server-management/src/sso from the route owners B1615, B1625, B1627 and B1628 (B1613, B1614 and B1626 add
   theirs later), keeping the routes LiteLLM serves without a key apart
   from the ones behind it: GET /sso/key/generate, GET /sso/callback, POST /sso/saml/callback, the SAML login and
   metadata routes and the CLI start, complete and poll routes are public; /sso/get/ui_settings, /sso/readiness and the

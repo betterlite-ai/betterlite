@@ -6,15 +6,15 @@ use async_trait::async_trait;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
 use betterlite_ocr::ocr_document::OcrDocument;
-use betterlite_server::health_probe_modes::backend::{
+use betterlite_server_management::health_probe_modes::backend::{
     CheapestChatModels, HealthProbeBackend, OcrHealthDocuments,
 };
-use betterlite_server::health_probe_modes::calls::{
+use betterlite_server_management::health_probe_modes::calls::{
     AudioTranscriptionCall, EvaluationCall, HealthProbeReply, ImageEditCall, OcrCall, ProbeCall,
     RealtimeCall,
 };
-use betterlite_server::health_probe_modes::error::HealthProbeError;
-use betterlite_server::health_probe_modes::logging::HealthProbeLogging;
+use betterlite_server_management::health_probe_modes::error::HealthProbeError;
+use betterlite_server_management::health_probe_modes::logging::HealthProbeLogging;
 use serde::Serialize;
 use serde_json::{Value, json};
 

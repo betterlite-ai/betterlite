@@ -11,11 +11,11 @@ use betterlite_config::sections::team_fields::{
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::team_fields::metadata::{
+use betterlite_server_management::team_fields::metadata::{
     MetadataRequest, TeamMetadataOperation, TeamMetadataRequester, TeamMetadataValidationPayload,
 };
-use betterlite_server::team_fields::python_validator::ValidatorFailure;
-use betterlite_server::team_fields::validation::{
+use betterlite_server_management::team_fields::python_validator::ValidatorFailure;
+use betterlite_server_management::team_fields::validation::{
     TeamMetadataError,
     TeamMetadataValidator,
     TeamMetadataValidatorRegistry,

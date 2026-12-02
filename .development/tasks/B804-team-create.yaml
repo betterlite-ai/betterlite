@@ -139,14 +139,14 @@ description: >-
   B1100 registers routes/team_create.rs as a stub, so fill only crates/betterlite-server/src/routes/team_create.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/team_create.rs
-    - crates/betterlite-server/src/team_create/**
+    - crates/betterlite-server-management/src/team_create.rs
+    - crates/betterlite-server-management/src/team_create/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/team_create.rs
     - crates/betterlite-server/src/routes/team_create/**
     - tools/oracle/cases/management/team-create/**
-    - crates/betterlite-server/src/team_create/fixtures.rs
-    - crates/betterlite-server/src/team_create/fixtures/**
+    - crates/betterlite-server-management/src/team_create/fixtures.rs
+    - crates/betterlite-server-management/src/team_create/fixtures/**
     - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/team-create-*
     - crates/betterlite-config/src/sections/team_create.rs
@@ -210,12 +210,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_create::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_create::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_create::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_create::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_create::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_create::tests::postgres_failure_effects$/)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::team_create::tests::/)

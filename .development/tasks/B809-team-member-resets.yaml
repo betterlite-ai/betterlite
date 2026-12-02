@@ -62,14 +62,14 @@ description: >-
   B1100 registers routes/team_member_resets.rs as a stub, so fill only crates/betterlite-server/src/routes/team_member_resets.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/team_member_resets.rs
-    - crates/betterlite-server/src/team_member_resets/**
+    - crates/betterlite-server-management/src/team_member_resets.rs
+    - crates/betterlite-server-management/src/team_member_resets/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/team_member_resets.rs
     - crates/betterlite-server/src/routes/team_member_resets/**
     - tools/oracle/cases/management/team-member-resets/**
-    - crates/betterlite-server/src/team_member_resets/fixtures.rs
-    - crates/betterlite-server/src/team_member_resets/fixtures/**
+    - crates/betterlite-server-management/src/team_member_resets/fixtures.rs
+    - crates/betterlite-server-management/src/team_member_resets/fixtures/**
     - tools/oracle/helpers/b809.py
     - tools/oracle/helpers/b809/**
     - tools/oracle/src/helpers/server/b809.rs
@@ -119,12 +119,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^team_member_resets::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_member_resets::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_member_resets::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/team_member_resets::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_member_resets::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/team_member_resets::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/management/team-member-resets/self-reset-denied.yaml
   - tools/oracle/cases/management/team-member-resets/negative-spend.yaml

@@ -3,11 +3,11 @@ use std::fmt::Display;
 use std::future::Future;
 
 use async_trait::async_trait;
-use betterlite_server::bucket_config::error::BucketConfigError;
-use betterlite_server::bucket_config::include_key::resolve_include_object_key;
-use betterlite_server::bucket_config::includes::load_config_from_bucket;
-use betterlite_server::bucket_config::object::BucketObjectReader;
-use betterlite_server::bucket_config::source::{BucketConfigSource, BucketType};
+use betterlite_server_management::bucket_config::error::BucketConfigError;
+use betterlite_server_management::bucket_config::include_key::resolve_include_object_key;
+use betterlite_server_management::bucket_config::includes::load_config_from_bucket;
+use betterlite_server_management::bucket_config::object::BucketObjectReader;
+use betterlite_server_management::bucket_config::source::{BucketConfigSource, BucketType};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

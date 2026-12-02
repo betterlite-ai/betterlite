@@ -1,7 +1,7 @@
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::login_return::origin::{ReturnToError, validate_return_to};
-use betterlite_server::login_return::return_destination::is_same_origin_return_path;
+use betterlite_server_management::login_return::origin::{ReturnToError, validate_return_to};
+use betterlite_server_management::login_return::return_destination::is_same_origin_return_path;
 use serde::Deserialize;
 use serde_json::json;
 

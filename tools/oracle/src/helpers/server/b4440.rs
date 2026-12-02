@@ -1,7 +1,7 @@
 mod outcome;
 mod recorder;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::health_probe_modes::response::health_check_response;
+use betterlite_server_management::health_probe_modes::response::health_check_response;
 use outcome::{mode_step, tracking_step, wildcard_step};
 use serde::Deserialize;
 use serde_json::Value;

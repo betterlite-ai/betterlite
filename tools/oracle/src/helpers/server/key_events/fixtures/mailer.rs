@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_logging::budget_email::event::WebhookEvent;
-use betterlite_server::key_event_sinks::email::{CreatedKey, LegacyEmail};
-use betterlite_server::key_event_sinks::ports::KeyCreatedMailer;
-use betterlite_server::key_events::effects::{KeyEmailError, KeyEventEmail};
+use betterlite_server_management::key_event_sinks::email::{CreatedKey, LegacyEmail};
+use betterlite_server_management::key_event_sinks::ports::KeyCreatedMailer;
+use betterlite_server_management::key_events::effects::{KeyEmailError, KeyEventEmail};
 use rust_decimal::prelude::ToPrimitive;
 use secrecy::ExposeSecret;
 use serde_json::json;

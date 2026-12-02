@@ -86,14 +86,14 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/access_group_write.rs
-    - crates/betterlite-server/src/access_group_write/**
+    - crates/betterlite-server-management/src/access_group_write.rs
+    - crates/betterlite-server-management/src/access_group_write/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/access_group_write.rs
     - crates/betterlite-server/src/routes/access_group_write/**
     - tools/oracle/cases/management/access-group-write/**
-    - crates/betterlite-server/src/access_group_write/fixtures.rs
-    - crates/betterlite-server/src/access_group_write/fixtures/**
+    - crates/betterlite-server-management/src/access_group_write/fixtures.rs
+    - crates/betterlite-server-management/src/access_group_write/fixtures/**
     - tools/oracle/helpers/b822.py
     - tools/oracle/helpers/b822/**
     - tools/oracle/src/helpers/server/b822.rs
@@ -154,12 +154,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^access_group_write::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^access_group_write::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/access_group_write::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/access_group_write::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/access_group_write::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/access_group_write::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/management/access-group-write/write-roles-and-db-order.yaml
   - tools/oracle/cases/management/access-group-write/unified-write-statuses.yaml

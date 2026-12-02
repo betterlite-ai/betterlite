@@ -15,18 +15,18 @@ use betterlite_db::team_rows::team::TeamBase;
 use betterlite_logging::callback_config::FeatureFlags;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::key_access::common::common_key_access_checks;
-use betterlite_server::key_access::custom_key::check_custom_key_allowed;
-use betterlite_server::key_access::error::{DetailShape, KeyAccessError};
-use betterlite_server::key_access::generation::key_generation_check;
-use betterlite_server::key_access::logging_metadata::check_key_logging_config;
-use betterlite_server::key_access::service_account::{
-    TeamDirectory, validate_service_account_team,
-};
 use betterlite_server_base::key_fields::decode::TypedValue;
 use betterlite_server_base::key_fields::request::GenerateKeyRequest;
 use betterlite_server_base::key_fields::values::LiteLLMObjectPermissionBase;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_management::key_access::common::common_key_access_checks;
+use betterlite_server_management::key_access::custom_key::check_custom_key_allowed;
+use betterlite_server_management::key_access::error::{DetailShape, KeyAccessError};
+use betterlite_server_management::key_access::generation::key_generation_check;
+use betterlite_server_management::key_access::logging_metadata::check_key_logging_config;
+use betterlite_server_management::key_access::service_account::{
+    TeamDirectory, validate_service_account_team,
+};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{Builder, Runtime};

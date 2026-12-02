@@ -13,7 +13,6 @@ use betterlite_models::{model_registration::JsonObject, resolution::ResolutionCo
 use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use betterlite_server::judge_targets::{call::JudgeCall, error::JudgeDispatchError, sdk::JudgeSdk};
-use betterlite_server::model_visibility::testing::{Row, Snapshot};
 use betterlite_server::shadow_eval_validation::{
     access::{AdminRole, require_admin},
     error::ShadowEvalRequestError,
@@ -21,6 +20,7 @@ use betterlite_server::shadow_eval_validation::{
     router_view::{AnthropicCredentials, ShadowEvalRouter},
     start::{StartContext, TargetKey, TargetRecords, validate_start},
 };
+use betterlite_server_management::model_visibility::testing::{Row, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;

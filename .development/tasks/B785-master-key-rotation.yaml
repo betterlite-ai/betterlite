@@ -88,14 +88,14 @@ description: >-
   B1100 registers routes/master_key_rotation.rs as a stub, so fill only crates/betterlite-server/src/routes/master_key_rotation.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/master_key_rotation.rs
-    - crates/betterlite-server/src/master_key_rotation/**
+    - crates/betterlite-server-management/src/master_key_rotation.rs
+    - crates/betterlite-server-management/src/master_key_rotation/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/master_key_rotation.rs
     - crates/betterlite-server/src/routes/master_key_rotation/**
     - tools/oracle/cases/management/master-key-rotation/**
-    - crates/betterlite-server/src/master_key_rotation/fixtures.rs
-    - crates/betterlite-server/src/master_key_rotation/fixtures/**
+    - crates/betterlite-server-management/src/master_key_rotation/fixtures.rs
+    - crates/betterlite-server-management/src/master_key_rotation/fixtures/**
     - tools/oracle/helpers/b785.py
     - tools/oracle/helpers/b785/**
     - tools/oracle/src/helpers/server/b785.rs
@@ -132,12 +132,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^master_key_rotation::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^master_key_rotation::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/master_key_rotation::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/master_key_rotation::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/master_key_rotation::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/master_key_rotation::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/management/master-key-rotation/query-defaults-and-error-envelopes.yaml
   - tools/oracle/cases/management/master-key-rotation/dry-run-gate-versus-check.yaml

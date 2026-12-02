@@ -80,8 +80,8 @@ description: >-
   B1100 registers routes/user_search_scope.rs as a stub, so fill only crates/betterlite-server/src/routes/user_search_scope.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/user_search_scope.rs
-    - crates/betterlite-server/src/user_search_scope/**
+    - crates/betterlite-server-management/src/user_search_scope.rs
+    - crates/betterlite-server-management/src/user_search_scope/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/user_search_scope.rs
     - crates/betterlite-server/src/routes/user_search_scope/**
@@ -130,11 +130,11 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_search_scope::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_search_scope::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Real stored settings or membership filters produce the wrong search result or error.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_search_scope::tests::postgres_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_search_scope::tests::postgres_/)'
 oracle_cases:
   - tools/oracle/cases/management/user-search-scope/flag-off-ordinary-user.yaml
   - tools/oracle/cases/management/user-search-scope/missing-bearer.yaml

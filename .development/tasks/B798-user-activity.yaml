@@ -41,8 +41,8 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/user_activity.rs
-    - crates/betterlite-server/src/user_activity/**
+    - crates/betterlite-server-management/src/user_activity.rs
+    - crates/betterlite-server-management/src/user_activity/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/user_activity.rs
     - crates/betterlite-server/src/routes/user_activity/**
@@ -82,7 +82,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_activity::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_activity::tests::/)
         - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/user-activity/self-activity.yaml

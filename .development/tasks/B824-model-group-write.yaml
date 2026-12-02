@@ -64,8 +64,8 @@ description: >-
   B1100 registers routes/model_group_write.rs as a stub, so fill only crates/betterlite-server/src/routes/model_group_write.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/model_group_write.rs
-    - crates/betterlite-server/src/model_group_write/**
+    - crates/betterlite-server-management/src/model_group_write.rs
+    - crates/betterlite-server-management/src/model_group_write/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/model_group_write.rs
     - crates/betterlite-server/src/routes/model_group_write/**
@@ -92,7 +92,7 @@ checks:
   commands:
     - id: behavior-tests
       why: Model-group orchestration tests are absent or source ordering changed.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E
         'test(/^model_group_write::tests::/) - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/model-group-write/create-name-whitespace.yaml

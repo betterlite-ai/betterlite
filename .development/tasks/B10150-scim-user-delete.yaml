@@ -4,7 +4,7 @@ description: >-
   LiteLLM's DELETE /scim/v2/Users/{user_id} handler, delete_user in scim_v2.py, does all its work in one body, and merge_placeholder calls that same handler to delete a placeholder once its teams have moved to the real account. B1638 owns the route and B1643 the merge. This task builds the deletion itself, so the merge waits on this small service instead of the whole user lifecycle task.
 
 
-  Layout. Module scim_user_delete in betterlite-server: crates/betterlite-server/src/scim_user_delete.rs, with submodules as you need and a tests.rs beside each. The file is an empty stub that lib.rs declares. B1638's scim_user_lifecycle and B1643's scim_placeholder_repair call it, and it calls neither of them.
+  Layout. Module scim_user_delete in betterlite-server: crates/betterlite-server-management/src/scim_user_delete.rs, with submodules as you need and a tests.rs beside each. The file is an empty stub that lib.rs declares. B1638's scim_user_lifecycle and B1643's scim_placeholder_repair call it, and it calls neither of them.
 
 
   The service. `ScimUserDeletion` holds what the deletion calls, passed in by the caller that builds it: B1633's ScimLookups over the PostgresStore, B1207's team_member_delete service, B1637's set_user_keys_blocked and delete_rows_referencing_user, and the user API key cache as B878's LocalEviction together with the PublishTasks and the optional pub/sub endpoint that evict_and_broadcast (betterlite-auth auth_pubsub) takes. `delete_user(&self, user_id: &str) -> Result<(), ScimUserDeleteError>` runs LiteLLM's steps (scim_v2.py L1836-L1875) in this order. Log "SCIM DELETE USER request for user_id=<user_id>" at debug. Check the database (ScimLookups::connected, NoDatabase) and load the user with check_user_exists (UserNotFound). Read every team the user row's teams column names, in that order, through B724's TeamRepository, all before the first write; an id with no team row is skipped. Then for each team found, in the same order: when its legacy members TEXT[] column holds user_id, write it back without user_id, setting updated_at the way Prisma's @updatedAt does; then, when that team's members_with_roles as read before this write has an entry with that user_id, call B1207's team_member_delete with team_id and user_id and a principal that sets only user_role proxy_admin (B2314's UserAPIKeyAuth). Next block the user's keys with set_user_keys_blocked(user_id, true), delete the referencing rows with delete_rows_referencing_user, delete the user row through B723's USER_TABLE delete, and last call evict_and_broadcast with the one cache key user_id.
@@ -22,8 +22,8 @@ description: >-
   Sizing: 29 LiteLLM lines, about 150 lines of service and error code and 300 lines of Postgres tests, with no oracle adapter, decoder or fuzz target. No oracle cases here: the service writes the database and reads the auth cache, so a helper adapter can't call it, and no route reaches it yet. B1638's DELETE cases and B1643's merge cases compare it over HTTP.
 scope:
   paths:
-    - crates/betterlite-server/src/scim_user_delete.rs
-    - crates/betterlite-server/src/scim_user_delete/**
+    - crates/betterlite-server-management/src/scim_user_delete.rs
+    - crates/betterlite-server-management/src/scim_user_delete/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1825-L1879
@@ -46,10 +46,10 @@ checks:
   commands:
     - id: user-delete-tests
       why: SCIM deletion leaves the user in a team, a key usable, a referencing row behind or a stale cache entry.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^scim_user_delete::/) - test(/failure/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^scim_user_delete::/) - test(/failure/)'
     - id: failure-boundary-tests
       why: A failed SCIM deletion rolls back writes LiteLLM keeps, writes before its refusal or evicts a user that still exists.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^scim_user_delete::.*failure/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^scim_user_delete::.*failure/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

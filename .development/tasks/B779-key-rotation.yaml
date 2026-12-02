@@ -143,19 +143,19 @@ description: >-
   and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/key_regenerate.rs
-    - crates/betterlite-server/src/key_regenerate/**
-    - crates/betterlite-server/src/key_rotation.rs
-    - crates/betterlite-server/src/key_rotation/**
+    - crates/betterlite-server-management/src/key_regenerate.rs
+    - crates/betterlite-server-management/src/key_regenerate/**
+    - crates/betterlite-server-management/src/key_rotation.rs
+    - crates/betterlite-server-management/src/key_rotation/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/key_regenerate.rs
     - crates/betterlite-server/src/routes/key_regenerate/**
     - crates/betterlite-server/src/state/key_rotation.rs
     - crates/betterlite-server/src/state/key_rotation/**
-    - crates/betterlite-server/src/key_regenerate/fixtures.rs
-    - crates/betterlite-server/src/key_regenerate/fixtures/**
-    - crates/betterlite-server/src/key_rotation/fixtures.rs
-    - crates/betterlite-server/src/key_rotation/fixtures/**
+    - crates/betterlite-server-management/src/key_regenerate/fixtures.rs
+    - crates/betterlite-server-management/src/key_regenerate/fixtures/**
+    - crates/betterlite-server-management/src/key_rotation/fixtures.rs
+    - crates/betterlite-server-management/src/key_rotation/fixtures/**
     - tools/oracle/cases/management/key-regenerate/**
     - tools/oracle/helpers/b779.py
     - tools/oracle/helpers/b779/**
@@ -245,20 +245,20 @@ checks:
   commands:
     - id: regenerate-behavior-tests
       why: The named regeneration route behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_regenerate::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_regenerate::tests::/)
         - test(/replays_the_/)'
     - id: regenerate-postgres-tests
       why: Actual Postgres row and failure-effect tests of the regeneration route are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_regenerate::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_regenerate::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/key_regenerate::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/key_regenerate::tests::postgres_failure_effects$/)'
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_rotation::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_rotation::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_rotation::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/key_rotation::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/key_rotation::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/key_rotation::tests::postgres_failure_effects$/)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::key_rotation::tests::/)
