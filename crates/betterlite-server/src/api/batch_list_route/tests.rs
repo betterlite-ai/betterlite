@@ -13,6 +13,9 @@ use axum::response::IntoResponse as _;
 use axum::routing::any;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::batch_list_route::BatchListQuery;
+use betterlite_core::api::batch_list_route::BatchListRouteError;
+use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
+use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_models::decisions::Json as ProjectedJson;
 use betterlite_openai::batches::records::BatchObject;
 use rstest::rstest;
@@ -228,4 +231,74 @@ async fn auth_invalid() {
         .await
         .expect("the route answers");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn batch_list_error_envelopes_keep_status_and_nullable_fields() {
+    let response = super::response::no_router_failure();
+    let (status, body) = response_json(response).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"]["type"], "internal_server_error");
+    assert_eq!(body["error"]["param"], serde_json::Value::Null);
+    assert_eq!(body["error"]["code"], "500");
+
+    let error = BatchListRouteError::FieldType {
+        field: "model",
+        expected: "a string",
+    };
+    let (status, body) = response_json(super::response::typed_input_failure(&error)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["detail"][0]["loc"][1], "model");
+
+    let (status, body) = response_json(super::response::body_failure(
+        &RequestBodyError::InvalidJson,
+    ))
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(body["error"]["param"], "request_body");
+    assert_eq!(body["error"]["code"], "400");
+
+    let (status, body) = response_json(super::response::model_failure(
+        "missing-model",
+        super::response::ModelFailure::NotFound,
+    ))
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["type"], "internal_server_error");
+    assert_eq!(body["error"]["param"], serde_json::Value::Null);
+    assert_eq!(body["error"]["code"], "400");
+
+    let (status, body) = response_json(super::response::limit_failure(
+        &BatchListLimitError::BelowMinimum { limit: -1 },
+    ))
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["param"], "limit");
+
+    let provider_error = super::transport::ProviderError::OpenAi(
+        betterlite_openai::batches::error::BatchesError::Sdk {
+            source: betterlite_openai::batches::error::SdkError::Status {
+                status: 401,
+                error_type: Some(String::from("auth_error")),
+                param: Some(String::from("api_key")),
+                code: Some(String::from("invalid_api_key")),
+                message: String::from("provider rejected the key"),
+            },
+        },
+    );
+    let (status, body) = response_json(super::transport::failure_response(provider_error)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["type"], "internal_server_error");
+    assert_eq!(body["error"]["param"], serde_json::Value::Null);
+    assert_eq!(body["error"]["code"], "401");
+}
+
+async fn response_json(response: axum::response::Response) -> (StatusCode, serde_json::Value) {
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 4096)
+        .await
+        .expect("the response body is bounded");
+    let body = serde_json::from_slice(&bytes).expect("the response JSON decodes");
+    (status, body)
 }
