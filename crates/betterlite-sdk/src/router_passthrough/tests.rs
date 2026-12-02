@@ -13,21 +13,21 @@ use betterlite_core::api::passthrough_call::{
     PassthroughBody, PassthroughCallError, PassthroughRouterCalls,
 };
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_logging::logging_state::correlation::{CorrelationSettings, SecretRedaction};
 use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
-use uuid::Uuid;
 
 use self::support::{
     CallAnswer, ExecutorAnswer, MODEL_VALUE, PLAIN_ATTEMPT_VALUE, PROVIDER_VALUE, RecordingCall,
     RecordingExecutor, bad_request_class, cause_of, client_map, content_map, execute,
-    executor_with, full_args, full_map, generic_request, http_reply, json_text, message,
-    minimal_args, minimal_map, number_of, pair, ports, proxy_client, rate_limited_class,
-    recording_executor, request_map, route_answer, router_with, success_handler, text, text_object,
-    upstream_failure,
+    executor_with, executor_with_runtime, fixed_now, full_args, full_map, generic_request,
+    http_reply, json_text, message, minimal_args, minimal_map, number_of, pair, ports,
+    proxy_client, rate_limited_class, recording_executor, request_map, route_answer, router_with,
+    runtime, runtime_with, success_handler, text, text_object, upstream_failure,
 };
 use super::args::read_args;
 use super::executor::{PassthroughCall, PassthroughCallRequest, SdkPassthroughCall};
@@ -128,12 +128,10 @@ async fn executor_leaves_absent_arguments_unset() {
     assert_eq!(args.params, None);
     assert_eq!(args.cookies, None);
     assert!(args.client.is_none());
-    let call_id = args
-        .extra
-        .get("litellm_call_id")
-        .and_then(JsonValue::as_str)
-        .expect("the generated call id reaches the call");
-    Uuid::parse_str(call_id).expect("the generated call id is a uuid");
+    assert_eq!(
+        args.extra.get("litellm_call_id"),
+        Some(&json_text("generated-0"))
+    );
     assert_eq!(args.extra.len(), 1);
 }
 
@@ -252,6 +250,19 @@ async fn executor_keeps_unknown_keys_in_extra() {
     )]))]),
     "files"
 )]
+#[case::upload_unknown(
+    "files",
+    Json::List(vec![Json::Object(IndexMap::from([
+        (String::from("field"), Json::Text(String::from("file"))),
+        (String::from("filename"), Json::Text(String::from("a.txt"))),
+        (
+            String::from("data_base64"),
+            Json::Text(String::from("dXBsb2FkLWE="))
+        ),
+        (String::from("size"), Json::Number(Number::from(1_u8)))
+    ]))]),
+    "size"
+)]
 #[case::client_shape("client", Json::List(Vec::new()), "client")]
 #[case::client_timeout(
     "client",
@@ -281,6 +292,24 @@ async fn executor_keeps_unknown_keys_in_extra() {
     ])),
     "timeout_seconds"
 )]
+#[case::client_unknown(
+    "client",
+    Json::Object(IndexMap::from([
+        (
+            String::from("timeout_seconds"),
+            Json::Number(Number::from(1_u8))
+        ),
+        (
+            String::from("connect_timeout_seconds"),
+            Json::Number(Number::from(1_u8))
+        ),
+        (
+            String::from("retries"),
+            Json::Number(Number::from(2_u8))
+        )
+    ])),
+    "retries"
+)]
 #[case::content_base64(
     "content",
     Json::Object(IndexMap::from([(
@@ -288,6 +317,17 @@ async fn executor_keeps_unknown_keys_in_extra() {
         Json::Text(String::from("!!"))
     )])),
     "data_base64"
+)]
+#[case::content_unknown(
+    "content",
+    Json::Object(IndexMap::from([
+        (
+            String::from("data_base64"),
+            Json::Text(String::from("cmF3"))
+        ),
+        (String::from("url"), Json::Text(String::from("https://x")))
+    ])),
+    "url"
 )]
 #[case::query_value(
     "request_query_params",
@@ -351,6 +391,14 @@ async fn executor_builds_the_hop_logging_state() {
     assert_eq!(state.call_type, ALLM_PASSTHROUGH_ROUTE);
     assert_eq!(state.litellm_call_id, "call-1");
     assert_eq!(state.litellm_trace_id, "trace-1");
+    assert_eq!(state.start_time, fixed_now());
+    assert_eq!(state.message_copy_duration_ms, 0.0);
+    assert_eq!(
+        state
+            .callback_dynamic_params
+            .get("turn_off_message_logging"),
+        None
+    );
     assert_eq!(state.function_id, "fn-1");
     assert_eq!(state.stream, Some(true));
     assert_eq!(state.messages, Some(vec![message("default-message-value")]));
@@ -367,6 +415,98 @@ async fn executor_builds_the_hop_logging_state() {
     assert_eq!(state.kwargs.get("litellm_call_id"), Some(&text("call-1")));
     assert_eq!(logging.correlation.trace_id, "");
     assert_eq!(logging.correlation.session_id, "");
+}
+
+#[tokio::test]
+async fn executor_reads_the_per_request_redaction() {
+    let mut map = minimal_map();
+    map.insert(String::from("turn_off_message_logging"), Json::Bool(true));
+    let call = execute(map).await;
+    let calls = call
+        .calls
+        .lock()
+        .expect("the call log lock is not poisoned");
+    let logging = calls
+        .first()
+        .expect("the executor calls the SDK route once")
+        .logging
+        .lock()
+        .expect("the shared log lock is not poisoned");
+    assert_eq!(
+        logging
+            .state
+            .callback_dynamic_params
+            .get("turn_off_message_logging"),
+        Some(&Json::Bool(true))
+    );
+}
+
+#[tokio::test]
+async fn executor_keeps_the_trusted_callback_vars() {
+    let mut map = minimal_map();
+    map.insert(
+        String::from("litellm_trusted_callback_vars"),
+        Json::Object(IndexMap::from([(
+            String::from("newrelic_api_key"),
+            text("trusted-key"),
+        )])),
+    );
+    let call = execute(map).await;
+    let calls = call
+        .calls
+        .lock()
+        .expect("the call log lock is not poisoned");
+    let logging = calls
+        .first()
+        .expect("the executor calls the SDK route once")
+        .logging
+        .lock()
+        .expect("the shared log lock is not poisoned");
+    assert_eq!(
+        logging
+            .state
+            .callback_dynamic_params
+            .get("newrelic_api_key"),
+        Some(&text("trusted-key"))
+    );
+    let trusted = &logging.state.trusted_callback_vars;
+    assert_eq!(trusted.len(), 1);
+    let (name, secret) = trusted.first().expect("the trusted variable is kept");
+    assert_eq!(name.as_str(), "newrelic_api_key");
+    assert_eq!(secret.expose_secret(), "trusted-key");
+}
+
+#[tokio::test]
+async fn executor_honors_the_configured_correlation() {
+    let mut map = minimal_map();
+    map.insert(String::from("litellm_trace_id"), text("trace-1"));
+    map.insert(String::from("litellm_session_id"), text("session-1"));
+    let call = RecordingCall::replying(CallAnswer::Reply(http_reply(200, b"ok")));
+    let executor = executor_with_runtime(
+        Arc::clone(&call),
+        None,
+        runtime_with(CorrelationSettings {
+            supports_correlation_logging: true,
+            request_correlation_in_logs: true,
+            secret_redaction: SecretRedaction::Enabled,
+        }),
+    );
+    GenericCallExecutor::call(&executor, generic_request(map))
+        .await
+        .expect("the executor answers");
+    let calls = call
+        .calls
+        .lock()
+        .expect("the call log lock is not poisoned");
+    let logging = calls
+        .first()
+        .expect("the executor calls the SDK route once")
+        .logging
+        .lock()
+        .expect("the shared log lock is not poisoned");
+    assert_eq!(logging.correlation.trace_id, "trace-1");
+    assert_eq!(logging.correlation.session_id, "session-1");
+    assert_eq!(logging.state.litellm_session_id, "session-1");
 }
 
 #[tokio::test]
@@ -418,8 +558,8 @@ async fn executor_generates_a_call_id_when_none_is_given() {
         .lock()
         .expect("the shared log lock is not poisoned");
     let state = &logging.state;
-    Uuid::parse_str(&state.litellm_call_id).expect("the generated call id is a uuid");
-    Uuid::parse_str(&state.litellm_trace_id).expect("the generated trace id is a uuid");
+    assert_eq!(state.litellm_call_id, "generated-0");
+    assert_eq!(state.litellm_trace_id, "generated-1");
     assert_eq!(state.function_id, "");
     assert_eq!(state.stream, Some(false));
     assert_eq!(
@@ -512,7 +652,7 @@ async fn executor_calls_the_sdk_route() {
         ("model", Json::Text(String::from("no-such-model"))),
     ]);
     let logging = Arc::new(tokio::sync::Mutex::new(
-        hop_log(&mut map, None).expect("the hop log builds"),
+        hop_log(&mut map, None, &runtime()).expect("the hop log builds"),
     ));
     let args = read_args(map).expect("the arguments read");
     let http = proxy_client();
@@ -536,7 +676,8 @@ async fn executor_calls_the_sdk_route() {
 
 #[tokio::test]
 async fn executor_names_return_one_executor() {
-    let executors = passthrough_executors(proxy_client(), BTreeMap::new(), ports(), None);
+    let executors =
+        passthrough_executors(proxy_client(), BTreeMap::new(), ports(), None, runtime());
     assert_eq!(executors.len(), 1);
     let (name, executor) = executors
         .first()

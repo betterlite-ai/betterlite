@@ -30,7 +30,7 @@ use super::super::keys::{
     API_BASE, API_KEY, CLIENT, CONNECT_TIMEOUT_SECONDS, COOKIES, DATA, JSON, METHOD, PARAMS,
     REQUEST_HEADERS, REQUEST_QUERY_PARAMS, TIMEOUT_SECONDS,
 };
-use super::super::{ALLM_PASSTHROUGH_ROUTE, RouterPassthroughCalls};
+use super::super::{ALLM_PASSTHROUGH_ROUTE, PassthroughRuntime, RouterPassthroughCalls};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
@@ -60,7 +60,8 @@ use crate::silent_experiment::SilentExperiments;
 mod fixtures;
 
 pub(crate) use self::fixtures::{
-    content_map, full_args, minimal_args, ports, proxy_client, success_handler,
+    content_map, fixed_now, full_args, minimal_args, ports, proxy_client, runtime, runtime_with,
+    success_handler,
 };
 
 const API_BASE_VALUE: &str = "https://api.example.com";
@@ -319,12 +320,21 @@ pub(crate) fn executor_with(
     call: Arc<RecordingCall>,
     success: Option<Arc<OwnedSuccessHandler>>,
 ) -> PassthroughExecutor {
+    executor_with_runtime(call, success, runtime())
+}
+
+pub(crate) fn executor_with_runtime(
+    call: Arc<RecordingCall>,
+    success: Option<Arc<OwnedSuccessHandler>>,
+    runtime: PassthroughRuntime,
+) -> PassthroughExecutor {
     PassthroughExecutor {
         call,
         http: proxy_client(),
         environment: BTreeMap::new(),
         ports: ports(),
         success,
+        runtime,
     }
 }
 

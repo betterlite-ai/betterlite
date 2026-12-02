@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,6 +17,7 @@ use betterlite_core::api::passthrough_call::{
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::correlation::CorrelationSettings;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::ports::{
     StandardPayloadBuilder, StreamAssembler, SuccessClock,
@@ -40,6 +42,8 @@ use url::Url;
 
 use super::{API_BASE_VALUE, API_KEY_VALUE, MODEL_VALUE, json_text, minimal_map, pair, text};
 use crate::call_setup::RequestMap;
+use crate::call_wrapper::ports::{IdSource, WrapperClock};
+use crate::router_passthrough::PassthroughRuntime;
 use crate::router_passthrough::keys::{CONTENT, CONTENT_TYPE, DATA_BASE64, FIELD, FILENAME, FILES};
 
 // The outbound client the executor is built with; no request leaves it in these tests
@@ -55,6 +59,50 @@ pub(crate) fn ports() -> PassthroughPorts {
     PassthroughPorts {
         aws: Arc::new(NoAws),
         counter: CollectedCounter::bundled().expect("the bundled cl100k_base vocabulary loads"),
+    }
+}
+
+pub(crate) fn fixed_now() -> DateTime<FixedOffset> {
+    DateTime::parse_from_rfc3339("2026-01-01T00:00:00+00:00").expect("the fixture time parses")
+}
+
+// The hop clock reads the same instant every time, so a test can check what the logging state got
+struct FixedHopClock;
+
+impl WrapperClock for FixedHopClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        fixed_now()
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+// The call and trace ids hop_log asks for, in the order it asks
+#[derive(Default)]
+struct SequenceIds {
+    next: AtomicUsize,
+}
+
+impl IdSource for SequenceIds {
+    fn next_call_id(&self) -> String {
+        format!("generated-{}", self.next.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+pub(crate) fn runtime() -> PassthroughRuntime {
+    PassthroughRuntime {
+        correlation: CorrelationSettings::default(),
+        clock: Arc::new(FixedHopClock),
+        ids: Arc::new(SequenceIds::default()),
+    }
+}
+
+pub(crate) fn runtime_with(correlation: CorrelationSettings) -> PassthroughRuntime {
+    PassthroughRuntime {
+        correlation,
+        ..runtime()
     }
 }
 
