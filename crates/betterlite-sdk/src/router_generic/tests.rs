@@ -5,8 +5,10 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use betterlite_core::api::messages_native_call::records::CallSettings;
+use betterlite_core::api::messages_native_call::records::{CallSettings, IS_ASYNC_KEY};
+use betterlite_core::api::messages_native_execute::error::RaisedException;
 use betterlite_core::api::passthrough_call::PassthroughBody;
+use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
@@ -18,12 +20,12 @@ use self::support::{
     deployment, harness, json, lock, object, request, text,
 };
 use super::messages_stream::MessagesStream;
-use super::ports::MessagesAttempt;
+use super::ports::{MessagesAttempt, MessagesStreamSource};
 use super::session::resolved_session_model;
 use super::{
     ANTHROPIC_MESSAGES, BLOCKING_FUNCTION, CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT,
     GENERIC_FUNCTION, MESSAGES_ATTEMPT, MID_STREAM_CONTROLS_KEY, MODEL, ORIGINAL_GENERIC_FUNCTION,
-    PLAIN_ATTEMPT, RouterGeneric, SESSION,
+    PLAIN_ATTEMPT, RouterGeneric, SESSION, SPECIFIC_DEPLOYMENT,
 };
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
@@ -317,6 +319,7 @@ async fn generic_attempt_counts_total_and_success_by_deployment() {
     assert_eq!(used.fail, 0);
     assert_eq!(counts(&h.completion, GROUP).total, 0);
     assert_eq!(lock(&h.fakes.routing.selections).len(), 1);
+    assert_eq!(lock(&h.fakes.routing.checks), vec![String::from(GROUP)]);
 }
 
 #[tokio::test]
@@ -369,6 +372,28 @@ async fn generic_attempt_returns_a_selection_error_without_a_stamp() {
     assert!(lock(&h.fakes.stamps.stamped).is_empty());
     assert!(lock(&h.fakes.executor.calls).is_empty());
     assert_eq!(counts(&h.completion, GROUP).fail, 1);
+}
+
+#[tokio::test]
+async fn generic_attempt_rejects_a_failed_pre_call_check() {
+    let h = harness();
+    h.fakes.clients.give_slot.store(true, Ordering::SeqCst);
+    *lock(&h.fakes.routing.check_error) =
+        Some(RouterError::from("the deployment is over its rpm limit"));
+    let failure = failed(call_error(
+        h.router
+            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+            .await,
+    ));
+    assert!(failure.cause.to_string().contains("rpm limit"));
+    assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
+    assert!(lock(&h.fakes.executor.calls).is_empty());
+    assert_eq!(lock(&h.fakes.clients.slot_requests).len(), 1);
+    assert!(h.fakes.clients.released.load(Ordering::SeqCst));
+    assert_eq!(counts(&h.completion, GROUP).fail, 1);
+    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).total, 1);
+    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 0);
+    assert_eq!(lock(&h.fakes.stamps.stamped).len(), 1);
 }
 
 #[tokio::test]
@@ -448,11 +473,34 @@ async fn generic_attempt_leaves_an_empty_or_null_endpoint_alone(#[case] endpoint
     assert!(lock(&h.fakes.endpoints.rewrites).is_empty());
 }
 
+#[rstest]
+#[case::given_true(Some(Json::Bool(true)), Some(GROUP))]
+#[case::given_false(Some(Json::Bool(false)), None)]
+#[case::absent(None, None)]
+#[case::null(Some(Json::Null), None)]
 #[tokio::test]
-async fn generic_attempt_rejects_a_non_text_specific_deployment() {
+async fn generic_attempt_reads_the_specific_deployment_flag(
+    #[case] given: Option<Json>,
+    #[case] expected: Option<&str>,
+) {
     let h = harness();
     let mut request = video_request();
-    request.insert(String::from("specific_deployment"), json("7"));
+    if let Some(value) = given {
+        request.insert(String::from(SPECIFIC_DEPLOYMENT), value);
+    }
+    h.router
+        .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        .await
+        .unwrap();
+    let specifics = lock(&h.fakes.routing.specifics);
+    assert_eq!(specifics[0].as_deref(), expected);
+}
+
+#[tokio::test]
+async fn generic_attempt_rejects_a_non_boolean_specific_deployment() {
+    let h = harness();
+    let mut request = video_request();
+    request.insert(String::from(SPECIFIC_DEPLOYMENT), text("dep-1"));
     let error = call_error(
         h.router
             .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
@@ -460,7 +508,7 @@ async fn generic_attempt_rejects_a_non_text_specific_deployment() {
     );
     assert_eq!(
         cause_message(error),
-        "the specific_deployment argument is not a string"
+        "the specific_deployment argument is not a boolean"
     );
     assert!(lock(&h.fakes.routing.selections).is_empty());
 }
@@ -474,7 +522,7 @@ async fn generic_passthrough_calls_the_executor_after_a_failed_selection() {
         String::from("passthrough_on_no_deployment"),
         Json::Bool(true),
     );
-    request.insert(String::from("specific_deployment"), text("dep-1"));
+    request.insert(String::from(SPECIFIC_DEPLOYMENT), Json::Bool(true));
     request.insert(String::from(ENDPOINT), text("/model/my-group/invoke"));
     let outcome = h
         .router
@@ -675,7 +723,7 @@ async fn blocking_follows_the_single_pass_order() {
     h.fakes.clients.give_slot.store(true, Ordering::SeqCst);
     let mut request = video_request();
     request.insert(String::from(ENDPOINT), text("/model/my-group/invoke"));
-    request.insert(String::from("specific_deployment"), text("dep-1"));
+    request.insert(String::from(SPECIFIC_DEPLOYMENT), Json::Bool(true));
     let outcome = h
         .router
         .generic_call_blocking(VIDEO, executor(&h), request)
@@ -756,6 +804,46 @@ async fn blocking_counts_a_selection_failure() {
     assert!(cause_message(error).contains("no deployment"));
     assert_eq!(counts(&h.completion, GROUP).fail, 1);
     assert!(lock(&h.fakes.executor.calls).is_empty());
+}
+
+#[rstest]
+#[case::given_true(Some(Json::Bool(true)), Some(GROUP))]
+#[case::given_false(Some(Json::Bool(false)), None)]
+#[case::absent(None, None)]
+#[case::null(Some(Json::Null), None)]
+#[tokio::test]
+async fn blocking_reads_the_specific_deployment_flag(
+    #[case] given: Option<Json>,
+    #[case] expected: Option<&str>,
+) {
+    let h = harness();
+    let mut request = video_request();
+    if let Some(value) = given {
+        request.insert(String::from(SPECIFIC_DEPLOYMENT), value);
+    }
+    h.router
+        .generic_call_blocking(VIDEO, executor(&h), request)
+        .await
+        .unwrap();
+    let specifics = lock(&h.fakes.routing.specifics);
+    assert_eq!(specifics[0].as_deref(), expected);
+}
+
+#[tokio::test]
+async fn blocking_rejects_a_non_boolean_specific_deployment() {
+    let h = harness();
+    let mut request = video_request();
+    request.insert(String::from(SPECIFIC_DEPLOYMENT), text("dep-1"));
+    let error = call_error(
+        h.router
+            .generic_call_blocking(VIDEO, executor(&h), request)
+            .await,
+    );
+    assert_eq!(
+        cause_message(error),
+        "the specific_deployment argument is not a boolean"
+    );
+    assert!(lock(&h.fakes.routing.sync_selections).is_empty());
 }
 
 #[tokio::test]

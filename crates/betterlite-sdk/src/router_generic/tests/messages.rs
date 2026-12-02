@@ -50,6 +50,7 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
         ("api_key", text("sk-test")),
         ("client", json(r#"{"base_url":"https://client.example"}"#)),
         ("_litellm_messages_presanitized", Json::Bool(true)),
+        (IS_ASYNC_KEY, Json::Bool(false)),
         ("hud", Json::Bool(true)),
     ]);
     let outcome = h.router.anthropic_messages(request).await.unwrap();
@@ -101,9 +102,23 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
         Some(&marker)
     );
     assert_eq!(input.forwarded.get("hud"), Some(&marker));
+    assert_eq!(input.forwarded.get(IS_ASYNC_KEY), Some(&marker));
     assert_eq!(input.forwarded.get(MODEL), None);
     assert_eq!(input.forwarded.get("api_key"), None);
     assert_eq!(input.forwarded.get("client"), None);
+}
+
+#[tokio::test]
+async fn generic_attempt_marks_the_messages_handler_async() {
+    let h = harness();
+    let mut request = anthropic_request();
+    request.insert(String::from(IS_ASYNC_KEY), Json::Bool(false));
+    h.router.anthropic_messages(request).await.unwrap();
+    let inputs = lock(&h.fakes.messages.inputs);
+    assert_eq!(
+        inputs[0].forwarded.get(IS_ASYNC_KEY),
+        Some(&Json::Bool(true))
+    );
 }
 
 #[tokio::test]
@@ -202,6 +217,74 @@ async fn generic_attempt_maps_a_classified_stream_error() {
     };
     let error = stream.next_chunk().await.err().unwrap();
     assert!(cause_message(error).contains("the stream broke"));
+}
+
+#[tokio::test]
+async fn generic_attempt_keeps_a_raised_stream_error_typed() {
+    let h = harness();
+    *lock(&h.fakes.messages.answer) = MessagesAnswer::StreamRaised(RaisedException {
+        class: String::from("BadRequestError"),
+        message: String::from("the messages are invalid"),
+        status: Some(400_u16),
+        kind: Some(String::from("invalid_request_error")),
+        param: Some(String::from("messages")),
+        code: Some(String::from("invalid_messages")),
+    });
+    let outcome = h
+        .router
+        .anthropic_messages(anthropic_request())
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(mut stream) = outcome else {
+        panic!("the messages answer is a stream");
+    };
+    let error = stream.next_chunk().await.err().unwrap();
+    let failure = failed(error);
+    let FailureCause::Class(class) = &failure.cause else {
+        panic!("a raised stream error keeps its class");
+    };
+    let metadata = class.metadata();
+    assert_eq!(metadata.status_code, 400);
+    assert_eq!(
+        metadata.error_type,
+        WireField::Text(String::from("invalid_request_error"))
+    );
+    assert_eq!(metadata.param, WireField::Text(String::from("messages")));
+    assert_eq!(metadata.openai_code.as_deref(), Some("invalid_messages"));
+    assert!(metadata.status_code != 429 && metadata.status_code < 500);
+}
+
+#[tokio::test]
+async fn generic_attempt_carries_the_messages_stream_source() {
+    let h = harness();
+    *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
+    let hidden = object(&[(
+        "additional_headers",
+        Json::Object(object(&[("x-amzn-requestid", text("req-1"))])),
+    )]);
+    *lock(&h.fakes.messages.source) = MessagesStreamSource {
+        hidden_params: hidden.clone(),
+        has_buffered_provider_output: true,
+        chunks: Some(vec![json(r#"{"delta":"a"}"#)]),
+        messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
+        model: Some(String::from("bedrock-claude")),
+    };
+    let outcome = h
+        .router
+        .anthropic_messages(anthropic_request())
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(stream) = outcome else {
+        panic!("the messages answer is a stream");
+    };
+    let wrapped = MessagesStream::new(stream);
+    assert_eq!(wrapped.hidden_params(), hidden);
+    assert!(wrapped.has_buffered_provider_output());
+    let chunks = vec![json(r#"{"delta":"a"}"#)];
+    assert_eq!(wrapped.chunks(), Some(chunks.as_slice()));
+    let messages = vec![json(r#"{"role":"assistant"}"#)];
+    assert_eq!(wrapped.messages(), Some(messages.as_slice()));
+    assert_eq!(wrapped.model(), Some("bedrock-claude"));
 }
 
 #[tokio::test]

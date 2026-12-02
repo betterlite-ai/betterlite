@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 
-use super::support::{argument_error, take_argument, text_argument};
+use super::support::{argument_error, specific_deployment_name, take_argument, text_argument};
 use super::{
     BLOCKING_FUNCTION, CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT, MESSAGES, METADATA_KEY, MODEL,
     RouterGeneric, RouterGenericParts, SPECIFIC_DEPLOYMENT,
@@ -46,8 +46,13 @@ async fn blocking_call(
         .update(group, request, METADATA_KEY)
         .map_err(|error| GenericError::from(error.class))?;
     let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
-    let specific = take_argument::<Option<String>>(request, SPECIFIC_DEPLOYMENT)?;
-    let selection = Selection(group, &messages, specific.as_deref(), request);
+    let specific = take_argument::<Option<bool>>(request, SPECIFIC_DEPLOYMENT)?;
+    let selection = Selection(
+        group,
+        &messages,
+        specific_deployment_name(specific, group),
+        request,
+    );
     let deployment = parts
         .completion
         .parts

@@ -20,14 +20,13 @@ pub(super) fn argument_error(key: &str, expected: &'static str) -> GenericError 
     }))
 }
 
-// How a key's declared type reads: absent or null, and a present value; none when the value breaks the type.
+// docs/compatibility.md: absent or null takes the default, a wrong type is an error naming the field.
 pub(super) trait Argument: Sized {
     const EXPECTED: &'static str;
 
     fn read(value: Option<Json>) -> Option<Self>;
 }
 
-// Take a key out of the request as its declared type, or fail naming the key and that type.
 pub(super) fn take_argument<T: Argument>(
     request: &mut RequestMap,
     key: &'static str,
@@ -38,12 +37,19 @@ pub(super) fn take_argument<T: Argument>(
     Ok(value)
 }
 
-// A required key read as text without taking it out, or the failure naming it.
 pub(super) fn text_argument(map: &RequestMap, key: &'static str) -> Result<String, GenericError> {
     let Some(text) = String::read(map.get(key).cloned()) else {
         return Err(argument_error(key, String::EXPECTED));
     };
     Ok(text)
+}
+
+// LiteLLM's flag is a bool: only true resolves the request's model as a deployment, the name selection looks up.
+pub(super) const fn specific_deployment_name(specific: Option<bool>, model: &str) -> Option<&str> {
+    match specific {
+        Some(true) => Some(model),
+        Some(false) | None => None,
+    }
 }
 
 impl Argument for String {
@@ -143,6 +149,18 @@ impl Argument for bool {
         match value {
             None | Some(Json::Null) => Some(false),
             Some(Json::Bool(flag)) => Some(flag),
+            Some(Json::Text(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => None,
+        }
+    }
+}
+
+impl Argument for Option<bool> {
+    const EXPECTED: &'static str = "a boolean";
+
+    fn read(value: Option<Json>) -> Option<Self> {
+        match value {
+            None | Some(Json::Null) => Some(None),
+            Some(Json::Bool(flag)) => Some(Some(flag)),
             Some(Json::Text(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => None,
         }
     }

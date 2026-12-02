@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_error::error::ErrorClass;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 
 use super::RouterGeneric;
@@ -80,8 +80,23 @@ pub trait RefusalChecks: Send + Sync {
 // B982's anthropic_messages handler, composed to its final response or stream by the server adapter.
 #[async_trait]
 pub trait MessagesCall: Send + Sync {
-    async fn call(&self, input: MessagesNativeCallInput)
-    -> Result<MessagesEntryResult, ErrorClass>;
+    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass>;
+}
+
+// The handler's answer with the source attributes FallbackAwareAnthropicMessagesStream copies off its iterator.
+pub struct MessagesCallAnswer {
+    pub answer: MessagesEntryResult,
+    pub source: MessagesStreamSource,
+}
+
+// The source iterator's hidden params and readers; B982's chunk-only stream trait cannot report them itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessagesStreamSource {
+    pub hidden_params: HiddenParams,
+    pub has_buffered_provider_output: bool,
+    pub chunks: Option<Vec<Json>>,
+    pub messages: Option<Vec<Json>>,
+    pub model: Option<String>,
 }
 
 // B312's _ageneric_api_call_with_fallbacks_anthropic_messages_attempt: one attempt of the messages chain, wrapping a streaming answer for mid-stream fallback.

@@ -7,7 +7,9 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 
 use super::session::resolved_session_model;
-use super::support::{argument_error, stamp_failure, take_argument, text_argument};
+use super::support::{
+    argument_error, specific_deployment_name, stamp_failure, take_argument, text_argument,
+};
 use super::{
     CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT, GENERIC_FUNCTION, MESSAGES, MODEL,
     ORIGINAL_GENERIC_FUNCTION, PASSTHROUGH_ON_NO_DEPLOYMENT, RouterGenericParts, SESSION,
@@ -40,8 +42,13 @@ pub(super) async fn generic_attempt(
     // the helper's signature binds original_generic_function, so it never joins the provider's arguments
     request.shift_remove(ORIGINAL_GENERIC_FUNCTION);
     let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
-    let specific = take_argument::<Option<String>>(&mut request, SPECIFIC_DEPLOYMENT)?;
-    let selection = Selection(&group, &messages, specific.as_deref(), &request);
+    let specific = take_argument::<Option<bool>>(&mut request, SPECIFIC_DEPLOYMENT)?;
+    let selection = Selection(
+        &group,
+        &messages,
+        specific_deployment_name(specific, &group),
+        &request,
+    );
     let deployment = match parts.completion.parts.routing.select(&selection).await {
         Ok(deployment) => deployment,
         Err(error) => {
@@ -103,7 +110,7 @@ async fn attempt_selected(
     Ok(outcome)
 }
 
-// The slot is held across the provider call and released before the refusal check, as LiteLLM's async with block ends first.
+// The slot is held across the routing pre-call checks and the provider call, as LiteLLM's async with block does.
 async fn run_with_deployment(
     call: &DeploymentCall<'_>,
     request: &mut RequestMap,
@@ -115,6 +122,17 @@ async fn run_with_deployment(
         .parts
         .clients
         .slot(&call.deployment, request);
+    if let Err(error) = call
+        .parts
+        .completion
+        .parts
+        .routing
+        .check(&call.deployment, request)
+        .await
+    {
+        release_slot(slot);
+        return Err(GenericError::from(error.class));
+    }
     let answer = call.executor.call(GenericRequest {
         call_type: call.call_type.to_owned(),
         args,

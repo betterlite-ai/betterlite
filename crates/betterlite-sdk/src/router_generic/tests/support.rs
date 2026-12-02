@@ -10,7 +10,7 @@ use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
 };
-use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
+use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::passthrough_call::{PassthroughBody, PassthroughReply};
 use betterlite_error::error::ErrorClass;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -44,8 +44,8 @@ use crate::silent_experiment::SilentExperiments;
 
 use super::ports::{
     EndpointModels, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
-    GenericProviders, MessagesAttempt, MessagesCall, MessagesEntry, MessagesEntryCall,
-    RefusalChecks,
+    GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, MessagesEntry,
+    MessagesEntryCall, MessagesStreamSource, RefusalChecks,
 };
 use super::{RouterGeneric, RouterGenericParts};
 
@@ -276,7 +276,9 @@ impl CallTarget for Unused {
 pub(super) struct FakeRouting {
     pub(super) deployment: Deployment,
     pub(super) selection_error: Mutex<Option<RouterError>>,
+    pub(super) check_error: Mutex<Option<RouterError>>,
     pub(super) selections: Mutex<Vec<String>>,
+    pub(super) specifics: Mutex<Vec<Option<String>>>,
     pub(super) sync_selections: Mutex<Vec<String>>,
     pub(super) checks: Mutex<Vec<String>>,
     pub(super) sync_checks: Mutex<Vec<String>>,
@@ -296,11 +298,13 @@ impl FakeRouting {
 impl Routing for FakeRouting {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         lock(&self.selections).push(selection.0.to_owned());
+        lock(&self.specifics).push(selection.2.map(str::to_owned));
         self.pick()
     }
 
     async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
         lock(&self.sync_selections).push(selection.0.to_owned());
+        lock(&self.specifics).push(selection.2.map(str::to_owned));
         self.pick()
     }
 
@@ -314,7 +318,7 @@ impl Routing for FakeRouting {
 
     async fn check(&self, dep: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
         lock(&self.checks).push(dep.model_name.clone());
-        Ok(())
+        lock(&self.check_error).clone().map_or(Ok(()), Err)
     }
 
     async fn check_sync(&self, dep: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
@@ -524,58 +528,58 @@ pub(super) enum MessagesAnswer {
     Response(Json),
     Stream(Vec<Vec<u8>>),
     StreamError(ErrorClass),
+    StreamRaised(RaisedException),
     None,
     Error(ErrorClass),
 }
 
 pub(super) struct FakeMessages {
     pub(super) answer: Mutex<MessagesAnswer>,
+    pub(super) source: Mutex<MessagesStreamSource>,
     pub(super) inputs: Mutex<Vec<MessagesNativeCallInput>>,
 }
 
 #[async_trait]
 impl MessagesCall for FakeMessages {
-    async fn call(
-        &self,
-        input: MessagesNativeCallInput,
-    ) -> Result<MessagesEntryResult, ErrorClass> {
+    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass> {
         lock(&self.inputs).push(input);
         let answer = lock(&self.answer).clone();
-        match answer {
-            MessagesAnswer::Response(body) => Ok(MessagesEntryResult::Response(body)),
+        let result = match answer {
+            MessagesAnswer::Response(body) => MessagesEntryResult::Response(body),
             MessagesAnswer::Stream(chunks) => {
-                let mut items = VecDeque::new();
-                for chunk in chunks {
-                    items.push_back(Ok(chunk));
-                }
-                Ok(MessagesEntryResult::Stream(Box::new(EntryStream {
-                    chunks: items,
-                })))
+                let items = chunks.into_iter().map(Ok).collect();
+                MessagesEntryResult::Stream(Box::new(EntryStream { items }))
             }
             MessagesAnswer::StreamError(class) => {
-                let mut items = VecDeque::new();
-                items.push_back(Err(class));
-                Ok(MessagesEntryResult::Stream(Box::new(EntryStream {
-                    chunks: items,
-                })))
+                let items =
+                    VecDeque::from([Err(MessagesExecuteError::Classified(Box::new(class)))]);
+                MessagesEntryResult::Stream(Box::new(EntryStream { items }))
             }
-            MessagesAnswer::None => Ok(MessagesEntryResult::None),
-            MessagesAnswer::Error(class) => Err(class),
-        }
+            MessagesAnswer::StreamRaised(raised) => {
+                let items = VecDeque::from([Err(MessagesExecuteError::Raised(Box::new(raised)))]);
+                MessagesEntryResult::Stream(Box::new(EntryStream { items }))
+            }
+            MessagesAnswer::None => MessagesEntryResult::None,
+            MessagesAnswer::Error(class) => return Err(class),
+        };
+        Ok(MessagesCallAnswer {
+            answer: result,
+            source: lock(&self.source).clone(),
+        })
     }
 }
 
 struct EntryStream {
-    chunks: VecDeque<Result<Vec<u8>, ErrorClass>>,
+    items: VecDeque<Result<Vec<u8>, MessagesExecuteError>>,
 }
 
 #[async_trait]
 impl MessagesExecuteStream for EntryStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
-        match self.chunks.pop_front() {
+        match self.items.pop_front() {
             None => Ok(None),
             Some(Ok(chunk)) => Ok(Some(chunk)),
-            Some(Err(class)) => Err(MessagesExecuteError::Classified(Box::new(class))),
+            Some(Err(error)) => Err(error),
         }
     }
 }
@@ -746,7 +750,9 @@ fn fakes() -> Fakes {
         routing: Arc::new(FakeRouting {
             deployment: deployment(),
             selection_error: Mutex::new(None),
+            check_error: Mutex::new(None),
             selections: Mutex::new(Vec::new()),
+            specifics: Mutex::new(Vec::new()),
             sync_selections: Mutex::new(Vec::new()),
             checks: Mutex::new(Vec::new()),
             sync_checks: Mutex::new(Vec::new()),
@@ -789,6 +795,7 @@ fn fakes() -> Fakes {
             answer: Mutex::new(MessagesAnswer::Response(json(
                 r#"{"id":"msg_1","type":"message"}"#,
             ))),
+            source: Mutex::new(MessagesStreamSource::default()),
             inputs: Mutex::new(Vec::new()),
         }),
         entry: Arc::new(FakeEntry {

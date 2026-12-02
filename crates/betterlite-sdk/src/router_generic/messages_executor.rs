@@ -4,11 +4,13 @@ use async_trait::async_trait;
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
 };
-use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
+use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::{HiddenParams, Json};
 
 use super::messages_input::messages_input;
-use super::ports::MessagesCall;
+use super::ports::{MessagesCall, MessagesStreamSource};
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{
@@ -25,11 +27,12 @@ impl GenericCallExecutor for MessagesExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let input = messages_input(request.args)?;
         let answer = self.messages.call(input).await?;
-        Ok(match answer {
+        Ok(match answer.answer {
             MessagesEntryResult::Response(body) => GenericOutcome::Json(body),
             MessagesEntryResult::Stream(stream) => {
                 GenericOutcome::Stream(Box::new(MessagesSource {
                     stream: Some(stream),
+                    facts: answer.source,
                 }))
             }
             MessagesEntryResult::None => GenericOutcome::Json(Json::Null),
@@ -40,6 +43,7 @@ impl GenericCallExecutor for MessagesExecutor {
 // The provider stream B10154's contract exposes; the fallback-aware wrapper is B312's.
 struct MessagesSource {
     stream: Option<Box<dyn MessagesExecuteStream>>,
+    facts: MessagesStreamSource,
 }
 
 #[async_trait]
@@ -55,39 +59,57 @@ impl GenericStream for MessagesSource {
         self.stream = None;
     }
 
-    // B982's message stream exposes chunks only, so this adapter has no hidden params and the empty map is its only value
-    #[cfg_attr(test, mutants::skip)]
+    // FallbackAwareAnthropicMessagesStream copies these off the provider's iterator, not from the bytes this stream yields
     fn hidden_params(&self) -> HiddenParams {
-        HiddenParams::new()
+        self.facts.hidden_params.clone()
     }
 
     fn has_buffered_provider_output(&self) -> bool {
-        false
+        self.facts.has_buffered_provider_output
     }
 
     fn chunks(&self) -> Option<&[Json]> {
-        None
+        self.facts.chunks.as_deref()
     }
 
     fn messages(&self) -> Option<&[Json]> {
-        None
+        self.facts.messages.as_deref()
     }
 
     fn model(&self) -> Option<&str> {
-        None
+        self.facts.model.as_deref()
     }
 }
 
-// B011 already classified the provider's exception; every other variant is a plain Python Exception.
+// B011 already classified the provider's exception; a raised one keeps its wire fields and every other variant is a plain Python Exception.
 fn stream_error(error: MessagesExecuteError) -> GenericError {
     match error {
         MessagesExecuteError::Classified(class) => GenericError::from(*class),
-        raised @ (MessagesExecuteError::Transform(_)
+        MessagesExecuteError::Raised(raised) => GenericError::from(raised_class(*raised)),
+        other @ (MessagesExecuteError::Transform(_)
         | MessagesExecuteError::FakeStream(_)
         | MessagesExecuteError::MissingAttribute { .. }
         | MessagesExecuteError::DuplicateKeyword { .. }
         | MessagesExecuteError::AdvisorNotBuilt
-        | MessagesExecuteError::FieldType { .. }
-        | MessagesExecuteError::Raised(_)) => GenericError::from(plain_error(&raised.to_string())),
+        | MessagesExecuteError::FieldType { .. }) => {
+            GenericError::from(plain_error(&other.to_string()))
+        }
     }
+}
+
+// The status, type, param and code @client reads survive on the class the caller and the retry gate inspect.
+fn raised_class(raised: RaisedException) -> ErrorClass {
+    ErrorClass::Api(Box::new(ApiDetails {
+        context: ErrorContext {
+            message: raised.message,
+            model: None,
+            provider: None,
+            max_retries: None,
+            num_retries: None,
+            body_type: raised.kind,
+            body_param: raised.param,
+            body_code: raised.code,
+        },
+        status: raised.status.unwrap_or(500),
+    }))
 }

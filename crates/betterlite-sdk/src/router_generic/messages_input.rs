@@ -1,6 +1,7 @@
 use betterlite_core::api::messages_native_call::records::{
-    CallSettings, MessagesNativeCallInput, MessagesNativeRequest,
+    CallSettings, IS_ASYNC_KEY, MessagesNativeCallInput, MessagesNativeRequest,
 };
+use betterlite_models::decisions::Json;
 
 use super::support::take_argument;
 use super::{CUSTOM_LLM_PROVIDER, MESSAGES, MODEL};
@@ -49,6 +50,8 @@ pub(super) fn messages_input(
         api_key: take_argument(&mut args, API_KEY)?,
         client: None,
     };
+    // anthropic_messages sets is_async before the handler runs, and a caller's value never replaces it.
+    args.insert(String::from(IS_ASYNC_KEY), Json::Bool(true));
     Ok(MessagesNativeCallInput {
         request,
         settings: CallSettings::default(),
