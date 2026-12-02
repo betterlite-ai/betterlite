@@ -7,7 +7,13 @@ description: >-
   Family files, as B5659 describes them: `src/router_call.rs` has one `pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()>` that adds the classes below, `src/router_call/**` holds the rest, and `python/betterlite/_native_router_call.pyi` types it all. `lib.rs` and `_native.pyi` get their `router_call` lines from the architect with a stub `register`, and this task never edits them. If the lines are missing when you start, stop and report a blocker.
 
 
-  `NativeRouter` is a `#[pyclass]` built once from a JSON settings text. The text is an object with `model_list` (a list of objects with `model_name`, `litellm_params` and optional `model_info`), `routing_strategy`, `num_retries`, `retry_policy`, `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `cache_responses`, `default_priority`, `default_litellm_params`, `expose_router_debug_in_errors`, `timeout`, `allowed_fails` and `cooldown_time`. Deserialize it into the typed settings that B302, B016 and B020's parts already define and into `RouterCompletionParts` (B6020). A key none of them knows raises `NativeError` of type `ValueError` naming the key, so a typo is never ignored, the same rule as B002. `NativeRouter` owns the `RouterCompletion` and `RouterGeneric` objects with the HTTP client, the clock and the sleeper as its fields, so the crate has no static. When it builds `RouterGeneric` it takes B6021's executor list from one function, `generic_executors` in `src/router_call/executors.rs`, which gets the HTTP client `NativeRouter` owns and for now returns only the anthropic_messages executor. B6460 adds its nine video executors to that function later, so until then a video call type name answers B6021's `GenericError::UnknownCallType` and reaches Python as `NativeError` naming it, never a silent skip.
+  `NativeRouter` is a `#[pyclass]` built once from a JSON settings text. The text is an object with `model_list` (a list of objects with `model_name`, `litellm_params` and optional `model_info`), `routing_strategy`, `num_retries`, `retry_policy`, `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `cache_responses`, `default_priority`, `default_litellm_params`, `expose_router_debug_in_errors`, `timeout`, `allowed_fails` and `cooldown_time`. A key outside that list raises `NativeError` of type `ValueError` naming the key, so a typo is never ignored, the same rule as B002. The text fills three typed values. B10248's `RouterParts` takes the model_list as betterlite-router `ModelEntry` values (it derives Deserialize and keeps every litellm_params key), routing_strategy, num_retries, timeout, allowed_fails, cooldown_time and fallbacks in betterlite-config's `RouterSettings`, cache_responses, and no aliases, routing groups or search tools. B6020's `RouterSettings` takes cache_responses, default_priority, default_litellm_params, the three fallback lists and expose_router_debug_in_errors. The retry policy and the other per-router values go to the constructors of B8630's and B8631's adapters as the types those constructors take; read their merged signatures. `NativeRouter` builds its router once with B10248's `ProxyRouter::build` and keeps it as an `Arc<ProxyRouter>`, which is its `RouterSource` through B10248's implementation for that type; each adapter gets it as `Arc::new(Arc::clone(&router))`, an `Arc<dyn RouterSource>` that always answers that one router, so no newtype is needed. B162's catalog methods later share the same router, so a deployment added there is one the next call picks.
+
+
+  Assembly. `NativeRouter` assembles `RouterCompletionParts` from B8630's adapters (crates/betterlite-router-ports/src/completion_ports) and `RouterGenericParts` from B8631's (crates/betterlite-router-ports/src/call_ports), every one over its own router as the source, and adds only what is its own: the call target over B5659's `RagCompletion` for both the async and the sync leg, the system clock, the Tokio sleeper, a `SyncBridge` that blocks on its own thread because the runtime already drives the calling one, and `SilentExperiments` on the shared runtime. For B6021's MessagesCall it implements the trait B8631 declares for the messages dispatch on crates/betterlite-python/src/messages/session.rs's `MessagesCore`, built with an empty session text, whose `dispatch` already runs B1134's public dispatch over B982's seams. The crate writes no implementation of a B6020, B6021 or B8352 port. When an adapter cannot do what the Python router needs, that is a gap in the adapter: report it as a blocker with the adapter and the missing behavior, and never write a local one. `NativeRouter` owns the `RouterCompletion` and `RouterGeneric` objects with the HTTP client, the clock and the sleeper as its fields, so the crate has no static. When it builds `RouterGeneric` it takes B6021's executor list from one function, `generic_executors` in `src/router_call/executors.rs`, which gets the HTTP client `NativeRouter` owns and for now returns only the anthropic_messages executor. B6460 adds its nine video executors to that function later, so until then a video call type name answers B6021's `GenericError::UnknownCallType` and reaches Python as `NativeError` naming it, never a silent skip.
+
+
+  The branch. task/B6022-native-router-calls-in-the-python-crate holds an earlier attempt (commits 56079a42873 and 91bfd4fc18b) that wrote its own ports before B8630 and B8631 existed. Keep its commits; on restart, delete what the shared adapters replace: src/router_call/services.rs, services/deployment.rs, services/routing.rs, services/streams.rs and services/stubs.rs, src/router_call/fallbacks.rs and fallbacks/** (walk.rs and walk/generic.rs), and src/router_call/messages.rs, a second copy of MessagesCore's host and seams. Keep and adapt router_call.rs, convert.rs and convert/tests.rs, error.rs, executors.rs, native.rs (its assembly now calls the shared adapters), settings.rs (it now fills RouterParts), streams.rs, the .pyi, tests/test_native_router_call.py and docs/deviations/B6022.yaml, and move services/target.rs to src/router_call/target.rs, since services.rs goes. The kept files count about 1,390 of the branch's 3,108 budget lines, and the assembly over the shared adapters adds about 100.
 
 
   Methods, each taking one JSON text with the arguments (and for batches the model list or message lists) and giving JSON text:
@@ -34,6 +40,8 @@ references:
 dod:
   - text: A settings text builds a router, an unknown key is refused by name, and a malformed text never panics.
     proof: [router-settings]
+  - text: NativeRouter builds its parts from the shared adapters in betterlite-router-ports over its own ProxyRouter, and the Python crate implements none of the B6020, B6021 or B8352 ports.
+    proof: [shared-ports, router-async]
   - text: A request text turns into typed arguments for each method, and a bad one gives `NativeError` with no panic.
     proof: [router-request]
   - text: Every router error turns into `NativeError` JSON with the class name and fields, including the retry counts.
@@ -54,6 +62,9 @@ checks:
   - id: router-settings
     why: A typo in a router setting is ignored, or a bad text panics.
     run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::convert::tests::settings_/)'
+  - id: shared-ports
+    why: The Python crate assembles its router from its own port implementations instead of the shared adapters.
+    run: grep -q 'betterlite_router_ports::' crates/betterlite-python/src/router_call/native.rs && test -z "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl(<[^>]*>)? (Routing|ErrorStamps|FallbackRuns|FallbackStreamHelpers|StreamWrappers|ReasoningSteps|Compaction|Schedulers|RouterMetrics|DeploymentClients|GenericFallbacks|GenericDeployments|GenericProviders|EndpointModels|FallbackControls|RefusalChecks|MessagesCall|MessagesAttempt|MessagesEntry|BlockingFallbacks|PreCallChecks) for' crates/betterlite-python/src)"
   - id: router-request
     why: Arguments change on the way in.
     run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::convert::tests::request_/)'
@@ -83,6 +94,7 @@ deviations:
     why: A Python object cannot drive the Rust call; B165 handles hooks that config names.
 out_of_scope:
   - "B6020 and B6021 own the routing logic, B5659 owns `NativeSession`, `NativeChatStream` and `NativeError`, and B5078 owns the Python methods that call this bridge."
+  - "The port adapters: B8630 (B6020's) and B8631 (B6021's and B8352's), in betterlite-router-ports. ProxyRouter, RouterParts and RouterSource: B10248."
   - "Building the settings text from `Router.__init__` arguments is B8356."
   - "Other call types than chat completion and anthropic_messages are plugged in by their families later; B6460 adds the nine video executors to `generic_executors`."
 pitfalls:
@@ -92,6 +104,7 @@ pitfalls:
   - "The hidden params of a stream change after a mid-stream fallback, so `hidden_params()` reads the live value on each call and never a copy taken at creation."
   - "A batch item error is an object in the list, and an error that is raised for the whole call must not be mixed up with it."
   - "A panic inside `future_into_py` becomes a Python exception without a `NativeError` payload, so return errors and never unwrap."
+  - "config's LiteLlmParams holds only eleven typed keys; build the model_list as ModelEntry values for RouterParts, never through config's ModelDeployment, or a provider key such as aws_region_name is lost."
 review_level: standard
 budget:
   max_changed_lines: 1500
