@@ -95,7 +95,8 @@ async fn list_instructions_tools() {
     let empty_harness = required();
     let empty_body =
         r#"{"model":"gpt-4o","input":[{"role":"user","content":"hi"}],"instructions":""}"#;
-    let (empty_status, _bytes) = call(&empty_harness.router, post(INPUT_PRIMARY, empty_body)).await;
+    let (empty_status, _empty_bytes) =
+        call(&empty_harness.router, post(INPUT_PRIMARY, empty_body)).await;
     assert_eq!(empty_status, StatusCode::OK);
     let empty_calls = empty_harness.counter.calls();
     assert_eq!(empty_calls.len(), 1);
@@ -383,7 +384,7 @@ async fn optional_authentication_lets_a_keyless_request_through() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (compact_status, _bytes) = call(
+    let (compact_status, _compact_bytes) = call(
         &harness.router,
         unauthenticated(COMPACT_PRIMARY, COMPACT_BODY),
     )

@@ -4,7 +4,6 @@ use axum::extract::{Extension, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::body::json_body;
 use super::ports::{Authentication, CompactCall, ResponsesInputTokensState};
@@ -24,7 +23,7 @@ pub(super) async fn responses_compact(
 ) -> Response {
     let (auth, key) = match verified_caller(&state, caller) {
         Ok(pair) => pair,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     process_compact(&state, &auth, &key, request).await
 }
@@ -33,19 +32,23 @@ pub(super) async fn responses_compact(
 fn verified_caller(
     state: &ResponsesInputTokensState,
     caller: Option<Extension<AuthContext>>,
-) -> Result<(UserAPIKeyAuth, MessagesKey), Response> {
+) -> Result<(UserAPIKeyAuth, MessagesKey), Box<Response>> {
     let identity = caller.map(|Extension(context)| context);
     if state.authentication == Authentication::Required && identity.is_none() {
-        return Err(missing_key_response());
+        return Err(Box::new(missing_key_response()));
     }
     let source_key = identity
         .as_ref()
         .and_then(|context| context.principal.source_key.0.as_ref());
     let Ok(auth) = default_management_auth(source_key) else {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response());
+        return Err(Box::new(
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+        ));
     };
     let Ok(key) = MessagesKey::new(&auth) else {
-        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response());
+        return Err(Box::new(
+            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+        ));
     };
     Ok((auth, key))
 }

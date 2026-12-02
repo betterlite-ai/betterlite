@@ -118,9 +118,9 @@ fn build(
         authentication,
         version: VERSION.to_owned(),
         cache,
-        pre_call: pre_call.clone(),
-        compact: compact.clone(),
-        counter: counter.clone(),
+        pre_call: Arc::clone(&pre_call),
+        compact: Arc::clone(&compact),
+        counter: Arc::clone(&counter),
     };
     Harness {
         router: adapter_routes(Arc::new(state)),
@@ -193,12 +193,12 @@ impl PreCall<MessagesKey> for FakePreCall {
                 path,
             });
         let data = input.data;
-        if let Some(failure) = self
+        let pending = self
             .failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(failure) = pending {
             return Err(PreCallError { failure, data });
         }
         Ok(PreCallOutput {
@@ -336,12 +336,12 @@ impl InputTokensCounter for FakeCounter {
                 request: request.clone(),
                 call_endpoint,
             });
-        if let Some(error) = self
+        let pending = self
             .failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(error) = pending {
             return Err(error);
         }
         Ok(self.answer.clone())
@@ -492,7 +492,10 @@ pub(super) fn object(text: &str) -> RequestBodyJson {
     from_str(text).unwrap()
 }
 
-pub(super) fn as_json<Payload: serde::Serialize>(value: &Payload) -> JsonValue {
+pub(super) fn as_json<Payload>(value: &Payload) -> JsonValue
+where
+    Payload: serde::Serialize,
+{
     serde_json::to_value(value).unwrap()
 }
 
