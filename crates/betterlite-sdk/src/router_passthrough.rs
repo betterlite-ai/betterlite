@@ -16,10 +16,12 @@ use betterlite_core::api::passthrough_call::{
     PassthroughCallArgs, PassthroughCallError, PassthroughReply, PassthroughRouterCalls,
 };
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_state::correlation::CorrelationSettings;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_models::decisions::Json;
 
 use self::executor::{PassthroughExecutor, SdkPassthroughCall};
+use crate::call_wrapper::ports::{IdSource, WrapperClock};
 use crate::router_call_contract::{GenericCallExecutor, GenericRequest};
 use crate::router_generic::{CUSTOM_LLM_PROVIDER, PASSTHROUGH_ON_NO_DEPLOYMENT, RouterGeneric};
 
@@ -28,7 +30,6 @@ pub const ALLM_PASSTHROUGH_ROUTE: &str = "allm_passthrough_route";
 // the status an internal refusal reports when the router raised no typed error
 const INTERNAL_STATUS: u16 = 500;
 
-// The generic engine's entry to Router.allm_passthrough_route, with B8690's typed arguments
 pub struct RouterPassthroughCalls {
     pub generic: Arc<RouterGeneric>,
 }
@@ -62,12 +63,19 @@ pub async fn route_passthrough_call(
     route::passthrough_answer(answer)
 }
 
-// The one executor RouterGeneric registers for the passthrough call type
+// The logging dependencies function_setup gets from the wrapper: the correlation settings, the clock and the ids
+pub struct PassthroughRuntime {
+    pub correlation: CorrelationSettings,
+    pub clock: Arc<dyn WrapperClock>,
+    pub ids: Arc<dyn IdSource>,
+}
+
 pub fn passthrough_executors(
     http: ProxiedClient,
     environment: BTreeMap<String, String>,
     ports: PassthroughPorts,
     success: Option<Arc<OwnedSuccessHandler>>,
+    runtime: PassthroughRuntime,
 ) -> Vec<(String, Arc<dyn GenericCallExecutor>)> {
     let executor: Arc<dyn GenericCallExecutor> = Arc::new(PassthroughExecutor {
         call: Arc::new(SdkPassthroughCall),
@@ -75,6 +83,7 @@ pub fn passthrough_executors(
         environment,
         ports,
         success,
+        runtime,
     });
     vec![(String::from(ALLM_PASSTHROUGH_ROUTE), executor)]
 }

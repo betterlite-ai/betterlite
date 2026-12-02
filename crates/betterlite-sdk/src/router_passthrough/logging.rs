@@ -1,7 +1,10 @@
 use std::sync::Arc;
-use std::time::Instant;
 
 use betterlite_core::api::passthrough_call::success::PassthroughLog;
+use betterlite_logging::dynamic_callbacks::params::standard_callback_params as callback_params;
+use betterlite_logging::logging_privacy::PrivacyContext;
+use betterlite_logging::logging_privacy::callbacks::TrustedCallbacks;
+use betterlite_logging::logging_privacy::request::PrivacyRequest;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -12,28 +15,31 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateE
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::Utc;
 use indexmap::IndexMap;
-use uuid::Uuid;
+use secrecy::SecretString;
 
 use super::ALLM_PASSTHROUGH_ROUTE;
+use super::PassthroughRuntime;
 use super::args::{argument_error, optional_text_at, text_at};
-use super::keys::{FUNCTION_ID, LITELLM_CALL_ID, LITELLM_TRACE_ID, METADATA, STREAM};
+use super::keys::{
+    FUNCTION_ID, LITELLM_CALL_ID, LITELLM_TRACE_ID, METADATA, STREAM, TRUSTED_CALLBACK_VARS,
+};
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
+use crate::call_wrapper::ports::{IdSource, WrapperClock};
 use crate::router_call_contract::error::GenericError;
 use crate::router_generic::{METADATA_KEY, MODEL};
 
 const DEFAULT_MESSAGE: &str = "default-message-value";
 
-// The logging object the @client wrapper builds for a call whose kwargs carry none, with the hop's own state
 pub(super) fn hop_log(
     map: &mut RequestMap,
     success: Option<Arc<OwnedSuccessHandler>>,
+    runtime: &PassthroughRuntime,
 ) -> Result<PassthroughLog, GenericError> {
     let call_id = optional_text_at(map.get(LITELLM_CALL_ID), LITELLM_CALL_ID)?
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-    // the wrapper writes the call id into the kwargs the original function is called with
+        .unwrap_or_else(|| IdSource::next_call_id(runtime.ids.as_ref()));
+    // LiteLLM's wrapper writes the id into the kwargs its function is called with, so the SDK call sees it
     map.insert(String::from(LITELLM_CALL_ID), Json::Text(call_id.clone()));
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| {
         GenericError::from(plain_error(&format!(
@@ -43,15 +49,21 @@ pub(super) fn hop_log(
     let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
         context: &mut correlation,
-        settings: CorrelationSettings::default(),
+        // LiteLLM's async wrapper builds its Logging object with correlation logging on
+        settings: CorrelationSettings {
+            supports_correlation_logging: true,
+            request_correlation_in_logs: runtime.correlation.request_correlation_in_logs,
+            secret_redaction: runtime.correlation.secret_redaction,
+        },
     };
-    let origin = Instant::now();
+    let ids = Arc::clone(&runtime.ids);
+    let clock = Arc::clone(&runtime.clock);
     let state = LoggingState::new(
-        hop_init(map, call_id)?,
+        hop_init(map, call_id, runtime)?,
         setup,
         &redactor,
-        || Uuid::new_v4().to_string(),
-        move || origin.elapsed(),
+        move || IdSource::next_call_id(ids.as_ref()),
+        move || WrapperClock::monotonic(clock.as_ref()),
     )
     .map_err(logging_error)?;
     Ok(PassthroughLog {
@@ -61,22 +73,32 @@ pub(super) fn hop_log(
     })
 }
 
-// function_setup's kwargs once the call id is in them, before it builds the logging object
-fn hop_init(map: &RequestMap, call_id: String) -> Result<LoggingInit, GenericError> {
+fn hop_init(
+    map: &RequestMap,
+    call_id: String,
+    runtime: &PassthroughRuntime,
+) -> Result<LoggingInit, GenericError> {
+    let litellm_params = logging_params(map)?;
+    let trusted = TrustedCallbacks {
+        values: trusted_callback_vars(map)?,
+    };
+    let privacy = privacy_request(map)?;
+    let callback_dynamic_params = callback_params(&privacy, &trusted, PrivacyContext::default())
+        .map_err(|error| plain_error(&error.to_string()))?;
     let kwargs = map.clone();
     Ok(LoggingInit {
         model: text_at(map.get(MODEL), MODEL)?,
         call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
-        start_time: Utc::now().fixed_offset(),
+        start_time: WrapperClock::now(runtime.clock.as_ref()),
         litellm_call_id: call_id,
         function_id: optional_text_at(map.get(FUNCTION_ID), FUNCTION_ID)?.unwrap_or_default(),
         messages: Some(Messages::Text(String::from(DEFAULT_MESSAGE))),
         stream: Some(matches!(map.get(STREAM), Some(Json::Bool(true)))),
         litellm_trace_id: optional_text_at(map.get(LITELLM_TRACE_ID), LITELLM_TRACE_ID)?,
         kwargs,
-        litellm_params: logging_params(map)?,
-        callback_dynamic_params: IndexMap::new(),
-        trusted_callback_vars: Vec::new(),
+        litellm_params,
+        callback_dynamic_params,
+        trusted_callback_vars: trusted.values.into_iter().collect(),
         standard_built_in_tools_params: IndexMap::new(),
         dynamic_callbacks: DynamicCallbacks::default(),
         applied_guardrails: None,
@@ -85,7 +107,40 @@ fn hop_init(map: &RequestMap, call_id: String) -> Result<LoggingInit, GenericErr
     })
 }
 
-// function_setup's litellm_params: the api_base default, metadata, and litellm_metadata under both names
+fn trusted_callback_vars(map: &RequestMap) -> Result<IndexMap<String, SecretString>, GenericError> {
+    let vars = match map.get(TRUSTED_CALLBACK_VARS) {
+        None | Some(Json::Null) => return Ok(IndexMap::new()),
+        Some(Json::Object(entries)) => entries,
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            return Err(argument_error(
+                TRUSTED_CALLBACK_VARS,
+                "an object of strings",
+            ));
+        }
+    };
+    let mut trusted = IndexMap::new();
+    for (name, value) in vars {
+        let Json::Text(secret) = value else {
+            return Err(argument_error(
+                TRUSTED_CALLBACK_VARS,
+                "an object of strings",
+            ));
+        };
+        trusted.insert(name.clone(), SecretString::from(secret.clone()));
+    }
+    Ok(trusted)
+}
+
+fn privacy_request(map: &RequestMap) -> Result<PrivacyRequest, GenericError> {
+    // The SDK reads the trusted variables itself, so the privacy check must not see them as smuggled metadata
+    let mut direct = map.clone();
+    direct.shift_remove(TRUSTED_CALLBACK_VARS);
+    let encoded = serde_json::to_vec(&direct).map_err(|error| plain_error(&error.to_string()))?;
+    let privacy =
+        serde_json::from_slice(&encoded).map_err(|error| plain_error(&error.to_string()))?;
+    Ok(privacy)
+}
+
 fn logging_params(map: &RequestMap) -> Result<IndexMap<String, Json>, GenericError> {
     let mut params = IndexMap::from([(String::from("api_base"), Json::Text(String::new()))]);
     if let Some(metadata) = map.get(METADATA)

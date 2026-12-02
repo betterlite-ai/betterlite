@@ -21,3 +21,4 @@ pub(super) const REQUEST_HEADERS: &str = "request_headers";
 pub(super) const REQUEST_QUERY_PARAMS: &str = "request_query_params";
 pub(super) const STREAM: &str = "stream";
 pub(super) const TIMEOUT_SECONDS: &str = "timeout_seconds";
+pub(super) const TRUSTED_CALLBACK_VARS: &str = "litellm_trusted_callback_vars";
