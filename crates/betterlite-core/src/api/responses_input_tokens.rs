@@ -9,7 +9,6 @@ use crate::api::api_boundaries::ApiLimits;
 use crate::api::request_body::JsonObject as RequestBody;
 use crate::api::responses_input_messages::{InputRequest, input_messages};
 
-#[cfg(test)]
 mod tests;
 
 // LiteLLM's four rejections for a token count: two missing params, the empty str/list, and every conversion failure

@@ -1,10 +1,8 @@
 mod body;
 mod compact;
 pub mod ports;
-mod tokens;
-
-#[cfg(test)]
 mod tests;
+mod tokens;
 
 use std::sync::Arc;
 

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use serde_json::{from_str, to_value};
