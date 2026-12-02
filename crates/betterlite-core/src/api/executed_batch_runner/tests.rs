@@ -25,7 +25,7 @@ use crate::api::executed_batch_input::transition::BatchStatus as TransitionStatu
 use crate::api::executed_batch_runner::error::RunnerError;
 use crate::api::executed_batch_runner::ports::{BatchStore, RouterMethod};
 use crate::api::executed_batch_runner::records::{
-    BatchUpdate, apply_update, endpoint_name, status_name,
+    BatchUpdate, OptionalFileUpdate, apply_update, endpoint_name, status_name,
 };
 use crate::api::executed_batch_runner::{
     CancelExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
@@ -38,8 +38,8 @@ mod support;
 
 use self::support::{
     Harness, RouterAnswer, ScriptedClock, ScriptedRouter, ScriptedStorage, ScriptedUploader,
-    StorageAnswer, answer_body, batch_object, body_answer, create_input, input_lines, settings,
-    uploaded_lines,
+    StorageAnswer, TestRunnerError, answer_body, batch_object, body_answer, create_input,
+    input_lines, settings, uploaded_lines,
 };
 
 #[tokio::test]
@@ -480,8 +480,8 @@ fn updates_optional_batch_fields() {
             "internal_error",
             "failure",
         )),
-        output_file_id: Some(Some("output".to_owned())),
-        error_file_id: Some(None),
+        output_file_id: OptionalFileUpdate::Set(Some("output".to_owned())),
+        error_file_id: OptionalFileUpdate::Set(None),
         request_counts: Some(RequestCounts {
             completed: 1,
             failed: 2,
@@ -646,7 +646,7 @@ async fn cancel_refuses_a_missing_batch() {
         batch_id: "litellm_batch_unified".to_owned(),
         principal: PrincipalFacts::default(),
     });
-    let error = harness.execute(&input).await.unwrap_err();
+    let error: TestRunnerError = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("a missing batch is a ProxyException");
     };
@@ -665,7 +665,7 @@ async fn cancel_refuses_a_terminal_batch() {
         batch_id: "litellm_batch_unified".to_owned(),
         principal: PrincipalFacts::default(),
     });
-    let error = harness.execute(&input).await.unwrap_err();
+    let error: TestRunnerError = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("a terminal batch is a ProxyException");
     };
@@ -769,7 +769,7 @@ async fn missing_input_file_is_a_400() {
     let harness = Harness::new();
     harness.files.set_file(None);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    let error = harness.execute(&input).await.unwrap_err();
+    let error: TestRunnerError = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("a file LiteLLM does not hold is a ProxyException");
     };
@@ -786,7 +786,7 @@ async fn input_storage_refusal_is_a_400() {
     let mut harness = Harness::new();
     harness.storage = ScriptedStorage::new(StorageAnswer::Refused("unknown backend".to_owned()));
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    let error = harness.execute(&input).await.unwrap_err();
+    let error: TestRunnerError = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("a refused download is a ProxyException");
     };
@@ -799,7 +799,7 @@ async fn input_storage_failure_is_a_storage_error() {
     let mut harness = Harness::new();
     harness.storage = ScriptedStorage::new(StorageAnswer::Failed("backend broke".to_owned()));
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    let error = harness.execute(&input).await.unwrap_err();
+    let error: TestRunnerError = harness.execute(&input).await.unwrap_err();
     let RunnerError::Download(source) = error else {
         panic!("a failed download is a storage error");
     };
@@ -841,7 +841,7 @@ async fn input_parse_rejection_is_a_400() {
     let mut harness = Harness::new();
     harness.router.reject = Some("model_list is not allowed".to_owned());
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    let error = harness.execute(&input).await.unwrap_err();
+    let error: TestRunnerError = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("an invalid input file is a ProxyException");
     };

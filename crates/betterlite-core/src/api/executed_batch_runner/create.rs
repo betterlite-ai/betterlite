@@ -5,6 +5,7 @@ use betterlite_openai::batches::records::{
 };
 use serde_json::Map;
 
+use crate::api::executed_batch_input::BatchInputLine;
 use crate::api::executed_batch_input::parse::{
     BatchEndpoint, BodyRejection, ParsedBatchInput, parse_batch_input, validate_endpoint,
 };
@@ -48,6 +49,15 @@ where
                 ));
             }
         };
+        self.create_batch(input, endpoint, lines).await
+    }
+
+    async fn create_batch(
+        &self,
+        input: &CreateExecutedBatch,
+        endpoint: BatchEndpoint,
+        lines: Vec<BatchInputLine>,
+    ) -> Result<CreatedBatch, RunnerError<Store, Files, Storage, Uploader>> {
         let llm_batch_id = format!("{EXECUTED_BATCH_ID_PREFIX}{}", self.deps.ids.next_hex());
         let model_id = self
             .deps
@@ -62,35 +72,17 @@ where
             .get_unified_batch_id(&llm_batch_id, &model_id);
         let now = self.deps.clock.wall_time();
         let total = i64::try_from(lines.len()).unwrap_or(i64::MAX);
-        let batch = new_batch(NewBatch {
+        let batch_spec = NewBatch {
             input,
             endpoint,
             unified_batch_id: &unified_batch_id,
             now,
             total,
             completion_window_seconds: self.settings.completion_window_seconds,
-        });
-        self.deps
-            .files
-            .store_unified_object_id(ManagedBatchObject {
-                unified_object_id: &unified_batch_id,
-                batch: &batch,
-                model_object_id: &llm_batch_id,
-                file_purpose: ManagedObjectPurpose::Batch,
-                principal: &input.principal,
-                request_tags: input.request_tags.as_deref(),
-                persist_attribution: true,
-                batch_processed: true,
-            })
-            .await
-            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Files)?;
-        self.deps.metrics.record_batch_created(BatchCreated {
-            model: &input.model,
-            provider: &input.provider,
-            user: input.principal.user_id.as_deref().unwrap_or_default(),
-            user_email: input.principal.user_email.as_deref().unwrap_or_default(),
-            key_alias: input.principal.key_alias.as_deref().unwrap_or_default(),
-        });
+        };
+        let batch = new_batch(&batch_spec);
+        self.persist_created_batch(input, &unified_batch_id, &llm_batch_id, &batch)
+            .await?;
         let run = BatchRun {
             unified_batch_id,
             llm_batch_id,
@@ -106,11 +98,42 @@ where
         Ok(CreatedBatch { batch, run })
     }
 
+    async fn persist_created_batch(
+        &self,
+        input: &CreateExecutedBatch,
+        unified_batch_id: &str,
+        llm_batch_id: &str,
+        batch: &BatchObject,
+    ) -> Result<(), RunnerError<Store, Files, Storage, Uploader>> {
+        self.deps
+            .files
+            .store_unified_object_id(ManagedBatchObject {
+                unified_object_id: unified_batch_id,
+                batch,
+                model_object_id: llm_batch_id,
+                file_purpose: ManagedObjectPurpose::Batch,
+                principal: &input.principal,
+                request_tags: input.request_tags.as_deref(),
+                persist_attribution: true,
+                batch_processed: true,
+            })
+            .await
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Files)?;
+        self.deps.metrics.record_batch_created(BatchCreated {
+            model: &input.model,
+            provider: &input.provider,
+            user: input.principal.user_id.as_deref().unwrap_or_default(),
+            user_email: input.principal.user_email.as_deref().unwrap_or_default(),
+            key_alias: input.principal.key_alias.as_deref().unwrap_or_default(),
+        });
+        Ok(())
+    }
+
     async fn download_input(
         &self,
         unified_input_file_id: &str,
     ) -> Result<Vec<u8>, RunnerError<Store, Files, Storage, Uploader>> {
-        let stored = self
+        let mapped_file = self
             .deps
             .files
             .get_unified_file_id(unified_input_file_id)
@@ -119,7 +142,7 @@ where
         let missing = format!(
             "LiteLLM does not hold the content of input file {unified_input_file_id}: {UPLOAD_GUIDANCE}"
         );
-        let Some(stored) = stored else {
+        let Some(stored) = mapped_file else {
             return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
                 Box::new(batch_error(400, &missing)),
             ));
@@ -172,7 +195,7 @@ struct NewBatch<'scan> {
 }
 
 // The validating row create stores before the run starts; its deadline is the wall clock the row timeouts read
-fn new_batch(spec: NewBatch<'_>) -> BatchObject {
+fn new_batch(spec: &NewBatch<'_>) -> BatchObject {
     BatchObject {
         id: spec.unified_batch_id.to_owned(),
         completion_window: COMPLETION_WINDOW.to_owned(),

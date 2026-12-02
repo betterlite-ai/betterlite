@@ -690,6 +690,9 @@ pub(crate) struct Harness {
     pub limits: ApiLimits,
 }
 
+pub(crate) type TestRunnerError =
+    RunnerError<MemoryStore, ScriptedFiles, ScriptedStorage, ScriptedUploader>;
+
 impl Harness {
     pub(crate) fn new() -> Self {
         let table = Arc::new(Mutex::new(TableState::default()));

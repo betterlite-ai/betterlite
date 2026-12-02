@@ -1,3 +1,9 @@
+#![expect(
+    clippy::multiple_inherent_impl,
+    clippy::disallowed_types,
+    reason = "domain modules stay within the 300-line limit, and the upstream batch record requires its opaque provider_fields passthrough map"
+)]
+
 mod create;
 pub mod error;
 pub mod execute;
@@ -120,7 +126,7 @@ pub struct BatchRun {
 
 #[derive(Debug, Clone)]
 pub enum ExecutedBatchRunnerResult {
-    Created(CreatedBatch),
+    Created(Box<CreatedBatch>),
     Cancelled(BatchObject),
     Failed(BatchObject),
 }

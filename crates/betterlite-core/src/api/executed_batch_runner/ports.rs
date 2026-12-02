@@ -224,7 +224,7 @@ impl RunnerClock for SystemClock {
         let instant = Utc::now();
         let seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |elapsed| elapsed.as_secs_f64());
+            .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64());
         WallTime {
             seconds,
             whole_seconds: instant.timestamp(),

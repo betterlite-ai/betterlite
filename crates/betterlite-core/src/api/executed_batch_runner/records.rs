@@ -64,11 +64,11 @@ pub(super) const fn endpoint_name(endpoint: StoredEndpoint) -> &'static str {
         StoredEndpoint::VideoEdits => 9,
         StoredEndpoint::VideoExtensions => 10,
     };
-    ENDPOINT_PATHS[path_index]
+    ENDPOINT_PATHS.get(path_index).copied().unwrap_or_default()
 }
 
 // _advance writes "{status}_at" for the resolved status, so a cancelling batch that completes lands in cancelled_at
-pub(super) fn set_status_at(batch: &mut BatchObject, status: TransitionStatus, at: i64) {
+pub(super) const fn set_status_at(batch: &mut BatchObject, status: TransitionStatus, at: i64) {
     match status {
         TransitionStatus::InProgress => batch.in_progress_at = Some(at),
         TransitionStatus::Finalizing => batch.finalizing_at = Some(at),
@@ -83,21 +83,28 @@ pub(super) fn set_status_at(batch: &mut BatchObject, status: TransitionStatus, a
 #[derive(Debug, Clone, Default)]
 pub(super) struct BatchUpdate {
     pub errors: Option<BatchFailures>,
-    pub output_file_id: Option<Option<String>>,
-    pub error_file_id: Option<Option<String>>,
+    pub output_file_id: OptionalFileUpdate,
+    pub error_file_id: OptionalFileUpdate,
     pub request_counts: Option<RequestCounts>,
 }
 
-// the fields _advance merges into its copy, where None keeps the loaded value and Some(None) writes null
+#[derive(Debug, Clone, Default)]
+pub(super) enum OptionalFileUpdate {
+    #[default]
+    Keep,
+    Set(Option<String>),
+}
+
+// OptionalFileUpdate distinguishes keeping a loaded id from writing a null id
 pub(super) fn apply_update(batch: &mut BatchObject, update: &BatchUpdate) {
     if let Some(errors) = &update.errors {
         batch.errors = Some(errors.clone());
     }
-    if let Some(output) = &update.output_file_id {
-        batch.output_file_id = output.clone();
+    if let OptionalFileUpdate::Set(output) = &update.output_file_id {
+        batch.output_file_id.clone_from(output);
     }
-    if let Some(error) = &update.error_file_id {
-        batch.error_file_id = error.clone();
+    if let OptionalFileUpdate::Set(error) = &update.error_file_id {
+        batch.error_file_id.clone_from(error);
     }
     if let Some(counts) = update.request_counts {
         batch.request_counts = Some(counts);

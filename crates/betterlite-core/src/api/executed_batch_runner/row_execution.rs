@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use tokio::time::timeout;
 
 use crate::api::executed_batch_input::BatchInputLine;
 use crate::api::executed_batch_input::row::{
@@ -39,18 +40,13 @@ where
             failure: Mutex::new(None),
         };
         let mut watch = StopWatch::new(CANCEL_POLL_SECONDS);
-        let mut lines = run.lines.iter().enumerate();
         let mut in_flight = FuturesUnordered::new();
         let mut finished: BTreeMap<usize, Option<ResultRow>> = BTreeMap::new();
-        while let Some((index, line)) = lines.next() {
+        for (index, line) in run.lines.iter().enumerate() {
             let stopped = watch
                 .stopped(self.deps.clock.monotonic_seconds(), &loader)
                 .await;
-            let failure = loader
-                .failure
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
+            let failure = loader.take_failure();
             if let Some(error) = failure {
                 return Err(RunnerError::<Store, Files, Storage, Uploader>::Store(error));
             }
@@ -90,7 +86,7 @@ where
             return Ok(Some(expired));
         }
         let limit = Duration::try_from_secs_f64(remaining).unwrap_or(Duration::MAX);
-        let Ok(outcome) = tokio::time::timeout(limit, self.row_outcome(run, line)).await else {
+        let Ok(outcome) = timeout(limit, self.row_outcome(run, line)).await else {
             return Ok(Some(expired));
         };
         outcome.map(|row| Some(ResultRow::Outcome(row)))
@@ -188,6 +184,18 @@ where
     failure: Mutex<Option<Store::Error>>,
 }
 
+impl<Store> StatusWatch<'_, Store>
+where
+    Store: BatchStore,
+{
+    fn take_failure(&self) -> Option<Store::Error> {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
+
 #[async_trait]
 impl<Store> BatchStatusLoader for StatusWatch<'_, Store>
 where
@@ -197,10 +205,7 @@ where
         match self.store.load_status(self.batch_id).await {
             Ok(status) => status,
             Err(error) => {
-                let mut slot = self
-                    .failure
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut slot = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
                 *slot = Some(error);
                 None
             }

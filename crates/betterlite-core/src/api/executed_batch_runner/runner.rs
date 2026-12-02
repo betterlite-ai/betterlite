@@ -43,7 +43,7 @@ where
     Uploader: ResultFileUploader,
 {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         deps: RunnerDependencies<'deps, Store, Files, Storage, Uploader>,
         limits: ApiLimits,
         settings: ExecutedBatchRunnerSettings,
@@ -63,7 +63,7 @@ where
         match input {
             ExecutedBatchRunnerInput::Create(create) => {
                 let created = self.create(create).await?;
-                Ok(ExecutedBatchRunnerResult::Created(created))
+                Ok(ExecutedBatchRunnerResult::Created(Box::new(created)))
             }
             ExecutedBatchRunnerInput::Cancel(cancel) => Ok(ExecutedBatchRunnerResult::Cancelled(
                 self.cancel(cancel).await?,
@@ -92,35 +92,46 @@ where
                     Box::new(batch_error(404, &message)),
                 ));
             };
-            let current_status = status_name(current.status);
-            if TERMINAL_STATUSES.contains(&current_status) {
-                let message = format!("Cannot cancel a batch with status '{current_status}'");
-                return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
-                    Box::new(batch_error(400, &message)),
-                ));
-            }
-            if current.status == StoredStatus::Cancelling {
-                return Ok(current);
-            }
-            let mut cancelling = current.clone();
-            cancelling.status = StoredStatus::Cancelling;
-            cancelling.cancelling_at = Some(self.deps.clock.wall_time().whole_seconds);
-            let unchanged = BatchUnchanged {
-                unified_object_id: None,
-                status: Some(current_status.to_owned()),
-                updated_before: None,
-            };
-            let updated_by = input.principal.user_id.as_deref();
-            if self
-                .deps
-                .store
-                .compare_and_set(&cancelling, &unchanged, updated_by)
-                .await
-                .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
-            {
-                return Ok(cancelling);
+            if let Some(cancelled) = self.try_cancel(input, current).await? {
+                return Ok(cancelled);
             }
         }
+    }
+
+    async fn try_cancel(
+        &self,
+        input: &CancelExecutedBatch,
+        current: BatchObject,
+    ) -> Result<Option<BatchObject>, RunnerError<Store, Files, Storage, Uploader>> {
+        let current_status = status_name(current.status);
+        if TERMINAL_STATUSES.contains(&current_status) {
+            let message = format!("Cannot cancel a batch with status '{current_status}'");
+            return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                Box::new(batch_error(400, &message)),
+            ));
+        }
+        if current.status == StoredStatus::Cancelling {
+            return Ok(Some(current));
+        }
+        let mut cancelling = current.clone();
+        cancelling.status = StoredStatus::Cancelling;
+        cancelling.cancelling_at = Some(self.deps.clock.wall_time().whole_seconds);
+        let unchanged = BatchUnchanged {
+            unified_object_id: None,
+            status: Some(current_status.to_owned()),
+            updated_before: None,
+        };
+        let updated_by = input.principal.user_id.as_deref();
+        if self
+            .deps
+            .store
+            .compare_and_set(&cancelling, &unchanged, updated_by)
+            .await
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
+        {
+            return Ok(Some(cancelling));
+        }
+        Ok(None)
     }
 
     async fn fail_abandoned(

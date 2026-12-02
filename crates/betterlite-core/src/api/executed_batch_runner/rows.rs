@@ -1,5 +1,5 @@
 use std::slice::from_ref;
-use std::str::FromStr;
+use std::str::FromStr as _;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -58,10 +58,7 @@ pub(super) fn row_metadata(run: &BatchRun) -> Result<JsonObject, serde_json::Err
 }
 
 pub(super) fn text_or_null(value: Option<&str>) -> Json {
-    match value {
-        Some(text) => Json::Text(text.to_owned()),
-        None => Json::Null,
-    }
+    value.map_or_else(|| Json::Null, |text| Json::Text(text.to_owned()))
 }
 
 // UserAPIKeyAuth declares end_user_max_budget as a float, and a float prints a whole amount as 4.0
