@@ -140,12 +140,21 @@ pub async fn run_polling_route(
     access: PollAccess<'_>,
     route: PollingRoute,
 ) -> Result<PollingRouteResult, PollingRouteError> {
+    if !store.cache_configured() {
+        return Err(PollingRouteError::CacheUnavailable {
+            detail: route.cache_detail(),
+        });
+    }
+    let existing =
+        store
+            .read(polling_id, access)
+            .await?
+            .ok_or_else(|| PollingRouteError::NotFound {
+                detail: route.missing_detail(polling_id),
+            })?;
     match route {
-        PollingRoute::Get => Ok(PollingRouteResult::State(
-            required_state(store, polling_id, access, route).await?,
-        )),
+        PollingRoute::Get => Ok(PollingRouteResult::State(existing)),
         PollingRoute::Delete => {
-            required_state(store, polling_id, access, route).await?;
             if !store.delete(polling_id).await? {
                 return Err(PollingRouteError::MutationFailed {
                     detail: DELETE_FAILED_DETAIL,
@@ -154,7 +163,6 @@ pub async fn run_polling_route(
             Ok(PollingRouteResult::Deleted)
         }
         PollingRoute::Cancel => {
-            required_state(store, polling_id, access, route).await?;
             if !store.cancel(polling_id, access).await? {
                 return Err(PollingRouteError::MutationFailed {
                     detail: CANCEL_FAILED_DETAIL,
@@ -166,25 +174,6 @@ pub async fn run_polling_route(
             ))
         }
     }
-}
-
-async fn required_state(
-    store: &dyn PollingRouteStore,
-    polling_id: &str,
-    access: PollAccess<'_>,
-    route: PollingRoute,
-) -> Result<PolledResponse, PollingRouteError> {
-    if !store.cache_configured() {
-        return Err(PollingRouteError::CacheUnavailable {
-            detail: route.cache_detail(),
-        });
-    }
-    store
-        .read(polling_id, access)
-        .await?
-        .ok_or_else(|| PollingRouteError::NotFound {
-            detail: route.missing_detail(polling_id),
-        })
 }
 
 fn swallowed_cache_failure<T>(

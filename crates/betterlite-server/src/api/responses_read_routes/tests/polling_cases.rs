@@ -82,21 +82,6 @@ fn seeded_cache(id: &str) -> Arc<MemoryCache> {
     cache
 }
 
-async fn polling_get_record(server: &Arc<ServerState>, caller: &AuthContext) {
-    let (answer, cache, fake) =
-        seeded_polling_answer(server, caller, "litellm_poll_get", Method::GET, "").await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(
-        answer.json(),
-        parse_json(
-            r#"{"id":"litellm_poll_get","object":"response","status":"in_progress","output":[]}"#
-        )
-    );
-    assert_eq!(op_kinds(&cache), vec![String::from("read")]);
-    assert!(cache.stored("litellm_poll_get").is_some());
-    assert!(fake.calls().is_empty());
-}
-
 fn seeded_polling_router(
     server: &Arc<ServerState>,
     cache: &Arc<MemoryCache>,
@@ -115,6 +100,49 @@ async fn seeded_polling_answer(
     let (router, fake) = seeded_polling_router(server, &cache);
     let answer = poll_request(&router, method, id, suffix, caller).await;
     (answer, cache, fake)
+}
+
+#[derive(Clone, Copy)]
+enum SeededPollCase {
+    Get,
+    Delete,
+}
+
+async fn assert_seeded_poll_case(
+    server: &Arc<ServerState>,
+    caller: &AuthContext,
+    case: SeededPollCase,
+) {
+    let (id, method) = match case {
+        SeededPollCase::Get => ("litellm_poll_get", Method::GET),
+        SeededPollCase::Delete => ("litellm_poll_mutate", Method::DELETE),
+    };
+    let (answer, cache, fake) = seeded_polling_answer(server, caller, id, method, "").await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert!(fake.calls().is_empty());
+    match case {
+        SeededPollCase::Get => {
+            assert_eq!(
+                answer.json(),
+                parse_json(
+                    r#"{"id":"litellm_poll_get","object":"response","status":"in_progress","output":[]}"#
+                )
+            );
+            assert_eq!(op_kinds(&cache), vec![String::from("read")]);
+            assert!(cache.stored(id).is_some());
+        }
+        SeededPollCase::Delete => {
+            assert_eq!(
+                answer.json(),
+                parse_json(r#"{"id":"litellm_poll_mutate","object":"response","deleted":true}"#)
+            );
+            assert_eq!(
+                op_kinds(&cache),
+                vec![String::from("read"), String::from("delete")]
+            );
+            assert!(cache.stored(id).is_none());
+        }
+    }
 }
 
 async fn send_poll_path(
@@ -316,22 +344,6 @@ pub(super) enum PollingSuite {
     Mutations,
 }
 
-async fn delete_reads_then_deletes(server: &Arc<ServerState>, caller: &AuthContext) {
-    let (answer, cache, fake) =
-        seeded_polling_answer(server, caller, "litellm_poll_mutate", Method::DELETE, "").await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert_eq!(
-        answer.json(),
-        parse_json(r#"{"id":"litellm_poll_mutate","object":"response","deleted":true}"#)
-    );
-    assert_eq!(
-        op_kinds(&cache),
-        vec![String::from("read"), String::from("delete")]
-    );
-    assert!(cache.stored("litellm_poll_mutate").is_none());
-    assert!(fake.calls().is_empty());
-}
-
 async fn assert_cancel_reread(
     server: &Arc<ServerState>,
     caller: &AuthContext,
@@ -406,7 +418,7 @@ pub(super) async fn polling_http_cases(suite: PollingSuite) {
     let caller = polling_caller();
     match suite {
         PollingSuite::Get => {
-            polling_get_record(&server, &caller).await;
+            assert_seeded_poll_case(&server, &caller, SeededPollCase::Get).await;
             polling_cache_cases(&server, &caller, PollCacheCase::Aliases).await;
             let (missing_router, _fake) =
                 polling_router(&server, memory_store(Arc::new(MemoryCache::default())));
@@ -429,7 +441,7 @@ pub(super) async fn polling_http_cases(suite: PollingSuite) {
             .await;
         }
         PollingSuite::Mutations => {
-            delete_reads_then_deletes(&server, &caller).await;
+            assert_seeded_poll_case(&server, &caller, SeededPollCase::Delete).await;
             assert_cancel_reread(
                 &server,
                 &caller,
