@@ -12,19 +12,28 @@ use betterlite_core::api::messages_native_call::seams::McpExpansion;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_native_execute::seams::{
-    InterceptorRequest, MessagesInterceptor,
+    CacheControlHook, CacheControlRequest, InterceptorRequest, MessagesInterceptor,
 };
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_prompts::arguments::json::Object as PromptObject;
 use futures_util::StreamExt as _;
+use indexmap::IndexMap;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 
-use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
+use crate::messages_call::{CallFailure, MessagesCallError};
 use crate::routes::tests::state_for;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
+use super::cache::GatewayCache;
+use super::optional_params::drop_host_params;
 use super::service;
 use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
 
@@ -33,6 +42,8 @@ const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","mode
 const STREAM: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-3-haiku-20240307\",\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
 const COMPLETION: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","created":1730000000,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"bridged"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#;
+
+const SUMMARY_COMPLETION: &str = r#"{"id":"chatcmpl-summary","object":"chat.completion","created":1730000001,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"<summary>condensed</summary>"},"finish_reason":"stop"}],"usage":{"prompt_tokens":123,"completion_tokens":7,"total_tokens":130}}"#;
 
 fn load(yaml: &str) -> Config {
     ConfigLoader {
@@ -48,6 +59,18 @@ fn object(value: &str) -> JsonMap {
 
 fn no_interceptors() -> Arc<[Arc<dyn MessagesInterceptor>]> {
     Arc::from(Vec::new())
+}
+
+fn clock() -> super::host::Clock {
+    Arc::new(|| chrono::Utc::now().fixed_offset())
+}
+
+fn answering(answer: &str) -> Serving {
+    serve(
+        reply("200 OK", &[("content-type", "application/json")], answer),
+        Duration::ZERO,
+    )
+    .unwrap()
 }
 
 fn anthropic_request(api_base: &str, extra: &str) -> JsonMap {
@@ -86,6 +109,13 @@ fn entry_of(error: MessagesCallError) -> String {
     }
 }
 
+fn failure_of(result: Result<MessagesOutcome, MessagesCallError>) -> CallFailure {
+    match error_of(result) {
+        MessagesCallError::Call(failure) => *failure,
+        other => panic!("the call answered {other}"),
+    }
+}
+
 fn text_of(body: &JsonMap) -> Option<&str> {
     body.get("content")
         .and_then(|content| content.get(0))
@@ -99,9 +129,21 @@ fn anthropic_config(api_base: &str) -> Config {
     ))
 }
 
+fn minimax_config(api_base: &str) -> Config {
+    load(&format!(
+        "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: minimax/MiniMax-M2\n      api_base: {api_base}\n      api_key: sk-upstream\n"
+    ))
+}
+
 fn chat_config(api_base: &str) -> Config {
     load(&format!(
         "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: messages-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {api_base}\n      api_key: sk-upstream\n"
+    ))
+}
+
+fn summary_config(api_base: &str, summary_api_base: &str) -> Config {
+    load(&format!(
+        "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\ngeneral_settings:\n  context_management_summary_model: summary-deployment\nmodel_list:\n  - model_name: messages-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {api_base}\n      api_key: sk-upstream\n  - model_name: summary-deployment\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {summary_api_base}\n      api_key: sk-upstream\n"
     ))
 }
 
@@ -114,7 +156,7 @@ async fn the_anthropic_arm_answers_the_upstream_message() {
     .unwrap();
     let config = anthropic_config(&format!("http://{}", upstream.address));
     let state = state_for(&config);
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(&format!("http://{}", upstream.address), "");
     let body = answer_of(dispatch.dispatch(data).await.unwrap());
     assert_eq!(
@@ -135,7 +177,7 @@ async fn the_anthropic_arm_relays_the_upstream_stream() {
     .unwrap();
     let config = anthropic_config(&format!("http://{}", upstream.address));
     let state = state_for(&config);
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(&format!("http://{}", upstream.address), r#","stream":true"#);
     let MessagesOutcome::Stream { mut source, .. } = dispatch.dispatch(data).await.unwrap() else {
         panic!("the call answered a message");
@@ -169,11 +211,31 @@ async fn an_upstream_failure_becomes_the_calls_own_failure() {
     .unwrap();
     let config = anthropic_config(&format!("http://{}", upstream.address));
     let state = state_for(&config);
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(&format!("http://{}", upstream.address), "");
     let message = entry_of(error_of(dispatch.dispatch(data).await));
     assert!(message.contains("upstream exploded"));
     let _request = upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_minimax_deployment_goes_through_the_host_steps() {
+    let upstream = answering(MESSAGE);
+    let api_base = format!("http://{}", upstream.address);
+    let state = state_for(&minimax_config(&api_base));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = object(&format!(
+        r#"{{"model":"minimax/MiniMax-M2","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"{api_base}","api_key":"sk-upstream"}}"#
+    ));
+    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    assert_eq!(
+        body.get("type").and_then(|value| value.as_str()),
+        Some("message")
+    );
+    assert_eq!(text_of(&body), Some("hello"));
+    let request = upstream.finish().unwrap();
+    assert!(request.line.contains("/v1/messages"));
+    assert!(request.body.contains("hello"));
 }
 
 #[test]
@@ -220,7 +282,7 @@ fn the_selector_answers_unbuilt_for_claude_only_native_arms() {
 #[tokio::test]
 async fn a_vertex_claude_deployment_answers_the_not_built_failure() {
     let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = object(
         r#"{"model":"vertex_ai/claude-3-5-sonnet@20240620","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
     );
@@ -231,7 +293,7 @@ async fn a_vertex_claude_deployment_answers_the_not_built_failure() {
 #[tokio::test]
 async fn a_bedrock_claude_deployment_answers_the_not_built_failure() {
     let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = object(
         r#"{"model":"bedrock/anthropic.claude-3-haiku-20240307-v1:0","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
     );
@@ -242,7 +304,7 @@ async fn a_bedrock_claude_deployment_answers_the_not_built_failure() {
 #[tokio::test]
 async fn an_openai_deployment_without_the_setting_answers_the_responses_failure() {
     let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request("");
     let message = entry_of(error_of(dispatch.dispatch(data).await));
     assert!(message.contains("anthropic_messages_responses"));
@@ -251,7 +313,7 @@ async fn an_openai_deployment_without_the_setting_answers_the_responses_failure(
 #[tokio::test]
 async fn the_mcp_outcome_answers_the_not_built_failure() {
     let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let tools = r#","tools":[{"name":"get_weather","description":"weather","input_schema":{"type":"object"}}]"#;
     let data = object(&format!(
         r#"{{"model":"anthropic/claude-3-haiku-20240307","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_key":"sk-upstream"{tools}}}"#
@@ -265,7 +327,7 @@ async fn the_mcp_outcome_answers_the_not_built_failure() {
 #[tokio::test]
 async fn a_mock_response_answers_without_a_provider() {
     let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(
         "http://127.0.0.1:1",
         r#","mock_response":"hello from mock""#,
@@ -281,7 +343,7 @@ async fn the_interceptor_answers_before_the_provider() {
         Arc::from(vec![
             Arc::new(AnsweringInterceptor) as Arc<dyn MessagesInterceptor>
         ]);
-    let dispatch = GatewayMessagesDispatch::new(&state, interceptors);
+    let dispatch = GatewayMessagesDispatch::new(&state, interceptors, clock());
     let data = anthropic_request("http://127.0.0.1:1", "");
     let body = answer_of(dispatch.dispatch(data).await.unwrap());
     assert_eq!(
@@ -304,7 +366,7 @@ async fn an_openai_deployment_with_the_setting_bridges_to_chat_completions() {
     let api_base = format!("http://{}/v1", upstream.address);
     let state = state_for(&chat_config(&api_base));
     let model_id = state.executor.deployments[0].model_id.clone();
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors());
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request(&format!(
         r#","api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
     ));
@@ -312,6 +374,251 @@ async fn an_openai_deployment_with_the_setting_bridges_to_chat_completions() {
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
+}
+
+#[tokio::test]
+async fn a_compact_edit_without_a_summary_model_answers_the_configuration_error() {
+    let upstream = answering(COMPLETION);
+    let api_base = format!("http://{}/v1", upstream.address);
+    let state = state_for(&chat_config(&api_base));
+    let model_id = state.executor.deployments[0].model_id.clone();
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(
+        r#","api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"context_management":{{"edits":[{{"type":"compact_20260112"}}]}}"#
+    ));
+    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let edit = body
+        .get("context_management")
+        .and_then(|value| value.get("applied_edits"))
+        .and_then(|value| value.get(0))
+        .expect("the compact edit is reported");
+    assert_eq!(
+        edit.get("error").and_then(|value| value.as_str()),
+        Some("summary_model_not_configured")
+    );
+    assert_eq!(text_of(&body), Some("bridged"));
+    let request = upstream.finish().unwrap();
+    assert!(!request.body.contains("context_management"));
+}
+
+#[tokio::test]
+async fn a_compact_edit_summarizes_the_history_with_the_configured_summary_model() {
+    let main = answering(COMPLETION);
+    let summary = answering(SUMMARY_COMPLETION);
+    let api_base = format!("http://{}/v1", main.address);
+    let summary_base = format!("http://{}/v1", summary.address);
+    let state = state_for(&summary_config(&api_base, &summary_base));
+    let model_id = state.executor.deployments[0].model_id.clone();
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let question = "hello world ".repeat(60_000);
+    let data = object(&format!(
+        r#"{{"model":"openai/gpt-4o-mini","max_tokens":16,"messages":[{{"role":"user","content":"{question}"}}],"api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"context_management":{{"edits":[{{"type":"compact_20260112","trigger":{{"type":"input_tokens","value":50000}}}}]}}}}"#
+    ));
+    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    let block = body
+        .get("content")
+        .and_then(|content| content.get(0))
+        .expect("the compaction block leads the answer");
+    let kind = block.get("type").and_then(|value| value.as_str());
+    assert_eq!(kind, Some("compaction"));
+    let text = block.get("content").and_then(|value| value.as_str());
+    assert_eq!(text, Some("condensed"));
+    let edit = body
+        .get("context_management")
+        .and_then(|value| value.get("applied_edits"))
+        .and_then(|value| value.get(0))
+        .expect("the compact edit is reported");
+    let tokens = edit
+        .get("summary_input_tokens")
+        .and_then(|value| value.as_u64());
+    assert_eq!(tokens, Some(123));
+    let main_request = main.finish().unwrap();
+    assert!(main_request.body.contains("condensed"));
+    let summary_request = summary.finish().unwrap();
+    assert!(summary_request.line.contains("/chat/completions"));
+    assert!(summary_request.body.contains("hello world hello world"));
+}
+
+#[tokio::test]
+async fn a_compaction_trigger_error_is_the_context_management_failure() {
+    let state = state_for(&chat_config("http://127.0.0.1:1"));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(
+        r#","context_management":{"edits":[{"type":"compact_20260112","trigger":{"type":"input_tokens","value":10}}]}"#,
+    );
+    match error_of(dispatch.dispatch(data).await) {
+        MessagesCallError::Context(context) => {
+            assert_eq!(context.status, 400_u16);
+            assert!(context.message.contains("at least 50000 tokens"));
+        }
+        other => panic!("the call answered {other}"),
+    }
+}
+
+#[tokio::test]
+async fn the_output_format_becomes_the_provider_response_format() {
+    let upstream = answering(COMPLETION);
+    let api_base = format!("http://{}/v1", upstream.address);
+    let state = state_for(&chat_config(&api_base));
+    let model_id = state.executor.deployments[0].model_id.clone();
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(
+        r#","api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"output_format":{{"type":"json_schema","schema":{{"type":"object","properties":{{"name":{{"type":"string"}}}}}}}}"#
+    ));
+    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    assert_eq!(text_of(&body), Some("bridged"));
+    let request = upstream.finish().unwrap();
+    assert!(request.body.contains("\"response_format\""));
+    assert!(request.body.contains("\"additionalProperties\":false"));
+    assert!(!request.body.contains("\"output_format\""));
+}
+
+#[tokio::test]
+async fn a_chat_control_the_bridge_cannot_apply_is_refused_by_name() {
+    let state = state_for(&chat_config("http://127.0.0.1:1"));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(r#","extra_headers":{"x-test":"1"}"#);
+    let failure = failure_of(dispatch.dispatch(data).await);
+    assert_eq!(failure.status, Some(400_u16));
+    assert_eq!(failure.error_type.as_deref(), Some("invalid_request_error"));
+    assert!(failure.message.contains("extra_headers"));
+}
+
+#[tokio::test]
+async fn the_callers_timeout_reaches_the_chat_deployment() {
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            COMPLETION,
+        ),
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    let api_base = format!("http://{}/v1", upstream.address);
+    let state = state_for(&chat_config(&api_base));
+    let model_id = state.executor.deployments[0].model_id.clone();
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(
+        r#","api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"timeout":0.05"#
+    ));
+    let failure = failure_of(dispatch.dispatch(data).await);
+    assert_eq!(failure.status, Some(408_u16));
+    assert!(
+        failure
+            .message
+            .contains("did not answer within the deployment timeout")
+    );
+    let _request = upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_timed_out_base_exception_becomes_a_timeout_answer() {
+    let body = r#"{"type":"error","error":{"type":"api_error","message":"Request timed out"}}"#;
+    let upstream = serve(
+        reply(
+            "500 Internal Server Error",
+            &[("content-type", "application/json")],
+            body,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = anthropic_config(&format!("http://{}", upstream.address));
+    let state = state_for(&config);
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = anthropic_request(&format!("http://{}", upstream.address), "");
+    let failure = failure_of(dispatch.dispatch(data).await);
+    assert_eq!(failure.status, Some(408_u16));
+    assert!(failure.message.contains("Request timed out"));
+    let _request = upstream.finish().unwrap();
+}
+
+#[test]
+fn additional_drop_params_removes_top_level_and_nested_host_params() {
+    let params: PromptObject =
+        serde_json::from_str(r#"{"temperature":1.0,"top_p":0.9,"extra":{"inner":"x","keep":"y"}}"#)
+            .unwrap();
+    let kwargs: IndexMap<String, Json> =
+        serde_json::from_str(r#"{"additional_drop_params":["top_p","extra.inner"]}"#).unwrap();
+    let dropped = drop_host_params(params, &kwargs).unwrap();
+    let value = serde_json::to_value(&dropped).unwrap();
+    assert_eq!(
+        value.get("temperature").and_then(serde_json::Value::as_f64),
+        Some(1.0)
+    );
+    assert!(value.get("top_p").is_none());
+    assert!(value["extra"].get("inner").is_none());
+    assert!(value["extra"].get("keep").is_some());
+    let invalid: IndexMap<String, Json> =
+        serde_json::from_str(r#"{"additional_drop_params":"top_p"}"#).unwrap();
+    let refused = drop_host_params(PromptObject::new(), &invalid).unwrap_err();
+    assert_eq!(refused.status, Some(400_u16));
+    assert_eq!(refused.param.as_deref(), Some("additional_drop_params"));
+}
+
+#[tokio::test]
+async fn the_gateway_reads_the_shared_environment_and_its_clock() {
+    let config = load("");
+    let environment = BTreeMap::from([
+        ("EDENAI_API_KEY".to_owned(), "eden-key".to_owned()),
+        (
+            "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
+            "TRUE".to_owned(),
+        ),
+    ]);
+    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let shared = Arc::new(
+        shared(
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            environment.clone(),
+        )
+        .unwrap(),
+    );
+    let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
+    let pinned = chrono::DateTime::parse_from_rfc3339("2026-01-02T03:04:05+00:00").unwrap();
+    let at = pinned;
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), Arc::new(move || at));
+    assert_eq!(dispatch.parts.cache.environment, environment);
+    let host = dispatch
+        .parts
+        .host
+        .as_ref()
+        .expect("the host builds from an empty config");
+    assert_eq!(host.anthropic.environment, environment);
+    assert!(host.eden.api_key.is_some());
+    assert_eq!((host.clock)(), pinned);
+}
+
+#[test]
+fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
+    let enabled = BTreeMap::from([(
+        "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
+        "true".to_owned(),
+    )]);
+    assert!(cache_control_marks(&enabled).contains("cache_control"));
+    assert!(!cache_control_marks(&BTreeMap::new()).contains("cache_control"));
+}
+
+fn cache_control_marks(environment: &BTreeMap<String, String>) -> String {
+    let config = load("");
+    let messages: Vec<Json> =
+        serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
+    let cache = GatewayCache::new(&config, environment);
+    let mut kwargs = IndexMap::new();
+    let outcome = cache
+        .maybe_inject_cache_control(CacheControlRequest {
+            messages: &messages,
+            system: None,
+            kwargs: &mut kwargs,
+            model: "anthropic/claude-3-haiku-20240307",
+            custom_llm_provider: None,
+            tools: None,
+            api_base: None,
+        })
+        .unwrap();
+    serde_json::to_string(&outcome.messages).unwrap()
 }
 
 struct ExpandingMcp;
