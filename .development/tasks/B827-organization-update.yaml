@@ -81,8 +81,8 @@ description: >-
   B1100 registers routes/organization_update.rs as a stub, so fill only crates/betterlite-server/src/routes/organization_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/organization_update.rs
-    - crates/betterlite-server/src/organization_update/**
+    - crates/betterlite-server-management/src/organization_update.rs
+    - crates/betterlite-server-management/src/organization_update/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/organization_update.rs
     - crates/betterlite-server/src/routes/organization_update/**
@@ -115,7 +115,7 @@ checks:
   commands:
     - id: behavior-tests
       why: Legacy organization/deletion tests are absent or incorrectly promise rollback or cache refresh.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E
         'test(/^organization_update::tests::/) - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/organization-update/legacy-authentication-before-license.yaml

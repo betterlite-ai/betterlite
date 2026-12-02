@@ -1,0 +1,126 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
+use betterlite_error::error::ErrorClass;
+use betterlite_models::decisions::{HiddenParams, Json};
+use betterlite_models::model_registration::JsonObject;
+
+use super::RouterGeneric;
+use crate::call_setup::RequestMap;
+use crate::router_call_contract::error::GenericError;
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
+use crate::router_completion::types::{Deployment, FallbackRun, RouterError};
+
+// B310's update-before-fallbacks step and its retry-plus-fallback walk, carrying B10154's whole outcome so a bytes, stream or http answer survives the chain.
+#[async_trait]
+pub trait GenericFallbacks: Send + Sync {
+    fn update(
+        &self,
+        model: &str,
+        request: &mut RequestMap,
+        metadata_key: &str,
+    ) -> Result<(), RouterError>;
+    async fn run(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn GenericAttempt>,
+    ) -> Result<GenericOutcome, GenericError>;
+}
+
+// One attempt of the chain: the plain helper, or B312's messages attempt wrapping it.
+#[async_trait]
+pub trait GenericAttempt: Send + Sync {
+    async fn call(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>;
+}
+
+// B303's _update_kwargs_with_deployment, whose metadata key, tool merge and timeout choice depend on the function name.
+pub trait GenericDeployments: Send + Sync {
+    fn update(
+        &self,
+        deployment: &Deployment,
+        request: &mut RequestMap,
+        function_name: &str,
+    ) -> Result<(), RouterError>;
+}
+
+// B014's provider_for_generic_call: the provider a deployment's generic SDK call receives.
+pub trait GenericProviders: Send + Sync {
+    fn provider(&self, litellm_params: &JsonObject) -> Option<String>;
+}
+
+// B401's _add_deployment_model_to_endpoint_for_llm_passthrough_route: the chosen deployment's model inside a passthrough endpoint.
+pub trait EndpointModels: Send + Sync {
+    fn rewrite(
+        &self,
+        endpoint: &str,
+        model: &str,
+        model_name: &str,
+        request: &RequestMap,
+    ) -> String;
+}
+
+// B398's per_request_fallback_controls: the fallback and retry overrides every streaming attempt must see again.
+pub trait FallbackControls: Send + Sync {
+    fn controls(&self, request: &RequestMap) -> JsonObject;
+}
+
+// B399's _should_raise_anthropic_refusal_error: an Anthropic safeguard refusal re-enters the chain only when a content-policy fallback exists.
+pub trait RefusalChecks: Send + Sync {
+    fn raises(
+        &self,
+        function_name: &str,
+        model: &str,
+        response: &Json,
+        request: &RequestMap,
+    ) -> bool;
+}
+
+// B982's anthropic_messages handler, composed to its final response or stream by the server adapter.
+#[async_trait]
+pub trait MessagesCall: Send + Sync {
+    async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass>;
+}
+
+// The handler's answer with the source iterator FallbackAwareAnthropicMessagesStream reads through.
+pub struct MessagesCallAnswer {
+    pub answer: MessagesEntryResult,
+    pub source: Arc<dyn MessagesStreamSource>,
+}
+
+// The source iterator's live readers; B982's chunk-only stream trait cannot report them itself, and a provider changes them as it advances.
+pub trait MessagesStreamSource: Send + Sync {
+    fn hidden_params(&self) -> HiddenParams;
+    fn has_buffered_provider_output(&self) -> bool;
+    fn chunks(&self) -> Option<Vec<Json>>;
+    fn messages(&self) -> Option<Vec<Json>>;
+    fn model(&self) -> Option<String>;
+}
+
+// B312's _ageneric_api_call_with_fallbacks_anthropic_messages_attempt: one attempt of the messages chain, wrapping a streaming answer for mid-stream fallback.
+#[async_trait]
+pub trait MessagesAttempt: Send + Sync {
+    async fn attempt(
+        &self,
+        request: RequestMap,
+        plain: Arc<dyn GenericAttempt>,
+    ) -> Result<GenericOutcome, GenericError>;
+}
+
+// B312's _aanthropic_messages_with_streaming_fallbacks: the entry every anthropic_messages dispatch reaches.
+#[async_trait]
+pub trait MessagesEntry: Send + Sync {
+    async fn with_streaming_fallbacks(
+        &self,
+        call: MessagesEntryCall<'_>,
+    ) -> Result<GenericOutcome, GenericError>;
+}
+
+// The entry's arguments: the router it re-enters, the call type, the executor under original_generic_function and the request kwargs.
+pub struct MessagesEntryCall<'call> {
+    pub router: &'call RouterGeneric,
+    pub call_type: &'call str,
+    pub executor: Arc<dyn GenericCallExecutor>,
+    pub request: RequestMap,
+}

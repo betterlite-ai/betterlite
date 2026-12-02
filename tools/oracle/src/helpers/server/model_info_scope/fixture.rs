@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server::model_info_scope::compose::Deployment;
-use betterlite_server::model_info_scope::teams::TeamModelLists;
-use betterlite_server::model_visibility::testing::{Row as SnapshotRow, Snapshot};
+use betterlite_server_management::model_info_scope::compose::Deployment;
+use betterlite_server_management::model_info_scope::teams::TeamModelLists;
+use betterlite_server_management::model_visibility::testing::{Row as SnapshotRow, Snapshot};
 use serde_json::{Value, json};
 
 use super::Failure;

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
@@ -6,14 +8,25 @@ use betterlite_auth::auth_route_patterns::canonical::{
 };
 use betterlite_auth::auth_route_patterns::public_routes::check_configured_public_routes;
 use betterlite_config::sections::auth_route_patterns::Settings;
+use betterlite_core::api::claude_gateway_policy::{
+    ClaudeGatewayPolicyInput, ensure_gateway_enabled,
+};
 use secrecy::SecretString;
 
 use super::auth_identity::StageFailure;
 use super::failures::stage_failure_response;
 use super::route_match::{RouteMatchError, decoded_route_path};
+use crate::api::anthropic_messages_routes::handler::{GATEWAY_PATH, MESSAGES_PATH};
+use crate::api::claude_gateway_settings::{
+    LOGS_PATH, MANAGED_SETTINGS_PATH, METRICS_PATH, TRACES_PATH,
+};
 use crate::api::claude_plugin_write::PLUGINS_PATH;
+use crate::api::messages_token_route::{
+    COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH,
+};
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::error_body::AuthenticationFailure;
+use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
 mod tests;
@@ -32,6 +45,11 @@ pub(crate) async fn stage(
     let Some(path) = decoded_route_path(request.uri().path()) else {
         return RouteMatchError::Unrecognized.into_response();
     };
+    // event logging has no auth dependency and a gateway alias's enable guard runs before its auth dependency
+    let gateway_alias = path == GATEWAY_COUNT_TOKENS_PATH || path == GATEWAY_PATH;
+    if path == EVENT_LOGGING_PATH || (gateway_alias && gateway_disabled(&request)) {
+        return next.run(request).await;
+    }
     // Axum's URI is the dispatched path, including any prefix removal by its enclosing router.
     let route = get_request_route(&RequestRouteSource {
         scope: Ok(Some(ScopeFields {
@@ -44,16 +62,7 @@ pub(crate) async fn stage(
     if check_configured_public_routes(&route, Ok(&settings.routes.public_routes)) {
         next.run(request).await
     } else {
-        let plugin_route = path == PLUGINS_PATH
-            || path
-                .strip_prefix(PLUGINS_PATH)
-                .is_some_and(|rest| rest.starts_with('/'));
-        let failure_response: fn(&StageFailure) -> Response =
-            if path == CACHE_ACTIVITY_PATH || plugin_route {
-                dependency_failure_response
-            } else {
-                stage_failure_response
-            };
+        let failure_response: fn(&StageFailure) -> Response = failure_response_for(&path);
         Box::pin(super::authenticate(
             State(settings.master_key),
             request,
@@ -62,6 +71,39 @@ pub(crate) async fn stage(
         ))
         .await
     }
+}
+
+fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
+    let plugin_route = path == PLUGINS_PATH
+        || path
+            .strip_prefix(PLUGINS_PATH)
+            .is_some_and(|rest| rest.starts_with('/'));
+    let gateway_route =
+        [MANAGED_SETTINGS_PATH, METRICS_PATH, LOGS_PATH, TRACES_PATH].contains(&path);
+    if path == CACHE_ACTIVITY_PATH
+        || plugin_route
+        || gateway_route
+        || path == COUNT_TOKENS_PATH
+        || path == GATEWAY_COUNT_TOKENS_PATH
+        || path == MESSAGES_PATH
+        || path == GATEWAY_PATH
+    {
+        dependency_failure_response
+    } else {
+        stage_failure_response
+    }
+}
+
+// the enable guard reads the resolved policy the outer Extension layer carries, before any stage authenticates
+fn gateway_disabled(request: &Request) -> bool {
+    request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .is_some_and(|state| {
+            let policy =
+                ClaudeGatewayPolicyInput::from(&state.config.sections.claude_gateway_policy);
+            ensure_gateway_enabled(&policy).is_err()
+        })
 }
 
 // The route declares LiteLLM's user_api_key_auth dependency itself, so a missing key gets that dependency's 401 envelope there

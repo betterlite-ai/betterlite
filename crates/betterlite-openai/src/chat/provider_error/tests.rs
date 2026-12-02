@@ -6,7 +6,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use http::HeaderMap;
 use rstest::rstest;
 
-use super::{ErrorBodyKind, ProviderFailure, fallback_type, provider_failure, sdk_body};
+use super::{ErrorBodyKind, ProviderFailure, provider_failure, sdk_body};
 use crate::chat::RequestError;
 use crate::chat::execution::ChatError;
 
@@ -16,18 +16,6 @@ fn expected(status: u16, error_type: &str, param: Option<&str>) -> ProviderFailu
         error_type: error_type.to_owned(),
         param: param.map(str::to_owned),
     }
-}
-
-#[rstest]
-#[case::unauthorized(401, "authentication_error")]
-#[case::forbidden(403, "permission_error")]
-#[case::throttled(429, "rate_limit_error")]
-#[case::last_client_status(499, "invalid_request_error")]
-#[case::first_server_status(500, "internal_server_error")]
-#[case::gateway(502, "internal_server_error")]
-#[case::other_client_status(418, "invalid_request_error")]
-fn fallback_type_names_each_status_family(#[case] status: u16, #[case] error_type: &str) {
-    assert_eq!(fallback_type(status), error_type);
 }
 
 #[rstest]

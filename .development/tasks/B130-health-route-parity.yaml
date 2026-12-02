@@ -95,14 +95,14 @@ scope:
     - crates/betterlite-server/src/health_access_and_connections/**
     - crates/betterlite-server/src/health_services.rs
     - crates/betterlite-server/src/health_services/**
-    - crates/betterlite-server/src/health_cycle.rs
-    - crates/betterlite-server/src/health_cycle/**
-    - crates/betterlite-server/src/health_probe_settings.rs
-    - crates/betterlite-server/src/health_probe_settings/**
-    - crates/betterlite-server/src/health_probe_modes.rs
-    - crates/betterlite-server/src/health_probe_modes/**
-    - crates/betterlite-server/src/health_check_entry.rs
-    - crates/betterlite-server/src/health_check_entry/**
+    - crates/betterlite-server-management/src/health_cycle.rs
+    - crates/betterlite-server-management/src/health_cycle/**
+    - crates/betterlite-server-management/src/health_probe_settings.rs
+    - crates/betterlite-server-management/src/health_probe_settings/**
+    - crates/betterlite-server-management/src/health_probe_modes.rs
+    - crates/betterlite-server-management/src/health_probe_modes/**
+    - crates/betterlite-server-management/src/health_check_entry.rs
+    - crates/betterlite-server-management/src/health_check_entry/**
     - crates/betterlite-server/src/health_native_backend.rs
     - crates/betterlite-server/src/health_native_backend/**
   lint_tables: false

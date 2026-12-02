@@ -85,9 +85,9 @@ description: >-
   totaling 780 within 800. Shared row/request decoding stays with B714/B2334/B8411; no new byte parser or setting.
 scope:
   paths:
-    - crates/betterlite-server/src/bulk_user_write.rs
-    - crates/betterlite-server/src/bulk_user_write/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/bulk_user_write.rs
+    - crates/betterlite-server-management/src/bulk_user_write/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/bulk_user_write.rs
     - tools/oracle/src/helpers/server/bulk_user_write/**
     - tools/oracle/helpers/bulk_user_write.py
@@ -95,8 +95,8 @@ scope:
     - tools/oracle/Cargo.toml
     - tools/oracle/cases/helpers/bulk-user-write/**
     - tools/oracle/fuzz/corpus/helper_case/bulk-user-write-*
-    - crates/betterlite-server/src/bulk_user_write/fixtures.rs
-    - crates/betterlite-server/src/bulk_user_write/fixtures/**
+    - crates/betterlite-server-management/src/bulk_user_write/fixtures.rs
+    - crates/betterlite-server-management/src/bulk_user_write/fixtures/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L75-L166
@@ -154,7 +154,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^bulk_user_write::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^bulk_user_write::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -168,8 +168,8 @@ checks:
         nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/bulk_user_write::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/bulk_user_write::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/bulk_user_write::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/bulk_user_write::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/helpers/bulk-user-write/payload-fields-and-defaults.yaml
   - tools/oracle/cases/helpers/bulk-user-write/assignment-order.yaml

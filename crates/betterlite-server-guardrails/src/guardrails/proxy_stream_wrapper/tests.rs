@@ -22,8 +22,10 @@ use futures_util::stream;
 use indexmap::IndexMap;
 use rstest::rstest;
 
+use betterlite_error::proxy_exception::ProxyException;
+
 use crate::guardrails::callback_caps::caps::IteratorKind;
-use crate::guardrails::callback_caps::errors::{ProxyException, ProxyHookError};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
 use crate::guardrails::proxy_stream_wrapper::env::{FactFlag, GuardrailFacts, PipelineStop};
 use crate::guardrails::proxy_stream_wrapper::error::{
@@ -863,7 +865,9 @@ fn serve_log_proxy_only_covers_http_proxy_and_guardrail_raised_errors() {
         error_type: String::from("t"),
         param: None,
         code: String::from("c"),
+        openai_code: None,
         headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
     };
     let http = StreamWrapError::from(StreamHttpError {
         status_code: 400,

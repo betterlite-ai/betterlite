@@ -26,7 +26,7 @@ use tower::ServiceExt as _;
 use super::{EmbeddingError, dispatch_failure, embedding_port_failure, embedding_routes, render};
 use crate::route_read_through::ModelReadThrough;
 use crate::server::chat_setup::chat_executor;
-use crate::server::chat_setup::provider_call::CallError;
+use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::shared_state::shared;
 use crate::state::azure_runtime;
 use crate::state::regional_runtime;
@@ -750,7 +750,17 @@ fn embedding_router(
     )
     .expect("shared");
     let regional = regional_runtime::Slot::new(&config, &shared);
-    embedding_routes(executor, vertex, read_through, azure, &regional)
+    embedding_routes(
+        executor,
+        vertex,
+        read_through,
+        Runtimes {
+            anthropic: None,
+            regional: regional.runtime.as_ref().ok(),
+            self_hosted: None,
+            azure,
+        },
+    )
 }
 
 fn embedding_executor() -> Arc<ChatExecutor> {

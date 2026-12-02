@@ -1,0 +1,44 @@
+name: anthropic-messages-methods-and-paths
+config: |
+  general_settings:
+    master_key: sk-route-test
+env: {}
+upstream: []
+steps:
+  # both registrations are POST only
+  - request:
+      method: GET
+      path: /v1/messages
+      headers: {authorization: Bearer sk-route-test, anthropic-version: "2023-06-01"}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /claude_code_gateway/v1/messages
+      headers: {authorization: Bearer sk-route-test, anthropic-version: "2023-06-01"}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # /messages is not an alias of /v1/messages
+  - request:
+      method: POST
+      path: /messages
+      headers: {content-type: application/json, authorization: Bearer sk-route-test, anthropic-version: "2023-06-01"}
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

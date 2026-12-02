@@ -1,7 +1,7 @@
 use betterlite_config::ui_settings::UiSettingsDict;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::ui_settings_state::record::{UiSettingErrorKind, UiSettings};
+use betterlite_server_management::ui_settings_state::record::{UiSettingErrorKind, UiSettings};
 use serde::{Deserialize, Serialize};
 
 pub(crate) struct Op;

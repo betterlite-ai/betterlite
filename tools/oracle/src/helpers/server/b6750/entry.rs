@@ -6,12 +6,14 @@ use betterlite_models::resolution::{
 };
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_redact::secret::Redactor;
-use betterlite_server::health_check_entry::ports::{CatalogMode, CatalogModes, ProviderResolver};
-use betterlite_server::health_check_entry::{
+use betterlite_server_management::health_check_entry::ports::{
+    CatalogMode, CatalogModes, ProviderResolver,
+};
+use betterlite_server_management::health_check_entry::{
     HealthCheckEntry, HealthCheckFailure, HealthCheckOutcome,
 };
-use betterlite_server::health_probe_modes::logging::HealthProbeLogging;
-use betterlite_server::health_probe_modes::params::HealthProbeParams;
+use betterlite_server_management::health_probe_modes::logging::HealthProbeLogging;
+use betterlite_server_management::health_probe_modes::params::HealthProbeParams;
 use chrono::DateTime;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;

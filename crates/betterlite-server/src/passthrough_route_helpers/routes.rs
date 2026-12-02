@@ -3,8 +3,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::response::Response;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
+use betterlite_error::proxy_exception::ProxyException;
 
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_lifecycle::handler::PassThroughHandler;
 use crate::passthrough_route_factory::ports::{Adapters, CompletionService, SseOpener};
 use crate::passthrough_route_factory::{
@@ -18,7 +18,7 @@ pub trait PassThroughRoutes: Send + Sync {
         &self,
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
-    ) -> Result<Response, ProxyException>;
+    ) -> Result<Response, Box<ProxyException>>;
 }
 
 // the server's own factory: every call builds the endpoint over the one PassThroughHandler
@@ -38,7 +38,7 @@ impl PassThroughRoutes for HandlerRoutes {
         &self,
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
-    ) -> Result<Response, ProxyException> {
+    ) -> Result<Response, Box<ProxyException>> {
         let endpoint = create_pass_through_route(
             RouteFactoryDeps {
                 handler: Arc::clone(&self.handler),

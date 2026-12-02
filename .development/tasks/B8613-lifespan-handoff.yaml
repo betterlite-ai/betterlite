@@ -51,7 +51,10 @@ description: >-
   startup with "no routing plugin support is installed for '<key>'" naming that key; then call B8384's
   `parse_search_tools(&config)`, set the entries on the parts (`parts.search_tools`, an empty list when it returns
   none), and `handle.install(ProxyRouter::build(parts)?)` with `parts = RouterParts::from_config(&config,
-  slot.get().is_some())`, the Router(...) call at L6992. The search tools are supplied this way even when no database is
+  slot.get().is_some())`, the Router(...) call at L6992. ProxyRouter and RouterParts come from B10248's crate as `betterlite_router_ports::proxy_router::router::ProxyRouter` and
+  `betterlite_router_ports::proxy_router::parts::RouterParts`, since betterlite-server re-exports them only inside its own crate,
+  and RouterHandle stays `betterlite_server::proxy_router::handle::RouterHandle`; move betterlite-router-ports in
+  crates/betterlite/Cargo.toml from [dev-dependencies], where B10248 put it, to [dependencies]. The search tools are supplied this way even when no database is
   configured, so GET /v1/search/tools sees the config tools. Install B3008's fallback budget predicate in RouterParts as the router's
   fallback_budget_check (L7001). A check error stops startup with its text. When B8377's selection returns a usage Redis,
   call the router's `attach_redis` with it (L1400-L1413 and L7006-L7007). Pass the handle wherever B8374 passes "the

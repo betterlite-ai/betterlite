@@ -216,6 +216,24 @@ fn a_client_usage_choice_is_kept_and_a_non_stream_sends_an_explicit_false() {
     );
 }
 
+// With general_settings.always_include_stream_usage off the proxy leaves an empty options object alone, so the text endpoint gets no usage request.
+#[test]
+fn an_empty_options_object_asks_for_no_usage() {
+    let empty = chat(
+        r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}"#,
+    );
+    let built = text_request(
+        &unsupported("text-completion-openai/oracle-text"),
+        &empty,
+        "oracle-text",
+    )
+    .expect("request");
+    assert_eq!(
+        built.optional_params.get("stream_options"),
+        Some(&fixture(r#"{"include_usage": false}"#))
+    );
+}
+
 #[test]
 fn control_kwargs_and_internal_keys_stay_off_the_provider_body() {
     let request = chat(

@@ -1,20 +1,34 @@
+use std::future::{Future, ready};
+use std::pin::Pin;
+
 use secrecy::SecretString;
 
 use super::AuthBackend::MasterKey;
 use super::StageInput::{AuthIdentity, AuthKeyLookup, Authenticated};
 use super::{AuthBackend, AuthContext, StageFailure, StageInput};
+use crate::auth::auth_admission;
+use crate::auth::auth_common_checks;
 use crate::auth::auth_context_sources;
+use crate::auth::auth_key_lookup;
+use crate::auth::auth_model_grants;
 use crate::auth::auth_model_patterns::run_stage;
+use crate::auth::auth_org_lookup;
 use crate::auth::auth_policy_support;
+use crate::auth::auth_pricing;
 use crate::auth::auth_request_policy;
 use crate::auth::auth_resource_grants;
 use crate::auth::auth_route_policy;
 use crate::auth::carried_context::CarriedContext as _;
+use crate::auth::central_auth_checks;
 use crate::auth::end_user_identity::{self, EndUserIdentityStageInput};
+use crate::auth::entity_model_access;
+use crate::auth::identity_store;
+use crate::auth::jwt_db_teams;
 use crate::auth::jwt_keys;
 use crate::auth::jwt_permissions;
 use crate::auth::jwt_team_selection;
 use crate::auth::jwt_verification;
+use crate::auth::key_context;
 use crate::auth::master_key_stage;
 use crate::auth::model_grant_intersection::{self, GrantStageInput};
 use crate::auth::organization_route_policy;
@@ -52,7 +66,8 @@ impl StageInput {
             | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthContextSources(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
             | Self::AuthOrgLookup(_) | Self::AuthEndUserIdentity(_) | Self::AuthEndUsers(_) | Self::AuthPolicySupport(_)
-            | Self::ModelGrantIntersection(_) | Self::AuthCommonChecks(_) | Self::KeyContext(_)) => Ok(other),
+            | Self::ModelGrantIntersection(_) | Self::AuthCommonChecks(_) | Self::AuthAdmission(_) | Self::CentralAuthChecks(_)
+            | Self::KeyContext(_)) => Ok(other),
         }
     }
 
@@ -101,8 +116,56 @@ impl StageInput {
             Self::ModelGrantIntersection(_) => AuthBackend::ModelGrantIntersection,
             Self::AuthContextSources(_) => AuthBackend::AuthContextSources,
             Self::AuthCommonChecks(_) => AuthBackend::AuthCommonChecks,
+            Self::AuthAdmission(_) => AuthBackend::AuthAdmission,
+            Self::CentralAuthChecks(_) => AuthBackend::CentralAuthChecks,
             Self::KeyContext(_) => AuthBackend::KeyContext,
         }
+    }
+}
+
+// the stage prefetch a stage module returns, erased so the one match below stays one arm per stage
+type StagePrefetch = Pin<Box<dyn Future<Output = Result<StageInput, StageFailure>> + Send>>;
+
+// stage_input cannot await while holding the request borrow (Request<Body> is Send but not Sync), so the caller awaits the stage prefetch on the owned input
+#[rustfmt::skip] // every arm stays one line to keep the match within clippy's line limit
+pub(crate) fn prefetch_stage(input: StageInput) -> StagePrefetch {
+    match input {
+        AuthKeyLookup(stage) => Box::pin(auth_key_lookup::prefetch(*stage)),
+        AuthIdentity(stage) => Box::pin(identity_store::prefetch(*stage)),
+        StageInput::JwtKeys(stage) => Box::pin(jwt_keys::prefetched(*stage)),
+        StageInput::JwtVerification(stage) => Box::pin(jwt_verification::prefetched(*stage)),
+        StageInput::JwtTeamSelection(stage) => Box::pin(jwt_team_selection::prefetched(stage)),
+        StageInput::JwtDbTeams(stage) => Box::pin(jwt_db_teams::prefetched(stage)),
+        StageInput::AuthOrgLookup(stage) => Box::pin(auth_org_lookup::prefetched(stage)),
+        StageInput::AuthEndUserIdentity(stage) => Box::pin(StageInput::prefetch_end_user_identity(stage)),
+        StageInput::AuthEndUsers(stage) => Box::pin(end_user_identity::prefetch_budget(stage)),
+        StageInput::ModelGrantIntersection(stage) => Box::pin(StageInput::prefetch_model_grants(stage)),
+        StageInput::AuthModelGrants(stage) => Box::pin(auth_model_grants::prefetched(stage)),
+        StageInput::EntityModelAccess(stage) => Box::pin(entity_model_access::prefetched(stage)),
+        StageInput::AuthPricing(stage) => Box::pin(auth_pricing::prefetched(stage)),
+        StageInput::AuthCommonChecks(stage) => Box::pin(auth_common_checks::prefetched(stage)),
+        StageInput::AuthAdmission(stage) => Box::pin(auth_admission::prefetched(stage)),
+        StageInput::CentralAuthChecks(stage) => Box::pin(central_auth_checks::prefetched(stage)),
+        StageInput::KeyContext(stage) => Box::pin(key_context::prefetched(stage)),
+        budget @ (StageInput::AuthTagBudgets(_)
+        | StageInput::AuthKeyBudgets(_)
+        | StageInput::AuthModelBudgets(_)
+        | StageInput::TeamBudgetAdmission(_)
+        | StageInput::AuthTenantBudgets(_)) => Box::pin(budget.prefetch_budget()),
+        other @ (Authenticated(_)
+        | StageInput::MasterKey(_)
+        | StageInput::TrustedNetwork(_)
+        | StageInput::AuthRequestPolicy(_)
+        | StageInput::RequestBodySafety(_)
+        | StageInput::JwtPermissions(_)
+        | StageInput::AuthVirtualKeyRoutes(_)
+        | StageInput::AuthRequestModels(_)
+        | StageInput::AuthModelPatterns(_)
+        | StageInput::AuthContextSources(_)
+        | StageInput::AuthResourceGrants(_)
+        | StageInput::OrganizationRoutePolicy(_)
+        | StageInput::AuthPolicySupport(_)
+        | StageInput::AuthRoutePolicy(_)) => Box::pin(ready(Ok(other))),
     }
 }
 
@@ -155,6 +218,8 @@ pub(crate) fn dispatch(
         | StageInput::AuthEndUsers(_)
         | StageInput::ModelGrantIntersection(_)
         | StageInput::AuthCommonChecks(_)
+        | StageInput::AuthAdmission(_)
+        | StageInput::CentralAuthChecks(_)
         | StageInput::KeyContext(_)) => carried.carried_context(),
     }
 }

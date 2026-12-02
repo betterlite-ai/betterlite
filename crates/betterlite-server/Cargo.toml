@@ -10,7 +10,7 @@ autotests = false
 
 [features]
 saml = ["betterlite-auth/saml"]
-testing = ["betterlite-server-base/testing", "betterlite-server-passthrough/testing"]
+testing = ["betterlite-server-base/testing", "betterlite-server-management/testing", "betterlite-server-passthrough/testing"]
 
 [dependencies]
 aes = "0.9.3"
@@ -56,14 +56,15 @@ betterlite-redis = { path = "../betterlite-redis" }
 betterlite-reporting = { path = "../betterlite-reporting" }
 betterlite-roi = { path = "../betterlite-roi" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-router-ports = { path = "../betterlite-router-ports" }
 betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
 betterlite-server-base = { path = "../betterlite-server-base" }
 betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
+betterlite-server-management = { path = "../betterlite-server-management" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
-betterlite-sigv4 = { path = "../betterlite-sigv4" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-tracing = { path = "../betterlite-tracing" }
@@ -74,9 +75,7 @@ caseless = "0.2.2"
 cbc = { version = "0.2.1", features = ["alloc"] }
 chrono = { workspace = true, features = ["clock"] }
 deadpool-postgres.workspace = true
-email_address = "0.2.9"
 encoding_rs = "0.8.42"
-flate2 = "1.1.5"
 form_urlencoded = "1.2.2"
 futures-channel = { version = "0.3.34", features = ["sink"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink"] }
@@ -89,7 +88,6 @@ http-body = "1.1.0"
 hyper-util = { workspace = true, features = ["server-auto", "tokio", "service"] }
 icu_properties = "2.4.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
-ipnet = "2.12.2"
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
 mime_guess = { version = "2.0.5", default-features = false }
@@ -108,14 +106,12 @@ regex.workspace = true
 rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
 rust_decimal.workspace = true
 rustix = { version = "1.1.6", features = ["fs"] }
-scrypt = { version = "0.11.0", default-features = false }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 serde_path_to_error = "0.1.20"
 serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
-sha1 = "0.11.0"
 sha2.workspace = true
 soft-canonicalize = "0.5.6"
 speedate = "0.18.0"
@@ -133,12 +129,14 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
+betterlite-server-management = { path = "../betterlite-server-management", features = ["testing"] }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
@@ -147,7 +145,6 @@ mutants = "0.0.4"
 opentelemetry-http = { version = "0.33.1", default-features = false }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
-rquickjs = "0.14.0"
 rstest = "=0.27.0"
 rustls = { workspace = true, features = ["std", "tls12"] }
 signal-hook = { version = "0.4.6", default-features = false }

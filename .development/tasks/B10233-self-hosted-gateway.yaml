@@ -283,9 +283,13 @@ description: >-
   to end, and the shadow eval lifecycle_state test proves its caller keeps api_key and api_base.
 scope:
   paths:
+  - "crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime/tests.rs"
   - crates/betterlite-provider/src/self_hosted_dispatch.rs
   - crates/betterlite-provider/src/self_hosted_dispatch/**
   - crates/betterlite-provider/src/compatible_embedding_call.rs
+  - crates/betterlite-provider/src/compatible_embedding_call/tests.rs
+  - crates/betterlite-provider/src/compatible_embedding_call/tests/send.rs
+  - crates/betterlite-server/src/utility_routes/metadata.rs
   - crates/betterlite-provider/src/prepared/deployment.rs
   - crates/betterlite-provider/src/provider/tests.rs
   - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
@@ -338,6 +342,18 @@ scope:
   - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-litellm-base.yaml
   - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-stream.yaml
   - tools/oracle/cases/providers/self-hosted-route/lm-studio-embedding-placeholder-key.yaml
+  - crates/betterlite-openai/src/chat.rs
+  - crates/betterlite-openai/src/completion_chat_bridge.rs
+  - crates/betterlite-openai/src/completion_chat_bridge/answer.rs
+  - crates/betterlite-openai/src/completion_chat_bridge/tests.rs
+  - crates/betterlite-core/src/dispatch/chat/mock_stream.rs
+  - crates/betterlite-core/src/dispatch/chat/mock_stream/tests.rs
+  - crates/betterlite-core/src/dispatch/text_stream.rs
+  - crates/betterlite-core/src/dispatch/text_stream/tests.rs
+  - crates/betterlite-provider/src/stream_frames.rs
+  - crates/betterlite-server/src/routes/chat/streaming/relay.rs
+  - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+  - crates/betterlite-server/src/routes/chat/streaming/tests/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5924-L5925
@@ -596,6 +612,6 @@ pitfalls:
   self_hosted_dispatch.rs keeps only the enum, slug, from_slug, the delegating impl and SelfHostedPrepared, and the
   gateway splits into child modules (credentials, chat, embedding) when it nears the limit.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0
 review_level: security

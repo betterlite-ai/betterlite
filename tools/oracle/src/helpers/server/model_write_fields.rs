@@ -9,18 +9,18 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredCipher};
-use betterlite_server::model_write_fields::access::{
-    ModelCall, ModelWriteAccess, can_make_team_model_call,
-};
-use betterlite_server::model_write_fields::error::{
-    Detail, MemberCallError, ModelWriteError, Rejection,
-};
-use betterlite_server::model_write_fields::fields::{
-    ModelPatch, can_attach_credential, can_set_session_tags,
-};
-use betterlite_server::model_write_fields::member::MemberWrite;
 use betterlite_server_base::team_access::access::TeamAccess;
 use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_management::model_write_fields::access::{
+    ModelCall, ModelWriteAccess, can_make_team_model_call,
+};
+use betterlite_server_management::model_write_fields::error::{
+    Detail, MemberCallError, ModelWriteError, Rejection,
+};
+use betterlite_server_management::model_write_fields::fields::{
+    ModelPatch, can_attach_credential, can_set_session_tags,
+};
+use betterlite_server_management::model_write_fields::member::MemberWrite;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;

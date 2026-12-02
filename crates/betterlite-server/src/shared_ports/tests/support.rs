@@ -27,6 +27,7 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::redis_failure_policy::Settings as PolicySettings;
 use betterlite_router::routing_state_store::BreakerClock;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_test_ports::refused_port::RefusedPort;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -62,7 +63,6 @@ use crate::proxy_config_state::error::ConfigStateError;
 use crate::proxy_config_state::snapshot::ConfigWithBaseline;
 use crate::proxy_config_state::state::ProxyConfigState;
 use crate::proxy_router::handle::RouterHandle;
-use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use crate::shared_ports::cache::params::redis_overrides;
@@ -529,7 +529,7 @@ pub(crate) fn dual_cache(redis: Option<Arc<RedisCache>>) -> DualCache<LocalMemor
 pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {
     let router = with_router.then(|| {
         ProxyRouter::build(RouterParts {
-            deployments: Vec::new(),
+            entries: Vec::new(),
             settings: RouterSettings::default(),
             model_group_alias: IndexMap::new(),
             routing_groups: None,

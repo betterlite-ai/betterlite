@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -7,12 +8,13 @@ use betterlite_core::api::fine_tuning_create::CreateFineTuningJobCall;
 use betterlite_core::api::fine_tuning_read::{
     FineTuningListCall, FineTuningReadParams, FineTuningRetrieveCall, ReadProvider,
 };
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_server::api::fine_tuning_routes::ports::{TuningError, TuningJob, TuningPage};
-use betterlite_server::pre_call::failure::{PreCallError, PreCallFailure, ProxyFailure};
-use betterlite_server::pre_call::key::PreCallKey;
 use betterlite_server::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use betterlite_server_management::pre_call::failure::{PreCallError, PreCallFailure};
+use betterlite_server_management::pre_call::key::PreCallKey;
 use betterlite_server_passthrough::pass_through_logging::vertex_batch_logging::testing::logging_state;
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
@@ -170,12 +172,15 @@ impl PreCall<TestKey> for PreCallFake {
         }
         let Some(logging) = logging_state() else {
             return Err(PreCallError {
-                failure: PreCallFailure::Proxy(ProxyFailure {
+                failure: PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
                     message: String::from("the shared logging fixture does not build"),
                     error_type: String::from("InternalServerError"),
                     param: None,
-                    code: 500,
-                }),
+                    code: ExceptionCode::Status(500),
+                    headers: BTreeMap::new(),
+                    openai_code: None,
+                    provider_specific_fields: BTreeMap::new(),
+                }))),
                 data,
             });
         };

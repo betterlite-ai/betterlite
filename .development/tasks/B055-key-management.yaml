@@ -50,8 +50,8 @@ description: >-
   B1100 registers routes/key_management.rs as a stub, so fill only crates/betterlite-server/src/routes/key_management.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/key_management.rs
-    - crates/betterlite-server/src/key_management/**
+    - crates/betterlite-server-management/src/key_management.rs
+    - crates/betterlite-server-management/src/key_management/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/key_management.rs
     - crates/betterlite-server/src/routes/key_management/**
@@ -84,7 +84,7 @@ checks:
   commands:
     - id: behavior-tests
       why: Generation order, fields, permissions or failure effects differ from source.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_management::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_management::tests::/) - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/key-management/normal-and-service-success.yaml
   - tools/oracle/cases/management/key-management/normal-budget-and-hook-denial.yaml

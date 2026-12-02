@@ -164,7 +164,7 @@ fn reject_unsupported(params: &Map<String, Value>) -> Result<(), CompletionFailu
     ))
 }
 
-// An absent include_usage asks for usage the way the proxy does; a caller's own choice is kept.
+// An absent stream_options asks for usage the way the proxy does; a present options object keeps the caller's include_usage, which defaults to false.
 fn set_stream(params: &mut Map<String, Value>, request: &ChatRequest) {
     if !request.stream {
         // main.py sends the chat dispatch's own stream flag, so the provider reads an explicit false
@@ -173,7 +173,7 @@ fn set_stream(params: &mut Map<String, Value>, request: &ChatRequest) {
     }
     params.insert(String::from("stream"), Value::Bool(true));
     let chosen = request.stream_options.as_ref();
-    let include_usage = chosen.is_none_or(|options| options.include_usage);
+    let include_usage = chosen.is_none_or(|options| options.include_usage == Some(true));
     let mut options = Map::new();
     options.insert(String::from("include_usage"), Value::Bool(include_usage));
     params.insert(String::from("stream_options"), Value::Object(options));

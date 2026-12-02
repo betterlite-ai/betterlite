@@ -22,21 +22,21 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces, StoredValue};
 use betterlite_server::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server::credentials::registry::CredentialRegistry;
-use betterlite_server::db_row_decrypt::warnings::Warnings;
-use betterlite_server::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server::plugin_routes::config::PluginRegistry;
 use betterlite_server::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server::proxy_config_state::state::ProxyConfigState;
 use betterlite_server::proxy_router::handle::RouterHandle;
-use betterlite_server::proxy_router::parts::RouterParts;
-use betterlite_server::proxy_router::router::ProxyRouter;
 use betterlite_server::shared_ports::agents::ProxyDbObjects;
 use betterlite_server_base::registry_read_through::RegistryReadThrough;
 use betterlite_server_base::registry_read_through::resyncs::ModelResync;
+use betterlite_server_management::db_row_decrypt::warnings::Warnings;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use indexmap::IndexMap;
@@ -430,7 +430,7 @@ impl DeploymentRouter for RecordingRouter {
 
 fn empty_router() -> ProxyRouter {
     ProxyRouter::build(RouterParts {
-        deployments: Vec::new(),
+        entries: Vec::new(),
         settings: RouterSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,

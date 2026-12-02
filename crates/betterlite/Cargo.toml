@@ -29,6 +29,7 @@ betterlite-router = { path = "../betterlite-router" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-server = { path = "../betterlite-server" }
 betterlite-server-base = { path = "../betterlite-server-base" }
+betterlite-server-management = { path = "../betterlite-server-management" }
 chrono = { workspace = true, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive", "env", "string"] }
 croner = "2.2.0"
@@ -58,6 +59,7 @@ workspace = true
 [dev-dependencies]
 betterlite-cache = { path = "../betterlite-cache" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
+betterlite-router-ports = { path = "../betterlite-router-ports" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server = { path = "../betterlite-server", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
