@@ -1,0 +1,9 @@
+general_settings:
+  forward_llm_provider_auth_headers: null
+  litellm_key_header_name: null
+  global_max_parallel_requests: null
+  use_x_forwarded_for: null
+litellm_settings:
+  forward_llm_provider_auth_headers: null
+  overwrite_user_with_key_hash: null
+  turn_off_message_logging: null

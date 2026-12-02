@@ -1,0 +1,153 @@
+#![cfg(test)]
+
+mod loads_settings {
+    use std::collections::BTreeMap;
+
+    use crate::loader::{ConfigError, ConfigLoader};
+    use crate::sections::request_intake::{ForwardingSettings, LoggingSettings, Settings};
+
+    fn load(yaml: &str) -> Result<Settings, ConfigError> {
+        ConfigLoader {
+            lookup: BTreeMap::from([
+                ("FLAG".to_owned(), "true".to_owned()),
+                ("EMPTY".to_owned(), String::new()),
+                ("KEY_HEADER".to_owned(), "x-custom-key".to_owned()),
+                ("MAX_PARALLEL".to_owned(), "250".to_owned()),
+            ]),
+        }
+        .load(yaml)
+        .map(|config| config.sections.request_intake)
+    }
+
+    fn defaults() -> Settings {
+        Settings::default()
+    }
+
+    #[test]
+    fn omitted_keys_take_defaults() {
+        assert_eq!(load("{}").unwrap(), defaults());
+        assert_eq!(load("general_settings: {}").unwrap(), defaults());
+        assert_eq!(load("litellm_settings: {}").unwrap(), defaults());
+        let nulls = "general_settings: {forward_llm_provider_auth_headers: null, litellm_key_header_name: null, global_max_parallel_requests: null, use_x_forwarded_for: null}\n\
+litellm_settings: {forward_llm_provider_auth_headers: null, overwrite_user_with_key_hash: null, turn_off_message_logging: null}";
+        assert_eq!(load(nulls).unwrap(), defaults());
+    }
+
+    #[test]
+    fn every_key_overrides() {
+        let yaml = "general_settings:\n\
+  forward_llm_provider_auth_headers: true\n\
+  litellm_key_header_name: x-custom-key\n\
+  global_max_parallel_requests: 120\n\
+  use_x_forwarded_for: true\n\
+litellm_settings:\n\
+  forward_llm_provider_auth_headers: true\n\
+  overwrite_user_with_key_hash: true\n\
+  turn_off_message_logging: true";
+        assert_eq!(
+            load(yaml).unwrap(),
+            Settings {
+                forwarding: ForwardingSettings {
+                    general: true,
+                    module: true,
+                },
+                logging: LoggingSettings {
+                    overwrite_user_with_key_hash: true,
+                    turn_off_message_logging: true,
+                },
+                litellm_key_header_name: Some("x-custom-key".to_owned()),
+                global_max_parallel_requests: Some(120),
+                use_x_forwarded_for: true,
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_false_stays_false() {
+        let yaml = "general_settings: {forward_llm_provider_auth_headers: false, use_x_forwarded_for: false}\n\
+litellm_settings: {forward_llm_provider_auth_headers: false, overwrite_user_with_key_hash: false, turn_off_message_logging: false}";
+        assert_eq!(load(yaml).unwrap(), defaults());
+    }
+
+    #[test]
+    fn environment_references_are_resolved() {
+        let yaml = "general_settings:\n\
+  forward_llm_provider_auth_headers: os.environ/FLAG\n\
+  litellm_key_header_name: os.environ/KEY_HEADER\n\
+  global_max_parallel_requests: os.environ/MAX_PARALLEL\n\
+  use_x_forwarded_for: os.environ/FLAG\n\
+litellm_settings:\n\
+  forward_llm_provider_auth_headers: os.environ/EMPTY\n\
+  overwrite_user_with_key_hash: os.environ/FLAG\n\
+  turn_off_message_logging: os.environ/FLAG";
+        assert_eq!(
+            load(yaml).unwrap(),
+            Settings {
+                forwarding: ForwardingSettings {
+                    general: true,
+                    module: false,
+                },
+                logging: LoggingSettings {
+                    overwrite_user_with_key_hash: true,
+                    turn_off_message_logging: true,
+                },
+                litellm_key_header_name: Some("x-custom-key".to_owned()),
+                global_max_parallel_requests: Some(250),
+                use_x_forwarded_for: true,
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_values_report_named_diagnostics() {
+        assert!(matches!(
+            load("general_settings: {forward_llm_provider_auth_headers: 1}"),
+            Err(ConfigError::InvalidScalar { path, .. })
+                if path == "general_settings.forward_llm_provider_auth_headers"
+        ));
+        assert!(matches!(
+            load("litellm_settings: {turn_off_message_logging: []}"),
+            Err(ConfigError::InvalidScalar { path, .. })
+                if path == "litellm_settings.turn_off_message_logging"
+        ));
+        assert!(matches!(
+            load("general_settings: {litellm_key_header_name: 7}"),
+            Err(ConfigError::InvalidScalar { path, .. })
+                if path == "general_settings.litellm_key_header_name"
+        ));
+        assert!(matches!(
+            load("general_settings: {global_max_parallel_requests: many}"),
+            Err(ConfigError::InvalidInteger { path, .. })
+                if path == "general_settings.global_max_parallel_requests"
+        ));
+        assert!(matches!(
+            load("general_settings: {global_max_parallel_requests: true}"),
+            Err(ConfigError::InvalidScalar { path, .. })
+                if path == "general_settings.global_max_parallel_requests"
+        ));
+        assert!(matches!(
+            load("general_settings: {use_x_forwarded_for: \"true\"}"),
+            Err(ConfigError::Environment { .. })
+        ));
+    }
+
+    #[test]
+    fn accepted_keys_are_not_unsupported() {
+        let yaml = "general_settings:\n\
+  forward_llm_provider_auth_headers: true\n\
+  litellm_key_header_name: x-key\n\
+  global_max_parallel_requests: 3\n\
+  use_x_forwarded_for: true\n\
+litellm_settings:\n\
+  forward_llm_provider_auth_headers: true\n\
+  overwrite_user_with_key_hash: true\n\
+  turn_off_message_logging: true\n\
+  request_intake_unknown_key: 1";
+        match load(yaml) {
+            Err(ConfigError::Unsupported { paths }) => {
+                assert_eq!(paths, vec!["litellm_settings.request_intake_unknown_key"]);
+            }
+            other => panic!("expected only the unknown key to be rejected: {other:?}"),
+        }
+    }
+}
