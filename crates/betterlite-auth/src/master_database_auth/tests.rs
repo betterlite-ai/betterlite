@@ -414,29 +414,19 @@ async fn invalid_prefix_provenance() {
     assert!(harness.resolver.hashed().is_empty());
 }
 
+#[rstest]
+#[case::nonstring(PresentedCredential::NonString("int".to_owned()), "object of type 'int' has no len()")]
+#[case::missing(PresentedCredential::Missing, "object of type 'NoneType' has no len()")]
 #[tokio::test]
-async fn nonstring_warning_before_failure() {
-    Box::pin(nonstring_credential()).await;
-    Box::pin(missing_credential()).await;
-}
-
-async fn nonstring_credential() {
+async fn nonstring_warning_before_failure(
+    #[case] credential: PresentedCredential,
+    #[case] expected: &str,
+) {
     let harness = MasterHarness::text_master();
-    let error = Box::pin(harness.run(request(PresentedCredential::NonString("int".to_owned()))))
+    let error = Box::pin(harness.run(request(credential)))
         .await
-        .map_err(|failure| *failure)
         .unwrap_err();
-    assert_eq!(error.to_string(), "object of type 'int' has no len()");
-    assert!(harness.resolver.hashed().is_empty());
-}
-
-async fn missing_credential() {
-    let harness = MasterHarness::text_master();
-    let error = Box::pin(harness.run(request(PresentedCredential::Missing)))
-        .await
-        .map_err(|failure| *failure)
-        .unwrap_err();
-    assert_eq!(error.to_string(), "object of type 'NoneType' has no len()");
+    assert_eq!(error.to_string(), expected);
     assert!(harness.resolver.hashed().is_empty());
 }
 

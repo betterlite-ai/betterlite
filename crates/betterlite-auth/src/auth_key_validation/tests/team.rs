@@ -1,5 +1,6 @@
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
+use rstest::rstest;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_validation::ports::{ProjectSnapshot, TeamSnapshot};
@@ -29,8 +30,8 @@ async fn ui_team_and_http_lookup_failure_use_token_fields() {
 
 async fn ui_team_fields() {
     let harness = Harness::new();
-    let teams = harness.teams.as_ref().unwrap();
-    let permissions = harness.permissions.as_ref().unwrap();
+    let teams = harness.sources.teams.as_ref().unwrap();
+    let permissions = harness.sources.permissions.as_ref().unwrap();
     teams.script(TeamScript::Found(Box::new(TeamSnapshot {
         metadata: Some(payload(r#"{"fetched":true}"#)),
         object_permission: Some(permission("perm-fetched")),
@@ -59,12 +60,16 @@ async fn ui_team_fields() {
 
 async fn http_team_failure_fields() {
     let harness = Harness::new();
-    harness
-        .teams
+    let teams = harness.sources.teams.as_ref().unwrap();
+    teams.script(TeamScript::HttpFailure);
+    *harness
+        .sources
+        .permissions
         .as_ref()
         .unwrap()
-        .script(TeamScript::HttpFailure);
-    *harness.permissions.as_ref().unwrap().answer.lock().unwrap() = Some(permission("perm-http"));
+        .answer
+        .lock()
+        .unwrap() = Some(permission("perm-http"));
     let token = key(
         r#"{"token":"sk-team","team_id":"team-1","team_metadata":{"kept":1},"team_object_permission_id":"perm-token"}"#,
     );
@@ -74,17 +79,7 @@ async fn http_team_failure_fields() {
     ))
     .await
     .unwrap();
-    assert_eq!(
-        harness
-            .teams
-            .as_ref()
-            .unwrap()
-            .calls
-            .lock()
-            .unwrap()
-            .clone(),
-        vec!["team-1"]
-    );
+    assert_eq!(teams.calls.lock().unwrap().clone(), vec!["team-1"]);
     assert_eq!(permission_id(&outcome.token), Some("perm-http"));
     assert_eq!(
         outcome.token.view.team_metadata,
@@ -96,6 +91,7 @@ async fn http_team_failure_fields() {
 async fn team_nonhttp_failure_propagates() {
     let harness = Harness::new();
     harness
+        .sources
         .teams
         .as_ref()
         .unwrap()
@@ -114,6 +110,7 @@ async fn team_nonhttp_failure_propagates() {
     assert_eq!(message, "the team read failed");
     assert!(
         harness
+            .sources
             .permissions
             .as_ref()
             .unwrap()
@@ -128,6 +125,7 @@ async fn team_nonhttp_failure_propagates() {
 async fn team_metadata_and_permission_refresh() {
     let harness = Harness::new();
     harness
+        .sources
         .teams
         .as_ref()
         .unwrap()
@@ -151,6 +149,7 @@ async fn team_metadata_and_permission_refresh() {
     assert_eq!(permission_id(&outcome.token), Some("perm-fetched"));
     assert!(
         harness
+            .sources
             .permissions
             .as_ref()
             .unwrap()
@@ -180,6 +179,7 @@ async fn missing_team_clears_only_permission() {
     );
     assert!(
         harness
+            .sources
             .teams
             .as_ref()
             .unwrap()
@@ -190,6 +190,7 @@ async fn missing_team_clears_only_permission() {
     );
     assert!(
         harness
+            .sources
             .permissions
             .as_ref()
             .unwrap()
@@ -200,22 +201,23 @@ async fn missing_team_clears_only_permission() {
     );
 }
 
+#[rstest]
+#[case::found(Some("proj-1"), Some(ProjectSnapshot { metadata: Some(payload(r#"{"fresh":true}"#)), alias: Some("fresh-project".to_owned()) }), r#"{"fresh":true}"#, "fresh-project")]
+#[case::missing(Some("proj-1"), None, r#"{"stale":1}"#, "old")]
+#[case::absent_id(None, None, r#"{"stale":1}"#, "old")]
 #[tokio::test]
-async fn project_metadata_alias_refresh() {
-    Box::pin(found_project_fields()).await;
-    Box::pin(missing_project_fields()).await;
-    Box::pin(absent_project_id()).await;
-}
-
-async fn found_project_fields() {
+async fn project_metadata_alias_refresh(
+    #[case] project_id: Option<&str>,
+    #[case] row: Option<ProjectSnapshot>,
+    #[case] expected_metadata: &str,
+    #[case] expected_alias: &str,
+) {
     let harness = Harness::new();
-    *harness.projects.as_ref().unwrap().answer.lock().unwrap() = Some(ProjectSnapshot {
-        metadata: Some(payload(r#"{"fresh":true}"#)),
-        alias: Some("fresh-project".to_owned()),
-    });
-    let token = key(
-        r#"{"token":"sk-project","project_id":"proj-1","project_metadata":{"stale":1},"project_alias":"old"}"#,
-    );
+    let projects = harness.sources.projects.as_ref().unwrap();
+    *projects.answer.lock().unwrap() = row;
+    let mut token =
+        key(r#"{"token":"sk-project","project_metadata":{"stale":1},"project_alias":"old"}"#);
+    token.view.token.project_id = project_id.map(str::to_owned);
     let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
@@ -224,60 +226,12 @@ async fn found_project_fields() {
     .unwrap();
     assert_eq!(
         outcome.token.view.project_metadata,
-        Some(payload(r#"{"fresh":true}"#))
+        Some(payload(expected_metadata))
     );
     assert_eq!(
         outcome.token.view.project_alias.as_deref(),
-        Some("fresh-project")
+        Some(expected_alias)
     );
-    assert_eq!(
-        harness
-            .projects
-            .as_ref()
-            .unwrap()
-            .calls
-            .lock()
-            .unwrap()
-            .clone(),
-        vec!["proj-1"]
-    );
-}
-
-async fn missing_project_fields() {
-    let harness = Harness::new();
-    let token = key(
-        r#"{"token":"sk-project","project_id":"proj-1","project_metadata":{"stale":1},"project_alias":"old"}"#,
-    );
-    let outcome = Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(
-        outcome.token.view.project_metadata,
-        Some(payload(r#"{"stale":1}"#))
-    );
-    assert_eq!(outcome.token.view.project_alias.as_deref(), Some("old"));
-}
-
-async fn absent_project_id() {
-    let harness = Harness::new();
-    let token = key(r#"{"token":"sk-project"}"#);
-    Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
-    assert!(
-        harness
-            .projects
-            .as_ref()
-            .unwrap()
-            .calls
-            .lock()
-            .unwrap()
-            .is_empty()
-    );
+    let expected_calls: Vec<&str> = project_id.into_iter().collect();
+    assert_eq!(*projects.calls.lock().unwrap(), expected_calls);
 }

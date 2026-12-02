@@ -1,4 +1,5 @@
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use rstest::rstest;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::alerts::BudgetAlertKind;
@@ -52,7 +53,7 @@ async fn absent_stage_ports_preserve_validation() {
 async fn absent_ports_still_expire(deps: &Dependencies<'_>) {
     let expired = key(r#"{"token":"sk-expired","expires":"2020-01-01T00:00:00Z"}"#);
     let failure = Box::pin(validate_resolved_virtual_key(
-        &deps,
+        deps,
         validation_request(Some(expired)),
     ))
     .await
@@ -94,7 +95,7 @@ async fn threshold_hard_soft_budget_order() {
         "Budget has been exceeded! Key=alias Current cost: 6, Max budget: 5"
     );
     assert_eq!(harness.log.events(), vec!["alert", "spend", "alert"]);
-    let alerts = harness.alerts.as_ref().unwrap().take();
+    let alerts = harness.sources.alerts.as_ref().unwrap().take();
     assert_eq!(alerts.len(), 2_usize);
     assert_eq!(alerts[0].kind, BudgetAlertKind::MaxBudgetAlert);
     assert_eq!(alerts[0].spend, dec_text("4.5"));
@@ -121,7 +122,7 @@ async fn management_route_skips_hard_budget() {
     .await
     .unwrap();
     assert!(harness.spend.queries().is_empty());
-    let alerts = harness.alerts.as_ref().unwrap().take();
+    let alerts = harness.sources.alerts.as_ref().unwrap().take();
     assert_eq!(alerts.len(), 1_usize);
     assert_eq!(alerts[0].kind, BudgetAlertKind::SoftBudget);
 }
@@ -140,115 +141,45 @@ async fn llm_route_enforces_hard_budget() {
     assert!(matches!(error, AuthFailure::BudgetExceeded { .. }));
 }
 
+#[rstest]
+#[case::without_database(false, r#"{"token":"sk-prereq","model_max_budget":{"m1":5}}"#, Some(RequestedModels::One("m1".to_owned())), &[], None)]
+#[case::absent_budget(true, r#"{"token":"sk-prereq"}"#, Some(RequestedModels::One("m1".to_owned())), &[], None)]
+#[case::empty_budget(true, r#"{"token":"sk-prereq","model_max_budget":{}}"#, Some(RequestedModels::One("m1".to_owned())), &[], None)]
+#[case::without_token(true, r#"{"model_max_budget":{"m1":5}}"#, Some(RequestedModels::One("m1".to_owned())), &[], Some("401: Invalid API key, no token associated"))]
+#[case::without_model(true, r#"{"token":"sk-prereq","model_max_budget":{"m1":5}}"#, None, &[], None)]
+#[case::multiple_models(true, r#"{"token":"sk-prereq","model_max_budget":{"m1":5,"m2":5}}"#, Some(RequestedModels::Many(vec!["m1".to_owned(), "m2".to_owned()])), &["m1", "m2"], None)]
 #[tokio::test]
-async fn key_budget_prerequisites() {
-    Box::pin(model_budget_without_database()).await;
-    Box::pin(model_budget_absent()).await;
-    Box::pin(model_budget_empty()).await;
-    Box::pin(model_budget_without_token()).await;
-    Box::pin(model_budget_without_model()).await;
-    Box::pin(model_budget_multiple_models()).await;
-}
-
-async fn model_budget_without_database() {
+async fn key_budget_prerequisites(
+    #[case] has_database: bool,
+    #[case] fields: &str,
+    #[case] model: Option<RequestedModels>,
+    #[case] expected_calls: &[&str],
+    #[case] expected_error: Option<&str>,
+) {
     let harness = Harness::new();
-    harness
-        .models
-        .script(Some(RequestedModels::One("m1".to_owned())));
-    let token = key(r#"{"token":"sk-prereq","model_max_budget":{"m1":5}}"#);
+    harness.models.script(model);
     let options = DepsOptions {
-        has_database: false,
+        has_database,
         has_router: false,
     };
-    Box::pin(validate_resolved_virtual_key(
+    let result = Box::pin(validate_resolved_virtual_key(
         &harness.deps(options),
-        validation_request(Some(token)),
+        validation_request(Some(key(fields))),
     ))
-    .await
-    .unwrap();
-    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
-}
-
-async fn model_budget_absent() {
-    let harness = Harness::new();
-    harness
-        .models
-        .script(Some(RequestedModels::One("m1".to_owned())));
-    let token = key(r#"{"token":"sk-prereq"}"#);
-    Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
-    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
-}
-
-async fn model_budget_empty() {
-    let harness = Harness::new();
-    harness
-        .models
-        .script(Some(RequestedModels::One("m1".to_owned())));
-    let token = key(r#"{"token":"sk-prereq","model_max_budget":{}}"#);
-    Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
-    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
-}
-
-async fn model_budget_without_token() {
-    let harness = Harness::new();
-    harness
-        .models
-        .script(Some(RequestedModels::One("m1".to_owned())));
-    let token = key(r#"{"model_max_budget":{"m1":5}}"#);
-    let error = Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .map_err(|failure| *failure)
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "401: Invalid API key, no token associated"
-    );
-    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
-}
-
-async fn model_budget_without_model() {
-    let harness = Harness::new();
-    let token = key(r#"{"token":"sk-prereq","model_max_budget":{"m1":5}}"#);
-    Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
-    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
-}
-
-async fn model_budget_multiple_models() {
-    let harness = Harness::new();
-    harness.models.script(Some(RequestedModels::Many(vec![
-        "m1".to_owned(),
-        "m2".to_owned(),
-    ])));
-    let token = key(r#"{"token":"sk-prereq","model_max_budget":{"m1":5,"m2":5}}"#);
-    Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(
-        harness.key_budget.calls.lock().unwrap().clone(),
-        vec!["m1", "m2"]
-    );
-    assert_eq!(harness.models.calls.lock().unwrap().len(), 2_usize);
+    .await;
+    match expected_error {
+        Some(message) => assert_eq!(result.unwrap_err().to_string(), message),
+        None => {
+            result.unwrap();
+        }
+    }
+    assert_eq!(*harness.key_budget.calls.lock().unwrap(), expected_calls);
+    let resolutions = if expected_calls.is_empty() {
+        1_usize
+    } else {
+        2_usize
+    };
+    assert_eq!(harness.models.calls.lock().unwrap().len(), resolutions);
 }
 
 #[tokio::test]
@@ -273,7 +204,7 @@ async fn fallback_recomputed_for_user_and_end_user() {
     assert_eq!(harness.key_budget.calls.lock().unwrap().clone(), vec!["a"]);
     assert_eq!(
         harness.user_model_budget.calls.lock().unwrap().clone(),
-        vec![vec!["user-1".to_owned(), "b".to_owned()]]
+        vec![("user-1".to_owned(), "b".to_owned())]
     );
     assert_eq!(
         harness.end_user_model_budget.calls.lock().unwrap().clone(),
@@ -308,7 +239,7 @@ async fn limiter_false_returns_ignored() {
     .unwrap();
     assert_eq!(
         harness.user_model_budget.calls.lock().unwrap().clone(),
-        vec![vec!["user-1".to_owned(), "m".to_owned()]]
+        vec![("user-1".to_owned(), "m".to_owned())]
     );
     assert_eq!(
         harness.end_user_model_budget.calls.lock().unwrap().clone(),
@@ -350,7 +281,7 @@ async fn user_limiter_error_maps_through_auth_failure() {
     assert_eq!(param, None);
     assert_eq!(
         harness.user_model_budget.calls.lock().unwrap().clone(),
-        vec![vec!["user-1".to_owned(), "m".to_owned()]]
+        vec![("user-1".to_owned(), "m".to_owned())]
     );
 }
 

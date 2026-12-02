@@ -350,60 +350,61 @@ impl AlertSink for AlertsFake {
 }
 
 #[derive(Default)]
-pub(crate) struct UserModelBudgetFake {
+pub(crate) struct ModelLimiterFake {
     pub(crate) answer: bool,
     pub(crate) failure: Mutex<Option<ErrorClass>>,
-    pub(crate) calls: Mutex<Vec<Vec<String>>>,
-}
-
-#[async_trait]
-impl UserModelBudgetLimiter for UserModelBudgetFake {
-    async fn is_user_within_model_budget(
-        &self,
-        user_id: &str,
-        _user_model_max_budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(vec![user_id.to_owned(), model.to_owned()]);
-        let Some(error) = self.failure.lock().unwrap().take() else {
-            return Ok(self.answer);
-        };
-        Err(error)
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct EndUserLimiterFake {
     pub(crate) calls: Mutex<Vec<(String, String)>>,
-    pub(crate) scripted: Mutex<VecDeque<Result<bool, ErrorClass>>>,
+    scripted: Mutex<VecDeque<Result<bool, ErrorClass>>>,
 }
 
-impl EndUserLimiterFake {
+impl ModelLimiterFake {
     pub(crate) fn script(&self, answer: Result<bool, ErrorClass>) {
         self.scripted.lock().unwrap().push_back(answer);
     }
-}
 
-#[async_trait]
-impl EndUserModelBudgetLimiter for EndUserLimiterFake {
-    async fn is_end_user_within_model_budget(
-        &self,
-        end_user_id: &str,
-        _end_user_model_max_budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
+    fn check(&self, id: &str, model: &str) -> Result<bool, ErrorClass> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((end_user_id.to_owned(), model.to_owned()));
-        self.scripted
+            .push((id.to_owned(), model.to_owned()));
+        let next = self
+            .scripted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
-            .unwrap_or(Ok(true))
+            .pop_front();
+        if let Some(scripted) = next {
+            return scripted;
+        }
+        let failure = self
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        failure.map_or(Ok(self.answer), Err)
+    }
+}
+
+#[async_trait]
+impl UserModelBudgetLimiter for ModelLimiterFake {
+    async fn is_user_within_model_budget(
+        &self,
+        user_id: &str,
+        _budget: &BTreeMap<String, JsonData>,
+        model: &str,
+    ) -> Result<bool, ErrorClass> {
+        self.check(user_id, model)
+    }
+}
+
+#[async_trait]
+impl EndUserModelBudgetLimiter for ModelLimiterFake {
+    async fn is_end_user_within_model_budget(
+        &self,
+        end_user_id: &str,
+        _budget: &BTreeMap<String, JsonData>,
+        model: &str,
+    ) -> Result<bool, ErrorClass> {
+        self.check(end_user_id, model)
     }
 }
 
@@ -682,7 +683,19 @@ impl Default for DepsOptions {
     }
 }
 
+pub(crate) struct OptionalSources {
+    pub(crate) members: Option<MembersFake>,
+    pub(crate) alerts: Option<AlertsFake>,
+    pub(crate) teams: Option<TeamsFake>,
+    pub(crate) permissions: Option<PermissionsFake>,
+    pub(crate) projects: Option<ProjectsFake>,
+    pub(crate) global_spend: Option<GlobalSpendFake>,
+    pub(crate) proxy_alerts: Option<ProxyAlertsFake>,
+    pub(crate) lookup: Option<UserLookup>,
+}
+
 pub(crate) struct Harness {
+    pub(crate) sources: OptionalSources,
     pub(crate) log: EventLog,
     pub(crate) clock: FixedClock,
     pub(crate) durations: FixedDurations,
@@ -691,20 +704,12 @@ pub(crate) struct Harness {
     pub(crate) models: ModelsFake,
     pub(crate) zero_cost: ZeroCostFake,
     pub(crate) spend: SpendFake,
-    pub(crate) members: Option<MembersFake>,
-    pub(crate) alerts: Option<AlertsFake>,
-    pub(crate) user_model_budget: UserModelBudgetFake,
+    pub(crate) user_model_budget: ModelLimiterFake,
     pub(crate) key_budget: KeyBudgetFake,
-    pub(crate) end_user_model_budget: EndUserLimiterFake,
-    pub(crate) teams: Option<TeamsFake>,
-    pub(crate) permissions: Option<PermissionsFake>,
-    pub(crate) projects: Option<ProjectsFake>,
-    pub(crate) global_spend: Option<GlobalSpendFake>,
-    pub(crate) proxy_alerts: Option<ProxyAlertsFake>,
+    pub(crate) end_user_model_budget: ModelLimiterFake,
     pub(crate) service: ServiceFake,
     pub(crate) store: Arc<FakeStore>,
     pub(crate) cache: Arc<FakeCache>,
-    pub(crate) lookup: Option<UserLookup>,
     pub(crate) global_max_budget: Decimal,
     pub(crate) throttle_pct: Option<f64>,
 }
@@ -720,6 +725,7 @@ impl Harness {
         let log = EventLog::default();
         let (store, cache) = lookup_ports(&log);
         Self {
+            sources: optional_sources(&log, &cache, &store),
             log: log.clone(),
             clock: FixedClock::default(),
             durations: FixedDurations,
@@ -735,21 +741,10 @@ impl Harness {
                 queries: Mutex::new(Vec::new()),
                 log: log.clone(),
             },
-            members: Some(MembersFake::default()),
-            alerts: Some(AlertsFake {
-                alerts: Mutex::new(Vec::new()),
-                log,
-            }),
-            user_model_budget: UserModelBudgetFake::default(),
+            user_model_budget: ModelLimiterFake::default(),
             key_budget: KeyBudgetFake::default(),
-            end_user_model_budget: EndUserLimiterFake::default(),
-            teams: Some(TeamsFake::default()),
-            permissions: Some(PermissionsFake::default()),
-            projects: Some(ProjectsFake::default()),
-            global_spend: Some(GlobalSpendFake::default()),
-            proxy_alerts: Some(ProxyAlertsFake::default()),
+            end_user_model_budget: ModelLimiterFake::default(),
             service: ServiceFake::default(),
-            lookup: Some(user_lookup(&cache, &store)),
             store,
             cache,
             global_max_budget: Decimal::ZERO,
@@ -758,6 +753,7 @@ impl Harness {
     }
 
     pub(crate) fn deps(&self, options: DepsOptions) -> Dependencies<'_> {
+        let src = &self.sources;
         Dependencies {
             has_database: options.has_database,
             has_router: options.has_router,
@@ -771,26 +767,20 @@ impl Harness {
             durations: &self.durations,
             access: Some(&self.access),
             prefetch: &self.prefetch,
-            users: self.lookup.as_ref(),
+            users: src.lookup.as_ref(),
             models: &self.models,
             zero_cost: &self.zero_cost,
             spend: &self.spend,
-            members: self.members.as_ref().map(|v| -> &dyn MemberSource { v }),
-            alerts: self.alerts.as_ref().map(|v| -> &dyn AlertSink { v }),
+            members: src.members.as_ref().map(|v| -> &dyn MemberSource { v }),
+            alerts: src.alerts.as_ref().map(|v| -> &dyn AlertSink { v }),
             user_model_budget: Some(&self.user_model_budget),
             key_budget: Some(&self.key_budget),
             end_user_model_budget: Some(&self.end_user_model_budget),
-            teams: self.teams.as_ref().map(|v| -> &dyn TeamSource { v }),
-            permissions: self.permissions.as_ref().map(|v| -> &dyn Permissions { v }),
-            projects: self.projects.as_ref().map(|v| -> &dyn ProjectSource { v }),
-            global_spend: self
-                .global_spend
-                .as_ref()
-                .map(|v| -> &dyn GlobalSpend { v }),
-            proxy_alerts: self
-                .proxy_alerts
-                .as_ref()
-                .map(|v| -> &dyn ProxyAlerts { v }),
+            teams: src.teams.as_ref().map(|v| -> &dyn TeamSource { v }),
+            permissions: src.permissions.as_ref().map(|v| -> &dyn Permissions { v }),
+            projects: src.projects.as_ref().map(|v| -> &dyn ProjectSource { v }),
+            global_spend: src.global_spend.as_ref().map(|v| -> &dyn GlobalSpend { v }),
+            proxy_alerts: src.proxy_alerts.as_ref().map(|v| -> &dyn ProxyAlerts { v }),
             service: &self.service,
         }
     }
@@ -824,4 +814,25 @@ fn lookup_ports(log: &EventLog) -> (Arc<FakeStore>, Arc<FakeCache>) {
     let mut store = FakeStore::default();
     store.log.clone_from(log);
     (Arc::new(store), Arc::new(FakeCache::new(60.0)))
+}
+
+fn optional_sources(
+    log: &EventLog,
+    cache: &Arc<FakeCache>,
+    store: &Arc<FakeStore>,
+) -> OptionalSources {
+    let lookup = user_lookup(cache, store);
+    OptionalSources {
+        members: Some(MembersFake::default()),
+        alerts: Some(AlertsFake {
+            alerts: Mutex::new(Vec::new()),
+            log: log.clone(),
+        }),
+        teams: Some(TeamsFake::default()),
+        permissions: Some(PermissionsFake::default()),
+        projects: Some(ProjectsFake::default()),
+        global_spend: Some(GlobalSpendFake::default()),
+        proxy_alerts: Some(ProxyAlertsFake::default()),
+        lookup: Some(lookup),
+    }
 }

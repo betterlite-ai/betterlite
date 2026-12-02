@@ -1,4 +1,5 @@
 use betterlite_db::identity_rows::end_user::{LiteLLMEndUserTable, Region};
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use crate::auth_errors::conversion::AuthFailure;
@@ -7,7 +8,8 @@ use crate::auth_model_budgets::end_user::EndUserParams;
 use crate::auth_request_models::RequestedModels;
 
 use super::support::{
-    ADMIN_NAME, DepsOptions, Harness, dec, dec_text, key, payload, validation_request,
+    ADMIN_NAME, DepsOptions, Harness, OptionalSources, dec, dec_text, key, payload,
+    validation_request,
 };
 
 fn end_user(text: &str) -> LiteLLMEndUserTable {
@@ -17,12 +19,14 @@ fn end_user(text: &str) -> LiteLLMEndUserTable {
 #[tokio::test]
 async fn zero_cost_still_loads_global_spend_and_alerts() {
     let mut harness = Harness::new();
+    let proxy_alerts = harness.sources.proxy_alerts.as_ref().unwrap();
+    let global_spend = harness.sources.global_spend.as_ref().unwrap();
     harness.zero_cost.zero = true;
     harness
         .models
         .script(Some(RequestedModels::One("free-model".to_owned())));
     harness.global_max_budget = dec(100);
-    *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
+    *global_spend.spend.lock().unwrap() = Some(dec(50));
     let token = key(
         r#"{"token":"sk-free","spend":10,"max_budget":5,"team_member_spend":1,"user_id":"user-1","team_id":"team-1"}"#,
     );
@@ -37,37 +41,24 @@ async fn zero_cost_still_loads_global_spend_and_alerts() {
     .await
     .unwrap();
     assert!(harness.spend.queries().is_empty());
-    assert_eq!(
-        *harness.global_spend.as_ref().unwrap().calls.lock().unwrap(),
-        1_usize
-    );
-    assert_eq!(
-        harness
-            .proxy_alerts
-            .as_ref()
-            .unwrap()
-            .events
-            .lock()
-            .unwrap()
-            .len(),
-        1_usize
-    );
-    let members = harness.members.as_ref().unwrap();
+    assert_eq!(*global_spend.calls.lock().unwrap(), 1_usize);
+    assert_eq!(proxy_alerts.events.lock().unwrap().len(), 1_usize);
+    let members = harness.sources.members.as_ref().unwrap();
     assert!(members.cached_calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn global_alert_payload() {
-    Box::pin(configured_global_alert()).await;
-    Box::pin(zero_global_budget()).await;
-    Box::pin(global_budget_without_database()).await;
-    Box::pin(unknown_global_spend()).await;
-}
-
-async fn configured_global_alert() {
     let mut harness = Harness::new();
     harness.global_max_budget = dec(100);
-    *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
+    *harness
+        .sources
+        .global_spend
+        .as_ref()
+        .unwrap()
+        .spend
+        .lock()
+        .unwrap() = Some(dec(50));
     let token = key(r#"{"token":"sk-global","team_id":"team-1"}"#);
     Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
@@ -76,6 +67,7 @@ async fn configured_global_alert() {
     .await
     .unwrap();
     let events = harness
+        .sources
         .proxy_alerts
         .as_ref()
         .unwrap()
@@ -98,49 +90,34 @@ async fn configured_global_alert() {
     drop(events);
 }
 
-async fn zero_global_budget() {
-    let harness = Harness::new();
-    *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
-    let token = key(r#"{"token":"sk-global"}"#);
-    Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
-    assert!(
-        harness
-            .proxy_alerts
-            .as_ref()
-            .unwrap()
-            .events
-            .lock()
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        *harness.global_spend.as_ref().unwrap().calls.lock().unwrap(),
-        0_usize
-    );
-}
-
-async fn global_budget_without_database() {
+#[rstest]
+#[case::zero_budget(0, true, Some(50), 0_usize)]
+#[case::no_database(100, false, Some(50), 0_usize)]
+#[case::unknown_spend(100, true, None, 1_usize)]
+#[tokio::test]
+async fn global_alert_prerequisites(
+    #[case] maximum: i64,
+    #[case] has_database: bool,
+    #[case] spend: Option<i64>,
+    #[case] expected_reads: usize,
+) {
     let mut harness = Harness::new();
-    harness.global_max_budget = dec(100);
-    *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
+    harness.global_max_budget = dec(maximum);
+    let global = harness.sources.global_spend.as_ref().unwrap();
+    *global.spend.lock().unwrap() = spend.map(dec);
     let options = DepsOptions {
-        has_database: false,
+        has_database,
         has_router: false,
     };
-    let token = key(r#"{"token":"sk-global"}"#);
     Box::pin(validate_resolved_virtual_key(
         &harness.deps(options),
-        validation_request(Some(token)),
+        validation_request(Some(key(r#"{"token":"sk-global"}"#))),
     ))
     .await
     .unwrap();
     assert!(
         harness
+            .sources
             .proxy_alerts
             .as_ref()
             .unwrap()
@@ -149,28 +126,7 @@ async fn global_budget_without_database() {
             .unwrap()
             .is_empty()
     );
-}
-
-async fn unknown_global_spend() {
-    let mut harness = Harness::new();
-    harness.global_max_budget = dec(100);
-    let token = key(r#"{"token":"sk-global"}"#);
-    Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(token)),
-    ))
-    .await
-    .unwrap();
-    assert!(
-        harness
-            .proxy_alerts
-            .as_ref()
-            .unwrap()
-            .events
-            .lock()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(*global.calls.lock().unwrap(), expected_reads);
 }
 
 #[tokio::test]
@@ -363,14 +319,16 @@ async fn zero_cost_provenance() {
 async fn optional_ports_provenance() {
     let base = Harness::new();
     let harness = Harness {
-        lookup: None,
-        members: None,
-        alerts: None,
-        teams: None,
-        permissions: None,
-        projects: None,
-        global_spend: None,
-        proxy_alerts: None,
+        sources: OptionalSources {
+            lookup: None,
+            members: None,
+            alerts: None,
+            teams: None,
+            permissions: None,
+            projects: None,
+            global_spend: None,
+            proxy_alerts: None,
+        },
         ..base
     };
     let token = key(r#"{"token":"sk-marked"}"#);

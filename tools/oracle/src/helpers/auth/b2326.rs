@@ -130,15 +130,15 @@ async fn execute(input: &Input) -> HelperResult {
 }
 
 fn user_lookup(input: &Input) -> Result<UserLookup, Box<HelperError>> {
+    let user = table(input.user_row.as_ref(), |spec| {
+        let metadata = spec
+            .scim_active
+            .map(|active| json!({ "scim_active": active }));
+        json!({ "user_id": spec.user_id, "metadata": metadata })
+    })?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).or_config_error()?;
     Ok(UserLookup {
-        cache: Arc::new(SeededUsers {
-            user: table(input.user_row.as_ref(), |spec| {
-                let metadata = spec
-                    .scim_active
-                    .map(|active| json!({ "scim_active": active }));
-                json!({ "user_id": spec.user_id, "metadata": metadata })
-            })?,
-        }),
+        cache: Arc::new(SeededUsers { user }),
         store: None,
         cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
         db_cache_expiry: USER_CACHE_TTL,
@@ -146,7 +146,7 @@ fn user_lookup(input: &Input) -> Result<UserLookup, Box<HelperError>> {
         enrollment: Arc::new(NoDefaultTeams),
         tasks: TaskTracker::new(),
         defaults: None,
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).or_config_error()?),
+        redactor: Arc::new(redactor),
     })
 }
 

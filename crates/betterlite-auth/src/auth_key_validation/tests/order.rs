@@ -6,59 +6,37 @@ use crate::auth_request_models::RequestedModels;
 
 use super::support::{DepsOptions, Harness, dec, key, payload, validation_request};
 
+#[rstest]
+#[case::malformed_expiry(
+    "not-a-date",
+    true,
+    Some("the temporary budget expiry is not an ISO 8601 timestamp")
+)]
+#[case::blocked(
+    "2026-12-01T00:00:00+00:00",
+    true,
+    Some("Key is blocked. Update via `/key/unblock` if you're an admin.")
+)]
+#[case::adjusted("2026-12-01T00:00:00+00:00", false, None)]
 #[tokio::test]
-async fn temp_increase_before_blocked_key() {
+async fn temp_increase_before_blocked_key(
+    #[case] expiry: &str,
+    #[case] blocked: bool,
+    #[case] expected_error: Option<&str>,
+) {
     let harness = Harness::new();
-    Box::pin(invalid_temp_budget_before_block(&harness)).await;
-    Box::pin(valid_temp_budget_before_block(&harness)).await;
-    Box::pin(temp_budget_applied(&harness)).await;
-}
-
-async fn invalid_temp_budget_before_block(harness: &Harness) {
-    let blocked = key(
-        r#"{"token":"sk-blocked","blocked":true,"max_budget":10,"metadata":{"temp_budget_increase":5,"temp_budget_expiry":"not-a-date"}}"#,
-    );
-    let error = Box::pin(validate_resolved_virtual_key(
+    let token = key(&format!(
+        r#"{{"token":"sk-temp","blocked":{blocked},"max_budget":10,"metadata":{{"temp_budget_increase":5,"temp_budget_expiry":"{expiry}"}}}}"#
+    ));
+    let result = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
-        validation_request(Some(blocked)),
+        validation_request(Some(token)),
     ))
-    .await
-    .map_err(|failure| *failure)
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "the temporary budget expiry is not an ISO 8601 timestamp"
-    );
-}
-
-async fn valid_temp_budget_before_block(harness: &Harness) {
-    let blocked = key(
-        r#"{"token":"sk-blocked","blocked":true,"max_budget":10,"metadata":{"temp_budget_increase":5,"temp_budget_expiry":"2026-12-01T00:00:00+00:00"}}"#,
-    );
-    let error = Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(blocked)),
-    ))
-    .await
-    .map_err(|failure| *failure)
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Key is blocked. Update via `/key/unblock` if you're an admin."
-    );
-}
-
-async fn temp_budget_applied(harness: &Harness) {
-    let adjusted = key(
-        r#"{"token":"sk-adjusted","max_budget":10,"metadata":{"temp_budget_increase":5,"temp_budget_expiry":"2026-12-01T00:00:00+00:00"}}"#,
-    );
-    let outcome = Box::pin(validate_resolved_virtual_key(
-        &harness.deps(DepsOptions::default()),
-        validation_request(Some(adjusted)),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(outcome.token.view.token.max_budget, Some(dec(15)));
+    .await;
+    match expected_error {
+        Some(message) => assert_eq!(result.unwrap_err().to_string(), message),
+        None => assert_eq!(result.unwrap().token.view.token.max_budget, Some(dec(15))),
+    }
 }
 
 #[tokio::test]
@@ -204,6 +182,7 @@ async fn zero_cost_skips_budgets(options: DepsOptions) {
     assert!(harness.key_budget.calls.lock().unwrap().is_empty());
     assert!(
         harness
+            .sources
             .members
             .as_ref()
             .unwrap()
@@ -212,7 +191,7 @@ async fn zero_cost_skips_budgets(options: DepsOptions) {
             .unwrap()
             .is_empty()
     );
-    assert!(harness.alerts.as_ref().unwrap().take().is_empty());
+    assert!(harness.sources.alerts.as_ref().unwrap().take().is_empty());
     assert!(outcome.token.extra.provenance.via_virtual_key);
 }
 

@@ -16,7 +16,7 @@ use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::budget_checks::{BudgetCheck, budget_checks};
 use super::errors;
-use super::ports::{Dependencies, model_from_request};
+use super::ports::{Dependencies, ProjectSnapshot, model_from_request};
 use super::session;
 use super::team_member::check_team_member_budget;
 
@@ -55,7 +55,13 @@ pub(super) async fn validate_token(
         budget_checks(&mut checks).await?;
     }
     session::refresh_team(deps, token).await?;
-    session::refresh_project(deps, token).await?;
+    if let (Some(project_id), Some(source)) =
+        (token.view.token.project_id.as_deref(), deps.projects)
+        && let Some(ProjectSnapshot { metadata, alias }) = source.get(project_id).await?
+    {
+        token.view.project_metadata = metadata;
+        token.view.project_alias = alias;
+    }
     session::schedule_global_alert(deps, token).await?;
     Ok(user)
 }

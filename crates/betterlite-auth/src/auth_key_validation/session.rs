@@ -12,7 +12,7 @@ use crate::budget_primitives::window_start::coerce_datetime;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::errors;
-use super::ports::{Dependencies, ProjectSnapshot, ProxyBudgetEvent, TeamLookup, TeamSnapshot};
+use super::ports::{Dependencies, ProxyBudgetEvent, TeamLookup, TeamSnapshot};
 
 // LiteLLM's no-database team read raises a plain Exception, which the HTTPException catch does not take
 const NO_DATABASE_TEAM: &str =
@@ -128,24 +128,6 @@ async fn resolve_permission(
         .resolve(token.view.team_object_permission_id.as_deref())
         .await
         .map_err(Box::new)
-}
-
-// B879's project read refreshes metadata and alias only for a row it returns
-pub(super) async fn refresh_project(
-    deps: &Dependencies<'_>,
-    token: &mut UserAPIKeyAuth,
-) -> Result<(), Box<AuthFailure>> {
-    let Some(project_id) = token.view.token.project_id.clone() else {
-        return Ok(());
-    };
-    let Some(source) = deps.projects else {
-        return Ok(());
-    };
-    if let Some(ProjectSnapshot { metadata, alias }) = source.get(&project_id).await? {
-        token.view.project_metadata = metadata;
-        token.view.project_alias = alias;
-    }
-    Ok(())
 }
 
 // a positive global maximum still reads the coordinated spend for a zero-cost model and alerts on a known value
