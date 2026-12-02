@@ -298,3 +298,24 @@ async fn dispatch_failure_cancels_pending_hook() {
     assert!(!completed.contains(&"during:done".to_owned()));
     assert!(!completed.contains(&"status:success".to_owned()));
 }
+
+#[tokio::test]
+async fn success_hook_body_is_processed() {
+    let events = new_events();
+    let fixture = stripped_harness(message_reply("upstream"), &events);
+    let mut replacement = message_body("hook-model");
+    replacement.insert("id".to_owned(), JsonValue::String("hook-id".to_owned()));
+    replacement.insert(
+        "_hidden_params".to_owned(),
+        JsonValue::Object(JsonMap::new()),
+    );
+    *fixture.hooks.override_body.lock().unwrap() = Some(replacement);
+    let answer = answer_message(&fixture).await;
+    let body = answer.json();
+    assert_eq!(body["id"], "hook-id");
+    assert_eq!(body["model"], "messages-test");
+    assert!(body.get("_hidden_params").is_none());
+    assert!(body["usage"].get("total_tokens").is_none());
+    assert_eq!(answer.headers["x-litellm-model-id"], "model_hidden");
+    assert_eq!(fixture.hooks.headers_body(), Some(true));
+}

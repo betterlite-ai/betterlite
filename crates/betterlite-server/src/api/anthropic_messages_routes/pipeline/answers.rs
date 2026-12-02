@@ -12,7 +12,7 @@ use super::failures::fail;
 use super::{AnswerInputs, CLIENT_MODEL_KEY, MessagesPipeline, ROUTE_TYPE};
 use crate::api::anthropic_messages_routes::errors::blocked::{decision_object, strip_total_tokens};
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
-use crate::api::anthropic_messages_routes::hooks::SuccessfulCall;
+use crate::api::anthropic_messages_routes::hooks::{HookError, SuccessfulCall};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
@@ -107,45 +107,46 @@ pub(super) async fn message_answer(
     inputs: AnswerInputs,
     parts: Parts,
 ) -> ProducedResponse {
-    let updated = match pipeline
-        .hooks
-        .post_call_success_hook(SuccessfulCall {
-            key: &key,
-            data: &inputs.data,
-            route_type: ROUTE_TYPE,
-            body,
-        })
-        .await
-    {
-        Ok(response) => response,
+    match prepare_message(&pipeline, &key, body, &inputs).await {
+        Ok(answer) => finish_message(pipeline, key, inputs.data, answer, parts).await,
         Err(error) => {
             let failure = MessagesFailure {
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            return fail(pipeline, key, failure, parts).await;
+            fail(pipeline, key, failure, parts).await
         }
-    };
-    let answer = prepare_message(&pipeline, &key, updated, &inputs);
-    finish_message(pipeline, key, inputs.data, answer, parts).await
+    }
 }
 
-fn prepare_message(
+async fn prepare_message(
     pipeline: &MessagesPipeline,
     key: &MessagesKey,
-    mut body: JsonMap,
+    body: JsonMap,
     inputs: &AnswerInputs,
-) -> MessageAnswer {
+) -> Result<MessageAnswer, HookError> {
+    let mut updated = pipeline
+        .hooks
+        .post_call_success_hook(SuccessfulCall {
+            key,
+            data: &inputs.data,
+            route_type: ROUTE_TYPE,
+            body,
+        })
+        .await?;
     restamp::override_model(
-        &mut body,
+        &mut updated,
         &inputs.hidden,
         &inputs.data,
         inputs.client_model.as_deref(),
     );
     let cost = response_tail::header_cost(&inputs.hidden, &inputs.data);
     let headers = response_headers(pipeline, key, inputs, cost);
-    response_tail::finish_body(&mut body, &inputs.data);
-    MessageAnswer { body, headers }
+    response_tail::finish_body(&mut updated, &inputs.data);
+    Ok(MessageAnswer {
+        body: updated,
+        headers,
+    })
 }
 
 struct MessageAnswer {
