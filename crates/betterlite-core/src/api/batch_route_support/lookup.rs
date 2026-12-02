@@ -31,25 +31,24 @@ pub async fn resolve_managed_storage_url(
     let found = match timeout(deadline, lookup.find_by_unified_file_id(input_file_id)).await {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
-            let message =
-                format!("create_batch: managed file lookup failed for {input_file_id}: {error}");
             return (
                 None,
                 vec![RouteDiagnostic {
                     level: DiagnosticLevel::Warning,
-                    message,
+                    message: format!(
+                        "create_batch: managed file lookup failed for {input_file_id}: {error}"
+                    ),
                 }],
             );
         }
         Err(_elapsed) => {
-            let message = format!(
-                "create_batch: managed file lookup failed for {input_file_id}: the lookup did not finish within {deadline:?}"
-            );
             return (
                 None,
                 vec![RouteDiagnostic {
                     level: DiagnosticLevel::Warning,
-                    message,
+                    message: format!(
+                        "create_batch: managed file lookup failed for {input_file_id}: the lookup did not finish within {deadline:?}"
+                    ),
                 }],
             );
         }
