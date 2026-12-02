@@ -1,20 +1,22 @@
 #![cfg(test)]
 
-mod messages;
 mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use betterlite_core::api::messages_native_call::records::CallSettings;
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_error::error::ErrorClass;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
+use secrecy::ExposeSecret as _;
 
 use self::support::{
-    DEPLOYMENT_MODEL, ExecutorAnswer, GROUP, Harness, MessagesAnswer, VIDEO, counts, deployment,
-    harness, json, lock, object, parts, request, text,
+    DEPLOYMENT_MODEL, ExecutorAnswer, FakeStream, GROUP, Harness, MessagesAnswer, VIDEO, counts,
+    deployment, harness, json, lock, object, parts, request, text,
 };
+use super::messages_stream::MessagesStream;
 use super::ports::MessagesAttempt;
 use super::session::resolved_session_model;
 use super::{
@@ -25,7 +27,9 @@ use super::{
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
-use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use crate::router_call_contract::{
+    GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
+};
 use crate::router_completion::ORIGINAL_FUNCTION;
 use crate::router_completion::types::RouterError;
 
@@ -786,3 +790,5 @@ async fn blocking_leaves_an_empty_endpoint_alone() {
     let args = executor_args(&h);
     assert_eq!(args.get(ENDPOINT), Some(&text("")));
 }
+
+include!("tests/messages.rs");
