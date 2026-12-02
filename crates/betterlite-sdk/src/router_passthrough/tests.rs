@@ -26,8 +26,9 @@ use self::support::{
     RecordingExecutor, bad_request_class, cause_of, client_map, content_map, execute,
     executor_with, executor_with_runtime, fixed_now, full_args, full_map, generic_request,
     http_reply, json_text, message, minimal_args, minimal_map, number_of, pair, ports,
-    proxy_client, rate_limited_class, recording_executor, request_map, route_answer, router_with,
-    runtime, runtime_with, success_handler, text, text_object, upstream_failure,
+    proxy_client, rate_limited_class, recorded_logging, recording_executor, request_map,
+    route_answer, router_with, runtime, runtime_with, success_handler, text, text_object,
+    upstream_failure,
 };
 use super::args::read_args;
 use super::executor::{PassthroughCall, PassthroughCallRequest, SdkPassthroughCall};
@@ -376,16 +377,7 @@ async fn executor_rejects_a_wrong_type(
 #[tokio::test]
 async fn executor_builds_the_hop_logging_state() {
     let call = execute(full_map()).await;
-    let calls = call
-        .calls
-        .lock()
-        .expect("the call log lock is not poisoned");
-    let logging = calls
-        .first()
-        .expect("the executor calls the SDK route once")
-        .logging
-        .lock()
-        .expect("the shared log lock is not poisoned");
+    let logging = recorded_logging(&call).lock().await;
     let state = &logging.state;
     assert_eq!(state.model, MODEL_VALUE);
     assert_eq!(state.call_type, ALLM_PASSTHROUGH_ROUTE);
@@ -422,22 +414,52 @@ async fn executor_reads_the_per_request_redaction() {
     let mut map = minimal_map();
     map.insert(String::from("turn_off_message_logging"), Json::Bool(true));
     let call = execute(map).await;
-    let calls = call
-        .calls
-        .lock()
-        .expect("the call log lock is not poisoned");
-    let logging = calls
-        .first()
-        .expect("the executor calls the SDK route once")
-        .logging
-        .lock()
-        .expect("the shared log lock is not poisoned");
+    let logging = recorded_logging(&call).lock().await;
     assert_eq!(
         logging
             .state
             .callback_dynamic_params
             .get("turn_off_message_logging"),
         Some(&Json::Bool(true))
+    );
+}
+
+#[tokio::test]
+async fn executor_reads_the_litellm_params_metadata() {
+    let mut map = minimal_map();
+    map.insert(
+        String::from("litellm_params"),
+        Json::Object(IndexMap::from([
+            (String::from("timeout"), Json::Number(Number::from(30_u8))),
+            (
+                String::from("metadata"),
+                Json::Object(IndexMap::from([(
+                    String::from("turn_off_message_logging"),
+                    Json::Bool(true),
+                )])),
+            ),
+        ])),
+    );
+    let call = execute(map).await;
+    let logging = recorded_logging(&call).lock().await;
+    assert_eq!(
+        logging
+            .state
+            .callback_dynamic_params
+            .get("turn_off_message_logging"),
+        Some(&Json::Bool(true))
+    );
+    let Json::Object(params) = logging
+        .state
+        .kwargs
+        .get("litellm_params")
+        .expect("the arguments keep the deployment parameters")
+    else {
+        panic!("litellm_params stays an object in the kwargs");
+    };
+    assert_eq!(
+        params.get("timeout"),
+        Some(&Json::Number(Number::from(30_u8)))
     );
 }
 
@@ -452,16 +474,7 @@ async fn executor_keeps_the_trusted_callback_vars() {
         )])),
     );
     let call = execute(map).await;
-    let calls = call
-        .calls
-        .lock()
-        .expect("the call log lock is not poisoned");
-    let logging = calls
-        .first()
-        .expect("the executor calls the SDK route once")
-        .logging
-        .lock()
-        .expect("the shared log lock is not poisoned");
+    let logging = recorded_logging(&call).lock().await;
     assert_eq!(
         logging
             .state
@@ -494,16 +507,7 @@ async fn executor_honors_the_configured_correlation() {
     GenericCallExecutor::call(&executor, generic_request(map))
         .await
         .expect("the executor answers");
-    let calls = call
-        .calls
-        .lock()
-        .expect("the call log lock is not poisoned");
-    let logging = calls
-        .first()
-        .expect("the executor calls the SDK route once")
-        .logging
-        .lock()
-        .expect("the shared log lock is not poisoned");
+    let logging = recorded_logging(&call).lock().await;
     assert_eq!(logging.correlation.trace_id, "trace-1");
     assert_eq!(logging.correlation.session_id, "session-1");
     assert_eq!(logging.state.litellm_session_id, "session-1");
@@ -518,16 +522,7 @@ async fn executor_copies_the_explicit_metadata() {
         text_object("user_id", "user-1"),
     );
     let call = execute(map).await;
-    let calls = call
-        .calls
-        .lock()
-        .expect("the call log lock is not poisoned");
-    let logging = calls
-        .first()
-        .expect("the executor calls the SDK route once")
-        .logging
-        .lock()
-        .expect("the shared log lock is not poisoned");
+    let logging = recorded_logging(&call).lock().await;
     let Json::Object(metadata) = logging
         .state
         .litellm_params
@@ -546,6 +541,19 @@ async fn executor_generates_a_call_id_when_none_is_given() {
     GenericCallExecutor::call(&executor, generic_request(minimal_map()))
         .await
         .expect("the executor answers");
+    let call_id = {
+        let logging = recorded_logging(&call).lock().await;
+        let state = &logging.state;
+        assert_eq!(state.litellm_call_id, "generated-0");
+        assert_eq!(state.litellm_trace_id, "generated-1");
+        assert_eq!(state.function_id, "");
+        assert_eq!(state.stream, Some(false));
+        assert_eq!(
+            state.kwargs.get("litellm_call_id"),
+            Some(&Json::Text(state.litellm_call_id.clone()))
+        );
+        state.litellm_call_id.clone()
+    };
     let calls = call
         .calls
         .lock()
@@ -553,22 +561,9 @@ async fn executor_generates_a_call_id_when_none_is_given() {
     let record = calls
         .first()
         .expect("the executor calls the SDK route once");
-    let logging = record
-        .logging
-        .lock()
-        .expect("the shared log lock is not poisoned");
-    let state = &logging.state;
-    assert_eq!(state.litellm_call_id, "generated-0");
-    assert_eq!(state.litellm_trace_id, "generated-1");
-    assert_eq!(state.function_id, "");
-    assert_eq!(state.stream, Some(false));
-    assert_eq!(
-        state.kwargs.get("litellm_call_id"),
-        Some(&Json::Text(state.litellm_call_id.clone()))
-    );
     assert_eq!(
         record.args.extra.get("litellm_call_id"),
-        Some(&JsonValue::String(state.litellm_call_id.clone()))
+        Some(&JsonValue::String(call_id))
     );
 }
 
@@ -580,17 +575,7 @@ async fn executor_holds_the_success_handler() {
     GenericCallExecutor::call(&executor, generic_request(minimal_map()))
         .await
         .expect("the executor answers");
-    let calls = call
-        .calls
-        .lock()
-        .expect("the call log lock is not poisoned");
-    let record = calls
-        .first()
-        .expect("the executor calls the SDK route once");
-    let logging = record
-        .logging
-        .lock()
-        .expect("the shared log lock is not poisoned");
+    let logging = recorded_logging(&call).lock().await;
     let held = logging
         .success
         .as_ref()

@@ -140,7 +140,6 @@ pub(crate) fn full_map() -> RequestMap {
     ])
 }
 
-// A map that carries only the required arguments
 pub(crate) fn minimal_map() -> RequestMap {
     request_map(vec![
         (METHOD, text("POST")),
@@ -282,6 +281,20 @@ impl RecordingCall {
             calls: StdMutex::new(Vec::new()),
         })
     }
+}
+
+// The shared log the fake route recorded, cloned out so the caller awaits its lock outside the call log's guard
+pub(crate) fn recorded_logging(call: &Arc<RecordingCall>) -> Arc<Mutex<PassthroughLog>> {
+    let calls = call
+        .calls
+        .lock()
+        .expect("the call log lock is not poisoned");
+    Arc::clone(
+        &calls
+            .first()
+            .expect("the executor calls the SDK route once")
+            .logging,
+    )
 }
 
 #[async_trait]
