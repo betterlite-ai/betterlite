@@ -954,6 +954,25 @@ async fn final_handoff_order() {
         text_list(slot_of(&result), "guardrails"),
         vec![String::from("g1")]
     );
+    let bare = run_core(
+        &fixture,
+        json(CHAT),
+        facts_with(&[], None, None),
+        r#"{"api_key":"sk-handoff","team_metadata":{"callback_settings":{"success_callback":["langfuse"]}}}"#,
+    );
+    assert_eq!(
+        bare.data.get("litellm_trusted_callback_vars"),
+        Some(&json("{}")),
+        "callback settings without vars still mark the trusted field"
+    );
+    assert_eq!(
+        text_list(&bare.data, "success_callback"),
+        vec![String::from("langfuse")]
+    );
+    assert_eq!(
+        text_list(&bare.data, "failure_callback"),
+        Vec::<String>::new()
+    );
     assert_eq!(result.event.service, "proxy_pre_call");
     assert_eq!(result.event.call_type, "add_litellm_data_to_request");
     assert_eq!(result.event.start_time, FIXED_TIME);

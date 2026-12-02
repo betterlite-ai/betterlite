@@ -134,9 +134,6 @@ fn apply_callback_settings(
                 .collect(),
         ),
     );
-    if callbacks.callback_vars.is_empty() {
-        return Ok(());
-    }
     let mut trusted = IndexMap::new();
     for (key, value) in &callbacks.callback_vars {
         data.insert(key.clone(), Json::Text(value.expose_secret().to_owned()));
