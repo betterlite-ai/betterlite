@@ -2,9 +2,11 @@ use std::num::FpCategory;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::files::records::{
-    FileKind, FileListing, FileObject, FilePage, FileStatus, FilesPurpose, ListKind,
+    FileKind, FileObject, FilePage, FileStatus, FilesPurpose, ListKind,
 };
 use serde::Serialize;
+
+use crate::api::file_provider_read::target::FileListing;
 
 mod tests;
 
@@ -37,7 +39,10 @@ pub enum ProviderSelection {
 // provider or header or query or body or fallback, where an empty string is falsy exactly as in Python
 #[must_use]
 pub fn select_provider(hints: ProviderHints<'_>, fallback: Option<&str>) -> ProviderSelection {
-    for text in [hints.path, hints.header, hints.query].into_iter().flatten() {
+    for text in [hints.path, hints.header, hints.query]
+        .into_iter()
+        .flatten()
+    {
         if !text.is_empty() {
             return ProviderSelection::Named(text.to_owned());
         }

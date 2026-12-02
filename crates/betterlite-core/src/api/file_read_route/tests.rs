@@ -2,9 +2,11 @@
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::files::records::{
-    FileKind, FileListing, FileObject, FilePage, FileStatus, FilesPurpose, ListKind,
+    FileKind, FileObject, FilePage, FileStatus, FilesPurpose, ListKind,
 };
 use serde_json::to_string;
+
+use crate::api::file_provider_read::target::FileListing;
 
 use super::{
     FileMetadata, FilePageBody, ListedResponse, ProviderHints, ProviderSelection, TargetSelection,
@@ -42,10 +44,7 @@ fn selects_path_then_header_then_query_then_body_then_fallback() {
         select_provider(all, Some("openai")),
         ProviderSelection::Named(String::from("path-provider"))
     );
-    let without_path = ProviderHints {
-        path: None,
-        ..all
-    };
+    let without_path = ProviderHints { path: None, ..all };
     assert_eq!(
         select_provider(without_path, Some("openai")),
         ProviderSelection::Named(String::from("header-provider"))
@@ -115,10 +114,7 @@ fn a_truthy_non_text_body_provider_is_not_a_name() {
 fn target_names_are_not_trimmed_and_need_exactly_one() {
     assert_eq!(select_target(None), TargetSelection::Missing);
     assert_eq!(select_target(Some("")), TargetSelection::Missing);
-    assert_eq!(
-        select_target(Some(" m ")),
-        TargetSelection::One(" m ")
-    );
+    assert_eq!(select_target(Some(" m ")), TargetSelection::One(" m "));
     assert_eq!(select_target(Some("a,b")), TargetSelection::Many);
     assert_eq!(select_target(Some("a,")), TargetSelection::Many);
     assert_eq!(select_target(Some(",")), TargetSelection::Many);
@@ -199,7 +195,11 @@ fn leaves_an_empty_returned_id_empty() {
 #[test]
 fn a_file_listing_serializes_as_a_page_or_a_file() {
     let page = ListedResponse::Page(FilePageBody::from(FileListing::Files(Vec::new())));
-    assert!(to_string(&page).unwrap().starts_with("{\"object\":\"list\""));
+    assert!(
+        to_string(&page)
+            .unwrap()
+            .starts_with("{\"object\":\"list\"")
+    );
     let single = ListedResponse::File(FileMetadata::from(&file("f")));
     assert!(to_string(&single).unwrap().starts_with("{\"id\":\"f\""));
 }
