@@ -83,20 +83,19 @@ pub trait MessagesCall: Send + Sync {
     async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass>;
 }
 
-// The handler's answer with the source attributes FallbackAwareAnthropicMessagesStream copies off its iterator.
+// The handler's answer with the source iterator FallbackAwareAnthropicMessagesStream reads through.
 pub struct MessagesCallAnswer {
     pub answer: MessagesEntryResult,
-    pub source: MessagesStreamSource,
+    pub source: Arc<dyn MessagesStreamSource>,
 }
 
-// The source iterator's hidden params and readers; B982's chunk-only stream trait cannot report them itself.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MessagesStreamSource {
-    pub hidden_params: HiddenParams,
-    pub has_buffered_provider_output: bool,
-    pub chunks: Option<Vec<Json>>,
-    pub messages: Option<Vec<Json>>,
-    pub model: Option<String>,
+// The source iterator's live readers; B982's chunk-only stream trait cannot report them itself, and a provider changes them as it advances.
+pub trait MessagesStreamSource: Send + Sync {
+    fn hidden_params(&self) -> HiddenParams;
+    fn has_buffered_provider_output(&self) -> bool;
+    fn chunks(&self) -> Option<Vec<Json>>;
+    fn messages(&self) -> Option<Vec<Json>>;
+    fn model(&self) -> Option<String>;
 }
 
 // B312's _ageneric_api_call_with_fallbacks_anthropic_messages_attempt: one attempt of the messages chain, wrapping a streaming answer for mid-stream fallback.

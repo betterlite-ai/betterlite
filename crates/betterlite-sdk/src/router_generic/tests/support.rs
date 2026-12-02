@@ -42,12 +42,12 @@ use crate::router_completion::types::{
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
 
-use super::ports::{
+use crate::router_generic::ports::{
     EndpointModels, FallbackControls, GenericAttempt, GenericDeployments, GenericFallbacks,
     GenericProviders, MessagesAttempt, MessagesCall, MessagesCallAnswer, MessagesEntry,
     MessagesEntryCall, MessagesStreamSource, RefusalChecks,
 };
-use super::{RouterGeneric, RouterGenericParts};
+use crate::router_generic::{RouterGeneric, RouterGenericParts};
 
 pub(super) const VIDEO: &str = "video_generation";
 pub(super) const GROUP: &str = "my-group";
@@ -523,10 +523,50 @@ impl RefusalChecks for FakeRefusal {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct LiveFacts {
+    pub(super) hidden_params: HiddenParams,
+    pub(super) has_buffered_provider_output: bool,
+    pub(super) chunks: Option<Vec<Json>>,
+    pub(super) messages: Option<Vec<Json>>,
+    pub(super) model: Option<String>,
+}
+
+// The provider's live readers; a test moves its facts while the stream advances.
+pub(super) struct FakeStreamSource {
+    pub(super) facts: Mutex<LiveFacts>,
+}
+
+impl MessagesStreamSource for FakeStreamSource {
+    fn hidden_params(&self) -> HiddenParams {
+        lock(&self.facts).hidden_params.clone()
+    }
+
+    fn has_buffered_provider_output(&self) -> bool {
+        lock(&self.facts).has_buffered_provider_output
+    }
+
+    fn chunks(&self) -> Option<Vec<Json>> {
+        lock(&self.facts).chunks.clone()
+    }
+
+    fn messages(&self) -> Option<Vec<Json>> {
+        lock(&self.facts).messages.clone()
+    }
+
+    fn model(&self) -> Option<String> {
+        lock(&self.facts).model.clone()
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum MessagesAnswer {
     Response(Json),
     Stream(Vec<Vec<u8>>),
+    LiveStream {
+        chunks: Vec<Vec<u8>>,
+        updates: Vec<LiveFacts>,
+    },
     StreamError(ErrorClass),
     StreamRaised(RaisedException),
     StreamFailure,
@@ -536,7 +576,7 @@ pub(super) enum MessagesAnswer {
 
 pub(super) struct FakeMessages {
     pub(super) answer: Mutex<MessagesAnswer>,
-    pub(super) source: Mutex<MessagesStreamSource>,
+    pub(super) source: Arc<FakeStreamSource>,
     pub(super) stream_error: Mutex<Option<MessagesExecuteError>>,
     pub(super) inputs: Mutex<Vec<MessagesNativeCallInput>>,
 }
@@ -549,42 +589,65 @@ impl MessagesCall for FakeMessages {
         let result = match answer {
             MessagesAnswer::Response(body) => MessagesEntryResult::Response(body),
             MessagesAnswer::Stream(chunks) => {
+                MessagesEntryResult::Stream(Box::new(EntryStream::plain(chunks)))
+            }
+            MessagesAnswer::LiveStream { chunks, updates } => {
                 let items = chunks.into_iter().map(Ok).collect();
-                MessagesEntryResult::Stream(Box::new(EntryStream { items }))
+                MessagesEntryResult::Stream(Box::new(EntryStream {
+                    items,
+                    source: Some(Arc::clone(&self.source)),
+                    updates: VecDeque::from(updates),
+                }))
             }
             MessagesAnswer::StreamError(class) => {
                 let items =
                     VecDeque::from([Err(MessagesExecuteError::Classified(Box::new(class)))]);
-                MessagesEntryResult::Stream(Box::new(EntryStream { items }))
+                MessagesEntryResult::Stream(Box::new(EntryStream::plain(items)))
             }
             MessagesAnswer::StreamRaised(raised) => {
                 let items = VecDeque::from([Err(MessagesExecuteError::Raised(Box::new(raised)))]);
-                MessagesEntryResult::Stream(Box::new(EntryStream { items }))
+                MessagesEntryResult::Stream(Box::new(EntryStream::plain(items)))
             }
             MessagesAnswer::StreamFailure => {
                 let error = lock(&self.stream_error)
                     .take()
                     .expect("the stream failure is set");
                 let items = VecDeque::from([Err(error)]);
-                MessagesEntryResult::Stream(Box::new(EntryStream { items }))
+                MessagesEntryResult::Stream(Box::new(EntryStream::plain(items)))
             }
             MessagesAnswer::None => MessagesEntryResult::None,
             MessagesAnswer::Error(class) => return Err(class),
         };
         Ok(MessagesCallAnswer {
             answer: result,
-            source: lock(&self.source).clone(),
+            source: Arc::clone(&self.source),
         })
     }
 }
 
 struct EntryStream {
     items: VecDeque<Result<Vec<u8>, MessagesExecuteError>>,
+    source: Option<Arc<FakeStreamSource>>,
+    updates: VecDeque<LiveFacts>,
+}
+
+impl EntryStream {
+    fn plain(chunks: Vec<Vec<u8>>) -> Self {
+        Self {
+            items: chunks.into_iter().map(Ok).collect(),
+            source: None,
+            updates: VecDeque::new(),
+        }
+    }
 }
 
 #[async_trait]
 impl MessagesExecuteStream for EntryStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
+        let update = self.updates.pop_front();
+        if let (Some(source), Some(facts)) = (self.source.as_ref(), update) {
+            *lock(&source.facts) = facts;
+        }
         match self.items.pop_front() {
             None => Ok(None),
             Some(Ok(chunk)) => Ok(Some(chunk)),
@@ -804,7 +867,9 @@ fn fakes() -> Fakes {
             answer: Mutex::new(MessagesAnswer::Response(json(
                 r#"{"id":"msg_1","type":"message"}"#,
             ))),
-            source: Mutex::new(MessagesStreamSource::default()),
+            source: Arc::new(FakeStreamSource {
+                facts: Mutex::new(LiveFacts::default()),
+            }),
             stream_error: Mutex::new(None),
             inputs: Mutex::new(Vec::new()),
         }),

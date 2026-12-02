@@ -17,11 +17,11 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use self::support::{
-    DEPLOYMENT_MODEL, ExecutorAnswer, FakeStream, GROUP, Harness, MessagesAnswer, VIDEO, counts,
-    deployment, harness, json, lock, object, request, text,
+    DEPLOYMENT_MODEL, ExecutorAnswer, FakeStream, GROUP, Harness, LiveFacts, MessagesAnswer, VIDEO,
+    counts, deployment, harness, json, lock, object, request, text,
 };
 use super::messages_stream::MessagesStream;
-use super::ports::{MessagesAttempt, MessagesStreamSource};
+use super::ports::MessagesAttempt;
 use super::session::resolved_session_model;
 use super::{
     ANTHROPIC_MESSAGES, BLOCKING_FUNCTION, CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT,
@@ -369,7 +369,7 @@ async fn generic_attempt_returns_a_selection_error_without_a_stamp() {
             .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
             .await,
     );
-    assert!(failure(error).failed_deployment_id.is_none());
+    assert!(failed(error).failed_deployment_id.is_none());
     assert!(lock(&h.fakes.stamps.stamped).is_empty());
     assert!(lock(&h.fakes.executor.calls).is_empty());
     assert_eq!(counts(&h.completion, GROUP).fail, 1);
@@ -555,7 +555,7 @@ async fn generic_passthrough_counts_an_executor_error_without_a_stamp() {
             .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
             .await,
     );
-    assert!(failure(error).failed_deployment_id.is_none());
+    assert!(failed(error).failed_deployment_id.is_none());
     assert_eq!(counts(&h.completion, GROUP).fail, 1);
     assert!(lock(&h.fakes.stamps.stamped).is_empty());
 }
@@ -787,7 +787,7 @@ async fn blocking_counts_the_group_and_stamps_nothing() {
             .generic_call_blocking(VIDEO, executor(&h), video_request())
             .await,
     );
-    assert!(failure(error).failed_deployment_id.is_none());
+    assert!(failed(error).failed_deployment_id.is_none());
     assert_eq!(counts(&h.completion, GROUP).fail, 1);
     assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 0);
     assert!(lock(&h.fakes.stamps.stamped).is_empty());

@@ -31,9 +31,16 @@ impl GenericCallExecutor for MessagesExecutor {
         Ok(match answer.answer {
             MessagesEntryResult::Response(body) => GenericOutcome::Json(body),
             MessagesEntryResult::Stream(stream) => {
+                let facts = answer.source;
+                let chunks = facts.chunks();
+                let messages = facts.messages();
+                let model = facts.model();
                 GenericOutcome::Stream(Box::new(MessagesSource {
                     stream: Some(stream),
-                    facts: answer.source,
+                    facts,
+                    chunks,
+                    messages,
+                    model,
                 }))
             }
             MessagesEntryResult::None => GenericOutcome::Json(Json::Null),
@@ -44,7 +51,18 @@ impl GenericCallExecutor for MessagesExecutor {
 // The provider stream B10154's contract exposes; the fallback-aware wrapper is B312's.
 struct MessagesSource {
     stream: Option<Box<dyn MessagesExecuteStream>>,
-    facts: MessagesStreamSource,
+    facts: Arc<dyn MessagesStreamSource>,
+    chunks: Option<Vec<Json>>,
+    messages: Option<Vec<Json>>,
+    model: Option<String>,
+}
+
+impl MessagesSource {
+    fn refresh_facts(&mut self) {
+        self.chunks = self.facts.chunks();
+        self.messages = self.facts.messages();
+        self.model = self.facts.model();
+    }
 }
 
 #[async_trait]
@@ -53,32 +71,34 @@ impl GenericStream for MessagesSource {
         let Some(stream) = self.stream.as_mut() else {
             return Ok(None);
         };
-        stream.next_chunk().await.map_err(stream_error)
+        let chunk = stream.next_chunk().await.map_err(stream_error)?;
+        self.refresh_facts();
+        Ok(chunk)
     }
 
     async fn close(&mut self) {
         self.stream = None;
     }
 
-    // FallbackAwareAnthropicMessagesStream copies these off the provider's iterator, not from the bytes this stream yields
+    // FallbackAwareAnthropicMessagesStream reads these off the live source iterator, not from the bytes this stream yields
     fn hidden_params(&self) -> HiddenParams {
-        self.facts.hidden_params.clone()
+        self.facts.hidden_params()
     }
 
     fn has_buffered_provider_output(&self) -> bool {
-        self.facts.has_buffered_provider_output
+        self.facts.has_buffered_provider_output()
     }
 
     fn chunks(&self) -> Option<&[Json]> {
-        self.facts.chunks.as_deref()
+        self.chunks.as_deref()
     }
 
     fn messages(&self) -> Option<&[Json]> {
-        self.facts.messages.as_deref()
+        self.messages.as_deref()
     }
 
     fn model(&self) -> Option<&str> {
-        self.facts.model.as_deref()
+        self.model.as_deref()
     }
 }
 

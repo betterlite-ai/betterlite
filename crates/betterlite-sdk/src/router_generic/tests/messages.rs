@@ -296,7 +296,7 @@ async fn generic_attempt_carries_the_messages_stream_source() {
         "additional_headers",
         Json::Object(object(&[("x-amzn-requestid", text("req-1"))])),
     )]);
-    *lock(&h.fakes.messages.source) = MessagesStreamSource {
+    *lock(&h.fakes.messages.source.facts) = LiveFacts {
         hidden_params: hidden.clone(),
         has_buffered_provider_output: true,
         chunks: Some(vec![json(r#"{"delta":"a"}"#)]),
@@ -319,6 +319,43 @@ async fn generic_attempt_carries_the_messages_stream_source() {
     let messages = vec![json(r#"{"role":"assistant"}"#)];
     assert_eq!(wrapped.messages(), Some(messages.as_slice()));
     assert_eq!(wrapped.model(), Some("bedrock-claude"));
+}
+
+#[tokio::test]
+async fn generic_attempt_reads_the_messages_stream_live() {
+    let h = harness();
+    *lock(&h.fakes.messages.answer) = MessagesAnswer::LiveStream {
+        chunks: vec![b"aa".to_vec(), b"bb".to_vec()],
+        updates: vec![LiveFacts {
+            hidden_params: object(&[("model_id", text("dep-deepseek"))]),
+            has_buffered_provider_output: true,
+            chunks: Some(vec![json(r#"{"delta":"a"}"#)]),
+            messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
+            model: Some(String::from("bedrock-claude")),
+        }],
+    };
+    let outcome = h
+        .router
+        .anthropic_messages(anthropic_request())
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(mut stream) = outcome else {
+        panic!("the messages answer is a stream");
+    };
+    assert!(!stream.has_buffered_provider_output());
+    assert_eq!(stream.chunks(), None);
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(b"aa".to_vec()));
+    assert!(stream.has_buffered_provider_output());
+    assert_eq!(
+        stream.hidden_params(),
+        object(&[("model_id", text("dep-deepseek"))])
+    );
+    let chunks = vec![json(r#"{"delta":"a"}"#)];
+    assert_eq!(stream.chunks(), Some(chunks.as_slice()));
+    let messages = vec![json(r#"{"role":"assistant"}"#)];
+    assert_eq!(stream.messages(), Some(messages.as_slice()));
+    assert_eq!(stream.model(), Some("bedrock-claude"));
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(b"bb".to_vec()));
 }
 
 #[tokio::test]
