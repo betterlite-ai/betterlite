@@ -118,7 +118,25 @@ impl BudgetServices {
         let end_user_limiter: Arc<dyn EndUserModelBudgetLimiter> = Arc::clone(&ports);
         let callback: Arc<dyn CallbackLogger> = ports;
         let settled = match settlement {
-            Some(parts) => engine_ports(spend_counter_cache, parts),
+            Some(settlement_parts) => {
+                let engine = Arc::new(SpendCounterEngine {
+                    writes: Arc::new(SpendCounterWrites {
+                        layers: spend_counter_cache,
+                        batch: settlement_parts.batch,
+                        reseed: settlement_parts.reseed,
+                        sources: settlement_parts.sources,
+                    }),
+                });
+                let spend = SpendCounters {
+                    reader: Arc::clone(&engine),
+                    writer: Arc::clone(&engine),
+                };
+                SettlementPorts {
+                    settlement: Arc::clone(&engine),
+                    releaser: Arc::clone(&engine),
+                    spend: Some(spend),
+                }
+            }
             None => no_settlement(reservations_enabled)?,
         };
         Ok(Self {
@@ -205,31 +223,4 @@ fn no_settlement(reservations_enabled: bool) -> Result<SettlementPorts, BudgetSe
         releaser: Arc::new(NoSettlement),
         spend: None,
     })
-}
-
-fn engine_ports<Memory, Rows>(
-    spend_counter_cache: Arc<DualCache<Memory>>,
-    parts: SettlementParts<Rows>,
-) -> SettlementPorts
-where
-    Memory: MemoryCacheOps + 'static,
-    Rows: SpendCounterRows + DbSpendCounterRows + 'static,
-{
-    let engine = Arc::new(SpendCounterEngine {
-        writes: Arc::new(SpendCounterWrites {
-            layers: spend_counter_cache,
-            batch: parts.batch,
-            reseed: parts.reseed,
-            sources: parts.sources,
-        }),
-    });
-    let spend = SpendCounters {
-        reader: Arc::clone(&engine),
-        writer: Arc::clone(&engine),
-    };
-    SettlementPorts {
-        settlement: Arc::clone(&engine),
-        releaser: Arc::clone(&engine),
-        spend: Some(spend),
-    }
 }
