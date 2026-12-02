@@ -525,7 +525,12 @@ async fn generic_attempt_maps_a_messages_none_answer_to_null() {
 fn messages_stream_copies_the_hidden_params() {
     let source = FakeStream {
         hidden: object(&[("model_id", text("primary-dep"))]),
-        ..FakeStream::default()
+        buffered: false,
+        chunks: None,
+        messages: None,
+        model: None,
+        items: VecDeque::new(),
+        closed: Arc::new(AtomicBool::new(false)),
     };
     let stream = MessagesStream::new(Box::new(source));
     assert_eq!(
@@ -539,12 +544,22 @@ fn messages_stream_copies_the_hidden_params() {
 fn messages_stream_keeps_the_copied_hidden_params_after_adoption() {
     let source = FakeStream {
         hidden: object(&[("model_id", text("primary-dep"))]),
-        ..FakeStream::default()
+        buffered: false,
+        chunks: None,
+        messages: None,
+        model: None,
+        items: VecDeque::new(),
+        closed: Arc::new(AtomicBool::new(false)),
     };
     let mut stream = MessagesStream::new(Box::new(source));
     let fallback = FakeStream {
         hidden: object(&[("model_id", text("fallback-dep"))]),
-        ..FakeStream::default()
+        buffered: false,
+        chunks: None,
+        messages: None,
+        model: None,
+        items: VecDeque::new(),
+        closed: Arc::new(AtomicBool::new(false)),
     };
     stream.source = Box::new(fallback);
     stream.fallback_headers_adopted = true;
@@ -558,11 +573,13 @@ fn messages_stream_keeps_the_copied_hidden_params_after_adoption() {
 #[test]
 fn messages_stream_reads_the_four_source_fields() {
     let source = FakeStream {
+        hidden: HiddenParams::default(),
         buffered: true,
         chunks: Some(vec![json(r#"{"delta":"a"}"#)]),
         messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
         model: Some(String::from("dep-deepseek")),
-        ..FakeStream::default()
+        items: VecDeque::new(),
+        closed: Arc::new(AtomicBool::new(false)),
     };
     let stream = MessagesStream::new(Box::new(source));
     assert!(stream.has_buffered_provider_output());

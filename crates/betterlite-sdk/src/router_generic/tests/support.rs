@@ -294,13 +294,9 @@ impl FakeRouting {
         Ok(self.deployment.clone())
     }
 
-    fn record_check(&self, deployment: &Deployment, request: &RequestMap, synchronous: bool) {
+    fn record_check(&self, deployment: &Deployment, request: &RequestMap) {
         black_box(request);
-        if synchronous {
-            lock(&self.sync_checks).push(deployment.model_name.clone());
-        } else {
-            lock(&self.checks).push(deployment.model_name.clone());
-        }
+        lock(&self.checks).push(deployment.model_name.clone());
     }
 }
 
@@ -331,7 +327,7 @@ impl Routing for FakeRouting {
         deployment: &Deployment,
         request: &RequestMap,
     ) -> Result<(), RouterError> {
-        self.record_check(deployment, request, false);
+        self.record_check(deployment, request);
         lock(&self.check_error).clone().map_or(Ok(()), Err)
     }
 
@@ -340,7 +336,8 @@ impl Routing for FakeRouting {
         deployment: &Deployment,
         request: &RequestMap,
     ) -> Result<(), RouterError> {
-        self.record_check(deployment, request, true);
+        black_box(request);
+        lock(&self.sync_checks).push(deployment.model_name.clone());
         Ok(())
     }
 
@@ -453,7 +450,8 @@ impl GenericFallbacks for FakeGenericFallbacks {
         metadata_key: &str,
     ) -> Result<(), RouterError> {
         black_box(request);
-        self.record_update(model, metadata_key);
+        let update = (model.to_owned(), metadata_key.to_owned());
+        lock(&self.updates).push(update);
         Ok(())
     }
 
@@ -468,12 +466,6 @@ impl GenericFallbacks for FakeGenericFallbacks {
             return Err(error);
         }
         attempt.call(run.request).await
-    }
-}
-
-impl FakeGenericFallbacks {
-    fn record_update(&self, model: &str, metadata_key: &str) {
-        lock(&self.updates).push((model.to_owned(), metadata_key.to_owned()));
     }
 }
 

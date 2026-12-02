@@ -2,8 +2,9 @@
 
 mod support;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterlite_core::api::messages_native_call::records::{
     CallSettings, IS_ASYNC_KEY, MessagesNativeCallInput,
