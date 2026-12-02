@@ -863,6 +863,28 @@ fn allowed_openai_params_survive_the_member_map() {
     );
 }
 
+// A provider name the member's map does not know reaches it at the top level, as the OpenAI client merges extra_body.
+#[test]
+fn provider_fields_land_at_the_top_level() {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:1234/v1", Some("sk-lm"), Some(&runtime));
+    let request = ChatRequest::parse(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"top_k":5}"#,
+    )
+    .expect("the chat request");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up-model"),
+        request,
+        control: ControlOptions::default(),
+    }));
+    let prepared = Provider::SelfHosted(SelfHosted::LmStudio)
+        .prepare(&operation, &built, &catalog())
+        .expect("the prepared call");
+    let body = body_of(&prepared);
+    assert_eq!(body.get("top_k"), Some(&Json::Number(Number::from(5_u32))));
+    assert!(!body.contains_key("extra_body"), "{body:?}");
+}
+
 // The request's own drop controls reach get_optional_params_embeddings, so a name they drop never fails the call.
 #[rstest]
 #[case::drop_params(br#"{"model":"emb","input":"hello","dimensions":2,"drop_params":true}"#)]
