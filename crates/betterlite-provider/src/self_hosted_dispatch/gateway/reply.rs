@@ -6,6 +6,7 @@ use betterlite_openai::chat::response::{
 use betterlite_openai::compatible_wire::{NEW_ID, ReplyOptions, system_clock};
 use betterlite_openai::local_servers::oobabooga::error::ReplyError;
 use betterlite_openai::local_servers::oobabooga::reply as oobabooga_reply;
+use indexmap::IndexMap;
 
 use crate::openai_dispatch::OpenAi;
 use crate::operation::{ChatCompletion, OperationError, OperationResult, success};
@@ -123,6 +124,7 @@ fn oobabooga_completion(
         },
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
     .for_client(client_model(prepared))
 }
