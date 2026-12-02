@@ -1,0 +1,283 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_content_stream::target::{
+    ContentLogging as _, FileContentDispatch as _, StreamIdentity,
+};
+use betterlite_core::api::file_stream_logging::logging::FileStreamLogger as _;
+use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
+use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::files::FilesApi;
+use chrono::Utc;
+use indexmap::IndexMap;
+use uuid::Uuid;
+
+use super::super::dispatch::{ContentDispatch, SilentLogging, deadline};
+use super::super::flow::support::{NoProviders, pre_call_envelope};
+use super::super::key::ContentKey;
+use super::super::open::{environment_variables, integer, kwargs, text, text_map};
+use super::super::ports::{BufferedReply, OpenFailure, OpenedContent};
+use super::support;
+use crate::pre_call::failure::PreCallFailure;
+use crate::pre_call::key::PreCallKey as _;
+use crate::routes::tests::state_for;
+
+fn dispatch() -> ContentDispatch {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("")
+    .unwrap();
+    let state = state_for(&config);
+    ContentDispatch {
+        openai: FilesApi {
+            transport: state.shared.client.clone(),
+            boundaries: Uuid::new_v4,
+        },
+        client: state.shared.client.clone(),
+        environment: BTreeMap::new(),
+        endpoints: state.config.sections.azure_endpoints.clone(),
+    }
+}
+
+fn reply_with_empty_body() -> Result<OpenedContent, OpenFailure> {
+    Ok(OpenedContent::Buffered(BufferedReply {
+        status: 200,
+        headers: IndexMap::new(),
+        body: Vec::new(),
+    }))
+}
+
+#[test]
+fn only_providers_with_a_files_config_reach_the_generic_target() {
+    let dispatch = dispatch();
+    assert!(dispatch.files_config(ProviderId::Gemini).is_some());
+    assert!(dispatch.files_config(ProviderId::Openai).is_none());
+}
+
+#[test]
+fn deadlines_read_seconds_and_the_first_structured_phase() {
+    assert_eq!(
+        deadline(FineTuningTimeout::Seconds(2.5_f64)),
+        Some(Duration::from_secs_f64(2.5_f64))
+    );
+    assert_eq!(deadline(FineTuningTimeout::Seconds(f64::NAN)), None);
+    let read = StructuredTimeout {
+        connect: None,
+        read: Some(3.0_f64),
+        write: None,
+        pool: None,
+    };
+    assert_eq!(
+        deadline(FineTuningTimeout::Structured(read)),
+        Some(Duration::from_secs(3))
+    );
+    let connect = StructuredTimeout {
+        connect: Some(1.5_f64),
+        read: None,
+        write: None,
+        pool: None,
+    };
+    assert_eq!(
+        deadline(FineTuningTimeout::Structured(connect)),
+        Some(Duration::from_secs_f64(1.5_f64))
+    );
+    let none = StructuredTimeout {
+        connect: None,
+        read: None,
+        write: None,
+        pool: None,
+    };
+    assert_eq!(
+        deadline(FineTuningTimeout::Structured(none)),
+        Some(Duration::from_secs(600))
+    );
+}
+
+#[test]
+fn the_silent_logger_records_nothing() {
+    let logging = SilentLogging;
+    logging.record_identity(&StreamIdentity {
+        model: "m",
+        custom_llm_provider: "openai",
+        api_base: None,
+    });
+    let logger = Arc::new(SilentLogging).stream_logger();
+    assert!(logger.start_time().is_none());
+    assert!(logger.details_api_base().is_none());
+    let start = Utc::now().fixed_offset();
+    let end = Utc::now().fixed_offset();
+    assert!(logger.build_payload(&Json::Null, start, end).is_none());
+}
+
+#[test]
+fn kwargs_carry_the_fields_the_sdk_accepts() {
+    let data = support::object(
+        r#"{"api_key":"sk-up","api_base":"https://up.test/v1","api_version":"2024-01-01","organization":"org","max_retries":2,"litellm_call_id":"call-1","id":"file-id","timeout":30,"request_timeout":10}"#,
+    );
+    let kwargs = kwargs(&data);
+    assert!(kwargs.api_key.is_some());
+    assert_eq!(kwargs.api_base.as_deref(), Some("https://up.test/v1"));
+    assert_eq!(kwargs.api_version.as_deref(), Some("2024-01-01"));
+    assert_eq!(kwargs.organization.as_deref(), Some("org"));
+    assert_eq!(kwargs.max_retries, Some(2_i64));
+    assert_eq!(kwargs.litellm_call_id.as_deref(), Some("call-1"));
+    assert_eq!(kwargs.id.as_deref(), Some("file-id"));
+    assert!(kwargs.timeout.is_none());
+    assert!(kwargs.request_timeout.is_none());
+}
+
+#[test]
+fn integers_read_only_json_numbers() {
+    let data = support::object(
+        r#"{"number":2,"fraction":1.5,"text":"2","null":null,"flag":true,"list":[1],"object":{}}"#,
+    );
+    assert_eq!(integer(&data, "number"), Some(2_i64));
+    assert_eq!(integer(&data, "fraction"), None);
+    assert_eq!(integer(&data, "text"), None);
+    assert_eq!(integer(&data, "null"), None);
+    assert_eq!(integer(&data, "flag"), None);
+    assert_eq!(integer(&data, "list"), None);
+    assert_eq!(integer(&data, "object"), None);
+    assert_eq!(integer(&data, "missing"), None);
+}
+
+#[test]
+fn texts_read_only_json_strings() {
+    let data = support::object(
+        r#"{"name":"value","number":1,"null":null,"flag":true,"list":[],"object":{}}"#,
+    );
+    assert_eq!(text(&data, "name"), Some("value"));
+    assert_eq!(text(&data, "number"), None);
+    assert_eq!(text(&data, "null"), None);
+    assert_eq!(text(&data, "flag"), None);
+    assert_eq!(text(&data, "list"), None);
+    assert_eq!(text(&data, "object"), None);
+    assert_eq!(text(&data, "missing"), None);
+}
+
+#[test]
+fn text_maps_keep_only_string_entries() {
+    let data = support::object(r#"{"headers":{"a":"b","n":1},"flat":"text","missing":null}"#);
+    let headers = text_map(&data, "headers").unwrap();
+    assert_eq!(headers.len(), 1);
+    assert_eq!(headers.get("a").map(String::as_str), Some("b"));
+    assert_eq!(headers.get("n"), None);
+    assert_eq!(text_map(&data, "flat"), None);
+    assert_eq!(text_map(&data, "missing"), None);
+}
+
+#[test]
+fn environment_variables_expose_secrets_and_keep_unset_names() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("environment_variables:\n  UP: sk-up\n  DOWN: null\n")
+    .unwrap();
+    let variables = environment_variables(&state_for(&config));
+    assert_eq!(variables.len(), 2);
+    assert_eq!(variables.get("UP").map(String::as_str), Some("sk-up"));
+    assert_eq!(variables.get("DOWN").map(String::as_str), Some(""));
+}
+
+#[test]
+fn the_content_key_reads_no_key_fields() {
+    let key = ContentKey;
+    assert!(key.team_id().is_none());
+    assert!(key.key_aliases().is_none());
+    assert!(key.key_router_settings().is_none());
+}
+
+#[test]
+fn no_providers_expand_no_models() {
+    assert!(NoProviders.valid_models(None, None).is_none());
+}
+
+#[test]
+fn an_http_pre_call_failure_renders_its_detail() {
+    let text_detail = pre_call_envelope(&PreCallFailure::Http {
+        status: 502,
+        detail: JsonValue::String(String::from("boom")),
+    });
+    assert_eq!(text_detail.status, 502);
+    assert_eq!(text_detail.message, "boom");
+    let other_detail = pre_call_envelope(&PreCallFailure::Http {
+        status: 503,
+        detail: JsonValue::from(5_u64),
+    });
+    assert_eq!(other_detail.status, 503);
+    assert_eq!(other_detail.message, "5");
+}
+
+#[tokio::test]
+async fn the_pre_call_data_starts_from_the_path_file_id() {
+    let fixture = support::basic();
+    fixture.opener.replies(vec![reply_with_empty_body()]);
+    let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
+    assert_eq!(support::read(response).await.0, StatusCode::OK);
+    let calls = support::locked(fixture.opener.calls()).clone();
+    assert_eq!(
+        calls[0].data.get("file_id"),
+        Some(&Json::Text(String::from("file-1")))
+    );
+}
+
+#[tokio::test]
+async fn a_query_model_hint_routes_the_call() {
+    let fixture = support::fixture(
+        azure_catalog(),
+        support::Grants::default(),
+        false,
+        None,
+        Vec::new(),
+    );
+    fixture.opener.replies(vec![reply_with_empty_body()]);
+    let response = support::send(
+        &fixture,
+        support::get("/v1/files/file-7/content?model=azure-model"),
+    )
+    .await;
+    assert_eq!(support::read(response).await.0, StatusCode::OK);
+    let calls = support::locked(fixture.opener.calls()).clone();
+    assert_eq!(calls[0].file_id, "file-7");
+    assert_eq!(calls[0].provider, "azure");
+    assert_eq!(fixture.grants.asked(), ["azure-model"]);
+}
+
+#[tokio::test]
+async fn a_header_model_hint_routes_the_call() {
+    let fixture = support::fixture(
+        azure_catalog(),
+        support::Grants::default(),
+        false,
+        None,
+        Vec::new(),
+    );
+    fixture.opener.replies(vec![reply_with_empty_body()]);
+    let request = support::request(
+        "GET",
+        "/v1/files/file-6/content",
+        Some("{}"),
+        &[("x-litellm-model", "azure-model")],
+        None,
+    );
+    let response = support::send(&fixture, request).await;
+    assert_eq!(support::read(response).await.0, StatusCode::OK);
+    let calls = support::locked(fixture.opener.calls()).clone();
+    assert_eq!(calls[0].file_id, "file-6");
+    assert_eq!(calls[0].provider, "azure");
+    assert_eq!(fixture.grants.asked(), ["azure-model"]);
+}
+
+fn azure_catalog() -> support::Catalog {
+    support::Catalog::with(&[(
+        "azure-model",
+        r#"{"model":"azure-model","custom_llm_provider":"azure","api_base":"https://az.test","api_key":"sk-az","api_version":"2024-01-01"}"#,
+    )])
+}

@@ -19,7 +19,7 @@ mod answer;
 mod intake;
 mod routing;
 mod stream;
-mod support;
+pub(super) mod support;
 
 // what the handler and the body decoder settled before the lifecycle runs
 pub(super) struct ContentRequest<'request> {

@@ -89,7 +89,7 @@ impl ProductionOpener {
 }
 
 // `environment_variables:` is the proxy's own env source; an unset reference keeps the name only.
-fn environment_variables(state: &ServerState) -> BTreeMap<String, String> {
+pub(super) fn environment_variables(state: &ServerState) -> BTreeMap<String, String> {
     state
         .config
         .environment_variables
@@ -163,7 +163,7 @@ fn opened(data: &JsonObject, answer: ContentAnswer) -> Result<OpenedContent, Ope
     }
 }
 
-fn kwargs(data: &JsonObject) -> ContentKwargs {
+pub(super) fn kwargs(data: &JsonObject) -> ContentKwargs {
     ContentKwargs {
         api_key: text(data, "api_key").map(|key| SecretString::from(key.to_owned())),
         api_base: text(data, "api_base").map(str::to_owned),
@@ -223,14 +223,14 @@ fn dispatch_failure(error: DispatchError) -> OpenFailure {
     }
 }
 
-fn text<'object>(object: &'object JsonObject, field: &str) -> Option<&'object str> {
+pub(super) fn text<'object>(object: &'object JsonObject, field: &str) -> Option<&'object str> {
     match object.get(field)? {
         Json::Text(text) => Some(text),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
 
-fn integer(object: &JsonObject, field: &str) -> Option<i64> {
+pub(super) fn integer(object: &JsonObject, field: &str) -> Option<i64> {
     match object.get(field)? {
         Json::Number(number) => number.as_i64(),
         Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
@@ -238,7 +238,7 @@ fn integer(object: &JsonObject, field: &str) -> Option<i64> {
 }
 
 // afile_content(**data) forwards extra_headers and extra_body as the SDK's own arguments
-fn text_map(object: &JsonObject, field: &str) -> Option<BTreeMap<String, String>> {
+pub(super) fn text_map(object: &JsonObject, field: &str) -> Option<BTreeMap<String, String>> {
     let Json::Object(entries) = object.get(field)? else {
         return None;
     };

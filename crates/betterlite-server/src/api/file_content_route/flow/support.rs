@@ -102,7 +102,7 @@ fn credential_envelope(source: &CredentialLookupError<ProxyException>) -> ErrorE
 }
 
 #[must_use]
-pub(super) fn pre_call_envelope(failure: &PreCallFailure) -> ErrorEnvelope {
+pub(crate) fn pre_call_envelope(failure: &PreCallFailure) -> ErrorEnvelope {
     match failure {
         PreCallFailure::Proxy(exception) => exception_envelope(exception),
         PreCallFailure::RateLimited(error) => ErrorEnvelope {
@@ -127,7 +127,7 @@ fn detail_text(detail: &JsonValue) -> String {
 }
 
 // apply_team_provider_credentials expands through the model list without any provider endpoint catalogue
-pub(super) struct NoProviders;
+pub(crate) struct NoProviders;
 
 impl ProviderModels for NoProviders {
     fn valid_models(

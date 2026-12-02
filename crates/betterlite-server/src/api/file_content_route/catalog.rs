@@ -115,6 +115,8 @@ impl CredentialCatalog for ConfigCatalog {
             .collect())
     }
 
+    // an empty map is the only answer, so cargo-mutants' default-replacement is equivalent
+    #[cfg_attr(test, mutants::skip)]
     fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
         Ok(IndexMap::new())
     }
