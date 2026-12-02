@@ -8,14 +8,14 @@ use betterlite_config::sections::team_limits::{DefaultTeamParams, Settings};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::team_limits::defaults::{
+use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_management::team_limits::defaults::{
     Caller, TeamParamField, default_team_param, is_available_team, should_auto_add_team_creator,
 };
-use betterlite_server::team_limits::durations::ZoneDurations;
-use betterlite_server::team_limits::guard::budget_update_authority;
-use betterlite_server::team_limits::model_cap::model_budget_authority;
-use betterlite_server::team_request_contracts::update::UpdateTeamRequest;
-use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_management::team_limits::durations::ZoneDurations;
+use betterlite_server_management::team_limits::guard::budget_update_authority;
+use betterlite_server_management::team_limits::model_cap::model_budget_authority;
+use betterlite_server_management::team_request_contracts::update::UpdateTeamRequest;
 use chrono::DateTime;
 use jiff::tz::TimeZoneDatabase;
 use serde::Deserialize;

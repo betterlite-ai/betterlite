@@ -1,7 +1,7 @@
 use betterlite_auth::user_roles::UserRole;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::proxy_request_contracts::user::{NewUserRequest, NewUserTeams};
 use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_management::proxy_request_contracts::user::{NewUserRequest, NewUserTeams};
 use serde::Serialize;
 use serde_json::Value;
 

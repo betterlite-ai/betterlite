@@ -5,10 +5,10 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::ui_session_token::Settings as UiSessionSettings;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::ui_session_token::UiSessionTokenError;
+use betterlite_server_management::ui_session_token::UiSessionTokenError;
 // ast-grep-ignore: no-long-names - LiteLLM's name for the check
-use betterlite_server::ui_session_token::disabled_non_admin_personal_key_creation;
-use betterlite_server::ui_session_token::encode_ui_session_jwt;
+use betterlite_server_management::ui_session_token::disabled_non_admin_personal_key_creation;
+use betterlite_server_management::ui_session_token::encode_ui_session_jwt;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};

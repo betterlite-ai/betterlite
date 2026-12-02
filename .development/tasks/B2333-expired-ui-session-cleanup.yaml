@@ -54,9 +54,9 @@ description: >-
   removing docstrings, plus its imported constants.
 scope:
   paths:
-    - crates/betterlite-server/src/ui_session_cleanup.rs
-    - crates/betterlite-server/src/ui_session_cleanup/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/ui_session_cleanup.rs
+    - crates/betterlite-server-management/src/ui_session_cleanup/**
+    - crates/betterlite-server-management/Cargo.toml
     - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/ui-session-cleanup-*
     - tools/oracle/src/helpers/server/ui_session_cleanup.rs
@@ -87,13 +87,13 @@ checks:
   commands:
     - id: behavior-tests
       why: Cleanup branch, diagnostic or count behavior is absent.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^ui_session_cleanup::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^ui_session_cleanup::tests::/) - test(/replays_the_/)'
     - id: config-tests
       why: The batch-size setting has not been loaded and consumed by production.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::ui_session_cleanup::tests::/) - test(/replays_the_/)'
     - id: postgres-tests
       why: The real archive/delete failure effects are unproved.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/ui_session_cleanup::tests::postgres_cleanup_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/ui_session_cleanup::tests::postgres_cleanup_effects$/)'
     - id: helper-python
       why: The pinned worker adapter is missing or incorrectly typed.
       run: test -f tools/oracle/helpers/ui_session_cleanup.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json

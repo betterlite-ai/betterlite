@@ -9,7 +9,6 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use betterlite_server::jobs::ptu::attribution::PtuAttribution;
 use betterlite_server::model_effective_fields::error::Refusal;
 use betterlite_server::model_ptu_pricing::DeploymentBlobs;
 use betterlite_server::model_ptu_pricing::catalog::{cost_map_entry, loaded_catalog_entry};
@@ -22,6 +21,7 @@ use betterlite_server::model_ptu_pricing::testing::CostMap;
 use betterlite_server::model_ptu_pricing::zeroed::{
     check_ptu_unpriced, ptu_priced_deployment, ptu_zeroed_pricing, write_ptu_pricing,
 };
+use betterlite_server_management::jobs::ptu::attribution::PtuAttribution;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};

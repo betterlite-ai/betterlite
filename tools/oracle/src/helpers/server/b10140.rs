@@ -1,7 +1,7 @@
 use betterlite_db::team_rows::member::Member;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::team_membership_effects::audit::members_audit_value;
+use betterlite_server_management::team_membership_effects::audit::members_audit_value;
 use serde::Deserialize;
 use serde_json::Value;
 

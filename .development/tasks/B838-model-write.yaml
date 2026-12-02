@@ -68,14 +68,14 @@ description: >-
   B1100 registers routes/model_write.rs as a stub, so fill only crates/betterlite-server/src/routes/model_write.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/model_write.rs
-    - crates/betterlite-server/src/model_write/**
+    - crates/betterlite-server-management/src/model_write.rs
+    - crates/betterlite-server-management/src/model_write/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/model_write.rs
     - crates/betterlite-server/src/routes/model_write/**
     - tools/oracle/cases/management/model-write/**
-    - crates/betterlite-server/src/model_write/fixtures.rs
-    - crates/betterlite-server/src/model_write/fixtures/**
+    - crates/betterlite-server-management/src/model_write/fixtures.rs
+    - crates/betterlite-server-management/src/model_write/fixtures/**
     - tools/oracle/helpers/b838.py
     - tools/oracle/helpers/b838/**
     - tools/oracle/src/helpers/server/b838.rs
@@ -115,12 +115,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_write::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_write::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/model_write::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/model_write::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/model_write::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/model_write::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/management/model-write/post--model-delete-success.yaml
   - tools/oracle/cases/management/model-write/post--model-delete-invalid-target.yaml

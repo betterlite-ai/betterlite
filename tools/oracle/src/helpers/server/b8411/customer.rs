@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
 
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::proxy_request_contracts::customer::{
+use betterlite_server_base::key_fields::values::Amount;
+use betterlite_server_management::proxy_request_contracts::customer::{
     AllowedModelRegion, NewCustomerRequest,
 };
-use betterlite_server_base::key_fields::values::Amount;
 use serde::Serialize;
 use serde_json::Value;
 

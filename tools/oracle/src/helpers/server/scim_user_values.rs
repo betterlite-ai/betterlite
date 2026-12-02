@@ -2,11 +2,11 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_config::scim_role_settings::{ScimUserRole, Settings};
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::scim_projections::directory::Metadata;
-use betterlite_server::scim_records::user::User;
-use betterlite_server::scim_role_settings::data::extract_scim_user_data;
-use betterlite_server::scim_role_settings::metadata::build_scim_metadata;
-use betterlite_server::scim_role_settings::roles::{
+use betterlite_server_management::scim_projections::directory::Metadata;
+use betterlite_server_management::scim_records::user::User;
+use betterlite_server_management::scim_role_settings::data::extract_scim_user_data;
+use betterlite_server_management::scim_role_settings::metadata::build_scim_metadata;
+use betterlite_server_management::scim_role_settings::roles::{
     default_scim_user_role, resolve_scim_user_role,
 };
 use serde::{Deserialize, Serialize};

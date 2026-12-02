@@ -67,15 +67,15 @@ description: >-
   Booted case from B9691: ui/model-forms/classifier-default-and-assembled-prompt replays the classifier prompt editor requests, GET /auto_router/classifier/default_prompt with context_window_size, tier_labels and classification_rubric and the POST to the same path, with the request shapes from B9691's task file.
 scope:
   paths:
-    - crates/betterlite-server/src/model_prompt_preview.rs
-    - crates/betterlite-server/src/model_prompt_preview/**
+    - crates/betterlite-server-management/src/model_prompt_preview.rs
+    - crates/betterlite-server-management/src/model_prompt_preview/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/model_prompt_preview.rs
     - crates/betterlite-server/src/routes/model_prompt_preview/**
     - tools/oracle/cases/management/model-prompt-preview/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/model_prompt_preview.rs
-    - crates/betterlite-server/fuzz/corpus/model_prompt_preview/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/model_prompt_preview.rs
+    - crates/betterlite-server-management/fuzz/corpus/model_prompt_preview/**
     - tools/oracle/helpers/b840.py
     - tools/oracle/helpers/b840/**
     - tools/oracle/src/helpers/server/b840.rs
@@ -121,14 +121,14 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_prompt_preview::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_prompt_preview::tests::/)
         - test(/replays_the_/)'
     - id: parser-corpus
       why: The named production decoder target, added corpus or replay is missing or fails.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/model_prompt_preview.rs && grep -q "model_prompt_preview"
-        crates/betterlite-server/fuzz/Cargo.toml && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE"
-        -- crates/betterlite-server/fuzz/corpus/model_prompt_preview)" && cargo nextest run --locked -p
-        betterlite-server --no-tests=fail -E 'test(replays_the_model_prompt_preview_corpus)'
+      run: test -f crates/betterlite-server-management/fuzz/fuzz_targets/model_prompt_preview.rs && grep -q "model_prompt_preview"
+        crates/betterlite-server-management/fuzz/Cargo.toml && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE"
+        -- crates/betterlite-server-management/fuzz/corpus/model_prompt_preview)" && cargo nextest run --locked -p
+        betterlite-server-management --no-tests=fail -E 'test(replays_the_model_prompt_preview_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/model-prompt-preview/post--auto-router-classifier-default-prompt-success.yaml
   - tools/oracle/cases/management/model-prompt-preview/post--auto-router-classifier-default-prompt-invalid-target.yaml

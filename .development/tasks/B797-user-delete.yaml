@@ -82,8 +82,8 @@ description: >-
   B1100 registers routes/user_delete.rs as a stub, so fill only crates/betterlite-server/src/routes/user_delete.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/user_delete.rs
-    - crates/betterlite-server/src/user_delete/**
+    - crates/betterlite-server-management/src/user_delete.rs
+    - crates/betterlite-server-management/src/user_delete/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/user_delete.rs
     - crates/betterlite-server/src/routes/user_delete/**
@@ -159,7 +159,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_delete::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_delete::tests::/)
         - test(/replays_the_/)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.

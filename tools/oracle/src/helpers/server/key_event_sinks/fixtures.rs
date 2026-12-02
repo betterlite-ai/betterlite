@@ -14,8 +14,8 @@ use betterlite_secret_managers::secret_contracts::options::{
 use betterlite_secret_managers::secret_contracts::{
     BaseSecretManager, RotationError, SecretFuture,
 };
-use betterlite_server::key_event_sinks::ports::{KeyCreatedMailer, TeamDirectory};
-use betterlite_server::key_event_sinks::team_params::TeamSecretSettings;
+use betterlite_server_management::key_event_sinks::ports::{KeyCreatedMailer, TeamDirectory};
+use betterlite_server_management::key_event_sinks::team_params::TeamSecretSettings;
 use rust_decimal::prelude::ToPrimitive;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
@@ -210,7 +210,7 @@ impl<S: Subscriber> Layer<S> for Levels {
         let metadata = event.metadata();
         if !metadata
             .target()
-            .starts_with("betterlite_server::key_event_sinks")
+            .starts_with("betterlite_server_management::key_event_sinks")
         {
             return;
         }

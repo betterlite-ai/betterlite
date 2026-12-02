@@ -31,9 +31,9 @@ description: >-
   integration tests and 80 config/exports lines within 550; no new outside-byte parser is needed.
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/sso.rs
-    - crates/betterlite-server/src/sso/**
+    - crates/betterlite-server-management/Cargo.toml
+    - crates/betterlite-server-management/src/sso.rs
+    - crates/betterlite-server-management/src/sso/**
     - crates/betterlite-config/src/sso.rs
     - crates/betterlite-config/src/sso/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/sso-services-*
@@ -67,7 +67,7 @@ checks:
   commands:
     - id: sso-composition-tests
       why: SSO composition duplicates a route, omits a service or shares login state incorrectly.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^sso::/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^sso::/)'
     - id: sso-snapshot-config
       why: The actual config loader's SSO snapshot does not reach the assembled services.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sso::tests::loads_sso_service_snapshot/)'

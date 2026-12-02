@@ -62,8 +62,8 @@ description: >-
   B1100 registers routes/customer_update.rs as a stub, so fill only crates/betterlite-server/src/routes/customer_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/customer_update.rs
-    - crates/betterlite-server/src/customer_update/**
+    - crates/betterlite-server-management/src/customer_update.rs
+    - crates/betterlite-server-management/src/customer_update/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/customer_update.rs
     - crates/betterlite-server/src/routes/customer_update/**
@@ -98,10 +98,10 @@ checks:
   commands:
     - id: behavior-tests
       why: Require customer patch behavior, not merely a route registration.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_update::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_update::tests::/) - test(/replays_the_/)'
     - id: postgres-tests
       why: Verify persisted rows and effects when a later operation fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_update::tests::postgres_patch_rows$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_update::tests::postgres_patch_failures$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_update::tests::postgres_patch_rows$/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_update::tests::postgres_patch_failures$/)'
 oracle_cases:
   - tools/oracle/cases/management/customer-update/update-fields.yaml
   - tools/oracle/cases/management/customer-update/end-user-update-alias.yaml

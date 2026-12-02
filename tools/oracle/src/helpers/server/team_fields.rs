@@ -7,10 +7,10 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::team_fields::schema::parse_team_metadata_schema;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::team_fields::rows::{
+use betterlite_server_management::team_fields::rows::{
     CallerRole, GeneralSettingsMap, LogValue, TeamEditAccess, caller_edit_access, sanitize_for_log,
 };
-use betterlite_server::team_fields::validation::{
+use betterlite_server_management::team_fields::validation::{
     TeamMetadataValidator, TeamMetadataValidatorRegistry,
 };
 use serde::Deserialize;

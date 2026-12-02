@@ -1,10 +1,12 @@
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::user_bulk_delete::error::UserBatchError;
-use betterlite_server::user_bulk_delete::fixtures::batch::{BatchFixture, fixture};
-use betterlite_server::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
-use betterlite_server::user_bulk_delete::service::ChangeContext;
-use betterlite_server::user_contracts::bulk_delete::{BulkDeleteUserRequest, UserDeleteResult};
+use betterlite_server_management::user_bulk_delete::error::UserBatchError;
+use betterlite_server_management::user_bulk_delete::fixtures::batch::{BatchFixture, fixture};
+use betterlite_server_management::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
+use betterlite_server_management::user_bulk_delete::service::ChangeContext;
+use betterlite_server_management::user_contracts::bulk_delete::{
+    BulkDeleteUserRequest, UserDeleteResult,
+};
 use serde::Deserialize;
 use tokio::runtime::Builder;
 

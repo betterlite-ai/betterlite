@@ -1,6 +1,6 @@
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::management_envelopes::ProblemDetail;
-use betterlite_server::team_problems::{forbidden, team_not_found};
+use betterlite_server_management::management_envelopes::ProblemDetail;
+use betterlite_server_management::team_problems::{forbidden, team_not_found};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]

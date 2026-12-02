@@ -1,11 +1,11 @@
 use std::sync::PoisonError;
 
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::team_model_cleanup::alias::delete_team_model_alias;
-use betterlite_server::team_model_cleanup::deployments::{
+use betterlite_server_management::team_model_cleanup::alias::delete_team_model_alias;
+use betterlite_server_management::team_model_cleanup::deployments::{
     team_deployments, team_public_model_names,
 };
-use betterlite_server::team_model_cleanup::remove::{
+use betterlite_server_management::team_model_cleanup::remove::{
     DeletedModel, RemovalContext, ServingNames, remove_unbacked_team_models,
 };
 use serde_json::{Value, json};

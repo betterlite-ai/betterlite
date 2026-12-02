@@ -117,17 +117,17 @@ description: >-
   B1100 registers routes/jwt_mapping_api.rs as a stub, so fill only crates/betterlite-server/src/routes/jwt_mapping_api.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/jwt_mapping_api.rs
-    - crates/betterlite-server/src/jwt_mapping_api/**
+    - crates/betterlite-server-management/src/jwt_mapping_api.rs
+    - crates/betterlite-server-management/src/jwt_mapping_api/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/jwt_mapping_api.rs
     - crates/betterlite-server/src/routes/jwt_mapping_api/**
     - tools/oracle/cases/management/jwt-mapping-api/**
-    - crates/betterlite-server/src/jwt_mapping_api/fixtures.rs
-    - crates/betterlite-server/src/jwt_mapping_api/fixtures/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/jwt_mapping_api.rs
-    - crates/betterlite-server/fuzz/corpus/jwt_mapping_api/**
+    - crates/betterlite-server-management/src/jwt_mapping_api/fixtures.rs
+    - crates/betterlite-server-management/src/jwt_mapping_api/fixtures/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/jwt_mapping_api.rs
+    - crates/betterlite-server-management/fuzz/corpus/jwt_mapping_api/**
     - tools/oracle/helpers/b767.py
     - tools/oracle/helpers/b767/**
     - tools/oracle/src/helpers/server/b767.rs
@@ -227,17 +227,17 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^jwt_mapping_api::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^jwt_mapping_api::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/jwt_mapping_api::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/jwt_mapping_api::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/jwt_mapping_api::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/jwt_mapping_api::tests::postgres_failure_effects$/)'
     - id: parser-corpus
       why: The named production decoder target, added corpus or replay is missing or fails.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/jwt_mapping_api.rs && grep -q "jwt_mapping_api"
-        crates/betterlite-server/fuzz/Cargo.toml && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE"
-        -- crates/betterlite-server/fuzz/corpus/jwt_mapping_api)" && cargo nextest run --locked -p betterlite-server
+      run: test -f crates/betterlite-server-management/fuzz/fuzz_targets/jwt_mapping_api.rs && grep -q "jwt_mapping_api"
+        crates/betterlite-server-management/fuzz/Cargo.toml && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE"
+        -- crates/betterlite-server-management/fuzz/corpus/jwt_mapping_api)" && cargo nextest run --locked -p betterlite-server-management
         --no-tests=fail -E 'test(replays_the_jwt_mapping_api_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/jwt-mapping-api/identifier-matrix.yaml

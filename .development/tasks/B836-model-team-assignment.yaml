@@ -113,8 +113,8 @@ description: >-
   deviation tests. Keep this component's outcomes in the corresponding compatible/native fixtures.
 scope:
   paths:
-    - crates/betterlite-server/src/model_team_assignment.rs
-    - crates/betterlite-server/src/model_team_assignment/**
+    - crates/betterlite-server-management/src/model_team_assignment.rs
+    - crates/betterlite-server-management/src/model_team_assignment/**
     - crates/betterlite-server/Cargo.toml
     - tools/oracle/src/helpers/server/model_team_assignment.rs
     - tools/oracle/src/helpers/server/model_team_assignment/**
@@ -123,8 +123,8 @@ scope:
     - tools/oracle/Cargo.toml
     - tools/oracle/cases/helpers/model-team-assignment/**
     - tools/oracle/fuzz/corpus/helper_case/model-team-assignment-*
-    - crates/betterlite-server/src/model_team_assignment/fixtures.rs
-    - crates/betterlite-server/src/model_team_assignment/fixtures/**
+    - crates/betterlite-server-management/src/model_team_assignment/fixtures.rs
+    - crates/betterlite-server-management/src/model_team_assignment/fixtures/**
     - crates/betterlite-db/src/model_secrets.rs
     - crates/betterlite-db/src/model_secrets/**
     - crates/betterlite-server/src/credentials/rotation.rs
@@ -180,7 +180,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_team_assignment::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_team_assignment::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -194,8 +194,8 @@ checks:
         && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/model_team_assignment::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/model_team_assignment::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/model_team_assignment::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/model_team_assignment::tests::postgres_failure_effects$/)'
     - id: model-secrets-tests
       why: Record preparation cannot seal with the configured key, or the widened key broke B1700's preparation or rotation.
       run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^model_secrets::tests::prepared_model_seals_with_the_configured_key$/)'

@@ -27,8 +27,8 @@ description: >-
   lines budget 350 implementation, 210 tests, 90 adapters and 100 config/wiring, cap 800.
 scope:
   paths:
-    - crates/betterlite-server/src/sso_user_sync.rs
-    - crates/betterlite-server/src/sso_user_sync/**
+    - crates/betterlite-server-management/src/sso_user_sync.rs
+    - crates/betterlite-server-management/src/sso_user_sync/**
     - crates/betterlite-config/src/sso_user_sync.rs
     - crates/betterlite-config/src/sso_user_sync/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/sso-user-sync-*
@@ -59,7 +59,7 @@ checks:
   commands:
     - id: user-sync-tests
       why: SSO updates can overwrite an established alias, lose role authority or mishandle a partial DB failure.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^sso_user_sync::/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^sso_user_sync::/)'
     - id: user-sync-config
       why: Internal-user defaults or the explicit proxy-admin identity are not consumed from configuration.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sso_user_sync::tests::loads_user_defaults/)'
