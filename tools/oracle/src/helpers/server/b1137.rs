@@ -171,15 +171,17 @@ fn intake_settings(call: &Call) -> IntakeSettings {
         overwrite_user_with_key_hash: IntakeFlag(
             call.litellm_settings
                 .get(OVERWRITE_KEY)
-                .is_some_and(is_true),
+                .is_some_and(|flag| matches!(flag, Json::Bool(true))),
         ),
         turn_off_message_logging: IntakeFlag(
-            call.litellm_settings.get(TURN_OFF_KEY).is_some_and(is_true),
+            call.litellm_settings
+                .get(TURN_OFF_KEY)
+                .is_some_and(|flag| matches!(flag, Json::Bool(true))),
         ),
         use_x_forwarded_for: IntakeFlag(
             general
                 .and_then(|settings| settings.get(X_FORWARDED_KEY))
-                .is_some_and(is_true),
+                .is_some_and(|flag| matches!(flag, Json::Bool(true))),
         ),
         general_settings_supplied: IntakeFlag(supplied),
         drop_params_configured: IntakeFlag(call.litellm_settings.contains_key(DROP_PARAMS_KEY)),
@@ -204,10 +206,6 @@ fn truthy(value: &Json) -> bool {
         Json::List(items) => !items.is_empty(),
         Json::Object(map) => !map.is_empty(),
     }
-}
-
-fn is_true(value: &Json) -> bool {
-    matches!(value, Json::Bool(true))
 }
 
 fn text(value: &Json) -> Option<String> {

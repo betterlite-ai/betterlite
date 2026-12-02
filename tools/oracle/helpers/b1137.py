@@ -1,13 +1,13 @@
 import asyncio
 import json
-from datetime import datetime, timezone
-from typing import Final, TypedDict
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Final, TypedDict, cast
 from urllib.parse import urlsplit
 
 import litellm
-from litellm.proxy import proxy_server
+from litellm.proxy import litellm_pre_call_utils, proxy_server
 from litellm.proxy._types import UserAPIKeyAuth
-from litellm.proxy.litellm_pre_call_utils import add_litellm_data_to_request
 from pydantic import JsonValue, TypeAdapter
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
@@ -55,6 +55,8 @@ class UnavailableQueryRequest(Request):
 JSON: Final = TypeAdapter(JsonValue)
 METADATA: Final = TypeAdapter(dict[str, JsonValue])
 AUTH: Final[TypeAdapter[UserAPIKeyAuth]] = TypeAdapter(UserAPIKeyAuth)
+# the callable's unannotated return types the awaited record as Any until this cast
+INTAKE: Final = cast(Callable[[dict[str, JsonValue], Request, UserAPIKeyAuth, proxy_server.ProxyConfig, dict[str, JsonValue] | None, str | None], Awaitable[dict[str, JsonValue]]], litellm_pre_call_utils.add_litellm_data_to_request)  # noqa: E501  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1993-L2000
 
 
 # LiteLLM reads the module attribute after the general_settings value, so both dicts set it
@@ -78,7 +80,7 @@ def scope_for(spec: RequestSpec) -> Scope:
     hostname = parts.hostname if parts.hostname is not None else "proxy.local"
     port = parts.port if parts.port is not None else 80
     client = (spec["client_host"], 0) if spec["client_host"] is not None else None
-    received_at = datetime.fromtimestamp(spec["received_at"], timezone.utc)
+    received_at = datetime.fromtimestamp(spec["received_at"], UTC)
     return {
         "type": "http",
         "scheme": parts.scheme,
@@ -117,7 +119,7 @@ async def run_call(call: Call) -> JsonValue:
     # the chat route selects the metadata slot, and the callable mutates this same object
     slot: dict[str, JsonValue] = METADATA.validate_python(data.get("metadata"))
     data["metadata"] = slot
-    returned: dict[str, JsonValue] = await add_litellm_data_to_request(
+    returned: dict[str, JsonValue] = await INTAKE(
         data,
         request,
         auth,
@@ -130,8 +132,7 @@ async def run_call(call: Call) -> JsonValue:
     slot["litellm_received_at"] = spec["received_at"]
     # the callable leaves tuples where JSON has arrays
     encoded: str = json.dumps(returned)
-    decoded: JsonValue = json.loads(encoded)
-    return JSON.validate_python(decoded)
+    return JSON.validate_json(encoded)
 
 
 async def run_calls(input_value: Input) -> Answer:
@@ -140,4 +141,5 @@ async def run_calls(input_value: Input) -> Answer:
 
 
 def run(input_value: Input) -> JsonValue:
-    return JSON.validate_python(asyncio.run(run_calls(input_value)))
+    answer: Answer = asyncio.run(run_calls(input_value))
+    return JSON.validate_python(answer)
