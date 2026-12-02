@@ -82,69 +82,6 @@ fn seeded_cache(id: &str) -> Arc<MemoryCache> {
     cache
 }
 
-fn seeded_polling_router(
-    server: &Arc<ServerState>,
-    cache: &Arc<MemoryCache>,
-) -> (Router, Arc<FakeProcessor>) {
-    polling_router(server, memory_store(Arc::clone(cache)))
-}
-
-async fn seeded_polling_answer(
-    server: &Arc<ServerState>,
-    caller: &AuthContext,
-    id: &str,
-    method: Method,
-    suffix: &str,
-) -> (Answer, Arc<MemoryCache>, Arc<FakeProcessor>) {
-    let cache = seeded_cache(id);
-    let (router, fake) = seeded_polling_router(server, &cache);
-    let answer = poll_request(&router, method, id, suffix, caller).await;
-    (answer, cache, fake)
-}
-
-#[derive(Clone, Copy)]
-enum SeededPollCase {
-    Get,
-    Delete,
-}
-
-async fn assert_seeded_poll_case(
-    server: &Arc<ServerState>,
-    caller: &AuthContext,
-    case: SeededPollCase,
-) {
-    let (id, method) = match case {
-        SeededPollCase::Get => ("litellm_poll_get", Method::GET),
-        SeededPollCase::Delete => ("litellm_poll_mutate", Method::DELETE),
-    };
-    let (answer, cache, fake) = seeded_polling_answer(server, caller, id, method, "").await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert!(fake.calls().is_empty());
-    match case {
-        SeededPollCase::Get => {
-            assert_eq!(
-                answer.json(),
-                parse_json(
-                    r#"{"id":"litellm_poll_get","object":"response","status":"in_progress","output":[]}"#
-                )
-            );
-            assert_eq!(op_kinds(&cache), vec![String::from("read")]);
-            assert!(cache.stored(id).is_some());
-        }
-        SeededPollCase::Delete => {
-            assert_eq!(
-                answer.json(),
-                parse_json(r#"{"id":"litellm_poll_mutate","object":"response","deleted":true}"#)
-            );
-            assert_eq!(
-                op_kinds(&cache),
-                vec![String::from("read"), String::from("delete")]
-            );
-            assert!(cache.stored(id).is_none());
-        }
-    }
-}
-
 async fn send_poll_path(
     router: &Router,
     method: Method,
@@ -174,6 +111,8 @@ enum PollExpectation {
 
 #[derive(Clone, Copy)]
 enum PollCacheCase {
+    Get,
+    Delete,
     Aliases,
     DeniedOwner,
     OwnerSuccess,
@@ -216,14 +155,43 @@ async fn assert_poll_cases(
 
 async fn polling_cache_cases(server: &Arc<ServerState>, caller: &AuthContext, case: PollCacheCase) {
     let (id, cache) = match case {
+        PollCacheCase::Get => ("litellm_poll_get", seeded_cache("litellm_poll_get")),
+        PollCacheCase::Delete => ("litellm_poll_mutate", seeded_cache("litellm_poll_mutate")),
         PollCacheCase::Aliases => ("litellm_poll_alias", seeded_cache("litellm_poll_alias")),
         PollCacheCase::DeniedOwner | PollCacheCase::OwnerSuccess => {
             ("litellm_poll_owned", seeded_cache("litellm_poll_owned"))
         }
         PollCacheCase::Missing => ("litellm_poll_absent", Arc::new(MemoryCache::default())),
     };
-    let (router, _fake) = router_for_poll_cache(server, &cache);
+    let (router, fake) = router_for_poll_cache(server, &cache);
     match case {
+        PollCacheCase::Get => {
+            let answer = poll_request(&router, Method::GET, id, "", caller).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            assert!(fake.calls().is_empty());
+            assert_eq!(
+                answer.json(),
+                parse_json(
+                    r#"{"id":"litellm_poll_get","object":"response","status":"in_progress","output":[]}"#
+                )
+            );
+            assert_eq!(op_kinds(&cache), vec![String::from("read")]);
+            assert!(cache.stored(id).is_some());
+        }
+        PollCacheCase::Delete => {
+            let answer = poll_request(&router, Method::DELETE, id, "", caller).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            assert!(fake.calls().is_empty());
+            assert_eq!(
+                answer.json(),
+                parse_json(r#"{"id":"litellm_poll_mutate","object":"response","deleted":true}"#)
+            );
+            assert_eq!(
+                op_kinds(&cache),
+                vec![String::from("read"), String::from("delete")]
+            );
+            assert!(cache.stored(id).is_none());
+        }
         PollCacheCase::Aliases => {
             assert_poll_cases(
                 &router,
@@ -418,7 +386,7 @@ pub(super) async fn polling_http_cases(suite: PollingSuite) {
     let caller = polling_caller();
     match suite {
         PollingSuite::Get => {
-            assert_seeded_poll_case(&server, &caller, SeededPollCase::Get).await;
+            polling_cache_cases(&server, &caller, PollCacheCase::Get).await;
             polling_cache_cases(&server, &caller, PollCacheCase::Aliases).await;
             let (missing_router, _fake) =
                 polling_router(&server, memory_store(Arc::new(MemoryCache::default())));
@@ -441,7 +409,7 @@ pub(super) async fn polling_http_cases(suite: PollingSuite) {
             .await;
         }
         PollingSuite::Mutations => {
-            assert_seeded_poll_case(&server, &caller, SeededPollCase::Delete).await;
+            polling_cache_cases(&server, &caller, PollCacheCase::Delete).await;
             assert_cancel_reread(
                 &server,
                 &caller,
