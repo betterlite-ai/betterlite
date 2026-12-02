@@ -87,8 +87,9 @@ async fn client_requested_model_marker_wins_over_rewritten_body() {
         true,
     );
     request.extensions_mut().insert(Markers {
+        normalized: false,
+        resolved: false,
         client_model: Some("client-alias".to_owned()),
-        ..Markers::default()
     });
     let answer = send(&harness.router(), request).await;
     assert_eq!(answer.status, StatusCode::OK);

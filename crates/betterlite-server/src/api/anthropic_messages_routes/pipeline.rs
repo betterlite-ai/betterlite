@@ -90,7 +90,8 @@ impl MessagesPipeline {
         body: JsonMap,
         client_model: Option<String>,
     ) -> ProducedResponse {
-        let output = match self.run_pre_call(&parts, &key, body).await {
+        let (parts, key, output) = Arc::clone(&self).run_pre_call(parts, key, body).await;
+        let output = match output {
             Ok(output) => output,
             Err(failure) => return self.fail(&key, failure, &parts).await,
         };
@@ -119,32 +120,34 @@ impl MessagesPipeline {
         }
     }
 
-    async fn run_pre_call<'call>(
-        &'call self,
-        parts: &'call Parts,
-        key: &'call MessagesKey,
+    async fn run_pre_call(
+        self: Arc<Self>,
+        parts: Parts,
+        key: MessagesKey,
         data: JsonMap,
-    ) -> Result<PreCallOutput, MessagesFailure> {
+    ) -> (Parts, MessagesKey, Result<PreCallOutput, MessagesFailure>) {
         let input = PreCallInput {
             data,
-            request: parts,
-            key,
+            request: &parts,
+            key: &key,
             route_type: RouteType::AnthropicMessages,
             version: Some(self.settings.version.as_str()),
             model: None,
             skip_guardrails: false,
         };
-        self.pre_call
+        let output = self
+            .pre_call
             .pre_call(input)
             .await
-            .map_err(MessagesFailure::from_pre_call)
+            .map_err(MessagesFailure::from_pre_call);
+        (parts, key, output)
     }
 
     // LiteLLM's gather(next(during), next(route_request)): the first failure cancels the other
-    async fn run_call(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
+    async fn run_call<'call>(
+        &'call self,
+        key: &'call MessagesKey,
+        data: &'call JsonMap,
     ) -> Result<MessagesOutcome, MessagesFailure> {
         let mut during = Box::pin(self.hooks.during_call_hook(DuringCall {
             key,

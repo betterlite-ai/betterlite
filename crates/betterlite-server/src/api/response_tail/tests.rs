@@ -131,7 +131,7 @@ fn header_cost_adds_the_guardrail_cost(
     #[case] want: Option<f64>,
 ) {
     let computed_cost = header_cost(&object(hidden), &object(data));
-    match (cost(&computed_cost), want) {
+    match (cost(computed_cost), want) {
         (None, None) => {}
         (Some(got), Some(want)) => assert!((got - want).abs() < f64::EPSILON),
         (got, want) => panic!("expected {want:?}, got {got:?}"),
