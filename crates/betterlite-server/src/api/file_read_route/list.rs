@@ -47,7 +47,7 @@ where
     };
     match list(&mut flow, provider_path, &query).await {
         Ok(response) => response,
-        Err(failure) => flow::refuse(&mut flow, failure).await,
+        Err(failure) => flow::failure::refuse(&mut flow, failure).await,
     }
 }
 
@@ -125,7 +125,7 @@ where
                 )
                 .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
                 flow.data = request::untyped(&data);
-                flow::read(
+                flow::dispatch::read(
                     flow,
                     Operation::List,
                     String::new(),
@@ -148,7 +148,7 @@ where
         )));
     };
     flow.hidden = reply.hidden;
-    let mut body = flow::listed_response(&reply.answer);
+    let mut body = flow::dispatch::listed_response(&reply.answer);
     let replaced = flow
         .state
         .hooks
@@ -166,12 +166,16 @@ async fn credential_read<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     query: &Query,
     credentials: &JsonObject,
-) -> Result<Option<FileReply>, Failure> {
-    let provider = flow::credentials_provider(credentials).map_err(Failure::Refused)?;
+) -> Result<Option<FileReply>, Failure>
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
+    let provider = flow::provider::credentials_provider(credentials).map_err(Failure::Refused)?;
     let mut data = request::typed(&flow.data);
     let trusted = prepare_data_with_credentials(&mut data, credentials, None, true);
     flow.data = request::untyped(&data);
-    flow::read(
+    flow::dispatch::read(
         flow,
         Operation::List,
         String::new(),

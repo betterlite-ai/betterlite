@@ -50,7 +50,7 @@ where
     };
     match retrieve(&mut flow, &file_id, provider_path, &query).await {
         Ok(response) => response,
-        Err(failure) => flow::refuse(&mut flow, failure).await,
+        Err(failure) => flow::failure::refuse(&mut flow, failure).await,
     }
 }
 
@@ -89,7 +89,8 @@ where
 
     if routing.use_model_routing && routing.credentials.is_some() {
         let credentials = routing.credentials.unwrap_or_default();
-        let provider = flow::credentials_provider(&credentials).map_err(Failure::Refused)?;
+        let provider =
+            flow::provider::credentials_provider(&credentials).map_err(Failure::Refused)?;
         let mut data = request::typed(&flow.data);
         let trusted = prepare_data_with_credentials(
             &mut data,
@@ -103,9 +104,10 @@ where
             .get("file_id")
             .and_then(JsonValue::as_str)
             .map_or_else(|| file_id.to_owned(), str::to_owned);
-        let answer = flow::read(flow, Operation::Retrieve, called, None, &provider, trusted)
-            .await
-            .map_err(Failure::Refused)?;
+        let answer =
+            flow::dispatch::read(flow, Operation::Retrieve, called, None, &provider, trusted)
+                .await
+                .map_err(Failure::Refused)?;
         let model = routing.model.clone().unwrap_or_default();
         flow::routed_debug(
             Operation::Retrieve,
@@ -138,7 +140,7 @@ where
     )
     .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
     flow.data = request::untyped(&data);
-    let answer = flow::read(
+    let answer = flow::dispatch::read(
         flow,
         Operation::Retrieve,
         file_id.to_owned(),
@@ -165,6 +167,6 @@ async fn finish<Catalog, Grants>(
         restore_file_id(file.as_mut(), requested, original);
     }
     flow.hidden = reply.hidden;
-    let body = flow::listed_response(&reply.answer);
+    let body = flow::dispatch::listed_response(&reply.answer);
     flow.finish(&body)
 }

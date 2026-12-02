@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::mem;
 
-use super::ports::{FileReadFailure, FileReadState, ReadKey};
+use super::errors;
+use super::ports::{FileReadFailure, FileReadState, Operation, ReadKey};
 use super::request::Query;
 use crate::api::fine_tuning_reply;
+use crate::api::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::auth::body_buffering::{BufferError, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -15,15 +18,17 @@ use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_read_route::{ProviderHints, ProviderSelection, select_provider};
 use betterlite_core::api::file_upload_options::error::ResourceKind;
 use betterlite_core::api::file_upload_options::managed::validate_managed_id;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
+use serde::Serialize;
 
-mod helpers;
-
-pub(super) use helpers::{
-    credentials_provider, fail, listed_response, read, refuse, refused_pre_call, routed_debug,
-};
+pub(super) mod dispatch;
+pub(super) mod failure;
+pub(super) mod provider;
 
 const CALL_ID: &str = "litellm_call_id";
 
@@ -55,12 +60,12 @@ pub(super) struct Flow<'flow, Catalog, Grants> {
     pub(super) body: Body,
 }
 
-impl<Catalog, Grants> Flow<'_, Catalog, Grants>
-where
-    Catalog: Send + Sync,
-    Grants: Send + Sync,
-{
-    pub(super) async fn pre_call(&mut self, route_type: RouteType) -> Result<(), Failure> {
+impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
+    pub(super) async fn pre_call(&mut self, route_type: RouteType) -> Result<(), Failure>
+    where
+        Catalog: Send + Sync,
+        Grants: Send + Sync,
+    {
         let input = PreCallInput {
             data: mem::take(&mut self.data),
             request: self.parts,
@@ -77,47 +82,9 @@ where
             }
             Err(error) => {
                 self.data = error.data;
-                Err(Failure::Refused(refused_pre_call(error.failure)))
+                Err(Failure::Refused(failure::refused_pre_call(error.failure)))
             }
         }
-    }
-
-    pub(super) async fn validate_managed(&mut self, file_id: &str) -> Result<(), Failure> {
-        validate_managed_id(
-            self.state.require_managed_files,
-            Some(file_id),
-            ResourceKind::File,
-            self.state.managed_files.as_deref(),
-            self.principal,
-        )
-        .await
-        .map_err(|error| Failure::Refused(errors::managed(&error)))
-    }
-
-    pub(super) async fn absorb(&mut self) -> Result<(), Failure> {
-        let limit = self.state.limits.max_json_bytes;
-        let bytes =
-            read_body(mem::take(&mut self.body), limit)
-                .await
-                .map_err(|error| match error {
-                    BufferError::TooLarge { observed } => {
-                        Failure::Response(Box::new(body_too_large_response(observed, limit)))
-                    }
-                    BufferError::Unreadable(_reason) => {
-                        Failure::Response(Box::new(unreadable_body_response()))
-                    }
-                })?;
-        let parsed = request_json(
-            self.parts,
-            &bytes,
-            &self.state.request_body,
-            &self.state.limits,
-        )
-        .map_err(Failure::Response)?;
-        if let RequestJson::Object(object) = parsed {
-            self.body_data = object;
-        }
-        Ok(())
     }
 
     pub(super) fn provider(
@@ -151,6 +118,52 @@ where
         }
     }
 
+    pub(super) async fn validate_managed(&mut self, file_id: &str) -> Result<(), Failure>
+    where
+        Catalog: Send + Sync,
+        Grants: Send + Sync,
+    {
+        validate_managed_id(
+            self.state.require_managed_files,
+            Some(file_id),
+            ResourceKind::File,
+            self.state.managed_files.as_deref(),
+            self.principal,
+        )
+        .await
+        .map_err(|error| Failure::Refused(errors::managed(&error)))
+    }
+
+    pub(super) async fn absorb(&mut self) -> Result<(), Failure>
+    where
+        Catalog: Send + Sync,
+        Grants: Send + Sync,
+    {
+        let limit = self.state.limits.max_json_bytes;
+        let bytes =
+            read_body(mem::take(&mut self.body), limit)
+                .await
+                .map_err(|error| match error {
+                    BufferError::TooLarge { observed } => {
+                        Failure::Response(Box::new(body_too_large_response(observed, limit)))
+                    }
+                    BufferError::Unreadable(_reason) => {
+                        Failure::Response(Box::new(unreadable_body_response()))
+                    }
+                })?;
+        let parsed = request_json(
+            self.parts,
+            &bytes,
+            &self.state.request_body,
+            &self.state.limits,
+        )
+        .map_err(Failure::Response)?;
+        if let RequestJson::Object(object) = parsed {
+            self.body_data = object;
+        }
+        Ok(())
+    }
+
     pub(super) fn finish<Payload>(&self, body: &Payload) -> Result<Response, Failure>
     where
         Payload: Serialize,
@@ -176,5 +189,21 @@ where
             .unwrap_or_default();
         self.state.hooks.success_status(call_id);
         Ok(response)
+    }
+}
+
+pub(super) fn routed_debug(operation: Operation, model: &str, original_file_id: Option<&str>) {
+    match operation {
+        Operation::Retrieve => match original_file_id.filter(|original| !original.is_empty()) {
+            Some(original) => {
+                tracing::debug!(
+                    "Retrieved file using model: {}, original_id: {}",
+                    model,
+                    original
+                );
+            }
+            None => tracing::debug!("Retrieved file using model: {}", model),
+        },
+        Operation::List => tracing::debug!("Listed files using model: {}", model),
     }
 }
