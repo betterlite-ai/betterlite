@@ -45,15 +45,14 @@ pub async fn resolve_headers(
     headers: &HeaderMap,
     refresh: Option<&dyn HeaderRefresh>,
 ) -> HeaderMap {
-    let fallback = headers.clone();
     let Some(rebuild) = refresh else {
-        return fallback;
+        return headers.clone();
     };
     match rebuild.refresh().await {
         Ok(updated) => updated,
         Err(error) => {
             tracing::error!("Error refreshing streaming response headers: {error}");
-            fallback
+            headers.clone()
         }
     }
 }
