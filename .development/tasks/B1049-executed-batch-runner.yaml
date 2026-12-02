@@ -221,5 +221,5 @@ pitfalls:
   f''Invalid batch input file: {parsed.describe()}'') and its nested guards.'
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2450
   max_new_expects: 1
