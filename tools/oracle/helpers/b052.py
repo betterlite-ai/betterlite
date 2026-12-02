@@ -1,11 +1,18 @@
 import asyncio
-import json
 import sys
 from collections.abc import Mapping
 from contextlib import redirect_stdout
-from typing import Final, cast
+from typing import cast
 
 from fastapi import HTTPException
+from pydantic import JsonValue
+from starlette.datastructures import Headers, URL
+from starlette.exceptions import WebSocketException
+from starlette.requests import Request
+from starlette.types import Message, Receive, Scope, Send
+from starlette.websockets import WebSocket
+from typing_extensions import NotRequired, TypedDict
+
 import litellm
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.proxy import proxy_server
@@ -14,16 +21,6 @@ from litellm.proxy.auth import user_api_key_auth
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.middleware.prometheus_auth_middleware import PrometheusAuthMiddleware
 from litellm.proxy.utils import PrismaClient
-from pydantic import JsonValue, TypeAdapter
-from starlette.datastructures import Headers, URL
-from starlette.exceptions import WebSocketException
-from starlette.requests import Request
-from starlette.types import Message, Receive, Scope, Send
-from starlette.websockets import WebSocket
-from typing_extensions import NotRequired, TypedDict
-
-JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
-
 
 class Scenario(TypedDict):
     mode: str
@@ -46,6 +43,10 @@ class Observed(TypedDict):
     outcome: str
     status: NotRequired[int]
     close: NotRequired[int]
+
+
+class Output(TypedDict):
+    scenarios: list[Observed]
 
 
 class GeneralSettings(TypedDict):
@@ -165,9 +166,8 @@ async def observe(scenario: Scenario) -> Observed:
     return await http(scenario)
 
 
-def run(input_value: Input) -> JsonValue:
+def run(input_value: Input) -> Output:
     # LiteLLM writes debug records to stdout, which carries the helper's answer
     with redirect_stdout(sys.stderr):
         answers = [asyncio.run(observe(scenario)) for scenario in input_value["scenarios"]]
-    encoded = json.dumps({"scenarios": answers})
-    return JSON.validate_json(encoded)
+    return {"scenarios": answers}
