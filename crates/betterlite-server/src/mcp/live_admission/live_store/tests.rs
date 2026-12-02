@@ -7,6 +7,7 @@ use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::ErrorType;
 use betterlite_db::postgres_store::diagnostics::DriverError;
+use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use std::future::pending;
 use std::io::Error as IoError;
@@ -88,13 +89,11 @@ async fn cancelled_lookup_is_not_an_outage() {
 
 #[tokio::test]
 async fn native_connection_failure_is_an_outage() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let refused = RefusedPort::bind().unwrap();
     let mut config = tokio_postgres::Config::new();
     config
         .host("127.0.0.1")
-        .port(address.port())
+        .port(refused.address.port())
         .user("test")
         .connect_timeout(Duration::from_secs(1));
     let Err(driver) = config.connect(tokio_postgres::NoTls).await else {

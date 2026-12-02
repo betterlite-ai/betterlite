@@ -141,14 +141,6 @@ fn pre_db_entry(
     limits: &ApiLimits,
 ) -> Result<(), GateFailure<GateRejection>> {
     let body = read_body(request, settings, limits)?;
-    pre_db_checks(slot, request, &body)
-}
-
-fn pre_db_checks(
-    slot: &PolicySlot,
-    request: &AdmissionRequest,
-    body: &JsonObject,
-) -> Result<(), GateFailure<GateRejection>> {
     let read_header = |name| {
         request
             .headers
@@ -156,8 +148,8 @@ fn pre_db_checks(
             .and_then(|value| value.to_str().ok())
     };
     let safety = RequestBodySafety {
-        body,
-        model: request_model(body),
+        body: &body,
+        model: request_model(&body),
         allow_client_side_credentials: slot.body_safety.settings.allow_client_side_credentials,
         allowed_hosts: &slot.body_safety.settings.allowed_hosts,
         grants: slot,

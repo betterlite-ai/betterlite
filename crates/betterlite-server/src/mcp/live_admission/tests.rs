@@ -60,6 +60,29 @@ pub(super) struct Gates {
     pub fail_common: bool,
     pub calls: Mutex<Vec<&'static str>>,
 }
+enum GateStep {
+    Route,
+    Common,
+}
+type GateResult = Result<(), GateFailure<Error>>;
+impl Gates {
+    fn check(&self, key: &UserAPIKeyAuth, step: GateStep) -> GateResult {
+        assert!(format!("{key:?}").contains("budget_reservation: None"));
+        let (name, failure) = match step {
+            GateStep::Route => (
+                "route",
+                self.fail_route.then_some(GateFailure::Unclassified),
+            ),
+            GateStep::Common => (
+                "common",
+                self.fail_common
+                    .then(|| GateFailure::Rejected(Error::other("common"))),
+            ),
+        };
+        self.calls.lock().unwrap().push(name);
+        failure.map_or(Ok(()), Err)
+    }
+}
 impl AdmissionGates for Gates {
     type Rejection = Error;
     async fn pre_db_read_checks(
@@ -68,31 +91,11 @@ impl AdmissionGates for Gates {
     ) -> Result<(), GateFailure<Error>> {
         Ok(())
     }
-    fn route_allowed(
-        &self,
-        key: &UserAPIKeyAuth,
-        _request: &AdmissionRequest,
-    ) -> Result<(), GateFailure<Error>> {
-        assert!(format!("{key:?}").contains("budget_reservation: None"));
-        self.calls.lock().unwrap().push("route");
-        if self.fail_route {
-            Err(GateFailure::Unclassified)
-        } else {
-            Ok(())
-        }
+    fn route_allowed(&self, key: &UserAPIKeyAuth, _request: &AdmissionRequest) -> GateResult {
+        self.check(key, GateStep::Route)
     }
-    async fn common_checks(
-        &self,
-        key: &UserAPIKeyAuth,
-        _request: &AdmissionRequest,
-    ) -> Result<(), GateFailure<Error>> {
-        assert!(format!("{key:?}").contains("budget_reservation: None"));
-        self.calls.lock().unwrap().push("common");
-        if self.fail_common {
-            Err(GateFailure::Rejected(Error::other("common")))
-        } else {
-            Ok(())
-        }
+    async fn common_checks(&self, key: &UserAPIKeyAuth, _request: &AdmissionRequest) -> GateResult {
+        self.check(key, GateStep::Common)
     }
 }
 pub(super) fn key(fields: &str) -> UserAPIKeyAuth {

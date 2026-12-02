@@ -87,10 +87,6 @@ pub fn map_key_failure(error: KeyLookupError) -> KeyReadFailure<KeyLookupError> 
     ) {
         return KeyReadFailure::Other(error);
     }
-    map_classified(error)
-}
-
-fn map_classified(error: KeyLookupError) -> KeyReadFailure<KeyLookupError> {
     let classified = error.failure();
     match classified {
         AuthFailure::Http { .. }

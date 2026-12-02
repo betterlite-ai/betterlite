@@ -3,7 +3,11 @@ from typing import Literal, Required, TypeAlias, TypedDict
 from fastapi import HTTPException
 from litellm.proxy._experimental.mcp_server.auth.user_api_key_auth_mcp import (
     MCPRequestHandler,
+)
+from litellm.proxy._experimental.mcp_server.auth.user_api_key_auth_mcp import (
     _explicit_credential_matches_envelope as matches_envelope,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L187
+)
+from litellm.proxy._experimental.mcp_server.auth.user_api_key_auth_mcp import (
     _is_litellm_auth_admission_error as admission_error,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L176
 )
 from litellm.proxy._experimental.mcp_server.outbound_credentials.envelope import (
@@ -105,4 +109,6 @@ def run(input_value: Input) -> bool | Headers:
             status = input_value.get("status")
             if status is not None:
                 return admission_error(HTTPException(status_code=status))
-            return admission_error(ProxyException("test", "auth_error", None, input_value.get("code")))
+            return admission_error(
+                ProxyException("test", "auth_error", None, input_value.get("code"))
+            )

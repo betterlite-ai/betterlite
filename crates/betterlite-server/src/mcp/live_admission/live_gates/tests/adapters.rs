@@ -87,6 +87,8 @@ impl EndUserIdResolution for Checks {
         Ok(None)
     }
 }
+type CacheWrite = Result<(), AuthCacheError>;
+
 #[async_trait]
 impl OrgCache for Checks {
     async fn read_org(
@@ -96,23 +98,13 @@ impl OrgCache for Checks {
     ) -> Result<Option<OrganizationTable>, AuthCacheError> {
         Ok(None)
     }
-    async fn write_org(
-        &self,
-        _key: &str,
-        _org: &OrganizationTable,
-        _ttl: f64,
-    ) -> Result<(), AuthCacheError> {
+    async fn write_org(&self, _key: &str, _org: &OrganizationTable, _ttl: f64) -> CacheWrite {
         Ok(())
     }
     async fn read_project(&self, _key: &str) -> Result<Option<CachedProject>, AuthCacheError> {
         Ok(None)
     }
-    async fn write_project(
-        &self,
-        _key: &str,
-        _project: &CachedProject,
-        _ttl: f64,
-    ) -> Result<(), AuthCacheError> {
+    async fn write_project(&self, _key: &str, _project: &CachedProject, _ttl: f64) -> CacheWrite {
         Ok(())
     }
     fn management_ttl(&self) -> f64 {

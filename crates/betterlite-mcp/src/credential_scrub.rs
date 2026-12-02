@@ -18,7 +18,10 @@ pub struct EgressHeaders {
 #[must_use]
 // ast-grep-ignore: no-long-names
 pub fn is_gateway_admission_credential(value: Option<&str>) -> bool {
-    value.is_some_and(|token| is_session_bearer_shaped(token) || is_bridge_envelope_shaped(token))
+    match value {
+        Some(token) => is_session_bearer_shaped(token) || is_bridge_envelope_shaped(token),
+        None => false,
+    }
 }
 
 #[must_use]
