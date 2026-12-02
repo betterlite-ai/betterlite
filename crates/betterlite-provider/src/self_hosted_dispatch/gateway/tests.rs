@@ -58,13 +58,13 @@ fn environment_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 // the one runtime a deployment carries, built over the test's own environment map
 fn server_runtime(source: &str, environment: &[(&str, &str)]) -> Arc<SelfHostedRuntime> {
-    let environment = environment_map(environment);
+    let variables = environment_map(environment);
     let config = ConfigLoader {
-        lookup: environment.clone(),
+        lookup: variables.clone(),
     }
     .load(source)
     .expect("the config");
-    Arc::new(SelfHostedRuntime::new(&config, environment).expect("the runtime"))
+    Arc::new(SelfHostedRuntime::new(&config, variables).expect("the runtime"))
 }
 
 fn deployment(
@@ -479,10 +479,8 @@ async fn streamed_reply(member: SelfHosted, runtime: &Arc<SelfHostedRuntime>) {
         .expect("the serving task")
         .expect("the served request");
     assert!(request.starts_with("POST /chat/completions "), "{request}");
-    assert!(
-        request.to_lowercase().contains("accept: text/event-stream"),
-        "{request}"
-    );
+    let accept = request.to_lowercase();
+    assert!(accept.contains("accept: text/event-stream"), "{request}");
 }
 
 // A buffered member answers the proxy's own completion, with the model LiteLLM leaves on it.
