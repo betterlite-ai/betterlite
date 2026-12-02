@@ -28,7 +28,7 @@ const DEFAULT_MESSAGE: &str = "default-message-value";
 
 // The logging object the @client wrapper builds for a call whose kwargs carry none, with the hop's own state
 pub(super) fn hop_log(
-    map: &RequestMap,
+    map: &mut RequestMap,
     success: Option<Arc<OwnedSuccessHandler>>,
 ) -> Result<PassthroughLog, GenericError> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| {
@@ -58,11 +58,12 @@ pub(super) fn hop_log(
 }
 
 // function_setup's kwargs before it builds the logging object: the call id is generated when the map has none
-fn hop_init(map: &RequestMap) -> Result<LoggingInit, GenericError> {
+fn hop_init(map: &mut RequestMap) -> Result<LoggingInit, GenericError> {
     let call_id = optional_text_at(map.get(LITELLM_CALL_ID), LITELLM_CALL_ID)?
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let mut kwargs = map.clone();
-    kwargs.insert(String::from(LITELLM_CALL_ID), Json::Text(call_id.clone()));
+    // the wrapper writes the call id into the kwargs the original function is called with
+    map.insert(String::from(LITELLM_CALL_ID), Json::Text(call_id.clone()));
+    let kwargs = map.clone();
     Ok(LoggingInit {
         model: text_at(map.get(MODEL), MODEL)?,
         call_type: String::from(ALLM_PASSTHROUGH_ROUTE),

@@ -128,7 +128,13 @@ async fn executor_leaves_absent_arguments_unset() {
     assert_eq!(args.params, None);
     assert_eq!(args.cookies, None);
     assert!(args.client.is_none());
-    assert!(args.extra.is_empty());
+    let call_id = args
+        .extra
+        .get("litellm_call_id")
+        .and_then(JsonValue::as_str)
+        .expect("the generated call id reaches the call");
+    Uuid::parse_str(call_id).expect("the generated call id is a uuid");
+    assert_eq!(args.extra.len(), 1);
 }
 
 #[tokio::test]
@@ -420,6 +426,10 @@ async fn executor_generates_a_call_id_when_none_is_given() {
         state.kwargs.get("litellm_call_id"),
         Some(&Json::Text(state.litellm_call_id.clone()))
     );
+    assert_eq!(
+        record.args.extra.get("litellm_call_id"),
+        Some(&JsonValue::String(state.litellm_call_id.clone()))
+    );
 }
 
 #[tokio::test]
@@ -496,13 +506,13 @@ async fn executor_keeps_a_passthrough_call_error() {
 
 #[tokio::test]
 async fn executor_calls_the_sdk_route() {
-    let map = request_map(vec![
+    let mut map = request_map(vec![
         ("method", Json::Text(String::from("POST"))),
         ("endpoint", Json::Text(String::from("v1/chat/completions"))),
         ("model", Json::Text(String::from("no-such-model"))),
     ]);
     let logging = Arc::new(tokio::sync::Mutex::new(
-        hop_log(&map, None).expect("the hop log builds"),
+        hop_log(&mut map, None).expect("the hop log builds"),
     ));
     let args = read_args(map).expect("the arguments read");
     let http = proxy_client();

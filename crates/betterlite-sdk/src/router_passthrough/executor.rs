@@ -68,9 +68,9 @@ impl GenericCallExecutor for PassthroughExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
         let GenericRequest {
             call_type: _,
-            args: map,
+            args: mut map,
         } = request;
-        let logging = Arc::new(Mutex::new(hop_log(&map, self.success.clone())?));
+        let logging = Arc::new(Mutex::new(hop_log(&mut map, self.success.clone())?));
         let args = read_args(map)?;
         let answer = self
             .call
