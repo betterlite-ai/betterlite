@@ -5,9 +5,9 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::auth_model_patterns::pattern::UnresolvedProviderInference;
 use betterlite_auth::auth_request_models::RequestedModels;
-use betterlite_auth::entity_model_access::error::EntityModelAccessError;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
 use betterlite_auth::key_context::model_access::ModelAccessError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::types::Config;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
@@ -185,9 +185,6 @@ impl ModelGrant<ConfigCatalog> for ConfigGrants {
         &self,
         request: &GrantRequest<'_, ConfigCatalog>,
     ) -> Result<(), ProxyException> {
-        let Some(key) = request.principal.source_key.0.as_ref() else {
-            return Ok(());
-        };
         let context = key_context(self.max_recurse_depth);
         let deps = ResolvedDeps {
             teams: None,
@@ -195,14 +192,13 @@ impl ModelGrant<ConfigCatalog> for ConfigGrants {
             admission: None,
             now: 0.0_f64,
         };
-        can_key_call_resolved_model(
-            &RequestedModels::One(request.model.to_owned()),
-            key,
+        key_grant(
+            request.principal.source_key.0.as_ref(),
+            request.model,
             &context,
             &deps,
         )
         .await
-        .map_err(access_failure)
     }
 }
 
@@ -225,9 +221,6 @@ where
         let Some(rule) = self.rule else {
             return self.shared.authorize(request).await;
         };
-        let Some(key) = rule.key.as_ref() else {
-            return Ok(());
-        };
         // can_key_call_resolved_model over the routed model: key, team, member scope and project
         let context = ModelAccessContext {
             view: rule.view.as_deref(),
@@ -243,14 +236,7 @@ where
             admission: Some(&admission),
             now: (rule.now)(),
         };
-        can_key_call_resolved_model(
-            &RequestedModels::One(request.model.to_owned()),
-            key,
-            &context,
-            &deps,
-        )
-        .await
-        .map_err(access_failure)
+        key_grant(rule.key.as_ref(), request.model, &context, &deps).await
     }
 }
 
@@ -267,6 +253,22 @@ fn key_context(max_recurse_depth: i64) -> ModelAccessContext<'static> {
     }
 }
 
-fn access_failure(error: EntityModelAccessError) -> ProxyException {
-    model_exception(&ModelAccessError::Authorize(error))
+// both grants end in the proxy's resolved-model check, which has nothing to check without a key
+async fn key_grant(
+    key: Option<&UserAPIKeyAuth>,
+    model: &str,
+    context: &ModelAccessContext<'_>,
+    deps: &ResolvedDeps<'_>,
+) -> Result<(), ProxyException> {
+    let Some(token) = key else {
+        return Ok(());
+    };
+    can_key_call_resolved_model(
+        &RequestedModels::One(model.to_owned()),
+        token,
+        context,
+        deps,
+    )
+    .await
+    .map_err(|error| model_exception(&ModelAccessError::Authorize(error)))
 }
