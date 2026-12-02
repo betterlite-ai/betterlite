@@ -273,7 +273,7 @@ async fn batch_list_provider_fallback_uses_the_configured_credential_catalog() {
         Router::new(),
     )
     .oneshot(
-        Request::get("/v1/batches?provider=openai")
+        Request::get("/openai/v1/batches?provider=azure")
             .header("authorization", "Bearer batch-list-test-key")
             .body(Body::empty())
             .expect("the request builds"),
@@ -621,6 +621,16 @@ async fn batch_list_error_envelopes_keep_status_and_nullable_fields() {
     assert_eq!(body["error"]["type"], "internal_server_error");
     assert_eq!(body["error"]["param"], serde_json::Value::Null);
     assert_eq!(body["error"]["code"], "500");
+
+    let response =
+        super::transport::failure_response(super::transport::ProviderError::Unsupported {
+            provider: String::from("azure"),
+        });
+    let (status, body) = response_json(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["type"], "internal_server_error");
+    assert_eq!(body["error"]["param"], serde_json::Value::Null);
+    assert_eq!(body["error"]["code"], "400");
 
     let error = BatchListRouteError::FieldType {
         field: "model",
