@@ -2,10 +2,10 @@ import asyncio
 import contextlib
 import io
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from datetime import UTC, datetime, tzinfo
 from functools import partial
-from typing import ClassVar, Literal, Self, cast
+from typing import ClassVar, Literal, Protocol, Self, cast
 
 from litellm.llms.base_llm.files.storage_backend import BaseFileStorageBackend
 from litellm.models.managed_files import LiteLLM_ManagedFileTable
@@ -46,18 +46,22 @@ class ScriptedClock:
         return next(iter(self._wall), 0.0)
 
 
+class ScriptedMethod(Protocol):
+    def __call__(self, **params: JsonValue) -> Awaitable[BaseModel]: ...
+
+
 class Scripted:
     def __init__(self, script: models.Script, events: list[JsonValue]) -> None:
         self._script = script
         self._events = events
         self.batch = script.batch
 
-    def __getattr__(self, name: str) -> object:
+    def __getattr__(self, name: str) -> ScriptedMethod:
         if name not in {"acompletion", "aembedding"}:
             raise AttributeError(name)
         return partial(self.answer, name)
 
-    def _record(self, event: Mapping[str, object]) -> None:
+    def _record(self, event: Mapping[str, JsonValue | Sequence[str]]) -> None:
         normalized = models.JSON.validate_python(event)
         self._events.append(normalized)
 
@@ -242,7 +246,8 @@ async def answer(request: models.Input, events: list[JsonValue]) -> JsonValue:
             if operation.batch_id is None:
                 raise ValueError("cancel needs its batch id")
             cancelled = await runner.cancel(operation.batch_id, operation.principal)
-            return {"op": "cancelled", "batch": models.JSON.validate_json(cancelled.model_dump_json())}
+            cancelled_value = models.JSON.validate_json(cancelled.model_dump_json())
+            return {"op": "cancelled", "batch": cancelled_value}
         case "fail_abandoned":
             if operation.batch is None:
                 raise ValueError("fail_abandoned needs its batch")
