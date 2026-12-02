@@ -6,7 +6,6 @@ use axum::extract::{Extension, MatchedPath, Path, Request, State};
 use axum::http::Method;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_poll_state::access::{PollAccess, PollCaller};
 use betterlite_core::api::responses_poll_state::is_polling_id;
@@ -14,7 +13,6 @@ use betterlite_core::api::responses_read_routes::polling::{
     PollingRoute, PollingRouteError, PollingRouteResult, run_polling_route,
 };
 use betterlite_models::decisions::Json as DecisionJson;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::responses_read_routes::error::{denial_response, internal, missing_key_response};
 use crate::api::responses_read_routes::processor::ProviderOperation;
@@ -145,18 +143,19 @@ async fn polling(
     }
 }
 
-fn deleted_body(response_id: &str) -> JsonMap {
-    let mut body = JsonMap::new();
-    body.insert(
-        String::from("id"),
-        JsonValue::String(response_id.to_owned()),
-    );
-    body.insert(
-        String::from("object"),
-        JsonValue::String(String::from("response")),
-    );
-    body.insert(String::from("deleted"), JsonValue::Bool(true));
-    body
+#[derive(serde::Serialize)]
+struct DeletedPollingResponse<'response> {
+    id: &'response str,
+    object: &'static str,
+    deleted: bool,
+}
+
+fn deleted_body(response_id: &str) -> DeletedPollingResponse<'_> {
+    DeletedPollingResponse {
+        id: response_id,
+        object: "response",
+        deleted: true,
+    }
 }
 
 // an uncaught polling HTTPException is a FastAPI detail body, except the owner denial, which is the shared 403 envelope

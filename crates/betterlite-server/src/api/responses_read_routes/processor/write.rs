@@ -4,9 +4,11 @@ use betterlite_core::api::responses_lifecycle_write::call::{
 use betterlite_core::api::responses_lifecycle_write::service::ResponsesLifecycleWrite;
 use betterlite_core::api::responses_write_http::config::OpenAiResponsesConfig;
 use betterlite_core::api::responses_write_http::service::WriteDeps;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use std::collections::BTreeMap;
 
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
@@ -88,10 +90,10 @@ fn write_call(
         operation,
         response_id: text(data, "response_id").unwrap_or_default(),
         custom_llm_provider: Some(provider_label(deployment)),
-        extra_headers: None,
+        extra_headers: extra_headers(data),
         extra_query: None,
         extra_body: None,
-        timeout: None,
+        timeout: timeout(data),
         params: LifecycleWriteParams {
             api_base: Some(deployment.api_base.clone()),
             api_key: deployment.api_key.clone(),
@@ -102,5 +104,30 @@ fn write_call(
         },
         adelete_responses: None,
         acancel_responses: None,
+    }
+}
+
+fn extra_headers(data: &JsonMap) -> Option<BTreeMap<String, String>> {
+    let Some(Json::Object(headers)) = data.get("extra_headers") else {
+        return None;
+    };
+    Some(
+        headers
+            .iter()
+            .filter_map(|(name, value)| match value {
+                Json::Text(text) => Some((name.clone(), text.clone())),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            })
+            .collect(),
+    )
+}
+
+fn timeout(data: &JsonMap) -> Option<f64> {
+    match data.get("timeout") {
+        Some(Json::Number(seconds)) => seconds.as_f64(),
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        | None => None,
     }
 }

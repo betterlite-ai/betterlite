@@ -214,7 +214,7 @@ where
 #[tokio::test]
 async fn polling_races() {
     literals();
-    polling_absent_cache().await;
+    polling_absent_cache();
     missing_state().await;
     factory_order().await;
     denied_state().await;
@@ -504,7 +504,7 @@ async fn real_store_absent() {
 }
 
 async fn real_store_empty_object() {
-    let mut empty = FakeCache::new();
+    let empty = FakeCache::new();
     empty
         .values
         .lock()

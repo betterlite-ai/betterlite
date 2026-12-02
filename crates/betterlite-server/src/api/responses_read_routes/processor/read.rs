@@ -3,17 +3,19 @@ use betterlite_context::resource_config_selection::responses::ResponsesModelFact
 use betterlite_core::api::responses_lifecycle_call::error::LifecycleFailure;
 use betterlite_core::api::responses_lifecycle_call::executor::HttpReadExecutor;
 use betterlite_core::api::responses_lifecycle_call::input::{
-    ReadIdentity, ResponsesInputItemsCall, ResponsesRetrieveCall,
+    LifecycleTimeout, ReadIdentity, ResponsesInputItemsCall, ResponsesRetrieveCall,
 };
 use betterlite_core::api::responses_lifecycle_call::service::{LifecycleLog, ResponsesLifecycle};
 use betterlite_core::api::responses_read_http::config::{
     NoWorkloadIdentity, OpenAiReadConfig, ReadEnvironment,
 };
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::response_resources::request::InputItemsOrder;
 use betterlite_redact::secret::Redactor;
+use std::collections::BTreeMap;
 
 use super::{
     ProviderBody, ProviderFailure, ProviderOutcome, ProviderRequest, ProxiedSource,
@@ -126,14 +128,39 @@ fn read_identity(data: &JsonMap, deployment: &ChatDeployment) -> ReadIdentity {
     ReadIdentity {
         response_id: text(data, "response_id").unwrap_or_default(),
         custom_llm_provider: Some(provider_label(deployment)),
-        extra_headers: None,
-        timeout: None,
+        extra_headers: extra_headers(data),
+        timeout: timeout(data),
         api_base: Some(deployment.api_base.clone()),
         api_key: None,
         ssl_verify: None,
         litellm_call_id: text(data, "litellm_call_id"),
         metadata: None,
         litellm_metadata: None,
+    }
+}
+
+fn extra_headers(data: &JsonMap) -> Option<BTreeMap<String, String>> {
+    let Some(Json::Object(headers)) = data.get("extra_headers") else {
+        return None;
+    };
+    Some(
+        headers
+            .iter()
+            .filter_map(|(name, value)| match value {
+                Json::Text(text) => Some((name.clone(), text.clone())),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            })
+            .collect(),
+    )
+}
+
+fn timeout(data: &JsonMap) -> Option<LifecycleTimeout> {
+    match data.get("timeout") {
+        Some(Json::Number(seconds)) => Some(LifecycleTimeout::Seconds(seconds.clone())),
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        | None => None,
     }
 }
 
