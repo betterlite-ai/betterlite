@@ -6,7 +6,11 @@ use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
 use serde::Serialize;
 
 pub(super) fn typed_input_failure(error: &BatchListRouteError) -> Response {
-    validation_failure("body", error.param(), "string_type", &error.to_string())
+    match error {
+        BatchListRouteError::FieldType { .. } => {
+            validation_failure("body", error.param(), "string_type", &error.to_string())
+        }
+    }
 }
 
 pub(super) fn limit_failure(error: &BatchListLimitError) -> Response {
@@ -48,24 +52,21 @@ pub(super) fn no_router_failure() -> Response {
     )
 }
 
-pub(super) fn not_found_failure(model: &str) -> Response {
-    proxy_failure(
-        404,
-        "model_not_found",
-        "None",
-        "404",
-        &format!("model '{model}' not found"),
-    )
+pub(super) enum ModelFailure {
+    NotFound,
+    Unsupported,
 }
 
-pub(super) fn unsupported_model_failure(model: &str) -> Response {
-    proxy_failure(
-        400,
-        "bad_request",
-        "None",
-        "400",
-        &format!("batch listing is not supported for model '{model}'"),
-    )
+pub(super) fn model_failure(model: &str, failure: ModelFailure) -> Response {
+    let (status, error_type, message) = match failure {
+        ModelFailure::NotFound => (404, "model_not_found", format!("model '{model}' not found")),
+        ModelFailure::Unsupported => (
+            400,
+            "bad_request",
+            format!("batch listing is not supported for model '{model}'"),
+        ),
+    };
+    proxy_failure(status, error_type, "None", &status.to_string(), &message)
 }
 
 fn proxy_failure(

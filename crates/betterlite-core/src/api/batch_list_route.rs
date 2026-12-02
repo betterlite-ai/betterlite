@@ -1,7 +1,7 @@
 pub mod limit;
 pub mod page;
 
-#[cfg(test)]
+#[path = "batch_list_route/tests.rs"]
 mod tests;
 
 use betterlite_models::decisions::Json;

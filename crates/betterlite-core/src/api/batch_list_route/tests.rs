@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::xai_batches::transformation::{BatchListObject, OpenAiBatchListResponse};
 use rstest::rstest;

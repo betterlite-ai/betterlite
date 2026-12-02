@@ -17,8 +17,7 @@ pub enum BatchListPageError {
     },
 }
 
-// The response body list_batches returns: the batch items beside the page fields the provider answered with.
-// An OpenAI page emits only the page fields it was given; an xAI page and a router merge emit their fixed set.
+// list_batches returns provider page fields beside items; xAI pages and router merges emit their declared fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BatchListRouteResult {
     pub data: Vec<BatchObject>,

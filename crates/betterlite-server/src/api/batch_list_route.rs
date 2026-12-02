@@ -2,7 +2,7 @@ mod request;
 mod response;
 mod transport;
 
-#[cfg(test)]
+#[path = "batch_list_route/tests.rs"]
 mod tests;
 
 use std::sync::Arc;
@@ -124,14 +124,14 @@ async fn list_model(
         .iter()
         .find(|deployment| deployment.model_group == model)
     else {
-        return response::not_found_failure(model);
+        return response::model_failure(model, response::ModelFailure::NotFound);
     };
     let provider = match &deployment.provider {
         betterlite_openai::chat::deployment::Provider::OpenAi { .. } => "openai",
         betterlite_openai::chat::deployment::Provider::Unsupported {
             model: provider_model,
         } => {
-            return response::unsupported_model_failure(provider_model);
+            return response::model_failure(provider_model, response::ModelFailure::Unsupported);
         }
     };
     let provider_input = transport::provider_input(
