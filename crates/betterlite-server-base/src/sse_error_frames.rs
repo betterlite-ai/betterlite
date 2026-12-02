@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::{
+    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
+};
 use serde::Deserialize;
 
 pub type ErrorFields = BTreeMap<String, JsonValue>;
@@ -64,6 +67,54 @@ pub fn sse_error_payload(failure: &SseFailure) -> (u16, ErrorFields) {
     (status, error)
 }
 
+// the exception's own provider fields reach the frame only when it has some
+impl From<&ProxyException> for SseFailure {
+    fn from(exception: &ProxyException) -> Self {
+        Self {
+            status_code: exception.code.parse::<u16>().ok(),
+            code: Some(exception.code.clone()),
+            error_type: Some(exception.error_type.clone()),
+            param: exception.param.clone(),
+            detail: Some(Box::new(JsonValue::String(exception.message.clone()))),
+            provider_specific_fields: (!exception.provider_specific_fields.is_empty())
+                .then(|| exception.provider_specific_fields.clone()),
+        }
+    }
+}
+
+// the exception a late failure carries back to a hook, with the caller's fallbacks for a frame that names neither
+#[must_use]
+pub fn exception_from_sse(
+    failure: &SseFailure,
+    fallback_type: &str,
+    fallback_code: ExceptionCode,
+) -> ProxyException {
+    let message = failure
+        .detail
+        .as_deref()
+        .map_or_else(String::new, |detail| exception_detail_parts(detail).0);
+    let code = failure.code.clone().map_or_else(
+        || {
+            failure.status_code.map_or(fallback_code, |status| {
+                ExceptionCode::Status(i64::from(status))
+            })
+        },
+        ExceptionCode::Text,
+    );
+    ProxyException::new(ProxyExceptionInit {
+        message,
+        error_type: failure
+            .error_type
+            .clone()
+            .unwrap_or_else(|| fallback_type.to_owned()),
+        param: failure.param.clone(),
+        code,
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
 fn resolved_status(failure: &SseFailure) -> u16 {
     if let Some(status) = failure.status_code {
         return status;
@@ -80,13 +131,7 @@ fn resolved_status(failure: &SseFailure) -> u16 {
 fn resolved_error_type(failure: &SseFailure, status: u16) -> &str {
     match failure.error_type.as_deref() {
         Some(text) if text != "None" => text,
-        _ => match status {
-            401 => "authentication_error",
-            403 => "permission_error",
-            429 => "rate_limit_error",
-            below_five_hundred if below_five_hundred < 500 => "invalid_request_error",
-            _ => "internal_server_error",
-        },
+        _ => openai_error_type_for(status),
     }
 }
 

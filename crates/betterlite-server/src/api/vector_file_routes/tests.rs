@@ -12,7 +12,7 @@ use rstest::rstest;
 
 use self::support::{
     Catalog, Checker, Grants, Processor, Setup, build, call, call_with, context, encoded, header,
-    json, object, proxy_failure, settings, store,
+    json, object, proxy_failure, rate_limited_failure, settings, store,
 };
 use crate::api::vector_file_routes::state::VectorFileRoutesState;
 use crate::pre_call::failure::PreCallFailure;
@@ -411,10 +411,8 @@ async fn file_read_processor_proxy_failure_status() {
 async fn file_read_processor_rate_limited_status() {
     let caller = context("{}");
     let state = build(Setup::plain(Arc::new(
-        Processor::failing(PreCallFailure::RateLimited(proxy_failure(
+        Processor::failing(PreCallFailure::RateLimited(rate_limited_failure(
             "slow down",
-            "rate_limit_error",
-            429,
         )))
         .with_failure_headers(&[("retry-after", "4")]),
     )));

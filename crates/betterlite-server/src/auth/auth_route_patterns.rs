@@ -16,6 +16,9 @@ use secrecy::SecretString;
 use super::auth_identity::StageFailure;
 use super::failures::stage_failure_response;
 use super::route_match::{RouteMatchError, decoded_route_path};
+use crate::api::claude_gateway_settings::{
+    LOGS_PATH, MANAGED_SETTINGS_PATH, METRICS_PATH, TRACES_PATH,
+};
 use crate::api::claude_plugin_write::PLUGINS_PATH;
 use crate::api::messages_token_route::{
     COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH,
@@ -75,8 +78,11 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
         || path
             .strip_prefix(PLUGINS_PATH)
             .is_some_and(|rest| rest.starts_with('/'));
+    let gateway_route =
+        [MANAGED_SETTINGS_PATH, METRICS_PATH, LOGS_PATH, TRACES_PATH].contains(&path);
     if path == CACHE_ACTIVITY_PATH
         || plugin_route
+        || gateway_route
         || path == COUNT_TOKENS_PATH
         || path == GATEWAY_COUNT_TOKENS_PATH
     {

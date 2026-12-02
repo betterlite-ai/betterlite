@@ -3,11 +3,11 @@ use std::collections::BTreeMap;
 use axum::body::Body;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
 
 use super::support::{
     Fixture, call, caller, chunks, header, metadata_value, post_json, request, upstream,
 };
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::passthrough_route_helpers::router_relay::{
     RouterPassthroughCall, RouterPassthroughError, RouterPassthroughReply,
 };
@@ -324,7 +324,9 @@ async fn a_factory_failure_answers_its_denial_with_its_headers() {
         error_type: "server_error".to_owned(),
         param: None,
         code: "500".to_owned(),
+        openai_code: Some("500".to_owned()),
         headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-vllm".to_owned())]),
+        provider_specific_fields: BTreeMap::new(),
     });
     let auth = caller(r#"{"user_id":"u1"}"#);
     let reply = call(

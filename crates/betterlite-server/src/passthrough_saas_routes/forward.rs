@@ -6,9 +6,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::proxy_exception::ProxyException;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::saml_entrypoints::error::internal_error;

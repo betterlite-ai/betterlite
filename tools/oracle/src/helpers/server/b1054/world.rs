@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -5,12 +6,13 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_core::api::fine_tuning_cancel_call::FineTuningCancelCall;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_server::api::fine_tuning_cancel::ports::{
     CancelError, CancelHooks, CancelJob, CancelSdk, ResolvedModelExecutor,
 };
-use betterlite_server::pre_call::failure::{PreCallError, PreCallFailure, ProxyFailure};
+use betterlite_server::pre_call::failure::{PreCallError, PreCallFailure};
 use betterlite_server::pre_call::key::PreCallKey;
 use betterlite_server::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
 use secrecy::ExposeSecret as _;
@@ -81,12 +83,15 @@ impl PreCall<TestKey> for PreCallFake {
         match logging_state() {
             Ok(logging) => Ok(PreCallOutput { data, logging }),
             Err(error) => Err(PreCallError {
-                failure: PreCallFailure::Proxy(ProxyFailure {
+                failure: PreCallFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
                     message: error.message,
                     error_type: String::from("InternalServerError"),
                     param: None,
-                    code: 500,
-                }),
+                    code: ExceptionCode::Status(500),
+                    headers: BTreeMap::new(),
+                    openai_code: None,
+                    provider_specific_fields: BTreeMap::new(),
+                }))),
                 data,
             }),
         }

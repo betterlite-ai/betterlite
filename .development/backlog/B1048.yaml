@@ -1,14 +1,14 @@
 id: B1048
 milestone: M5 api families
 title: Executed batch input
-status: todo
+status: done
 depends_on: [B171, B1035, B1087, B732, B756, B884]
 file: tasks/B1048-executed-batch-input.yaml
 covers:
   - "litellm/proxy/batches_endpoints/litellm_executed_batches.py"
 parent: B086
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3654

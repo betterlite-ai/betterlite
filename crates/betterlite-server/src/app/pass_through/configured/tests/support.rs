@@ -11,6 +11,7 @@ use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_auth::pass_through_registry::PassThroughRouteType;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::passthrough_policies::query_merge::QueryParameters;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -23,7 +24,6 @@ use crate::app::pass_through::configured::{
     ConfiguredDispatch, ConfiguredRouteBuilder, configured_fallback,
 };
 use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pass_through_lifecycle::handler::{PassThroughReply, ReplyBody};
 use crate::pass_through_lifecycle::request_prep::types::{IncomingRequest, PassThroughArgs};
@@ -300,7 +300,7 @@ impl PassThroughRelay for Relay {
         args: &PassThroughArgs,
         _req: &IncomingRequest,
         auth: &UserAPIKeyAuth,
-    ) -> Result<PassThroughReply, ProxyException> {
+    ) -> Result<PassThroughReply, Box<ProxyException>> {
         let mut state = self.state();
         let lock_free = state
             .routes
@@ -312,7 +312,7 @@ impl PassThroughRelay for Relay {
             auth: serde_json::to_string(auth).unwrap(),
         });
         if let Some(failure) = state.failure.clone() {
-            return Err(failure);
+            return Err(Box::new(failure));
         }
         let reply = state.reply.take();
         drop(state);

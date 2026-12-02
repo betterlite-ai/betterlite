@@ -1,18 +1,18 @@
 use axum::body::Body;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
 use futures_util::future::BoxFuture;
 
 use super::super::ports::SseOpener as _;
 use super::super::sse::FirstByteSse;
 use super::support;
 use crate::first_byte_sse::ProducedResponse;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::sse_error_frames::SseFailure;
 
 #[tokio::test]
 async fn the_real_opener_returns_the_produced_response() {
-    let produced: BoxFuture<'static, Result<ProducedResponse, ProxyException>> =
+    let produced: BoxFuture<'static, Result<ProducedResponse, Box<ProxyException>>> =
         Box::pin(async { Ok(ProducedResponse::Plain(Response::new(Body::from("first")))) });
     let response = FirstByteSse.open(produced, None).await.unwrap();
     assert_eq!(support::body_text(response).await, "first");

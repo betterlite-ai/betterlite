@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_core::routes::CallType;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
@@ -14,7 +15,7 @@ use super::support::{
     FakeServiceLogging, FakeSlack, FakeUsageCache, HookParts, Journal, auth, deployment, details,
     drain, failure_hook, http_error, json, object, other_error, proxy_alerts, redactor, replace,
 };
-use crate::guardrails::callback_caps::errors::{HttpException, ProxyException, ProxyHookError};
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{FailureReply, ProxyCallback};
 
 struct Harness {
@@ -193,7 +194,9 @@ fn alert_error(case: AlertCase) -> ProxyHookError {
             error_type: "budget_exceeded".to_owned(),
             param: None,
             code: "429".to_owned(),
+            openai_code: None,
             headers: BTreeMap::new(),
+            provider_specific_fields: BTreeMap::new(),
         })),
         AlertCase::ServerHttp => http_error(500, "boom"),
         AlertCase::Guardrail => ProxyHookError::GuardrailRaised {
