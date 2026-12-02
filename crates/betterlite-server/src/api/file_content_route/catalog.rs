@@ -62,6 +62,7 @@ impl ConfigCatalog {
             entry_params.shift_remove("api_key");
             let mut extra = input.extra;
             extra.insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
+            let deployment_id = || Uuid::new_v4().to_string();
             let registered = litellm_params(&entry_params)
                 .and_then(|params| {
                     DeploymentSpec::new(
@@ -103,10 +104,6 @@ impl ConfigCatalog {
         let index: usize = entry.parse().ok()?;
         self.secrets.get(index)?.clone()
     }
-}
-
-fn deployment_id() -> String {
-    Uuid::new_v4().to_string()
 }
 
 // The deployment's api_key, which never enters the credential JSON the routing layer hands on.

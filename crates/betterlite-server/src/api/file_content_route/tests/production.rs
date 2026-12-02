@@ -27,9 +27,7 @@ use uuid::Uuid;
 use super::super::dispatch::{ContentDispatch, DispatchError, SilentLogging, deadline};
 use super::super::flow::support::{NoProviders, pre_call_envelope};
 use super::super::key::ContentKey;
-use super::super::open::{
-    environment_variables, failure, file_id, integer, kwargs, provider, stream, text, text_map,
-};
+use super::super::open::{environment_variables, failure, integer, kwargs, stream, text, text_map};
 use super::super::ports::{BufferedReply, OpenCall, OpenFailure, OpenedContent};
 use super::support;
 use crate::pre_call::failure::PreCallFailure;
@@ -197,16 +195,28 @@ fn the_processed_data_overrides_the_route_defaults() {
     };
     let rewritten =
         support::object(r#"{"file_id":"rewritten","custom_llm_provider":"azure","stream":false}"#);
-    assert_eq!(file_id(&rewritten, &call), "rewritten");
-    assert_eq!(provider(&rewritten, &call), "azure");
+    assert_eq!(
+        text(&rewritten, "file_id").unwrap_or(&call.file_id),
+        "rewritten"
+    );
+    assert_eq!(
+        text(&rewritten, "custom_llm_provider").unwrap_or(&call.provider),
+        "azure"
+    );
     assert_eq!(stream(&rewritten), Some(false));
     let empty = support::object("{}");
-    assert_eq!(file_id(&empty, &call), "route-id");
-    assert_eq!(provider(&empty, &call), "openai");
+    assert_eq!(text(&empty, "file_id").unwrap_or(&call.file_id), "route-id");
+    assert_eq!(
+        text(&empty, "custom_llm_provider").unwrap_or(&call.provider),
+        "openai"
+    );
     assert_eq!(stream(&empty), None);
     let wrong = support::object(r#"{"file_id":1,"custom_llm_provider":null,"stream":"true"}"#);
-    assert_eq!(file_id(&wrong, &call), "route-id");
-    assert_eq!(provider(&wrong, &call), "openai");
+    assert_eq!(text(&wrong, "file_id").unwrap_or(&call.file_id), "route-id");
+    assert_eq!(
+        text(&wrong, "custom_llm_provider").unwrap_or(&call.provider),
+        "openai"
+    );
     assert_eq!(stream(&wrong), None);
 }
 

@@ -151,12 +151,12 @@ async fn azure_answer(
     let ContentOperation::Buffered { request } = operation else {
         return Err(DispatchError::Reply);
     };
-    match call(&opened, &dispatch.client, AzureOperation::Content(request)).await? {
-        AzureReply::Content(binary) => Ok(ContentReply::Buffered(Box::new(binary))),
-        AzureReply::Object(_) | AzureReply::Page(_) | AzureReply::Deleted(_) => {
-            Err(DispatchError::Reply)
-        }
-    }
+    let AzureReply::Content(binary) =
+        call(&opened, &dispatch.client, AzureOperation::Content(request)).await?
+    else {
+        return Err(DispatchError::Reply);
+    };
+    Ok(ContentReply::Buffered(Box::new(binary)))
 }
 
 fn open_azure(

@@ -115,9 +115,13 @@ impl ContentOpener for ProductionOpener {
             .map_err(|error| OpenFailure::Kwargs(Box::new(error)))?;
         // afile_content(**data) applies data last, so a pre-call rewrite of the id wins over the route's own
         let content_call = ContentCall {
-            file_id: file_id(&call.data, &call),
+            file_id: text(&call.data, "file_id").unwrap_or(&call.file_id),
             model: text(&call.data, "model"),
-            custom_llm_provider: Some(provider(&call.data, &call).to_owned()),
+            custom_llm_provider: Some(
+                text(&call.data, "custom_llm_provider")
+                    .unwrap_or(&call.provider)
+                    .to_owned(),
+            ),
             extra_headers: text_map(&call.data, "extra_headers"),
             extra_body: text_map(&call.data, "extra_body"),
             chunk_size: 0,
@@ -201,14 +205,6 @@ where
             .map(Some)
             .map_err(|source| KwargsError(source, field)),
     }
-}
-
-pub(super) fn file_id<'call>(data: &'call JsonObject, call: &'call OpenCall) -> &'call str {
-    text(data, "file_id").unwrap_or(&call.file_id)
-}
-
-pub(super) fn provider<'call>(data: &'call JsonObject, call: &'call OpenCall) -> &'call str {
-    text(data, "custom_llm_provider").unwrap_or(&call.provider)
 }
 
 pub(super) fn stream(data: &JsonObject) -> Option<bool> {
