@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use super::host::GatewayHost;
 use super::{GatewayMessagesConfig, GatewaySetupError};
+use async_trait::async_trait;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
@@ -188,9 +189,9 @@ async fn answer_stream(
             from_utf8(&upstream.body).unwrap_or(""),
         )));
     }
-    Ok(MessagesEntryResult::Stream(Box::new(HostSseStream::new(
-        response.body_stream(),
-    ))))
+    Ok(MessagesEntryResult::Stream(Box::new(HostSseStream {
+        inner: response.body_stream(),
+    })))
 }
 
 fn prompt_request(

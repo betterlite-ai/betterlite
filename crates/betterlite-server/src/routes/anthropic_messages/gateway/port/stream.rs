@@ -6,13 +6,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
 pub(super) struct HostSseStream {
-    inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
-}
-
-impl HostSseStream {
-    pub(super) fn new(inner: BoxStream<'static, Result<Vec<u8>, HttpError>>) -> Self {
-        Self { inner }
-    }
+    pub(super) inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
 }
 
 #[async_trait]
