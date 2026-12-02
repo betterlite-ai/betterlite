@@ -18,7 +18,7 @@ pub enum BatchRouteSupportInput {
     },
     ExecutedBatchRunner,
     BatchFromDatabase {
-        call: StoredBatchCall,
+        call: Box<StoredBatchCall>,
     },
     InputFileMustBeManaged {
         model: String,
@@ -31,7 +31,7 @@ pub enum BatchRouteSupportInput {
         input_file_id: String,
     },
     CreateProviderBatch {
-        call: CreateProviderBatchCall,
+        call: Box<CreateProviderBatchCall>,
     },
 }
 

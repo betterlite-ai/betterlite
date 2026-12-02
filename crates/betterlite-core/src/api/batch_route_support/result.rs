@@ -18,7 +18,7 @@ pub enum BatchRouteSupportResult {
 }
 
 // _batch_from_database answers with the row and batch it was given, failed or untouched
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchFromDatabaseAnswer {
     pub row: Option<StoredBatchRow>,
     pub batch: Option<BatchObject>,
@@ -38,7 +38,7 @@ pub struct ResolvedInputFileStorageUrl {
 }
 
 // the router's batch with the ids this module owns set on the answer
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedProviderBatch {
     pub batch: BatchObject,
     pub unified_file_id: String,

@@ -38,11 +38,11 @@ where
     },
 }
 
-impl<ProviderError> From<ProxyException> for BatchRouteSupportError<ProviderError>
+impl<ProviderError> From<Box<ProxyException>> for BatchRouteSupportError<ProviderError>
 where
     ProviderError: Error + 'static,
 {
-    fn from(exception: ProxyException) -> Self {
-        Self::Proxy(Box::new(exception))
+    fn from(exception: Box<ProxyException>) -> Self {
+        Self::Proxy(exception)
     }
 }

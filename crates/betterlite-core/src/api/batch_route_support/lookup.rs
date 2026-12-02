@@ -25,10 +25,10 @@ pub async fn resolve_managed_storage_url(
     input_file_id: &str,
     deadline: Duration,
 ) -> (Option<String>, Vec<RouteDiagnostic>) {
-    let Some(files) = files else {
+    let Some(lookup) = files else {
         return (None, Vec::new());
     };
-    let found = match timeout(deadline, files.find_by_unified_file_id(input_file_id)).await {
+    let found = match timeout(deadline, lookup.find_by_unified_file_id(input_file_id)).await {
         Ok(Ok(found)) => found,
         Ok(Err(error)) => {
             let message =

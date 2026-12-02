@@ -1,10 +1,11 @@
+use std::io;
 use std::time::Duration;
 
 use betterlite_config::sections::batch_route_support::Settings;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::ResolutionContext;
 
-use crate::api::api_boundaries::{ApiBoundariesInput, ApiLimits, JsonBoundary};
+use crate::api::api_boundaries::{ApiLimitError, ApiLimits};
 use crate::api::executed_batch_input::provider::{FilesApiProbe, executed_provider_for};
 use crate::api::executed_batch_input::row::batch_error;
 use crate::api::executed_batch_runner::UPLOAD_GUIDANCE;
@@ -21,6 +22,28 @@ use super::tags::{litellm_metadata_of, request_tags};
 
 // how long a managed-file lookup or provider create may take before the route stops waiting
 pub const PORT_DEADLINE: Duration = Duration::from_secs(30);
+
+// counts a JSON body without keeping it, so a body over the byte limit is refused before it is allocated
+struct CountingWriter {
+    limit: usize,
+    written: usize,
+    over: bool,
+}
+
+impl io::Write for CountingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.written = self.written.saturating_add(bytes.len());
+        if self.written > self.limit {
+            self.over = true;
+            return Err(io::Error::other("the request body is over its byte limit"));
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 // The dependencies one batch-route call reads besides its input record
 pub struct BatchRouteSupport<'deps, Provider> {
@@ -85,12 +108,25 @@ where
         &self,
         data: &JsonObject,
     ) -> Result<(), BatchRouteSupportError<Provider::Error>> {
-        let encoded =
-            serde_json::to_vec(data).map_err(|source| BatchRouteSupportError::Encode { source })?;
-        self.limits.check(ApiBoundariesInput::Json(JsonBoundary {
-            known_bytes: encoded.len(),
-        }))?;
-        Ok(())
+        let mut writer = CountingWriter {
+            limit: self.limits.max_json_bytes,
+            written: 0,
+            over: false,
+        };
+        match serde_json::to_writer(&mut writer, data) {
+            Ok(()) => Ok(()),
+            Err(source) => {
+                if writer.over {
+                    return Err(BatchRouteSupportError::Limits(
+                        ApiLimitError::JsonTooLarge {
+                            observed: writer.written,
+                            limit: self.limits.max_json_bytes,
+                        },
+                    ));
+                }
+                Err(BatchRouteSupportError::Encode { source })
+            }
+        }
     }
 
     async fn managed_file_result(
