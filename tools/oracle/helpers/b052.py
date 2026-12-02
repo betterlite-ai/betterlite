@@ -5,7 +5,6 @@ from contextlib import redirect_stdout
 from typing import cast
 
 import litellm
-
 from fastapi import HTTPException
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.proxy import proxy_server
@@ -21,6 +20,7 @@ from starlette.requests import Request
 from starlette.types import Message, Receive, Scope, Send
 from starlette.websockets import WebSocket
 from typing_extensions import NotRequired, TypedDict
+
 
 class Scenario(TypedDict):
     mode: str
