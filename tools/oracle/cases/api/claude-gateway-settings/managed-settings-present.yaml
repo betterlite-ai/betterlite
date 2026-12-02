@@ -1,0 +1,48 @@
+name: claude-gateway-managed-settings-present
+config: |
+  general_settings:
+    master_key: oracle-master-gateway
+    enable_claude_code_gateway: true
+    claude_code_gateway_managed_settings:
+      permissions:
+        deny:
+          - Bash
+      env:
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /claude_code_gateway/managed/settings
+      headers: {authorization: Bearer oracle-master-gateway}
+      body: null
+    compare:
+      headers: [etag]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /claude_code_gateway/managed/settings
+      headers:
+        authorization: Bearer oracle-master-gateway
+        if-none-match: '"sha256:97209060d6c0690a968faecaca9cd0bdaae0799518bed635288eaba212b18cd1"'
+      body: null
+    compare:
+      headers: [etag]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /claude_code_gateway/managed/settings
+      headers:
+        authorization: Bearer oracle-master-gateway
+        if-none-match: '"sha256:0000000000000000000000000000000000000000000000000000000000000000"'
+      body: null
+    compare:
+      headers: [etag]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

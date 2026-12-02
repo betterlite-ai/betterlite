@@ -11,6 +11,9 @@ use secrecy::SecretString;
 use super::auth_identity::StageFailure;
 use super::failures::stage_failure_response;
 use super::route_match::{RouteMatchError, decoded_route_path};
+use crate::api::claude_gateway_settings::{
+    LOGS_PATH, MANAGED_SETTINGS_PATH, METRICS_PATH, TRACES_PATH,
+};
 use crate::api::claude_plugin_write::PLUGINS_PATH;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::error_body::AuthenticationFailure;
@@ -48,8 +51,10 @@ pub(crate) async fn stage(
             || path
                 .strip_prefix(PLUGINS_PATH)
                 .is_some_and(|rest| rest.starts_with('/'));
+        let gateway_route =
+            [MANAGED_SETTINGS_PATH, METRICS_PATH, LOGS_PATH, TRACES_PATH].contains(&path.as_str());
         let failure_response: fn(&StageFailure) -> Response =
-            if path == CACHE_ACTIVITY_PATH || plugin_route {
+            if path == CACHE_ACTIVITY_PATH || plugin_route || gateway_route {
                 dependency_failure_response
             } else {
                 stage_failure_response
