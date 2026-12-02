@@ -147,25 +147,29 @@ fn pre_db_entry(
             .get(name)
             .and_then(|value| value.to_str().ok())
     };
-    let safety = RequestBodySafety {
-        body: &body,
-        model: request_model(&body),
-        allow_client_side_credentials: slot.body_safety.settings.allow_client_side_credentials,
-        allowed_hosts: &slot.body_safety.settings.allowed_hosts,
-        grants: slot,
-        metadata: &CoreMetadata,
-        max_fallbacks: slot.body_safety.settings.max_fallbacks,
-    };
-    let pre_db = PreDbRequest {
-        content_length: read_header("content-length"),
-        body: &request.body,
-        route: &request.route,
-        provenance: RequestProvenance {
-            forwarded_for: read_header("x-forwarded-for"),
-            client_host: request.client_ip.as_deref(),
+    pre_db_read_auth_checks(
+        &PreDbRequest {
+            content_length: read_header("content-length"),
+            body: &request.body,
+            route: &request.route,
+            provenance: RequestProvenance {
+                forwarded_for: read_header("x-forwarded-for"),
+                client_host: request.client_ip.as_deref(),
+            },
+            body_safety: Some(RequestBodySafety {
+                body: &body,
+                model: request_model(&body),
+                allow_client_side_credentials: slot
+                    .body_safety
+                    .settings
+                    .allow_client_side_credentials,
+                allowed_hosts: &slot.body_safety.settings.allowed_hosts,
+                grants: slot,
+                metadata: &CoreMetadata,
+                max_fallbacks: slot.body_safety.settings.max_fallbacks,
+            }),
         },
-        body_safety: Some(safety),
-    };
-    pre_db_read_auth_checks(&pre_db, &slot.settings)
-        .map_err(|error| map_proxy_failure(error.into_proxy_exception()))
+        &slot.settings,
+    )
+    .map_err(|error| map_proxy_failure(error.into_proxy_exception()))
 }
