@@ -2,7 +2,7 @@ import asyncio
 import sys
 from collections.abc import Mapping
 from contextlib import redirect_stdout
-from typing import cast
+from typing import NotRequired, TypedDict, cast
 
 import litellm
 from fastapi import HTTPException
@@ -14,12 +14,11 @@ from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache
 from litellm.proxy.middleware.prometheus_auth_middleware import PrometheusAuthMiddleware
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue
-from starlette.datastructures import Headers, URL
+from starlette.datastructures import URL, Headers
 from starlette.exceptions import WebSocketException
 from starlette.requests import Request
 from starlette.types import Message, Receive, Scope, Send
 from starlette.websockets import WebSocket
-from typing_extensions import NotRequired, TypedDict
 
 
 class Scenario(TypedDict):
