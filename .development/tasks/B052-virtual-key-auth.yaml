@@ -88,6 +88,10 @@ scope:
     - crates/betterlite-server/src/auth/**
     - crates/betterlite-server/src/state/virtual_key_auth.rs
     - crates/betterlite-server/src/state/virtual_key_auth/**
+    - crates/betterlite-auth/src/auth_key_validation.rs
+    - crates/betterlite-auth/src/auth_key_validation/**
+    - crates/betterlite-auth/src/master_database_auth.rs
+    - crates/betterlite-auth/src/master_database_auth/**
     - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/virtual-key-auth-*
     - tools/oracle/cases/auth/virtual-key-auth/**
