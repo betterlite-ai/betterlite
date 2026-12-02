@@ -15,6 +15,7 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::ServerState;
 
+mod tests;
 mod unbuilt;
 
 // B8804 swaps the standalone pre-call step and B014's processor for the production ports here
