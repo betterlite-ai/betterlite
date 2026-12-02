@@ -24,7 +24,7 @@ use self::values::{spend_from_cached_value, spend_from_json};
 use self::windows::SpendWindows;
 
 #[derive(Debug, Error)]
-pub enum SpendCacheError {
+pub(crate) enum SpendCacheError {
     #[error(transparent)]
     Window(#[from] IncrementError),
 }
