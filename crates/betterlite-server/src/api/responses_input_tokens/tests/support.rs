@@ -118,9 +118,9 @@ fn build(
         authentication,
         version: VERSION.to_owned(),
         cache,
-        pre_call: Arc::clone(&pre_call),
-        compact: Arc::clone(&compact),
-        counter: Arc::clone(&counter),
+        pre_call: Arc::<FakePreCall>::clone(&pre_call),
+        compact: Arc::<FakeCompact>::clone(&compact),
+        counter: Arc::<FakeCounter>::clone(&counter),
     };
     Harness {
         router: adapter_routes(Arc::new(state)),

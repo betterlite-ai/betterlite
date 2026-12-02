@@ -59,8 +59,8 @@ async fn answer(call: &Call) -> HelperResult {
         version: String::from("1.105.1"),
         cache: Some(Arc::new(cache)),
         pre_call: Arc::new(FakePreCall),
-        compact: Arc::clone(&compact),
-        counter: Arc::clone(&counter),
+        compact: Arc::<FakeCompact>::clone(&compact),
+        counter: Arc::<FakeCounter>::clone(&counter),
     });
     let response = routes(state)
         .oneshot(request_for(call)?)
