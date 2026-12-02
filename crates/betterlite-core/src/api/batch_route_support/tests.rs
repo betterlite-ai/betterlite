@@ -105,10 +105,26 @@ fn database_call(call: StoredBatchCall) -> BatchRouteSupportInput {
 
 fn settings(api_key: Option<&str>, openai_key: Option<&str>, env_key: Option<&str>) -> Settings {
     Settings {
+        api_base: None,
+        api_version: None,
         api_key: api_key.map(SecretString::from),
         openai_key: openai_key.map(SecretString::from),
+        azure_key: None,
+        azure_ad_token: None,
+        organization: None,
+        vertex_project: None,
+        vertex_location: None,
+        openai_base_url: None,
+        openai_api_base: None,
         openai_api_key: env_key.map(SecretString::from),
-        ..Settings::default()
+        openai_organization: None,
+        azure_api_base: None,
+        azure_api_version: None,
+        azure_openai_api_key: None,
+        azure_api_key: None,
+        vertexai_project: None,
+        vertexai_location: None,
+        vertexai_credentials: None,
     }
 }
 

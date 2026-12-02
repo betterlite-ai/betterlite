@@ -9,9 +9,7 @@ use crate::api::executed_batch_runner::ports::RunnerClock;
 
 use super::error::BatchRouteSupportError;
 use super::fallback::check_fallback_unservable;
-use super::input::{
-    BatchRouteSupportInput, CreateProviderBatchCall, FallbackCall, StoredBatchCall,
-};
+use super::input::{BatchRouteSupportInput, CreateProviderBatchCall, FallbackCall};
 use super::lookup::{ManagedFileStorageLookup, resolve_managed_storage_url};
 use super::provider::{ProviderBatchCreate, create_provider_batch};
 use super::result::{BatchRouteSupportResult, ResolvedInputFileStorageUrl};
@@ -50,7 +48,10 @@ where
             BatchRouteSupportInput::ExecutedBatchRunner => Err(BatchRouteSupportError::Proxy(
                 Box::new(batch_error(400, DATABASE_REQUIRED_MESSAGE)),
             )),
-            BatchRouteSupportInput::BatchFromDatabase { call } => self.database_result(call),
+            BatchRouteSupportInput::BatchFromDatabase { call } => {
+                let answer = batch_from_database(call, self.clock.utc_now())?;
+                Ok(BatchRouteSupportResult::BatchFromDatabase(answer))
+            }
             BatchRouteSupportInput::InputFileMustBeManaged { model, credentials } => {
                 self.managed_file_result(model, credentials).await
             }
@@ -60,14 +61,6 @@ where
             }
             BatchRouteSupportInput::CreateProviderBatch { call } => self.create_result(call).await,
         }
-    }
-
-    fn database_result(
-        &self,
-        call: &StoredBatchCall,
-    ) -> Result<BatchRouteSupportResult, BatchRouteSupportError<Provider::Error>> {
-        let answer = batch_from_database(call, self.clock.utc_now())?;
-        Ok(BatchRouteSupportResult::BatchFromDatabase(answer))
     }
 
     async fn managed_file_result(
