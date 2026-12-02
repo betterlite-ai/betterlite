@@ -619,13 +619,13 @@ pub(crate) fn harness_with(
     let events = Arc::clone(&hooks.events);
     let pre_call = FakePreCall::passing(Arc::clone(&events));
     let dispatch = FakeDispatch::new(reply, Arc::clone(&events));
-    let dispatch_port: Arc<dyn MessagesDispatch> = Arc::clone(&dispatch);
-    let pre_call_port: Arc<dyn PreCall<MessagesKey>> = Arc::clone(&pre_call);
-    let hooks_port: Arc<dyn MessagesHooks> = Arc::clone(&hooks);
+    let dispatch_port = Arc::clone(&dispatch);
+    let pre_call_port = Arc::clone(&pre_call);
+    let hooks_port = Arc::clone(&hooks);
     let calls = MessagesCallSteps::new(
         ROUTE_TYPE,
         MessagesCallParts {
-            dispatch: Arc::clone(&dispatch_port),
+            dispatch: dispatch_port,
             routing: routing.clone(),
             read_through: None,
             mock: MockTestingParams::default(),
@@ -633,11 +633,11 @@ pub(crate) fn harness_with(
         },
     );
     let parts = MessagesRouteParts {
-        pre_call: Arc::clone(&pre_call_port),
+        pre_call: pre_call_port,
         generator: SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(None),
         calls,
         routing,
-        hooks: Arc::clone(&hooks_port),
+        hooks: hooks_port,
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {

@@ -78,7 +78,7 @@ impl MessagesRouteServices {
         let pipeline = Arc::new(MessagesPipeline {
             pre_call: parts.pre_call,
             generator: parts.generator,
-            calls: parts.calls,
+            calls: Arc::new(parts.calls),
             routing: parts.routing,
             hooks: parts.hooks,
             settings: Arc::clone(&settings),

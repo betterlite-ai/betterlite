@@ -39,24 +39,26 @@ impl MessagesPipeline {
     ) -> ProducedResponse {
         let MessagesFailure { kind, data } = failure;
         match kind {
-            FailureKind::Blocked(block) => self.blocked(&key, &data, &block).await,
-            FailureKind::Context(context) => {
-                self.context_error(&key, &data, &context, &parts).await
-            }
-            other => self.generic_error(&key, &data, other, &parts).await,
+            FailureKind::Blocked(block) => self.blocked(key, data, block).await,
+            FailureKind::Context(context) => self.context_error(key, data, context, parts).await,
+            other => self.generic_error(key, data, other, parts).await,
         }
     }
 
     async fn blocked(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
-        block: &ModifyResponseFailure,
+        self: Arc<Self>,
+        key: MessagesKey,
+        data: JsonMap,
+        block: Box<ModifyResponseFailure>,
     ) -> ProducedResponse {
         let request_data = guardrail_map(&block.request_data);
-        if let Err(error) = self
-            .hooks
-            .post_call_failure_hook(key, &request_data, FailureException::ModifyResponse(block))
+        let hooks = Arc::clone(&self.hooks);
+        if let Err(error) = hooks
+            .post_call_failure_hook(
+                &key,
+                &request_data,
+                FailureException::ModifyResponse(&block),
+            )
             .await
         {
             tracing::error!(%error, "the blocked response's failure hook failed");
@@ -65,32 +67,32 @@ impl MessagesPipeline {
             );
         }
         if data.get("stream") == Some(&JsonValue::Bool(true)) {
-            let source = blocked_source(blocked_message(block));
+            let source = blocked_source(blocked_message(&block));
             let call = SharedCall {
                 source,
-                key: key.clone(),
+                key,
                 request_data: guardrail_object(&block.request_data),
                 request: None,
             };
             let body = self.generator.messages_stream(call, None);
             return first_chunk_answer(body, HeaderMap::new(), None, false).await;
         }
-        ProducedResponse::Plain((StatusCode::OK, AxumJson(blocked_message(block))).into_response())
+        ProducedResponse::Plain((StatusCode::OK, AxumJson(blocked_message(&block))).into_response())
     }
 
     async fn context_error(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
-        context: &Context,
-        parts: &Parts,
+        self: Arc<Self>,
+        key: MessagesKey,
+        data: JsonMap,
+        context: Context,
+        parts: Parts,
     ) -> ProducedResponse {
+        let hooks = Arc::clone(&self.hooks);
         if context.status >= 500
-            && self
-                .hooks
+            && hooks
                 .post_call_failure_hook(
-                    key,
-                    data,
+                    &key,
+                    &data,
                     FailureException::Other {
                         message: &context.message,
                     },
@@ -115,15 +117,15 @@ impl MessagesPipeline {
     }
 
     pub(crate) async fn generic_error(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
+        self: Arc<Self>,
+        key: MessagesKey,
+        data: JsonMap,
         kind: FailureKind,
-        parts: &Parts,
+        parts: Parts,
     ) -> ProducedResponse {
-        if let Err(error) = self
-            .hooks
-            .post_call_failure_hook(key, data, failure_exception(&kind))
+        let hooks = Arc::clone(&self.hooks);
+        if let Err(error) = hooks
+            .post_call_failure_hook(&key, &data, failure_exception(&kind))
             .await
         {
             tracing::error!(%error, "the failure hook failed while reporting an error");

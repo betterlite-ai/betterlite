@@ -50,7 +50,7 @@ impl MessagesPipeline {
                 data: data.clone(),
             }) {
             Ok(callback) => callback,
-            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
+            Err(failure) => return self.fail(key, failure, parts).await,
         };
         let mut headers = self.response_headers(&key, &call_id, &hidden, &data, HeaderCost::Stream);
         if let Some(callback) = callback {
@@ -107,7 +107,7 @@ impl MessagesPipeline {
                 data: data.clone(),
             }) {
             Ok(body) => body,
-            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
+            Err(failure) => return self.fail(key, failure, parts).await,
         };
         restamp::override_model(&mut body, &hidden, &data, client_model.as_deref());
         let mut headers =
@@ -123,7 +123,7 @@ impl MessagesPipeline {
             }) {
             Ok(Some(callback)) => headers.extend(callback),
             Ok(None) => {}
-            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
+            Err(failure) => return self.fail(key, failure, parts).await,
         }
         let serialized = JsonValue::Object(body.clone()).to_string();
         if let Err(error) = betterlite_auth::auth_request_policy::bytes::check_response_size(
@@ -134,7 +134,7 @@ impl MessagesPipeline {
                 kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
                 data,
             };
-            return Arc::clone(&self).fail(key, failure, parts).await;
+            return self.fail(key, failure, parts).await;
         }
         if self.settings.strip_anthropic_total_tokens {
             strip_total_tokens(&mut body);

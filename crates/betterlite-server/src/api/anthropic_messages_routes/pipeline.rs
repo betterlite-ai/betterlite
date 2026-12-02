@@ -33,7 +33,7 @@ const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
 pub(crate) struct MessagesPipeline {
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
     pub(crate) generator: SharedStreamGenerator<MessagesKey, PassThroughHooks>,
-    pub(crate) calls: MessagesCallSteps,
+    pub(crate) calls: Arc<MessagesCallSteps>,
     pub(crate) routing: Option<Arc<dyn MessagesRouting>>,
     pub(crate) hooks: Arc<dyn MessagesHooks>,
     pub(crate) settings: Arc<MessagesSettings>,
@@ -93,13 +93,13 @@ impl MessagesPipeline {
         let (parts, key, output) = Arc::clone(&self).run_pre_call(parts, key, body).await;
         let output = match output {
             Ok(output) => output,
-            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
+            Err(failure) => return self.fail(key, failure, parts).await,
         };
         let call_id = output.logging.litellm_call_id;
         let data = output.data;
-        let outcome = match self.run_call(&key, &data).await {
+        let outcome = match Arc::clone(&self).run_call(key.clone(), data.clone()).await {
             Ok(outcome) => outcome,
-            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
+            Err(failure) => return self.fail(key, failure, parts).await,
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {
@@ -144,17 +144,19 @@ impl MessagesPipeline {
     }
 
     // LiteLLM's gather(next(during), next(route_request)): the first failure cancels the other
-    async fn run_call<'call>(
-        &'call self,
-        key: &'call MessagesKey,
-        data: &'call JsonMap,
+    async fn run_call(
+        self: Arc<Self>,
+        key: MessagesKey,
+        data: JsonMap,
     ) -> Result<MessagesOutcome, MessagesFailure> {
-        let mut during = Box::pin(self.hooks.during_call_hook(DuringCall {
-            key,
-            data,
+        let hooks = Arc::clone(&self.hooks);
+        let calls = Arc::clone(&self.calls);
+        let mut during = Box::pin(hooks.during_call_hook(DuringCall {
+            key: &key,
+            data: &data,
             route_type: ROUTE_TYPE,
         }));
-        let mut call = Box::pin(self.calls.call(data.clone(), key.is_proxy_admin));
+        let mut call = Box::pin(calls.call(data.clone(), key.is_proxy_admin));
         let mut during_done = false;
         let mut call_done: Option<MessagesOutcome> = None;
         loop {
