@@ -160,6 +160,7 @@ description: >-
   dependency implementations. Keep files below 300 lines.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/auth_key_lookup/tests.rs"
     - crates/betterlite-auth/src/master_database_auth.rs
     - crates/betterlite-auth/src/master_database_auth/**
     - crates/betterlite-auth/src/auth_key_validation.rs
