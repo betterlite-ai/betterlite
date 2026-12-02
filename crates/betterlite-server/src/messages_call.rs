@@ -6,7 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough, route_with_read_through};
+use crate::route_read_through::{ModelNotFoundCause, ModelReadThrough};
 
 pub mod outcome;
 pub mod plan;
@@ -19,7 +19,6 @@ use outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use plan::{MessagesRoute, MessagesRouteInput, RouteFlag, plan_messages_route, team_id_from_data};
 use steps::{CallStepError, mock_params_disallowed, required_param_missing};
 
-// The settings the router accepts as per-request kwargs, in LiteLLM's order
 const OVERRIDE_KEYS: [&str; 8] = [
     "fallbacks",
     "context_window_fallbacks",
@@ -31,7 +30,6 @@ const OVERRIDE_KEYS: [&str; 8] = [
     "enable_tag_filtering",
 ];
 
-// The ports and settings one route's call steps take; the route type travels beside them so every error names the route
 pub struct MessagesCallParts {
     pub dispatch: Arc<dyn MessagesDispatch>,
     pub routing: Option<Arc<dyn MessagesRouting>>,
@@ -62,19 +60,31 @@ impl MessagesCallSteps {
         }
     }
 
-    // route_request: one attempt, then one more after a read-through that answers true
     pub async fn call(
         &self,
         data: JsonMap,
         is_proxy_admin: bool,
     ) -> Result<MessagesOutcome, MessagesCallError> {
-        let model = data
+        let first = match self.attempt(&data, is_proxy_admin).await {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let Some((model_name, read_through)) = data
             .get("model")
             .and_then(JsonValue::as_str)
-            .map(str::to_owned);
-        let source = Arc::new(data);
-        let attempt = async || self.attempt(&source, is_proxy_admin).await;
-        route_with_read_through(model.as_deref(), self.read_through.as_deref(), attempt).await
+            .filter(|name| !name.is_empty())
+            .zip(self.read_through.as_deref())
+        else {
+            return Err(first);
+        };
+        let retryable = first
+            .model_not_found()
+            .is_some_and(|not_found| not_found.retryable_with_model_read_through);
+        if retryable && read_through.attempt_model(model_name).await {
+            self.attempt(&data, is_proxy_admin).await
+        } else {
+            Err(first)
+        }
     }
 
     // Every attempt starts from the data as it was before the first one
@@ -181,7 +191,6 @@ fn route_input(
     }
 }
 
-// The override branch pops the setting and keeps only the keys the body does not carry itself
 fn merge_overrides(data: &mut JsonMap) {
     let Some(JsonValue::Object(settings)) = data.remove("router_settings_override") else {
         return;
@@ -207,7 +216,6 @@ fn routing_missing() -> MessagesCallError {
     }))
 }
 
-// What B081's generic error answer reads off LiteLLM's exception
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallFailure {
     pub status: Option<u16>,
@@ -219,7 +227,6 @@ pub struct CallFailure {
     pub cooldown: Option<f64>,
 }
 
-// LiteLLM's AnthropicContextManagementError, which /v1/messages answers in the Anthropic shape
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct Context {
@@ -250,11 +257,9 @@ impl MessagesCallError {
     #[must_use]
     pub fn status(&self) -> u16 {
         match self {
-            Self::Steps(step) => match step {
-                CallStepError::MissingParam { .. } | CallStepError::MockParamsDisabled { .. } => {
-                    400
-                }
-            },
+            Self::Steps(
+                CallStepError::MissingParam { .. } | CallStepError::MockParamsDisabled { .. },
+            ) => 400,
             Self::Call(failure) => failure.status.unwrap_or(500),
             Self::Context(context) => context.status,
             Self::Blocked => 403,
@@ -262,7 +267,6 @@ impl MessagesCallError {
         }
     }
 
-    // The two plan outcomes LiteLLM answers with an HTTPException carry {"error": ...}
     #[must_use]
     pub fn http_detail(&self) -> Option<JsonValue> {
         match self {
