@@ -93,13 +93,13 @@ impl MessagesPipeline {
         let (parts, key, output) = Arc::clone(&self).run_pre_call(parts, key, body).await;
         let output = match output {
             Ok(output) => output,
-            Err(failure) => return self.fail(&key, failure, &parts).await,
+            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
         };
         let call_id = output.logging.litellm_call_id;
         let data = output.data;
         let outcome = match self.run_call(&key, &data).await {
             Ok(outcome) => outcome,
-            Err(failure) => return self.fail(&key, failure, &parts).await,
+            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
         };
         self.hooks.update_request_status(&call_id, "success");
         let base = AnswerInputs {
@@ -115,7 +115,7 @@ impl MessagesPipeline {
             }
             MessagesOutcome::Message { body, hidden } => {
                 let answer = AnswerInputs { hidden, ..base };
-                self.message_answer(&key, body, answer, &parts).await
+                self.message_answer(key, body, answer, parts).await
             }
         }
     }

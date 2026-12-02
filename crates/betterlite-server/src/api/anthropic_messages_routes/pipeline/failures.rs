@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::Json as AxumJson;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
@@ -30,16 +32,18 @@ use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
 impl MessagesPipeline {
     pub(super) async fn fail(
-        &self,
-        key: &MessagesKey,
+        self: Arc<Self>,
+        key: MessagesKey,
         failure: MessagesFailure,
-        parts: &Parts,
+        parts: Parts,
     ) -> ProducedResponse {
         let MessagesFailure { kind, data } = failure;
         match kind {
-            FailureKind::Blocked(block) => self.blocked(key, &data, &block).await,
-            FailureKind::Context(context) => self.context_error(key, &data, &context, parts).await,
-            other => self.generic_error(key, &data, other, parts).await,
+            FailureKind::Blocked(block) => self.blocked(&key, &data, &block).await,
+            FailureKind::Context(context) => {
+                self.context_error(&key, &data, &context, &parts).await
+            }
+            other => self.generic_error(&key, &data, other, &parts).await,
         }
     }
 

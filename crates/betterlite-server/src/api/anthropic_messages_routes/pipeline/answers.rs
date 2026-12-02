@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::Json as AxumJson;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
@@ -27,7 +29,7 @@ enum HeaderCost {
 
 impl MessagesPipeline {
     pub(super) async fn stream_answer(
-        &self,
+        self: Arc<Self>,
         key: MessagesKey,
         inputs: AnswerInputs,
         source: SharedSource,
@@ -48,7 +50,7 @@ impl MessagesPipeline {
                 data: data.clone(),
             }) {
             Ok(callback) => callback,
-            Err(failure) => return self.fail(&key, failure, &parts).await,
+            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
         };
         let mut headers = self.response_headers(&key, &call_id, &hidden, &data, HeaderCost::Stream);
         if let Some(callback) = callback {
@@ -79,11 +81,11 @@ impl MessagesPipeline {
     }
 
     pub(super) async fn message_answer(
-        &self,
-        key: &MessagesKey,
+        self: Arc<Self>,
+        key: MessagesKey,
         body: JsonMap,
         inputs: AnswerInputs,
-        parts: &Parts,
+        parts: Parts,
     ) -> ProducedResponse {
         let AnswerInputs {
             data,
@@ -94,7 +96,7 @@ impl MessagesPipeline {
         let mut body = match self
             .hooks
             .post_call_success_hook(SuccessfulCall {
-                key,
+                key: &key,
                 data: &data,
                 route_type: ROUTE_TYPE,
                 body,
@@ -105,14 +107,15 @@ impl MessagesPipeline {
                 data: data.clone(),
             }) {
             Ok(body) => body,
-            Err(failure) => return self.fail(key, failure, parts).await,
+            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
         };
         restamp::override_model(&mut body, &hidden, &data, client_model.as_deref());
-        let mut headers = self.response_headers(key, &call_id, &hidden, &data, HeaderCost::Message);
+        let mut headers =
+            self.response_headers(&key, &call_id, &hidden, &data, HeaderCost::Message);
         response_tail::finish_body(&mut body, &data);
         match self
             .hooks
-            .post_call_response_headers_hook(key, ROUTE_TYPE, Some(&body), &parts.headers)
+            .post_call_response_headers_hook(&key, ROUTE_TYPE, Some(&body), &parts.headers)
             .await
             .map_err(|error| MessagesFailure {
                 kind: FailureKind::from(error),
@@ -120,7 +123,7 @@ impl MessagesPipeline {
             }) {
             Ok(Some(callback)) => headers.extend(callback),
             Ok(None) => {}
-            Err(failure) => return self.fail(key, failure, parts).await,
+            Err(failure) => return Arc::clone(&self).fail(key, failure, parts).await,
         }
         let serialized = JsonValue::Object(body.clone()).to_string();
         if let Err(error) = betterlite_auth::auth_request_policy::bytes::check_response_size(
@@ -131,7 +134,7 @@ impl MessagesPipeline {
                 kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
                 data,
             };
-            return self.fail(key, failure, parts).await;
+            return Arc::clone(&self).fail(key, failure, parts).await;
         }
         if self.settings.strip_anthropic_total_tokens {
             strip_total_tokens(&mut body);
