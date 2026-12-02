@@ -236,6 +236,7 @@ scope:
   - crates/betterlite-openai/src/perplexity_chat.rs
   - crates/betterlite-openai/src/perplexity_chat/catalog.rs
   - crates/betterlite-openai/src/groq_chat/capabilities.rs
+  - crates/betterlite-openai/src/groq_chat/tests.rs
   - crates/betterlite-openai/src/aleph_alpha/reply.rs
   - crates/betterlite-openai/src/compatible_wire/tests.rs
   - crates/betterlite-openai/src/gigachat_chat/reply.rs
