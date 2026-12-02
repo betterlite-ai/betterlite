@@ -337,7 +337,10 @@ impl Routing for FakeRouting {
         request: &RequestMap,
     ) -> Result<(), RouterError> {
         black_box(request);
-        lock(&self.sync_checks).push(deployment.model_name.clone());
+        let deployment_name = deployment.model_name.to_owned();
+        let mut sync_checks = lock(&self.sync_checks);
+        sync_checks.push(deployment_name);
+        drop(sync_checks);
         Ok(())
     }
 
