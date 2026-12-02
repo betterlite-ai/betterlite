@@ -39,7 +39,7 @@ async fn member_cache_miss() {
         .unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
     ));
-    harness.spend.script(dec(3));
+    harness.budgets.spend.script(dec(3));
     let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
@@ -57,7 +57,7 @@ async fn member_cache_miss() {
         vec![("user-1".to_owned(), "team-1".to_owned())]
     );
     assert_eq!(members.remembers.lock().unwrap().clone(), vec![5.0_f64]);
-    let queries = harness.spend.queries();
+    let queries = harness.budgets.spend.queries();
     assert_eq!(queries.len(), 1_usize);
     assert_eq!(queries[0].counter_key, "spend:team_member:user-1:team-1");
     assert_eq!(queries[0].fallback_spend, dec(2));
@@ -79,7 +79,7 @@ async fn member_cache_hit() {
         .push_back(Ok(Some(membership(
             r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
         ))));
-    harness.spend.script(dec(3));
+    harness.budgets.spend.script(dec(3));
     Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
@@ -128,7 +128,7 @@ async fn member_missing_context_and_nonpositive_budget_skip(
     .await
     .unwrap();
     assert!(
-        harness.spend.queries().is_empty(),
+        harness.budgets.spend.queries().is_empty(),
         "{budget:?} must skip the spend read"
     );
     let cached = members.cached_calls.lock().unwrap().clone();
@@ -162,14 +162,14 @@ async fn member_below_effective_budget() {
         .unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10,"temp_budget_increase":5,"temp_budget_expiry":"2026-12-01T00:00:00+00:00"}}"#,
     ));
-    harness.spend.script(dec(14));
+    harness.budgets.spend.script(dec(14));
     Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
     ))
     .await
     .unwrap();
-    assert_eq!(harness.spend.queries()[0].max_budget, Some(dec(15)));
+    assert_eq!(harness.budgets.spend.queries()[0].max_budget, Some(dec(15)));
 }
 
 async fn member_at_effective_budget() {
@@ -184,7 +184,7 @@ async fn member_at_effective_budget() {
         .unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10,"temp_budget_increase":5,"temp_budget_expiry":"2026-12-01T00:00:00+00:00"}}"#,
     ));
-    harness.spend.script(dec(15));
+    harness.budgets.spend.script(dec(15));
     let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
@@ -214,7 +214,7 @@ async fn member_counter_equality_alert_then_error() {
     *members.found.lock().unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":5}}"#,
     ));
-    harness.spend.script(dec(5));
+    harness.budgets.spend.script(dec(5));
     let token = key(
         r#"{"token":"sk-member","user_id":"user-1","team_id":"team-1","team_member_spend":2,"team_metadata":{"team_member_max_budget_alert_emails":{"50":["owner@example.com"]}}}"#,
     );
@@ -296,7 +296,7 @@ async fn member_read_decode_and_cache_errors_propagate(
         assert_eq!(failure.to_string(), message);
     }
     if matches!(source, FailureSource::CacheWrite) {
-        assert!(harness.spend.queries().is_empty());
+        assert!(harness.budgets.spend.queries().is_empty());
     }
 }
 
@@ -305,15 +305,19 @@ fn inject_failure(harness: &Harness, source: FailureSource, message: &str) {
     match source {
         FailureSource::Counter => {
             harness
+                .budgets
                 .spend
                 .script_error(CurrentSpendError::Cache(SpendReadFailure {
                     message: message.to_owned(),
-                }))
+                }));
         }
         FailureSource::Unverifiable => {
-            harness.spend.script_error(CurrentSpendError::Unverifiable {
-                counter_key: "spend:team_member:user-1:team-1".to_owned(),
-            })
+            harness
+                .budgets
+                .spend
+                .script_error(CurrentSpendError::Unverifiable {
+                    counter_key: "spend:team_member:user-1:team-1".to_owned(),
+                });
         }
         FailureSource::CacheRead => {
             members
@@ -323,11 +327,11 @@ fn inject_failure(harness: &Harness, source: FailureSource, message: &str) {
                 .push_back(Err(AuthFailure::Other {
                     message: message.to_owned(),
                     param: None,
-                }))
+                }));
         }
         FailureSource::Query => *members.find_failure.lock().unwrap() = Some(message.to_owned()),
         FailureSource::CacheWrite => {
-            *members.remember_failure.lock().unwrap() = Some(message.to_owned())
+            *members.remember_failure.lock().unwrap() = Some(message.to_owned());
         }
     }
 }

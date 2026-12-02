@@ -384,29 +384,24 @@ impl ModelLimiterFake {
     }
 }
 
-#[async_trait]
-impl UserModelBudgetLimiter for ModelLimiterFake {
-    async fn is_user_within_model_budget(
-        &self,
-        user_id: &str,
-        _budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        self.check(user_id, model)
-    }
+macro_rules! model_limiter {
+    ($port:ident, $method:ident) => {
+        #[async_trait]
+        impl $port for ModelLimiterFake {
+            async fn $method(
+                &self,
+                id: &str,
+                _budget: &BTreeMap<String, JsonData>,
+                model: &str,
+            ) -> Result<bool, ErrorClass> {
+                self.check(id, model)
+            }
+        }
+    };
 }
 
-#[async_trait]
-impl EndUserModelBudgetLimiter for ModelLimiterFake {
-    async fn is_end_user_within_model_budget(
-        &self,
-        end_user_id: &str,
-        _budget: &BTreeMap<String, JsonData>,
-        model: &str,
-    ) -> Result<bool, ErrorClass> {
-        self.check(end_user_id, model)
-    }
-}
+model_limiter!(UserModelBudgetLimiter, is_user_within_model_budget);
+model_limiter!(EndUserModelBudgetLimiter, is_end_user_within_model_budget);
 
 #[derive(Default)]
 pub(crate) struct KeyBudgetFake {
@@ -694,8 +689,17 @@ pub(crate) struct OptionalSources {
     pub(crate) lookup: Option<UserLookup>,
 }
 
+#[derive(Default)]
+pub(crate) struct BudgetPorts {
+    pub(crate) spend: SpendFake,
+    pub(crate) user_model_budget: ModelLimiterFake,
+    pub(crate) key_budget: KeyBudgetFake,
+    pub(crate) end_user_model_budget: ModelLimiterFake,
+}
+
 pub(crate) struct Harness {
     pub(crate) sources: OptionalSources,
+    pub(crate) budgets: BudgetPorts,
     pub(crate) log: EventLog,
     pub(crate) clock: FixedClock,
     pub(crate) durations: FixedDurations,
@@ -703,10 +707,6 @@ pub(crate) struct Harness {
     pub(crate) prefetch: PrefetchFake,
     pub(crate) models: ModelsFake,
     pub(crate) zero_cost: ZeroCostFake,
-    pub(crate) spend: SpendFake,
-    pub(crate) user_model_budget: ModelLimiterFake,
-    pub(crate) key_budget: KeyBudgetFake,
-    pub(crate) end_user_model_budget: ModelLimiterFake,
     pub(crate) service: ServiceFake,
     pub(crate) store: Arc<FakeStore>,
     pub(crate) cache: Arc<FakeCache>,
@@ -724,8 +724,11 @@ impl Harness {
     pub(crate) fn new() -> Self {
         let log = EventLog::default();
         let (store, cache) = lookup_ports(&log);
+        let mut budgets = BudgetPorts::default();
+        budgets.spend.log.clone_from(&log);
         Self {
             sources: optional_sources(&log, &cache, &store),
+            budgets,
             log: log.clone(),
             clock: FixedClock::default(),
             durations: FixedDurations,
@@ -736,14 +739,6 @@ impl Harness {
             prefetch: PrefetchFake { log: log.clone() },
             models: ModelsFake::default(),
             zero_cost: ZeroCostFake::default(),
-            spend: SpendFake {
-                spends: Mutex::new(VecDeque::new()),
-                queries: Mutex::new(Vec::new()),
-                log: log.clone(),
-            },
-            user_model_budget: ModelLimiterFake::default(),
-            key_budget: KeyBudgetFake::default(),
-            end_user_model_budget: ModelLimiterFake::default(),
             service: ServiceFake::default(),
             store,
             cache,
@@ -779,12 +774,12 @@ impl Harness {
             users: lookup.as_ref(),
             models: &self.models,
             zero_cost: &self.zero_cost,
-            spend: &self.spend,
+            spend: &self.budgets.spend,
             members: members.as_ref().map::<&dyn MemberSource, _>(|dep| dep),
             alerts: alerts.as_ref().map::<&dyn AlertSink, _>(|dep| dep),
-            user_model_budget: Some(&self.user_model_budget),
-            key_budget: Some(&self.key_budget),
-            end_user_model_budget: Some(&self.end_user_model_budget),
+            user_model_budget: Some(&self.budgets.user_model_budget),
+            key_budget: Some(&self.budgets.key_budget),
+            end_user_model_budget: Some(&self.budgets.end_user_model_budget),
             teams: teams.as_ref().map::<&dyn TeamSource, _>(|dep| dep),
             permissions: permissions.as_ref().map::<&dyn Permissions, _>(|dep| dep),
             projects: projects.as_ref().map::<&dyn ProjectSource, _>(|dep| dep),

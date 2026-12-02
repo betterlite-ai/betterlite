@@ -178,8 +178,8 @@ async fn zero_cost_skips_budgets(options: DepsOptions) {
     ))
     .await
     .unwrap();
-    assert!(harness.spend.queries().is_empty());
-    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
+    assert!(harness.budgets.spend.queries().is_empty());
+    assert!(harness.budgets.key_budget.calls.lock().unwrap().is_empty());
     assert!(
         harness
             .sources

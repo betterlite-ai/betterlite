@@ -12,8 +12,9 @@ use super::support::{DepsOptions, Harness, dec, dec_text, key, validation_reques
 #[tokio::test]
 async fn absent_stage_ports_preserve_validation() {
     let harness = Harness::new();
+    let budgets = &harness.budgets;
     harness.access.refuse("uninstalled access");
-    harness.key_budget.fail("uninstalled key budget");
+    budgets.key_budget.fail("uninstalled key budget");
     harness.set_user("user-1", r#""model_max_budget":{"m":10}"#);
     harness
         .models
@@ -37,10 +38,10 @@ async fn absent_stage_ports_preserve_validation() {
     .unwrap();
     assert!(outcome.token.extra.provenance.via_virtual_key);
     assert_eq!(harness.log.events(), vec!["prefetch", "user"]);
-    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
-    assert!(harness.user_model_budget.calls.lock().unwrap().is_empty());
+    assert!(budgets.key_budget.calls.lock().unwrap().is_empty());
+    assert!(budgets.user_model_budget.calls.lock().unwrap().is_empty());
     assert!(
-        harness
+        budgets
             .end_user_model_budget
             .calls
             .lock()
@@ -69,7 +70,7 @@ async fn absent_ports_still_expire(deps: &Dependencies<'_>) {
 #[tokio::test]
 async fn threshold_hard_soft_budget_order() {
     let harness = Harness::new();
-    harness.spend.script(dec(6));
+    harness.budgets.spend.script(dec(6));
     let token = key(
         r#"{"token":"sk-order","key_alias":"alias","spend":4.5,"max_budget":5,"soft_budget":4}"#,
     );
@@ -101,7 +102,7 @@ async fn threshold_hard_soft_budget_order() {
     assert_eq!(alerts[0].spend, dec_text("4.5"));
     assert_eq!(alerts[1].kind, BudgetAlertKind::TokenBudget);
     assert_eq!(alerts[1].spend, dec(6));
-    assert_eq!(harness.spend.queries().len(), 1_usize);
+    assert_eq!(harness.budgets.spend.queries().len(), 1_usize);
 }
 
 #[tokio::test]
@@ -121,7 +122,7 @@ async fn management_route_skips_hard_budget() {
     ))
     .await
     .unwrap();
-    assert!(harness.spend.queries().is_empty());
+    assert!(harness.budgets.spend.queries().is_empty());
     let alerts = harness.sources.alerts.as_ref().unwrap().take();
     assert_eq!(alerts.len(), 1_usize);
     assert_eq!(alerts[0].kind, BudgetAlertKind::SoftBudget);
@@ -129,7 +130,7 @@ async fn management_route_skips_hard_budget() {
 
 async fn llm_route_enforces_hard_budget() {
     let harness = Harness::new();
-    harness.spend.script(dec(6));
+    harness.budgets.spend.script(dec(6));
     let token = key(r#"{"token":"sk-route","spend":6,"max_budget":5,"soft_budget":4}"#);
     let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
@@ -173,7 +174,10 @@ async fn key_budget_prerequisites(
             result.unwrap();
         }
     }
-    assert_eq!(*harness.key_budget.calls.lock().unwrap(), expected_calls);
+    assert_eq!(
+        *harness.budgets.key_budget.calls.lock().unwrap(),
+        expected_calls
+    );
     let resolutions = if expected_calls.is_empty() {
         1_usize
     } else {
@@ -185,6 +189,7 @@ async fn key_budget_prerequisites(
 #[tokio::test]
 async fn fallback_recomputed_for_user_and_end_user() {
     let harness = Harness::new();
+    let budgets = &harness.budgets;
     harness.set_user("user-1", r#""model_max_budget":{"b":10}"#);
     harness
         .models
@@ -201,13 +206,13 @@ async fn fallback_recomputed_for_user_and_end_user() {
     ))
     .await
     .unwrap();
-    assert_eq!(harness.key_budget.calls.lock().unwrap().clone(), vec!["a"]);
+    assert_eq!(budgets.key_budget.calls.lock().unwrap().clone(), vec!["a"]);
     assert_eq!(
-        harness.user_model_budget.calls.lock().unwrap().clone(),
+        budgets.user_model_budget.calls.lock().unwrap().clone(),
         vec![("user-1".to_owned(), "b".to_owned())]
     );
     assert_eq!(
-        harness.end_user_model_budget.calls.lock().unwrap().clone(),
+        budgets.end_user_model_budget.calls.lock().unwrap().clone(),
         vec![("eu".to_owned(), "b".to_owned())]
     );
     assert_eq!(
@@ -227,7 +232,7 @@ async fn limiter_false_returns_ignored() {
     harness
         .models
         .script(Some(RequestedModels::One("m".to_owned())));
-    harness.end_user_model_budget.script(Ok(false));
+    harness.budgets.end_user_model_budget.script(Ok(false));
     let token = key(
         r#"{"token":"sk-limiter","user_id":"user-1","end_user_id":"eu","end_user_model_max_budget":{"m":10}}"#,
     );
@@ -238,11 +243,23 @@ async fn limiter_false_returns_ignored() {
     .await
     .unwrap();
     assert_eq!(
-        harness.user_model_budget.calls.lock().unwrap().clone(),
+        harness
+            .budgets
+            .user_model_budget
+            .calls
+            .lock()
+            .unwrap()
+            .clone(),
         vec![("user-1".to_owned(), "m".to_owned())]
     );
     assert_eq!(
-        harness.end_user_model_budget.calls.lock().unwrap().clone(),
+        harness
+            .budgets
+            .end_user_model_budget
+            .calls
+            .lock()
+            .unwrap()
+            .clone(),
         vec![("eu".to_owned(), "m".to_owned())]
     );
     assert!(outcome.token.extra.provenance.via_virtual_key);
@@ -255,7 +272,7 @@ async fn user_limiter_error_maps_through_auth_failure() {
     harness
         .models
         .script(Some(RequestedModels::One("m".to_owned())));
-    *harness.user_model_budget.failure.lock().unwrap() =
+    *harness.budgets.user_model_budget.failure.lock().unwrap() =
         Some(ErrorClass::Unclassified(Box::new(ErrorContext {
             message: "the user budget check failed".to_owned(),
             model: None,
@@ -280,7 +297,13 @@ async fn user_limiter_error_maps_through_auth_failure() {
     assert_eq!(message, "the user budget check failed");
     assert_eq!(param, None);
     assert_eq!(
-        harness.user_model_budget.calls.lock().unwrap().clone(),
+        harness
+            .budgets
+            .user_model_budget
+            .calls
+            .lock()
+            .unwrap()
+            .clone(),
         vec![("user-1".to_owned(), "m".to_owned())]
     );
 }
@@ -288,10 +311,11 @@ async fn user_limiter_error_maps_through_auth_failure() {
 #[tokio::test]
 async fn end_user_limiter_error_maps_through_auth_failure() {
     let harness = Harness::new();
+    let budgets = &harness.budgets;
     harness
         .models
         .script(Some(RequestedModels::One("m".to_owned())));
-    harness
+    budgets
         .end_user_model_budget
         .script(Err(ErrorClass::Unclassified(Box::new(ErrorContext {
             message: "the end-user budget check failed".to_owned(),
@@ -319,7 +343,7 @@ async fn end_user_limiter_error_maps_through_auth_failure() {
     assert_eq!(message, "the end-user budget check failed");
     assert_eq!(param, None);
     assert_eq!(
-        harness.end_user_model_budget.calls.lock().unwrap().clone(),
+        budgets.end_user_model_budget.calls.lock().unwrap().clone(),
         vec![("eu".to_owned(), "m".to_owned())]
     );
 }

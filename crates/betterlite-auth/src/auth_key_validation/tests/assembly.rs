@@ -40,7 +40,7 @@ async fn zero_cost_still_loads_global_spend_and_alerts() {
     ))
     .await
     .unwrap();
-    assert!(harness.spend.queries().is_empty());
+    assert!(harness.budgets.spend.queries().is_empty());
     assert_eq!(*global_spend.calls.lock().unwrap(), 1_usize);
     assert_eq!(proxy_alerts.events.lock().unwrap().len(), 1_usize);
     let members = harness.sources.members.as_ref().unwrap();
@@ -178,7 +178,7 @@ async fn missing_internal_key_error() {
 async fn result_excludes_null_and_token_carries_throttle() {
     let mut harness = Harness::new();
     harness.throttle_pct = Some(0.5_f64);
-    harness.spend.script(dec(6));
+    harness.budgets.spend.script(dec(6));
     let token = key(
         r#"{"token":"sk-result","spend":6,"max_budget":5,"key_alias":"alias","user_email":null,"metadata":{"throttle_on_budget_exceeded":true},"tpm_limit":10}"#,
     );
@@ -310,7 +310,7 @@ async fn zero_cost_provenance() {
     .unwrap();
     assert!(outcome.token.extra.provenance.via_virtual_key);
     assert!(!outcome.token.extra.provenance.authenticated_by_custom_auth);
-    assert!(harness.spend.queries().is_empty());
+    assert!(harness.budgets.spend.queries().is_empty());
     let events = harness.service.events.lock().unwrap();
     assert_eq!(events.len(), 1_usize);
     assert_eq!(events[0].route, "/chat/completions");
