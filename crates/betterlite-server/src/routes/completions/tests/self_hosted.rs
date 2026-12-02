@@ -16,6 +16,14 @@ const STREAMED: &str = r#"{"model":"text-model","prompt":"Once upon a time","str
 const STREAMED_WITH_CHOSEN_USAGE: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":true,"stream_options":{"include_usage":false}}"#;
 const STREAMED_WITH_EMPTY_OPTIONS: &str =
     r#"{"model":"text-model","prompt":"Once upon a time","stream":true,"stream_options":{}}"#;
+const STREAMED_WITH_USAGE: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":true,"stream_options":{"include_usage":true}}"#;
+const CHAT_USAGE_STREAM: &str = concat!(
+    r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"local-model","choices":[{"index":0,"delta":{"role":"assistant","content":" hello"},"finish_reason":null}]}"#,
+    "\n\n",
+    r#"data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"local-model","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
+    "\n\n",
+    "data: [DONE]\n\n",
+);
 const REPLY: &str = r#"{"id":"chatcmpl-route","object":"chat.completion","created":7,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"hello over the local server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 
 fn config(source: &str) -> Config {
@@ -83,7 +91,7 @@ async fn hosted_vllm_text_stream_keeps_the_usage_choice() {
         listener,
         "/v1/completions",
         STREAMED_WITH_CHOSEN_USAGE,
-        (200, CHAT_STREAM),
+        (200, CHAT_USAGE_STREAM),
     )
     .await;
     assert_eq!(answered.status.as_u16(), 200);
@@ -99,11 +107,38 @@ async fn hosted_vllm_text_stream_keeps_the_usage_choice() {
         "{}",
         answered.sent
     );
+    // the client asked for no usage, so the provider's closing usage chunk never reaches it
+    assert!(
+        !answered.raw.contains(r#""total_tokens":5"#),
+        "{}",
+        answered.raw
+    );
     // the bridge's own route marker is not a provider parameter
     assert!(
         !answered.sent.contains("text_completion_route"),
         "{}",
         answered.sent
+    );
+}
+
+// A text caller's include_usage true keeps the provider's closing usage chunk in the route's answer.
+async fn hosted_vllm_text_stream_keeps_the_usage_when_asked() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = state(&format!("http://{address}/v1"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED_WITH_USAGE,
+        (200, CHAT_USAGE_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered.raw.contains(r#""total_tokens":5"#),
+        "{}",
+        answered.raw
     );
 }
 
@@ -188,6 +223,7 @@ enum Scenario {
     HostedVllmTextStreamAlwaysIncludesUsage,
     HostedVllmTextStreamEmptyOptions,
     HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse,
+    HostedVllmTextStreamKeepsUsageWhenAsked,
 }
 
 #[rstest]
@@ -199,6 +235,9 @@ enum Scenario {
 #[case::hosted_vllm_text_stream_empty_options(Scenario::HostedVllmTextStreamEmptyOptions)]
 #[case::hosted_vllm_text_stream_always_includes_usage_keeps_an_explicit_false(
     Scenario::HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse
+)]
+#[case::hosted_vllm_text_stream_keeps_usage_when_asked(
+    Scenario::HostedVllmTextStreamKeepsUsageWhenAsked
 )]
 #[tokio::test]
 async fn self_hosted_text_cases(#[case] scenario: Scenario) {
@@ -215,6 +254,9 @@ async fn self_hosted_text_cases(#[case] scenario: Scenario) {
         }
         Scenario::HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse => {
             hosted_vllm_text_stream_always_includes_usage_keeps_an_explicit_false().await;
+        }
+        Scenario::HostedVllmTextStreamKeepsUsageWhenAsked => {
+            hosted_vllm_text_stream_keeps_the_usage_when_asked().await;
         }
     }
 }

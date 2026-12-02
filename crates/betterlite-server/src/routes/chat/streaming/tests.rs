@@ -21,6 +21,7 @@ use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
 };
 use betterlite_openai::text_completion_response::CompletionResponse;
+use betterlite_openai::text_completion_transport::error::TextCompletionError;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::{StreamExt as _, stream};
@@ -31,7 +32,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::completion_failure;
-use super::relay::{RelaySource, TextSource, answered_result};
+use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
 use crate::routes::completions::streaming::pump::{Pump, next_frame};
@@ -520,6 +521,76 @@ async fn answered_result_takes_the_buffered_conversion_and_the_stream() {
     let frames: Vec<_> = streamed_answer.body.collect().await;
     assert_eq!(frames.len(), 1);
     assert_eq!(&**frames[0].as_ref().expect("done"), b"data: [DONE]\n\n");
+}
+
+// the relayed client text for one client stream_options value, over an upstream usage chunk
+async fn relayed(stream_options: &str) -> String {
+    let body = format!(
+        "{{\"model\":\"g\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"stream\":true{stream_options}}}"
+    );
+    let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
+    let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\ndata: [DONE]\n\n";
+    let upstream: Vec<Result<Vec<u8>, HttpError>> = vec![Ok(usage.as_bytes().to_vec())];
+    let frames: Vec<_> = relay_bytes(stream::iter(upstream).boxed(), &request)
+        .collect()
+        .await;
+    let mut written = String::new();
+    for frame in frames {
+        let bytes = frame.expect("a relay frame");
+        written.push_str(from_utf8(&bytes).expect("utf8"));
+    }
+    written
+}
+
+// the relay keeps an upstream usage chunk only when the client's stream_options asked for usage
+#[tokio::test]
+async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
+    let asked = relayed(r#","stream_options":{"include_usage":true}"#).await;
+    assert!(asked.contains(r#""total_tokens":5"#), "{asked}");
+    let empty = relayed(r#","stream_options":{}"#).await;
+    assert!(!empty.contains(r#""total_tokens":5"#), "{empty}");
+}
+
+// the client chat text answered_result writes for one client stream_options value, over a text usage chunk
+async fn answered_text(executor: &ChatExecutor, stream_options: &str) -> String {
+    let body = format!(
+        "{{\"model\":\"client\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"stream\":true{stream_options}}}"
+    );
+    let request = ChatRequest::parse(body.as_bytes()).expect("the chat request");
+    let usage = r#"{"id":"cmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+    let items: Vec<Result<StreamChunk, TextCompletionError>> = vec![Ok(text_chunk(usage))];
+    let answer = CompletionStreamAnswer {
+        stream: stream::iter(items).boxed(),
+        upstream_headers: HeaderMap::new(),
+        upstream_time: Duration::ZERO,
+    };
+    let ChatResult::Stream(streamed) = answered_result(
+        executor,
+        TextCallMode::Streamed,
+        CompletionCallAnswer::Streamed(answer),
+        &request,
+    )
+    .expect("streamed answer") else {
+        panic!("a text stream cannot fill a buffered answer");
+    };
+    let frames: Vec<_> = streamed.body.collect().await;
+    let mut written = String::new();
+    for frame in frames {
+        let bytes = frame.expect("a frame");
+        written.push_str(from_utf8(&bytes).expect("utf8"));
+    }
+    written
+}
+
+// answered_result keeps a text stream's usage chunk only when the client's stream_options asked for usage
+#[tokio::test]
+async fn answered_result_keeps_the_usage_chunk_only_when_the_client_asks() {
+    let config = config_for(TEXT_CALL_CONFIG);
+    let executor = executor_for(&config);
+    let asked = answered_text(&executor, r#","stream_options":{"include_usage":true}"#).await;
+    assert!(asked.contains(r#""total_tokens":5"#), "{asked}");
+    let empty = answered_text(&executor, r#","stream_options":{}"#).await;
+    assert!(!empty.contains(r#""total_tokens":5"#), "{empty}");
 }
 
 #[derive(serde::Deserialize)]
