@@ -238,6 +238,11 @@ fn assert_reply(given: &Inputs, status: u16, headers: &HeaderMap, sent: &str, bo
         let text = String::from_utf8(body).expect("stream text");
         assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
         assert!(text.contains("hello"), "{text}");
+        // the chat route asks the member for usage; the text route is the one that leaves it out
+        assert!(
+            sent.contains(r#""stream_options":{"include_usage":true}"#),
+            "{sent}"
+        );
         return;
     }
     let reply: Reply = serde_json::from_slice(&body).expect("reply");
