@@ -288,7 +288,7 @@ async fn generic_attempt_keeps_a_transform_stream_error_status(
     };
     assert_eq!(class.metadata().status_code, status);
     assert!(matches!(error.as_ref(), MessagesExecuteError::Transform(_)));
-    assert!(std::error::Error::source(error).is_some());
+    assert!(std::error::Error::source(error.as_ref()).is_some());
 }
 
 #[tokio::test]
