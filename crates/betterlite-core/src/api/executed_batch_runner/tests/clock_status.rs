@@ -1,23 +1,28 @@
 #![cfg(test)]
 
+use std::time::Duration;
+
 use rstest::rstest;
+use tokio::time::sleep;
 
 use crate::api::executed_batch_input::transition::BatchStatus as TransitionStatus;
-use crate::api::executed_batch_runner::ports::{IdSource, RandomIds, RunnerClock, SystemClock};
+use crate::api::executed_batch_runner::ports::{
+    IdSource as _, RandomIds, RunnerClock as _, SystemClock,
+};
 use crate::api::executed_batch_runner::records::set_status_at;
 use crate::api::executed_batch_runner::tests::support::batch_object;
 use betterlite_openai::batches::records::BatchStatus;
 
-#[test]
-fn system_clock_and_random_ids_supply_live_values() {
+#[tokio::test]
+async fn system_clock_and_random_ids_supply_live_values() {
     let clock = SystemClock::new();
     let wall = clock.wall_time();
     assert!(wall.whole_seconds > 1_700_000_000);
     assert!(clock.utc_now().timestamp() > 1_700_000_000);
-    std::thread::sleep(std::time::Duration::from_millis(5));
+    sleep(Duration::from_millis(5)).await;
     let monotonic = clock.monotonic_seconds();
-    assert!(monotonic > 0.0);
-    assert!(monotonic < 1.0);
+    assert!(monotonic > 0.0_f64);
+    assert!(monotonic < 1.0_f64);
     let id = RandomIds.next_hex();
     assert_eq!(id.len(), 32);
     assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));

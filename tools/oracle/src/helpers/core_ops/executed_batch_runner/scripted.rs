@@ -9,12 +9,13 @@ use betterlite_core::api::executed_batch_runner::ports::{
     ResultFileUploader, ResultUpload,
 };
 use betterlite_db::auxiliary_repository::batch::BatchUnchanged;
-use betterlite_db::managed_resource_rows::files::{ManagedFileTable, ManagedObjectPurpose};
+use betterlite_db::managed_resource_rows::files::ManagedFileTable;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::batches::records::{BatchObject, BatchStatus};
+use betterlite_openai::batches::records::BatchObject;
+use chrono::{DateTime, Utc};
 
 use super::Script;
-use super::events::{Event, UnchangedEvent, UpdatedBefore, UploadedLine, UploadedResponse};
+use super::events::{Event, UnchangedEvent, UpdatedBefore};
 
 // The five dependencies one case scripts: whichever call the runner makes is recorded and answers from the script
 pub(super) struct Scripted {

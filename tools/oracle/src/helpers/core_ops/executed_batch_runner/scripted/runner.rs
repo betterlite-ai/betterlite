@@ -1,4 +1,5 @@
 use std::io::Error as IoError;
+use std::sync::PoisonError;
 use std::time::Duration as StdDuration;
 
 use async_trait::async_trait;

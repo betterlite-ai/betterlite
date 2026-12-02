@@ -21,6 +21,7 @@ use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use num_traits::ToPrimitive as _;
 use serde::Deserialize;
+use tokio::time::sleep;
 
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::executed_batch_input::row::RowFailure;
@@ -32,7 +33,7 @@ use crate::api::executed_batch_runner::ports::{
 };
 use crate::api::executed_batch_runner::runner::{ExecutedBatchRunner, RunnerDependencies};
 use crate::api::executed_batch_runner::{
-    CreateExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
+    CreateExecutedBatch, CreatedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
     ExecutedBatchRunnerSettings,
 };
 use crate::api::request_principal_metadata::PrincipalFacts;
@@ -292,6 +293,7 @@ impl BatchStore for MemoryStore {
         if answer {
             table.batch = Some(batch.clone());
         }
+        drop(table);
         Ok(answer)
     }
 
@@ -313,6 +315,7 @@ pub(crate) struct ScriptedFiles {
     pub(crate) table: Arc<Mutex<TableState>>,
     pub(crate) unified_batch_id: String,
     pub(crate) file: Mutex<Option<ManagedFileTable>>,
+    pub(crate) unified_requests: Mutex<Vec<(String, String)>>,
 }
 
 impl ScriptedFiles {
@@ -327,13 +330,21 @@ impl ScriptedFiles {
     pub(crate) fn file_queries(&self) -> Vec<String> {
         self.table.lock().unwrap().file_queries.clone()
     }
+
+    pub(crate) fn unified_batch_requests(&self) -> Vec<(String, String)> {
+        self.unified_requests.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
 impl ManagedBatchFiles for ScriptedFiles {
     type Error = io::Error;
 
-    fn get_unified_batch_id(&self, _batch_id: &str, _model_id: &str) -> String {
+    fn get_unified_batch_id(&self, batch_id: &str, model_id: &str) -> String {
+        self.unified_requests
+            .lock()
+            .unwrap()
+            .push((batch_id.to_owned(), model_id.to_owned()));
         self.unified_batch_id.clone()
     }
 
@@ -365,6 +376,7 @@ impl ManagedBatchFiles for ScriptedFiles {
             user_id: object.principal.user_id.clone(),
         });
         table.batch = Some(object.batch.clone());
+        drop(table);
         Ok(())
     }
 }
@@ -559,7 +571,7 @@ impl BatchRouter for ScriptedRouter {
             Some(RouterAnswer::AfterBody { seconds, body }) => {
                 let active = self.active.fetch_add(1, Ordering::SeqCst).saturating_add(1);
                 self.max_active.fetch_max(active, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                sleep(Duration::from_secs(seconds)).await;
                 self.active.fetch_sub(1, Ordering::SeqCst);
                 Ok(Json::Object(serde_json::from_str(&body).unwrap()))
             }
@@ -592,7 +604,7 @@ impl Cursor {
             .get(self.position)
             .copied()
             .or_else(|| self.values.last().copied())
-            .unwrap_or(0.0);
+            .unwrap_or(0.0_f64);
         self.position = self.position.saturating_add(1);
         value
     }
@@ -654,13 +666,15 @@ impl IdSource for ScriptedIds {
     }
 }
 
+pub(crate) type RecordedCall = (String, String, String, String, String);
+
 #[derive(Debug, Default)]
 pub(crate) struct RecordedMetrics {
-    calls: Mutex<Vec<(String, String, String, String, String)>>,
+    calls: Mutex<Vec<RecordedCall>>,
 }
 
 impl RecordedMetrics {
-    pub(crate) fn calls(&self) -> Vec<(String, String, String, String, String)> {
+    pub(crate) fn calls(&self) -> Vec<RecordedCall> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -705,6 +719,7 @@ impl Harness {
                     Some("litellm_db"),
                     Some("s3://bucket/input.jsonl"),
                 ))),
+                unified_requests: Mutex::new(Vec::new()),
             },
             storage: ScriptedStorage::new(StorageAnswer::Content(input_lines(&["req-1", "req-2"]))),
             uploader: ScriptedUploader::new(vec![
@@ -719,7 +734,7 @@ impl Harness {
                     RouterAnswer::Body(serde_json::to_string(&answer_body("chatcmpl-2")).unwrap()),
                 ],
             ),
-            clock: ScriptedClock::new(vec![1000.0], vec![0.0]),
+            clock: ScriptedClock::new(vec![1000.0_f64], vec![0.0_f64]),
             metrics: RecordedMetrics::default(),
             ids: ScriptedIds::new(vec!["abc123".to_owned()]),
             settings: settings(1, 86_400),
@@ -790,4 +805,170 @@ pub(crate) fn uploaded_lines(upload: &Uploaded) -> Vec<UploadedLine> {
         .lines()
         .map(|line| serde_json::from_str::<UploadedLine>(line).unwrap())
         .collect()
+}
+
+pub(crate) fn assert_created_batch(created: &CreatedBatch) {
+    assert_eq!(created.batch.id, "litellm_batch_unified");
+    assert_eq!(created.batch.status, BatchStatus::Validating);
+    assert_eq!(created.batch.endpoint, "/v1/chat/completions");
+    assert_eq!(created.batch.completion_window, "24h");
+    assert_eq!(created.batch.input_file_id, "file-input");
+    assert_eq!(created.batch.created_at, 1000);
+    assert_eq!(created.batch.expires_at, Some(87_400));
+    assert_eq!(created.batch.model.as_deref(), Some("gpt-4o"));
+    assert_eq!(
+        created.batch.metadata,
+        Some(IndexMap::from([("trace".to_owned(), "t1".to_owned())]))
+    );
+    let counts = created.batch.request_counts.as_ref().unwrap();
+    assert_eq!((counts.completed, counts.failed, counts.total), (0, 0, 2));
+    assert_eq!(created.run.llm_batch_id, "litellm_batch_abc123");
+    assert_eq!(created.run.deadline.to_bits(), 87_400.0_f64.to_bits());
+}
+
+pub(crate) fn assert_stored_batch_row(harness: &Harness) {
+    let stored = harness.files.stored();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].unified_object_id, "litellm_batch_unified");
+    assert_eq!(stored[0].model_object_id, "litellm_batch_abc123");
+    assert_eq!(stored[0].purpose, ManagedObjectPurpose::Batch);
+    assert_eq!(stored[0].request_tags, Some(vec!["tag-a".to_owned()]));
+    assert_eq!(stored[0].batch.status, BatchStatus::Validating);
+    assert_eq!(stored[0].user_id, None);
+    assert!(stored[0].persist_attribution);
+    assert!(stored[0].batch_processed);
+    assert_eq!(harness.files.file_queries(), vec!["file-input".to_owned()]);
+    let requests = harness.files.unified_batch_requests();
+    assert_eq!(requests[0].1, "deployment-1");
+    assert_eq!(harness.store.cas_calls()[0].updated_by, None);
+    assert_eq!(
+        harness.storage.calls(),
+        vec![(
+            "litellm_db".to_owned(),
+            "s3://bucket/input.jsonl".to_owned()
+        )]
+    );
+}
+
+pub(crate) fn assert_completed_batch(harness: &Harness) {
+    let final_batch = harness.store.batch().unwrap();
+    assert_eq!(final_batch.status, BatchStatus::Completed);
+    assert_eq!(final_batch.in_progress_at, Some(1000));
+    assert_eq!(final_batch.finalizing_at, Some(1000));
+    assert_eq!(final_batch.completed_at, Some(1000));
+    assert_eq!(final_batch.cancelled_at, None);
+    let counts = final_batch.request_counts.as_ref().unwrap();
+    assert_eq!((counts.completed, counts.failed, counts.total), (2, 0, 2));
+    assert_eq!(final_batch.output_file_id.as_deref(), Some("file-output"));
+    assert_eq!(final_batch.error_file_id, None);
+    assert_eq!(harness.store.status_loads(), 1);
+}
+
+pub(crate) fn assert_published_output(harness: &Harness) {
+    let uploads = harness.uploader.uploads();
+    assert_eq!(uploads.len(), 1);
+    assert_eq!(uploads[0].filename, "litellm_batch_abc123_output.jsonl");
+    assert_eq!(uploads[0].content_type, "application/jsonl");
+    assert_eq!(uploads[0].target_storage, "litellm_db");
+    assert_eq!(uploads[0].target_model_names, vec!["gpt-4o".to_owned()]);
+    assert_eq!(uploads[0].purpose, FilesPurpose::BatchOutput);
+    assert_eq!(uploads[0].user_id, None);
+    assert!(uploads[0].content.ends_with('\n'));
+    let lines = uploaded_lines(&uploads[0]);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].custom_id, "req-1");
+    assert_eq!(lines[1].custom_id, "req-2");
+    let first = lines[0].response.as_ref().unwrap();
+    assert_eq!(first.status_code, 200);
+    assert!(first.request_id.starts_with("req_"));
+    assert!(lines[0].id.starts_with("batch_req_"));
+    assert!(lines[0].error.is_none());
+}
+
+pub(crate) fn assert_row_dispatch(harness: &Harness) {
+    let calls = harness.router.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].method, RouterMethod::Completion);
+    assert_eq!(
+        calls[0].params.get("model"),
+        Some(&Json::Text("gpt-4o".to_owned()))
+    );
+    assert_eq!(
+        calls[0].params.get("disable_fallbacks"),
+        Some(&Json::Bool(true))
+    );
+    let Json::Object(metadata) = calls[0].params.get("metadata").unwrap() else {
+        panic!("the row metadata is an object");
+    };
+    assert_eq!(
+        metadata.get("batch_id"),
+        Some(&Json::Text("litellm_batch_unified".to_owned()))
+    );
+    assert_eq!(
+        metadata.get("tags"),
+        Some(&Json::List(vec![Json::Text("tag-a".to_owned())]))
+    );
+    assert_eq!(metadata.get("user_api_key"), Some(&Json::Null));
+}
+
+pub(crate) fn assert_creation_metric(harness: &Harness) {
+    let metrics = harness.metrics.calls();
+    assert_eq!(metrics.len(), 1);
+    assert_eq!(
+        metrics[0],
+        (
+            "gpt-4o".to_owned(),
+            "openai".to_owned(),
+            String::new(),
+            String::new(),
+            String::new()
+        )
+    );
+}
+
+pub(crate) fn assert_partial_uploads(harness: &Harness) {
+    let uploads = harness.uploader.uploads();
+    assert_eq!(uploads.len(), 2);
+    assert_eq!(uploads[0].filename, "litellm_batch_abc123_output.jsonl");
+    assert_eq!(uploads[1].filename, "litellm_batch_abc123_error.jsonl");
+    let succeeded = uploaded_lines(&uploads[0]);
+    assert_eq!(succeeded.len(), 1);
+    assert_eq!(succeeded[0].custom_id, "req-1");
+    let failed = uploaded_lines(&uploads[1]);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].custom_id, "req-2");
+    let response = failed[0].response.as_ref().unwrap();
+    assert_eq!(response.status_code, 429);
+    let Json::Object(error) = response.body.get("error").unwrap() else {
+        panic!("the failed row keeps an error body");
+    };
+    assert_eq!(
+        error.get("type"),
+        Some(&Json::Text("RateLimitError".to_owned()))
+    );
+    assert_eq!(
+        error.get("message"),
+        Some(&Json::Text("slow down".to_owned()))
+    );
+    assert_eq!(error.get("param"), Some(&Json::Null));
+    assert_eq!(error.get("code"), Some(&Json::Null));
+    assert!(failed[0].error.is_none());
+}
+
+pub(crate) fn assert_result_file_uploads(harness: &Harness) {
+    let uploads = harness.uploader.uploads();
+    assert_eq!(uploads.len(), 2);
+    assert_eq!(uploads[0].filename, "litellm_batch_abc123_output.jsonl");
+    assert_eq!(uploads[1].filename, "litellm_batch_abc123_error.jsonl");
+    assert_eq!(uploads[1].target_storage, "litellm_db");
+    assert_eq!(uploads[1].target_model_names, vec!["gpt-4o".to_owned()]);
+    let succeeded = uploaded_lines(&uploads[0]);
+    assert_eq!(succeeded.len(), 1);
+    assert_eq!(succeeded[0].custom_id, "req-1");
+    let failed = uploaded_lines(&uploads[1]);
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0].custom_id, "req-2");
+    assert_eq!(failed[0].response.as_ref().unwrap().status_code, 400);
+    assert_eq!(failed[1].custom_id, "req-3");
+    assert_eq!(failed[1].error.as_ref().unwrap().code, "batch_expired");
 }

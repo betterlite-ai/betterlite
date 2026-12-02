@@ -7,15 +7,12 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::auxiliary_repository::batch::{BatchUnchanged, ManagedBatchRepository};
 use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_db::managed_resource_rows::files::ManagedObjectPurpose;
 use betterlite_models::decisions::Json;
 use betterlite_openai::batches::records::{
-    BatchEndpoint as StoredEndpoint, BatchStatus, RequestCounts,
+    BatchEndpoint as StoredEndpoint, BatchObject, BatchStatus, RequestCounts,
 };
-use betterlite_openai::files::records::FilesPurpose;
 use betterlite_redis::config_sync::publish::PublishChange;
 use chrono::DateTime;
-use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
@@ -25,7 +22,7 @@ use crate::api::executed_batch_input::transition::BatchStatus as TransitionStatu
 use crate::api::executed_batch_runner::error::ExecutedBatchRunnerError;
 use crate::api::executed_batch_runner::ports::{BatchStore, RouterMethod};
 use crate::api::executed_batch_runner::records::{
-    BatchUpdate, OptionalFileUpdate, apply_update, endpoint_name, status_name,
+    BatchUpdate, OptionalFileUpdate, apply_update, endpoint_name, failure_errors, status_name,
 };
 use crate::api::executed_batch_runner::{
     BatchRun, CancelExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
@@ -38,8 +35,10 @@ mod support;
 
 use self::support::{
     Harness, RouterAnswer, ScriptedClock, ScriptedRouter, ScriptedStorage, ScriptedUploader,
-    StorageAnswer, TestRunnerError, answer_body, batch_object, body_answer, create_input,
-    input_lines, settings, uploaded_lines,
+    StorageAnswer, TestRunnerError, answer_body, assert_completed_batch, assert_created_batch,
+    assert_creation_metric, assert_partial_uploads, assert_published_output,
+    assert_result_file_uploads, assert_row_dispatch, assert_stored_batch_row, batch_object,
+    body_answer, create_input, input_lines, settings, uploaded_lines,
 };
 
 #[tokio::test]
@@ -52,124 +51,14 @@ async fn executed_batch_success() {
     let ExecutedBatchRunnerResult::Created(created) = result else {
         panic!("create answers with the created batch");
     };
-    assert_eq!(created.batch.id, "litellm_batch_unified");
-    assert_eq!(created.batch.status, BatchStatus::Validating);
-    assert_eq!(created.batch.endpoint, "/v1/chat/completions");
-    assert_eq!(created.batch.completion_window, "24h");
-    assert_eq!(created.batch.input_file_id, "file-input");
-    assert_eq!(created.batch.created_at, 1000);
-    assert_eq!(created.batch.expires_at, Some(87_400));
-    assert_eq!(created.batch.model.as_deref(), Some("gpt-4o"));
-    assert_eq!(
-        created.batch.metadata,
-        Some(IndexMap::from([("trace".to_owned(), "t1".to_owned())]))
-    );
-    assert_eq!(
-        created.batch.request_counts,
-        Some(RequestCounts {
-            completed: 0,
-            failed: 0,
-            total: 2,
-        })
-    );
-    assert_eq!(created.run.llm_batch_id, "litellm_batch_abc123");
-    assert_eq!(created.run.deadline, 87_400.0);
+    assert_created_batch(&created);
     assert!(harness.router.calls().is_empty());
     runner.run(&created.run).await;
-
-    let stored = harness.files.stored();
-    assert_eq!(stored.len(), 1);
-    assert_eq!(stored[0].unified_object_id, "litellm_batch_unified");
-    assert_eq!(stored[0].model_object_id, "deployment-1");
-    assert_eq!(stored[0].purpose, ManagedObjectPurpose::Batch);
-    assert_eq!(stored[0].request_tags, Some(vec!["tag-a".to_owned()]));
-    assert_eq!(stored[0].batch.status, BatchStatus::Validating);
-    assert_eq!(stored[0].user_id, None);
-    assert!(stored[0].persist_attribution);
-    assert!(stored[0].batch_processed);
-    assert_eq!(harness.files.file_queries(), vec!["file-input".to_owned()]);
-    assert_eq!(harness.store.cas_calls()[0].updated_by, None);
-    assert_eq!(
-        harness.storage.calls(),
-        vec![(
-            "litellm_db".to_owned(),
-            "s3://bucket/input.jsonl".to_owned()
-        )]
-    );
-
-    let final_batch = harness.store.batch().unwrap();
-    assert_eq!(final_batch.status, BatchStatus::Completed);
-    assert_eq!(final_batch.in_progress_at, Some(1000));
-    assert_eq!(final_batch.finalizing_at, Some(1000));
-    assert_eq!(final_batch.completed_at, Some(1000));
-    assert_eq!(final_batch.cancelled_at, None);
-    assert_eq!(
-        final_batch.request_counts,
-        Some(RequestCounts {
-            completed: 2,
-            failed: 0,
-            total: 2,
-        })
-    );
-    assert_eq!(final_batch.output_file_id.as_deref(), Some("file-output"));
-    assert_eq!(final_batch.error_file_id, None);
-    assert_eq!(harness.store.status_loads(), 1);
-
-    let uploads = harness.uploader.uploads();
-    assert_eq!(uploads.len(), 1);
-    assert_eq!(uploads[0].filename, "litellm_batch_abc123_output.jsonl");
-    assert_eq!(uploads[0].content_type, "application/jsonl");
-    assert_eq!(uploads[0].target_storage, "litellm_db");
-    assert_eq!(uploads[0].target_model_names, vec!["gpt-4o".to_owned()]);
-    assert_eq!(uploads[0].purpose, FilesPurpose::BatchOutput);
-    assert_eq!(uploads[0].user_id, None);
-    assert!(uploads[0].content.ends_with('\n'));
-    let lines = uploaded_lines(&uploads[0]);
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0].custom_id, "req-1");
-    assert_eq!(lines[1].custom_id, "req-2");
-    let first = lines[0].response.as_ref().unwrap();
-    assert_eq!(first.status_code, 200);
-    assert!(first.request_id.starts_with("req_"));
-    assert!(lines[0].id.starts_with("batch_req_"));
-    assert!(lines[0].error.is_none());
-
-    let calls = harness.router.calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].method, RouterMethod::Completion);
-    assert_eq!(
-        calls[0].params.get("model"),
-        Some(&Json::Text("gpt-4o".to_owned()))
-    );
-    assert_eq!(
-        calls[0].params.get("disable_fallbacks"),
-        Some(&Json::Bool(true))
-    );
-    let Json::Object(metadata) = calls[0].params.get("metadata").unwrap() else {
-        panic!("the row metadata is an object");
-    };
-    assert_eq!(
-        metadata.get("batch_id"),
-        Some(&Json::Text("litellm_batch_unified".to_owned()))
-    );
-    assert_eq!(
-        metadata.get("tags"),
-        Some(&Json::List(vec![Json::Text("tag-a".to_owned())]))
-    );
-    assert_eq!(metadata.get("user_api_key"), Some(&Json::Null));
-
-    let metrics = harness.metrics.calls();
-    assert_eq!(metrics.len(), 1);
-    assert_eq!(
-        metrics[0],
-        (
-            "gpt-4o".to_owned(),
-            "openai".to_owned(),
-            String::new(),
-            String::new(),
-            String::new()
-        )
-    );
+    assert_stored_batch_row(&harness);
+    assert_completed_batch(&harness);
+    assert_published_output(&harness);
+    assert_row_dispatch(&harness);
+    assert_creation_metric(&harness);
 }
 
 #[tokio::test]
@@ -188,49 +77,17 @@ async fn partial_row_failure() {
 
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Completed);
-    assert_eq!(
-        final_batch.request_counts,
-        Some(RequestCounts {
-            completed: 1,
-            failed: 1,
-            total: 2,
-        })
-    );
+    let counts = final_batch.request_counts.as_ref().unwrap();
+    assert_eq!((counts.completed, counts.failed, counts.total), (1, 1, 2));
     assert_eq!(final_batch.output_file_id.as_deref(), Some("file-output"));
     assert_eq!(final_batch.error_file_id.as_deref(), Some("file-error"));
-
-    let uploads = harness.uploader.uploads();
-    assert_eq!(uploads.len(), 2);
-    assert_eq!(uploads[0].filename, "litellm_batch_abc123_output.jsonl");
-    assert_eq!(uploads[1].filename, "litellm_batch_abc123_error.jsonl");
-    let succeeded = uploaded_lines(&uploads[0]);
-    assert_eq!(succeeded.len(), 1);
-    assert_eq!(succeeded[0].custom_id, "req-1");
-    let failed = uploaded_lines(&uploads[1]);
-    assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].custom_id, "req-2");
-    let response = failed[0].response.as_ref().unwrap();
-    assert_eq!(response.status_code, 429);
-    let Json::Object(error) = response.body.get("error").unwrap() else {
-        panic!("the failed row keeps an error body");
-    };
-    assert_eq!(
-        error.get("type"),
-        Some(&Json::Text("RateLimitError".to_owned()))
-    );
-    assert_eq!(
-        error.get("message"),
-        Some(&Json::Text("slow down".to_owned()))
-    );
-    assert_eq!(error.get("param"), Some(&Json::Null));
-    assert_eq!(error.get("code"), Some(&Json::Null));
-    assert!(failed[0].error.is_none());
+    assert_partial_uploads(&harness);
 }
 
 #[tokio::test]
 async fn batch_cancel_race() {
     let mut harness = Harness::new();
-    harness.clock = ScriptedClock::new(vec![1000.0], vec![0.0, 2.0]);
+    harness.clock = ScriptedClock::new(vec![1000.0_f64], vec![0.0_f64, 2.0_f64]);
     harness
         .store
         .script_statuses(&["in_progress", "cancelling"]);
@@ -319,26 +176,18 @@ async fn managed_repository_adapter_forwards_store_operations() {
     let repository = ManagedBatchRepository::new(None, publish);
     let batch = batch_object("litellm_batch_adapter", BatchStatus::InProgress);
 
-    assert!(
-        BatchStore::load_batch(&repository, &batch.id)
-            .await
-            .is_err()
-    );
-    assert!(
-        BatchStore::load_status(&repository, &batch.id)
-            .await
-            .is_err()
-    );
-    assert!(
-        BatchStore::compare_and_set(&repository, &batch, &BatchUnchanged::default(), None)
-            .await
-            .is_err()
-    );
-    assert!(
-        BatchStore::touch(&repository, &batch.id, None)
-            .await
-            .is_err()
-    );
+    BatchStore::load_batch(&repository, &batch.id)
+        .await
+        .unwrap_err();
+    BatchStore::load_status(&repository, &batch.id)
+        .await
+        .unwrap_err();
+    BatchStore::compare_and_set(&repository, &batch, &BatchUnchanged::default(), None)
+        .await
+        .unwrap_err();
+    BatchStore::touch(&repository, &batch.id, None)
+        .await
+        .unwrap_err();
 }
 
 #[test]
@@ -348,10 +197,7 @@ fn stored_batch_preserves_the_typed_row() {
     assert_eq!(write.id, batch.id);
     assert_eq!(write.status, "in_progress");
     assert_eq!(
-        serde_json::from_str::<betterlite_openai::batches::records::BatchObject>(
-            &write.file_object
-        )
-        .unwrap(),
+        serde_json::from_str::<BatchObject>(&write.file_object).unwrap(),
         batch
     );
 }
@@ -393,106 +239,67 @@ fn metadata_budget_preserves_float_precision_and_optional_key() {
     );
 }
 
-#[test]
-fn status_names_and_endpoint_paths_cover_stored_values() {
-    assert_eq!(status_name(BatchStatus::Validating), "validating");
-    assert_eq!(status_name(BatchStatus::Failed), "failed");
-    assert_eq!(status_name(BatchStatus::InProgress), "in_progress");
-    assert_eq!(status_name(BatchStatus::Finalizing), "finalizing");
-    assert_eq!(status_name(BatchStatus::Completed), "completed");
-    assert_eq!(status_name(BatchStatus::Expired), "expired");
-    assert_eq!(status_name(BatchStatus::Cancelling), "cancelling");
-    assert_eq!(status_name(BatchStatus::Cancelled), "cancelled");
-    assert_eq!(
-        endpoint_name(StoredEndpoint::ChatCompletions),
-        "/v1/chat/completions"
-    );
-    assert_eq!(endpoint_name(StoredEndpoint::Embeddings), "/v1/embeddings");
-    assert_eq!(
-        endpoint_name(StoredEndpoint::Completions),
-        "/v1/completions"
-    );
-    assert_eq!(endpoint_name(StoredEndpoint::Responses), "/v1/responses");
-    assert_eq!(endpoint_name(StoredEndpoint::Ocr), "/v1/ocr");
-    assert_eq!(
-        endpoint_name(StoredEndpoint::ImageGenerations),
-        "/v1/images/generations"
-    );
-    assert_eq!(
-        endpoint_name(StoredEndpoint::ImageEdits),
-        "/v1/images/edits"
-    );
-    assert_eq!(
-        endpoint_name(StoredEndpoint::VideoGenerations),
-        "/v1/videos/generations"
-    );
-    assert_eq!(endpoint_name(StoredEndpoint::Videos), "/v1/videos");
-    assert_eq!(
-        endpoint_name(StoredEndpoint::VideoEdits),
-        "/v1/videos/edits"
-    );
-    assert_eq!(
-        endpoint_name(StoredEndpoint::VideoExtensions),
-        "/v1/videos/extensions"
-    );
+#[rstest]
+#[case::validating(BatchStatus::Validating, "validating")]
+#[case::failed(BatchStatus::Failed, "failed")]
+#[case::in_progress(BatchStatus::InProgress, "in_progress")]
+#[case::finalizing(BatchStatus::Finalizing, "finalizing")]
+#[case::completed(BatchStatus::Completed, "completed")]
+#[case::expired(BatchStatus::Expired, "expired")]
+#[case::cancelling(BatchStatus::Cancelling, "cancelling")]
+#[case::cancelled(BatchStatus::Cancelled, "cancelled")]
+fn status_names_cover_stored_values(#[case] status: BatchStatus, #[case] name: &str) {
+    assert_eq!(status_name(status), name);
 }
 
-#[test]
-fn endpoint_router_methods_and_status_conversion_cover_all_supported_values() {
-    assert_eq!(
-        RouterMethod::for_endpoint(InputEndpoint::ChatCompletions),
-        RouterMethod::Completion
-    );
-    assert_eq!(
-        RouterMethod::for_endpoint(InputEndpoint::Completions),
-        RouterMethod::TextCompletion
-    );
-    assert_eq!(
-        RouterMethod::for_endpoint(InputEndpoint::Embeddings),
-        RouterMethod::Embedding
-    );
-    assert_eq!(
-        RouterMethod::for_endpoint(InputEndpoint::Responses),
-        RouterMethod::Responses
-    );
-    assert_eq!(
-        BatchStatus::from(TransitionStatus::InProgress),
-        BatchStatus::InProgress
-    );
-    assert_eq!(
-        BatchStatus::from(TransitionStatus::Finalizing),
-        BatchStatus::Finalizing
-    );
-    assert_eq!(
-        BatchStatus::from(TransitionStatus::Completed),
-        BatchStatus::Completed
-    );
-    assert_eq!(
-        BatchStatus::from(TransitionStatus::Failed),
-        BatchStatus::Failed
-    );
-    assert_eq!(
-        BatchStatus::from(TransitionStatus::Cancelling),
-        BatchStatus::Cancelling
-    );
-    assert_eq!(
-        BatchStatus::from(TransitionStatus::Cancelled),
-        BatchStatus::Cancelled
-    );
-    assert_eq!(
-        BatchStatus::from(TransitionStatus::Expired),
-        BatchStatus::Expired
-    );
+#[rstest]
+#[case::chat_completions(StoredEndpoint::ChatCompletions, "/v1/chat/completions")]
+#[case::embeddings(StoredEndpoint::Embeddings, "/v1/embeddings")]
+#[case::completions(StoredEndpoint::Completions, "/v1/completions")]
+#[case::responses(StoredEndpoint::Responses, "/v1/responses")]
+#[case::ocr(StoredEndpoint::Ocr, "/v1/ocr")]
+#[case::image_generations(StoredEndpoint::ImageGenerations, "/v1/images/generations")]
+#[case::image_edits(StoredEndpoint::ImageEdits, "/v1/images/edits")]
+#[case::video_generations(StoredEndpoint::VideoGenerations, "/v1/videos/generations")]
+#[case::videos(StoredEndpoint::Videos, "/v1/videos")]
+#[case::video_edits(StoredEndpoint::VideoEdits, "/v1/videos/edits")]
+#[case::video_extensions(StoredEndpoint::VideoExtensions, "/v1/videos/extensions")]
+fn endpoint_paths_cover_stored_values(#[case] endpoint: StoredEndpoint, #[case] path: &str) {
+    assert_eq!(endpoint_name(endpoint), path);
+}
+
+#[rstest]
+#[case::chat_completions(InputEndpoint::ChatCompletions, RouterMethod::Completion)]
+#[case::completions(InputEndpoint::Completions, RouterMethod::TextCompletion)]
+#[case::embeddings(InputEndpoint::Embeddings, RouterMethod::Embedding)]
+#[case::responses(InputEndpoint::Responses, RouterMethod::Responses)]
+fn endpoint_router_methods_cover_all_supported_values(
+    #[case] endpoint: InputEndpoint,
+    #[case] method: RouterMethod,
+) {
+    assert_eq!(RouterMethod::for_endpoint(endpoint), method);
+}
+
+#[rstest]
+#[case::in_progress(TransitionStatus::InProgress, BatchStatus::InProgress)]
+#[case::finalizing(TransitionStatus::Finalizing, BatchStatus::Finalizing)]
+#[case::completed(TransitionStatus::Completed, BatchStatus::Completed)]
+#[case::failed(TransitionStatus::Failed, BatchStatus::Failed)]
+#[case::cancelling(TransitionStatus::Cancelling, BatchStatus::Cancelling)]
+#[case::cancelled(TransitionStatus::Cancelled, BatchStatus::Cancelled)]
+#[case::expired(TransitionStatus::Expired, BatchStatus::Expired)]
+fn status_conversion_covers_all_supported_values(
+    #[case] transition: TransitionStatus,
+    #[case] status: BatchStatus,
+) {
+    assert_eq!(BatchStatus::from(transition), status);
 }
 
 #[test]
 fn updates_optional_batch_fields() {
     let mut batch = batch_object("litellm_batch_update", BatchStatus::InProgress);
     let update = BatchUpdate {
-        errors: Some(crate::api::executed_batch_runner::records::failure_errors(
-            "internal_error",
-            "failure",
-        )),
+        errors: Some(failure_errors("internal_error", "failure")),
         output_file_id: OptionalFileUpdate::Set(Some("output".to_owned())),
         error_file_id: OptionalFileUpdate::Set(None),
         request_counts: Some(RequestCounts {
@@ -575,7 +382,10 @@ async fn result_files_published() {
     harness.storage = ScriptedStorage::new(StorageAnswer::Content(input_lines(&[
         "req-1", "req-2", "req-3",
     ])));
-    harness.clock = ScriptedClock::new(vec![1000.0, 1000.0, 1000.0, 1000.0, 1002.0], vec![0.0]);
+    harness.clock = ScriptedClock::new(
+        vec![1000.0_f64, 1000.0_f64, 1000.0_f64, 1000.0_f64, 1002.0_f64],
+        vec![0.0_f64],
+    );
     harness.router.set_answers(vec![
         body_answer("chatcmpl-1"),
         RouterAnswer::Failure(RowFailure {
@@ -590,33 +400,12 @@ async fn result_files_published() {
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Expired);
     assert_eq!(final_batch.expired_at, Some(1002));
-    assert_eq!(
-        final_batch.request_counts,
-        Some(RequestCounts {
-            completed: 1,
-            failed: 2,
-            total: 3,
-        })
-    );
+    let counts = final_batch.request_counts.as_ref().unwrap();
+    assert_eq!((counts.completed, counts.failed, counts.total), (1, 2, 3));
     assert_eq!(final_batch.output_file_id.as_deref(), Some("file-output"));
     assert_eq!(final_batch.error_file_id.as_deref(), Some("file-error"));
     assert_eq!(harness.router.calls().len(), 2);
-
-    let uploads = harness.uploader.uploads();
-    assert_eq!(uploads.len(), 2);
-    assert_eq!(uploads[0].filename, "litellm_batch_abc123_output.jsonl");
-    assert_eq!(uploads[1].filename, "litellm_batch_abc123_error.jsonl");
-    assert_eq!(uploads[1].target_storage, "litellm_db");
-    assert_eq!(uploads[1].target_model_names, vec!["gpt-4o".to_owned()]);
-    let succeeded = uploaded_lines(&uploads[0]);
-    assert_eq!(succeeded.len(), 1);
-    assert_eq!(succeeded[0].custom_id, "req-1");
-    let failed = uploaded_lines(&uploads[1]);
-    assert_eq!(failed.len(), 2);
-    assert_eq!(failed[0].custom_id, "req-2");
-    assert_eq!(failed[0].response.as_ref().unwrap().status_code, 400);
-    assert_eq!(failed[1].custom_id, "req-3");
-    assert_eq!(failed[1].error.as_ref().unwrap().code, "batch_expired");
+    assert_result_file_uploads(&harness);
 }
 
 #[rstest]
@@ -758,7 +547,7 @@ async fn advance_retries_after_a_lost_race() {
 #[tokio::test]
 async fn a_completed_batch_is_not_advanced() {
     let mut harness = Harness::new();
-    harness.clock = ScriptedClock::new(vec![1000.0], vec![0.0, 2.0]);
+    harness.clock = ScriptedClock::new(vec![1000.0_f64], vec![0.0_f64, 2.0_f64]);
     harness.store.script_statuses(&["in_progress", "completed"]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
     harness.execute(&input).await.unwrap();
@@ -923,7 +712,8 @@ async fn create_uses_the_first_router_model_id() {
     );
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
     harness.execute(&input).await.unwrap();
-    assert_eq!(harness.files.stored()[0].model_object_id, "deployment-1");
+    let requests = harness.files.unified_batch_requests();
+    assert_eq!(requests[0].1, "deployment-1");
 }
 
 #[tokio::test]
@@ -936,7 +726,8 @@ async fn create_without_model_ids_uses_the_model_name() {
     );
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
     harness.execute(&input).await.unwrap();
-    assert_eq!(harness.files.stored()[0].model_object_id, "gpt-4o");
+    let requests = harness.files.unified_batch_requests();
+    assert_eq!(requests[0].1, "gpt-4o");
 }
 
 #[tokio::test]
