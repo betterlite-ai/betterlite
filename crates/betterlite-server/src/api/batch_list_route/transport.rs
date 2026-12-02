@@ -1,6 +1,5 @@
-use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
@@ -15,7 +14,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::batches::error::{BatchesError, SdkError};
 use betterlite_openai::batches::http::HttpConstructor;
-use betterlite_openai::batches::sdk::{ClientSettings, Connection};
+use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::batches::{BatchOperation, BatchesApi};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
@@ -96,7 +95,7 @@ pub(crate) async fn list(
                 .window
                 .timeout
                 .duration()
-                .map_err(|error| ProviderError::Timeout(error.to_string()))?;
+                .map_err(ProviderError::Timeout)?;
             let context = CallContext {
                 api_base: provider.api_base.as_deref(),
                 api_key: provider.api_key.as_ref(),
@@ -169,65 +168,32 @@ pub(crate) enum ProviderError {
     #[error("batch listing provider {provider} is unavailable")]
     Unsupported { provider: String },
     #[error("the provider timeout is invalid: {0}")]
-    Timeout(String),
+    Timeout(#[source] TimeoutError),
 }
 
 pub(crate) fn failure_response(error: ProviderError) -> Response {
-    let (status, error_type, param, code) = match &error {
-        ProviderError::Limit(limit) => (400, "invalid_request_error", "limit", "400"),
-        ProviderError::Prepare(_) => (400, "bad_request", "None", "400"),
+    let status = match &error {
+        ProviderError::Limit(_) => StatusCode::BAD_REQUEST,
+        ProviderError::Prepare(_) => StatusCode::BAD_REQUEST,
         ProviderError::OpenAi(BatchesError::Sdk {
-            source:
-                SdkError::Status {
-                    status,
-                    error_type,
-                    param,
-                    code,
-                    message: _,
-                },
-        }) => (
-            *status,
-            error_type.as_str(),
-            param.as_deref().unwrap_or("None"),
-            code.as_deref().unwrap_or("None"),
-        ),
-        ProviderError::Xai(XaiBatchesError::Status { status, .. }) => {
-            (*status, "provider_error", "None", "None")
+            source: SdkError::Status { status, .. },
+        }) => StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        ProviderError::Xai(xai) => StatusCode::from_u16(xai.status_code().unwrap_or(500))
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        ProviderError::Unsupported { .. } => StatusCode::BAD_REQUEST,
+        ProviderError::Page(_) | ProviderError::OpenAi(_) | ProviderError::Timeout(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
         }
-        ProviderError::Xai(XaiBatchesError::MissingApiKey) => (401, "auth_error", "None", "401"),
-        ProviderError::Xai(XaiBatchesError::InputFileRequired) => {
-            (400, "bad_request", "None", "400")
-        }
-        ProviderError::Unsupported { .. } => (400, "bad_request", "None", "400"),
-        ProviderError::Page(_)
-        | ProviderError::OpenAi(_)
-        | ProviderError::Xai(_)
-        | ProviderError::Timeout(_) => (500, "internal_server_error", "None", "500"),
     };
-    (
-        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        Json(ProviderErrorBody {
-            error: ProviderErrorFields {
-                message: error.to_string(),
-                error_type: error_type.to_owned(),
-                param: param.to_owned(),
-                code: code.to_owned(),
-            },
-        }),
-    )
-        .into_response()
-}
-
-#[derive(serde::Serialize)]
-struct ProviderErrorBody {
-    error: ProviderErrorFields,
-}
-
-#[derive(serde::Serialize)]
-struct ProviderErrorFields {
-    message: String,
-    #[serde(rename = "type")]
-    error_type: String,
-    param: String,
-    code: String,
+    if let ProviderError::Limit(limit) = &error {
+        return super::response::limit_failure(limit);
+    }
+    let body = betterlite_error::proxy_exception::body::ProxyErrorBody {
+        message: error.to_string(),
+        error_type: String::from("internal_server_error"),
+        param: None,
+        code: status.as_u16().to_string(),
+        provider_specific_fields: std::collections::BTreeMap::new(),
+    };
+    super::response::proxy_error_response(status, body)
 }

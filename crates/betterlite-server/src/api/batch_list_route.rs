@@ -10,6 +10,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
@@ -18,6 +19,10 @@ use betterlite_core::api::batch_list_route::{
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 
+use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_model_patterns::{
+    ModelPatternRule, ModelPatternStageInput, rejection_response, run_stage,
+};
 use crate::state::ServerState;
 
 pub const BATCHES_PATH: &str = "/batches";
@@ -52,6 +57,7 @@ pub(crate) async fn list(
         .uri()
         .path()
         .strip_suffix("/v1/batches")
+        .and_then(|provider| provider.strip_prefix('/'))
         .filter(|provider| !provider.is_empty())
         .map(str::to_owned);
     let query = match request::query_params(request.uri().query()) {
@@ -65,6 +71,14 @@ pub(crate) async fn list(
         return response::no_router_failure();
     }
     let headers = request.headers().clone();
+    let caller = request.extensions().get::<AuthContext>().cloned();
+    let model_rule = request
+        .extensions()
+        .get::<Arc<ModelPatternRule>>()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(ModelPatternRule::default()));
+    let max_recurse_depth =
+        crate::auth::auth_model_patterns::max_recurse_depth_for_request(&request);
     let body = match request::request_body(&state, request).await {
         Ok(body) => body,
         Err(response) => return response,
@@ -80,15 +94,94 @@ pub(crate) async fn list(
     };
     match plan(&input) {
         Err(error) => response::typed_input_failure(&error),
-        Ok(BatchListPlan::Model { model }) => list_model(&state, &input, &model).await,
-        Ok(BatchListPlan::Target {
-            model,
-            target_model_names: _,
-        }) => list_model(&state, &input, &model).await,
+        Ok(BatchListPlan::Model { model }) => {
+            if let Some(failure) = authorize_model(
+                caller.clone(),
+                Arc::clone(&model_rule),
+                max_recurse_depth,
+                &model,
+            ) {
+                return failure;
+            }
+            list_model(&state, &input, &model).await
+        }
+        Ok(BatchListPlan::Target { model, .. }) => {
+            if let Some(failure) = authorize_model(caller, model_rule, max_recurse_depth, &model) {
+                return failure;
+            }
+            list_target(&state, &input, &model).await
+        }
         Ok(BatchListPlan::Provider { provider }) => {
             list_provider_page(&state, &input, &provider).await
         }
     }
+}
+
+fn authorize_model(
+    caller: Option<AuthContext>,
+    rule: Arc<ModelPatternRule>,
+    max_recurse_depth: i64,
+    model: &str,
+) -> Option<Response> {
+    let context = caller?;
+    let stage = ModelPatternStageInput {
+        context,
+        requested: RequestedModels::One(model.to_owned()),
+        rule,
+        max_recurse_depth,
+    };
+    run_stage(&stage)
+        .err()
+        .map(|rejection| rejection_response(&rejection))
+}
+
+async fn list_target(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    model: &str,
+) -> Response {
+    if state.server.executor.deployments.is_empty() {
+        return response::no_router_failure();
+    }
+    let deployments: Vec<_> = state
+        .server
+        .executor
+        .deployments
+        .iter()
+        .filter(|deployment| deployment.model_group == model)
+        .collect();
+    if deployments.is_empty() {
+        return response::model_failure(model, response::ModelFailure::NotFound);
+    }
+    let mut pages = Vec::with_capacity(deployments.len());
+    for deployment in deployments {
+        let provider = match &deployment.provider {
+            betterlite_openai::chat::deployment::Provider::OpenAi { .. } => "openai",
+            betterlite_openai::chat::deployment::Provider::Unsupported { model } => {
+                return response::model_failure(model, response::ModelFailure::Unsupported);
+            }
+        };
+        let provider_input = transport::provider_input(
+            provider,
+            input,
+            Some(deployment.api_base.clone()),
+            deployment.api_key.clone(),
+            deployment.organization.clone(),
+        );
+        match transport::list(
+            &state.server.shared.client,
+            &state.provider_settings,
+            &state.xai_settings,
+            provider_input,
+        )
+        .await
+        {
+            Ok(page) => pages.push(page),
+            Err(error) => return transport::failure_response(error),
+        }
+    }
+    Json(betterlite_core::api::batch_list_route::page::BatchListRouteResult::merged(pages))
+        .into_response()
 }
 
 async fn list_model(

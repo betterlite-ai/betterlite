@@ -119,12 +119,15 @@ async fn batch_list_provider_page() {
 
 #[test]
 fn batch_list_query_projection_reads_model_and_pagination() {
-    let query = super::request::query_params(Some("model=list-model&after=batch_1&limit=7"))
-        .expect("the query decodes");
+    let query = super::request::query_params(Some(
+        "model=list-model&provider=azure&after=batch_1&limit=7",
+    ))
+    .expect("the query decodes");
     assert_eq!(
         query,
         BatchListQuery {
             model: Some(String::from("list-model")),
+            provider: Some(String::from("azure")),
             after: Some(String::from("batch_1")),
             limit: Some(7),
             ..BatchListQuery::default()
@@ -184,6 +187,10 @@ async fn route_aliases(#[case] path: &str) {
             .expect("the body is UTF-8")
             .contains("No LLM router")
     );
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&body).expect("the error envelope decodes");
+    assert_eq!(envelope["error"]["param"], serde_json::Value::Null);
+    assert_eq!(envelope["error"]["code"], "500");
 }
 
 #[rstest]
@@ -207,7 +214,7 @@ async fn auth_missing(#[case] path: &str) {
     let error = std::str::from_utf8(&body).expect("the body is UTF-8");
     assert!(error.contains("\"type\":\"auth_error\""));
     assert!(error.contains("\"code\":\"401\""));
-    assert!(!error.contains("\"param\""));
+    assert!(error.contains("\"param\":\"None\""));
 }
 
 #[tokio::test]

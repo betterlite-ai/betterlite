@@ -173,6 +173,14 @@ fn provider_sources_keep_the_source_order() {
         }
     );
     request.provider = None;
+    request.query.provider = Some(String::from("query-provider-argument"));
+    assert_eq!(
+        plan(&request).expect("the plan builds"),
+        BatchListPlan::Provider {
+            provider: String::from("query-provider-argument")
+        }
+    );
+    request.query.provider = None;
     assert_eq!(
         plan(&request).expect("the plan builds"),
         BatchListPlan::Provider {

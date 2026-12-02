@@ -12,6 +12,7 @@ use betterlite_models::model_registration::JsonObject;
 pub struct BatchListQuery {
     pub model: Option<String>,
     pub target_model_names: Option<String>,
+    pub provider: Option<String>,
     pub custom_llm_provider: Option<String>,
     pub after: Option<String>,
     pub limit: Option<i64>,
@@ -130,6 +131,7 @@ pub fn plan(input: &BatchListRouteInput) -> Result<BatchListPlan, BatchListRoute
     let provider = input
         .provider
         .clone()
+        .or_else(|| input.query.provider.clone())
         .or_else(|| input.headers.custom_llm_provider.clone())
         .or_else(|| input.query.custom_llm_provider.clone())
         .unwrap_or_else(|| String::from("openai"));

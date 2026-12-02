@@ -100,6 +100,7 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
 
 fn is_provider_batch_list_path(path: &str) -> bool {
     path.strip_suffix("/v1/batches")
+        .and_then(|provider| provider.strip_prefix('/'))
         .is_some_and(|provider| !provider.is_empty() && !provider.contains('/'))
 }
 
