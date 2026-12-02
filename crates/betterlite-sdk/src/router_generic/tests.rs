@@ -409,6 +409,40 @@ async fn generic_attempt_rejects_a_non_text_model_as_an_argument() {
 }
 
 #[tokio::test]
+async fn generic_attempt_rejects_a_non_text_endpoint() {
+    let h = harness();
+    let mut request = video_request();
+    request.insert(String::from(ENDPOINT), json("7"));
+    let error = call_error(
+        h.router
+            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .await,
+    );
+    assert_eq!(
+        cause_message(error),
+        "the endpoint argument is not a string"
+    );
+    assert!(lock(&h.fakes.executor.calls).is_empty());
+    assert_eq!(counts(&h.completion, GROUP).fail, 1);
+}
+
+#[tokio::test]
+async fn generic_attempt_leaves_an_empty_or_null_endpoint_alone() {
+    for endpoint in [text(""), Json::Null] {
+        let h = harness();
+        let mut request = video_request();
+        request.insert(String::from(ENDPOINT), endpoint.clone());
+        h.router
+            .generic_call_with_fallbacks(VIDEO, executor(&h), request)
+            .await
+            .unwrap();
+        let args = executor_args(&h);
+        assert_eq!(args.get(ENDPOINT), Some(&endpoint));
+        assert!(lock(&h.fakes.endpoints.rewrites).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn generic_attempt_rejects_a_non_text_specific_deployment() {
     let h = harness();
     let mut request = video_request();
