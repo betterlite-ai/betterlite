@@ -44,6 +44,7 @@ pub(crate) fn production_rule(
         }),
         tasks: tasks.clone(),
     };
+    let (team_rows, membership_rule) = database_sources(&store, &context);
     Arc::new(EntityModelRule {
         key: Some(key.clone()),
         user: None,
@@ -52,7 +53,7 @@ pub(crate) fn production_rule(
         view: None,
         provider: None,
         global_model_aliases: BTreeMap::new(),
-        teams: Some(Arc::new(teams(&store, &context))),
+        teams: Some(Arc::new(teams(&store, &context, team_rows))),
         projects: Some(Arc::new(OrgLookup {
             store: Some(Arc::new(DatabaseOrgStore {
                 reader: store.as_ref().clone(),
@@ -65,21 +66,33 @@ pub(crate) fn production_rule(
             cache: Arc::new(Uncached),
             in_memory_ttl: 0.0,
         })),
-        member_checks: Arc::new(member_checks(&store, &context)),
+        member_checks: Arc::new(membership_rule),
         now: timestamp,
     })
 }
 
-fn member_checks(store: &Arc<PostgresStore>, context: &ReadContext) -> TeamBudgetRule {
-    let rows = MembershipRows(DatabaseTeamMembership {
-        writer: Arc::clone(store),
-        reader: Arc::clone(store),
-        availability: Arc::new(Availability::default()),
+fn database_sources(
+    store: &Arc<PostgresStore>,
+    context: &ReadContext,
+) -> (DatabaseTeamStore, TeamBudgetRule) {
+    let availability = Arc::new(Availability::default());
+    let team = DatabaseTeamStore {
+        reader: store.as_ref().clone(),
+        writer: store.as_ref().clone(),
+        availability: Arc::clone(&availability),
         default_deadline_seconds: context.default_deadline_seconds,
         tracker: Arc::clone(&context.tracker),
         tasks: context.tasks.clone(),
-    });
-    TeamBudgetRule {
+    };
+    let membership = DatabaseTeamMembership {
+        reader: Arc::clone(store),
+        writer: Arc::clone(store),
+        availability,
+        default_deadline_seconds: context.default_deadline_seconds,
+        tracker: Arc::clone(&context.tracker),
+        tasks: context.tasks.clone(),
+    };
+    let rule = TeamBudgetRule {
         team: None,
         auth: None,
         user_email: None,
@@ -89,16 +102,17 @@ fn member_checks(store: &Arc<PostgresStore>, context: &ReadContext) -> TeamBudge
         provider: None,
         global_model_aliases: BTreeMap::new(),
         reader: None,
-        memberships: Some(Arc::new(rows)),
+        memberships: Some(Arc::new(MembershipRows(membership))),
         defaults: None,
         member_alerts: None,
         team_alerts: None,
         durations: None,
         clock: Utc::now,
-    }
+    };
+    (team, rule)
 }
 
-fn teams(store: &PostgresStore, context: &ReadContext) -> TeamLookup {
+fn teams(store: &PostgresStore, context: &ReadContext, rows: DatabaseTeamStore) -> TeamLookup {
     let permission = Arc::new(BoundedPermissionStore {
         table: Arc::new(PermissionTable {
             reader: store.clone(),
@@ -116,14 +130,7 @@ fn teams(store: &PostgresStore, context: &ReadContext) -> TeamLookup {
         cache: Arc::new(Uncached),
         permission_cache: Arc::new(Uncached),
         database: Some(TeamDatabase {
-            store: Arc::new(DatabaseTeamStore {
-                reader: store.clone(),
-                writer: store.clone(),
-                availability: Arc::new(Availability::default()),
-                default_deadline_seconds: context.default_deadline_seconds,
-                tracker: Arc::clone(&context.tracker),
-                tasks: context.tasks.clone(),
-            }),
+            store: Arc::new(rows),
             permission_reader: Arc::<BoundedPermissionStore<PermissionTable>>::clone(&permission),
             permission_writer: permission,
         }),

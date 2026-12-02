@@ -52,38 +52,26 @@ impl TeamCache for Uncached {
     }
 }
 
-#[async_trait]
-impl OrgCache for Uncached {
-    async fn read_org(
-        &self,
-        _key: &str,
-        _local_only: bool,
-    ) -> Result<Option<OrganizationTable>, AuthCacheError> {
-        Ok(None)
-    }
-    async fn write_org(
-        &self,
-        _key: &str,
-        _org: &OrganizationTable,
-        _ttl: f64,
-    ) -> Result<(), AuthCacheError> {
-        Ok(())
-    }
-    async fn read_project(&self, _key: &str) -> Result<Option<CachedProject>, AuthCacheError> {
-        Ok(None)
-    }
-    async fn write_project(
-        &self,
-        _key: &str,
-        _project: &CachedProject,
-        _ttl: f64,
-    ) -> Result<(), AuthCacheError> {
-        Ok(())
-    }
-    fn management_ttl(&self) -> f64 {
-        0.0
-    }
+// These required cache writes all discard their input; keep their implementation in one template.
+macro_rules! uncached_entities {
+    ($($write:ident($row:ty)),+ $(,)?) => {
+        #[async_trait]
+        impl OrgCache for Uncached {
+            async fn read_org(&self, _key: &str, _local_only: bool) -> Result<Option<OrganizationTable>, AuthCacheError> {
+                Ok(None)
+            }
+            async fn read_project(&self, _key: &str) -> Result<Option<CachedProject>, AuthCacheError> {
+                Ok(None)
+            }
+            $(async fn $write(&self, _key: &str, _row: &$row, _ttl: f64) -> Result<(), AuthCacheError> {
+                Ok(())
+            })+
+            fn management_ttl(&self) -> f64 { 0.0 }
+        }
+    };
 }
+
+uncached_entities!(write_org(OrganizationTable), write_project(CachedProject));
 
 #[async_trait]
 impl ObjectPermissionCache for Uncached {

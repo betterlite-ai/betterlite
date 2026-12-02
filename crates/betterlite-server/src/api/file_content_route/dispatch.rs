@@ -28,7 +28,9 @@ use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
-use betterlite_openai::files::{ClientArgs, FilesApi, get_openai_client, select_client};
+use betterlite_openai::files::{
+    ClientArgs, FilesApi, FilesClient, get_openai_client, select_client,
+};
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
@@ -74,44 +76,71 @@ impl FileContentDispatch for ContentDispatch {
         target: ContentTarget<'_, FileProviderConfig, ()>,
         operation: ContentOperation<'_>,
     ) -> Result<ContentReply, DispatchError> {
-        match target {
+        let connection = match target {
             ContentTarget::Compatible(content) => {
-                compatible_answer(&self.openai, &content, operation).await
+                OpenedClient::Compatible(Box::new(compatible_client(&content)?))
             }
-            ContentTarget::Azure(content) => azure_answer(self, &content, operation).await,
-            ContentTarget::Generic(content) => Err(DispatchError::Unbuilt {
-                config: content.config.class_name(),
-            }),
-            ContentTarget::XaiBatch(_content) => Err(DispatchError::Unbuilt {
-                config: "xai batch results",
-            }),
-        }
+            ContentTarget::Azure(content) => {
+                OpenedClient::Azure(Box::new(open_azure(self, &content)?))
+            }
+            ContentTarget::Generic(content) => {
+                return Err(DispatchError::Unbuilt {
+                    config: content.config.class_name(),
+                });
+            }
+            ContentTarget::XaiBatch(_content) => {
+                return Err(DispatchError::Unbuilt {
+                    config: "xai batch results",
+                });
+            }
+        };
+        answer(self, connection, operation).await
     }
 }
 
-async fn azure_answer(
-    dispatch: &ContentDispatch,
-    content: &AzureContent,
-    operation: ContentOperation<'_>,
-) -> Result<ContentReply, DispatchError> {
-    let opened = open_azure(dispatch, content)?;
-    // Azure is outside the streaming set, so the route never selects its stream operation.
-    let ContentOperation::Buffered { request } = operation else {
-        return Err(DispatchError::Reply);
-    };
-    let AzureReply::Content(binary) =
-        call(&opened, &dispatch.client, AzureOperation::Content(request)).await?
-    else {
-        return Err(DispatchError::Reply);
-    };
-    Ok(ContentReply::Buffered(Box::new(binary)))
+enum OpenedClient {
+    Azure(Box<Opened>),
+    Compatible(Box<FilesClient>),
 }
 
-async fn compatible_answer(
-    openai: &FilesApi<ProxiedClient>,
-    content: &CompatibleContent,
+async fn answer(
+    dispatch: &ContentDispatch,
+    connection: OpenedClient,
     operation: ContentOperation<'_>,
 ) -> Result<ContentReply, DispatchError> {
+    match (connection, operation) {
+        (OpenedClient::Compatible(client), ContentOperation::Buffered { request }) => dispatch
+            .openai
+            .file_content(&client, request)
+            .await
+            .map(|binary| ContentReply::Buffered(Box::new(binary)))
+            .map_err(DispatchError::from),
+        (
+            OpenedClient::Compatible(client),
+            ContentOperation::Streamed {
+                request,
+                chunk_size,
+            },
+        ) => dispatch
+            .openai
+            .file_content_streaming(&client, request, chunk_size)
+            .await
+            .map(|stream| ContentReply::Streamed(Box::new(stream)))
+            .map_err(DispatchError::from),
+        (OpenedClient::Azure(opened), ContentOperation::Buffered { request }) => {
+            let AzureReply::Content(binary) =
+                call(&opened, &dispatch.client, AzureOperation::Content(request)).await?
+            else {
+                return Err(DispatchError::Reply);
+            };
+            Ok(ContentReply::Buffered(Box::new(binary)))
+        }
+        // Azure is outside the streaming set, so the route never selects this operation.
+        (OpenedClient::Azure(_), ContentOperation::Streamed { .. }) => Err(DispatchError::Reply),
+    }
+}
+
+fn compatible_client(content: &CompatibleContent) -> Result<FilesClient, FilesError> {
     let args = ClientArgs {
         api_key: content.api_key.clone(),
         api_base: Some(content.api_base.clone()),
@@ -121,24 +150,10 @@ async fn compatible_answer(
             .and_then(|retries| u32::try_from(retries).ok()),
         organization: content.organization.clone(),
     };
-    let client = select_client(
+    select_client(
         get_openai_client(args, None, content.mode.is_async)?,
         content.mode.is_async,
-    )?;
-    let reply = match operation {
-        ContentOperation::Buffered { request } => openai
-            .file_content(&client, request)
-            .await
-            .map(|binary| ContentReply::Buffered(Box::new(binary))),
-        ContentOperation::Streamed {
-            request,
-            chunk_size,
-        } => openai
-            .file_content_streaming(&client, request, chunk_size)
-            .await
-            .map(|stream| ContentReply::Streamed(Box::new(stream))),
-    };
-    reply.map_err(DispatchError::from)
+    )
 }
 
 // read, connect, write, pool, then the SDK default

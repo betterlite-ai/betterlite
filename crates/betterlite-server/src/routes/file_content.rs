@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Router;
 use betterlite_core::api::api_boundaries::ApiLimits;
 
-use crate::api::file_content_route::catalog::{ConfigCatalog, ConfigGrants};
+use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
 use crate::api::file_content_route::key::ContentKey;
 use crate::api::file_content_route::open::ProductionOpener;
 use crate::api::file_content_route::ports::SilentHooks;
@@ -16,7 +16,7 @@ use crate::state::ServerState;
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let content = FileContentState {
         catalog: Some(Arc::new(ConfigCatalog::from_config(&state.config))),
-        grants: Arc::new(ConfigGrants {
+        grants: Arc::new(ContentGrants::Configured {
             max_recurse_depth: state.auth_model_patterns.max_recurse_depth,
         }),
         opener: Arc::new(ProductionOpener::new(state)),

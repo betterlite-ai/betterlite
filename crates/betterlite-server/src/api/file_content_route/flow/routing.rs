@@ -15,7 +15,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 
-use super::super::catalog::{CredentialSecret, RuleGrants};
+use super::super::catalog::{ContentGrants, CredentialSecret};
 use super::super::state::FileContentState;
 use super::support::{NoProviders, model_hints, routing_envelope};
 use super::{Chosen, ContentRequest, Refusal};
@@ -52,25 +52,24 @@ where
                 .get::<Arc<ServerState>>()
                 .map(|server| production_rule(server, caller.auth, &request.tasks))
         });
-    let grants = RuleGrants {
-        shared: state.grants.as_ref(),
-        rule: rule.as_deref(),
-        max_recurse_depth: request.max_recurse_depth,
+    let grants = match rule.as_deref() {
+        Some(entity) => ContentGrants::Entity {
+            rule: entity,
+            max_recurse_depth: request.max_recurse_depth,
+        },
+        None => ContentGrants::Shared(state.grants.as_ref()),
     };
-    match handle_model_based_routing(
+    handle_model_based_routing(
         state.catalog.as_deref(),
         &grants,
         &routing,
         caller.principal,
     )
     .await
-    {
-        Ok(outcome) => Ok(outcome),
-        Err(error) => Err(Refusal {
-            data: Box::new(data.clone()),
-            envelope: routing_envelope(&error),
-        }),
-    }
+    .map_err(|error| Refusal {
+        data: Box::new(data.clone()),
+        envelope: routing_envelope(&error),
+    })
 }
 
 // get_credentials_for_model fills the provider's credentials in place; a failure is the handler's 500

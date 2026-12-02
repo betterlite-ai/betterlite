@@ -192,45 +192,33 @@ impl CredentialCatalog for ConfigCatalog {
     }
 }
 
-pub(crate) struct ConfigGrants {
-    pub(crate) max_recurse_depth: i64,
+pub(crate) enum ContentGrants<'request, Catalog> {
+    Configured {
+        max_recurse_depth: i64,
+    },
+    Entity {
+        rule: &'request EntityModelRule,
+        max_recurse_depth: i64,
+    },
+    Shared(&'request (dyn ModelGrant<Catalog, Error = ProxyException> + Sync)),
 }
 
 #[async_trait]
-impl ModelGrant<ConfigCatalog> for ConfigGrants {
-    type Error = ProxyException;
-
-    async fn authorize(
-        &self,
-        request: &GrantRequest<'_, ConfigCatalog>,
-    ) -> Result<(), ProxyException> {
-        authorize_key(request, None, self.max_recurse_depth)
-            .await
-            .map_err(|error| *error)
-    }
-}
-
-pub(crate) struct RuleGrants<'request, Grants> {
-    pub(crate) shared: &'request Grants,
-    pub(crate) rule: Option<&'request EntityModelRule>,
-    pub(crate) max_recurse_depth: i64,
-}
-
-#[async_trait]
-impl<Catalog, Grants> ModelGrant<Catalog> for RuleGrants<'_, Grants>
-where
-    Catalog: Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
-{
+impl<Catalog: Sync> ModelGrant<Catalog> for ContentGrants<'_, Catalog> {
     type Error = ProxyException;
 
     async fn authorize(&self, request: &GrantRequest<'_, Catalog>) -> Result<(), ProxyException> {
-        match self.rule {
-            Some(rule) => authorize_key(request, Some(rule), self.max_recurse_depth)
-                .await
-                .map_err(|error| *error),
-            None => self.shared.authorize(request).await,
-        }
+        let (rule, depth) = match self {
+            Self::Configured { max_recurse_depth } => (None, *max_recurse_depth),
+            Self::Entity {
+                rule,
+                max_recurse_depth,
+            } => (Some(*rule), *max_recurse_depth),
+            Self::Shared(shared) => return shared.authorize(request).await,
+        };
+        authorize_key(request, rule, depth)
+            .await
+            .map_err(|error| *error)
     }
 }
 

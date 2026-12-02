@@ -7,7 +7,7 @@ use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 
-use super::super::catalog::{ConfigCatalog, ConfigGrants, CredentialSecret};
+use super::super::catalog::{ConfigCatalog, ContentGrants, CredentialSecret};
 use super::support;
 
 const DEPLOYMENTS: &str = r#"
@@ -187,7 +187,7 @@ async fn a_restricted_key_cannot_call_another_model() {
         principal: &context.principal,
         router: None,
     };
-    let grants = ConfigGrants {
+    let grants = ContentGrants::Configured {
         max_recurse_depth: 100,
     };
     grants.authorize(&request).await.unwrap_err();
@@ -203,7 +203,7 @@ async fn an_unrestricted_key_can_call_the_model() {
         principal: &context.principal,
         router: None,
     };
-    let grants = ConfigGrants {
+    let grants = ContentGrants::Configured {
         max_recurse_depth: 100,
     };
     grants.authorize(&request).await.unwrap();
@@ -231,7 +231,7 @@ async fn a_zero_recursion_limit_rejects_the_model() {
         principal: &context.principal,
         router: None,
     };
-    let grants = ConfigGrants {
+    let grants = ContentGrants::Configured {
         max_recurse_depth: 0,
     };
     let error = grants.authorize(&request).await.unwrap_err();
