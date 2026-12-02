@@ -171,46 +171,42 @@ async fn text_stream(given: StreamInputs) {
 
 #[derive(Clone, Copy)]
 enum Scenario {
-    HostedVllmBuffered,
-    HostedVllmTextStreamKeepsUsage,
-    HostedVllmTextStreamAlwaysIncludesUsage,
-    HostedVllmTextStreamEmptyOptions,
-    HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse,
-    HostedVllmTextStreamKeepsUsageWhenAsked,
+    Buffered,
+    TextStreamKeepsUsage,
+    TextStreamAlwaysIncludesUsage,
+    TextStreamEmptyOptions,
+    TextStreamAlwaysIncludesUsageKeepsFalse,
+    TextStreamKeepsUsageWhenAsked,
 }
 
 #[rstest]
-#[case::hosted_vllm_buffered(Scenario::HostedVllmBuffered)]
-#[case::hosted_vllm_text_stream_keeps_usage(Scenario::HostedVllmTextStreamKeepsUsage)]
-#[case::hosted_vllm_text_stream_always_includes_usage(
-    Scenario::HostedVllmTextStreamAlwaysIncludesUsage
-)]
-#[case::hosted_vllm_text_stream_empty_options(Scenario::HostedVllmTextStreamEmptyOptions)]
+#[case::hosted_vllm_buffered(Scenario::Buffered)]
+#[case::hosted_vllm_text_stream_keeps_usage(Scenario::TextStreamKeepsUsage)]
+#[case::hosted_vllm_text_stream_always_includes_usage(Scenario::TextStreamAlwaysIncludesUsage)]
+#[case::hosted_vllm_text_stream_empty_options(Scenario::TextStreamEmptyOptions)]
 #[case::hosted_vllm_text_stream_always_includes_usage_keeps_an_explicit_false(
-    Scenario::HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse
+    Scenario::TextStreamAlwaysIncludesUsageKeepsFalse
 )]
-#[case::hosted_vllm_text_stream_keeps_usage_when_asked(
-    Scenario::HostedVllmTextStreamKeepsUsageWhenAsked
-)]
+#[case::hosted_vllm_text_stream_keeps_usage_when_asked(Scenario::TextStreamKeepsUsageWhenAsked)]
 #[tokio::test]
 async fn self_hosted_text_cases(#[case] scenario: Scenario) {
     match scenario {
-        Scenario::HostedVllmBuffered => {
+        Scenario::Buffered => {
             hosted_vllm_buffered().await;
         }
-        Scenario::HostedVllmTextStreamKeepsUsage => {
+        Scenario::TextStreamKeepsUsage => {
             text_stream(KEEPS_CHOICE).await;
         }
-        Scenario::HostedVllmTextStreamAlwaysIncludesUsage => {
+        Scenario::TextStreamAlwaysIncludesUsage => {
             text_stream(ALWAYS_INCLUDES).await;
         }
-        Scenario::HostedVllmTextStreamEmptyOptions => {
+        Scenario::TextStreamEmptyOptions => {
             text_stream(EMPTY_OPTIONS_TAKE_USAGE).await;
         }
-        Scenario::HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse => {
+        Scenario::TextStreamAlwaysIncludesUsageKeepsFalse => {
             text_stream(ALWAYS_KEEPS_FALSE).await;
         }
-        Scenario::HostedVllmTextStreamKeepsUsageWhenAsked => {
+        Scenario::TextStreamKeepsUsageWhenAsked => {
             text_stream(ASKS_FOR_USAGE).await;
         }
     }

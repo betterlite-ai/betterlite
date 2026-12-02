@@ -78,10 +78,8 @@ pub(crate) async fn provider_stream(
     let mut chat = request.clone();
     // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
     if matches!(route.usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
-        chat.passthrough.insert(
-            String::from(TEXT_COMPLETION_ROUTE),
-            serde_json::Value::Bool(true),
-        );
+        chat.passthrough
+            .insert(String::from(TEXT_COMPLETION_ROUTE), serde_json::json!(true));
     }
     let operation = OperationRequest::Stream(Box::new(ChatOperation {
         model: inputs.model.clone(),
