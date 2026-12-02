@@ -2,6 +2,8 @@ mod catalog;
 mod enhance;
 mod tests;
 
+pub use catalog::LookupError;
+
 use std::error::Error;
 
 use betterlite_config::loader::EnvironmentLookup;

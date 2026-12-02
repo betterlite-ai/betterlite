@@ -20,6 +20,7 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
+use betterlite_provider::hosted_platform_dispatch::gateway::HostedPlatform;
 use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
@@ -105,6 +106,24 @@ pub(super) async fn chat_bridge(
         .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
     // a self-hosted runtime the server could not build leaves the adapter unavailable, never the route broken
     let self_hosted = calls.state.self_hosted_runtime.runtime.as_ref().ok();
+    if matches!(
+        Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition),
+        Ok(Provider::HostedPlatform(
+            HostedPlatform::FireworksAi | HostedPlatform::TogetherAi
+        ))
+    ) {
+        let provider = call
+            .deployment
+            .model
+            .split('/')
+            .next()
+            .unwrap_or("hosted_platform");
+        return Err(TextCompletionFailure::new(
+            501,
+            Some("UnavailableAdapter"),
+            provider.to_owned(),
+        ));
+    }
     let mut chat = chat_request(call.request).map_err(bridge_failure)?;
     let control = ControlOptions::default();
     let runtimes = Runtimes {
@@ -139,7 +158,10 @@ async fn streamed_answer(
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     if !matches!(
         Provider::from_deployment(&call.deployment, runtimes.azure),
-        Ok(Provider::Anthropic(_) | Provider::Regional(_) | Provider::EmbeddingRerank(_))
+        Ok(Provider::Anthropic(_)
+            | Provider::Regional(_)
+            | Provider::EmbeddingRerank(_)
+            | Provider::HostedPlatform(_))
     ) {
         return streaming::streamed(calls, call, chat, control).await;
     }

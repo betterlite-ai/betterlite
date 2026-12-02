@@ -40,14 +40,14 @@ impl FireworksCapabilities for ModelCatalog {
 // The provider crate holds the cost map behind an Arc and passes a shared reference as the capability source.
 impl FireworksCapabilities for &ModelCatalog {
     fn supports_function_calling(&mut self, model: &str) -> impl Future<Output = bool> + Send {
-        ready(flag(*self, model, CapabilityFlag::FunctionCalling))
+        ready(flag(self, model, CapabilityFlag::FunctionCalling))
     }
 
     fn supports_tool_choice(&mut self, model: &str) -> impl Future<Output = bool> + Send {
-        ready(flag(*self, model, CapabilityFlag::ToolChoice))
+        ready(flag(self, model, CapabilityFlag::ToolChoice))
     }
 
     fn supports_reasoning(&mut self, model: &str) -> impl Future<Output = bool> + Send {
-        ready(flag(*self, model, CapabilityFlag::Reasoning))
+        ready(flag(self, model, CapabilityFlag::Reasoning))
     }
 }

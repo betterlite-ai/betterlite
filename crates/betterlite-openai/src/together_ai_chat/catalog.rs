@@ -46,16 +46,16 @@ fn level_name(level: ReasoningEffort) -> String {
 
 // litellm.supports_function_calling, supports_response_schema and supports_reasoning, plus the stored flags.
 impl TogetherCapabilities for ModelCatalog {
-    fn check(&self, wanted: TogetherFlag, model: &str) -> Result<bool, LookupFailed> {
+    fn check(&self, flag: TogetherFlag, model: &str) -> Result<bool, LookupFailed> {
         let found = view(self, model).map_err(|error| LookupFailed {
             message: error.to_string(),
         })?;
-        Ok(found.is_some_and(|view| view.get(capability(wanted)) == Some(true)))
+        Ok(found.is_some_and(|view| view.get(capability(flag)) == Some(true)))
     }
 
-    fn registry_flag(&self, wanted: TogetherFlag, model: &str) -> Option<bool> {
+    fn registry_flag(&self, flag: TogetherFlag, model: &str) -> Option<bool> {
         let found = entry(self, model)?;
-        CapabilityView::from_fields(&found.fields.capabilities).get(capability(wanted))
+        CapabilityView::from_fields(&found.fields.capabilities).get(capability(flag))
     }
 
     fn declared_reasoning_efforts(&self, model: &str) -> Option<Vec<String>> {

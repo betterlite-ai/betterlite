@@ -1,16 +1,17 @@
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::lookup::capabilities::CapabilityFlag;
-use betterlite_models::lookup::info::ModelQuery;
+use betterlite_models::lookup::info::{ModelInfoError, ModelQuery};
 use betterlite_models::lookup::resolve::find_info;
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
-#[error("the {name} capability lookup for {model} failed: {message}")]
+#[error("the {name} capability lookup for {model} failed: {source}")]
 pub struct CapabilityError {
     pub name: &'static str,
     pub model: String,
-    pub message: String,
+    #[source]
+    pub source: ModelInfoError,
 }
 
 // B2221 owns the catalog reads behind these; a failing lookup is reported so the caller decides between a debug log and an error
@@ -51,7 +52,7 @@ fn flag(
     let found = find_info(catalog, &BEDROCK_NAMES, &query).map_err(|error| CapabilityError {
         name: flag_name(wanted),
         model: model.to_owned(),
-        message: error.to_string(),
+        source: error,
     })?;
     Ok(found.is_some_and(|info| info.capabilities.get(wanted) == Some(true)))
 }
