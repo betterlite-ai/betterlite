@@ -1,0 +1,186 @@
+kind: http_scenario
+name: file-read-route-aliases
+config: |-
+  model_list:
+    - model_name: routed
+      litellm_params:
+        model: openai/gpt-routed
+        api_base: "{{upstream}}/v1"
+        api_key: routed-key
+      model_info:
+        id: routed-id
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: files-retrieve-alias
+    request:
+      method: GET
+      path: /files/file-a
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-a
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: v1-files-retrieve-alias
+    request:
+      method: GET
+      path: /v1/files/file-a
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-a
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: provider-files-retrieve-alias
+    request:
+      method: GET
+      path: /openai/v1/files/file-a
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-a
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: slash-containing-id-stays-one-segment
+    request:
+      method: GET
+      path: /files/nested/slash-id
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: file-nested
+          object: file
+          bytes: 3
+          created_at: 1
+          filename: a.txt
+          purpose: assistants
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: files-list-alias
+    request:
+      method: GET
+      path: /files
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: v1-files-list-alias
+    request:
+      method: GET
+      path: /v1/files
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: provider-files-list-alias
+    request:
+      method: GET
+      path: /openai/v1/files
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
