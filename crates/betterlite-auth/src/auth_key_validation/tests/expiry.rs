@@ -8,10 +8,10 @@ use super::support::{DepsOptions, Harness, key, validation_request};
 
 const LONG_KEY: &str = "sk-abcdefghijklmnop1234";
 
-fn expired_error(result: Result<ValidationOutcome, AuthFailure>) -> AuthFailure {
+fn expired_error(result: Result<ValidationOutcome, Box<AuthFailure>>) -> AuthFailure {
     match result {
         Ok(_) => panic!("the expired key must be rejected"),
-        Err(error) => error,
+        Err(error) => *error,
     }
 }
 
@@ -38,15 +38,18 @@ async fn expiry_datetime_iso_naive_utc_and_equal_now(
     let token = key(&format!(r#"{{"token":"sk-expiry","expires":"{expiry}"}}"#));
     let mut request = validation_request(Some(token));
     request.presented_key = Some(SecretString::from(LONG_KEY.to_owned()));
-    let result =
-        validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request).await;
+    let result = Box::pin(validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        request,
+    ))
+    .await;
     match printed {
-        Some(printed) => {
+        Some(expected) => {
             let AuthFailure::Proxy { exception, .. } = expired_error(result) else {
                 panic!("an expired key is a ProxyException");
             };
             assert!(
-                exception.message.contains(printed),
+                exception.message.contains(expected),
                 "the message prints the datetime: {}",
                 exception.message
             );
@@ -64,6 +67,12 @@ async fn expiry_datetime_iso_naive_utc_and_equal_now(
 
 #[tokio::test]
 async fn expired_key_message_and_masked_param() {
+    Box::pin(expired_long_key()).await;
+    Box::pin(expired_short_key()).await;
+    Box::pin(expired_missing_key()).await;
+}
+
+async fn expired_long_key() {
     let harness = Harness::new();
     let token = key(r#"{"token":"sk-expired","expires":"2026-05-01T00:00:00+00:00"}"#);
     let mut request = validation_request(Some(token));
@@ -72,7 +81,11 @@ async fn expired_key_message_and_masked_param() {
         exception,
         invalid_virtual_key,
     } = expired_error(
-        validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request).await,
+        Box::pin(validate_resolved_virtual_key(
+            &harness.deps(DepsOptions::default()),
+            request,
+        ))
+        .await,
     )
     else {
         panic!("an expired key is a ProxyException");
@@ -85,25 +98,33 @@ async fn expired_key_message_and_masked_param() {
         "Authentication Error - Expired Key. Key Expiry time 2026-05-01 00:00:00+00:00 and current time 2026-06-01 12:00:00+00:00"
     );
     assert_eq!(exception.param.as_deref(), Some("sk-...1234"));
+}
 
+async fn expired_short_key() {
     let harness = Harness::new();
     let token = key(r#"{"token":"sk-expired","expires":"2026-05-01T00:00:00+00:00"}"#);
     let mut request = validation_request(Some(token));
     request.presented_key = Some(SecretString::from("sk-short".to_owned()));
     let AuthFailure::Proxy { exception, .. } = expired_error(
-        validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request).await,
+        Box::pin(validate_resolved_virtual_key(
+            &harness.deps(DepsOptions::default()),
+            request,
+        ))
+        .await,
     ) else {
         panic!("an expired key is a ProxyException");
     };
     assert_eq!(exception.param.as_deref(), Some("sk-..."));
+}
 
+async fn expired_missing_key() {
     let harness = Harness::new();
     let token = key(r#"{"token":"sk-expired","expires":"2026-05-01T00:00:00+00:00"}"#);
     let AuthFailure::Proxy { exception, .. } = expired_error(
-        validate_resolved_virtual_key(
+        Box::pin(validate_resolved_virtual_key(
             &harness.deps(DepsOptions::default()),
             validation_request(Some(token)),
-        )
+        ))
         .await,
     ) else {
         panic!("an expired key is a ProxyException");
@@ -121,11 +142,12 @@ async fn malformed_expiry_maps_through_auth_errors(#[case] expiry: &str) {
     let token = key(&format!(
         r#"{{"token":"sk-malformed","expires":"{expiry}"}}"#
     ));
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     let AuthFailure::Other { message, param } = error else {
         panic!("the parse failure is a plain exception");

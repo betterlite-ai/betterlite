@@ -12,7 +12,7 @@ use crate::current_spend::{BUDGET_UNVERIFIABLE_DETAIL, CurrentSpendError};
 const UNAUTHORIZED: u16 = 401;
 
 // a plain Exception reaches the wire with "Authentication Error, " in front and a null param
-pub(crate) fn other(message: String) -> AuthFailure {
+pub(crate) const fn other(message: String) -> AuthFailure {
     AuthFailure::Other {
         message,
         param: None,
@@ -51,11 +51,11 @@ pub(super) fn class_failure(error: &ErrorClass) -> AuthFailure {
 }
 
 // a key-budget denial keeps its status; the reader and window failures keep the handler's 401
-pub(super) fn key_budget_failure(error: KeyBudgetError) -> AuthFailure {
-    if let KeyBudgetError::Spend(read) = &error {
+pub(super) fn key_budget_failure(error: &KeyBudgetError) -> AuthFailure {
+    if let KeyBudgetError::Spend(read) = error {
         return spend_failure(read);
     }
-    let KeyBudgetError::Denied(denial) = &error else {
+    let KeyBudgetError::Denied(denial) = error else {
         return other(error.to_string());
     };
     AuthFailure::BudgetExceeded {
@@ -85,10 +85,10 @@ pub(super) fn spend_failure(error: &SpendReadError) -> AuthFailure {
 }
 
 // ProxyException(message=..., type=expired_key, code=401, param=abbreviate_api_key(api_key))
-pub(super) fn expired_key(message: String, param: String) -> AuthFailure {
+pub(super) fn expired_key(message: &str, param: String) -> AuthFailure {
     AuthFailure::Proxy {
         exception: exception(
-            message.as_str(),
+            message,
             ProxyErrorTypes::ExpiredKey,
             Some(param),
             UNAUTHORIZED,

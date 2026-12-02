@@ -43,7 +43,7 @@ pub struct ValidationOutcome {
 pub async fn validate_resolved_virtual_key(
     deps: &Dependencies<'_>,
     request: ValidationRequest,
-) -> Result<ValidationOutcome, AuthFailure> {
+) -> Result<ValidationOutcome, Box<AuthFailure>> {
     let ValidationRequest {
         token,
         presented_key,
@@ -59,7 +59,7 @@ pub async fn validate_resolved_virtual_key(
         presented: presented_key.as_ref(),
         end_user_id: end_user_params.end_user_id.as_deref(),
     };
-    let (checked, user) = checked_token(deps, token, &mut request_data, &stage).await?;
+    let (checked, user) = Box::pin(checked_token(deps, token, &mut request_data, &stage)).await?;
     let resolved = result::assemble_result(
         deps,
         result::ResultInput {
@@ -85,7 +85,7 @@ async fn checked_token(
     token: Option<UserAPIKeyAuth>,
     request_data: &mut JsonObject,
     stage: &Stage<'_>,
-) -> Result<(Option<UserAPIKeyAuth>, Option<LiteLLMUserTable>), AuthFailure> {
+) -> Result<(Option<UserAPIKeyAuth>, Option<LiteLLMUserTable>), Box<AuthFailure>> {
     let Some(mut valid) = token else {
         return Ok((None, None));
     };

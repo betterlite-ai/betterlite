@@ -40,22 +40,24 @@ pub struct MasterOutcome {
 pub async fn master_database_auth(
     deps: &MasterDatabaseDependencies<'_>,
     request: MasterDatabaseRequest,
-) -> Result<MasterOutcome, AuthFailure> {
+) -> Result<MasterOutcome, Box<AuthFailure>> {
     let master = match deps.master_key {
         ConfiguredMaster::Text(key) => key,
-        ConfiguredMaster::NonString(kind) => return Err(errors::invalid_master_type(kind)),
+        ConfiguredMaster::NonString(kind) => {
+            return Err(Box::new(errors::invalid_master_type(kind)));
+        }
     };
     if request.is_master_key_valid {
         return master_outcome(deps, master, request);
     }
-    nonmaster_outcome(deps, request).await
+    Box::pin(nonmaster_outcome(deps, request)).await
 }
 
 fn master_outcome(
     deps: &MasterDatabaseDependencies<'_>,
     master: &SecretString,
     request: MasterDatabaseRequest,
-) -> Result<MasterOutcome, AuthFailure> {
+) -> Result<MasterOutcome, Box<AuthFailure>> {
     identity::master_identity(
         deps,
         identity::MasterIdentityRequest {
@@ -72,12 +74,12 @@ fn master_outcome(
 async fn nonmaster_outcome(
     deps: &MasterDatabaseDependencies<'_>,
     request: MasterDatabaseRequest,
-) -> Result<MasterOutcome, AuthFailure> {
+) -> Result<MasterOutcome, Box<AuthFailure>> {
     if MASTER_KEY_ONLY_ROUTES.contains(&request.route.as_str()) {
-        return Err(errors::master_only_route(&request.route));
+        return Err(Box::new(errors::master_only_route(&request.route)));
     }
     if !deps.validation.has_database {
-        return Err(validation_errors::no_database());
+        return Err(Box::new(validation_errors::no_database()));
     }
     let end_user_params = request.end_user_params;
     let (token, presented_key) = resolved_or_fetched(
@@ -87,7 +89,7 @@ async fn nonmaster_outcome(
         &end_user_params,
     )
     .await?;
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         deps.validation,
         ValidationRequest {
             token: Some(token),
@@ -99,7 +101,7 @@ async fn nonmaster_outcome(
             end_user_params,
             end_user_object: request.end_user_object,
         },
-    )
+    ))
     .await?;
     Ok(MasterOutcome {
         token: outcome.token,
@@ -112,23 +114,25 @@ async fn resolved_or_fetched(
     presented: PresentedCredential,
     resolved_token: Option<UserAPIKeyAuth>,
     end_user_params: &EndUserParams,
-) -> Result<(UserAPIKeyAuth, Option<SecretString>), AuthFailure> {
-    match resolved_token {
-        Some(token) => Ok((token, presented.text().cloned())),
-        None => {
-            let resolved = key_text::resolve_key(deps, &presented).await?;
-            let mut fetched = resolved.token;
-            assign_end_user_fields(&mut fetched, end_user_params);
-            Ok((fetched, Some(resolved.presented)))
-        }
+) -> Result<(UserAPIKeyAuth, Option<SecretString>), Box<AuthFailure>> {
+    if let Some(token) = resolved_token {
+        Ok((token, presented.text().cloned()))
+    } else {
+        let resolved = key_text::resolve_key(deps, &presented).await?;
+        let mut fetched = resolved.token;
+        assign_end_user_fields(&mut fetched, end_user_params);
+        Ok((fetched, Some(resolved.presented)))
     }
 }
 
 // the five request-level end-user fields are assigned directly, so an absent one clears the resolved value
 fn assign_end_user_fields(token: &mut UserAPIKeyAuth, params: &EndUserParams) {
-    token.view.end_user_id = params.end_user_id.clone();
+    token.view.end_user_id.clone_from(&params.end_user_id);
     token.view.end_user_tpm_limit = params.end_user_tpm_limit;
     token.view.end_user_rpm_limit = params.end_user_rpm_limit;
     token.view.end_user_tpd_limit = params.end_user_tpd_limit;
-    token.extra.allowed_model_region = params.allowed_model_region.clone();
+    token
+        .extra
+        .allowed_model_region
+        .clone_from(&params.allowed_model_region);
 }

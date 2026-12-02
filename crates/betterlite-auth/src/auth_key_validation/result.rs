@@ -36,7 +36,7 @@ pub(super) fn assemble_result(
     deps: &Dependencies<'_>,
     input: ResultInput,
     request_data: JsonObject,
-) -> Result<ResultOutput, AuthFailure> {
+) -> Result<ResultOutput, Box<AuthFailure>> {
     let (token, internal_token) = resolved_token(input.token)?;
     let fields = result_fields(
         &token,
@@ -56,7 +56,7 @@ pub(super) fn assemble_result(
         deps.clock,
         deps.service,
     )
-    .map_err(|error| errors::other(error.to_string()))?;
+    .map_err(|error| Box::new(errors::other(error.to_string())))?;
     // the builder marks the key it authenticated, and B855 owns the later common-check admission
     key.extra.provenance.via_virtual_key = true;
     Ok(ResultOutput {
@@ -67,20 +67,20 @@ pub(super) fn assemble_result(
 
 // both guards of the source: no token at all is a plain Exception, and a token without its own key is a 401
 fn resolved_token(
-    token: Option<UserAPIKeyAuth>,
-) -> Result<(UserAPIKeyAuth, SecretString), AuthFailure> {
-    let Some(token) = token else {
-        return Err(errors::other(
+    candidate: Option<UserAPIKeyAuth>,
+) -> Result<(UserAPIKeyAuth, SecretString), Box<AuthFailure>> {
+    let Some(token) = candidate else {
+        return Err(Box::new(errors::other(
             "Invalid proxy server token passed".to_owned(),
-        ));
+        )));
     };
     let Some(internal_token) = token.view.token.token.clone() else {
-        return Err(AuthFailure::Http {
+        return Err(Box::new(AuthFailure::Http {
             detail: "Invalid API key, no token associated".to_owned(),
             param: None,
             status_code: 401,
             invalid_virtual_key: false,
-        });
+        }));
     };
     Ok((token, internal_token))
 }
@@ -90,7 +90,7 @@ fn result_fields(
     token: &UserAPIKeyAuth,
     end_user_object: Option<&LiteLLMEndUserTable>,
     end_user_params: &EndUserParams,
-) -> Result<BTreeMap<String, JsonData>, AuthFailure> {
+) -> Result<BTreeMap<String, JsonData>, Box<AuthFailure>> {
     let mut fields = token_fields(token)?;
     fields.remove("token");
     if let Some(percentage) = token.extra.budget_throttle_pct {
@@ -109,11 +109,11 @@ fn result_fields(
 }
 
 // model_dump(exclude_none=True): a null field is absent from the dict the result object is built from
-fn token_fields(token: &UserAPIKeyAuth) -> Result<BTreeMap<String, JsonData>, AuthFailure> {
+fn token_fields(token: &UserAPIKeyAuth) -> Result<BTreeMap<String, JsonData>, Box<AuthFailure>> {
     let JsonData::Object(mut fields) = json_of(token)? else {
-        return Err(errors::other(
+        return Err(Box::new(errors::other(
             "the token does not serialize to an object".to_owned(),
-        ));
+        )));
     };
     fields.retain(|_name, value| !matches!(value, JsonData::Null));
     Ok(fields)

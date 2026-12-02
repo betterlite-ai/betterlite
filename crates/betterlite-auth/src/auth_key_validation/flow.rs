@@ -35,7 +35,7 @@ pub(super) async fn validate_token(
     token: &mut UserAPIKeyAuth,
     request_data: &mut JsonObject,
     stage: &Stage<'_>,
-) -> Result<Option<LiteLLMUserTable>, AuthFailure> {
+) -> Result<Option<LiteLLMUserTable>, Box<AuthFailure>> {
     let Prepared {
         user,
         model,
@@ -74,10 +74,10 @@ async fn prepare(
     token: &mut UserAPIKeyAuth,
     request_data: &mut JsonObject,
     stage: &Stage<'_>,
-) -> Result<Prepared, AuthFailure> {
+) -> Result<Prepared, Box<AuthFailure>> {
     let budgets = apply_temp_budget(deps, token)?;
     if token.view.token.blocked == Some(PydanticBool(true)) {
-        return Err(errors::other(BLOCKED_KEY.to_owned()));
+        return Err(Box::new(errors::other(BLOCKED_KEY.to_owned())));
     }
     if let Some(access) = deps.access {
         access.enforce(token, request_data, stage.route).await?;
@@ -110,10 +110,10 @@ async fn prepare(
 fn apply_temp_budget(
     deps: &Dependencies<'_>,
     token: &mut UserAPIKeyAuth,
-) -> Result<KeyBudgets, AuthFailure> {
+) -> Result<KeyBudgets, Box<AuthFailure>> {
     let now = deps.clock.now().with_timezone(&Utc);
-    let budgets =
-        effective_budgets(token, now).map_err(|error| errors::other(error.to_string()))?;
+    let budgets = effective_budgets(token, now)
+        .map_err(|error| Box::new(errors::other(error.to_string())))?;
     if let Some(maximum) = budgets.max_budget.and_then(Money::finite_value) {
         token.view.token.max_budget = Some(maximum);
     }
@@ -124,7 +124,7 @@ fn apply_temp_budget(
 async fn load_user(
     deps: &Dependencies<'_>,
     token: &mut UserAPIKeyAuth,
-) -> Result<Option<LiteLLMUserTable>, AuthFailure> {
+) -> Result<Option<LiteLLMUserTable>, Box<AuthFailure>> {
     let Some(user_id) = token.view.token.user_id.clone() else {
         return Ok(None);
     };
@@ -146,11 +146,14 @@ async fn load_user(
         }
     };
     if let Some(row) = user.as_ref() {
-        token.extra.user_model_max_budget = row.model_max_budget.0.clone();
+        token
+            .extra
+            .user_model_max_budget
+            .clone_from(&row.model_max_budget.0);
         if scim_inactive(row) {
-            return Err(errors::other(format!(
+            return Err(Box::new(errors::other(format!(
                 "User={user_id} has been deactivated via SCIM. Keys owned by this user cannot be used."
-            )));
+            ))));
         }
     }
     Ok(user)
@@ -168,12 +171,12 @@ fn skip_budget_checks(deps: &Dependencies<'_>, model: Option<&RequestedModels>) 
     if !deps.has_router {
         return false;
     }
-    let Some(model) = model else {
+    let Some(requested) = model else {
         return false;
     };
-    let skip = deps.zero_cost.is_zero(model);
+    let skip = deps.zero_cost.is_zero(requested);
     if skip {
-        info!(model = ?model, "Skipping all budget checks for zero-cost model");
+        info!(model = ?requested, "Skipping all budget checks for zero-cost model");
     }
     skip
 }

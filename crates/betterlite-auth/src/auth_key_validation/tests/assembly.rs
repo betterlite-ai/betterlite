@@ -30,9 +30,12 @@ async fn zero_cost_still_loads_global_spend_and_alerts() {
         has_database: true,
         has_router: true,
     };
-    validate_resolved_virtual_key(&harness.deps(options), validation_request(Some(token)))
-        .await
-        .unwrap();
+    Box::pin(validate_resolved_virtual_key(
+        &harness.deps(options),
+        validation_request(Some(token)),
+    ))
+    .await
+    .unwrap();
     assert!(harness.spend.queries().is_empty());
     assert_eq!(
         *harness.global_spend.as_ref().unwrap().calls.lock().unwrap(),
@@ -49,28 +52,27 @@ async fn zero_cost_still_loads_global_spend_and_alerts() {
             .len(),
         1_usize
     );
-    assert!(
-        harness
-            .members
-            .as_ref()
-            .unwrap()
-            .cached_calls
-            .lock()
-            .unwrap()
-            .is_empty()
-    );
+    let members = harness.members.as_ref().unwrap();
+    assert!(members.cached_calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn global_alert_payload() {
+    Box::pin(configured_global_alert()).await;
+    Box::pin(zero_global_budget()).await;
+    Box::pin(global_budget_without_database()).await;
+    Box::pin(unknown_global_spend()).await;
+}
+
+async fn configured_global_alert() {
     let mut harness = Harness::new();
     harness.global_max_budget = dec(100);
     *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
     let token = key(r#"{"token":"sk-global","team_id":"team-1"}"#);
-    validate_resolved_virtual_key(
+    Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     let events = harness
@@ -86,7 +88,7 @@ async fn global_alert_payload() {
         event
             .token
             .as_ref()
-            .map(|token| token.expose_secret().to_owned()),
+            .map(|secret| secret.expose_secret().to_owned()),
         Some("sk-global".to_owned())
     );
     assert_eq!(event.spend, dec(50));
@@ -94,14 +96,16 @@ async fn global_alert_payload() {
     assert_eq!(event.user_id, ADMIN_NAME);
     assert_eq!(event.team_id.as_deref(), Some("team-1"));
     drop(events);
+}
 
+async fn zero_global_budget() {
     let harness = Harness::new();
     *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
     let token = key(r#"{"token":"sk-global"}"#);
-    validate_resolved_virtual_key(
+    Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert!(
@@ -118,7 +122,9 @@ async fn global_alert_payload() {
         *harness.global_spend.as_ref().unwrap().calls.lock().unwrap(),
         0_usize
     );
+}
 
+async fn global_budget_without_database() {
     let mut harness = Harness::new();
     harness.global_max_budget = dec(100);
     *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
@@ -127,9 +133,12 @@ async fn global_alert_payload() {
         has_router: false,
     };
     let token = key(r#"{"token":"sk-global"}"#);
-    validate_resolved_virtual_key(&harness.deps(options), validation_request(Some(token)))
-        .await
-        .unwrap();
+    Box::pin(validate_resolved_virtual_key(
+        &harness.deps(options),
+        validation_request(Some(token)),
+    ))
+    .await
+    .unwrap();
     assert!(
         harness
             .proxy_alerts
@@ -140,14 +149,16 @@ async fn global_alert_payload() {
             .unwrap()
             .is_empty()
     );
+}
 
+async fn unknown_global_spend() {
     let mut harness = Harness::new();
     harness.global_max_budget = dec(100);
     let token = key(r#"{"token":"sk-global"}"#);
-    validate_resolved_virtual_key(
+    Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert!(
@@ -164,24 +175,33 @@ async fn global_alert_payload() {
 
 #[tokio::test]
 async fn null_token_and_missing_internal_token_errors() {
+    Box::pin(absent_token_error()).await;
+    Box::pin(missing_internal_key_error()).await;
+}
+
+async fn absent_token_error() {
     let harness = Harness::new();
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(None),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     assert_eq!(error.to_string(), "Invalid proxy server token passed");
     assert!(harness.log.events().is_empty());
     assert!(harness.service.events.lock().unwrap().is_empty());
+}
 
+async fn missing_internal_key_error() {
     let harness = Harness::new();
     let token = key(r#"{"user_id":"user-1"}"#);
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     let AuthFailure::Http {
         detail,
@@ -206,10 +226,10 @@ async fn result_excludes_null_and_token_carries_throttle() {
     let token = key(
         r#"{"token":"sk-result","spend":6,"max_budget":5,"key_alias":"alias","user_email":null,"metadata":{"throttle_on_budget_exceeded":true},"tpm_limit":10}"#,
     );
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -223,7 +243,7 @@ async fn result_excludes_null_and_token_carries_throttle() {
             .api_key
             .0
             .as_ref()
-            .map(|token| token.expose_secret().to_owned()),
+            .map(|secret| secret.expose_secret().to_owned()),
         Some("sk-result".to_owned())
     );
     assert!(outcome.token.view.token.token.is_none());
@@ -244,34 +264,47 @@ async fn end_user_overlay_requires_row() {
         end_user_model_max_budget: Some(payload(r#"{"m":1}"#).0),
         allowed_model_region: Some(Region::Eu),
     };
+    Box::pin(end_user_without_row(&params)).await;
+    Box::pin(end_user_with_row(&params)).await;
+}
+
+async fn end_user_without_row(params: &EndUserParams) {
     let harness = Harness::new();
     let token = key(
         r#"{"token":"sk-end-user","end_user_id":"token-eu","end_user_tpm_limit":1,"allowed_model_region":"us"}"#,
     );
     let mut request = validation_request(Some(token));
     request.end_user_params = params.clone();
-    let outcome = validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request)
-        .await
-        .unwrap();
+    let outcome = Box::pin(validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        request,
+    ))
+    .await
+    .unwrap();
     assert_eq!(outcome.token.view.end_user_id.as_deref(), Some("token-eu"));
     assert_eq!(outcome.token.view.end_user_tpm_limit, Some(1_i64));
     assert!(matches!(
         outcome.token.extra.allowed_model_region.as_ref(),
         Some(Region::Us)
     ));
+}
 
+async fn end_user_with_row(params: &EndUserParams) {
     let harness = Harness::new();
     let token = key(
         r#"{"token":"sk-end-user","end_user_id":"token-eu","end_user_tpm_limit":1,"allowed_model_region":"us"}"#,
     );
     let mut request = validation_request(Some(token));
-    request.end_user_params = params;
+    request.end_user_params = params.clone();
     request.end_user_object = Some(end_user(
         r#"{"user_id":"eu","blocked":false,"object_permission":{"object_permission_id":"perm-eu"}}"#,
     ));
-    let outcome = validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request)
-        .await
-        .unwrap();
+    let outcome = Box::pin(validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        request,
+    ))
+    .await
+    .unwrap();
     assert_eq!(outcome.token.view.end_user_id.as_deref(), Some("eu"));
     assert_eq!(outcome.token.view.end_user_tpm_limit, Some(5_i64));
     assert_eq!(outcome.token.view.end_user_rpm_limit, Some(6_i64));
@@ -298,6 +331,11 @@ async fn end_user_overlay_requires_row() {
 
 #[tokio::test]
 async fn returned_object_marks_virtual_key_without_common_checks() {
+    Box::pin(zero_cost_provenance()).await;
+    Box::pin(optional_ports_provenance()).await;
+}
+
+async fn zero_cost_provenance() {
     let mut harness = Harness::new();
     harness.zero_cost.zero = true;
     harness
@@ -308,18 +346,22 @@ async fn returned_object_marks_virtual_key_without_common_checks() {
         has_database: true,
         has_router: true,
     };
-    let outcome =
-        validate_resolved_virtual_key(&harness.deps(options), validation_request(Some(token)))
-            .await
-            .unwrap();
+    let outcome = Box::pin(validate_resolved_virtual_key(
+        &harness.deps(options),
+        validation_request(Some(token)),
+    ))
+    .await
+    .unwrap();
     assert!(outcome.token.extra.provenance.via_virtual_key);
     assert!(!outcome.token.extra.provenance.authenticated_by_custom_auth);
     assert!(harness.spend.queries().is_empty());
     let events = harness.service.events.lock().unwrap();
     assert_eq!(events.len(), 1_usize);
     assert_eq!(events[0].route, "/chat/completions");
+}
 
-    let harness = Harness::new();
+async fn optional_ports_provenance() {
+    let base = Harness::new();
     let harness = Harness {
         lookup: None,
         members: None,
@@ -329,13 +371,13 @@ async fn returned_object_marks_virtual_key_without_common_checks() {
         projects: None,
         global_spend: None,
         proxy_alerts: None,
-        ..harness
+        ..base
     };
     let token = key(r#"{"token":"sk-marked"}"#);
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert!(outcome.token.extra.provenance.via_virtual_key);

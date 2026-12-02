@@ -31,7 +31,7 @@ pub(super) struct MasterIdentityRequest<'request> {
 pub(super) fn master_identity(
     deps: &MasterDatabaseDependencies<'_>,
     request: MasterIdentityRequest<'_>,
-) -> Result<MasterOutcome, AuthFailure> {
+) -> Result<MasterOutcome, Box<AuthFailure>> {
     let MasterIdentityRequest {
         master,
         route,
@@ -55,7 +55,7 @@ pub(super) fn master_identity(
         deps.validation.clock,
         deps.validation.service,
     )
-    .map_err(|error| errors::other(error.to_string()))?;
+    .map_err(|error| Box::new(errors::other(error.to_string())))?;
     // the cache receives the pre-overlay object under the master key's hash, never the alias or the raw key
     deps.cache
         .schedule(hash_token(master.expose_secret()), &key);
@@ -71,7 +71,7 @@ pub(super) fn master_identity(
 fn master_fields(
     end_user_params: &EndUserParams,
     admin_name: &str,
-) -> Result<BTreeMap<String, JsonData>, AuthFailure> {
+) -> Result<BTreeMap<String, JsonData>, Box<AuthFailure>> {
     let mut fields = end_user_fields(end_user_params)?;
     fields.insert(
         "user_id".to_owned(),

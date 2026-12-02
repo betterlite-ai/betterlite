@@ -11,7 +11,7 @@ use super::errors;
 // end_user_params' nonnull fields, the dict both the master identity and the end-user overlay start from
 pub(crate) fn end_user_fields(
     params: &EndUserParams,
-) -> Result<BTreeMap<String, JsonData>, AuthFailure> {
+) -> Result<BTreeMap<String, JsonData>, Box<AuthFailure>> {
     let mut fields = BTreeMap::new();
     if let Some(end_user_id) = params.end_user_id.as_ref() {
         fields.insert(
@@ -43,17 +43,20 @@ pub(crate) fn end_user_fields(
     Ok(fields)
 }
 
-pub(crate) fn decimal_json(value: rust_decimal::Decimal) -> Result<JsonData, AuthFailure> {
+pub(crate) fn decimal_json(value: rust_decimal::Decimal) -> Result<JsonData, Box<AuthFailure>> {
     let text = value.to_string();
-    let json = serde_json::from_str(&text).map_err(|error| errors::other(error.to_string()))?;
+    let json =
+        serde_json::from_str(&text).map_err(|error| Box::new(errors::other(error.to_string())))?;
     Ok(json)
 }
 
-pub(crate) fn json_of<T>(value: &T) -> Result<JsonData, AuthFailure>
+pub(crate) fn json_of<T>(value: &T) -> Result<JsonData, Box<AuthFailure>>
 where
     T: Serialize + ?Sized,
 {
-    let text = serde_json::to_string(value).map_err(|error| errors::other(error.to_string()))?;
-    let json = serde_json::from_str(&text).map_err(|error| errors::other(error.to_string()))?;
+    let text =
+        serde_json::to_string(value).map_err(|error| Box::new(errors::other(error.to_string())))?;
+    let json =
+        serde_json::from_str(&text).map_err(|error| Box::new(errors::other(error.to_string())))?;
     Ok(json)
 }

@@ -99,7 +99,7 @@ pub struct TeamSnapshot {
 
 // get_team_object: an HTTPException is the only failure the source catches
 pub enum TeamLookup {
-    Found(TeamSnapshot),
+    Found(Box<TeamSnapshot>),
     HttpFailure,
 }
 
@@ -134,7 +134,7 @@ pub trait RequestModels: Send + Sync {
         request_data: &JsonObject,
         route: &str,
         team_id: Option<&str>,
-    ) -> Result<Option<RequestedModels>, AuthFailure>;
+    ) -> Result<Option<RequestedModels>, Box<AuthFailure>>;
 }
 
 pub(super) fn model_from_request(
@@ -142,7 +142,7 @@ pub(super) fn model_from_request(
     request_data: &JsonObject,
     route: &str,
     token: &UserAPIKeyAuth,
-) -> Result<Option<RequestedModels>, AuthFailure> {
+) -> Result<Option<RequestedModels>, Box<AuthFailure>> {
     deps.models
         .model(request_data, route, token.view.token.team_id.as_deref())
 }

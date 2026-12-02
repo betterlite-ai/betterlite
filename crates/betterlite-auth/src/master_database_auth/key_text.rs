@@ -25,29 +25,29 @@ pub(super) struct ResolvedKey {
 pub(super) async fn resolve_key(
     deps: &MasterDatabaseDependencies<'_>,
     presented: &PresentedCredential,
-) -> Result<ResolvedKey, AuthFailure> {
+) -> Result<ResolvedKey, Box<AuthFailure>> {
     let key = match presented {
         PresentedCredential::Text(key) => key,
         PresentedCredential::NonString(kind) => {
             let shown = format!("<class '{kind}'>");
             warn!(key_type = %shown, "Key is not a string");
-            return Err(validation_errors::other(format!(
+            return Err(Box::new(validation_errors::other(format!(
                 "object of type '{kind}' has no len()"
-            )));
+            ))));
         }
         PresentedCredential::Missing => {
             warn!(key_type = "None", "Key is not a string");
-            return Err(validation_errors::other(
+            return Err(Box::new(validation_errors::other(
                 "object of type 'NoneType' has no len()".to_owned(),
-            ));
+            )));
         }
     };
     let text = key.expose_secret();
     if !text.starts_with("sk-") {
-        return Err(errors::invalid_prefix(prefix_message(
+        return Err(Box::new(errors::invalid_prefix(prefix_message(
             text,
             deps.enable_jwt_auth,
-        )));
+        ))));
     }
     let abbreviated = abbreviate_api_key(key, deps.validation.minimum_custom_key_length);
     let hashed = hash_token(text);
@@ -56,7 +56,7 @@ pub(super) async fn resolve_key(
             token,
             presented: SecretString::from(hashed),
         }),
-        Err(failure) => Err(rewrite_invalid_lookup(failure, &abbreviated)),
+        Err(failure) => Err(Box::new(rewrite_invalid_lookup(failure, &abbreviated))),
     }
 }
 
@@ -79,7 +79,10 @@ fn mask(text: &str) -> String {
         return "****".to_owned();
     }
     let first: String = characters.iter().take(4).collect();
-    let last: String = characters.iter().skip(characters.len() - 4).collect();
+    let last: String = characters
+        .iter()
+        .skip(characters.len().saturating_sub(4))
+        .collect();
     format!("{first}****{last}")
 }
 

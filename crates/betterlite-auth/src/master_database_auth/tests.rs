@@ -148,7 +148,7 @@ impl MasterHarness {
         Self::new(ConfiguredMaster::Text(secret("sk-master")))
     }
 
-    async fn run(&self, request: MasterDatabaseRequest) -> Result<MasterOutcome, AuthFailure> {
+    async fn run(&self, request: MasterDatabaseRequest) -> Result<MasterOutcome, Box<AuthFailure>> {
         let validation = self.validation.deps(self.options);
         let deps = MasterDatabaseDependencies {
             master_key: &self.master,
@@ -157,16 +157,16 @@ impl MasterHarness {
             cache: &self.cache,
             validation: &validation,
         };
-        master_database_auth(&deps, request).await
+        Box::pin(master_database_auth(&deps, request)).await
     }
 }
 
 #[tokio::test]
 async fn master_wrong_type500() {
     let harness = MasterHarness::new(ConfiguredMaster::NonString("int".to_owned()));
-    let error = harness
-        .run(request(PresentedCredential::Text(secret("sk-user"))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret("sk-user")))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let AuthFailure::Http {
         detail,
@@ -201,7 +201,7 @@ async fn master_alias_and_admin_identity() {
         end_user_model_max_budget: None,
         allowed_model_region: Some(Region::Us),
     };
-    let outcome = harness.run(request).await.unwrap();
+    let outcome = Box::pin(harness.run(request)).await.unwrap();
     assert_eq!(
         api_key(&outcome.token),
         Some("litellm_proxy_master_key".to_owned())
@@ -244,7 +244,7 @@ async fn cache_scheduled_before_enduser_overlay() {
         end_user_model_max_budget: None,
         allowed_model_region: None,
     };
-    let outcome = harness.run(request).await.unwrap();
+    let outcome = Box::pin(harness.run(request)).await.unwrap();
     let scheduled = harness.cache.scheduled();
     assert_eq!(scheduled.len(), 1_usize);
     assert_eq!(scheduled[0].0, hash_token("sk-master"));
@@ -272,7 +272,10 @@ async fn nonmaster_master_only_error() {
     let harness = MasterHarness::text_master();
     let mut request = request(PresentedCredential::Text(secret("sk-user")));
     request.route = "/global/spend/reset".to_owned();
-    let error = harness.run(request).await.unwrap_err();
+    let error = Box::pin(harness.run(request))
+        .await
+        .map_err(|failure| *failure)
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "Tried to access route=/global/spend/reset, which is only for MASTER KEY"
@@ -289,7 +292,10 @@ async fn missing_db400_before_supplied_token() {
     };
     let mut request = request(PresentedCredential::Text(secret("sk-user")));
     request.resolved_token = Some(key(r#"{"token":"sk-supplied"}"#));
-    let error = harness.run(request).await.unwrap_err();
+    let error = Box::pin(harness.run(request))
+        .await
+        .map_err(|failure| *failure)
+        .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("no database is a ProxyException");
     };
@@ -314,7 +320,7 @@ async fn supplied_token_skips_lookup_and_overlay() {
         end_user_model_max_budget: None,
         allowed_model_region: None,
     };
-    let outcome = harness.run(request).await.unwrap();
+    let outcome = Box::pin(harness.run(request)).await.unwrap();
     assert!(harness.resolver.hashed().is_empty());
     assert_eq!(api_key(&outcome.token), Some("sk-supplied".to_owned()));
     assert!(outcome.token.view.end_user_id.is_none());
@@ -333,9 +339,9 @@ async fn supplied_token_skips_lookup_and_overlay() {
 #[tokio::test]
 async fn invalid_prefix_mask_length8_boundary(#[case] presented: &str, #[case] masked: &str) {
     let harness = MasterHarness::text_master();
-    let error = harness
-        .run(request(PresentedCredential::Text(secret(presented))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(presented)))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let AuthFailure::Http {
         detail,
@@ -371,9 +377,9 @@ async fn jwt_hint_only_when_disabled_and_structural(
 ) {
     let mut harness = MasterHarness::text_master();
     harness.enable_jwt_auth = enable_jwt_auth;
-    let error = harness
-        .run(request(PresentedCredential::Text(secret(presented))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(presented)))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let AuthFailure::Http { detail, .. } = error else {
         panic!("a key without the prefix is an HTTPException");
@@ -391,9 +397,9 @@ async fn jwt_hint_only_when_disabled_and_structural(
 #[tokio::test]
 async fn invalid_prefix_provenance() {
     let harness = MasterHarness::text_master();
-    let error = harness
-        .run(request(PresentedCredential::Text(secret("abcdefgh"))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret("abcdefgh")))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let AuthFailure::Http {
         detail,
@@ -410,18 +416,25 @@ async fn invalid_prefix_provenance() {
 
 #[tokio::test]
 async fn nonstring_warning_before_failure() {
+    Box::pin(nonstring_credential()).await;
+    Box::pin(missing_credential()).await;
+}
+
+async fn nonstring_credential() {
     let harness = MasterHarness::text_master();
-    let error = harness
-        .run(request(PresentedCredential::NonString("int".to_owned())))
+    let error = Box::pin(harness.run(request(PresentedCredential::NonString("int".to_owned()))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     assert_eq!(error.to_string(), "object of type 'int' has no len()");
     assert!(harness.resolver.hashed().is_empty());
+}
 
+async fn missing_credential() {
     let harness = MasterHarness::text_master();
-    let error = harness
-        .run(request(PresentedCredential::Missing))
+    let error = Box::pin(harness.run(request(PresentedCredential::Missing)))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     assert_eq!(error.to_string(), "object of type 'NoneType' has no len()");
     assert!(harness.resolver.hashed().is_empty());
@@ -433,13 +446,13 @@ async fn hash_once_identity_trace() {
     harness.resolver.returns(key(
         r#"{"token":"sk-resolved","expires":"2026-05-01T00:00:00+00:00"}"#,
     ));
-    let error = harness
-        .run(request(PresentedCredential::Text(secret(LONG_KEY))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let expected = hash_token(LONG_KEY);
     assert_eq!(harness.resolver.hashed(), vec![expected.clone()]);
-    let tail = &expected[expected.len().saturating_sub(4)..];
+    let tail = expected.get(expected.len().saturating_sub(4)..).unwrap();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("the expired resolved key is a ProxyException");
     };
@@ -455,9 +468,9 @@ async fn numeric_and_string401_rewrite(#[case] code: ExceptionCode) {
     harness
         .resolver
         .fails(proxy_failure(ProxyErrorTypes::TokenNotFoundInDb, code));
-    let error = harness
-        .run(request(PresentedCredential::Text(secret(LONG_KEY))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let AuthFailure::Proxy {
         exception,
@@ -477,29 +490,36 @@ async fn numeric_and_string401_rewrite(#[case] code: ExceptionCode) {
 
 #[tokio::test]
 async fn other_identity_error_preserved() {
+    Box::pin(identity_proxy_failure()).await;
+    Box::pin(identity_other_failure()).await;
+}
+
+async fn identity_proxy_failure() {
     let harness = MasterHarness::text_master();
     harness.resolver.fails(proxy_failure(
         ProxyErrorTypes::InternalServerError,
         ExceptionCode::Status(500),
     ));
-    let error = harness
-        .run(request(PresentedCredential::Text(secret(LONG_KEY))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("a non-401 ProxyException stays a ProxyException");
     };
     assert_eq!(exception.message, "the identity store exploded");
     assert_eq!(exception.code, "500");
+}
 
+async fn identity_other_failure() {
     let harness = MasterHarness::text_master();
     harness.resolver.fails(AuthFailure::Other {
         message: "db down".to_owned(),
         param: None,
     });
-    let error = harness
-        .run(request(PresentedCredential::Text(secret(LONG_KEY))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     assert_eq!(error.to_string(), "db down");
 }
@@ -507,10 +527,14 @@ async fn other_identity_error_preserved() {
 #[tokio::test]
 async fn missing_enduser_fields_clear_values() {
     let resolved = r#"{"token":"sk-resolved","end_user_id":"token-eu","end_user_tpm_limit":9,"end_user_rpm_limit":8,"end_user_tpd_limit":7,"end_user_max_budget":7,"end_user_model_max_budget":{"m":1},"allowed_model_region":"us"}"#;
+    Box::pin(absent_end_user_fields(resolved)).await;
+    Box::pin(present_end_user_fields(resolved)).await;
+}
+
+async fn absent_end_user_fields(resolved: &str) {
     let harness = MasterHarness::text_master();
     harness.resolver.returns(key(resolved));
-    let outcome = harness
-        .run(request(PresentedCredential::Text(secret(LONG_KEY))))
+    let outcome = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
         .unwrap();
     assert!(outcome.token.view.end_user_id.is_none());
@@ -523,7 +547,9 @@ async fn missing_enduser_fields_clear_values() {
         outcome.token.view.end_user_model_max_budget,
         Some(payload(r#"{"m":1}"#))
     );
+}
 
+async fn present_end_user_fields(resolved: &str) {
     let harness = MasterHarness::text_master();
     harness.resolver.returns(key(resolved));
     let mut request = request(PresentedCredential::Text(secret(LONG_KEY)));
@@ -536,7 +562,7 @@ async fn missing_enduser_fields_clear_values() {
         end_user_model_max_budget: None,
         allowed_model_region: None,
     };
-    let outcome = harness.run(request).await.unwrap();
+    let outcome = Box::pin(harness.run(request)).await.unwrap();
     assert_eq!(outcome.token.view.end_user_id.as_deref(), Some("eu"));
     assert_eq!(outcome.token.view.end_user_tpm_limit, Some(3_i64));
     assert!(outcome.token.view.end_user_rpm_limit.is_none());
@@ -558,7 +584,10 @@ async fn validate_after_identity_mutation() {
         end_user_model_max_budget: None,
         allowed_model_region: None,
     };
-    let error = harness.run(request).await.unwrap_err();
+    let error = Box::pin(harness.run(request))
+        .await
+        .map_err(|failure| *failure)
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "Key is blocked. Update via `/key/unblock` if you're an admin."
@@ -573,9 +602,9 @@ async fn native_invalid_token_omits_hash() {
         ProxyErrorTypes::TokenNotFoundInDb,
         ExceptionCode::Status(401),
     ));
-    let error = harness
-        .run(request(PresentedCredential::Text(secret(LONG_KEY))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret(LONG_KEY)))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("the lookup failure is a ProxyException");
@@ -588,9 +617,9 @@ async fn native_invalid_token_omits_hash() {
 #[tokio::test]
 async fn native_invalid_prefix_names_betterlite() {
     let harness = MasterHarness::text_master();
-    let error = harness
-        .run(request(PresentedCredential::Text(secret("abcdefgh"))))
+    let error = Box::pin(harness.run(request(PresentedCredential::Text(secret("abcdefgh")))))
         .await
+        .map_err(|failure| *failure)
         .unwrap_err();
     let AuthFailure::Http { detail, .. } = error else {
         panic!("a key without the prefix is an HTTPException");
@@ -606,7 +635,11 @@ async fn supplied_expired_token_keeps_presented_mask() {
     supplied.resolved_token = Some(key(
         r#"{"token":"sk-cached","expires":"2020-01-01T00:00:00Z"}"#,
     ));
-    let AuthFailure::Proxy { exception, .. } = harness.run(supplied).await.unwrap_err() else {
+    let AuthFailure::Proxy { exception, .. } = Box::pin(harness.run(supplied))
+        .await
+        .map_err(|failure| *failure)
+        .unwrap_err()
+    else {
         panic!("a supplied expired token still returns the expiry failure");
     };
     assert_eq!(exception.error_type, "expired_key");

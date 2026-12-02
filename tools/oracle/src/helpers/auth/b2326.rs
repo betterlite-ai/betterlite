@@ -19,7 +19,7 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redis::request_batch::lock;
-use chrono::DateTime;
+use chrono::{DateTime, FixedOffset};
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -106,7 +106,31 @@ async fn execute(input: &Input) -> HelperResult {
         token: input.db_token.as_ref().map(token_from).transpose()?,
     };
     let cache = RecordingCache::default();
-    let users = UserLookup {
+    let users = user_lookup(input)?;
+    let validation = validation(input, &clock, &users)?;
+    let deps = MasterDatabaseDependencies {
+        master_key: &master,
+        enable_jwt_auth: false,
+        resolver: &resolver,
+        cache: &cache,
+        validation: &validation,
+    };
+    let request = request(input, now)?;
+    let answer = match Box::pin(master_database_auth(&deps, request)).await {
+        Ok(outcome) => {
+            let scheduled = lock(&cache.scheduled).clone();
+            let cached = scheduled
+                .first()
+                .map(|(hashed_token, token)| (hashed_token.as_str(), token));
+            success_report(&outcome.token, cached)?
+        }
+        Err(failure) => failure_report(&failure),
+    };
+    Ok(serde_json::to_value(answer)?)
+}
+
+fn user_lookup(input: &Input) -> Result<UserLookup, Box<HelperError>> {
+    Ok(UserLookup {
         cache: Arc::new(SeededUsers {
             user: table(input.user_row.as_ref(), |spec| {
                 let metadata = spec
@@ -123,15 +147,16 @@ async fn execute(input: &Input) -> HelperResult {
         tasks: TaskTracker::new(),
         defaults: None,
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).or_config_error()?),
-    };
-    let durations = NoDurations;
-    let prefetch = NoPrefetch;
-    let models = NoModels;
-    let zero_cost = NeverZero;
-    let spend = NoSpend;
-    let service = NoService;
+    })
+}
+
+fn validation<'deps>(
+    input: &Input,
+    clock: &'deps FixedClock,
+    users: &'deps UserLookup,
+) -> Result<ValidationDependencies<'deps>, Box<HelperError>> {
     let minimum_length = i64::try_from(MINIMUM_CUSTOM_KEY_LENGTH).or_config_error()?;
-    let validation = ValidationDependencies {
+    Ok(ValidationDependencies {
         has_database: input.has_database,
         // no configured model list means B750 never classifies a request as zero cost
         has_router: false,
@@ -141,14 +166,14 @@ async fn execute(input: &Input) -> HelperResult {
         global_alert_emails: None,
         alert_fraction: Money::from_f64(ALERT_FRACTION),
         throttle_pct: None,
-        clock: &clock,
-        durations: &durations,
+        clock,
+        durations: &NoDurations,
         access: None,
-        prefetch: &prefetch,
-        users: Some(&users),
-        models: &models,
-        zero_cost: &zero_cost,
-        spend: &spend,
+        prefetch: &NoPrefetch,
+        users: Some(users),
+        models: &NoModels,
+        zero_cost: &NeverZero,
+        spend: &NoSpend,
         members: None,
         alerts: None,
         user_model_budget: None,
@@ -159,16 +184,15 @@ async fn execute(input: &Input) -> HelperResult {
         projects: None,
         global_spend: None,
         proxy_alerts: None,
-        service: &service,
-    };
-    let deps = MasterDatabaseDependencies {
-        master_key: &master,
-        enable_jwt_auth: false,
-        resolver: &resolver,
-        cache: &cache,
-        validation: &validation,
-    };
-    let request = MasterDatabaseRequest {
+        service: &NoService,
+    })
+}
+
+fn request(
+    input: &Input,
+    now: DateTime<FixedOffset>,
+) -> Result<MasterDatabaseRequest, Box<HelperError>> {
+    Ok(MasterDatabaseRequest {
         presented: PresentedCredential::Text(SecretString::from(input.presented.clone())),
         is_master_key_valid: input.presented == input.master_key,
         resolved_token: input.cached_token.as_ref().map(token_from).transpose()?,
@@ -188,18 +212,7 @@ async fn execute(input: &Input) -> HelperResult {
                 },
             })
         })?,
-    };
-    let answer = match master_database_auth(&deps, request).await {
-        Ok(outcome) => {
-            let scheduled = lock(&cache.scheduled).clone();
-            let cached = scheduled
-                .first()
-                .map(|(hashed_token, token)| (hashed_token.as_str(), token));
-            success_report(&outcome.token, cached)?
-        }
-        Err(failure) => failure_report(&failure),
-    };
-    Ok(serde_json::to_value(answer)?)
+    })
 }
 
 // the resolved key a case seeds: a cache hit is supplied to the stage, and a database row reaches the identity store
@@ -218,8 +231,8 @@ fn token_from(spec: &TokenSpec) -> Result<UserAPIKeyAuth, Box<HelperError>> {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).or_value_error()
 }
 
-fn end_user_params(spec: Option<&EndUserSpec>) -> EndUserParams {
-    let Some(spec) = spec else {
+fn end_user_params(candidate: Option<&EndUserSpec>) -> EndUserParams {
+    let Some(spec) = candidate else {
         return EndUserParams::default();
     };
     EndUserParams {
@@ -234,10 +247,10 @@ fn end_user_params(spec: Option<&EndUserSpec>) -> EndUserParams {
 }
 
 fn table<Spec, Row: DeserializeOwned>(
-    spec: Option<&Spec>,
+    candidate: Option<&Spec>,
     fields: fn(&Spec) -> Value,
 ) -> Result<Option<Row>, Box<HelperError>> {
-    let Some(spec) = spec else {
+    let Some(spec) = candidate else {
         return Ok(None);
     };
     Ok(Some(serde_json::from_value(fields(spec))?))

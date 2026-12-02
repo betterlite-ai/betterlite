@@ -24,7 +24,7 @@ pub(super) fn check_expiry(
     presented: Option<&SecretString>,
     minimum_custom_key_length: i64,
     now: DateTime<FixedOffset>,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     let Some(expires) = token.view.token.expires.as_ref() else {
         return Ok(());
     };
@@ -46,15 +46,15 @@ pub(super) fn check_expiry(
         display_datetime(expiry_time),
         display_datetime(now)
     );
-    Err(errors::expired_key(message, abbreviation))
+    Err(Box::new(errors::expired_key(&message, abbreviation)))
 }
 
 // datetime.fromisoformat: an aware spelling keeps its offset, and a naive one becomes UTC
-fn expiry_moment(expires: &Expiry) -> Result<DateTime<FixedOffset>, AuthFailure> {
+fn expiry_moment(expires: &Expiry) -> Result<DateTime<FixedOffset>, Box<AuthFailure>> {
     match expires {
         Expiry::DateTime(at) => Ok(*at),
         Expiry::Text(text) => coerce_datetime(Some(&JsonData::String(text.clone())))
-            .ok_or_else(|| errors::other(format!("Invalid isoformat string: '{text}'"))),
+            .ok_or_else(|| Box::new(errors::other(format!("Invalid isoformat string: '{text}'")))),
     }
 }
 
@@ -67,23 +67,17 @@ fn display_datetime(at: DateTime<FixedOffset>) -> String {
     } else {
         format!(".{micros:06}")
     };
-    let offset = at.offset().local_minus_utc();
-    let sign = if offset < 0 { '-' } else { '+' };
-    let absolute = offset.unsigned_abs();
-    format!(
-        "{base}{fraction}{sign}{:02}:{:02}",
-        absolute / 3600,
-        (absolute % 3600) / 60
-    )
+    let offset = at.format("%:z");
+    format!("{base}{fraction}{offset}")
 }
 
 // Check 6: a fetched team replaces its permission and metadata; an HTTP failure falls back to the token's fields
 pub(super) async fn refresh_team(
     deps: &Dependencies<'_>,
     token: &mut UserAPIKeyAuth,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     match fetch_team(deps, token.view.token.team_id.as_deref()).await? {
-        TeamResolution::Fetched(team) => apply_team(token, team),
+        TeamResolution::Fetched(team) => apply_team(token, *team),
         TeamResolution::Unavailable => {
             token.extra.team_object_permission = resolve_permission(deps, token).await?;
             // the fallback team is built from the token's own metadata, so it stays as it is
@@ -94,23 +88,23 @@ pub(super) async fn refresh_team(
 }
 
 enum TeamResolution {
-    Fetched(TeamSnapshot),
+    Fetched(Box<TeamSnapshot>),
     Unavailable,
     Absent,
 }
 
 async fn fetch_team(
     deps: &Dependencies<'_>,
-    team_id: Option<&str>,
-) -> Result<TeamResolution, AuthFailure> {
-    let Some(team_id) = team_id else {
+    candidate_team_id: Option<&str>,
+) -> Result<TeamResolution, Box<AuthFailure>> {
+    let Some(team_id) = candidate_team_id else {
         return Ok(TeamResolution::Absent);
     };
     if team_id == UI_TEAM_ID {
         return Ok(TeamResolution::Unavailable);
     }
     let Some(source) = deps.teams else {
-        return Err(errors::other(NO_DATABASE_TEAM.to_owned()));
+        return Err(Box::new(errors::other(NO_DATABASE_TEAM.to_owned())));
     };
     match source.get(team_id).await? {
         TeamLookup::Found(snapshot) => Ok(TeamResolution::Fetched(snapshot)),
@@ -126,20 +120,21 @@ fn apply_team(token: &mut UserAPIKeyAuth, team: TeamSnapshot) {
 async fn resolve_permission(
     deps: &Dependencies<'_>,
     token: &UserAPIKeyAuth,
-) -> Result<Option<LiteLLMObjectPermissionTable>, AuthFailure> {
+) -> Result<Option<LiteLLMObjectPermissionTable>, Box<AuthFailure>> {
     let Some(permissions) = deps.permissions else {
         return Ok(None);
     };
     permissions
         .resolve(token.view.team_object_permission_id.as_deref())
         .await
+        .map_err(Box::new)
 }
 
 // B879's project read refreshes metadata and alias only for a row it returns
 pub(super) async fn refresh_project(
     deps: &Dependencies<'_>,
     token: &mut UserAPIKeyAuth,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     let Some(project_id) = token.view.token.project_id.clone() else {
         return Ok(());
     };
@@ -157,7 +152,7 @@ pub(super) async fn refresh_project(
 pub(super) async fn schedule_global_alert(
     deps: &Dependencies<'_>,
     token: &UserAPIKeyAuth,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     let budget_enforced = deps.global_max_budget > Decimal::ZERO && deps.has_database;
     if !budget_enforced {
         return Ok(());
@@ -165,11 +160,11 @@ pub(super) async fn schedule_global_alert(
     let Some(source) = deps.global_spend else {
         return Ok(());
     };
-    let spend = source.current_spend().await?;
+    let current_spend = source.current_spend().await?;
     let Some(alerts) = deps.proxy_alerts else {
         return Ok(());
     };
-    if let Some(spend) = spend {
+    if let Some(spend) = current_spend {
         alerts.schedule(ProxyBudgetEvent {
             token: token.view.token.token.clone(),
             spend,

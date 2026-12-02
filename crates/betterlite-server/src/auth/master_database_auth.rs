@@ -104,7 +104,7 @@ async fn run(
         end_user_params: EndUserParams::default(),
         end_user_object: None,
     };
-    master_database_auth(&dependencies, stage_request)
+    Box::pin(master_database_auth(&dependencies, stage_request))
         .await
         .map_err(|failure| {
             StageFailure::KeyLookup(Box::new(as_proxy_exception(&failure).exception().clone()))
@@ -115,10 +115,10 @@ fn is_master_credential(
     presented: Option<&SecretString>,
     master_key: &SecretString,
 ) -> Result<bool, StageFailure> {
-    let Some(presented) = presented else {
+    let Some(credential) = presented else {
         return Ok(false);
     };
-    let digest = hash_token(presented.expose_secret());
+    let digest = hash_token(credential.expose_secret());
     let found = master_key_admin_auth(&digest, Some(master_key), LITELLM_PROXY_ADMIN_NAME)
         .map_err(|error| {
             StageFailure::KeyLookup(Box::new(other_message_exception(&error.to_string())))

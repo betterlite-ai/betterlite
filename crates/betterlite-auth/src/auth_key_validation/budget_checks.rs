@@ -28,7 +28,9 @@ pub(super) struct BudgetCheck<'request, 'deps> {
 }
 
 // the threshold alert, the hard check on LLM routes, and the soft check, in that order
-pub(super) async fn budget_checks(context: &mut BudgetCheck<'_, '_>) -> Result<(), AuthFailure> {
+pub(super) async fn budget_checks(
+    context: &mut BudgetCheck<'_, '_>,
+) -> Result<(), Box<AuthFailure>> {
     let admission = Admission {
         reader: context.deps.spend,
         alerts: context.deps.alerts,
@@ -40,11 +42,11 @@ pub(super) async fn budget_checks(context: &mut BudgetCheck<'_, '_>) -> Result<(
         user_email: context.user.and_then(|row| row.user_email.as_deref()),
     };
     max_budget_alert_check(context.token, &context.budgets, &admission)
-        .map_err(|error| errors::other(error.to_string()))?;
+        .map_err(|error| Box::new(errors::other(error.to_string())))?;
     if is_llm_api_route(&RouteValue::Text(context.route)) {
         virtual_key_max_budget_check(context.token, &context.budgets, &admission)
             .await
-            .map_err(errors::key_budget_failure)?;
+            .map_err(|error| Box::new(errors::key_budget_failure(&error)))?;
     }
     virtual_key_soft_budget_check(
         context.token,
@@ -59,7 +61,7 @@ pub(super) async fn budget_checks(context: &mut BudgetCheck<'_, '_>) -> Result<(
 // the key's per-model budgets, then the model names recomputed after a fallback rewrite
 async fn model_budget_checks(
     context: &mut BudgetCheck<'_, '_>,
-) -> Result<Vec<String>, AuthFailure> {
+) -> Result<Vec<String>, Box<AuthFailure>> {
     let mut models = context
         .model
         .as_ref()
@@ -92,16 +94,16 @@ async fn model_budget_checks(
 }
 
 async fn user_and_end_user_budgets(
-    context: &mut BudgetCheck<'_, '_>,
+    context: &BudgetCheck<'_, '_>,
     models: &[String],
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     if models.is_empty() {
         return Ok(());
     }
     if let Some(user_budget) = context.deps.user_model_budget {
         check_user_model_budget(user_budget, context.token, models)
             .await
-            .map_err(|error| errors::class_failure(&error))?;
+            .map_err(|error| Box::new(errors::class_failure(&error)))?;
     }
     let Some(end_user_budget) = context.deps.end_user_model_budget else {
         return Ok(());
@@ -119,7 +121,7 @@ async fn user_and_end_user_budgets(
         end_user_budget
             .is_end_user_within_model_budget(end_user_id, &budget.0, model)
             .await
-            .map_err(|error| errors::class_failure(&error))?;
+            .map_err(|error| Box::new(errors::class_failure(&error)))?;
     }
     Ok(())
 }

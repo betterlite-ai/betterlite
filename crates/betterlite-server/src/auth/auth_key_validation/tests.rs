@@ -186,8 +186,8 @@ async fn failure_stops_downstream() {
 
 fn config_with_ttl(ttl: Option<&str>) -> Config {
     let mut lookup = BTreeMap::new();
-    if let Some(ttl) = ttl {
-        lookup.insert("DEFAULT_IN_MEMORY_TTL".to_owned(), ttl.to_owned());
+    if let Some(expiry) = ttl {
+        lookup.insert("DEFAULT_IN_MEMORY_TTL".to_owned(), expiry.to_owned());
     }
     ConfigLoader { lookup }
         .load(
@@ -389,7 +389,7 @@ async fn built_user_lookup_keeps_ports() {
     assert!(lookup.store.is_some());
     assert_eq!(lookup.db_cache_expiry, 5_i64);
     assert!(lookup.cache.read(USER_ID).await.unwrap().is_none());
-    assert_eq!(lookup.cache.management_ttl(), 0.0_f64);
+    assert_eq!(lookup.cache.management_ttl().to_bits(), 0.0_f64.to_bits());
     assert_eq!(
         lookup
             .budget_reset

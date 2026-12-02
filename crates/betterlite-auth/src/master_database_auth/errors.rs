@@ -19,7 +19,7 @@ pub(super) fn master_only_route(route: &str) -> AuthFailure {
 }
 
 // the malformed key 401 carries the invalid-key provenance B744 stamps at its raise site
-pub(super) fn invalid_prefix(detail: String) -> AuthFailure {
+pub(super) const fn invalid_prefix(detail: String) -> AuthFailure {
     AuthFailure::Http {
         detail,
         param: None,

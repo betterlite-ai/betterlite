@@ -126,7 +126,7 @@ impl RequestModels for NoModels {
         _request_data: &JsonObject,
         _route: &str,
         _team_id: Option<&str>,
-    ) -> Result<Option<RequestedModels>, AuthFailure> {
+    ) -> Result<Option<RequestedModels>, Box<AuthFailure>> {
         Ok(None)
     }
 }

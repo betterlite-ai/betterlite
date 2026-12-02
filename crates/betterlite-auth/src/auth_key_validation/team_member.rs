@@ -16,6 +16,7 @@ use super::ports::{Dependencies, TeamMemberSource};
 const MEMBER_CACHE_TTL: f64 = 5.0;
 
 // the gates before a team-member spend read: a spend, both ids, a database, a membership and a positive budget
+#[derive(Clone, Copy)]
 struct MemberBudget<'token> {
     user_id: &'token str,
     team_id: &'token str,
@@ -26,7 +27,7 @@ struct MemberBudget<'token> {
 async fn member_budget<'token>(
     deps: &Dependencies<'_>,
     token: &'token UserAPIKeyAuth,
-) -> Result<Option<MemberBudget<'token>>, AuthFailure> {
+) -> Result<Option<MemberBudget<'token>>, Box<AuthFailure>> {
     let Some(fallback_spend) = token.view.team_member_spend else {
         return Ok(None);
     };
@@ -67,7 +68,7 @@ pub(super) async fn check_team_member_budget(
     deps: &Dependencies<'_>,
     token: &UserAPIKeyAuth,
     user_email: Option<&str>,
-) -> Result<(), AuthFailure> {
+) -> Result<(), Box<AuthFailure>> {
     let Some(context) = member_budget(deps, token).await? else {
         return Ok(());
     };
@@ -88,13 +89,13 @@ pub(super) async fn check_team_member_budget(
         .spend
         .read_spend(&query)
         .await
-        .map_err(|error| errors::spend_failure(&error))?;
+        .map_err(|error| Box::new(errors::spend_failure(&error)))?;
     if spend < context.max_budget {
         return Ok(());
     }
-    Err(team_member_exceeded(
+    Err(Box::new(team_member_exceeded(
         deps, token, user_email, context, spend,
-    ))
+    )))
 }
 
 // the alert is sent before the rejection, and the counter names the member as user:team
@@ -136,7 +137,7 @@ async fn membership(
     members: &dyn TeamMemberSource,
     user_id: &str,
     team_id: &str,
-) -> Result<Option<LiteLLMTeamMembership>, AuthFailure> {
+) -> Result<Option<LiteLLMTeamMembership>, Box<AuthFailure>> {
     if let Some(cached) = members.cached(user_id, team_id).await? {
         return Ok(Some(cached));
     }
@@ -152,11 +153,11 @@ async fn membership(
 fn effective_budget(
     budget: &MembershipBudget,
     deps: &Dependencies<'_>,
-) -> Result<Option<Decimal>, AuthFailure> {
+) -> Result<Option<Decimal>, Box<AuthFailure>> {
     let now = deps.clock.now().with_timezone(&Utc);
     let effective = match budget {
         MembershipBudget::Full(row) => row.budget.effective_max_budget(now),
         MembershipBudget::Base(row) => row.effective_max_budget(now),
     };
-    effective.map_err(|error| errors::other(error.to_string()))
+    effective.map_err(|error| Box::new(errors::other(error.to_string())))
 }

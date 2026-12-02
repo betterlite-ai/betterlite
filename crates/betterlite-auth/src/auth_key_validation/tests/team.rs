@@ -23,45 +23,31 @@ fn permission_id(token: &UserAPIKeyAuth) -> Option<&str> {
 
 #[tokio::test]
 async fn ui_team_and_http_lookup_failure_use_token_fields() {
+    Box::pin(ui_team_fields()).await;
+    Box::pin(http_team_failure_fields()).await;
+}
+
+async fn ui_team_fields() {
     let harness = Harness::new();
-    harness
-        .teams
-        .as_ref()
-        .unwrap()
-        .script(TeamScript::Found(TeamSnapshot {
-            metadata: Some(payload(r#"{"fetched":true}"#)),
-            object_permission: Some(permission("perm-fetched")),
-        }));
-    *harness.permissions.as_ref().unwrap().answer.lock().unwrap() =
-        Some(permission("perm-resolved"));
+    let teams = harness.teams.as_ref().unwrap();
+    let permissions = harness.permissions.as_ref().unwrap();
+    teams.script(TeamScript::Found(Box::new(TeamSnapshot {
+        metadata: Some(payload(r#"{"fetched":true}"#)),
+        object_permission: Some(permission("perm-fetched")),
+    })));
+    *permissions.answer.lock().unwrap() = Some(permission("perm-resolved"));
     let token = key(&format!(
         r#"{{"token":"sk-team","team_id":"{UI_TEAM_ID}","team_metadata":{{"kept":1}},"team_object_permission_id":"perm-token"}}"#
     ));
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
-    assert!(
-        harness
-            .teams
-            .as_ref()
-            .unwrap()
-            .calls
-            .lock()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(teams.calls.lock().unwrap().is_empty());
     assert_eq!(
-        harness
-            .permissions
-            .as_ref()
-            .unwrap()
-            .calls
-            .lock()
-            .unwrap()
-            .clone(),
+        permissions.calls.lock().unwrap().clone(),
         vec![Some("perm-token".to_owned())]
     );
     assert_eq!(permission_id(&outcome.token), Some("perm-resolved"));
@@ -69,7 +55,9 @@ async fn ui_team_and_http_lookup_failure_use_token_fields() {
         outcome.token.view.team_metadata,
         Some(payload(r#"{"kept":1}"#))
     );
+}
 
+async fn http_team_failure_fields() {
     let harness = Harness::new();
     harness
         .teams
@@ -80,10 +68,10 @@ async fn ui_team_and_http_lookup_failure_use_token_fields() {
     let token = key(
         r#"{"token":"sk-team","team_id":"team-1","team_metadata":{"kept":1},"team_object_permission_id":"perm-token"}"#,
     );
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -113,11 +101,12 @@ async fn team_nonhttp_failure_propagates() {
         .unwrap()
         .script(TeamScript::Failure("the team read failed".to_owned()));
     let token = key(r#"{"token":"sk-team","team_id":"team-1"}"#);
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     let AuthFailure::Other { message, .. } = error else {
         panic!("a non-HTTP team failure is a plain exception");
@@ -142,17 +131,17 @@ async fn team_metadata_and_permission_refresh() {
         .teams
         .as_ref()
         .unwrap()
-        .script(TeamScript::Found(TeamSnapshot {
+        .script(TeamScript::Found(Box::new(TeamSnapshot {
             metadata: Some(payload(r#"{"fetched":true}"#)),
             object_permission: Some(permission("perm-fetched")),
-        }));
+        })));
     let token = key(
         r#"{"token":"sk-team","team_id":"team-1","team_metadata":{"stale":1},"team_object_permission_id":"perm-old"}"#,
     );
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -178,10 +167,10 @@ async fn missing_team_clears_only_permission() {
     let token = key(
         r#"{"token":"sk-team","team_metadata":{"kept":1},"team_object_permission":{"object_permission_id":"old"}}"#,
     );
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert!(outcome.token.extra.team_object_permission.is_none());
@@ -213,6 +202,12 @@ async fn missing_team_clears_only_permission() {
 
 #[tokio::test]
 async fn project_metadata_alias_refresh() {
+    Box::pin(found_project_fields()).await;
+    Box::pin(missing_project_fields()).await;
+    Box::pin(absent_project_id()).await;
+}
+
+async fn found_project_fields() {
     let harness = Harness::new();
     *harness.projects.as_ref().unwrap().answer.lock().unwrap() = Some(ProjectSnapshot {
         metadata: Some(payload(r#"{"fresh":true}"#)),
@@ -221,10 +216,10 @@ async fn project_metadata_alias_refresh() {
     let token = key(
         r#"{"token":"sk-project","project_id":"proj-1","project_metadata":{"stale":1},"project_alias":"old"}"#,
     );
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -246,15 +241,17 @@ async fn project_metadata_alias_refresh() {
             .clone(),
         vec!["proj-1"]
     );
+}
 
+async fn missing_project_fields() {
     let harness = Harness::new();
     let token = key(
         r#"{"token":"sk-project","project_id":"proj-1","project_metadata":{"stale":1},"project_alias":"old"}"#,
     );
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(
@@ -262,13 +259,15 @@ async fn project_metadata_alias_refresh() {
         Some(payload(r#"{"stale":1}"#))
     );
     assert_eq!(outcome.token.view.project_alias.as_deref(), Some("old"));
+}
 
+async fn absent_project_id() {
     let harness = Harness::new();
     let token = key(r#"{"token":"sk-project"}"#);
-    validate_resolved_virtual_key(
+    Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
     .unwrap();
     assert!(

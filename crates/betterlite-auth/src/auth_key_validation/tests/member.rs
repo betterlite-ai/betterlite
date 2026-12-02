@@ -23,15 +23,20 @@ fn member_token() -> UserAPIKeyAuth {
 
 #[tokio::test]
 async fn member_cache_miss_query_and_five_second_ttl() {
+    Box::pin(member_cache_miss()).await;
+    Box::pin(member_cache_hit()).await;
+}
+
+async fn member_cache_miss() {
     let harness = Harness::new();
     *harness.members.as_ref().unwrap().found.lock().unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
     ));
     harness.spend.script(dec(3));
-    let outcome = validate_resolved_virtual_key(
+    let outcome = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
     .unwrap();
     assert!(outcome.token.extra.provenance.via_virtual_key);
@@ -52,7 +57,9 @@ async fn member_cache_miss_query_and_five_second_ttl() {
     assert_eq!(queries[0].max_budget, Some(dec(10)));
     assert!(!queries[0].fallback_authoritative);
     assert!(harness.alerts.as_ref().unwrap().take().is_empty());
+}
 
+async fn member_cache_hit() {
     let harness = Harness::new();
     harness
         .members
@@ -65,10 +72,10 @@ async fn member_cache_miss_query_and_five_second_ttl() {
             r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
         ))));
     harness.spend.script(dec(3));
-    validate_resolved_virtual_key(
+    Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
     .unwrap();
     let members = harness.members.as_ref().unwrap();
@@ -82,13 +89,13 @@ async fn member_cache_miss_query_and_five_second_ttl() {
     None,
     true
 )]
-#[case::null_budget(member_token(), Some(r#"{"litellm_budget_table":null}"#), true)]
+#[case::null_budget(member_token(), Some(r#""litellm_budget_table":null"#), true)]
 #[case::zero_budget(
     member_token(),
-    Some(r#"{"litellm_budget_table":{"max_budget":0}}"#),
+    Some(r#""litellm_budget_table":{"max_budget":0}"#),
     true
 )]
-#[case::absent_budget(member_token(), Some(r#"{"litellm_budget_table":{}}"#), true)]
+#[case::absent_budget(member_token(), Some(r#""litellm_budget_table":{}"#), true)]
 #[case::no_database(member_token(), None, false)]
 #[tokio::test]
 async fn member_missing_context_and_nonpositive_budget_skip(
@@ -97,17 +104,20 @@ async fn member_missing_context_and_nonpositive_budget_skip(
     #[case] has_database: bool,
 ) {
     let harness = Harness::new();
-    if let Some(budget) = budget {
-        let text = format!(r#"{{"user_id":"user-1","team_id":"team-1",{budget}}}"#);
+    if let Some(fields) = budget {
+        let text = format!(r#"{{"user_id":"user-1","team_id":"team-1",{fields}}}"#);
         *harness.members.as_ref().unwrap().found.lock().unwrap() = Some(membership(&text));
     }
     let options = DepsOptions {
         has_database,
         has_router: false,
     };
-    validate_resolved_virtual_key(&harness.deps(options), validation_request(Some(token)))
-        .await
-        .unwrap();
+    Box::pin(validate_resolved_virtual_key(
+        &harness.deps(options),
+        validation_request(Some(token)),
+    ))
+    .await
+    .unwrap();
     assert!(
         harness.spend.queries().is_empty(),
         "{budget:?} must skip the spend read"
@@ -118,7 +128,8 @@ async fn member_missing_context_and_nonpositive_budget_skip(
         .unwrap()
         .cached_calls
         .lock()
-        .unwrap();
+        .unwrap()
+        .clone();
     match budget {
         Some(_) => assert!(
             !cached.is_empty(),
@@ -133,29 +144,37 @@ async fn member_missing_context_and_nonpositive_budget_skip(
 
 #[tokio::test]
 async fn member_effective_temp_budget() {
+    Box::pin(member_below_effective_budget()).await;
+    Box::pin(member_at_effective_budget()).await;
+}
+
+async fn member_below_effective_budget() {
     let harness = Harness::new();
     *harness.members.as_ref().unwrap().found.lock().unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10,"temp_budget_increase":5,"temp_budget_expiry":"2026-12-01T00:00:00+00:00"}}"#,
     ));
     harness.spend.script(dec(14));
-    validate_resolved_virtual_key(
+    Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
     .unwrap();
     assert_eq!(harness.spend.queries()[0].max_budget, Some(dec(15)));
+}
 
+async fn member_at_effective_budget() {
     let harness = Harness::new();
     *harness.members.as_ref().unwrap().found.lock().unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10,"temp_budget_increase":5,"temp_budget_expiry":"2026-12-01T00:00:00+00:00"}}"#,
     ));
     harness.spend.script(dec(15));
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     let AuthFailure::BudgetExceeded {
         status_code,
@@ -182,11 +201,12 @@ async fn member_counter_equality_alert_then_error() {
     let token = key(
         r#"{"token":"sk-member","user_id":"user-1","team_id":"team-1","team_member_spend":2,"team_metadata":{"team_member_max_budget_alert_emails":{"50":["owner@example.com"]}}}"#,
     );
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(token)),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     let AuthFailure::BudgetExceeded {
         status_code,
@@ -212,6 +232,14 @@ async fn member_counter_equality_alert_then_error() {
 
 #[tokio::test]
 async fn member_read_decode_and_cache_errors_propagate() {
+    Box::pin(member_counter_failure()).await;
+    Box::pin(member_unverifiable_spend()).await;
+    Box::pin(member_cache_read_failure()).await;
+    Box::pin(member_query_failure()).await;
+    Box::pin(member_cache_write_failure()).await;
+}
+
+async fn member_counter_failure() {
     let harness = Harness::new();
     *harness.members.as_ref().unwrap().found.lock().unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
@@ -221,14 +249,17 @@ async fn member_read_decode_and_cache_errors_propagate() {
         .script_error(CurrentSpendError::Cache(SpendReadFailure {
             message: "the counter cache is down".to_owned(),
         }));
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     assert_eq!(error.to_string(), "the counter cache is down");
+}
 
+async fn member_unverifiable_spend() {
     let harness = Harness::new();
     *harness.members.as_ref().unwrap().found.lock().unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
@@ -236,11 +267,12 @@ async fn member_read_decode_and_cache_errors_propagate() {
     harness.spend.script_error(CurrentSpendError::Unverifiable {
         counter_key: "spend:team_member:user-1:team-1".to_owned(),
     });
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     let AuthFailure::Proxy { exception, .. } = error else {
         panic!("an unverifiable spend must keep the proxy 503");
@@ -248,7 +280,9 @@ async fn member_read_decode_and_cache_errors_propagate() {
     assert_eq!(exception.code, "503");
     assert_eq!(exception.error_type, "auth_error");
     assert_eq!(exception.message, BUDGET_UNVERIFIABLE_DETAIL);
+}
 
+async fn member_cache_read_failure() {
     let harness = Harness::new();
     harness
         .members
@@ -261,14 +295,17 @@ async fn member_read_decode_and_cache_errors_propagate() {
             message: "the membership cache read failed".to_owned(),
             param: None,
         }));
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     assert_eq!(error.to_string(), "the membership cache read failed");
+}
 
+async fn member_query_failure() {
     let harness = Harness::new();
     *harness
         .members
@@ -277,14 +314,17 @@ async fn member_read_decode_and_cache_errors_propagate() {
         .find_failure
         .lock()
         .unwrap() = Some("the membership query failed".to_owned());
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     assert_eq!(error.to_string(), "the membership query failed");
+}
 
+async fn member_cache_write_failure() {
     let harness = Harness::new();
     *harness.members.as_ref().unwrap().found.lock().unwrap() = Some(membership(
         r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
@@ -296,11 +336,12 @@ async fn member_read_decode_and_cache_errors_propagate() {
         .remember_failure
         .lock()
         .unwrap() = Some("the membership cache write failed".to_owned());
-    let error = validate_resolved_virtual_key(
+    let error = Box::pin(validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),
-    )
+    ))
     .await
+    .map_err(|failure| *failure)
     .unwrap_err();
     assert_eq!(error.to_string(), "the membership cache write failed");
     assert!(harness.spend.queries().is_empty());

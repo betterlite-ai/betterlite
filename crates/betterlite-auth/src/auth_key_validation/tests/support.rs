@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable, Timestamp};
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
-use betterlite_db::user_repository::projection::user_record_to_model;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::model_registration::JsonObject;
@@ -17,15 +16,16 @@ use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
 use crate::auth_errors::conversion::AuthFailure;
-use crate::auth_key_budgets::alerts::{BudgetAlert, BudgetAlertSink};
+use crate::auth_key_budgets::alerts::{BudgetAlert, BudgetAlertSink as AlertSink};
 use crate::auth_key_budgets::money::Money;
 use crate::auth_key_budgets::spend::{SpendReadError, SpendReader};
 use crate::auth_key_validation::ValidationRequest;
 use crate::auth_key_validation::ports::{
-    Dependencies, EndUserModelBudgetLimiter, GlobalSpendSource, KeyAccessEnforcer,
-    KeyBudgetFallback, ProjectSnapshot, ProjectSource, ProxyAlertSink, ProxyBudgetEvent,
-    ReferencedObjects, RequestModels, TeamLookup, TeamMemberSource, TeamSnapshot, TeamSource,
-    UnresolvableTeamPermissions, ZeroCostProbe,
+    Dependencies, EndUserModelBudgetLimiter, GlobalSpendSource as GlobalSpend, KeyAccessEnforcer,
+    KeyBudgetFallback, ProjectSnapshot, ProjectSource, ProxyAlertSink as ProxyAlerts,
+    ProxyBudgetEvent, ReferencedObjects, RequestModels, TeamLookup,
+    TeamMemberSource as MemberSource, TeamSnapshot, TeamSource,
+    UnresolvableTeamPermissions as Permissions, ZeroCostProbe,
 };
 use crate::auth_model_budgets::end_user::EndUserParams;
 use crate::auth_model_budgets::limits::UserModelBudgetLimiter;
@@ -73,12 +73,6 @@ pub(crate) fn payload(text: &str) -> Payload {
         panic!("the fixture payload must be an object");
     };
     Payload(fields)
-}
-
-pub(crate) fn model(record: &JsonData) -> LiteLLMUserTable {
-    user_record_to_model(Some(record))
-        .expect("the fixture row is a user row")
-        .expect("the fixture row is not null")
 }
 
 pub(crate) fn validation_request(token: Option<UserAPIKeyAuth>) -> ValidationRequest {
@@ -157,7 +151,8 @@ impl KeyAccessEnforcer for AccessFake {
         _route: &str,
     ) -> Result<(), AuthFailure> {
         self.log.push("access");
-        if let Some(failure) = self.failure.lock().unwrap().take() {
+        let scripted_failure = self.failure.lock().unwrap().take();
+        if let Some(failure) = scripted_failure {
             return Err(failure);
         }
         Ok(())
@@ -194,9 +189,17 @@ impl RequestModels for ModelsFake {
         _request_data: &JsonObject,
         _route: &str,
         team_id: Option<&str>,
-    ) -> Result<Option<RequestedModels>, AuthFailure> {
-        self.calls.lock().unwrap().push(team_id.map(str::to_owned));
-        Ok(self.answers.lock().unwrap().pop_front().unwrap_or(None))
+    ) -> Result<Option<RequestedModels>, Box<AuthFailure>> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(team_id.map(str::to_owned));
+        Ok(self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or(None))
     }
 }
 
@@ -274,13 +277,12 @@ pub(crate) struct MembersFake {
 }
 
 fn named_failure(message: Option<String>) -> Result<(), AuthFailure> {
-    match message {
-        Some(message) => Err(AuthFailure::Other {
-            message,
+    message.map_or(Ok(()), |detail| {
+        Err(AuthFailure::Other {
+            message: detail,
             param: None,
-        }),
-        None => Ok(()),
-    }
+        })
+    })
 }
 
 type MemberAnswer = Result<Option<LiteLLMTeamMembership>, AuthFailure>;
@@ -293,7 +295,7 @@ fn note(calls: &Mutex<Vec<(String, String)>>, user_id: &str, team_id: &str) {
 }
 
 #[async_trait]
-impl TeamMemberSource for MembersFake {
+impl MemberSource for MembersFake {
     async fn cached(&self, user_id: &str, team_id: &str) -> MemberAnswer {
         note(&self.cached_calls, user_id, team_id);
         self.cached_answers
@@ -340,7 +342,7 @@ impl AlertsFake {
     }
 }
 
-impl BudgetAlertSink for AlertsFake {
+impl AlertSink for AlertsFake {
     fn schedule(&self, alert: BudgetAlert) {
         self.log.push("alert");
         self.alerts.lock().unwrap().push(alert);
@@ -383,18 +385,6 @@ impl EndUserLimiterFake {
     pub(crate) fn script(&self, answer: Result<bool, ErrorClass>) {
         self.scripted.lock().unwrap().push_back(answer);
     }
-
-    fn next_answer(&self, end_user_id: &str, model: &str) -> Result<bool, ErrorClass> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((end_user_id.to_owned(), model.to_owned()));
-        self.scripted
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or(Ok(true))
-    }
 }
 
 #[async_trait]
@@ -405,7 +395,15 @@ impl EndUserModelBudgetLimiter for EndUserLimiterFake {
         _end_user_model_max_budget: &BTreeMap<String, JsonData>,
         model: &str,
     ) -> Result<bool, ErrorClass> {
-        self.next_answer(end_user_id, model)
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((end_user_id.to_owned(), model.to_owned()));
+        self.scripted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or(Ok(true))
     }
 }
 
@@ -431,18 +429,13 @@ impl KeyBudgetFallback for KeyBudgetFake {
         _route: &str,
     ) -> Result<(), AuthFailure> {
         self.calls.lock().unwrap().push(model.to_owned());
-        match self.failures.lock().unwrap().pop_front() {
-            Some(message) => Err(AuthFailure::Other {
-                message,
-                param: None,
-            }),
-            None => Ok(()),
-        }
+        let failure = self.failures.lock().unwrap().pop_front();
+        named_failure(failure)
     }
 }
 
 pub(crate) enum TeamScript {
-    Found(TeamSnapshot),
+    Found(Box<TeamSnapshot>),
     HttpFailure,
     Failure(String),
 }
@@ -463,13 +456,13 @@ impl TeamsFake {
 impl TeamSource for TeamsFake {
     async fn get(&self, team_id: &str) -> Result<TeamLookup, AuthFailure> {
         self.calls.lock().unwrap().push(team_id.to_owned());
-        match self
+        let scripted = self
             .script
             .lock()
             .unwrap()
             .take()
-            .unwrap_or(TeamScript::HttpFailure)
-        {
+            .unwrap_or(TeamScript::HttpFailure);
+        match scripted {
             TeamScript::Found(snapshot) => Ok(TeamLookup::Found(snapshot)),
             TeamScript::HttpFailure => Ok(TeamLookup::HttpFailure),
             TeamScript::Failure(message) => Err(AuthFailure::Other {
@@ -487,7 +480,7 @@ pub(crate) struct PermissionsFake {
 }
 
 #[async_trait]
-impl UnresolvableTeamPermissions for PermissionsFake {
+impl Permissions for PermissionsFake {
     async fn resolve(
         &self,
         object_permission_id: Option<&str>,
@@ -521,9 +514,12 @@ pub(crate) struct GlobalSpendFake {
 }
 
 #[async_trait]
-impl GlobalSpendSource for GlobalSpendFake {
+impl GlobalSpend for GlobalSpendFake {
     async fn current_spend(&self) -> Result<Option<Decimal>, AuthFailure> {
-        *self.calls.lock().unwrap() += 1;
+        {
+            let mut calls = self.calls.lock().unwrap();
+            *calls = calls.saturating_add(1);
+        }
         Ok(*self.spend.lock().unwrap())
     }
 }
@@ -533,7 +529,7 @@ pub(crate) struct ProxyAlertsFake {
     pub(crate) events: Mutex<Vec<ProxyBudgetEvent>>,
 }
 
-impl ProxyAlertSink for ProxyAlertsFake {
+impl ProxyAlerts for ProxyAlertsFake {
     fn schedule(&self, event: ProxyBudgetEvent) {
         self.events.lock().unwrap().push(event);
     }
@@ -575,7 +571,8 @@ impl UserStore for FakeStore {
             .unwrap()
             .push((user_id.to_owned(), use_writer));
         self.log.push("user");
-        if let Some(message) = self.failures.lock().unwrap().remove("find_by_id") {
+        let failure = self.failures.lock().unwrap().remove("find_by_id");
+        if let Some(message) = failure {
             return Err(UserStoreError::Other(Box::new(NamedFailure(message))));
         }
         Ok(self.by_id.lock().unwrap().clone())
@@ -590,7 +587,10 @@ impl UserStore for FakeStore {
     }
 
     async fn create(&self, _data: UserCreateData) -> Result<JsonData, UserStoreError> {
-        *self.create_calls.lock().unwrap() += 1;
+        {
+            let mut calls = self.create_calls.lock().unwrap();
+            *calls = calls.saturating_add(1);
+        }
         Err(UserStoreError::Other(Box::new(NamedFailure(
             "create must not run for a resolving lookup".to_owned(),
         ))))
@@ -662,8 +662,8 @@ pub(crate) struct FakeReset;
 
 impl BudgetResetCalculator for FakeReset {
     fn reset_time(&self, _budget_duration: &str) -> Result<Timestamp, PortError> {
-        Ok(serde_json::from_str("\"2026-01-01T00:00:00+00:00\"")
-            .expect("the fixture timestamp parses"))
+        serde_json::from_str("\"2026-01-01T00:00:00+00:00\"")
+            .map_err(|error| PortError::new(&error.to_string()))
     }
 }
 
@@ -718,27 +718,7 @@ impl Default for Harness {
 impl Harness {
     pub(crate) fn new() -> Self {
         let log = EventLog::default();
-        let store = Arc::new(FakeStore {
-            by_id: Mutex::new(None),
-            failures: Mutex::new(BTreeMap::new()),
-            find_calls: Mutex::new(Vec::new()),
-            create_calls: Mutex::new(0),
-            log: log.clone(),
-        });
-        let cache = Arc::new(FakeCache::new(60.0));
-        let lookup = UserLookup {
-            cache: Arc::<FakeCache>::clone(&cache),
-            store: Some(Arc::<FakeStore>::clone(&store)),
-            cadence: Arc::new(Cadence::new(100, Arc::new(WallClock))),
-            db_cache_expiry: 5,
-            budget_reset: Arc::new(FakeReset),
-            enrollment: Arc::new(NoDefaultTeams),
-            tasks: TaskTracker::new(),
-            defaults: None,
-            redactor: Arc::new(
-                Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the built-in patterns compile"),
-            ),
-        };
+        let (store, cache) = lookup_ports(&log);
         Self {
             log: log.clone(),
             clock: FixedClock::default(),
@@ -769,9 +749,9 @@ impl Harness {
             global_spend: Some(GlobalSpendFake::default()),
             proxy_alerts: Some(ProxyAlertsFake::default()),
             service: ServiceFake::default(),
+            lookup: Some(user_lookup(&cache, &store)),
             store,
             cache,
-            lookup: Some(lookup),
             global_max_budget: Decimal::ZERO,
             throttle_pct: None,
         }
@@ -795,34 +775,22 @@ impl Harness {
             models: &self.models,
             zero_cost: &self.zero_cost,
             spend: &self.spend,
-            members: self
-                .members
-                .as_ref()
-                .map(|fake| -> &dyn TeamMemberSource { fake }),
-            alerts: self
-                .alerts
-                .as_ref()
-                .map(|fake| -> &dyn BudgetAlertSink { fake }),
+            members: self.members.as_ref().map(|v| -> &dyn MemberSource { v }),
+            alerts: self.alerts.as_ref().map(|v| -> &dyn AlertSink { v }),
             user_model_budget: Some(&self.user_model_budget),
             key_budget: Some(&self.key_budget),
             end_user_model_budget: Some(&self.end_user_model_budget),
-            teams: self.teams.as_ref().map(|fake| -> &dyn TeamSource { fake }),
-            permissions: self
-                .permissions
-                .as_ref()
-                .map(|fake| -> &dyn UnresolvableTeamPermissions { fake }),
-            projects: self
-                .projects
-                .as_ref()
-                .map(|fake| -> &dyn ProjectSource { fake }),
+            teams: self.teams.as_ref().map(|v| -> &dyn TeamSource { v }),
+            permissions: self.permissions.as_ref().map(|v| -> &dyn Permissions { v }),
+            projects: self.projects.as_ref().map(|v| -> &dyn ProjectSource { v }),
             global_spend: self
                 .global_spend
                 .as_ref()
-                .map(|fake| -> &dyn GlobalSpendSource { fake }),
+                .map(|v| -> &dyn GlobalSpend { v }),
             proxy_alerts: self
                 .proxy_alerts
                 .as_ref()
-                .map(|fake| -> &dyn ProxyAlertSink { fake }),
+                .map(|v| -> &dyn ProxyAlerts { v }),
             service: &self.service,
         }
     }
@@ -835,4 +803,25 @@ impl Harness {
         };
         *self.store.by_id.lock().unwrap() = Some(record);
     }
+}
+
+fn user_lookup(cache: &Arc<FakeCache>, store: &Arc<FakeStore>) -> UserLookup {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the built-in patterns compile");
+    UserLookup {
+        cache: Arc::<FakeCache>::clone(cache),
+        store: Some(Arc::<FakeStore>::clone(store)),
+        cadence: Arc::new(Cadence::new(100, Arc::new(WallClock))),
+        db_cache_expiry: 5,
+        budget_reset: Arc::new(FakeReset),
+        enrollment: Arc::new(NoDefaultTeams),
+        tasks: TaskTracker::new(),
+        defaults: None,
+        redactor: Arc::new(redactor),
+    }
+}
+
+fn lookup_ports(log: &EventLog) -> (Arc<FakeStore>, Arc<FakeCache>) {
+    let mut store = FakeStore::default();
+    store.log.clone_from(log);
+    (Arc::new(store), Arc::new(FakeCache::new(60.0)))
 }
