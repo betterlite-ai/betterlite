@@ -1,0 +1,6 @@
+task: B1049
+deviations:
+  - what: execute awaits the whole run after create builds the validating row, so the caller gets CreatedBatch once the batch is finished, where LiteLLM's create spawns _run as an asyncio task kept alive in _RUNNING_BATCHES and returns the validating row at once while the rows execute in the background.
+    why: the task that owns and drains the background run is the route layer calling this service, and that caller is outside this slice; the runner hands back the run for it to own, and the oracle helper drains LiteLLM's tasks after create so both sides compare the same ordered effects. The returned batch body is the same validating row LiteLLM returns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L492-L495
+kept_bugs: []
