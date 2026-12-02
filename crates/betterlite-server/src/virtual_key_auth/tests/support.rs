@@ -10,7 +10,7 @@ use betterlite_auth::agent_policy::caller::AgentCaller;
 use betterlite_auth::auth_admission::input::{CentralChecksGate, CommonChecksRun};
 use betterlite_auth::auth_admission::ports::ManagedAdmission;
 use betterlite_auth::auth_admission::principal::PrincipalRequest;
-use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_auth::auth_errors::request_state::{ReceivedClock, RequestTelemetry};
 use betterlite_auth::auth_request_models::catalog::CatalogError;
@@ -38,7 +38,6 @@ use serde::{Deserialize, Serialize};
 use super::websocket::{self, SocketAnswer, SocketRequest};
 use super::{Denied, Received, Source, authorize, builder, internal_job};
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
-use crate::auth::auth_errors::raised_exception;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::failures::stage_failure_response;
 use crate::server::chat_setup::chat_executor;
@@ -682,26 +681,6 @@ pub fn denied_status(denied: &Denied) -> StatusCode {
     denied.response.status()
 }
 
-pub async fn response_error(denied: &Denied) -> WireError {
-    let response: Response<Body> = denied.response.clone();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("the error body is readable");
-    serde_json::from_slice(&bytes).expect("the error body is JSON")
-}
-
-pub fn failure_exception(failure: &StageFailure) -> ProxyException {
-    match raised_exception(failure) {
-        Some(exception) => exception,
-        None => as_proxy_exception(&AuthFailure::Other {
-            message: "no exception".to_owned(),
-            param: None,
-        })
-        .exception()
-        .clone(),
-    }
-}
-
 pub async fn failure_error(failure: &StageFailure) -> WireError {
     let response = stage_failure_response(failure);
     let bytes = to_bytes(response.into_body(), usize::MAX)
@@ -880,4 +859,44 @@ pub async fn observe(input: ObserveInput) -> Result<Observed, String> {
 
 fn realtime_body(model: Option<&str>) -> Vec<u8> {
     format!("{{\"model\": \"{}\"}}", model.unwrap_or_default()).into_bytes()
+}
+
+#[cfg(test)]
+mod oracle_adapter_tests {
+    use super::{ObserveInput, observe, realtime_body};
+
+    #[tokio::test]
+    async fn oracle_adapter_preserves_http_and_websocket_answers() {
+        assert_eq!(realtime_body(Some("gpt-test")), br#"{"model": "gpt-test"}"#);
+        assert_eq!(realtime_body(None), br#"{"model": ""}"#);
+
+        let denied = observe(ObserveInput {
+            mode: "http".to_owned(),
+            master_key: Some("sk-master".to_owned()),
+            method: "POST".to_owned(),
+            path: "/v1/chat/completions".to_owned(),
+            body: r#"{"model":"gpt-test"}"#.to_owned(),
+            ..ObserveInput::default()
+        })
+        .await
+        .expect("the HTTP scenario runs");
+        assert_eq!(denied.outcome, "denied");
+        assert_eq!(denied.status, Some(401));
+
+        let allowed = observe(ObserveInput {
+            mode: "websocket".to_owned(),
+            master_key: Some("sk-master".to_owned()),
+            path: "/v1/realtime".to_owned(),
+            model: Some("gpt-test".to_owned()),
+            headers: std::collections::BTreeMap::from([(
+                "authorization".to_owned(),
+                "Bearer sk-master".to_owned(),
+            )]),
+            ..ObserveInput::default()
+        })
+        .await
+        .expect("the WebSocket scenario runs");
+        assert_eq!(allowed.outcome, "allowed");
+        assert_eq!(allowed.close, None);
+    }
 }
