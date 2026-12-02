@@ -1,3 +1,4 @@
+use std::io::Error as IoError;
 use std::sync::Arc;
 
 use async_stream::stream;
@@ -56,7 +57,7 @@ impl ContentPump {
         })
     }
 
-    async fn next_chunk(&mut self) -> Option<Result<Bytes, std::io::Error>> {
+    async fn next_chunk(&mut self) -> Option<Result<Bytes, IoError>> {
         let step = {
             let Some(response) = self.response.as_mut() else {
                 return None;
@@ -91,21 +92,24 @@ impl ContentPump {
             | None => "",
         };
         self.hooks.success_status(call_id);
-        if let Some(mut response) = self.response.take() {
-            let _closed = response.aclose().await;
-        }
+        self.close().await;
     }
 
     // the failure hook sees the original data, then the error propagates out of the committed body
-    async fn fail(&mut self, message: String) -> Option<Result<Bytes, std::io::Error>> {
+    async fn fail(&mut self, message: String) -> Option<Result<Bytes, IoError>> {
         self.finished = true;
         self.hooks
             .post_call_failure(&self.data, &self.auth, &message)
             .await;
+        self.close().await;
+        Some(Err(IoError::other(message)))
+    }
+
+    // both endings await the iterator's aclose when it has one
+    async fn close(&mut self) {
         if let Some(mut response) = self.response.take() {
             let _closed = response.aclose().await;
         }
-        Some(Err(std::io::Error::other(message)))
     }
 }
 

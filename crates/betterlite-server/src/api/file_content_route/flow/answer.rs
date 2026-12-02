@@ -1,15 +1,15 @@
 use axum::response::Response;
 use betterlite_core::api::file_content_route::{
-    ContentLifecycleError, ErrorEnvelope, raised_envelope, status_error_envelope,
+    ContentLifecycleError, ErrorEnvelope, status_error_envelope,
 };
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{ModelGrant, RoutingOutcome};
 use betterlite_core::api::model_credentials::{TrustedCredentials, prepare_data_with_credentials};
-use betterlite_error::proxy_exception::ProxyException;
+use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::super::ports::{OpenCall, OpenFailure, OpenedContent};
+use super::super::ports::{ContentHooks, OpenCall, OpenFailure, OpenedContent};
 use super::super::reply::{buffered_response, envelope_response};
 use super::super::state::{Caller, FileContentState};
 use super::Chosen;
@@ -33,7 +33,9 @@ where
     let (call_file_id, call_provider, trusted) = if chosen.outcome.use_model_routing {
         match routed_call(data, file_id, chosen.outcome) {
             Ok(parts) => parts,
-            Err(envelope) => return refuse(state, caller, data, envelope).await,
+            Err(envelope) => {
+                return refuse(state.hooks.as_ref(), caller, data, envelope).await;
+            }
         }
     } else {
         (file_id.to_owned(), chosen.provider.to_owned(), None)
@@ -55,15 +57,17 @@ fn routed_call(
     outcome: &RoutingOutcome,
 ) -> Result<(String, String, Option<TrustedCredentials>), ErrorEnvelope> {
     let Some(credentials) = outcome.credentials.as_ref() else {
-        return Err(raised_envelope(
+        return Err(ErrorEnvelope::new(
             500,
             String::from("the model credentials are missing"),
+            openai_error_type_for(500).to_owned(),
         ));
     };
     let Some(credentials_provider) = text(credentials, "custom_llm_provider") else {
-        return Err(raised_envelope(
+        return Err(ErrorEnvelope::new(
             500,
             String::from("the model credentials have no custom_llm_provider"),
+            openai_error_type_for(500).to_owned(),
         ));
     };
     let trusted =
@@ -102,11 +106,11 @@ pub(super) async fn open_answered<Catalog, Grants>(
         Ok(OpenedContent::MissingResponse(display)) => {
             state.hooks.success_status(call_id(&failure_data));
             let envelope = ContentLifecycleError::InvalidResponse { response: display }.envelope();
-            refuse(state, caller, &failure_data, envelope).await
+            refuse(state.hooks.as_ref(), caller, &failure_data, envelope).await
         }
         Err(error) => {
             let envelope = open_envelope(error);
-            refuse(state, caller, &failure_data, envelope).await
+            refuse(state.hooks.as_ref(), caller, &failure_data, envelope).await
         }
     }
 }
@@ -133,18 +137,19 @@ fn call_id(data: &JsonObject) -> &str {
 fn open_envelope(error: OpenFailure) -> ErrorEnvelope {
     match error {
         OpenFailure::Status(status) => status_error_envelope(&status),
-        OpenFailure::Failure(message) => raised_envelope(500, message),
+        OpenFailure::Failure(message) => {
+            ErrorEnvelope::new(500, message, openai_error_type_for(500).to_owned())
+        }
     }
 }
 
-pub(super) async fn refuse<Catalog, Grants>(
-    state: &FileContentState<Catalog, Grants>,
+pub(super) async fn refuse(
+    hooks: &dyn ContentHooks,
     caller: &Caller<'_>,
     data: &JsonObject,
     envelope: ErrorEnvelope,
 ) -> Response {
-    state
-        .hooks
+    hooks
         .post_call_failure(data, caller.auth, &envelope.message)
         .await;
     tracing::error!("{EXCEPTION_TEMPLATE}{}", envelope.message);

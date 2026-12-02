@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_routing_ids::RoutingIdType;
 use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
 use betterlite_models::decisions::Json;
@@ -23,6 +26,18 @@ fn recorded(fixture: &Fixture) -> Vec<support::RecordedOpen> {
     calls
 }
 
+async fn assert_alias_body(fixture: &Fixture, path: &str) {
+    let response = support::send(fixture, support::get(path)).await;
+    let (status, headers, body) = support::read(response).await;
+    assert_eq!(status, StatusCode::OK, "{path}");
+    assert_eq!(body, b"raw bytes", "{path}");
+    assert_eq!(
+        support::header(&headers, "content-type").as_deref(),
+        Some("text/plain"),
+        "{path}"
+    );
+}
+
 // get_file_content's three aliases all reach one upstream call, and a slash in the id stays one catch-all
 #[tokio::test]
 async fn content_route_aliases() {
@@ -30,21 +45,9 @@ async fn content_route_aliases() {
     fixture
         .opener
         .replies(vec![buffered(), buffered(), buffered(), buffered()]);
-    for path in [
-        "/v1/files/file-1/content",
-        "/files/file-1/content",
-        "/azure/v1/files/file-1/content",
-    ] {
-        let response = support::send(&fixture, support::get(path)).await;
-        let (status, headers, body) = support::read(response).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(body, b"raw bytes", "{path}");
-        assert_eq!(
-            support::header(&headers, "content-type").as_deref(),
-            Some("text/plain"),
-            "{path}"
-        );
-    }
+    assert_alias_body(&fixture, "/v1/files/file-1/content").await;
+    assert_alias_body(&fixture, "/files/file-1/content").await;
+    assert_alias_body(&fixture, "/azure/v1/files/file-1/content").await;
     let slashed = support::send(&fixture, support::get("/v1/files/dir/file-2/content")).await;
     let (slashed_status, _, slashed_body) = support::read(slashed).await;
     assert_eq!(slashed_status, StatusCode::OK);
@@ -286,7 +289,7 @@ async fn legacy_unified_id_fails_before_any_read() {
     let error = support::error_body(&body);
     assert_eq!(error["error"]["message"], "Managed files hook not found");
     assert_eq!(error["error"]["type"], "internal_server_error");
-    assert_eq!(error["error"]["param"], serde_json::Value::Null);
+    assert_eq!(error["error"]["param"], JsonValue::Null);
     assert_eq!(error["error"]["code"], "500");
     assert!(support::locked(fixture.opener.calls()).is_empty());
     assert!(fixture.grants.asked().is_empty());
@@ -316,7 +319,7 @@ async fn raw_id_with_the_requirement() {
         "Raw provider file ids cannot be used when require_managed_files is enabled in litellm_settings. Use the LiteLLM managed file id returned when the file was created."
     );
     assert_eq!(error["error"]["type"], "invalid_request_error");
-    assert_eq!(error["error"]["param"], serde_json::Value::Null);
+    assert_eq!(error["error"]["param"], JsonValue::Null);
     assert_eq!(error["error"]["code"], "400");
     assert!(fixture.pre_call.seen().is_empty());
     assert!(support::locked(fixture.opener.calls()).is_empty());
@@ -343,7 +346,7 @@ async fn unified_id_without_a_checker() {
 
 async fn denied_unified_id() {
     let unified = support::encoded("litellm_proxy;model_id:m;llm_batch_id:b");
-    let managed = std::sync::Arc::new(support::Managed::allowing(false));
+    let managed = Arc::new(support::Managed::allowing(false));
     let fixture = support::fixture(
         support::Catalog::default(),
         support::Grants::default(),
@@ -393,7 +396,7 @@ async fn raw_cloud_uri_with_the_requirement() {
         support::Catalog::default(),
         support::Grants::default(),
         true,
-        Some(std::sync::Arc::new(support::Managed::allowing(true))),
+        Some(Arc::new(support::Managed::allowing(true))),
         Vec::new(),
     );
     let request = support::get("/v1/files/gs://bucket/key/content");

@@ -9,6 +9,7 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::ModelGrant;
 use betterlite_error::proxy_exception::ProxyException;
 use http::request::Parts;
+use serde::Deserialize;
 
 use super::flow::{self, ContentRequest};
 use super::state::{Caller, FileContentState};
@@ -54,53 +55,19 @@ where
     }
 }
 
-// /{provider}/v1/files/{file_id:path}/content
-pub(super) async fn provider_content<Catalog, Grants>(
-    State(state): State<Arc<FileContentState<Catalog, Grants>>>,
-    authenticated: Authenticated,
-    Path((provider, rest)): Path<(String, String)>,
-    request: Request,
-) -> Response
-where
-    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
-{
-    content(state, &authenticated, Some(&provider), &rest, request).await
+// the matched path: the provider alias when the route has one, and the id ending in /content
+#[derive(Deserialize)]
+pub(super) struct ContentPath {
+    #[serde(default)]
+    provider: Option<String>,
+    rest: String,
 }
 
-// /v1/files/{file_id:path}/content
-pub(super) async fn v1_content<Catalog, Grants>(
+// /{provider}/v1/files/{file_id:path}/content and its two aliases share this handler
+pub(super) async fn content<Catalog, Grants>(
     State(state): State<Arc<FileContentState<Catalog, Grants>>>,
     authenticated: Authenticated,
-    Path(rest): Path<String>,
-    request: Request,
-) -> Response
-where
-    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
-{
-    content(state, &authenticated, None, &rest, request).await
-}
-
-// /files/{file_id:path}/content
-pub(super) async fn files_content<Catalog, Grants>(
-    State(state): State<Arc<FileContentState<Catalog, Grants>>>,
-    authenticated: Authenticated,
-    Path(rest): Path<String>,
-    request: Request,
-) -> Response
-where
-    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
-{
-    content(state, &authenticated, None, &rest, request).await
-}
-
-async fn content<Catalog, Grants>(
-    state: Arc<FileContentState<Catalog, Grants>>,
-    authenticated: &Authenticated,
-    path_provider: Option<&str>,
-    rest: &str,
+    Path(path): Path<ContentPath>,
     mut request: Request,
 ) -> Response
 where
@@ -113,7 +80,7 @@ where
             Ok(body) => body,
             Err(error) => return read_failure(&error),
         };
-    let Some(file_id) = content_file_id(rest) else {
+    let Some(file_id) = content_file_id(&path.rest) else {
         return detail_response(404, "Not Found");
     };
     let (parts, _body) = request.into_parts();
@@ -122,7 +89,7 @@ where
         &caller,
         ContentRequest {
             file_id,
-            path_provider,
+            path_provider: path.provider.as_deref(),
             parts: &parts,
             body: &body,
         },

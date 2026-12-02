@@ -1,4 +1,6 @@
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_openai::files::error::StatusError;
 
@@ -59,19 +61,15 @@ async fn buffered_content_response() {
         support::header(&headers, "x-origin").as_deref(),
         Some("upstream")
     );
-    for absent in [
-        "x-litellm-version",
-        "x-litellm-model-id",
-        "x-litellm-cache-key",
-        "x-litellm-model-api-base",
-    ] {
-        assert!(support::header(&headers, absent).is_none(), "{absent}");
-    }
+    assert!(support::header(&headers, "x-litellm-version").is_none());
+    assert!(support::header(&headers, "x-litellm-model-id").is_none());
+    assert!(support::header(&headers, "x-litellm-cache-key").is_none());
+    assert!(support::header(&headers, "x-litellm-model-api-base").is_none());
     assert_eq!(fixture.hooks.events(), vec![String::from("success:call-1")]);
     missing_response_after_success().await;
 }
 
-fn with_call_id(path: &str) -> axum::http::Request<axum::body::Body> {
+fn with_call_id(path: &str) -> Request<Body> {
     support::request(
         "GET",
         path,
@@ -98,7 +96,7 @@ async fn missing_response_after_success() {
         "Invalid response - response.response is None - got None"
     );
     assert_eq!(error["error"]["type"], "internal_server_error");
-    assert_eq!(error["error"]["param"], serde_json::Value::Null);
+    assert_eq!(error["error"]["param"], JsonValue::Null);
     assert_eq!(error["error"]["code"], "500");
     assert_eq!(
         fixture.hooks.events(),
@@ -154,7 +152,7 @@ async fn a_none_param_is_absent() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let error = support::error_body(&body);
     assert_eq!(error["error"]["type"], "invalid_request_error");
-    assert_eq!(error["error"]["param"], serde_json::Value::Null);
+    assert_eq!(error["error"]["param"], JsonValue::Null);
     assert_eq!(error["error"]["code"], "400");
 }
 
@@ -168,7 +166,7 @@ async fn forbidden_is_permission_error() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let error = support::error_body(&body);
     assert_eq!(error["error"]["type"], "permission_error");
-    assert_eq!(error["error"]["param"], serde_json::Value::Null);
+    assert_eq!(error["error"]["param"], JsonValue::Null);
     assert_eq!(error["error"]["code"], "403");
 }
 

@@ -8,7 +8,7 @@ use betterlite_core::api::file_credentials::hints::ModelHints;
 use betterlite_core::api::file_credentials::routing::AuthorizedCredentialsError;
 use betterlite_core::api::model_credentials::CredentialLookupError;
 use betterlite_core::api::request_body::JsonObject as RequestObject;
-use betterlite_error::proxy_exception::ProxyException;
+use betterlite_error::proxy_exception::{ProxyException, openai_error_type_for};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -31,34 +31,10 @@ pub(super) fn initial_data(file_id: &str) -> JsonMap {
 
 // the pre-call step works on serde_json values and the routing layer on decisions' Json
 #[must_use]
-pub(super) fn json_map(object: &JsonObject) -> JsonMap {
-    object
-        .iter()
-        .map(|(name, value)| (name.clone(), json_value(value)))
-        .collect()
-}
-
-#[must_use]
 pub(super) fn decision_map(map: &JsonMap) -> JsonObject {
     map.iter()
         .map(|(name, value)| (name.clone(), decision(value)))
         .collect()
-}
-
-fn json_value(value: &Json) -> JsonValue {
-    match value {
-        Json::Null => JsonValue::Null,
-        Json::Bool(flag) => JsonValue::Bool(*flag),
-        Json::Number(number) => JsonValue::Number(number.clone()),
-        Json::Text(text) => JsonValue::String(text.clone()),
-        Json::List(items) => JsonValue::Array(items.iter().map(json_value).collect()),
-        Json::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(name, field)| (name.clone(), json_value(field)))
-                .collect(),
-        ),
-    }
 }
 
 fn decision(value: &JsonValue) -> Json {
@@ -85,14 +61,9 @@ pub(super) fn model_hints(parts: &Parts, body: &RequestObject) -> ModelHints {
             .get("model")
             .and_then(JsonValue::as_str)
             .map(str::to_owned),
-        query: query_value(parts.uri.query(), "model"),
+        query: query_parameters(parts.uri.query()).shift_remove("model"),
         header: header_text(parts, "x-litellm-model"),
     }
-}
-
-#[must_use]
-pub(super) fn query_value(query: Option<&str>, name: &str) -> Option<String> {
-    query_parameters(query).shift_remove(name)
 }
 
 #[must_use]
@@ -124,14 +95,10 @@ fn credential_envelope(source: &CredentialLookupError<ProxyException>) -> ErrorE
             ErrorEnvelope::new(
                 status,
                 format!("{{'error': '{detail}'}}"),
-                error_type(status),
+                openai_error_type_for(status).to_owned(),
             )
         }
     }
-}
-
-fn error_type(status: u16) -> String {
-    betterlite_error::proxy_exception::openai_error_type_for(status).to_owned()
 }
 
 #[must_use]
@@ -145,9 +112,11 @@ pub(super) fn pre_call_envelope(failure: &PreCallFailure) -> ErrorEnvelope {
             param: None,
             code: String::from("429"),
         },
-        PreCallFailure::Http { status, detail } => {
-            ErrorEnvelope::new(*status, detail_text(detail), error_type(*status))
-        }
+        PreCallFailure::Http { status, detail } => ErrorEnvelope::new(
+            *status,
+            detail_text(detail),
+            openai_error_type_for(*status).to_owned(),
+        ),
     }
 }
 

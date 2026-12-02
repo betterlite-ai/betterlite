@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::io::{Result as IoResult, Write};
+use std::iter::once;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -6,6 +8,8 @@ use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderName, Request, StatusCode};
 use axum::response::Response;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::detailed_timing::DetailedTiming;
@@ -20,6 +24,7 @@ use betterlite_core::api::file_stream_logging::source::{
 };
 use betterlite_core::api::file_stream_logging::{FileContentStreamingResponse, FileStreamSetup};
 use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::model_registration::JsonObject;
@@ -27,6 +32,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
 use indexmap::IndexMap;
 use tower::ServiceExt as _;
+use tracing::Level;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt::MakeWriter;
 
 use super::super::key::ContentKey;
 use super::super::ports::{
@@ -52,8 +60,7 @@ pub(crate) fn object(text: &str) -> JsonObject {
 
 // A caller whose key carries the fields the test names, the way the auth stage hands one to a route
 pub(crate) fn context(fields: &str) -> AuthContext {
-    let decoded: BTreeMap<String, betterlite_db::budget_permission_rows::JsonData> =
-        serde_json::from_str(fields).unwrap();
+    let decoded: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).unwrap();
     let mut principal: Principal = serde_json::from_str(
         r#"{"principal_type":"human","subject":"caller","auth_method":"api_key"}"#,
@@ -437,7 +444,7 @@ impl FakeSource {
             chunks: chunks
                 .into_iter()
                 .map(|chunk| Some(Ok(chunk)))
-                .chain(std::iter::once(None))
+                .chain(once(None))
                 .collect(),
             closed,
         }
@@ -524,18 +531,18 @@ impl LogBuffer {
     }
 }
 
-impl std::io::Write for LogBuffer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+impl Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
         locked(&self.bytes).extend_from_slice(buf);
         Ok(buf.len())
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
+    fn flush(&mut self) -> IoResult<()> {
         Ok(())
     }
 }
 
-impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for LogBuffer {
+impl<'writer> MakeWriter<'writer> for LogBuffer {
     type Writer = Self;
 
     fn make_writer(&'writer self) -> Self::Writer {
@@ -543,19 +550,18 @@ impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for LogBuffer {
     }
 }
 
-pub(crate) fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+pub(crate) fn capture_logs() -> (LogBuffer, DefaultGuard) {
     let buffer = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .without_time()
         .with_target(false)
-        .with_max_level(tracing::Level::DEBUG)
+        .with_max_level(Level::DEBUG)
         .with_writer(buffer.clone())
         .finish();
-    (buffer, tracing::subscriber::set_default(subscriber))
+    (buffer, set_default(subscriber))
 }
 
 pub(crate) fn encoded(text: &str) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
+    URL_SAFE_NO_PAD.encode(text)
 }

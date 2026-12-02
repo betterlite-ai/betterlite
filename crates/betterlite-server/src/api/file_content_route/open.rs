@@ -29,7 +29,7 @@ use super::ports::{
 use crate::state::ServerState;
 
 // B1030's SDK call, mounted on the proxy's outbound client and the config's provider settings
-pub(super) struct ProductionOpener {
+pub(crate) struct ProductionOpener {
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
     endpoints: EndpointSettings,
@@ -40,7 +40,7 @@ pub(super) struct ProductionOpener {
 }
 
 impl ProductionOpener {
-    pub(super) fn new(state: &Arc<ServerState>) -> Self {
+    pub(crate) fn new(state: &Arc<ServerState>) -> Self {
         let settings = state.config.sections.resource_sdk_settings.clone();
         Self {
             client: state.shared.client.clone(),

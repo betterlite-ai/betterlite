@@ -4,10 +4,14 @@ use std::time::Duration;
 
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_stream_logging::source::{EmptySource, StreamSource};
 use betterlite_core::api::file_stream_logging::{FileContentStreamingResponse, FileStreamSetup};
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
+use tokio::task::yield_now;
+use tokio::time::timeout;
 
 use super::super::ports::{OpenFailure, OpenedContent, StreamHidden, StreamedReply};
 use super::super::pump::ContentPump;
@@ -145,10 +149,7 @@ async fn content_stream_completion() {
         support::Grants::default(),
         false,
         None,
-        vec![(
-            "litellm_call_id",
-            betterlite_config::sections::settings::JsonValue::String(String::from("call-1")),
-        )],
+        vec![("litellm_call_id", JsonValue::String(String::from("call-1")))],
     );
     let (reply, closed) = support::streamed_reply(&["ab"], &[]);
     fixture
@@ -177,7 +178,7 @@ async fn absent_call_id() {
         JsonObject::new(),
         support::empty_key(),
     );
-    let (_, _, body) = support::read(axum::response::Response::new(pump.body())).await;
+    let (_, _, body) = support::read(Response::new(pump.body())).await;
     assert_eq!(body, b"z");
     assert_eq!(hooks.events(), vec![String::from("success:")]);
 }
@@ -207,9 +208,9 @@ async fn dropped_stream_closes() {
         support::empty_key(),
     );
     drop(pump.body());
-    tokio::time::timeout(Duration::from_secs(1), async {
+    timeout(Duration::from_secs(1), async {
         while !closed.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
+            yield_now().await;
         }
     })
     .await

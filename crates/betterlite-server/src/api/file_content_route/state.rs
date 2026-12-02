@@ -12,13 +12,10 @@ use betterlite_core::api::file_credentials::routing::ModelGrant;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_error::proxy_exception::ProxyException;
 
-use super::catalog::{ConfigCatalog, ConfigGrants};
-use super::handler::{files_content, provider_content, v1_content};
+use super::handler::content;
 use super::key::ContentKey;
-use super::open::ProductionOpener;
-use super::ports::{ContentHooks, ContentOpener, SilentHooks};
-use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
-use crate::state::ServerState;
+use super::ports::{ContentHooks, ContentOpener};
+use crate::pre_call_step::PreCall;
 
 // the authenticated caller every content request runs as
 pub(crate) struct Caller<'call> {
@@ -51,36 +48,10 @@ where
         Router::new()
             .route(
                 "/{provider}/v1/files/{*rest}",
-                get(provider_content::<Catalog, Grants>),
+                get(content::<Catalog, Grants>),
             )
-            .route("/v1/files/{*rest}", get(v1_content::<Catalog, Grants>))
-            .route("/files/{*rest}", get(files_content::<Catalog, Grants>))
+            .route("/v1/files/{*rest}", get(content::<Catalog, Grants>))
+            .route("/files/{*rest}", get(content::<Catalog, Grants>))
             .with_state(self)
-    }
-}
-
-impl FileContentState<ConfigCatalog, ConfigGrants> {
-    // the MIT proxy has no managed-files hook, so unified ids fail before any database or storage read
-    pub(crate) fn production(state: &Arc<ServerState>) -> Arc<Self> {
-        let pre_call = Arc::new(PreCallStep::<ContentKey>::standalone(
-            PreCallSettings::default(),
-        ));
-        Arc::new(Self {
-            catalog: Some(Arc::new(ConfigCatalog::from_config(&state.config))),
-            grants: Arc::new(ConfigGrants),
-            opener: Arc::new(ProductionOpener::new(state)),
-            hooks: Arc::new(SilentHooks),
-            pre_call,
-            managed_files: None,
-            require_managed_files: state
-                .config
-                .sections
-                .file_upload_options
-                .require_managed_files,
-            request_body: state.config.sections.request_body,
-            limits: ApiLimits::default(),
-            detailed_timing: state.config.sections.detailed_timing,
-            version: String::from(env!("CARGO_PKG_VERSION")),
-        })
     }
 }
