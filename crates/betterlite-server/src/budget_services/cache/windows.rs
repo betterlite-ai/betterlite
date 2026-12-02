@@ -53,17 +53,7 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         let number = Number::from_f64(start_time).ok_or(IncrementError::InvalidSeconds {
             seconds: start_time,
         })?;
-        self.dual
-            .async_set_cache(
-                key,
-                &Json::Number(number),
-                CacheOptions {
-                    ttl: Some(ttl.as_secs_f64()),
-                    local_only: false,
-                    refresh_ttl: false,
-                },
-            )
-            .await;
+        self.store_number(key, number, ttl).await;
         Ok(())
     }
 
@@ -131,5 +121,21 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         RedisCacheWindow { cache: redis }
             .write_increments(operations)
             .await
+    }
+}
+
+impl<Memory: MemoryCacheOps> SpendWindows<Memory> {
+    async fn store_number(&self, key: &str, number: Number, ttl: Duration) {
+        self.dual
+            .async_set_cache(
+                key,
+                &Json::Number(number),
+                CacheOptions {
+                    ttl: Some(ttl.as_secs_f64()),
+                    local_only: false,
+                    refresh_ttl: false,
+                },
+            )
+            .await;
     }
 }
