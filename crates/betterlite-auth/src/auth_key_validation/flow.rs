@@ -1,0 +1,159 @@
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::PydanticBool;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_models::model_registration::JsonObject;
+use chrono::Utc;
+use secrecy::SecretString;
+use tracing::{debug, info};
+
+use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_key_budgets::KeyBudgets;
+use crate::auth_key_budgets::effective_budgets;
+use crate::auth_key_budgets::money::Money;
+use crate::auth_request_models::RequestedModels;
+use crate::auth_user_lookup::lookup::UserLookupRequest;
+use crate::resolved_key::auth::UserAPIKeyAuth;
+
+use super::budget_checks::{BudgetCheck, budget_checks};
+use super::errors;
+use super::ports::Dependencies;
+use super::session;
+
+const BLOCKED_KEY: &str = "Key is blocked. Update via `/key/unblock` if you're an admin.";
+
+// the request's route and credential facts the checks read without the whole stage request
+pub(super) struct Stage<'request> {
+    pub(super) route: &'request str,
+    pub(super) presented: Option<&'request SecretString>,
+    pub(super) end_user_id: Option<&'request str>,
+}
+
+// the shared checks in the pinned order: every earlier failure stops the checks after it
+pub(super) async fn validate_token(
+    deps: &Dependencies<'_>,
+    token: &mut UserAPIKeyAuth,
+    request_data: &mut JsonObject,
+    stage: &Stage<'_>,
+) -> Result<Option<LiteLLMUserTable>, AuthFailure> {
+    let budgets = apply_temp_budget(deps, token)?;
+    if token.view.token.blocked == Some(PydanticBool(true)) {
+        return Err(errors::other(BLOCKED_KEY.to_owned()));
+    }
+    deps.access
+        .enforce(token, request_data, stage.route)
+        .await?;
+    deps.prefetch.prefetch(token, stage.end_user_id).await;
+    let user = load_user(deps, token).await?;
+    let model = model_from_request(deps, request_data, stage.route, token)?;
+    let skip = skip_budget_checks(deps, model.as_ref());
+    if !skip {
+        let user_email = user.as_ref().and_then(|row| row.user_email.as_deref());
+        super::team_member::check_team_member_budget(deps, token, user_email).await?;
+    }
+    if token.view.token.expires.is_some() {
+        session::check_expiry(
+            token,
+            stage.presented,
+            deps.minimum_custom_key_length,
+            deps.clock.now(),
+        )?;
+    }
+    if !skip {
+        let mut checks = BudgetCheck {
+            deps,
+            token,
+            user: user.as_ref(),
+            request_data,
+            route: stage.route,
+            model,
+            budgets,
+        };
+        budget_checks(&mut checks).await?;
+    }
+    session::refresh_team(deps, token).await?;
+    session::refresh_project(deps, token).await?;
+    session::schedule_global_alert(deps, token).await?;
+    Ok(user)
+}
+
+// the model_copy keeps the adjusted maximum for every later budget check
+fn apply_temp_budget(
+    deps: &Dependencies<'_>,
+    token: &mut UserAPIKeyAuth,
+) -> Result<KeyBudgets, AuthFailure> {
+    let now = deps.clock.now().with_timezone(&Utc);
+    let budgets =
+        effective_budgets(token, now).map_err(|error| errors::other(error.to_string()))?;
+    if let Some(maximum) = budgets.max_budget.and_then(Money::finite_value) {
+        token.view.token.max_budget = Some(maximum);
+    }
+    Ok(budgets)
+}
+
+// get_user_object(upsert=False): every failure logs at debug and the user stays absent
+async fn load_user(
+    deps: &Dependencies<'_>,
+    token: &mut UserAPIKeyAuth,
+) -> Result<Option<LiteLLMUserTable>, AuthFailure> {
+    let Some(user_id) = token.view.token.user_id.clone() else {
+        return Ok(None);
+    };
+    let Some(lookup) = deps.users else {
+        return Ok(None);
+    };
+    let request = UserLookupRequest {
+        user_id: Some(&user_id),
+        sso_user_id: None,
+        user_email: None,
+        user_id_upsert: false,
+        check_db_only: None,
+    };
+    let user = match lookup.get_user_object(request).await {
+        Ok(user) => user,
+        Err(error) => {
+            debug!(error = %error, "Unable to get user from db/cache. Setting user_obj to None");
+            None
+        }
+    };
+    if let Some(row) = user.as_ref() {
+        token.extra.user_model_max_budget = row.model_max_budget.0.clone();
+        if scim_inactive(row) {
+            return Err(errors::other(format!(
+                "User={user_id} has been deactivated via SCIM. Keys owned by this user cannot be used."
+            )));
+        }
+    }
+    Ok(user)
+}
+
+fn scim_inactive(user: &LiteLLMUserTable) -> bool {
+    user.metadata
+        .as_ref()
+        .and_then(|metadata| metadata.0.get("scim_active"))
+        == Some(&JsonData::Bool(false))
+}
+
+fn model_from_request(
+    deps: &Dependencies<'_>,
+    request_data: &JsonObject,
+    route: &str,
+    token: &UserAPIKeyAuth,
+) -> Result<Option<RequestedModels>, AuthFailure> {
+    deps.models
+        .model(request_data, route, token.view.token.team_id.as_deref())
+}
+
+// _is_model_cost_zero needs a resolved model and the router; a skipped budget still lets expiry run
+fn skip_budget_checks(deps: &Dependencies<'_>, model: Option<&RequestedModels>) -> bool {
+    if !deps.has_router {
+        return false;
+    }
+    let Some(model) = model else {
+        return false;
+    };
+    let skip = deps.zero_cost.is_zero(model);
+    if skip {
+        info!(model = ?model, "Skipping all budget checks for zero-cost model");
+    }
+    skip
+}

@@ -1,0 +1,219 @@
+use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_key_budgets::alerts::BudgetAlertKind;
+use crate::auth_key_validation::validate_resolved_virtual_key;
+use crate::auth_request_models::RequestedModels;
+
+use super::support::{DepsOptions, Harness, dec, dec_text, key, validation_request};
+
+#[tokio::test]
+async fn threshold_hard_soft_budget_order() {
+    let harness = Harness::new();
+    harness.spend.script(dec(6));
+    let token = key(
+        r#"{"token":"sk-order","key_alias":"alias","spend":4.5,"max_budget":5,"soft_budget":4}"#,
+    );
+    let error = validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap_err();
+    let AuthFailure::BudgetExceeded {
+        message,
+        status_code,
+        llm_provider,
+    } = error
+    else {
+        panic!("the hard budget must deny");
+    };
+    assert_eq!(status_code, Some(422_u16));
+    assert_eq!(llm_provider, "");
+    assert_eq!(
+        message,
+        "Budget has been exceeded! Key=alias Current cost: 6, Max budget: 5"
+    );
+    assert_eq!(harness.log.events(), vec!["alert", "spend", "alert"]);
+    let alerts = harness.alerts.as_ref().unwrap().take();
+    assert_eq!(alerts.len(), 2_usize);
+    assert_eq!(alerts[0].kind, BudgetAlertKind::MaxBudgetAlert);
+    assert_eq!(alerts[0].spend, dec_text("4.5"));
+    assert_eq!(alerts[1].kind, BudgetAlertKind::TokenBudget);
+    assert_eq!(alerts[1].spend, dec(6));
+    assert_eq!(harness.spend.queries().len(), 1_usize);
+}
+
+#[tokio::test]
+async fn hard_budget_llm_only() {
+    let harness = Harness::new();
+    let token = key(r#"{"token":"sk-route","spend":6,"max_budget":5,"soft_budget":4}"#);
+    let mut request = validation_request(Some(token));
+    request.route = "/key/info".to_owned();
+    validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request)
+        .await
+        .unwrap();
+    assert!(harness.spend.queries().is_empty());
+    let alerts = harness.alerts.as_ref().unwrap().take();
+    assert_eq!(alerts.len(), 1_usize);
+    assert_eq!(alerts[0].kind, BudgetAlertKind::SoftBudget);
+
+    let harness = Harness::new();
+    harness.spend.script(dec(6));
+    let token = key(r#"{"token":"sk-route","spend":6,"max_budget":5,"soft_budget":4}"#);
+    let error = validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, AuthFailure::BudgetExceeded { .. }));
+}
+
+#[tokio::test]
+async fn key_budget_prerequisites() {
+    let harness = Harness::new();
+    harness
+        .models
+        .script(Some(RequestedModels::One("m1".to_owned())));
+    let token = key(r#"{"token":"sk-prereq","model_max_budget":{"m1":5}}"#);
+    let options = DepsOptions {
+        has_database: false,
+        has_router: false,
+    };
+    validate_resolved_virtual_key(&harness.deps(options), validation_request(Some(token)))
+        .await
+        .unwrap();
+    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
+
+    let harness = Harness::new();
+    harness
+        .models
+        .script(Some(RequestedModels::One("m1".to_owned())));
+    let token = key(r#"{"token":"sk-prereq"}"#);
+    validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap();
+    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
+
+    let harness = Harness::new();
+    harness
+        .models
+        .script(Some(RequestedModels::One("m1".to_owned())));
+    let token = key(r#"{"token":"sk-prereq","model_max_budget":{}}"#);
+    validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap();
+    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
+
+    let harness = Harness::new();
+    harness
+        .models
+        .script(Some(RequestedModels::One("m1".to_owned())));
+    let token = key(r#"{"model_max_budget":{"m1":5}}"#);
+    let error = validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "401: Invalid API key, no token associated"
+    );
+    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
+
+    let harness = Harness::new();
+    let token = key(r#"{"token":"sk-prereq","model_max_budget":{"m1":5}}"#);
+    validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap();
+    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
+
+    let harness = Harness::new();
+    harness.models.script(Some(RequestedModels::Many(vec![
+        "m1".to_owned(),
+        "m2".to_owned(),
+    ])));
+    let token = key(r#"{"token":"sk-prereq","model_max_budget":{"m1":5,"m2":5}}"#);
+    validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        harness.key_budget.calls.lock().unwrap().clone(),
+        vec!["m1", "m2"]
+    );
+    assert_eq!(harness.models.calls.lock().unwrap().len(), 2_usize);
+}
+
+#[tokio::test]
+async fn fallback_recomputed_for_user_and_end_user() {
+    let harness = Harness::new();
+    harness.set_user("user-1", r#""model_max_budget":{"b":10}"#);
+    harness
+        .models
+        .script(Some(RequestedModels::One("a".to_owned())));
+    harness
+        .models
+        .script(Some(RequestedModels::One("b".to_owned())));
+    let token = key(
+        r#"{"token":"sk-fallback","user_id":"user-1","model_max_budget":{"a":5},"end_user_id":"eu","end_user_model_max_budget":{"b":100}}"#,
+    );
+    let outcome = validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(harness.key_budget.calls.lock().unwrap().clone(), vec!["a"]);
+    assert_eq!(
+        harness.user_model_budget.calls.lock().unwrap().clone(),
+        vec![vec!["b".to_owned()]]
+    );
+    assert_eq!(
+        harness.end_user_model_budget.calls.lock().unwrap().clone(),
+        vec!["b"]
+    );
+    assert_eq!(
+        harness.models.calls.lock().unwrap().clone(),
+        vec![None, None]
+    );
+    assert!(outcome.token.extra.provenance.via_virtual_key);
+}
+
+#[tokio::test]
+async fn limiter_false_returns_ignored() {
+    let harness = Harness::new();
+    harness.set_user("user-1", r#""model_max_budget":{"m":10}"#);
+    harness
+        .models
+        .script(Some(RequestedModels::One("m".to_owned())));
+    let token = key(
+        r#"{"token":"sk-limiter","user_id":"user-1","end_user_id":"eu","end_user_model_max_budget":{"m":10}}"#,
+    );
+    let outcome = validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        harness.user_model_budget.calls.lock().unwrap().clone(),
+        vec![vec!["m".to_owned()]]
+    );
+    assert_eq!(
+        harness.end_user_model_budget.calls.lock().unwrap().clone(),
+        vec!["m"]
+    );
+    assert!(outcome.token.extra.provenance.via_virtual_key);
+}

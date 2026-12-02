@@ -1,0 +1,127 @@
+use rstest::rstest;
+use secrecy::SecretString;
+
+use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_key_validation::validate_resolved_virtual_key;
+
+use super::support::{DepsOptions, Harness, key, validation_request};
+
+const LONG_KEY: &str = "sk-abcdefghijklmnop1234";
+
+fn expired_error(
+    result: Result<crate::auth_key_validation::ValidationOutcome, AuthFailure>,
+) -> AuthFailure {
+    match result {
+        Ok(_) => panic!("the expired key must be rejected"),
+        Err(error) => error,
+    }
+}
+
+#[rstest]
+#[case::aware("2026-06-01T10:00:00+02:00", Some("2026-06-01 10:00:00+02:00"))]
+#[case::naive("2026-06-01T10:00:00", Some("2026-06-01 10:00:00+00:00"))]
+#[case::equal_now("2026-06-01T12:00:00+00:00", None)]
+#[case::equal_now_with_micros("2026-06-01T12:00:00.500000+00:00", None)]
+#[tokio::test]
+async fn expiry_datetime_iso_naive_utc_and_equal_now(
+    #[case] expiry: &str,
+    #[case] printed: Option<&str>,
+) {
+    let harness = Harness::new();
+    let token = key(&format!(r#"{{"token":"sk-expiry","expires":"{expiry}"}}"#));
+    let mut request = validation_request(Some(token));
+    request.presented_key = Some(SecretString::from(LONG_KEY.to_owned()));
+    let result =
+        validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request).await;
+    match printed {
+        Some(printed) => {
+            let AuthFailure::Proxy { exception, .. } = expired_error(result) else {
+                panic!("an expired key is a ProxyException");
+            };
+            assert!(
+                exception.message.contains(printed),
+                "the message prints the datetime: {}",
+                exception.message
+            );
+            assert!(
+                exception
+                    .message
+                    .contains("current time 2026-06-01 12:00:00+00:00")
+            );
+        }
+        None => {
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn expired_key_message_and_masked_param() {
+    let harness = Harness::new();
+    let token = key(r#"{"token":"sk-expired","expires":"2026-05-01T00:00:00+00:00"}"#);
+    let mut request = validation_request(Some(token));
+    request.presented_key = Some(SecretString::from(LONG_KEY.to_owned()));
+    let AuthFailure::Proxy {
+        exception,
+        invalid_virtual_key,
+    } = expired_error(
+        validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request).await,
+    )
+    else {
+        panic!("an expired key is a ProxyException");
+    };
+    assert!(!invalid_virtual_key);
+    assert_eq!(exception.error_type, "expired_key");
+    assert_eq!(exception.code, "401");
+    assert_eq!(
+        exception.message,
+        "Authentication Error - Expired Key. Key Expiry time 2026-05-01 00:00:00+00:00 and current time 2026-06-01 12:00:00+00:00"
+    );
+    assert_eq!(exception.param.as_deref(), Some("sk-...1234"));
+
+    let harness = Harness::new();
+    let token = key(r#"{"token":"sk-expired","expires":"2026-05-01T00:00:00+00:00"}"#);
+    let mut request = validation_request(Some(token));
+    request.presented_key = Some(SecretString::from("sk-short".to_owned()));
+    let AuthFailure::Proxy { exception, .. } = expired_error(
+        validate_resolved_virtual_key(&harness.deps(DepsOptions::default()), request).await,
+    ) else {
+        panic!("an expired key is a ProxyException");
+    };
+    assert_eq!(exception.param.as_deref(), Some("sk-..."));
+
+    let harness = Harness::new();
+    let token = key(r#"{"token":"sk-expired","expires":"2026-05-01T00:00:00+00:00"}"#);
+    let AuthFailure::Proxy { exception, .. } = expired_error(
+        validate_resolved_virtual_key(
+            &harness.deps(DepsOptions::default()),
+            validation_request(Some(token)),
+        )
+        .await,
+    ) else {
+        panic!("an expired key is a ProxyException");
+    };
+    assert_eq!(exception.param.as_deref(), Some("sk-..."));
+}
+
+#[rstest]
+#[case::text("not-a-date")]
+#[case::impossible_month("2026-13-01T00:00:00")]
+#[tokio::test]
+async fn malformed_expiry_maps_through_auth_errors(#[case] expiry: &str) {
+    let harness = Harness::new();
+    let token = key(&format!(
+        r#"{{"token":"sk-malformed","expires":"{expiry}"}}"#
+    ));
+    let error = validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap_err();
+    let AuthFailure::Other { message, param } = error else {
+        panic!("the parse failure is a plain exception");
+    };
+    assert_eq!(param, None);
+    assert_eq!(message, format!("Invalid isoformat string: '{expiry}'"));
+}
