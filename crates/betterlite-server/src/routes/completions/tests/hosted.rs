@@ -4,6 +4,41 @@ const HOSTED_CHAT_STREAM: &str = concat!(
     "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
     "data: [DONE]\n\n",
 );
+const HOSTED_CHAT_REPLY: &str = r#"{"id":"chat-reply","object":"chat.completion","created":1,"model":"upstream","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+
+#[tokio::test]
+async fn bridged_text_completions() {
+    for (name, model) in [
+        ("groq", "groq/llama-3.1-8b-instant"),
+        ("perplexity", "perplexity/sonar"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let source = format!(
+            "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: {model}, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+        );
+        let answered = answered(
+            state_for(&config(&source)),
+            listener,
+            "/v1/completions",
+            r#"{"model":"hosted-text","prompt":"hello"}"#,
+            (200, HOSTED_CHAT_REPLY),
+        )
+        .await;
+        assert_eq!(answered.status, StatusCode::OK, "{name}: {}", answered.raw);
+        assert_eq!(answered.body.object.as_deref(), Some("text_completion"));
+        assert_eq!(
+            answered
+                .body
+                .choices
+                .first()
+                .and_then(|choice| choice.text.as_deref()),
+            Some("answer"),
+            "{name}"
+        );
+        assert!(answered.sent.contains("/chat/completions"), "{name}");
+    }
+}
 
 #[tokio::test]
 async fn text_endpoint_platforms_stay_unavailable() {
