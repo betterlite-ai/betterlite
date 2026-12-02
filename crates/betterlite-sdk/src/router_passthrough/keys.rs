@@ -13,6 +13,7 @@ pub(super) const FILES: &str = "files";
 pub(super) const FUNCTION_ID: &str = "id";
 pub(super) const JSON: &str = "json";
 pub(super) const LITELLM_CALL_ID: &str = "litellm_call_id";
+pub(super) const LITELLM_PARAMS: &str = "litellm_params";
 pub(super) const LITELLM_TRACE_ID: &str = "litellm_trace_id";
 pub(super) const METADATA: &str = "metadata";
 pub(super) const METHOD: &str = "method";

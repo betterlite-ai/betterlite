@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_core::api::passthrough_call::success::PassthroughLog;
+use betterlite_logging::dynamic_callbacks::error::DynamicCallbackError;
 use betterlite_logging::dynamic_callbacks::params::standard_callback_params as callback_params;
 use betterlite_logging::logging_privacy::PrivacyContext;
 use betterlite_logging::logging_privacy::callbacks::TrustedCallbacks;
@@ -14,15 +15,18 @@ use betterlite_logging::logging_state::types::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_models::decisions::Json;
+use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use thiserror::Error;
 
 use super::ALLM_PASSTHROUGH_ROUTE;
 use super::PassthroughRuntime;
 use super::args::{argument_error, optional_text_at, text_at};
 use super::keys::{
-    FUNCTION_ID, LITELLM_CALL_ID, LITELLM_TRACE_ID, METADATA, STREAM, TRUSTED_CALLBACK_VARS,
+    FUNCTION_ID, LITELLM_CALL_ID, LITELLM_PARAMS, LITELLM_TRACE_ID, METADATA, STREAM,
+    TRUSTED_CALLBACK_VARS,
 };
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
@@ -32,20 +36,43 @@ use crate::router_generic::{METADATA_KEY, MODEL};
 
 const DEFAULT_MESSAGE: &str = "default-message-value";
 
+#[derive(Debug, Error)]
+pub(super) enum HopError {
+    #[error(transparent)]
+    Argument(#[from] GenericError),
+    #[error(transparent)]
+    Callback(#[from] DynamicCallbackError),
+    #[error("the hop's privacy view could not be built: {source}")]
+    Json {
+        #[from]
+        source: serde_json::Error,
+    },
+    #[error("the secret redactor could not be built: {source}")]
+    Redactor {
+        #[from]
+        source: RedactionError,
+    },
+}
+
+impl From<HopError> for GenericError {
+    fn from(error: HopError) -> Self {
+        match error {
+            HopError::Argument(error) => error,
+            other => Self::from(plain_error(&other.to_string())),
+        }
+    }
+}
+
 pub(super) fn hop_log(
     map: &mut RequestMap,
     success: Option<Arc<OwnedSuccessHandler>>,
     runtime: &PassthroughRuntime,
-) -> Result<PassthroughLog, GenericError> {
+) -> Result<PassthroughLog, HopError> {
     let call_id = optional_text_at(map.get(LITELLM_CALL_ID), LITELLM_CALL_ID)?
         .unwrap_or_else(|| IdSource::next_call_id(runtime.ids.as_ref()));
     // LiteLLM's wrapper writes the id into the kwargs its function is called with, so the SDK call sees it
     map.insert(String::from(LITELLM_CALL_ID), Json::Text(call_id.clone()));
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| {
-        GenericError::from(plain_error(&format!(
-            "the secret redactor could not be built: {error}"
-        )))
-    })?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
     let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
         context: &mut correlation,
@@ -77,14 +104,13 @@ fn hop_init(
     map: &RequestMap,
     call_id: String,
     runtime: &PassthroughRuntime,
-) -> Result<LoggingInit, GenericError> {
+) -> Result<LoggingInit, HopError> {
     let litellm_params = logging_params(map)?;
     let trusted = TrustedCallbacks {
         values: trusted_callback_vars(map)?,
     };
     let privacy = privacy_request(map)?;
-    let callback_dynamic_params = callback_params(&privacy, &trusted, PrivacyContext::default())
-        .map_err(|error| plain_error(&error.to_string()))?;
+    let callback_dynamic_params = callback_params(&privacy, &trusted, PrivacyContext::default())?;
     let kwargs = map.clone();
     Ok(LoggingInit {
         model: text_at(map.get(MODEL), MODEL)?,
@@ -131,14 +157,25 @@ fn trusted_callback_vars(map: &RequestMap) -> Result<IndexMap<String, SecretStri
     Ok(trusted)
 }
 
-fn privacy_request(map: &RequestMap) -> Result<PrivacyRequest, GenericError> {
+fn privacy_request(map: &RequestMap) -> Result<PrivacyRequest, HopError> {
     // The SDK reads the trusted variables itself, so the privacy check must not see them as smuggled metadata
     let mut direct = map.clone();
     direct.shift_remove(TRUSTED_CALLBACK_VARS);
-    let encoded = serde_json::to_vec(&direct).map_err(|error| plain_error(&error.to_string()))?;
-    let privacy =
-        serde_json::from_slice(&encoded).map_err(|error| plain_error(&error.to_string()))?;
-    Ok(privacy)
+    project_litellm_params(&mut direct);
+    let encoded = serde_json::to_vec(&direct)?;
+    Ok(serde_json::from_slice(&encoded)?)
+}
+
+// LiteLLM reads litellm_params.metadata without restricting its siblings, so the privacy view keeps only that slot
+fn project_litellm_params(map: &mut RequestMap) {
+    let Some(Json::Object(params)) = map.shift_remove(LITELLM_PARAMS) else {
+        return;
+    };
+    let mut kept = IndexMap::new();
+    if let Some(Json::Object(metadata)) = params.get(METADATA) {
+        kept.insert(String::from(METADATA), Json::Object(metadata.clone()));
+    }
+    map.insert(String::from(LITELLM_PARAMS), Json::Object(kept));
 }
 
 fn logging_params(map: &RequestMap) -> Result<IndexMap<String, Json>, GenericError> {
