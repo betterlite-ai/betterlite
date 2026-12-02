@@ -1,5 +1,10 @@
 use std::sync::Arc;
 
+use super::GatewaySetupError;
+use crate::routes::chat::streaming::ChatCalls;
+use crate::state::anthropic_runtime::Slot;
+use crate::state::azure_runtime;
+use crate::state::regional_runtime;
 use async_trait::async_trait;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_call::records::CompletionArguments;
@@ -9,6 +14,7 @@ use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_http::error::HttpError;
+use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
@@ -26,44 +32,14 @@ use futures_util::stream::BoxStream;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::routes::chat::streaming::ChatCalls;
-use crate::state::anthropic_runtime::Slot;
-use crate::state::azure_runtime;
-use crate::state::regional_runtime;
-
-// The names litellm.completion consumes itself; none of them may reach a provider or the chat request's rejection list.
-const LITELLM_KEYS: [&str; 25] = [
-    "timeout",
-    "litellm_metadata",
-    "is_async",
-    "_litellm_messages_presanitized",
-    "_skip_mcp_handler",
-    "litellm_logging_obj",
-    "litellm_router",
-    "model_info",
-    "proxy_server_request",
-    "user_api_key_auth",
-    "custom_llm_provider",
-    "api_base",
-    "api_key",
-    "api_version",
-    "base_url",
-    "caching",
-    "context_window_fallback_dict",
-    "extra_headers",
-    "max_retries",
-    "mock_delay",
-    "mock_timeout",
-    "num_retries",
-    "stream_timeout",
-    "container",
-    "enable_tag_filtering",
-];
-
+const LITELLM_KEYS: &str = "timeout litellm_metadata is_async _litellm_messages_presanitized \
+    _skip_mcp_handler litellm_logging_obj litellm_router model_info proxy_server_request \
+    user_api_key_auth custom_llm_provider api_base api_key api_version base_url caching \
+    context_window_fallback_dict extra_headers max_retries mock_delay mock_timeout \
+    num_retries stream_timeout container enable_tag_filtering";
 const DEFAULT_PROVIDER: &str = "openai";
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
-// What the bridge's completion port can refuse: the request form, the deployment lookup or the call itself.
 #[derive(Debug, Error)]
 pub(crate) enum GatewayChatError {
     #[error("the chat request could not be written: {0}")]
@@ -77,8 +53,6 @@ pub(crate) enum GatewayChatError {
     #[error("the provider answer is not a chat completion: {0}")]
     Decode(#[source] serde_json::Error),
 }
-
-// The server's own chat call, reached directly: litellm.acompletion inside a messages call is not a proxy request.
 pub(crate) struct GatewayChatCompletion {
     calls: Arc<ChatCalls>,
 }
@@ -90,27 +64,32 @@ impl GatewayChatCompletion {
         anthropic: &Slot,
         azure: &azure_runtime::Slot,
         regional: &regional_runtime::Slot,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, GatewaySetupError> {
         let calls = ChatCalls::new(config, executor, anthropic, azure, regional)
-            .map_err(|error| error.to_string())?;
+            .map_err(GatewaySetupError::Chat)?;
         Ok(Self {
             calls: Arc::new(calls),
         })
     }
+    fn prepare(
+        &self,
+        arguments: &CompletionArguments,
+    ) -> Result<(ChatRequest, ChatDeployment, ControlOptions), GatewayChatError> {
+        let request = chat_request(&arguments.fields)?;
+        let deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
+        let control = self.calls.prepare(&request)?;
+        Ok((request, deployment, control))
+    }
 }
-
 #[async_trait]
 impl ChatCompletion for GatewayChatCompletion {
     type Source = GatewayChunkSource;
     type Error = GatewayChatError;
-
     async fn complete(
         &self,
         arguments: &CompletionArguments,
     ) -> Result<ResponseRecord, Self::Error> {
-        let request = chat_request(&arguments.fields)?;
-        let deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
-        let control = self.calls.prepare(&request)?;
+        let (request, deployment, control) = self.prepare(arguments)?;
         let answer = self
             .calls
             .complete(
@@ -123,11 +102,8 @@ impl ChatCompletion for GatewayChatCompletion {
             .await?;
         serde_json::from_slice(&answer.body).map_err(GatewayChatError::Decode)
     }
-
     async fn stream(&self, arguments: &CompletionArguments) -> Result<Self::Source, Self::Error> {
-        let request = chat_request(&arguments.fields)?;
-        let deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
-        let control = self.calls.prepare(&request)?;
+        let (request, deployment, control) = self.prepare(arguments)?;
         let answer = self
             .calls
             .stream(
@@ -146,17 +122,14 @@ impl ChatCompletion for GatewayChatCompletion {
     }
 }
 
-// The adapter's completion kwargs, minus the names LiteLLM consumes before any provider sees them.
 fn chat_request(fields: &Object) -> Result<ChatRequest, GatewayChatError> {
     let mut kept = fields.clone();
-    for key in LITELLM_KEYS {
+    for key in LITELLM_KEYS.split(' ') {
         kept.shift_remove(key);
     }
     let bytes = serde_json::to_vec(&kept).map_err(GatewayChatError::Encode)?;
     ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)
 }
-
-// The router's pick: litellm_metadata.model_info.id first, then the first entry whose litellm model it is.
 fn pick_deployment(
     executor: &ChatExecutor,
     fields: &Object,
@@ -194,7 +167,6 @@ fn model_info_id(fields: &Object) -> Option<&str> {
         | None => None,
     }
 }
-
 fn text_field<'fields>(fields: &'fields Object, name: &str) -> Option<&'fields str> {
     match fields.get(name) {
         Some(Json::Text(text)) => Some(text.as_str()),
@@ -203,11 +175,9 @@ fn text_field<'fields>(fields: &'fields Object, name: &str) -> Option<&'fields s
     }
 }
 
-// The chat answer's SSE payloads, shaped the way the chat route shapes a provider stream.
 pub(crate) struct GatewayChunkSource {
     chunks: ProviderStream<StreamFailure>,
 }
-
 impl GatewayChunkSource {
     fn new(
         fields: &Object,
@@ -246,7 +216,6 @@ impl GatewayChunkSource {
     }
 }
 
-// A provider status keeps its own status and message; every shaping failure is reported as text.
 fn chunk_failure(error: PumpError) -> StreamFailure {
     match error {
         PumpError::Sdk(source) => match *source {
@@ -268,7 +237,6 @@ fn chunk_failure(error: PumpError) -> StreamFailure {
         },
     }
 }
-
 #[async_trait]
 impl AsyncChunkSource for GatewayChunkSource {
     async fn next_chunk(&mut self) -> Result<Option<StreamChunk>, StreamFailure> {
@@ -279,7 +247,6 @@ impl AsyncChunkSource for GatewayChunkSource {
     }
 }
 
-// This route always selects the asynchronous wrapper, so only the async half of the split ever pulls.
 impl ChunkSource for GatewayChunkSource {
     fn next_chunk(&mut self) -> Result<Option<StreamChunk>, StreamFailure> {
         Err(StreamFailure::Unclassified {

@@ -1,6 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::policies::{GatewayBridge, GatewayMetadata};
+use super::port::GatewayNativePort;
+use super::{GatewayMessagesConfig, GatewayParts, bridge, render};
+use crate::messages_call::outcome::MessagesOutcome;
+use crate::messages_call::{CallFailure, MessagesCallError};
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
@@ -18,6 +23,7 @@ use betterlite_core::api::messages_native_execute::pipeline::{self, MessagesEntr
 use betterlite_core::api::messages_native_execute::seams::{
     MessagesEntrySeams, MessagesInterceptor,
 };
+use betterlite_core::dispatch::error::DispatchError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
@@ -26,22 +32,6 @@ use secrecy::SecretString;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use super::policies::{GatewayBridge, GatewayMcp, GatewayMetadata};
-use super::port::GatewayNativePort;
-use super::{GatewayMessagesConfig, GatewayParts, bridge, render};
-use crate::messages_call::outcome::MessagesOutcome;
-use crate::messages_call::{CallFailure, MessagesCallError};
-
-// litellm.anthropic_messages(**data) composed from the dispatch pipeline down to the rendered answer.
-pub(super) async fn dispatch(
-    parts: &GatewayParts,
-    interceptors: &[Arc<dyn MessagesInterceptor>],
-    data: JsonMap,
-) -> Result<MessagesOutcome, MessagesCallError> {
-    dispatch_with(parts, interceptors, &GatewayMcp, data).await
-}
-
-// The same run with the MCP expansion injected, so a test can reach the arm B988 will serve.
 pub(super) async fn dispatch_with(
     parts: &GatewayParts,
     interceptors: &[Arc<dyn MessagesInterceptor>],
@@ -53,11 +43,11 @@ pub(super) async fn dispatch_with(
     let redactor = parts
         .redactor
         .as_ref()
-        .map_err(|message| render::plain(message.clone()))?;
+        .map_err(|error| render::plain(error.to_string()))?;
     let host = parts
         .host
         .as_ref()
-        .map_err(|message| render::plain(message.clone()))?;
+        .map_err(|error| render::plain(error.to_string()))?;
     let context = FailureContext {
         model: &model,
         provider: provider.as_deref(),
@@ -118,10 +108,16 @@ pub(super) async fn dispatch_with(
         MessagesNativeCallResult::Native(result) => *result,
         MessagesNativeCallResult::Chat(call) => bridge::chat_entry(parts, host, *call).await?,
         MessagesNativeCallResult::Responses(_) => {
-            return Err(render::not_built("anthropic_messages_responses"));
+            let entry = DispatchError::NotBuilt {
+                entry: "anthropic_messages_responses",
+            };
+            return Err(render::plain(entry.to_string()));
         }
         MessagesNativeCallResult::Mcp(_) => {
-            return Err(render::not_built("anthropic_messages_mcp"));
+            let entry = DispatchError::NotBuilt {
+                entry: "anthropic_messages_mcp",
+            };
+            return Err(render::plain(entry.to_string()));
         }
     };
     let resumed = continuation
@@ -129,8 +125,6 @@ pub(super) async fn dispatch_with(
         .map_err(|error| render::failure(context.execute(&error)))?;
     render::entry(resumed, errors)
 }
-
-// The prepared final dispatch as B1134 binds it: the named arguments typed, the rest handed on in order.
 fn dispatch_input(
     dispatch: &MessagesDispatchRequest,
     parts: &GatewayParts,
@@ -138,18 +132,32 @@ fn dispatch_input(
     let mut forwarded = dispatch.kwargs.clone();
     // the pipeline's own marker: B1134 refuses a forwarded is_async, and this call is already the async one
     forwarded.shift_remove("is_async");
-    let container = forwarded.shift_remove("container").filter(is_present);
+    let container = forwarded
+        .shift_remove("container")
+        .filter(|value| !matches!(value, Json::Null));
     let request = MessagesNativeRequest {
         model: dispatch.model.clone(),
         messages: dispatch.messages.clone(),
         max_tokens: Some(dispatch.max_tokens),
-        metadata: dispatch.metadata.clone().filter(is_present),
-        stop_sequences: sequence(dispatch.stop_sequences.clone())?,
+        metadata: dispatch
+            .metadata
+            .clone()
+            .filter(|value| !matches!(value, Json::Null)),
+        stop_sequences: number::<Vec<String>>(dispatch.stop_sequences.clone(), "stop_sequences")?,
         stream: dispatch.stream.unwrap_or(false),
-        system: dispatch.system.clone().filter(is_present),
+        system: dispatch
+            .system
+            .clone()
+            .filter(|value| !matches!(value, Json::Null)),
         temperature: number::<f64>(dispatch.temperature.clone(), "temperature")?,
-        thinking: dispatch.thinking.clone().filter(is_present),
-        tool_choice: dispatch.tool_choice.clone().filter(is_present),
+        thinking: dispatch
+            .thinking
+            .clone()
+            .filter(|value| !matches!(value, Json::Null)),
+        tool_choice: dispatch
+            .tool_choice
+            .clone()
+            .filter(|value| !matches!(value, Json::Null)),
         tools: dispatch.tools.clone(),
         top_k: number::<i64>(dispatch.top_k.clone(), "top_k")?,
         top_p: number::<f64>(dispatch.top_p.clone(), "top_p")?,
@@ -167,7 +175,6 @@ fn dispatch_input(
     })
 }
 
-// anthropic_messages' declared arguments from their keys; every other key stays a kwarg in the data's order.
 fn entry_request(
     data: JsonMap,
     default_max_tokens: i64,
@@ -181,16 +188,16 @@ fn entry_request(
         max_tokens,
         messages: required(&mut fields, "messages")?,
         model: required(&mut fields, "model")?,
-        metadata: present(&mut fields, "metadata"),
-        stop_sequences: present(&mut fields, "stop_sequences"),
+        metadata: optional(&mut fields, "metadata")?,
+        stop_sequences: optional(&mut fields, "stop_sequences")?,
         stream: optional(&mut fields, "stream")?,
-        system: present(&mut fields, "system"),
-        temperature: present(&mut fields, "temperature"),
-        thinking: present(&mut fields, "thinking"),
-        tool_choice: present(&mut fields, "tool_choice"),
+        system: optional(&mut fields, "system")?,
+        temperature: optional(&mut fields, "temperature")?,
+        thinking: optional(&mut fields, "thinking")?,
+        tool_choice: optional(&mut fields, "tool_choice")?,
         tools: optional(&mut fields, "tools")?,
-        top_k: present(&mut fields, "top_k"),
-        top_p: present(&mut fields, "top_p"),
+        top_k: optional(&mut fields, "top_k")?,
+        top_p: optional(&mut fields, "top_p")?,
         api_key: optional::<String>(&mut fields, "api_key")?.map(SecretString::from),
         api_base: optional(&mut fields, "api_base")?,
         client: None,
@@ -198,7 +205,6 @@ fn entry_request(
         kwargs: fields,
     })
 }
-
 fn fields_of(data: JsonMap) -> Result<IndexMap<String, Json>, MessagesCallError> {
     let mut fields = IndexMap::with_capacity(data.len());
     for (name, value) in data {
@@ -207,15 +213,6 @@ fn fields_of(data: JsonMap) -> Result<IndexMap<String, Json>, MessagesCallError>
         fields.insert(name, value);
     }
     Ok(fields)
-}
-
-// absent or null takes the declared default; an explicit 0, "" or [] is kept
-fn present(fields: &mut IndexMap<String, Json>, name: &str) -> Option<Json> {
-    fields.shift_remove(name).filter(is_present)
-}
-
-const fn is_present(value: &Json) -> bool {
-    !matches!(value, Json::Null)
 }
 
 fn optional<T: DeserializeOwned>(
@@ -227,14 +224,13 @@ fn optional<T: DeserializeOwned>(
         Some(value) => typed(value, name).map(Some),
     }
 }
-
 fn required<T: DeserializeOwned>(
     fields: &mut IndexMap<String, Json>,
     name: &'static str,
 ) -> Result<T, MessagesCallError> {
-    match fields.shift_remove(name) {
-        None | Some(Json::Null) => Err(field_error(name, "is required")),
-        Some(value) => typed(value, name),
+    match optional(fields, name)? {
+        Some(value) => Ok(value),
+        None => Err(field_error(name, "is required")),
     }
 }
 
@@ -243,22 +239,13 @@ fn typed<T: DeserializeOwned>(value: Json, name: &'static str) -> Result<T, Mess
         .and_then(serde_json::from_value)
         .map_err(|_error| field_error(name, "has the wrong type"))
 }
-
-fn sequence(value: Option<Json>) -> Result<Option<Vec<String>>, MessagesCallError> {
-    match value.filter(is_present) {
-        None => Ok(None),
-        Some(value) => typed(value, "stop_sequences").map(Some),
-    }
-}
-
 fn number<T: DeserializeOwned>(
     value: Option<Json>,
     name: &'static str,
 ) -> Result<Option<T>, MessagesCallError> {
-    match value.filter(is_present) {
-        None => Ok(None),
-        Some(value) => typed(value, name).map(Some),
-    }
+    value
+        .filter(|value| !matches!(value, Json::Null))
+        .map_or(Ok(None), |value| typed(value, name).map(Some))
 }
 
 fn field_error(name: &'static str, what: &'static str) -> MessagesCallError {
@@ -272,7 +259,6 @@ fn field_error(name: &'static str, what: &'static str) -> MessagesCallError {
         cooldown: None,
     }))
 }
-
 fn json_of<T: Serialize>(value: &T) -> Result<Json, MessagesCallError> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
@@ -285,6 +271,6 @@ fn json_of<T: Serialize>(value: &T) -> Result<Json, MessagesCallError> {
 
 fn text_field(data: &JsonMap, name: &str) -> Option<String> {
     data.get(name)
-        .and_then(serde_json::Value::as_str)
+        .and_then(|value| value.as_str())
         .map(str::to_owned)
 }

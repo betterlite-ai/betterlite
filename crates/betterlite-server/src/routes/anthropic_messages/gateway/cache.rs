@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::GatewaySetupError;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_execute::seams::{
@@ -22,10 +23,8 @@ const PROMPT_CACHING_FLAG: &str = "supports_prompt_caching";
 const PROVIDER_KEY: &str = "litellm_provider";
 const GLOBAL_FLAG_ENV: &str = "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING";
 const PREFIX_PROVIDERS: [&str; 5] = ["anthropic", "azure_ai", "bedrock", "openai", "vertex_ai"];
-
-// B4125's cache-control injection, over the bundled model cost map and the route's global caching settings.
 pub(crate) struct GatewayCache {
-    map: Result<ModelCostMap, String>,
+    map: Result<ModelCostMap, GatewaySetupError>,
     global_enabled: bool,
     ttl: Option<&'static str>,
     pub(super) environment: BTreeMap<String, String>,
@@ -34,8 +33,8 @@ pub(crate) struct GatewayCache {
 impl GatewayCache {
     pub(super) fn new(config: &Config) -> Self {
         let map = (BundledCatalog::default().asset)()
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| ModelCostMap::parse(&bytes).map_err(|error| error.to_string()));
+            .map_err(GatewaySetupError::Asset)
+            .and_then(|bytes| ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap));
         let global_enabled = config
             .environment_variables
             .get(GLOBAL_FLAG_ENV)
@@ -53,7 +52,6 @@ impl GatewayCache {
         }
     }
 }
-
 impl CacheControlHook for GatewayCache {
     fn maybe_inject_cache_control(
         &self,
@@ -62,7 +60,7 @@ impl CacheControlHook for GatewayCache {
         let map = self
             .map
             .as_ref()
-            .map_err(|message| raised(message.clone()))?;
+            .map_err(|error| raised(error.to_string()))?;
         let facts = GatewayCacheFacts { map };
         let messages: Vec<Message> = serde_json::to_value(request.messages)
             .and_then(serde_json::from_value)
@@ -112,25 +110,27 @@ impl CacheControlHook for GatewayCache {
 struct GatewayCacheFacts<'map> {
     map: &'map ModelCostMap,
 }
-
 impl GatewayCacheFacts<'_> {
-    fn flag(&self, model: &str, name: &str) -> Option<bool> {
+    fn field(&self, model: &str, name: &str) -> Option<PromptJson> {
         let raw = self.map.entries.get(model)?;
         let parsed: PromptJson = serde_json::from_str(raw.get()).ok()?;
         match parsed {
-            PromptJson::Object(fields) => match fields.get(name)? {
-                PromptJson::Bool(flag) => Some(*flag),
-                PromptJson::Null
-                | PromptJson::Number(_)
-                | PromptJson::Text(_)
-                | PromptJson::List(_)
-                | PromptJson::Object(_) => None,
-            },
+            PromptJson::Object(fields) => fields.get(name).cloned(),
             PromptJson::Null
             | PromptJson::Bool(_)
             | PromptJson::Number(_)
             | PromptJson::Text(_)
             | PromptJson::List(_) => None,
+        }
+    }
+    fn flag(&self, model: &str, name: &str) -> Option<bool> {
+        match self.field(model, name)? {
+            PromptJson::Bool(flag) => Some(flag),
+            PromptJson::Null
+            | PromptJson::Number(_)
+            | PromptJson::Text(_)
+            | PromptJson::List(_)
+            | PromptJson::Object(_) => None,
         }
     }
 }
@@ -139,33 +139,22 @@ impl ModelFacts for GatewayCacheFacts<'_> {
     fn cache_breakpoint_flag(&self, model: &str) -> Option<bool> {
         self.flag(model, BREAKPOINT_FLAG)
     }
-
     fn provider(&self, model: &str) -> Option<String> {
         if let Some((prefix, _rest)) = model.split_once('/')
             && PREFIX_PROVIDERS.contains(&prefix)
         {
             return Some(prefix.to_owned());
         }
-        let raw = self.map.entries.get(model)?;
-        let parsed: PromptJson = serde_json::from_str(raw.get()).ok()?;
-        match parsed {
-            PromptJson::Object(fields) => match fields.get(PROVIDER_KEY)? {
-                PromptJson::Text(text) => Some(text.clone()),
-                PromptJson::Null
-                | PromptJson::Bool(_)
-                | PromptJson::Number(_)
-                | PromptJson::List(_)
-                | PromptJson::Object(_) => None,
-            },
+        match self.field(model, PROVIDER_KEY)? {
+            PromptJson::Text(text) => Some(text),
             PromptJson::Null
             | PromptJson::Bool(_)
             | PromptJson::Number(_)
-            | PromptJson::Text(_)
-            | PromptJson::List(_) => None,
+            | PromptJson::List(_)
+            | PromptJson::Object(_) => None,
         }
     }
 }
-
 impl CacheFacts for GatewayCacheFacts<'_> {
     fn supports_prompt_caching(&self, model: &str, _provider: &str) -> bool {
         let suffix = model.rsplit('/').next().unwrap_or(model);

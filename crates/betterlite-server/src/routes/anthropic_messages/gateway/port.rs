@@ -1,6 +1,8 @@
 use std::str::from_utf8;
 use std::sync::Arc;
 
+use super::host::GatewayHost;
+use super::{GatewayMessagesConfig, GatewaySetupError};
 use async_trait::async_trait;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -34,14 +36,9 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::request::
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use super::GatewayMessagesConfig;
-use super::host::GatewayHost;
-
-// The one native port this route sends through: B10247's Anthropic host, B8580's four JSON hosts, and one failure for every native arm no port serves yet.
 pub(crate) struct GatewayNativePort {
-    pub(super) host: Result<Arc<GatewayHost>, String>,
+    pub(super) host: Result<Arc<GatewayHost>, Arc<GatewaySetupError>>,
 }
-
 #[async_trait]
 impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
     #[cfg_attr(test, mutants::skip)]
@@ -51,7 +48,6 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
     ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
         let config = match &call.target {
             NativeMessagesTarget::Provider(config) => config.clone(),
-            // a deployment that opted into /v1/messages without a native config has no port yet
             NativeMessagesTarget::OpenAiLike { .. } => {
                 return Err(not_built("anthropic_messages"));
             }
@@ -62,7 +58,7 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
                 let host = self
                     .host
                     .as_ref()
-                    .map_err(|message| plain_failure(message.clone()))?;
+                    .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
                 host.anthropic
                     .send(call)
                     .await
@@ -72,14 +68,13 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
                 let host = self
                     .host
                     .as_ref()
-                    .map_err(|message| plain_failure(message.clone()))?;
+                    .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
                 host_execute(host, &config, call).await
             }
         }
     }
 }
 
-// A B8580 host's four steps over the same request helpers B10247 moved: headers, environment, url, then the transforms.
 async fn host_execute(
     host: &GatewayHost,
     config: &MessagesHostConfig,
@@ -87,7 +82,7 @@ async fn host_execute(
 ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
     let (messages, params) = prompt_request(&call)?;
     let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
-        .map_err(|error| plain_failure(error.to_string()))?;
+        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     let sources = MessagesHostSources {
         hosts: &host.hosts,
         anthropic: &host.anthropic.settings,
@@ -110,9 +105,9 @@ async fn host_execute(
         .map_err(host_failure)?;
     let body = transformed(host, config, &host_call).await?;
     let mut request = outbound(&url, &prepared.headers, &body)
-        .map_err(|error| plain_failure(error.to_string()))?;
-    request.deadline =
-        deadline(&call.kwargs, call.stream).map_err(|error| plain_failure(error.to_string()))?;
+        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+    request.deadline = deadline(&call.kwargs, call.stream)
+        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     let context = FailureContext {
         model: &call.model,
         provider: Some(&call.custom_llm_provider),
@@ -139,8 +134,8 @@ async fn host_execute(
             from_utf8(&upstream.body).unwrap_or(""),
         ));
     }
-    let mut logging =
-        super::host::logging_state(&host.anthropic.redactor).map_err(plain_failure)?;
+    let mut logging = super::host::logging_state(&host.anthropic.redactor)
+        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     let record = config
         .transform_response(MessagesHostReply {
             body: &upstream.body,
@@ -151,11 +146,12 @@ async fn host_execute(
         .map_err(host_failure)?;
     let body = serde_json::to_value(&record)
         .and_then(serde_json::from_value)
-        .map_err(|error| plain_failure(format!("the messages response is not JSON: {error}")))?;
+        .map_err(|error| {
+            MessagesFailure::plain(format!("the messages response is not JSON: {error}"))
+                .into_native()
+        })?;
     Ok(MessagesEntryResult::Response(body))
 }
-
-// B8580's inherited Anthropic SSE iterator reads the provider's events as sent, so the answer is its body bytes.
 async fn answer_stream(
     config: &MessagesHostConfig,
     response: StreamResponse,
@@ -179,11 +175,9 @@ async fn answer_stream(
     })))
 }
 
-// The provider's server-sent event bytes, relayed as the route's bytes source.
 struct HostSseStream {
     inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
 }
-
 #[async_trait]
 impl MessagesExecuteStream for HostSseStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
@@ -207,9 +201,11 @@ fn prompt_request(
 ) -> Result<(Vec<PromptJson>, PromptObject), NativeMessagesFailure> {
     serde_json::to_value((&call.messages, &call.optional_request_params))
         .and_then(serde_json::from_value)
-        .map_err(|error| plain_failure(format!("the messages request is not JSON: {error}")))
+        .map_err(|error| {
+            MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
+                .into_native()
+        })
 }
-
 async fn transformed(
     host: &GatewayHost,
     config: &MessagesHostConfig,
@@ -235,7 +231,10 @@ async fn transformed(
         .map_err(host_failure)?;
     serde_json::to_value(&body)
         .and_then(serde_json::from_value)
-        .map_err(|error| plain_failure(format!("the messages request is not JSON: {error}")))
+        .map_err(|error| {
+            MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
+                .into_native()
+        })
 }
 
 fn not_built(entry: &'static str) -> NativeMessagesFailure {
@@ -246,11 +245,6 @@ fn not_built(entry: &'static str) -> NativeMessagesFailure {
     )
     .into_native()
 }
-
-fn plain_failure(message: String) -> NativeMessagesFailure {
-    MessagesFailure::with_status(500_u16, "InternalServerError", message).into_native()
-}
-
 fn host_failure(error: MessagesHostError) -> NativeMessagesFailure {
     NativeMessagesFailure {
         class: error.class_name().to_owned(),

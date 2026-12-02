@@ -1,16 +1,24 @@
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use betterlite_config::types::Config;
-use betterlite_core::api::messages_native_call::records::{BehaviorSettings, CallSettings};
-use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
-use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+use async_trait::async_trait;
+use betterlite_config::types::Config;
+use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
+use betterlite_core::api::messages_native_call::records::{BehaviorSettings, CallSettings};
+use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
+use betterlite_core::api::summary_model_access::settings::read_summary_settings;
+use betterlite_logging::logging_state::LoggingStateError;
+use betterlite_models::catalog::CatalogError;
+use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::error::RedactionError;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_tokenizer::count::error::CountError;
+use thiserror::Error;
 
 mod bridge;
 mod cache;
@@ -23,32 +31,46 @@ mod render;
 mod selector;
 mod service;
 mod tests;
-
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use port::GatewayNativePort;
 pub(crate) use selector::{GatewayMessagesConfig, GatewaySelector};
 
-// The production /v1/messages dispatch over B1118's entry, B1134's public call and the native and chat ports.
+#[derive(Debug, Error)]
+pub(crate) enum GatewaySetupError {
+    #[error("the bundled catalog could not be read")]
+    Asset(#[source] CatalogError),
+    #[error("the bundled catalog is not JSON")]
+    CatalogJson(#[source] serde_json::Error),
+    #[error("the model cost map is invalid")]
+    CostMap(#[source] ModelCostMapError),
+    #[error("the candidate patterns are invalid")]
+    Patterns(#[source] CatalogLookupError),
+    #[error("the redactor is invalid")]
+    Redactor(#[source] RedactionError),
+    #[error("the token counter could not be built")]
+    Counter(#[source] CountError),
+    #[error("the chat calls could not be built")]
+    Chat(#[source] ChatCallsError),
+    #[error("the logging state is invalid")]
+    Logging(#[source] LoggingStateError),
+}
 pub(crate) struct GatewayMessagesDispatch {
     parts: Arc<GatewayParts>,
     interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
 }
 
-// Everything one dispatch of this route may need, built once from the server state.
 pub(super) struct GatewayParts {
     pub(super) settings: CallSettings,
     pub(super) summary_model: Option<String>,
     pub(super) executor: Arc<ChatExecutor>,
-    pub(super) host: Result<Arc<host::GatewayHost>, String>,
+    pub(super) host: Result<Arc<host::GatewayHost>, Arc<GatewaySetupError>>,
     pub(super) selector: GatewaySelector,
-    pub(super) chat: Result<GatewayChatCompletion, String>,
-    pub(super) polyfill: Result<context::GatewayPolyfill, String>,
+    pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
+    pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
-    pub(super) redactor: Result<Arc<Redactor>, String>,
+    pub(super) redactor: Result<Arc<Redactor>, GatewaySetupError>,
 }
-
 impl GatewayMessagesDispatch {
-    // This route passes an empty interceptor slice; B987 puts the advisor in it from the route state.
     pub(crate) fn new(
         state: &ServerState,
         interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
@@ -60,15 +82,12 @@ impl GatewayMessagesDispatch {
             executor.client.clone(),
             Arc::clone(&state.shared.bundled_catalog),
         )
-        .map(Arc::new);
+        .map(Arc::new)
+        .map_err(Arc::new);
         Self {
             parts: Arc::new(GatewayParts {
                 settings: call_settings(config),
-                summary_model: config
-                    .sections
-                    .summary_model_access
-                    .context_management_summary_model
-                    .clone(),
+                summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
                 executor: Arc::clone(&executor),
                 host,
                 selector: GatewaySelector::new(),
@@ -83,7 +102,7 @@ impl GatewayMessagesDispatch {
                 cache: cache::GatewayCache::new(config),
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                     .map(Arc::new)
-                    .map_err(|error| error.to_string()),
+                    .map_err(GatewaySetupError::Redactor),
             }),
             interceptors,
         }
@@ -93,11 +112,15 @@ impl GatewayMessagesDispatch {
 #[async_trait]
 impl MessagesDispatch for GatewayMessagesDispatch {
     async fn dispatch(&self, data: JsonMap) -> Result<MessagesOutcome, MessagesCallError> {
-        service::dispatch(&self.parts, self.interceptors.as_ref(), data).await
+        service::dispatch_with(
+            &self.parts,
+            self.interceptors.as_ref(),
+            &policies::GatewayMcp,
+            data,
+        )
+        .await
     }
 }
-
-// The settings the declared sections carry, composed the way anthropic_messages_handler reads them.
 fn call_settings(config: &Config) -> CallSettings {
     CallSettings {
         default_max_tokens: config.litellm_settings.default_max_tokens,

@@ -32,8 +32,6 @@ use super::host::{self, GatewayHost};
 use super::policies::{GatewayBridge, GatewayMetadata, GatewayParameters};
 use super::{GatewayParts, render};
 use crate::messages_call::MessagesCallError;
-
-// The chat bridge: the Anthropic request translated to a chat completion and its answer translated back.
 pub(super) async fn chat_entry(
     parts: &GatewayParts,
     host: &GatewayHost,
@@ -42,15 +40,15 @@ pub(super) async fn chat_entry(
     let chat = parts
         .chat
         .as_ref()
-        .map_err(|message| render::plain(message.clone()))?;
+        .map_err(|error| render::plain(error.to_string()))?;
     let polyfill = parts
         .polyfill
         .as_ref()
-        .map_err(|message| render::plain(message.clone()))?;
+        .map_err(|error| render::plain(error.to_string()))?;
     let redactor = parts
         .redactor
         .as_ref()
-        .map_err(|message| render::plain(message.clone()))?;
+        .map_err(|error| render::plain(error.to_string()))?;
     let context = FailureContext {
         model: &call.model,
         provider: Some(&call.custom_llm_provider),
@@ -170,11 +168,9 @@ pub(super) async fn chat_entry(
     }
 }
 
-// The bridge's translated events, encoded one frame per chunk before the route relays them.
 struct ChatSseStream {
     inner: Box<AnthropicSseStream<GatewayChunkSource, UuidV4>>,
 }
-
 #[async_trait]
 impl MessagesExecuteStream for ChatSseStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
@@ -200,7 +196,6 @@ fn chat_failure(
             let text = String::from_utf8_lossy(&response.body);
             render::failure(context.status(response.status, text.as_ref()))
         }
-        // the chat call's other refusals keep the chat route's own status, such as a missing key's 401
         MessagesChatCallError::Completion(GatewayChatError::Failure(ChatFailure::Route(route))) => {
             let facts = route.failure(context.redactor);
             render::called(

@@ -2,6 +2,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
+use super::GatewaySetupError;
 use async_trait::async_trait;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_prepare::prepare::{DispatchFailure, PolyfillDispatch};
@@ -35,12 +36,9 @@ use thiserror::Error;
 use tokio::runtime::Handle;
 use tokio::task::JoinError;
 
-// B972's two editors behind B973's dispatcher, over the route's own tokenizer and settings.
 pub(crate) struct GatewayPolyfill {
     counter: Arc<Counter>,
 }
-
-// What an edit can refuse: the client's spec, the history shape, the clear editor, or its blocking task.
 #[derive(Debug, Error)]
 pub(crate) enum GatewayEditorFailure {
     #[error(transparent)]
@@ -58,16 +56,17 @@ pub(crate) enum GatewayEditorFailure {
 }
 
 impl GatewayPolyfill {
-    pub(super) fn new(config: &Config, executor: &Arc<ChatExecutor>) -> Result<Self, String> {
+    pub(super) fn new(
+        config: &Config,
+        executor: &Arc<ChatExecutor>,
+    ) -> Result<Self, GatewaySetupError> {
         let client = Arc::new(executor.client.clone());
         let counter = runtime_counter(config, &client, &BundledCatalog::default().get())
-            .map_err(|error| error.to_string())?;
+            .map_err(GatewaySetupError::Counter)?;
         Ok(Self {
             counter: Arc::new(counter),
         })
     }
-
-    // clear_tool_uses_20250919 counts tokens on the blocking pool, where the tokenizer's runtime block_on is allowed.
     async fn clear(&self, call: ClearCall) -> Result<EditorOutcome, GatewayEditorFailure> {
         let counter = Arc::clone(&self.counter);
         let blocking = Handle::current();
@@ -95,8 +94,6 @@ impl GatewayPolyfill {
             .map_err(GatewayEditorFailure::Task)??;
         Ok(legacy(outcome))
     }
-
-    // compact_20260112 slices first; with no summary model configured the slice carries the editor's own marker.
     fn compact(&self, call: CompactCall<'_>) -> Result<EditorOutcome, GatewayEditorFailure> {
         let system = system_prompt(call.system.as_ref())?;
         let messages: Vec<PromptJson> = call.messages.iter().map(prompt_json).collect();
@@ -109,7 +106,6 @@ impl GatewayPolyfill {
             .map_err(|error| GatewayEditorFailure::Compact(error.to_string()))
     }
 }
-
 fn parse_spec<T: serde::de::DeserializeOwned>(
     spec: &DecisionJson,
 ) -> Result<T, GatewayEditorFailure> {
@@ -118,17 +114,14 @@ fn parse_spec<T: serde::de::DeserializeOwned>(
         .map_err(GatewayEditorFailure::Spec)
 }
 
-// The clear editor's own answer keeps the incoming system, so its result is the legacy tuple.
 fn legacy(outcome: ClearToolUsesOutcome) -> EditorOutcome {
     EditorOutcome::Legacy {
         messages: outcome.messages,
         applied: outcome.applied,
     }
 }
-
 impl ContextEditor for GatewayPolyfill {
     type Failure = GatewayEditorFailure;
-
     fn edit(
         &self,
         call: EditCall<'_>,

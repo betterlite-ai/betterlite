@@ -17,14 +17,11 @@ use betterlite_openai::reasoning_models::{
     is_model_gpt_5_4_plus_model, is_model_gpt_5_search_model,
 };
 use betterlite_sdk::completion_call::bridge_facts::is_gpt_5_model;
-
 const MODE: &str = "mode";
 
-// B174's get_model_info off the bundled model cost map; the entry key is the model or provider/model.
 pub(super) struct GatewayMetadata<'host> {
     pub(super) cost: &'host ModelCostMap,
 }
-
 impl ModelMetadata for GatewayMetadata<'_> {
     fn model_info(
         &self,
@@ -38,17 +35,14 @@ impl ModelMetadata for GatewayMetadata<'_> {
         let prefixed = format!("{}/{model}", custom_llm_provider?);
         ModelInfo::parse(self.cost.entries.get(&prefixed)?).ok()
     }
-
     fn model_cost(&self) -> &ModelCostMap {
         self.cost
     }
 }
 
-// responses_api_bridge_check's model_info and the five facts this route can answer from its catalog.
 struct GatewayBridgeCapabilities<'metadata> {
     metadata: &'metadata GatewayMetadata<'metadata>,
 }
-
 impl ResponsesBridgeCapabilities for GatewayBridgeCapabilities<'_> {
     fn model_info(&self, model: &str, custom_llm_provider: &str) -> Result<Object, ModelInfoError> {
         let unknown = || ModelInfoError::Unknown {
@@ -62,15 +56,12 @@ impl ResponsesBridgeCapabilities for GatewayBridgeCapabilities<'_> {
             .and_then(serde_json::from_value)
             .map_err(|_error| unknown())
     }
-
     fn resolved_openai_api_base(&self, api_base: Option<&str>) -> String {
         api_base.unwrap_or_default().to_owned()
     }
-
     fn foundry_supports_responses(&self, _model: &str, _api_base: Option<&str>) -> bool {
         false
     }
-
     fn foundry_chat_rejects_tools(
         &self,
         _model: &str,
@@ -78,25 +69,20 @@ impl ResponsesBridgeCapabilities for GatewayBridgeCapabilities<'_> {
     ) -> bool {
         false
     }
-
     fn is_gpt_5_model(&self, model: &str) -> bool {
         is_gpt_5_model(model)
     }
-
     fn is_gpt_5_4_plus_model(&self, model: &str) -> bool {
         is_model_gpt_5_4_plus_model(model)
     }
-
     fn is_gpt_5_search_model(&self, model: &str) -> bool {
         is_model_gpt_5_search_model(model)
     }
 }
 
-// The bridge policy LiteLLM's reasoning route asks: only the mode of the checked model_info is read here.
 pub(super) struct GatewayBridge<'metadata> {
     capabilities: GatewayBridgeCapabilities<'metadata>,
 }
-
 impl<'metadata> GatewayBridge<'metadata> {
     pub(super) const fn new(metadata: &'metadata GatewayMetadata<'metadata>) -> Self {
         Self {
@@ -153,8 +139,6 @@ impl BridgePolicy for GatewayBridge<'_> {
         })
     }
 }
-
-// The litellm_proxy MCP gateway expands nothing; B988 owns the gateway side.
 pub(super) struct GatewayMcp;
 
 impl McpExpansion for GatewayMcp {
@@ -162,13 +146,10 @@ impl McpExpansion for GatewayMcp {
         false
     }
 }
-
-// LiteLLM asks the target provider for its parameter list; this route answers none declared, so no probe adds one.
 pub(super) struct GatewayParameters;
 
 impl SupportedParameterSource for GatewayParameters {
     type Error = Infallible;
-
     fn supported_openai_params(
         &self,
         _model: &str,

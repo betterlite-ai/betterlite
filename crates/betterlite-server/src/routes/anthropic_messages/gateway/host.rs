@@ -2,16 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_logging::logging_state::correlation::{
-    CorrelationContext, CorrelationSettings, CorrelationSetup,
-};
-use betterlite_logging::logging_state::types::{
-    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
-};
-use betterlite_logging::logging_state::{LoggingInit, LoggingState};
-use chrono::Utc;
-use indexmap::IndexMap;
-
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
@@ -21,6 +11,13 @@ use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::types::{
+    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -36,25 +33,26 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use chrono::Utc;
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-// One messages host and the B8580 settings its four JSON-native arms read.
+use super::GatewaySetupError;
 pub(super) struct GatewayHost {
     pub(super) anthropic: AnthropicMessagesHost,
     pub(super) hosts: HostSettings,
     pub(super) eden: EdenAiEnv,
 }
 
-// The host is built once per route from the same inputs the Python session's MessagesCore::build reads.
 pub(super) fn build(
     config: &Config,
     client: ProxiedClient,
     catalog: Arc<ModelCatalog>,
-) -> Result<GatewayHost, String> {
-    let bytes = (BundledCatalog::default().asset)().map_err(|error| error.to_string())?;
-    let map = ModelCostMap::parse(&bytes).map_err(|error| error.to_string())?;
-    let source = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let patterns = CandidatePatterns::new().map_err(|error| error.to_string())?;
+) -> Result<GatewayHost, GatewaySetupError> {
+    let bytes = (BundledCatalog::default().asset)().map_err(GatewaySetupError::Asset)?;
+    let map = ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap)?;
+    let source = serde_json::from_slice(&bytes).map_err(GatewaySetupError::CatalogJson)?;
+    let patterns = CandidatePatterns::new().map_err(GatewaySetupError::Patterns)?;
     let environment = environment(config);
     let credentials = &config.sections.anthropic_credentials;
     let hosts = config.sections.native_messages_hosts_settings.clone();
@@ -76,7 +74,7 @@ pub(super) fn build(
             },
             client,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-                .map_err(|error| error.to_string())?,
+                .map_err(GatewaySetupError::Redactor)?,
             catalog,
             map,
             source,
@@ -96,8 +94,6 @@ pub(super) fn build(
         eden,
     })
 }
-
-// The snapshot the config loader kept: a name it resolved to a value, an unset name left out.
 pub(super) fn environment(config: &Config) -> BTreeMap<String, String> {
     config
         .environment_variables
@@ -110,7 +106,6 @@ pub(super) fn environment(config: &Config) -> BTreeMap<String, String> {
         .collect()
 }
 
-// B10247 keeps these two builders pub(crate); the route rebuilds them from the host's public fields.
 pub(super) fn resolution(host: &AnthropicMessagesHost) -> ResolutionContext<'_> {
     ResolutionContext {
         catalog: &host.catalog,
@@ -122,8 +117,6 @@ pub(super) fn resolution(host: &AnthropicMessagesHost) -> ResolutionContext<'_> 
         globals: host.credentials.clone(),
     }
 }
-
-// The capability stack B8580's thinking transform and the chat adapter ask their questions through.
 pub(super) fn capabilities<'stack>(
     host: &'stack AnthropicMessagesHost,
     keys: &'stack mut ModelCostKeys,
@@ -149,8 +142,7 @@ pub(super) fn capabilities<'stack>(
     }
 }
 
-// Eden's transform_response logs the cost its reply reports, so the call needs one logging state.
-pub(super) fn logging_state(redactor: &Redactor) -> Result<LoggingState, String> {
+pub(super) fn logging_state(redactor: &Redactor) -> Result<LoggingState, GatewaySetupError> {
     LoggingState::new(
         LoggingInit {
             model: "messages-host".to_owned(),
@@ -179,5 +171,5 @@ pub(super) fn logging_state(redactor: &Redactor) -> Result<LoggingState, String>
         || "messages-host".to_owned(),
         Duration::default,
     )
-    .map_err(|error| error.to_string())
+    .map_err(GatewaySetupError::Logging)
 }

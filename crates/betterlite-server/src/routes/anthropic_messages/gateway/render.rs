@@ -1,12 +1,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::messages_call::outcome::MessagesOutcome;
+use crate::messages_call::{CallFailure, Context, MessagesCallError};
+use crate::shared_stream::call::SharedSource;
+use crate::sse_data_generator::types::{
+    FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
+};
+use crate::stream_chunks::StreamItem;
 use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
 };
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
-use betterlite_core::dispatch::error::DispatchError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::{
     FailureContext, MessagesFailure,
@@ -17,24 +23,13 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use serde::Serialize;
 
-use crate::messages_call::outcome::MessagesOutcome;
-use crate::messages_call::{CallFailure, Context, MessagesCallError};
-use crate::shared_stream::call::SharedSource;
-use crate::sse_data_generator::types::{
-    FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
-};
-use crate::stream_chunks::StreamItem;
-
 const INTERNAL_SERVER_ERROR: &str = "InternalServerError";
-
-// The request fields every failure raised while this route renders is reported under.
 pub(super) struct StreamErrors {
     pub(super) model: String,
     pub(super) provider: Option<String>,
     pub(super) redactor: Arc<Redactor>,
 }
 
-// A failure handed back to the route as the call's own, with its class kept for the log line.
 pub(super) fn failure(failure: MessagesFailure) -> MessagesCallError {
     MessagesCallError::Call(Box::new(CallFailure {
         status: failure.status,
@@ -46,8 +41,6 @@ pub(super) fn failure(failure: MessagesFailure) -> MessagesCallError {
         cooldown: None,
     }))
 }
-
-// A chat call's own failure keeps the status, type and param the chat route answers it with.
 pub(super) fn called(
     status: u16,
     error_type: String,
@@ -72,13 +65,6 @@ pub(super) fn plain(message: String) -> MessagesCallError {
         message,
     ))
 }
-
-// A native arm no port serves yet answers the dispatch boundary's own not-built exception.
-pub(super) fn not_built(entry: &'static str) -> MessagesCallError {
-    plain(DispatchError::NotBuilt { entry }.to_string())
-}
-
-// B972's context edit failure keeps its own status and wording.
 pub(super) fn context(error: &ContextManagementError) -> MessagesCallError {
     MessagesCallError::Context(Context {
         status: error.status_code,
@@ -86,7 +72,6 @@ pub(super) fn context(error: &ContextManagementError) -> MessagesCallError {
     })
 }
 
-// The entry's answer as the route renders it: a body object, a byte stream, or the None it may never answer.
 pub(super) fn entry(
     result: MessagesEntryResult,
     errors: StreamErrors,
@@ -109,7 +94,6 @@ pub(super) fn entry(
         )),
     }
 }
-
 fn body_object<T: Serialize>(value: &T) -> Result<JsonMap, MessagesCallError> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
@@ -125,7 +109,6 @@ struct EntryState {
     errors: StreamErrors,
     done: bool,
 }
-
 fn item_stream(inner: Box<dyn MessagesExecuteStream>, errors: StreamErrors) -> ItemStream {
     Box::pin(stream::unfold(
         EntryState {
@@ -137,7 +120,6 @@ fn item_stream(inner: Box<dyn MessagesExecuteStream>, errors: StreamErrors) -> I
     ))
 }
 
-// The provider bytes are relayed as they arrive; the one failure a stream can meet ends it after its frame.
 async fn step(mut state: EntryState) -> Option<(Result<StreamItem, StreamFailure>, EntryState)> {
     if state.done {
         return None;
@@ -152,7 +134,6 @@ async fn step(mut state: EntryState) -> Option<(Result<StreamItem, StreamFailure
         }
     }
 }
-
 impl StreamErrors {
     fn stream_failure(&self, error: &MessagesExecuteError) -> StreamFailure {
         let context = FailureContext {
