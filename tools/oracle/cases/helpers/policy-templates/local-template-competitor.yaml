@@ -1,0 +1,8 @@
+kind: helper
+name: local-template-competitor
+call:
+  b3252:
+    function: local_template
+    template_id: competitor-mention-detection
+env: {}
+compare: {ignore: []}
