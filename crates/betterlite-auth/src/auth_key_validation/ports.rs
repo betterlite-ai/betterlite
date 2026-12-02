@@ -128,7 +128,7 @@ pub trait ProjectSource: Send + Sync {
 }
 
 // _get_model_from_request_context, with the router alias rules B881 owns
-pub trait RequestModels {
+pub trait RequestModels: Send + Sync {
     fn model(
         &self,
         request_data: &JsonObject,
@@ -138,7 +138,7 @@ pub trait RequestModels {
 }
 
 // _is_model_cost_zero: false when the cost map or the router is absent
-pub trait ZeroCostProbe {
+pub trait ZeroCostProbe: Send + Sync {
     fn is_zero(&self, model: &RequestedModels) -> bool;
 }
 
