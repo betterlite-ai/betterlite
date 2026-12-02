@@ -320,20 +320,20 @@ fn the_selector_answers_unbuilt_for_claude_only_native_arms() {
     ));
 }
 
-#[test]
-fn the_selector_names_each_registered_json_messages_provider() {
+#[rstest::rstest]
+#[case::meta("meta", "anthropic_messages_meta")]
+#[case::prism("prism", "anthropic_messages_prism")]
+#[case::cortecs("cortecs", "anthropic_messages_cortecs")]
+#[case::sail("sail", "anthropic_messages_sail")]
+fn the_selector_names_each_registered_json_messages_provider(
+    #[case] provider: &str,
+    #[case] entry: &str,
+) {
     let selector = GatewaySelector::new();
-    for (provider, entry) in [
-        ("meta", "anthropic_messages_meta"),
-        ("prism", "anthropic_messages_prism"),
-        ("cortecs", "anthropic_messages_cortecs"),
-        ("sail", "anthropic_messages_sail"),
-    ] {
-        assert!(matches!(
-            selector.select(provider, "claude-3-haiku"),
-            Some(GatewayMessagesConfig::Unbuilt(actual)) if actual == entry
-        ));
-    }
+    assert!(matches!(
+        selector.select(provider, "claude-3-haiku"),
+        Some(GatewayMessagesConfig::Unbuilt(actual)) if actual == entry
+    ));
 }
 
 #[tokio::test]
