@@ -1,57 +1,12 @@
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use betterlite_models::decisions::Json;
-
-use super::attempt::generic_attempt;
 use super::ports::{GenericAttempt, MessagesAttempt};
-use super::support::text_argument;
-use super::{
-    MESSAGES_ATTEMPT, METADATA_KEY, MID_STREAM_CONTROLS_KEY, MODEL, ORIGINAL_GENERIC_FUNCTION,
-    PLAIN_ATTEMPT, RouterGeneric, RouterGenericParts,
-};
-use crate::call_setup::RequestMap;
-use crate::router_call_contract::error::GenericError;
-use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
-use crate::router_completion::ORIGINAL_FUNCTION;
-
-// _ageneric_api_call_with_fallbacks: the keys every hop reads, the optional attempt, then B310's walk.
-pub(super) async fn generic_call_with_fallbacks(
-    router: &RouterGeneric,
-    call_type: &str,
-    executor: Arc<dyn GenericCallExecutor>,
-    attempt: Option<Arc<dyn MessagesAttempt>>,
-    mut request: RequestMap,
-) -> Result<GenericOutcome, GenericError> {
-    let model = text_argument(&request, MODEL)?;
-    request.insert(String::from(MODEL), Json::Text(model.clone()));
-    request.insert(
-        String::from(ORIGINAL_GENERIC_FUNCTION),
-        Json::Text(call_type.to_owned()),
-    );
-    let (attempt_name, walker) = attempt_for(router, call_type, executor, attempt);
-    request.insert(
-        String::from(ORIGINAL_FUNCTION),
-        Json::Text(attempt_name.to_owned()),
-    );
-    if attempt_name == MESSAGES_ATTEMPT {
-        let controls = router.parts.controls.controls(&request);
-        request.insert(
-            String::from(MID_STREAM_CONTROLS_KEY),
-            Json::Object(controls),
-        );
-    }
-    router
-        .parts
-        .fallbacks
-        .update(&model, &mut request, METADATA_KEY)
-        .map_err(|error| GenericError::from(error.class))?;
-    let run = router.parts.completion.fallback_run(request);
-    router.parts.fallbacks.run(Box::new(run), walker).await
-}
+use super::{MESSAGES_ATTEMPT, PLAIN_ATTEMPT, RouterGeneric, RouterGenericParts};
+use crate::router_call_contract::GenericCallExecutor;
+use async_trait::async_trait;
 
 // attempt_function or the plain helper, as LiteLLM binds original_function for every hop.
-fn attempt_for(
+pub(super) fn attempt_for(
     router: &RouterGeneric,
     call_type: &str,
     executor: Arc<dyn GenericCallExecutor>,

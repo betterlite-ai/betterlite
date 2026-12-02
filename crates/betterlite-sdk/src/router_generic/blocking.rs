@@ -5,7 +5,7 @@ use betterlite_models::decisions::Json;
 use super::support::{argument_error, specific_deployment_name, take_argument, text_argument};
 use super::{
     BLOCKING_FUNCTION, CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT, MESSAGES, METADATA_KEY, MODEL,
-    RouterGeneric, RouterGenericParts, SPECIFIC_DEPLOYMENT,
+    RouterGenericParts, SPECIFIC_DEPLOYMENT,
 };
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
@@ -13,29 +13,8 @@ use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRe
 use crate::router_completion::CountKind;
 use crate::router_completion::types::{Deployment, Selection};
 
-// _generic_api_call_with_fallbacks for call types with no async form: one pass, no retries and no compaction.
-pub(super) async fn generic_call_blocking(
-    router: &RouterGeneric,
-    call_type: &str,
-    executor: Arc<dyn GenericCallExecutor>,
-    mut request: RequestMap,
-) -> Result<GenericOutcome, GenericError> {
-    let group = text_argument(&request, MODEL)?;
-    let result = blocking_call(&router.parts, call_type, &executor, &group, &mut request).await;
-    match result {
-        Ok(answer) => Ok(answer),
-        Err(error) => {
-            router
-                .parts
-                .completion
-                .record_count(&group, CountKind::Fail);
-            Err(error)
-        }
-    }
-}
-
 // The single pass in LiteLLM's order: update, selection, deployment update, counter, endpoint text replace, model, checks, call.
-async fn blocking_call(
+pub(super) async fn blocking_call(
     parts: &RouterGenericParts,
     call_type: &str,
     executor: &Arc<dyn GenericCallExecutor>,
@@ -61,49 +40,56 @@ async fn blocking_call(
         .select_sync(&selection)
         .await
         .map_err(|error| GenericError::from(error.class))?;
-    blocking_selected(parts, call_type, executor, group, request, deployment).await
+    let call = BlockingCall {
+        parts,
+        call_type,
+        executor,
+        group,
+    };
+    blocking_selected(call, request, deployment).await
+}
+
+struct BlockingCall<'a> {
+    parts: &'a RouterGenericParts,
+    call_type: &'a str,
+    executor: &'a Arc<dyn GenericCallExecutor>,
+    group: &'a str,
 }
 
 async fn blocking_selected(
-    parts: &RouterGenericParts,
-    call_type: &str,
-    executor: &Arc<dyn GenericCallExecutor>,
-    group: &str,
+    call: BlockingCall<'_>,
     request: &mut RequestMap,
     deployment: Deployment,
 ) -> Result<GenericOutcome, GenericError> {
-    parts
+    call.parts
         .deployments
         .update(&deployment, request, BLOCKING_FUNCTION)
         .map_err(|error| GenericError::from(error.class))?;
     let data = deployment.litellm_params.clone();
     let model_name = text_argument(&data, MODEL)?;
-    parts.completion.record_count(&model_name, CountKind::Total);
-    replace_endpoint(group, &model_name, request)?;
+    call.parts
+        .completion
+        .record_count(&model_name, CountKind::Total);
+    replace_endpoint(call.group, &model_name, request)?;
     request.insert(String::from(MODEL), Json::Text(model_name.clone()));
-    blocking_execute(
-        parts, call_type, executor, request, deployment, data, model_name,
-    )
-    .await
+    blocking_execute(call, request, deployment, data, model_name).await
 }
 
 async fn blocking_execute(
-    parts: &RouterGenericParts,
-    call_type: &str,
-    executor: &Arc<dyn GenericCallExecutor>,
+    call: BlockingCall<'_>,
     request: &RequestMap,
     deployment: Deployment,
     data: RequestMap,
     model_name: String,
 ) -> Result<GenericOutcome, GenericError> {
-    parts
+    call.parts
         .completion
         .parts
         .routing
         .check_sync(&deployment, request)
         .await
         .map_err(|error| GenericError::from(error.class))?;
-    let provider = parts.providers.provider(&data);
+    let provider = call.parts.providers.provider(&data);
     let mut args = data;
     args.insert(
         String::from(CUSTOM_LLM_PROVIDER),
@@ -111,16 +97,17 @@ async fn blocking_execute(
     );
     args.insert(
         String::from(CACHING),
-        Json::Bool(parts.completion.settings.cache_responses),
+        Json::Bool(call.parts.completion.settings.cache_responses),
     );
     args.extend(request.clone());
-    let outcome = executor
+    let outcome = call
+        .executor
         .call(GenericRequest {
-            call_type: call_type.to_owned(),
+            call_type: call.call_type.to_owned(),
             args,
         })
         .await?;
-    parts
+    call.parts
         .completion
         .record_count(&model_name, CountKind::Success);
     Ok(outcome)

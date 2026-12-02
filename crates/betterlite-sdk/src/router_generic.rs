@@ -13,12 +13,14 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_models::decisions::Json;
+
 use self::ports::MessagesAttempt;
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use crate::router_completion::RouterCompletion;
+use crate::router_completion::{CountKind, ORIGINAL_FUNCTION, RouterCompletion};
 
 use self::messages_executor::MessagesExecutor;
 use self::ports::{
@@ -125,17 +127,47 @@ impl RouterGeneric {
         call_type: &str,
         executor: Arc<dyn GenericCallExecutor>,
         attempt: Option<Arc<dyn MessagesAttempt>>,
-        request: RequestMap,
+        mut request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
-        calls::generic_call_with_fallbacks(self, call_type, executor, attempt, request).await
+        let model = support::text_argument(&request, MODEL)?;
+        request.insert(String::from(MODEL), Json::Text(model.clone()));
+        request.insert(
+            String::from(ORIGINAL_GENERIC_FUNCTION),
+            Json::Text(call_type.to_owned()),
+        );
+        let (attempt_name, walker) = calls::attempt_for(self, call_type, executor, attempt);
+        request.insert(
+            String::from(ORIGINAL_FUNCTION),
+            Json::Text(attempt_name.to_owned()),
+        );
+        if attempt_name == MESSAGES_ATTEMPT {
+            let controls = self.parts.controls.controls(&request);
+            request.insert(
+                String::from(MID_STREAM_CONTROLS_KEY),
+                Json::Object(controls),
+            );
+        }
+        self.parts
+            .fallbacks
+            .update(&model, &mut request, METADATA_KEY)
+            .map_err(|error| GenericError::from(error.class))?;
+        let run = self.parts.completion.fallback_run(request);
+        self.parts.fallbacks.run(Box::new(run), walker).await
     }
 
     pub async fn generic_call_blocking(
         &self,
         call_type: &str,
         executor: Arc<dyn GenericCallExecutor>,
-        request: RequestMap,
+        mut request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
-        blocking::generic_call_blocking(self, call_type, executor, request).await
+        let group = support::text_argument(&request, MODEL)?;
+        let outcome =
+            blocking::blocking_call(&self.parts, call_type, &executor, &group, &mut request).await;
+        if let Err(error) = outcome {
+            self.parts.completion.record_count(&group, CountKind::Fail);
+            return Err(error);
+        }
+        outcome
     }
 }
