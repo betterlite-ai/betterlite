@@ -35,21 +35,36 @@ impl From<TransitionStatus> for StoredStatus {
     }
 }
 
+const ENDPOINT_PATHS: [&str; 11] = [
+    "/v1/chat/completions",
+    "/v1/embeddings",
+    "/v1/completions",
+    "/v1/responses",
+    "/v1/ocr",
+    "/v1/images/generations",
+    "/v1/images/edits",
+    "/v1/videos/generations",
+    "/v1/videos",
+    "/v1/videos/edits",
+    "/v1/videos/extensions",
+];
+
 #[must_use]
 pub(super) const fn endpoint_name(endpoint: StoredEndpoint) -> &'static str {
-    match endpoint {
-        StoredEndpoint::ChatCompletions => "/v1/chat/completions",
-        StoredEndpoint::Embeddings => "/v1/embeddings",
-        StoredEndpoint::Completions => "/v1/completions",
-        StoredEndpoint::Responses => "/v1/responses",
-        StoredEndpoint::Ocr => "/v1/ocr",
-        StoredEndpoint::ImageGenerations => "/v1/images/generations",
-        StoredEndpoint::ImageEdits => "/v1/images/edits",
-        StoredEndpoint::VideoGenerations => "/v1/videos/generations",
-        StoredEndpoint::Videos => "/v1/videos",
-        StoredEndpoint::VideoEdits => "/v1/videos/edits",
-        StoredEndpoint::VideoExtensions => "/v1/videos/extensions",
-    }
+    let path_index = match endpoint {
+        StoredEndpoint::ChatCompletions => 0,
+        StoredEndpoint::Embeddings => 1,
+        StoredEndpoint::Completions => 2,
+        StoredEndpoint::Responses => 3,
+        StoredEndpoint::Ocr => 4,
+        StoredEndpoint::ImageGenerations => 5,
+        StoredEndpoint::ImageEdits => 6,
+        StoredEndpoint::VideoGenerations => 7,
+        StoredEndpoint::Videos => 8,
+        StoredEndpoint::VideoEdits => 9,
+        StoredEndpoint::VideoExtensions => 10,
+    };
+    ENDPOINT_PATHS[path_index]
 }
 
 // _advance writes "{status}_at" for the resolved status, so a cancelling batch that completes lands in cancelled_at
