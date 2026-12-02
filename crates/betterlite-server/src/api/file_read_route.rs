@@ -34,13 +34,34 @@ pub const FILE_PATH: &str = "/files/{*file_id}";
 pub const V1_FILE_PATH: &str = "/v1/files/{*file_id}";
 pub const PROVIDER_FILE_PATH: &str = "/{provider}/v1/files/{*file_id}";
 
-pub fn routes<Catalog, Grants>(state: Arc<FileReadState<Catalog, Grants>>) -> Router
+pub(crate) trait FileReadCatalog: CredentialCatalog + Send + Sync + 'static {}
+
+impl<Catalog> FileReadCatalog for Catalog where Catalog: CredentialCatalog + Send + Sync + 'static {}
+
+pub(crate) trait FileReadGrants<Catalog>:
+    ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
+    + Send
+    + Sync
+    + 'static
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Catalog: FileReadCatalog,
+{
+}
+
+impl<Catalog, Grants> FileReadGrants<Catalog> for Grants
+where
+    Catalog: FileReadCatalog,
     Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
         + Send
         + Sync
         + 'static,
+{
+}
+
+pub fn routes<Catalog, Grants>(state: Arc<FileReadState<Catalog, Grants>>) -> Router
+where
+    Catalog: FileReadCatalog,
+    Grants: FileReadGrants<Catalog>,
 {
     Router::new()
         .route(FILES_PATH, get(serve::<Catalog, Grants>))
@@ -58,11 +79,8 @@ fn serve<Catalog, Grants>(
     request: Request,
 ) -> impl Future<Output = Response> + Send
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
-        + Send
-        + Sync
-        + 'static,
+    Catalog: FileReadCatalog,
+    Grants: FileReadGrants<Catalog>,
 {
     async move {
         let Some((principal, auth)) = authorize(&request) else {
