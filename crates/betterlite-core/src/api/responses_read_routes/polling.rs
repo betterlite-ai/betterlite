@@ -74,11 +74,9 @@ impl PollingRouteStore for ResponsePollingStore {
         polling_id: &str,
         access: PollAccess<'_>,
     ) -> Result<Option<PolledResponse>, PollingError> {
-        match self.get_state(polling_id, access).await {
+        match swallowed_cache_failure(self.get_state(polling_id, access).await, None) {
             Ok(Some(state)) if state.is_empty() => Ok(None),
             Ok(state) => Ok(state),
-            // async_get_cache answers None when Redis raises, so the route sees an absent state
-            Err(PollingError::Cache(_)) => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -88,12 +86,7 @@ impl PollingRouteStore for ResponsePollingStore {
     }
 
     async fn cancel(&self, polling_id: &str, access: PollAccess<'_>) -> Result<bool, PollingError> {
-        match self.cancel_polling(polling_id, access).await {
-            // async_set_cache and async_get_cache swallow their exceptions inside update_state
-            Ok(flag) => Ok(flag),
-            Err(PollingError::Cache(_)) => Ok(true),
-            Err(error) => Err(error),
-        }
+        swallowed_cache_failure(self.cancel_polling(polling_id, access).await, true)
     }
 }
 
@@ -132,11 +125,6 @@ impl PollingRouteError {
             Self::Forbidden(_) => 403,
         }
     }
-
-    #[must_use]
-    pub fn detail(&self) -> String {
-        self.to_string()
-    }
 }
 
 pub async fn get_polled(
@@ -144,7 +132,17 @@ pub async fn get_polled(
     polling_id: &str,
     access: PollAccess<'_>,
 ) -> Result<PolledResponse, PollingRouteError> {
-    required_state(store, polling_id, access, PollingRoute::Get).await
+    if !store.cache_configured() {
+        return Err(PollingRouteError::CacheUnavailable {
+            detail: PollingRoute::Get.cache_detail(),
+        });
+    }
+    store
+        .read(polling_id, access)
+        .await?
+        .ok_or_else(|| PollingRouteError::NotFound {
+            detail: PollingRoute::Get.missing_detail(polling_id),
+        })
 }
 
 pub async fn delete_polled(
@@ -152,7 +150,7 @@ pub async fn delete_polled(
     polling_id: &str,
     access: PollAccess<'_>,
 ) -> Result<(), PollingRouteError> {
-    required_state(store, polling_id, access, PollingRoute::Delete).await?;
+    get_polled(store, polling_id, access).await?;
     if !store.delete(polling_id).await? {
         return Err(PollingRouteError::MutationFailed {
             detail: DELETE_FAILED_DETAIL,
@@ -166,7 +164,7 @@ pub async fn cancel_polled(
     polling_id: &str,
     access: PollAccess<'_>,
 ) -> Result<Option<PolledResponse>, PollingRouteError> {
-    required_state(store, polling_id, access, PollingRoute::Cancel).await?;
+    get_polled(store, polling_id, access).await?;
     if !store.cancel(polling_id, access).await? {
         return Err(PollingRouteError::MutationFailed {
             detail: CANCEL_FAILED_DETAIL,
@@ -176,21 +174,12 @@ pub async fn cancel_polled(
     Ok(store.read(polling_id, access).await?)
 }
 
-async fn required_state(
-    store: &dyn PollingRouteStore,
-    polling_id: &str,
-    access: PollAccess<'_>,
-    route: PollingRoute,
-) -> Result<PolledResponse, PollingRouteError> {
-    if !store.cache_configured() {
-        return Err(PollingRouteError::CacheUnavailable {
-            detail: route.cache_detail(),
-        });
+fn swallowed_cache_failure<T>(
+    result: Result<T, PollingError>,
+    fallback: T,
+) -> Result<T, PollingError> {
+    match result {
+        Err(PollingError::Cache(_)) => Ok(fallback),
+        outcome => outcome,
     }
-    store
-        .read(polling_id, access)
-        .await?
-        .ok_or_else(|| PollingRouteError::NotFound {
-            detail: route.missing_detail(polling_id),
-        })
 }

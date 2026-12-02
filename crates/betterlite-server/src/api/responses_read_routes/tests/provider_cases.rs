@@ -268,42 +268,6 @@ fn items_body_params() -> BTreeMap<String, String> {
     ])
 }
 
-async fn items_body_values(
-    listener: &TcpListener,
-    router: &Router,
-    recorder: &Arc<RecordingPreCall>,
-    caller: &AuthContext,
-) {
-    assert_items_body_case(
-        listener,
-        router,
-        recorder,
-        caller,
-        r#"{"model":"mock-model","after":"item_body","before":"before_body","include":["message.input_image.image_url"],"limit":2,"order":"asc"}"#,
-        items_body_params(),
-        ItemBodyCase::Values,
-    )
-    .await;
-}
-
-async fn items_nulls_and_empty_include(
-    listener: &TcpListener,
-    router: &Router,
-    recorder: &Arc<RecordingPreCall>,
-    caller: &AuthContext,
-) {
-    assert_items_body_case(
-        listener,
-        router,
-        recorder,
-        caller,
-        r#"{"model":"mock-model","after":null,"before":null,"include":[],"limit":null,"order":null}"#,
-        BTreeMap::new(),
-        ItemBodyCase::Nulls,
-    )
-    .await;
-}
-
 #[derive(Clone, Copy)]
 enum ItemBodyCase {
     Values,
@@ -392,8 +356,26 @@ pub(super) async fn input_items_query_and_body() {
     let (listener, _server, router, recorder) = live_rig().await;
     let caller = master_caller();
     items_defaults(&listener, &router, &recorder, &caller).await;
-    items_body_values(&listener, &router, &recorder, &caller).await;
-    items_nulls_and_empty_include(&listener, &router, &recorder, &caller).await;
+    assert_items_body_case(
+        &listener,
+        &router,
+        &recorder,
+        &caller,
+        r#"{"model":"mock-model","after":"item_body","before":"before_body","include":["message.input_image.image_url"],"limit":2,"order":"asc"}"#,
+        items_body_params(),
+        ItemBodyCase::Values,
+    )
+    .await;
+    assert_items_body_case(
+        &listener,
+        &router,
+        &recorder,
+        &caller,
+        r#"{"model":"mock-model","after":null,"before":null,"include":[],"limit":null,"order":null}"#,
+        BTreeMap::new(),
+        ItemBodyCase::Nulls,
+    )
+    .await;
     items_polling_id_stays_provider(&listener, &router, &recorder, &caller).await;
 }
 

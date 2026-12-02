@@ -141,7 +141,7 @@ fn polling_failure(error: PollingRouteError) -> Response {
         PollingRouteError::Forbidden(denial) => denial_response(denial.to_string(), 403, None),
         other => {
             let status = other.status_code();
-            detail_response(status, &other.detail())
+            detail_response(status, &other.to_string())
         }
     }
 }

@@ -23,12 +23,12 @@ async fn input_items_query_and_body() {
 
 #[tokio::test]
 async fn polling_get() {
-    polling_cases::polling_get().await;
+    polling_cases::polling_http_cases(polling_cases::PollingSuite::Get).await;
 }
 
 #[tokio::test]
 async fn polling_mutations() {
-    polling_cases::polling_mutations().await;
+    polling_cases::polling_http_cases(polling_cases::PollingSuite::Mutations).await;
 }
 
 #[tokio::test]

@@ -44,13 +44,12 @@ struct FakeStore {
 
 impl FakeStore {
     fn ready() -> Self {
-        Self {
-            cache: true,
-            state: Mutex::new(Some(record("in_progress"))),
-            delete_result: true,
-            cancel_result: true,
-            ..Self::default()
-        }
+        let mut ready = Self::default();
+        ready.cache = true;
+        ready.state = Mutex::new(Some(record("in_progress")));
+        ready.delete_result = true;
+        ready.cancel_result = true;
+        ready
     }
 
     fn check(&self, event: &'static str) -> Result<(), PollingError> {
@@ -110,18 +109,14 @@ impl PollingRouteStore for FakeStore {
 
 struct FakeCache {
     values: Mutex<BTreeMap<String, Vec<u8>>>,
-    fail_read: bool,
-    fail_write: bool,
-    fail_delete: bool,
+    failure: Option<CacheFailure>,
 }
 
 impl FakeCache {
     fn new() -> Self {
         Self {
             values: Mutex::new(BTreeMap::new()),
-            fail_read: false,
-            fail_write: false,
-            fail_delete: false,
+            failure: None,
         }
     }
 
@@ -140,14 +135,14 @@ impl FakeCache {
 #[async_trait]
 impl PollingCache for FakeCache {
     async fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PollingCacheError> {
-        if self.fail_read {
+        if matches!(self.failure, Some(CacheFailure::Read)) {
             return Err(PollingCacheError::Read(String::from("boom")));
         }
         Ok(self.values.lock().unwrap().get(key).cloned())
     }
 
     async fn write(&self, key: &str, value: &str, _ttl: i64) -> Result<(), PollingCacheError> {
-        if self.fail_write {
+        if matches!(self.failure, Some(CacheFailure::Write)) {
             return Err(PollingCacheError::Write(String::from("boom")));
         }
         self.values
@@ -158,7 +153,7 @@ impl PollingCache for FakeCache {
     }
 
     async fn delete(&self, key: &str) -> Result<i64, PollingCacheError> {
-        if self.fail_delete {
+        if matches!(self.failure, Some(CacheFailure::Delete)) {
             return Err(PollingCacheError::Delete(String::from("boom")));
         }
         Ok(i64::from(self.values.lock().unwrap().remove(key).is_some()))
@@ -181,21 +176,9 @@ enum CacheFailure {
 }
 
 fn cached_record_failure(failure: CacheFailure) -> FakeCache {
-    let cache = FakeCache::with_record(&record("in_progress"));
-    match failure {
-        CacheFailure::Read => FakeCache {
-            fail_read: true,
-            ..cache
-        },
-        CacheFailure::Write => FakeCache {
-            fail_write: true,
-            ..cache
-        },
-        CacheFailure::Delete => FakeCache {
-            fail_delete: true,
-            ..cache
-        },
-    }
+    let mut cache = FakeCache::with_record(&record("in_progress"));
+    cache.failure = Some(failure);
+    cache
 }
 
 async fn assert_missing_cache(cache: FakeCache) {
@@ -212,7 +195,7 @@ where
 {
     let error = result.expect_err("the route must fail");
     assert_eq!(error.status_code(), status);
-    assert_eq!(error.detail(), detail);
+    assert_eq!(error.to_string(), detail);
 }
 
 #[tokio::test]
@@ -423,8 +406,7 @@ async fn real_store_effects() {
     real_store_cached_get().await;
     real_store_absent().await;
     real_store_empty_object().await;
-    real_store_delete_failure().await;
-    real_store_write_failure().await;
+    real_store_mutation_failures().await;
     real_store_read_failure().await;
 }
 
@@ -453,7 +435,7 @@ async fn real_store_empty_object() {
     assert_missing_cache(empty).await;
 }
 
-async fn real_store_delete_failure() {
+async fn real_store_mutation_failures() {
     let store = real_store(cached_record_failure(CacheFailure::Delete));
     let error = delete_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
         .await
@@ -463,10 +445,6 @@ async fn real_store_delete_failure() {
         error,
         PollingRouteError::Store(PollingError::Cache(_))
     ));
-}
-
-// a failing write leaves the status as it was, as async_set_cache swallows the exception
-async fn real_store_write_failure() {
     let store = real_store(cached_record_failure(CacheFailure::Write));
     let updated = cancel_polled(&store, POLLING_ID, PollAccess::AuthDisabled)
         .await
