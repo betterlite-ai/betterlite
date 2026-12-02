@@ -1,0 +1,7 @@
+kind: helper
+name: local-template-ids
+call:
+  b3252:
+    function: local_template_ids
+env: {}
+compare: {ignore: []}
