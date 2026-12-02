@@ -31,16 +31,16 @@ use super::keys::{
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::call_wrapper::ports::{IdSource, WrapperClock};
-use crate::router_call_contract::error::GenericError;
+use crate::router_call_contract::error::{FailureCause, GenericError};
 use crate::router_generic::{METADATA_KEY, MODEL};
 
 const DEFAULT_MESSAGE: &str = "default-message-value";
 
 #[derive(Debug, Error)]
-pub(super) enum HopError {
+pub enum HopError {
     #[error(transparent)]
     Argument(#[from] GenericError),
-    #[error(transparent)]
+    #[error("{0}")]
     Callback(#[from] DynamicCallbackError),
     #[error("the hop's privacy view could not be built: {source}")]
     Json {
@@ -55,13 +55,23 @@ pub(super) enum HopError {
 }
 
 impl From<HopError> for GenericError {
-    fn from(failure: HopError) -> Self {
-        match failure {
+    fn from(hop: HopError) -> Self {
+        match hop {
             HopError::Argument(error) => error,
-            HopError::Callback(callback) => Self::from(plain_error(&callback.to_string())),
-            HopError::Json { source: json } => Self::from(plain_error(&json.to_string())),
-            HopError::Redactor { source: redactor } => {
-                Self::from(plain_error(&redactor.to_string()))
+            HopError::Callback(callback) => {
+                let class = plain_error(&callback.to_string());
+                let error = Arc::new(HopError::Callback(callback));
+                Self::from(FailureCause::Hop { class, error })
+            }
+            HopError::Json { source } => {
+                let class = plain_error(&source.to_string());
+                let error = Arc::new(HopError::Json { source });
+                Self::from(FailureCause::Hop { class, error })
+            }
+            HopError::Redactor { source } => {
+                let class = plain_error(&source.to_string());
+                let error = Arc::new(HopError::Redactor { source });
+                Self::from(FailureCause::Hop { class, error })
             }
         }
     }

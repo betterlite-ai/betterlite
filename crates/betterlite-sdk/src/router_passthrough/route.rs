@@ -31,12 +31,12 @@ fn routing_error(error: GenericError) -> PassthroughCallError {
         },
         GenericError::Failed(failure) => match failure.cause {
             FailureCause::Passthrough(source) => source,
-            FailureCause::Class(class) | FailureCause::Messages { class, .. } => {
-                PassthroughCallError::Routing {
-                    status: class.metadata().status_code,
-                    message,
-                }
-            }
+            FailureCause::Class(class)
+            | FailureCause::Messages { class, .. }
+            | FailureCause::Hop { class, .. } => PassthroughCallError::Routing {
+                status: class.metadata().status_code,
+                message,
+            },
             FailureCause::Argument { .. } => PassthroughCallError::Routing {
                 status: INTERNAL_STATUS,
                 message,

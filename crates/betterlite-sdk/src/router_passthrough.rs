@@ -1,7 +1,7 @@
 mod args;
 mod executor;
 mod keys;
-mod logging;
+pub mod logging;
 mod route;
 mod wire;
 
