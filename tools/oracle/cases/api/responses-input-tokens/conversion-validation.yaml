@@ -22,5 +22,5 @@ call:
 env: {}
 compare:
   ignore:
-    - {pointer: /value/0/body/error/message, why: betterlite reports the serde conversion error where LiteLLM reports its Python exception text; the status, type, param and code match}
-    - {pointer: /value/1/body/error/message, why: betterlite reports the serde conversion error where LiteLLM reports its pydantic validation text; the status, type, param and code match}
+    - {pointer: /value/0/body/error/message, why: "betterlite reports the serde conversion error where LiteLLM reports its Python exception text; the status, type, param and code match"}
+    - {pointer: /value/1/body/error/message, why: "betterlite reports the serde conversion error where LiteLLM reports its pydantic validation text; the status, type, param and code match"}
