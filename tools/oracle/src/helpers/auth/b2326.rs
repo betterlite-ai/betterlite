@@ -18,6 +18,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_redis::request_batch::lock;
 use chrono::DateTime;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
@@ -190,7 +191,7 @@ async fn execute(input: &Input) -> HelperResult {
     };
     let answer = match master_database_auth(&deps, request).await {
         Ok(outcome) => {
-            let scheduled = cache.scheduled();
+            let scheduled = lock(&cache.scheduled).clone();
             let cached = scheduled
                 .first()
                 .map(|(hashed_token, token)| (hashed_token.as_str(), token));

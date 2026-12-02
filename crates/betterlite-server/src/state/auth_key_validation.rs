@@ -40,10 +40,10 @@ pub struct Slot {
     pub throttle_pct: Option<f64>,
     pub db_cache_expiry: i64,
     defaults: Option<DefaultUserParams>,
-    users: Mutex<Installed>,
+    pub(crate) users: Mutex<Installed>,
 }
 
-enum Installed {
+pub(crate) enum Installed {
     Unbuilt,
     Absent,
     Ready(Arc<UserLookup>),
@@ -77,11 +77,6 @@ impl Slot {
                 .clone(),
             users: Mutex::new(Installed::Unbuilt),
         }
-    }
-
-    // A test or a later composition hands the lookup it built; the production path builds its own on the first request that needs it.
-    pub fn install_user_lookup(&self, lookup: Arc<UserLookup>) {
-        *self.users.lock().unwrap_or_else(PoisonError::into_inner) = Installed::Ready(lookup);
     }
 
     // The lookup is built once per state, from the configured expiry and the database the CLI writer resolves.
@@ -121,7 +116,7 @@ fn build_user_lookup(
         availability: Arc::new(Availability::default()),
         default_deadline_seconds: deadline,
         tracker,
-        tasks: tracker_for(tasks),
+        tasks: tasks.map_or_else(TaskTracker::new, TaskTracker::clone),
     });
     Some(Arc::new(UserLookup {
         cache: Arc::new(UncachedUsers),
@@ -130,14 +125,10 @@ fn build_user_lookup(
         db_cache_expiry: slot.db_cache_expiry,
         budget_reset: Arc::new(UnwiredReset),
         enrollment: Arc::new(NoDefaultTeams),
-        tasks: tracker_for(tasks),
+        tasks: tasks.map_or_else(TaskTracker::new, TaskTracker::clone),
         defaults: slot.defaults.clone(),
         redactor: Arc::new(redactor),
     }))
-}
-
-fn tracker_for(tasks: Option<&TaskTracker>) -> TaskTracker {
-    tasks.map_or_else(TaskTracker::new, TaskTracker::clone)
 }
 
 // B733's cache is installed with the key cache; until then every user read reaches the database and the cadence alone throttles a miss.

@@ -14,11 +14,7 @@ use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 
-// The ports validate_resolved_virtual_key reads but no task has wired yet.
-// Each one stands in for a service another task owns: B889's access enforcer, B735's prefetch,
-// B881's model resolver, B750's zero-cost probe, B753's spend and key budgets, and B8481's
-// user and end-user limiters. With no model and no configured reader they never decide a request,
-// while a configured budget still fails closed through the unverifiable spend answer.
+// Unwired model ports leave selection absent, while configured spend checks fail closed.
 pub(crate) struct Ports {
     pub(crate) clock: SystemClock,
     pub(crate) durations: Durations,

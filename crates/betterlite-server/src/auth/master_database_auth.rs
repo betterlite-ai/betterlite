@@ -31,8 +31,7 @@ use crate::state::ServerState;
 
 mod tests;
 
-// The lookup stage runs master_and_database once the proxy owns the identity store or the key cache; with neither
-// installed the older key lookup keeps answering, so a bare boot behaves as it did before B2326.
+// With neither collaborator installed, the existing key lookup continues to answer.
 pub(crate) async fn prefetch(
     state: &Arc<ServerState>,
     presented: Option<&SecretString>,
@@ -107,7 +106,9 @@ async fn run(
     };
     master_database_auth(&dependencies, stage_request)
         .await
-        .map_err(stage_failure)
+        .map_err(|failure| {
+            StageFailure::KeyLookup(Box::new(as_proxy_exception(&failure).exception().clone()))
+        })
 }
 
 fn is_master_credential(
@@ -119,7 +120,9 @@ fn is_master_credential(
     };
     let digest = hash_token(presented.expose_secret());
     let found = master_key_admin_auth(&digest, Some(master_key), LITELLM_PROXY_ADMIN_NAME)
-        .map_err(|error| key_failure(&error.to_string()))?;
+        .map_err(|error| {
+            StageFailure::KeyLookup(Box::new(other_message_exception(&error.to_string())))
+        })?;
     Ok(found.is_some())
 }
 
@@ -208,12 +211,4 @@ struct MissingCache;
 
 impl MasterKeyCacheSink for MissingCache {
     fn schedule(&self, _hashed_token: String, _token: &UserAPIKeyAuth) {}
-}
-
-fn stage_failure(failure: AuthFailure) -> StageFailure {
-    StageFailure::KeyLookup(Box::new(as_proxy_exception(&failure).exception().clone()))
-}
-
-fn key_failure(message: &str) -> StageFailure {
-    StageFailure::KeyLookup(Box::new(other_message_exception(message)))
 }

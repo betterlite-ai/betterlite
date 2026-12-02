@@ -43,7 +43,7 @@ use crate::auth::auth_key_lookup::ConfiguredMasterKey;
 use crate::auth::prefetch_stage;
 use crate::routes;
 use crate::routes::tests::state_for;
-use crate::state::auth_key_validation::Slot as ValidationSlot;
+use crate::state::auth_key_validation::{Installed, Slot as ValidationSlot};
 
 const MASTER_KEY: &str = "secret-master-key";
 const PRESENTED: &str = "sk-virtual-key";
@@ -120,9 +120,11 @@ fn signed_request() -> Request<Body> {
 async fn stage_is_registered() {
     let state = state_for(&config_with_database());
     let resolver = Arc::new(ScriptedResolver::new(virtual_token()));
-    state
+    *state
         .master_database_auth
-        .install_resolver(resolver.clone());
+        .resolver
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(resolver.clone());
     let master = SecretString::from(MASTER_KEY.to_owned());
     let mut request = signed_request();
     request.extensions_mut().insert(Arc::clone(&state));
@@ -149,9 +151,11 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 async fn failure_stops_downstream() {
     let state = state_for(&config_without_database());
     let resolver = Arc::new(ScriptedResolver::new(virtual_token()));
-    state
+    *state
         .master_database_auth
-        .install_resolver(resolver.clone());
+        .resolver
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(resolver.clone());
     let reached = Arc::new(AtomicBool::new(false));
     let mut request = signed_request();
     request.extensions_mut().insert(Arc::clone(&reached));
@@ -299,7 +303,10 @@ fn lookup_with(store: Arc<ScriptedUsers>, expiry: i64) -> UserLookup {
 fn lookup_request() -> UserLookupRequest<'static> {
     UserLookupRequest {
         user_id: Some(USER_ID),
-        ..UserLookupRequest::default()
+        sso_user_id: None,
+        user_email: None,
+        user_id_upsert: false,
+        check_db_only: None,
     }
 }
 
@@ -392,9 +399,11 @@ async fn built_user_lookup_keeps_ports() {
     let reused = state.auth_key_validation.user_lookup(&state, None).unwrap();
     assert!(Arc::ptr_eq(&lookup, &reused));
     let replacement = Arc::new(lookup_with(Arc::new(ScriptedUsers::default()), 0));
-    state
+    *state
         .auth_key_validation
-        .install_user_lookup(Arc::clone(&replacement));
+        .users
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Installed::Ready(Arc::clone(&replacement));
     let installed = state.auth_key_validation.user_lookup(&state, None).unwrap();
     assert!(Arc::ptr_eq(&replacement, &installed));
 }

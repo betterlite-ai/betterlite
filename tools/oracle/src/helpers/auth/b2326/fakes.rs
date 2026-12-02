@@ -36,13 +36,7 @@ impl SuccessClock for FixedClock {
 // B734's cache task: the stage schedules under the master hash and the case reads what it received
 #[derive(Default)]
 pub(crate) struct RecordingCache {
-    scheduled: Mutex<Vec<(String, UserAPIKeyAuth)>>,
-}
-
-impl RecordingCache {
-    pub(crate) fn scheduled(&self) -> Vec<(String, UserAPIKeyAuth)> {
-        lock(&self.scheduled).clone()
-    }
+    pub(crate) scheduled: Mutex<Vec<(String, UserAPIKeyAuth)>>,
 }
 
 impl MasterKeyCacheSink for RecordingCache {

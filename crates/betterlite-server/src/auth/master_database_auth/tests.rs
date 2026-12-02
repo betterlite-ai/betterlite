@@ -67,7 +67,11 @@ async fn subject_of(
 async fn stage_registered_in_real_server() {
     let state = state_for(&config());
     let cache = Arc::new(ScheduledCache::default());
-    state.master_database_auth.install_cache(cache.clone());
+    *state
+        .master_database_auth
+        .cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(cache.clone());
     let reached = Arc::new(AtomicBool::new(false));
     let mut request = Request::builder()
         .method("GET")

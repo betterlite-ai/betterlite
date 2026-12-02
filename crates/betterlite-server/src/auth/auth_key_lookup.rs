@@ -84,8 +84,7 @@ fn master_key_for(request: &Request<Body>) -> Option<SecretString> {
         .map(|key| key.0.clone())
 }
 
-// The master key wins as it does in LiteLLM, then the virtual key is read through get_key_object.
-// A composition that installed the master_and_database collaborators answers through that stage first.
+// Installed master_and_database collaborators run before the legacy key lookup.
 pub(crate) async fn prefetch(stage: KeyLookupStageInput) -> Result<StageInput, StageFailure> {
     if let (Some(state), Some(master_key)) = (stage.state.as_ref(), stage.master_key.as_ref())
         && let Some(context) = super::master_database_auth::prefetch(

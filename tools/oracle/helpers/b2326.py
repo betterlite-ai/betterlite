@@ -3,21 +3,26 @@ import hashlib
 import json
 from datetime import datetime, tzinfo
 from functools import partial
-from typing import ClassVar, Final, Self, TypedDict, cast
+from typing import ClassVar, Final, Self, cast
 
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.models.budget import LiteLLM_BudgetTable
 from litellm.models.end_user import LiteLLM_EndUserTable
 from litellm.models.user import LiteLLM_UserTable
 from litellm.proxy import proxy_server
-from litellm.proxy._types import LiteLLM_VerificationTokenView, ProxyErrorTypes, ProxyException, UserAPIKeyAuth
+from litellm.proxy._types import (
+    LiteLLM_VerificationTokenView,
+    ProxyErrorTypes,
+    ProxyException,
+    UserAPIKeyAuth,
+)
 from litellm.proxy.auth import user_api_key_auth
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache, end_user_cache_key
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue, TypeAdapter
 from starlette.requests import Request
-from starlette.types import Message, Scope
-from typing_extensions import override
+from starlette.types import Message
+from typing_extensions import TypedDict, override
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 JWT_HINT: Final = "This key has the structure of a JWT"
@@ -152,19 +157,12 @@ class DatabaseMarker:
         row = self.row
         if row is None:
             raise RuntimeError("the key is not in the database")
-        return LiteLLM_VerificationTokenView(
-            token=row["token"],
-            user_id=row["user_id"],
-            blocked=row["blocked"],
-            expires=expires_at(row),
-        )
+        return LiteLLM_VerificationTokenView.model_validate(row)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3283-L3353
 
 
-def role_text(token: UserAPIKeyAuth) -> str | None:
-    role = token.user_role
-    if role is None:
-        return None
-    return role.value
+def token_fields(token: UserAPIKeyAuth) -> TokenOut:
+    encoded = token.model_dump_json()
+    return TypeAdapter(TokenOut).validate_json(encoded)
 
 
 async def settle() -> None:
@@ -206,7 +204,7 @@ async def answered(input_value: Input) -> Report:
         await cache.async_set_cache(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
             key=user_row["user_id"],
             value=user,
-            model_type=LiteLLM_UserTable,
+            model_type=LiteLLM_UserTable,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/user.py#L19
         )
     cached_row = input_value["cached_token"]
     if cached_row is not None:
@@ -219,21 +217,24 @@ async def answered(input_value: Input) -> Report:
         await cache.async_set_cache(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/user_api_key_cache.py#L215-L233
             key=digest(input_value["presented"]),
             value=cached_token,
-            model_type=UserAPIKeyAuth,
+            model_type=UserAPIKeyAuth,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
         )
-    scope: Scope = {
+    scope: dict[str, str | bytes | list[tuple[bytes, bytes]]] = {
         "type": "http",
         "method": "POST",
         "path": input_value["route"],
         "headers": [(b"content-type", b"application/json")],
         "query_string": b"",
     }
-    body = b"{}" if end_user_row is None else json.dumps({"user": end_user_row["user_id"]}).encode()
+    body_fields: dict[str, str] = {} if end_user_row is None else {"user": end_user_row["user_id"]}
+    body = json.dumps(body_fields).encode()
     request = Request(scope=scope, receive=Body(body))
     bearer = f"Bearer {input_value['presented']}"
     try:
-        authenticated = await user_api_key_auth.user_api_key_auth(request=request, api_key=bearer)
-    except ProxyException as error:
+        authenticated: UserAPIKeyAuth = await user_api_key_auth.user_api_key_auth(
+            request=request, api_key=bearer
+        )
+    except ProxyException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
         await settle()
         code = error.code
         return {
@@ -250,26 +251,19 @@ async def answered(input_value: Input) -> Report:
         }
     await settle()
     hashed = digest(input_value["master_key"])
-    cached = await cache.async_get_cache(key=hashed, model_type=UserAPIKeyAuth)
+    cached = await cache.async_get_cache(key=hashed, model_type=UserAPIKeyAuth)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
     cache_out: CacheOut | None = None
     if cached is not None:
+        cached_fields = token_fields(cached)
         cache_out = {
             "hashed_token": hashed,
-            "api_key": cached.api_key,
-            "user_id": cached.user_id,
-            "user_role": role_text(cached),
+            "api_key": cached_fields["api_key"],
+            "user_id": cached_fields["user_id"],
+            "user_role": cached_fields["user_role"],
         }
     return {
         "outcome": "success",
-        "token": TokenOut(
-            api_key=authenticated.api_key,
-            user_id=authenticated.user_id,
-            user_role=role_text(authenticated),
-            end_user_id=authenticated.end_user_id,
-            end_user_tpm_limit=authenticated.end_user_tpm_limit,
-            end_user_rpm_limit=authenticated.end_user_rpm_limit,
-            end_user_tpd_limit=authenticated.end_user_tpd_limit,
-        ),
+        "token": token_fields(authenticated),
         "failure": None,
         "cache": cache_out,
     }
