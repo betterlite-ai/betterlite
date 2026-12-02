@@ -883,6 +883,15 @@ fn litellm_metadata_route_keeps_request_tags() {
     );
 }
 
+#[test]
+fn system_clock_returns_epoch_seconds() {
+    use betterlite_core::api::request_intake::settings::{IntakeClock, SystemClock};
+
+    let seconds = SystemClock.now_seconds();
+    assert!(seconds > 1_600_000_000.0_f64);
+    assert!(seconds < 2_500_000_000.0_f64);
+}
+
 fn logging_body() -> Json {
     json(
         r#"{"model":"g","messages":[],"turn_off_message_logging":"off","metadata":{"turn_off_message_logging":"false"}}"#,
