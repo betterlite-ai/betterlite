@@ -108,7 +108,7 @@ pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
     Arc::new(cache)
 }
 
-// redis stores the spend as a bare JSON number, which the cache decoder hands back as the arbitrary-precision marker
+// a bare Redis number arrives as the arbitrary-precision marker, so this reads it through the limiter's own mapping
 pub(super) async fn redis_number(redis: &RedisCache, key: &str) -> Option<Decimal> {
     let value = redis.async_get_cache(key).await.expect("the redis read")?;
     match spend_from_cached_value(value)? {
