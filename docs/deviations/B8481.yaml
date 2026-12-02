@@ -44,5 +44,5 @@ deviations:
       are disabled, and a handle that still pins counters cannot be released through them. Refusing it surfaces the
       misconfiguration instead of reporting a release that never happened and leaving the reserved spend on the
       counters until their TTL. An empty or finalized handle has nothing to release, so it keeps LiteLLM's no-op.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L468-L478
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L454-L476
 kept_bugs: []
