@@ -116,6 +116,7 @@ fn oobabooga_completion(
             provider_specific_fields: BTreeMap::new(),
         }],
         usage: ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens: reply.usage.prompt_tokens,
             completion_tokens: reply.usage.completion_tokens,
             total_tokens: reply.usage.total_tokens,
