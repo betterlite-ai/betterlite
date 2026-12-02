@@ -1,4 +1,8 @@
-use axum::body::Body;
+use std::sync::Arc;
+use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
+
+use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, Uri, request::Parts};
 use betterlite_auth::agent_policy::caller::{
     AgentCaller, CALLER_TEAM_ID_HEADER, CALLER_USER_ID_HEADER,
@@ -6,7 +10,11 @@ use betterlite_auth::agent_policy::caller::{
 use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 
+use crate::auth::auth_admission::rule::AuthAdmissionRule;
+use crate::auth::auth_common_checks::rule::CommonChecksRule;
 use crate::auth::auth_identity::AuthContext;
 use crate::state::ServerState;
 
@@ -30,7 +38,10 @@ pub(crate) fn agent_caller(agent: Option<&str>, headers: &HeaderMap) -> Option<A
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     let value = headers.get(name)?.to_str().ok()?.trim();
-    (!value.is_empty()).then(|| value.to_owned())
+    match value {
+        "" => None,
+        text => Some(text.to_owned()),
+    }
 }
 
 // The identity the authorization stages read, projected off the key the builder already fetched.
@@ -69,4 +80,54 @@ fn principal_request<'request>(
         headers,
         trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
     }
+}
+
+pub(crate) fn restore(request: &mut Request<Body>, body: Option<Bytes>) {
+    if let Some(bytes) = body {
+        *request.body_mut() = Body::from(bytes);
+    }
+}
+
+// The admission stage replaces the object the request proceeds with when the exception handler recovered it.
+pub(crate) fn recovered(request: &Request<Body>) -> Option<UserAPIKeyAuth> {
+    let rule = request.extensions().get::<Arc<AuthAdmissionRule>>()?;
+    if !rule.recovered.load(Ordering::Acquire) {
+        return None;
+    }
+    rule.applied
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+// common_checks mutates its own copy, so the object the seams read is the one it last wrote.
+pub(crate) fn final_token(request: &Request<Body>, fallback: UserAPIKeyAuth) -> UserAPIKeyAuth {
+    let Some(rule) = request.extensions().get::<Arc<CommonChecksRule>>() else {
+        return fallback;
+    };
+    rule.tenant
+        .applied
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .unwrap_or(fallback)
+}
+
+pub(crate) fn seal_and_route(
+    state: &ServerState,
+    token: &mut UserAPIKeyAuth,
+    route: &str,
+    body: &JsonObject,
+) {
+    let model = match body.get("model") {
+        Some(Json::Text(model)) => Some(model.as_str()),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    };
+    state.virtual_key_auth.identity_seal.seal(token, model);
+    let normalized = state.auth_errors.routes.as_ref().map_or_else(
+        || route.to_owned(),
+        |routes| routes.normalize_request_route(route),
+    );
+    request_identity(token).route = Some(normalized);
 }

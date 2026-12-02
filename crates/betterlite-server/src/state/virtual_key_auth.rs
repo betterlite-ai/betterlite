@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 
 use crate::state::shared::Shared;
 use crate::virtual_key_auth::ports::{
-    AuthScopes, Clock, CustomAuth, IdentitySeal, NoIdentitySeal, PostCustomAuth, PrincipalProjection,
-    RequestPrincipal, SpendScopes, Telemetry,
+    AuthScopes, Clock, CustomAuth, IdentitySeal, NoIdentitySeal, PostCustomAuth,
+    PrincipalProjection, RequestPrincipal, SpendScopes, Telemetry,
 };
 use betterlite_config::types::Config;
 

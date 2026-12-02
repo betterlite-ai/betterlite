@@ -22,7 +22,10 @@ fn load(source: &str) -> crate::types::Config {
 #[case::off("general_settings:\n  allow_user_auth: false", false)]
 #[case::on("general_settings:\n  allow_user_auth: true", true)]
 fn allow_user_auth_default_false_exact_true(#[case] source: &str, #[case] expected: bool) {
-    assert_eq!(load(source).sections.virtual_key_auth.allow_user_auth, expected);
+    assert_eq!(
+        load(source).sections.virtual_key_auth.allow_user_auth,
+        expected
+    );
 }
 
 #[test]

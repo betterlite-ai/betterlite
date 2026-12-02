@@ -10,8 +10,6 @@ use secrecy::SecretString;
 use self::AuthBackend::MasterKey;
 pub(crate) use self::stage_dispatch::{dispatch, prefetch_stage};
 use crate::auth::auth_admission;
-use crate::auth::auth_backend_dispatch;
-use crate::auth::auth_cached_sessions;
 use crate::auth::auth_admission::rule::AuthAdmissionStageInput;
 use crate::auth::auth_common_checks;
 use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
@@ -214,8 +212,8 @@ pub(crate) fn stage_input(
 ) -> Result<StageInput, StageFailure> {
     match backend {
         AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
-        AuthBackend::AuthBackendDispatch => auth_backend_dispatch::stage_input(request, authenticated),
-        AuthBackend::AuthCachedSessions => auth_cached_sessions::stage_input(request, authenticated),
+        AuthBackend::AuthBackendDispatch => Ok(StageInput::AuthBackendDispatch(Box::new(carried_stage_input(authenticated)?))),
+        AuthBackend::AuthCachedSessions => Ok(StageInput::AuthCachedSessions(Box::new(carried_stage_input(authenticated)?))),
         MasterKey => Ok(authenticated.map_or_else(|| StageInput::MasterKey(extract_key(request.headers())), |context| StageInput::Authenticated(Box::new(context.clone())))),
         AuthBackend::AuthHeaders => auth_headers::stage_input(request, authenticated),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),

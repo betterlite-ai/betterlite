@@ -1,8 +1,8 @@
 mod budget_checks;
 pub(crate) mod errors;
-pub mod request_identity;
 pub(crate) mod fields;
 mod flow;
+pub mod request_identity;
 mod result;
 mod session;
 mod team_member;
@@ -81,9 +81,11 @@ pub async fn validate_resolved_virtual_key(
     deps: &Dependencies<'_>,
     request: ValidationRequest,
 ) -> Result<ValidationOutcome, Box<AuthFailure>> {
-    validate_with_state(deps, request)
-        .await
-        .map_err(|failure| failure.source)
+    let checked = validate_with_state(deps, request).await;
+    match checked {
+        Ok(outcome) => Ok(outcome),
+        Err(failure) => Err(failure.source),
+    }
 }
 
 pub async fn validate_with_state(

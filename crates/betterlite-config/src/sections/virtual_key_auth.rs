@@ -79,23 +79,30 @@ impl Section for Raw {
 }
 
 // An os.environ reference is read as the flag it names; a literal string is a type error that names the field.
-fn flag<L>(value: Option<RawFlag>, path: &str, lookup: &L) -> Result<bool, ConfigError>
-where
-    L: EnvironmentLookup,
-{
+fn flag<L: EnvironmentLookup>(
+    value: Option<RawFlag>,
+    path: &str,
+    lookup: &L,
+) -> Result<bool, ConfigError> {
     match value {
-        None | Some(RawFlag::Boolean(false)) => Ok(false),
-        Some(RawFlag::Boolean(true)) => Ok(true),
-        Some(RawFlag::Text(text)) => {
-            let Some(reference) = text.strip_prefix("os.environ/") else {
-                return Err(ConfigError::InvalidScalar {
-                    path: path.to_owned(),
-                    value: false,
-                });
-            };
-            let name = reference.to_owned();
-            let resolved = resolve_string(text, path, lookup)?;
-            Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
-        }
+        None => Ok(false),
+        Some(RawFlag::Boolean(enabled)) => Ok(enabled),
+        Some(RawFlag::Text(text)) => environment_flag(text, path, lookup),
     }
+}
+
+fn environment_flag<L: EnvironmentLookup>(
+    text: String,
+    path: &str,
+    lookup: &L,
+) -> Result<bool, ConfigError> {
+    let Some(reference) = text.strip_prefix("os.environ/") else {
+        return Err(ConfigError::InvalidScalar {
+            path: path.to_owned(),
+            value: false,
+        });
+    };
+    let name = reference.to_owned();
+    let resolved = resolve_string(text, path, lookup)?;
+    Ok(betterlite_env::flag(&name, &resolved)?.unwrap_or(false))
 }

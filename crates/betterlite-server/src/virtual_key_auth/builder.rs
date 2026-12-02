@@ -4,14 +4,14 @@ use betterlite_auth::auth_headers::credential::{
     get_api_key,
 };
 use betterlite_auth::auth_headers::public_route::requires_auth_despite_public;
-use betterlite_auth::auth_key_validation::{ValidationFailure, constructed_identity};
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
+use betterlite_auth::auth_key_validation::{ValidationFailure, constructed_identity};
 use betterlite_auth::auth_model_budgets::end_user::EndUserParams;
 use betterlite_auth::auth_route_patterns::public_routes::is_public_route;
 use betterlite_auth::auxiliary_routes::public_routes;
 use betterlite_auth::master_database_auth::MasterDatabaseRequest;
 use betterlite_auth::master_database_auth::ports::PresentedCredential;
-use betterlite_auth::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
@@ -54,7 +54,11 @@ impl Builder<'_> {
         })?;
         let values = headers(self.parts);
         let query = self.parts.uri.query().map(str::to_owned);
-        let mut selected = self.select(&values, query.as_deref())?;
+        let input = self.credential_input(&values, query.as_deref());
+        let mut selected = match input.custom_key_header_name {
+            Some(name) => Some(custom_key_header(input.headers, name)),
+            None => get_api_key(&input).api_key,
+        };
         if let Some(resolved) = self.custom(selected.as_ref()).await? {
             return Ok(resolved);
         }
@@ -77,21 +81,11 @@ impl Builder<'_> {
         self.credential_gate(selected).await
     }
 
-    fn select(
-        &self,
-        values: &Headers,
-        query: Option<&str>,
-    ) -> Result<Option<SecretString>, StageFailure> {
-        let input = self.credential_input(values, query);
-        let selected = get_api_key(&input).api_key;
-        Ok(match input.custom_key_header_name {
-            Some(name) => Some(custom_key_header(input.headers, name)),
-            None => selected,
-        })
-    }
-
     // The MIT build has no enterprise string path, so the hook's answer must validate as a user auth object.
-    async fn custom(&self, selected: Option<&SecretString>) -> Result<Option<Resolved>, StageFailure> {
+    async fn custom(
+        &self,
+        selected: Option<&SecretString>,
+    ) -> Result<Option<Resolved>, StageFailure> {
         let Some(port) = self.state.virtual_key_auth.custom.as_ref() else {
             return Ok(None);
         };
@@ -106,7 +100,15 @@ impl Builder<'_> {
         let mut token = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
             .map_err(|error| self.failure(error.to_string()))?;
         if self.state.config.sections.virtual_key_auth.post_checks {
-            token = self.post_checked(token, selected).await?;
+            let Some(post) = self.state.virtual_key_auth.post.as_ref() else {
+                let message =
+                    "enable_post_custom_auth_checks is set but no post-check hook is installed";
+                return Err(self.failure(message.to_owned()));
+            };
+            token = post
+                .check(token, self.custom_request(selected))
+                .await
+                .map_err(|failure| self.failed(failure))?;
         }
         *request_identity(&mut token).custom = true;
         Ok(Some(Resolved {
@@ -116,22 +118,10 @@ impl Builder<'_> {
         }))
     }
 
-    async fn post_checked(
+    fn public_route(
         &self,
-        token: UserAPIKeyAuth,
-        selected: Option<&SecretString>,
-    ) -> Result<UserAPIKeyAuth, StageFailure> {
-        let Some(post) = self.state.virtual_key_auth.post.as_ref() else {
-            let message =
-                "enable_post_custom_auth_checks is set but no post-check hook is installed".to_owned();
-            return Err(self.failure(message));
-        };
-        post.check(token, self.custom_request(selected))
-            .await
-            .map_err(|failure| self.failed(failure))
-    }
-
-    fn public_route(&self, presented: Option<&SecretString>) -> Result<Option<Resolved>, StageFailure> {
+        presented: Option<&SecretString>,
+    ) -> Result<Option<Resolved>, StageFailure> {
         let metrics_required = self.state.auth_headers.settings.metrics_required;
         if requires_auth_despite_public(self.route, metrics_required) {
             return Ok(None);
@@ -140,7 +130,8 @@ impl Builder<'_> {
         if !public_routes().contains(self.route) && !is_public_route(self.route, configured) {
             return Ok(None);
         }
-        let token = self.identity(None, Some(UserRole::InternalUserViewer), None)?;
+        let token = constructed_identity(None, Some(UserRole::InternalUserViewer), None)
+            .map_err(|error| self.failure(error.to_string()))?;
         Ok(Some(Resolved {
             token,
             context: None,
@@ -155,7 +146,8 @@ impl Builder<'_> {
     ) -> Result<Resolved, StageFailure> {
         let token = match context.principal.source_key.0.clone() {
             Some(token) => token,
-            None => self.identity(None, None, None)?,
+            None => constructed_identity(None, None, None)
+                .map_err(|error| self.failure(error.to_string()))?,
         };
         Ok(Resolved {
             token,
@@ -171,15 +163,13 @@ impl Builder<'_> {
         selected: &mut Option<SecretString>,
     ) -> Result<Option<Resolved>, StageFailure> {
         let input = self.credential_input(values, query);
-        let checked = check_pass_through(
-            &input,
-            selected.clone(),
-            &HeaderContainer::Headers(values),
-        )
-        .map_err(|error| self.failure(error.to_string()))?;
+        let checked =
+            check_pass_through(&input, selected.clone(), &HeaderContainer::Headers(values))
+                .map_err(|error| self.failure(error.to_string()))?;
         match checked {
             CheckedCredential::Disabled => {
-                let token = self.identity(None, None, None)?;
+                let token = constructed_identity(None, None, None)
+                    .map_err(|error| self.failure(error.to_string()))?;
                 Ok(Some(Resolved {
                     token,
                     context: None,
@@ -198,11 +188,12 @@ impl Builder<'_> {
         selected: Option<SecretString>,
     ) -> Result<Resolved, StageFailure> {
         let Some(master) = self.master else {
-            let token = self.identity(
+            let token = constructed_identity(
                 selected.as_ref(),
                 Some(UserRole::InternalUser),
                 self.received.span.clone(),
-            )?;
+            )
+            .map_err(|error| self.failure(error.to_string()))?;
             return Ok(Resolved {
                 token,
                 context: None,
@@ -213,7 +204,8 @@ impl Builder<'_> {
             return Err(self.failure("No api key passed in.".to_owned()));
         };
         if presented.expose_secret().is_empty() {
-            let message = "Malformed API Key passed in. Ensure Key has `Bearer ` prefix.".to_owned();
+            let message =
+                "Malformed API Key passed in. Ensure Key has `Bearer ` prefix.".to_owned();
             return Err(self.failure(message));
         }
         if self.route == "/user/auth" {
@@ -246,7 +238,8 @@ impl Builder<'_> {
 
     fn user_auth(&self, presented: SecretString) -> Result<Resolved, StageFailure> {
         if self.state.config.sections.virtual_key_auth.allow_user_auth {
-            let token = self.identity(None, None, None)?;
+            let token = constructed_identity(None, None, None)
+                .map_err(|error| self.failure(error.to_string()))?;
             return Ok(Resolved {
                 token,
                 context: None,
@@ -284,15 +277,6 @@ impl Builder<'_> {
             body: &*self.body,
             api_key: key,
         }
-    }
-
-    fn identity(
-        &self,
-        key: Option<&SecretString>,
-        role: Option<UserRole>,
-        span: Option<ParentOtelSpan>,
-    ) -> Result<UserAPIKeyAuth, StageFailure> {
-        constructed_identity(key, role, span).map_err(|error| self.failure(error.to_string()))
     }
 
     fn failure(&self, message: String) -> StageFailure {

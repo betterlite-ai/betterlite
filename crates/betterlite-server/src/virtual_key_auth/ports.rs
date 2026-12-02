@@ -96,4 +96,5 @@ impl AuthScopes for SpendScopes {
 
 pub type Clock = Arc<dyn betterlite_auth::auth_errors::request_state::ReceivedClock + Send + Sync>;
 
-pub type Telemetry = Arc<dyn betterlite_auth::auth_errors::request_state::RequestTelemetry + Send + Sync>;
+pub type Telemetry =
+    Arc<dyn betterlite_auth::auth_errors::request_state::RequestTelemetry + Send + Sync>;

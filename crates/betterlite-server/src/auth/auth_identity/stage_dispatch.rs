@@ -7,8 +7,6 @@ use super::AuthBackend::MasterKey;
 use super::StageInput::{AuthIdentity, AuthKeyLookup, Authenticated};
 use super::{AuthBackend, AuthContext, StageFailure, StageInput};
 use crate::auth::auth_admission;
-use crate::auth::auth_backend_dispatch;
-use crate::auth::auth_cached_sessions;
 use crate::auth::auth_common_checks;
 use crate::auth::auth_context_sources;
 use crate::auth::auth_key_lookup;
@@ -197,8 +195,8 @@ pub(crate) fn dispatch(
         StageInput::JwtVerification(_) => jwt_verification::run_stage(input),
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
-        StageInput::AuthBackendDispatch(stage) => auth_backend_dispatch::run_stage(stage),
-        StageInput::AuthCachedSessions(stage) => auth_cached_sessions::run_stage(stage),
+        StageInput::AuthBackendDispatch(stage) => Ok(stage.context.clone()),
+        StageInput::AuthCachedSessions(stage) => Ok(stage.context.clone()),
         StageInput::MasterKey(presented) => Ok(master_key_stage(presented.as_ref(), master_key)?),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage),

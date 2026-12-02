@@ -9,7 +9,6 @@ use std::mem;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
-use secrecy::SecretString;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_validation::errors as validation_errors;
@@ -43,56 +42,38 @@ pub async fn master_database_auth(
     deps: &MasterDatabaseDependencies<'_>,
     request: MasterDatabaseRequest,
 ) -> Result<MasterOutcome, Box<AuthFailure>> {
-    resolve_with_state(deps, request)
-        .await
-        .map_err(|failure| failure.source)
+    match resolve_with_state(deps, request).await {
+        Ok(outcome) => Ok(outcome),
+        Err(failure) => Err(failure.source),
+    }
 }
 
 pub async fn resolve_with_state(
     deps: &MasterDatabaseDependencies<'_>,
     mut request: MasterDatabaseRequest,
 ) -> Result<MasterOutcome, Box<ValidationFailure>> {
-    resolve(deps, &mut request).await.map_err(|source| {
+    let outcome = match deps.master_key {
+        ConfiguredMaster::Text(master) if request.is_master_key_valid => identity::master_identity(
+            deps,
+            identity::MasterIdentityRequest {
+                master,
+                route: &request.route,
+                start_time: request.start_time,
+                parent_otel_span: request.parent_otel_span.clone(),
+                end_user_params: request.end_user_params.clone(),
+                request_data: request.request_data.clone(),
+            },
+        ),
+        ConfiguredMaster::Text(_) => Box::pin(nonmaster_outcome(deps, &mut request)).await,
+        ConfiguredMaster::NonString(kind) => Err(Box::new(errors::invalid_master_type(kind))),
+    };
+    outcome.map_err(|source| {
         Box::new(ValidationFailure {
             source,
             identity: request.resolved_token,
             request_data: request.request_data,
         })
     })
-}
-
-async fn resolve(
-    deps: &MasterDatabaseDependencies<'_>,
-    request: &mut MasterDatabaseRequest,
-) -> Result<MasterOutcome, Box<AuthFailure>> {
-    let master = match deps.master_key {
-        ConfiguredMaster::Text(key) => key,
-        ConfiguredMaster::NonString(kind) => {
-            return Err(Box::new(errors::invalid_master_type(kind)));
-        }
-    };
-    if request.is_master_key_valid {
-        return master_outcome(deps, master, request);
-    }
-    Box::pin(nonmaster_outcome(deps, request)).await
-}
-
-fn master_outcome(
-    deps: &MasterDatabaseDependencies<'_>,
-    master: &SecretString,
-    request: &MasterDatabaseRequest,
-) -> Result<MasterOutcome, Box<AuthFailure>> {
-    identity::master_identity(
-        deps,
-        identity::MasterIdentityRequest {
-            master,
-            route: &request.route,
-            start_time: request.start_time,
-            parent_otel_span: request.parent_otel_span.clone(),
-            end_user_params: request.end_user_params.clone(),
-            request_data: request.request_data.clone(),
-        },
-    )
 }
 
 async fn nonmaster_outcome(
@@ -112,13 +93,6 @@ async fn nonmaster_outcome(
         request.resolved_token = Some(fetched);
         request.presented = PresentedCredential::Text(resolved.presented);
     }
-    validate_request(deps, request).await
-}
-
-async fn validate_request(
-    deps: &MasterDatabaseDependencies<'_>,
-    request: &mut MasterDatabaseRequest,
-) -> Result<MasterOutcome, Box<AuthFailure>> {
     let checked = validate_with_state(
         deps.validation,
         ValidationRequest {
