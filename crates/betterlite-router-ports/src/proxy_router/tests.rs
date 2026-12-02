@@ -392,6 +392,10 @@ fn build_describes_itself_with_the_settings_only() {
 fn parts_debug_never_prints_an_api_key() {
     let config = load_config();
     let parts = RouterParts::from_config(&config, false);
+    assert_eq!(
+        parts.entries[0].litellm_params.get("api_key"),
+        Some(&Json::Text("sk-test".to_owned()))
+    );
     let described = format!("{parts:?}");
     assert!(described.starts_with("RouterParts {"));
     assert!(described.contains("chat"));
