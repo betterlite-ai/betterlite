@@ -30,6 +30,7 @@ use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
@@ -74,9 +75,17 @@ pub(crate) async fn provider_stream(
     inputs.anthropic = route.anthropic.cloned();
     inputs.regional = route.regional.cloned();
     inputs.self_hosted = route.self_hosted.cloned();
+    let mut chat = request.clone();
+    // atext_completion names its route, so the self-hosted params never ask it for usage in the general case
+    if matches!(route.usage, StreamUsage::Text) && matches!(&provider, Provider::SelfHosted(_)) {
+        chat.passthrough.insert(
+            String::from(TEXT_COMPLETION_ROUTE),
+            serde_json::Value::Bool(true),
+        );
+    }
     let operation = OperationRequest::Stream(Box::new(ChatOperation {
         model: inputs.model.clone(),
-        request: request.clone(),
+        request: chat,
         control,
     }));
     let mut prepared = provider
