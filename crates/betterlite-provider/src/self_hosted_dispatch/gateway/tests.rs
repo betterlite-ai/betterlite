@@ -31,8 +31,8 @@ use crate::operation::{
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Provider;
+use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
-use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared};
 use crate::vllm::completion::ENGINE_ERROR;
 
 use super::SharedCall;
