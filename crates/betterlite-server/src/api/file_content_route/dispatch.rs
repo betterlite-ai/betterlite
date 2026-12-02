@@ -29,9 +29,7 @@ use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
-use betterlite_openai::files::{
-    ClientArgs, FilesApi, FilesClient, get_openai_client, select_client,
-};
+use betterlite_openai::files::{ClientArgs, FilesApi, get_openai_client, select_client};
 use betterlite_provider::api::file_provider_selection::{
     FileProviderConfig, file_config_selection,
 };
@@ -77,26 +75,20 @@ impl FileContentDispatch for ContentDispatch {
         target: ContentTarget<'_, FileProviderConfig, ()>,
         operation: ContentOperation<'_>,
     ) -> impl Future<Output = Result<ContentReply, DispatchError>> + Send {
-        answer(self, target, operation)
-    }
-}
-
-async fn answer(
-    dispatch: &ContentDispatch,
-    target: ContentTarget<'_, FileProviderConfig, ()>,
-    operation: ContentOperation<'_>,
-) -> Result<ContentReply, DispatchError> {
-    match target {
-        ContentTarget::Compatible(content) => {
-            compatible_answer(&dispatch.openai, &content, operation).await
+        async move {
+            match target {
+                ContentTarget::Compatible(content) => {
+                    compatible_answer(&self.openai, &content, operation).await
+                }
+                ContentTarget::Azure(content) => azure_answer(self, &content, operation).await,
+                ContentTarget::Generic(content) => Err(DispatchError::Unbuilt {
+                    config: content.config.class_name(),
+                }),
+                ContentTarget::XaiBatch(_content) => Err(DispatchError::Unbuilt {
+                    config: "xai batch results",
+                }),
+            }
         }
-        ContentTarget::Azure(content) => azure_answer(dispatch, &content, operation).await,
-        ContentTarget::Generic(content) => Err(DispatchError::Unbuilt {
-            config: content.config.class_name(),
-        }),
-        ContentTarget::XaiBatch(_content) => Err(DispatchError::Unbuilt {
-            config: "xai batch results",
-        }),
     }
 }
 
@@ -105,7 +97,19 @@ async fn compatible_answer(
     content: &CompatibleContent,
     operation: ContentOperation<'_>,
 ) -> Result<ContentReply, DispatchError> {
-    let client = compatible_client(content)?;
+    let args = ClientArgs {
+        api_key: content.api_key.clone(),
+        api_base: Some(content.api_base.clone()),
+        timeout: deadline(content.mode.timeout),
+        max_retries: content
+            .max_retries
+            .and_then(|retries| u32::try_from(retries).ok()),
+        organization: content.organization.clone(),
+    };
+    let client = select_client(
+        get_openai_client(args, None, content.mode.is_async)?,
+        content.mode.is_async,
+    );
     match operation {
         ContentOperation::Buffered { request } => Ok(ContentReply::Buffered(Box::new(
             openai.file_content(&client, request).await?,
@@ -119,22 +123,6 @@ async fn compatible_answer(
                 .await?,
         ))),
     }
-}
-
-fn compatible_client(content: &CompatibleContent) -> Result<FilesClient, FilesError> {
-    let args = ClientArgs {
-        api_key: content.api_key.clone(),
-        api_base: Some(content.api_base.clone()),
-        timeout: deadline(content.mode.timeout),
-        max_retries: content
-            .max_retries
-            .and_then(|retries| u32::try_from(retries).ok()),
-        organization: content.organization.clone(),
-    };
-    select_client(
-        get_openai_client(args, None, content.mode.is_async)?,
-        content.mode.is_async,
-    )
 }
 
 // read, connect, write, pool, then the SDK default
