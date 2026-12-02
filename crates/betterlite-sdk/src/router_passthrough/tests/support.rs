@@ -27,9 +27,8 @@ use tokio::sync::Mutex;
 
 use super::super::executor::{PassthroughCall, PassthroughCallRequest, PassthroughExecutor};
 use super::super::keys::{
-    API_BASE, API_KEY, CLIENT, CONNECT_TIMEOUT_SECONDS, CONTENT, CONTENT_TYPE, COOKIES, DATA,
-    DATA_BASE64, FIELD, FILENAME, FILES, JSON, METHOD, PARAMS, REQUEST_HEADERS,
-    REQUEST_QUERY_PARAMS, TIMEOUT_SECONDS,
+    API_BASE, API_KEY, CLIENT, CONNECT_TIMEOUT_SECONDS, COOKIES, DATA, JSON, METHOD, PARAMS,
+    REQUEST_HEADERS, REQUEST_QUERY_PARAMS, TIMEOUT_SECONDS,
 };
 use super::super::{ALLM_PASSTHROUGH_ROUTE, RouterPassthroughCalls};
 use crate::call_setup::RequestMap;
@@ -60,7 +59,9 @@ use crate::silent_experiment::SilentExperiments;
 
 mod fixtures;
 
-pub(crate) use self::fixtures::{full_args, minimal_args, ports, proxy_client, success_handler};
+pub(crate) use self::fixtures::{
+    content_map, full_args, minimal_args, ports, proxy_client, success_handler,
+};
 
 const API_BASE_VALUE: &str = "https://api.example.com";
 const API_KEY_VALUE: &str = "sk-test";
@@ -147,34 +148,6 @@ pub(crate) fn minimal_map() -> RequestMap {
     ])
 }
 
-pub(crate) fn content_map() -> RequestMap {
-    let mut map = minimal_map();
-    map.insert(
-        String::from(CONTENT),
-        Json::Object(IndexMap::from([(
-            String::from(DATA_BASE64),
-            text("cmF3LWJ5dGVz"),
-        )])),
-    );
-    map.insert(
-        String::from(FILES),
-        Json::List(vec![
-            Json::Object(IndexMap::from([
-                (String::from(FIELD), text("file")),
-                (String::from(FILENAME), text("a.txt")),
-                (String::from(CONTENT_TYPE), text("text/plain")),
-                (String::from(DATA_BASE64), text("dXBsb2FkLWE=")),
-            ])),
-            Json::Object(IndexMap::from([
-                (String::from(FIELD), text("file2")),
-                (String::from(FILENAME), text("b.bin")),
-                (String::from(DATA_BASE64), text("dXBsb2FkLWI=")),
-            ])),
-        ]),
-    );
-    map
-}
-
 pub(crate) fn client_map() -> RequestMap {
     let mut map = minimal_map();
     map.insert(
@@ -239,8 +212,8 @@ pub(crate) fn upstream_failure() -> PassthroughCallError {
     }
 }
 
-pub(crate) fn bad_request_class(message: &str) -> ErrorClass {
-    ErrorClass::BadRequest(Box::new(ResponseDetails::from(ErrorContext {
+fn context(message: &str) -> ErrorContext {
+    ErrorContext {
         message: message.to_owned(),
         model: None,
         provider: None,
@@ -249,21 +222,16 @@ pub(crate) fn bad_request_class(message: &str) -> ErrorClass {
         body_type: None,
         body_param: None,
         body_code: None,
-    })))
+    }
+}
+
+pub(crate) fn bad_request_class(message: &str) -> ErrorClass {
+    ErrorClass::BadRequest(Box::new(ResponseDetails::from(context(message))))
 }
 
 pub(crate) fn rate_limited_class(message: &str) -> ErrorClass {
     ErrorClass::RateLimit(Box::new(RateLimitDetails {
-        context: ErrorContext {
-            message: message.to_owned(),
-            model: None,
-            provider: None,
-            max_retries: None,
-            num_retries: None,
-            body_type: None,
-            body_param: None,
-            body_code: None,
-        },
+        context: context(message),
         category: RateLimitCategory::VendorRateLimit,
         dimension: None,
         headers: BTreeMap::new(),
@@ -344,13 +312,7 @@ impl PassthroughCall for RecordingCall {
 }
 
 pub(crate) fn recording_executor(call: Arc<RecordingCall>) -> PassthroughExecutor {
-    PassthroughExecutor {
-        call,
-        http: proxy_client(),
-        environment: BTreeMap::new(),
-        ports: ports(),
-        success: None,
-    }
+    executor_with(call, None)
 }
 
 pub(crate) fn executor_with(
@@ -783,7 +745,7 @@ impl RefusalChecks for Unused {
         _response: &Json,
         _request: &RequestMap,
     ) -> bool {
-        unimplemented!("the passthrough route never checks a refusal")
+        false
     }
 }
 

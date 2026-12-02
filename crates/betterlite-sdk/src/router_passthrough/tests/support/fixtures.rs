@@ -38,7 +38,9 @@ use secrecy::SecretString;
 use serde_json::Number;
 use url::Url;
 
-use super::{API_BASE_VALUE, API_KEY_VALUE, MODEL_VALUE, json_text, pair};
+use super::{API_BASE_VALUE, API_KEY_VALUE, MODEL_VALUE, json_text, minimal_map, pair, text};
+use crate::call_setup::RequestMap;
+use crate::router_passthrough::keys::{CONTENT, CONTENT_TYPE, DATA_BASE64, FIELD, FILENAME, FILES};
 
 // The outbound client the executor is built with; no request leaves it in these tests
 pub(crate) fn proxy_client() -> ProxiedClient {
@@ -181,6 +183,35 @@ pub(crate) fn minimal_args() -> PassthroughCallArgs {
         client: None,
         extra: Object::new(),
     }
+}
+
+// A map carrying the base64 content and the two uploads
+pub(crate) fn content_map() -> RequestMap {
+    let mut map = minimal_map();
+    map.insert(
+        String::from(CONTENT),
+        Json::Object(IndexMap::from([(
+            String::from(DATA_BASE64),
+            text("cmF3LWJ5dGVz"),
+        )])),
+    );
+    map.insert(
+        String::from(FILES),
+        Json::List(vec![
+            Json::Object(IndexMap::from([
+                (String::from(FIELD), text("file")),
+                (String::from(FILENAME), text("a.txt")),
+                (String::from(CONTENT_TYPE), text("text/plain")),
+                (String::from(DATA_BASE64), text("dXBsb2FkLWE=")),
+            ])),
+            Json::Object(IndexMap::from([
+                (String::from(FIELD), text("file2")),
+                (String::from(FILENAME), text("b.bin")),
+                (String::from(DATA_BASE64), text("dXBsb2FkLWI=")),
+            ])),
+        ]),
+    );
+    map
 }
 
 fn upload() -> PassthroughUpload {
