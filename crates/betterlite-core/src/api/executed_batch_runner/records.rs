@@ -35,26 +35,21 @@ impl From<TransitionStatus> for StoredStatus {
     }
 }
 
-const ENDPOINT_NAMES: [(StoredEndpoint, &str); 11] = [
-    (StoredEndpoint::ChatCompletions, "/v1/chat/completions"),
-    (StoredEndpoint::Embeddings, "/v1/embeddings"),
-    (StoredEndpoint::Completions, "/v1/completions"),
-    (StoredEndpoint::Responses, "/v1/responses"),
-    (StoredEndpoint::Ocr, "/v1/ocr"),
-    (StoredEndpoint::ImageGenerations, "/v1/images/generations"),
-    (StoredEndpoint::ImageEdits, "/v1/images/edits"),
-    (StoredEndpoint::VideoGenerations, "/v1/videos/generations"),
-    (StoredEndpoint::Videos, "/v1/videos"),
-    (StoredEndpoint::VideoEdits, "/v1/videos/edits"),
-    (StoredEndpoint::VideoExtensions, "/v1/videos/extensions"),
-];
-
-// BatchEndpoint accepts eleven routes, so every endpoint the caller sent has a name in the table
 #[must_use]
-pub(super) fn endpoint_name(endpoint: StoredEndpoint) -> Option<&'static str> {
-    ENDPOINT_NAMES
-        .iter()
-        .find_map(|(known, name)| (*known == endpoint).then_some(*name))
+pub(super) const fn endpoint_name(endpoint: StoredEndpoint) -> &'static str {
+    match endpoint {
+        StoredEndpoint::ChatCompletions => "/v1/chat/completions",
+        StoredEndpoint::Embeddings => "/v1/embeddings",
+        StoredEndpoint::Completions => "/v1/completions",
+        StoredEndpoint::Responses => "/v1/responses",
+        StoredEndpoint::Ocr => "/v1/ocr",
+        StoredEndpoint::ImageGenerations => "/v1/images/generations",
+        StoredEndpoint::ImageEdits => "/v1/images/edits",
+        StoredEndpoint::VideoGenerations => "/v1/videos/generations",
+        StoredEndpoint::Videos => "/v1/videos",
+        StoredEndpoint::VideoEdits => "/v1/videos/edits",
+        StoredEndpoint::VideoExtensions => "/v1/videos/extensions",
+    }
 }
 
 // _advance writes "{status}_at" for the resolved status, so a cancelling batch that completes lands in cancelled_at

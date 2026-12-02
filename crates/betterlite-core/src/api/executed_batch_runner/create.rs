@@ -3,33 +3,26 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::{
     BatchObject, BatchObjectKind, BatchStatus as StoredStatus, RequestCounts,
 };
-use chrono::TimeDelta;
 use serde_json::Map;
 
-use crate::api::api_boundaries::ApiLimits;
 use crate::api::executed_batch_input::parse::{
     BatchEndpoint, BodyRejection, ParsedBatchInput, parse_batch_input, validate_endpoint,
 };
 use crate::api::executed_batch_input::row::batch_error;
-use crate::api::executed_batch_input::transition::STALE_AFTER_SECONDS;
 use crate::api::file_routing_ids::EXECUTED_BATCH_ID_PREFIX;
-use crate::api::request_principal_metadata::PrincipalFacts;
 
 use super::error::RunnerError;
 use super::ports::{
-    BatchCreated, BatchMetrics, BatchRouter, BatchStore, DownloadError, InputFileStorage,
-    ManagedBatchFiles, ManagedBatchObject, ResultFileUploader, RunnerClock, WallTime,
+    BatchCreated, BatchRouter, BatchStore, DownloadError, InputFileStorage, ManagedBatchFiles,
+    ManagedBatchObject, ResultFileUploader, WallTime,
 };
-use super::records::{endpoint_name, failure_errors, status_name};
-use super::{
-    BatchRun, CreateExecutedBatch, CreatedBatch, ExecutedBatchRunnerSettings,
-    FailAbandonedExecutedBatch, RUNNER_LOST_MESSAGE, UPLOAD_GUIDANCE,
-};
+use super::records::endpoint_name;
+use super::{BatchRun, CreateExecutedBatch, CreatedBatch, UPLOAD_GUIDANCE};
 
 const COMPLETION_WINDOW: &str = "24h";
 
-impl<'deps, Store, Files, Storage, Uploader>
-    super::runner::ExecutedBatchRunner<'deps, Store, Files, Storage, Uploader>
+impl<Store, Files, Storage, Uploader>
+    super::runner::ExecutedBatchRunner<'_, Store, Files, Storage, Uploader>
 where
     Store: BatchStore,
     Files: ManagedBatchFiles,
@@ -40,7 +33,7 @@ where
         &self,
         input: &CreateExecutedBatch,
     ) -> Result<CreatedBatch, RunnerError<Store, Files, Storage, Uploader>> {
-        let endpoint = validate_endpoint(input.request.endpoint.and_then(endpoint_name))?;
+        let endpoint = validate_endpoint(input.request.endpoint.map(endpoint_name))?;
         let content = self.download_input(&input.input_file_id).await?;
         let rejection = ModelRejection {
             router: self.deps.router,
@@ -50,7 +43,9 @@ where
             ParsedBatchInput::Lines(lines) => lines,
             ParsedBatchInput::Invalid(invalid) => {
                 let message = format!("Invalid batch input file: {}", invalid.describe());
-                return Err(RunnerError::Proxy(Box::new(batch_error(400, &message))));
+                return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                    Box::new(batch_error(400, &message)),
+                ));
             }
         };
         let llm_batch_id = format!("{EXECUTED_BATCH_ID_PREFIX}{}", self.deps.ids.next_hex());
@@ -88,7 +83,7 @@ where
                 batch_processed: true,
             })
             .await
-            .map_err(RunnerError::Files)?;
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Files)?;
         self.deps.metrics.record_batch_created(BatchCreated {
             model: &input.model,
             provider: &input.provider,
@@ -120,25 +115,37 @@ where
             .files
             .get_unified_file_id(unified_input_file_id)
             .await
-            .map_err(RunnerError::Files)?;
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Files)?;
         let missing = format!(
             "LiteLLM does not hold the content of input file {unified_input_file_id}: {UPLOAD_GUIDANCE}"
         );
         let Some(stored) = stored else {
-            return Err(RunnerError::Proxy(Box::new(batch_error(400, &missing))));
+            return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                Box::new(batch_error(400, &missing)),
+            ));
         };
         let Some(backend) = stored.storage_backend else {
-            return Err(RunnerError::Proxy(Box::new(batch_error(400, &missing))));
+            return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                Box::new(batch_error(400, &missing)),
+            ));
         };
         let Some(url) = stored.storage_url else {
-            return Err(RunnerError::Proxy(Box::new(batch_error(400, &missing))));
+            return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                Box::new(batch_error(400, &missing)),
+            ));
         };
         match self.deps.storage.download(&backend, &url).await {
             Ok(content) => Ok(content),
             Err(DownloadError::Refused { message }) => {
-                Err(RunnerError::Proxy(Box::new(batch_error(400, &message))))
+                Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                    Box::new(batch_error(400, &message)),
+                ))
             }
-            Err(DownloadError::Storage(source)) => Err(RunnerError::Download(source)),
+            Err(DownloadError::Storage(source)) => {
+                Err(RunnerError::<Store, Files, Storage, Uploader>::Download(
+                    source,
+                ))
+            }
         }
     }
 }

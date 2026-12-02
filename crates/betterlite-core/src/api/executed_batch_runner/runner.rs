@@ -2,11 +2,6 @@ use betterlite_db::auxiliary_repository::batch::BatchUnchanged;
 use betterlite_openai::batches::records::{BatchObject, BatchStatus as StoredStatus};
 use chrono::TimeDelta;
 
-use crate::api::api_boundaries::ApiLimits;
-use crate::api::executed_batch_input::row::batch_error;
-use crate::api::executed_batch_input::transition::{STALE_AFTER_SECONDS, TERMINAL_STATUSES};
-use crate::api::request_principal_metadata::PrincipalFacts;
-
 use super::error::RunnerError;
 use super::ports::{
     BatchMetrics, BatchRouter, BatchStore, IdSource, InputFileStorage, ManagedBatchFiles,
@@ -17,6 +12,9 @@ use super::{
     CancelExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
     ExecutedBatchRunnerSettings, FailAbandonedExecutedBatch, RUNNER_LOST_MESSAGE,
 };
+use crate::api::api_boundaries::ApiLimits;
+use crate::api::executed_batch_input::row::batch_error;
+use crate::api::executed_batch_input::transition::{STALE_AFTER_SECONDS, TERMINAL_STATUSES};
 
 // the transports, clock and metrics one runner is built with
 pub struct RunnerDependencies<'deps, Store, Files, Storage, Uploader> {
@@ -57,7 +55,7 @@ where
         }
     }
 
-    // create starts the run and hands it to the caller, which owns the task that awaits it
+    // create returns the run so the caller can own its background task
     pub async fn execute(
         &self,
         input: &ExecutedBatchRunnerInput,
@@ -65,7 +63,6 @@ where
         match input {
             ExecutedBatchRunnerInput::Create(create) => {
                 let created = self.create(create).await?;
-                self.run(&created.run).await;
                 Ok(ExecutedBatchRunnerResult::Created(created))
             }
             ExecutedBatchRunnerInput::Cancel(cancel) => Ok(ExecutedBatchRunnerResult::Cancelled(
@@ -88,15 +85,19 @@ where
                 .store
                 .load_batch(batch_id)
                 .await
-                .map_err(RunnerError::Store)?
+                .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
             else {
                 let message = format!("Batch {batch_id} not found");
-                return Err(RunnerError::Proxy(Box::new(batch_error(404, &message))));
+                return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                    Box::new(batch_error(404, &message)),
+                ));
             };
             let current_status = status_name(current.status);
             if TERMINAL_STATUSES.contains(&current_status) {
                 let message = format!("Cannot cancel a batch with status '{current_status}'");
-                return Err(RunnerError::Proxy(Box::new(batch_error(400, &message))));
+                return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                    Box::new(batch_error(400, &message)),
+                ));
             }
             if current.status == StoredStatus::Cancelling {
                 return Ok(current);
@@ -115,7 +116,7 @@ where
                 .store
                 .compare_and_set(&cancelling, &unchanged, updated_by)
                 .await
-                .map_err(RunnerError::Store)?
+                .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
             {
                 return Ok(cancelling);
             }
@@ -146,7 +147,7 @@ where
             .store
             .compare_and_set(&failed, &unchanged, updated_by)
             .await
-            .map_err(RunnerError::Store)?
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
         {
             return Ok(failed);
         }
@@ -155,7 +156,7 @@ where
             .store
             .load_batch(&batch.id)
             .await
-            .map_err(RunnerError::Store)?
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
             .unwrap_or_else(|| batch.clone()))
     }
 }

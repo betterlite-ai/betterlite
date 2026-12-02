@@ -1,34 +1,19 @@
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::time::Duration;
-
-use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::batch::BatchUnchanged;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::{BatchStatus as StoredStatus, RequestCounts};
-use futures_util::stream::{FuturesUnordered, StreamExt as _};
 
-use crate::api::executed_batch_input::BatchInputLine;
-use crate::api::executed_batch_input::row::{
-    ExpiredRow, ResultRow, RowFailure, RowOutcome, response_body, row_error,
-};
+use crate::api::executed_batch_input::row::ResultRow;
 use crate::api::executed_batch_input::transition::{
-    BatchStatus as TransitionStatus, BatchStatusLoader, StopWatch, TERMINAL_STATUSES,
-    resolve_transition,
+    BatchStatus as TransitionStatus, TERMINAL_STATUSES, resolve_transition,
 };
 
+use super::BatchRun;
 use super::error::RunnerError;
-use super::ports::{
-    BatchRouter, BatchStore, InputFileStorage, ManagedBatchFiles, ResultFileUploader, RouterMethod,
-};
+use super::ports::{BatchStore, InputFileStorage, ManagedBatchFiles, ResultFileUploader};
 use super::records::{BatchUpdate, apply_update, failure_errors, set_status_at, status_name};
-use super::rows::{ResultKind, row_metadata};
+use super::rows::ResultKind;
 use super::runner::ExecutedBatchRunner;
-use super::{BatchRun, CANCEL_POLL_SECONDS};
 
-impl<'deps, Store, Files, Storage, Uploader>
-    ExecutedBatchRunner<'deps, Store, Files, Storage, Uploader>
+impl<Store, Files, Storage, Uploader> ExecutedBatchRunner<'_, Store, Files, Storage, Uploader>
 where
     Store: BatchStore,
     Files: ManagedBatchFiles,
@@ -82,7 +67,7 @@ where
             .store
             .touch(&run.unified_batch_id, run.principal.user_id.as_deref())
             .await
-            .map_err(RunnerError::Store)
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)
     }
 
     // _execute: in_progress, the rows, finalizing, the two result files, then the final status
@@ -149,11 +134,13 @@ where
                 .store
                 .load_batch(&run.unified_batch_id)
                 .await
-                .map_err(RunnerError::Store)?
+                .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
             else {
-                return Err(RunnerError::MissingBatch {
-                    batch_id: run.unified_batch_id.clone(),
-                });
+                return Err(
+                    RunnerError::<Store, Files, Storage, Uploader>::MissingBatch {
+                        batch_id: run.unified_batch_id.clone(),
+                    },
+                );
             };
             let current_status = status_name(current.status);
             if TERMINAL_STATUSES.contains(&current_status) {
@@ -179,7 +166,7 @@ where
                 .store
                 .compare_and_set(&updated, &unchanged, updated_by)
                 .await
-                .map_err(RunnerError::Store)?
+                .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
             {
                 return Ok(Some(updated.status));
             }

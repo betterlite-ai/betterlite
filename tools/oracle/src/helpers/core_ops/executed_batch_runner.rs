@@ -125,9 +125,12 @@ async fn run_call(input: &Input) -> HelperResult {
     };
     let runner = ExecutedBatchRunner::new(deps, ApiLimits::default(), settings);
     let result = match runner.execute(&input.operation).await {
-        Ok(ExecutedBatchRunnerResult::Created(created)) => ResultValue::Created {
-            batch: created.batch,
-        },
+        Ok(ExecutedBatchRunnerResult::Created(created)) => {
+            runner.run(&created.run).await;
+            ResultValue::Created {
+                batch: created.batch,
+            }
+        }
         Ok(ExecutedBatchRunnerResult::Cancelled(batch)) => ResultValue::Cancelled { batch },
         Ok(ExecutedBatchRunnerResult::Failed(batch)) => ResultValue::Failed { batch },
         Err(ExecutedBatchRunnerError::Proxy(exception)) => ResultValue::Raised {

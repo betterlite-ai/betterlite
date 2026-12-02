@@ -47,7 +47,8 @@ async fn executed_batch_success() {
     let harness = Harness::new();
     let input =
         ExecutedBatchRunnerInput::Create(create_input("gpt-4o", Some(vec!["tag-a".to_owned()])));
-    let result = harness.runner().execute(&input).await.unwrap();
+    let runner = harness.runner();
+    let result = runner.execute(&input).await.unwrap();
     let ExecutedBatchRunnerResult::Created(created) = result else {
         panic!("create answers with the created batch");
     };
@@ -73,6 +74,8 @@ async fn executed_batch_success() {
     );
     assert_eq!(created.run.llm_batch_id, "litellm_batch_abc123");
     assert_eq!(created.run.deadline, 87_400.0);
+    assert!(harness.router.calls().is_empty());
+    runner.run(&created.run).await;
 
     let stored = harness.files.stored();
     assert_eq!(stored.len(), 1);
@@ -181,7 +184,7 @@ async fn partial_row_failure() {
         }),
     ]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
 
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Completed);
@@ -232,7 +235,7 @@ async fn batch_cancel_race() {
         .store
         .script_statuses(&["in_progress", "cancelling"]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
 
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Cancelled);
@@ -274,7 +277,7 @@ async fn concurrency_is_bounded() {
     ]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
 
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
 
     assert_eq!(harness.router.max_active(), 1);
 }
@@ -288,7 +291,7 @@ async fn stale_runner_failed() {
         batch: stale,
         principal: PrincipalFacts::default(),
     });
-    let result = harness.runner().execute(&input).await.unwrap();
+    let result = harness.execute(&input).await.unwrap();
     let ExecutedBatchRunnerResult::Failed(failed) = result else {
         panic!("an abandoned batch answers with the failed row");
     };
@@ -389,41 +392,35 @@ fn status_names_and_endpoint_paths_cover_stored_values() {
     assert_eq!(status_name(BatchStatus::Cancelled), "cancelled");
     assert_eq!(
         endpoint_name(StoredEndpoint::ChatCompletions),
-        Some("/v1/chat/completions")
+        "/v1/chat/completions"
     );
-    assert_eq!(
-        endpoint_name(StoredEndpoint::Embeddings),
-        Some("/v1/embeddings")
-    );
+    assert_eq!(endpoint_name(StoredEndpoint::Embeddings), "/v1/embeddings");
     assert_eq!(
         endpoint_name(StoredEndpoint::Completions),
-        Some("/v1/completions")
+        "/v1/completions"
     );
-    assert_eq!(
-        endpoint_name(StoredEndpoint::Responses),
-        Some("/v1/responses")
-    );
-    assert_eq!(endpoint_name(StoredEndpoint::Ocr), Some("/v1/ocr"));
+    assert_eq!(endpoint_name(StoredEndpoint::Responses), "/v1/responses");
+    assert_eq!(endpoint_name(StoredEndpoint::Ocr), "/v1/ocr");
     assert_eq!(
         endpoint_name(StoredEndpoint::ImageGenerations),
-        Some("/v1/images/generations")
+        "/v1/images/generations"
     );
     assert_eq!(
         endpoint_name(StoredEndpoint::ImageEdits),
-        Some("/v1/images/edits")
+        "/v1/images/edits"
     );
     assert_eq!(
         endpoint_name(StoredEndpoint::VideoGenerations),
-        Some("/v1/videos/generations")
+        "/v1/videos/generations"
     );
-    assert_eq!(endpoint_name(StoredEndpoint::Videos), Some("/v1/videos"));
+    assert_eq!(endpoint_name(StoredEndpoint::Videos), "/v1/videos");
     assert_eq!(
         endpoint_name(StoredEndpoint::VideoEdits),
-        Some("/v1/videos/edits")
+        "/v1/videos/edits"
     );
     assert_eq!(
         endpoint_name(StoredEndpoint::VideoExtensions),
-        Some("/v1/videos/extensions")
+        "/v1/videos/extensions"
     );
 }
 
@@ -511,7 +508,7 @@ async fn stale_runner_falls_back_to_the_loaded_row() {
         batch: stale,
         principal: PrincipalFacts::default(),
     });
-    let result = harness.runner().execute(&input).await.unwrap();
+    let result = harness.execute(&input).await.unwrap();
     let ExecutedBatchRunnerResult::Failed(failed) = result else {
         panic!("a lost take-over answers with the loaded row");
     };
@@ -530,7 +527,7 @@ async fn completion_window_expired() {
     harness.uploader = ScriptedUploader::new(vec![Ok("file-error".to_owned())]);
     harness.router.set_answers(Vec::new());
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
 
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Expired);
@@ -575,7 +572,7 @@ async fn result_files_published() {
         }),
     ]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
 
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Expired);
@@ -649,7 +646,7 @@ async fn cancel_refuses_a_missing_batch() {
         batch_id: "litellm_batch_unified".to_owned(),
         principal: PrincipalFacts::default(),
     });
-    let error = harness.runner().execute(&input).await.unwrap_err();
+    let error = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("a missing batch is a ProxyException");
     };
@@ -668,7 +665,7 @@ async fn cancel_refuses_a_terminal_batch() {
         batch_id: "litellm_batch_unified".to_owned(),
         principal: PrincipalFacts::default(),
     });
-    let error = harness.runner().execute(&input).await.unwrap_err();
+    let error = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("a terminal batch is a ProxyException");
     };
@@ -687,7 +684,7 @@ async fn cancel_returns_an_already_cancelling_batch() {
         batch_id: "litellm_batch_unified".to_owned(),
         principal: PrincipalFacts::default(),
     });
-    let result = harness.runner().execute(&input).await.unwrap();
+    let result = harness.execute(&input).await.unwrap();
     let ExecutedBatchRunnerResult::Cancelled(batch) = result else {
         panic!("cancel answers with the row");
     };
@@ -708,7 +705,7 @@ async fn cancel_retries_after_a_lost_cas() {
         batch_id: "litellm_batch_unified".to_owned(),
         principal,
     });
-    let result = harness.runner().execute(&input).await.unwrap();
+    let result = harness.execute(&input).await.unwrap();
     let ExecutedBatchRunnerResult::Cancelled(batch) = result else {
         panic!("cancel answers with the row");
     };
@@ -730,7 +727,7 @@ async fn advance_retries_after_a_lost_race() {
     let harness = Harness::new();
     harness.store.script_cas(&[false, true]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     assert_eq!(harness.store.loads(), 4);
     let calls = harness.store.cas_calls();
     assert_eq!(calls.len(), 4);
@@ -751,7 +748,7 @@ async fn a_completed_batch_is_not_advanced() {
     harness.clock = ScriptedClock::new(vec![1000.0], vec![0.0, 2.0]);
     harness.store.script_statuses(&["in_progress", "completed"]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Completed);
     assert_eq!(final_batch.completed_at, None);
@@ -772,7 +769,7 @@ async fn missing_input_file_is_a_400() {
     let harness = Harness::new();
     harness.files.set_file(None);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    let error = harness.runner().execute(&input).await.unwrap_err();
+    let error = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("a file LiteLLM does not hold is a ProxyException");
     };
@@ -789,7 +786,7 @@ async fn input_storage_refusal_is_a_400() {
     let mut harness = Harness::new();
     harness.storage = ScriptedStorage::new(StorageAnswer::Refused("unknown backend".to_owned()));
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    let error = harness.runner().execute(&input).await.unwrap_err();
+    let error = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("a refused download is a ProxyException");
     };
@@ -802,7 +799,7 @@ async fn input_storage_failure_is_a_storage_error() {
     let mut harness = Harness::new();
     harness.storage = ScriptedStorage::new(StorageAnswer::Failed("backend broke".to_owned()));
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    let error = harness.runner().execute(&input).await.unwrap_err();
+    let error = harness.execute(&input).await.unwrap_err();
     let RunnerError::Download(source) = error else {
         panic!("a failed download is a storage error");
     };
@@ -817,7 +814,7 @@ async fn a_row_past_its_deadline_expires_while_it_runs() {
     harness.uploader = ScriptedUploader::new(vec![Ok("file-error".to_owned())]);
     harness.router.set_answers(vec![RouterAnswer::Hang]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Expired);
     assert_eq!(final_batch.expired_at, Some(1000));
@@ -844,7 +841,7 @@ async fn input_parse_rejection_is_a_400() {
     let mut harness = Harness::new();
     harness.router.reject = Some("model_list is not allowed".to_owned());
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    let error = harness.runner().execute(&input).await.unwrap_err();
+    let error = harness.execute(&input).await.unwrap_err();
     let RunnerError::Proxy(exception) = error else {
         panic!("an invalid input file is a ProxyException");
     };
@@ -861,7 +858,7 @@ async fn missing_router_method_is_a_row_error() {
     let mut harness = Harness::new();
     harness.router = ScriptedRouter::new(Vec::new(), Vec::new(), Vec::new());
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     let uploads = harness.uploader.uploads();
     assert_eq!(uploads.len(), 1);
     let lines = uploaded_lines(&uploads[0]);
@@ -888,7 +885,7 @@ async fn a_non_object_answer_is_a_row_error() {
         RouterAnswer::Body("\"text\"".to_owned()),
     ]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     let uploads = harness.uploader.uploads();
     let lines = uploaded_lines(&uploads[0]);
     let response = lines[0].response.as_ref().unwrap();
@@ -912,7 +909,7 @@ async fn create_uses_the_first_router_model_id() {
         vec![body_answer("chatcmpl-1"), body_answer("chatcmpl-2")],
     );
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     assert_eq!(harness.files.stored()[0].model_object_id, "deployment-1");
 }
 
@@ -925,7 +922,7 @@ async fn create_without_model_ids_uses_the_model_name() {
         vec![body_answer("chatcmpl-1"), body_answer("chatcmpl-2")],
     );
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     assert_eq!(harness.files.stored()[0].model_object_id, "gpt-4o");
 }
 
@@ -934,7 +931,7 @@ async fn upload_failure_fails_the_batch() {
     let mut harness = Harness::new();
     harness.uploader = ScriptedUploader::new(vec![Err("disk full".to_owned())]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Failed);
     let errors = final_batch.errors.unwrap();
@@ -948,7 +945,7 @@ async fn status_load_failure_fails_the_batch() {
     let harness = Harness::new();
     harness.store.script_status_error("store down");
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     let final_batch = harness.store.batch().unwrap();
     assert_eq!(final_batch.status, BatchStatus::Failed);
     let errors = final_batch.errors.unwrap();
@@ -971,7 +968,7 @@ async fn heartbeat_touches_while_rows_run() {
         },
     ]);
     let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
-    harness.runner().execute(&input).await.unwrap();
+    harness.execute(&input).await.unwrap();
     assert!(!harness.store.touches().is_empty());
     assert_eq!(
         harness.store.batch().unwrap().status,

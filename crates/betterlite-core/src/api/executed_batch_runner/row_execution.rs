@@ -3,40 +3,33 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_db::auxiliary_repository::batch::BatchUnchanged;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::batches::records::{BatchStatus as StoredStatus, RequestCounts};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 
 use crate::api::executed_batch_input::BatchInputLine;
 use crate::api::executed_batch_input::row::{
     ExpiredRow, ResultRow, RowFailure, RowOutcome, response_body, row_error,
 };
-use crate::api::executed_batch_input::transition::{
-    BatchStatus as TransitionStatus, BatchStatusLoader, StopWatch, TERMINAL_STATUSES,
-    resolve_transition,
-};
+use crate::api::executed_batch_input::transition::{BatchStatusLoader, StopWatch};
 
 use super::error::RunnerError;
 use super::ports::{
     BatchRouter, BatchStore, InputFileStorage, ManagedBatchFiles, ResultFileUploader, RouterMethod,
 };
-use super::records::{BatchUpdate, apply_update, failure_errors, set_status_at, status_name};
-use super::rows::{ResultKind, row_metadata};
+use super::rows::row_metadata;
 use super::runner::ExecutedBatchRunner;
 use super::{BatchRun, CANCEL_POLL_SECONDS};
 
-impl<'deps, Store, Files, Storage, Uploader>
-    ExecutedBatchRunner<'deps, Store, Files, Storage, Uploader>
+impl<Store, Files, Storage, Uploader> ExecutedBatchRunner<'_, Store, Files, Storage, Uploader>
 where
     Store: BatchStore,
     Files: ManagedBatchFiles,
     Storage: InputFileStorage,
     Uploader: ResultFileUploader,
 {
-    // _run_row and the gather: one stop-watch check per line at slot acquisition, then a bounded wait
-    async fn run_rows(
+    // _run_row: check status before each slot, bound in-flight rows, and restore input order
+    pub(super) async fn run_rows(
         &self,
         run: &BatchRun,
     ) -> Result<Vec<Option<ResultRow>>, RunnerError<Store, Files, Storage, Uploader>> {
@@ -49,40 +42,36 @@ where
         let mut lines = run.lines.iter().enumerate();
         let mut in_flight = FuturesUnordered::new();
         let mut finished: BTreeMap<usize, Option<ResultRow>> = BTreeMap::new();
-        loop {
-            while in_flight.len() < self.settings.concurrency {
-                let Some((index, line)) = lines.next() else {
-                    break;
-                };
-                let stopped = watch
-                    .stopped(self.deps.clock.monotonic_seconds(), &loader)
-                    .await;
-                let failure = loader
-                    .failure
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .take();
-                if let Some(error) = failure {
-                    return Err(RunnerError::Store(error));
-                }
-                if stopped {
-                    finished.insert(index, None);
-                    continue;
-                }
-                let remaining = self
-                    .deps
-                    .clock
-                    .wall_time()
-                    .seconds
-                    .mul_add(-1.0_f64, run.deadline);
-                in_flight.push(self.run_row(run, line, remaining));
+        while let Some((index, line)) = lines.next() {
+            let stopped = watch
+                .stopped(self.deps.clock.monotonic_seconds(), &loader)
+                .await;
+            let failure = loader
+                .failure
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(error) = failure {
+                return Err(RunnerError::<Store, Files, Storage, Uploader>::Store(error));
             }
-            if in_flight.is_empty() {
-                break;
+            if stopped {
+                finished.insert(index, None);
+                continue;
             }
-            let Some((index, outcome)) = in_flight.next().await else {
-                break;
-            };
+            let remaining = self
+                .deps
+                .clock
+                .wall_time()
+                .seconds
+                .mul_add(-1.0_f64, run.deadline);
+            in_flight.push(async move { (index, self.run_row(run, line, remaining).await) });
+            if in_flight.len() >= self.settings.concurrency
+                && let Some((completed_index, outcome)) = in_flight.next().await
+            {
+                finished.insert(completed_index, outcome?);
+            }
+        }
+        while let Some((index, outcome)) = in_flight.next().await {
             finished.insert(index, outcome?);
         }
         Ok(finished.into_values().collect())
@@ -118,10 +107,23 @@ where
             Ok(body) => (200, body, true),
             Err(failure) => {
                 let error = row_error(&failure);
-                let encoded = serde_json::to_vec(&error.body)
-                    .map_err(|source| RunnerError::Encode { source })?;
-                let body: JsonObject = serde_json::from_slice(&encoded)
-                    .map_err(|source| RunnerError::Encode { source })?;
+                let encoded = serde_json::to_vec(&error.body).map_err(|source| RunnerError::<
+                    Store,
+                    Files,
+                    Storage,
+                    Uploader,
+                >::Encode {
+                    source,
+                })?;
+                let body: JsonObject =
+                    serde_json::from_slice(&encoded).map_err(|source| RunnerError::<
+                        Store,
+                        Files,
+                        Storage,
+                        Uploader,
+                    >::Encode {
+                        source,
+                    })?;
                 (error.status_code, body, false)
             }
         };
@@ -187,7 +189,7 @@ where
 }
 
 #[async_trait]
-impl<'scan, Store> BatchStatusLoader for StatusWatch<'scan, Store>
+impl<Store> BatchStatusLoader for StatusWatch<'_, Store>
 where
     Store: BatchStore,
 {

@@ -24,13 +24,17 @@ use serde::Deserialize;
 
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::executed_batch_input::row::RowFailure;
+use crate::api::executed_batch_runner::error::RunnerError;
 use crate::api::executed_batch_runner::ports::{
     BatchCreated, BatchMetrics, BatchRouter, BatchStore, DownloadError, IdSource, InputFileStorage,
     ManagedBatchFiles, ManagedBatchObject, ResultFileUploader, ResultUpload, RouterMethod,
     RunnerClock, WallTime,
 };
 use crate::api::executed_batch_runner::runner::{ExecutedBatchRunner, RunnerDependencies};
-use crate::api::executed_batch_runner::{CreateExecutedBatch, ExecutedBatchRunnerSettings};
+use crate::api::executed_batch_runner::{
+    CreateExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
+    ExecutedBatchRunnerSettings,
+};
 use crate::api::request_principal_metadata::PrincipalFacts;
 
 pub(crate) fn settings(
@@ -306,9 +310,9 @@ impl BatchStore for MemoryStore {
 }
 
 pub(crate) struct ScriptedFiles {
-    table: Arc<Mutex<TableState>>,
-    pub unified_batch_id: String,
-    file: Mutex<Option<ManagedFileTable>>,
+    pub(crate) table: Arc<Mutex<TableState>>,
+    pub(crate) unified_batch_id: String,
+    pub(crate) file: Mutex<Option<ManagedFileTable>>,
 }
 
 impl ScriptedFiles {
@@ -482,13 +486,13 @@ pub(crate) struct RouterCall {
 }
 
 pub(crate) struct ScriptedRouter {
-    model_ids: Vec<String>,
-    supported: Vec<RouterMethod>,
-    pub reject: Option<String>,
-    answers: Mutex<VecDeque<RouterAnswer>>,
-    calls: Mutex<Vec<RouterCall>>,
-    active: AtomicUsize,
-    max_active: AtomicUsize,
+    pub(crate) model_ids: Vec<String>,
+    pub(crate) supported: Vec<RouterMethod>,
+    pub(crate) reject: Option<String>,
+    pub(crate) answers: Mutex<VecDeque<RouterAnswer>>,
+    pub(crate) calls: Mutex<Vec<RouterCall>>,
+    pub(crate) active: AtomicUsize,
+    pub(crate) max_active: AtomicUsize,
 }
 
 impl ScriptedRouter {
@@ -738,6 +742,21 @@ impl Harness {
             self.limits,
             self.settings,
         )
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        input: &ExecutedBatchRunnerInput,
+    ) -> Result<
+        ExecutedBatchRunnerResult,
+        RunnerError<MemoryStore, ScriptedFiles, ScriptedStorage, ScriptedUploader>,
+    > {
+        let runner = self.runner();
+        let result = runner.execute(input).await;
+        if let Ok(ExecutedBatchRunnerResult::Created(created)) = &result {
+            runner.run(&created.run).await;
+        }
+        result
     }
 }
 

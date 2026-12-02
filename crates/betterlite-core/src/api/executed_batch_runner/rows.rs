@@ -77,8 +77,7 @@ pub(super) fn budget_number(amount: Option<Decimal>) -> Result<Json, serde_json:
     )?))
 }
 
-impl<'deps, Store, Files, Storage, Uploader>
-    ExecutedBatchRunner<'deps, Store, Files, Storage, Uploader>
+impl<Store, Files, Storage, Uploader> ExecutedBatchRunner<'_, Store, Files, Storage, Uploader>
 where
     Store: BatchStore,
     Files: ManagedBatchFiles,
@@ -98,8 +97,14 @@ where
         let mut content = String::new();
         for row in rows.iter().copied() {
             let line = result_line(row);
-            let encoded =
-                serde_json::to_string(&line).map_err(|source| RunnerError::Encode { source })?;
+            let encoded = serde_json::to_string(&line).map_err(|source| RunnerError::<
+                Store,
+                Files,
+                Storage,
+                Uploader,
+            >::Encode {
+                source,
+            })?;
             content.push_str(&encoded);
             content.push('\n');
         }
@@ -118,7 +123,7 @@ where
             .uploader
             .upload(upload)
             .await
-            .map_err(RunnerError::Upload)?;
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Upload)?;
         Ok(Some(file_id))
     }
 }
