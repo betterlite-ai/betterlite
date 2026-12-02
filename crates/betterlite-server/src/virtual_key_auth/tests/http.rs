@@ -54,6 +54,22 @@ async fn receive_span_before_body_then_preflight() {
     assert_eq!(stamp.at, Some(moment));
     assert!(matches!(stamp.span, Some(ParentOtelSpan::Opaque)));
 
+    let existing = moment - chrono::Duration::minutes(1);
+    let mut request = request(
+        "GET",
+        "/v1/models",
+        &[("authorization", "Bearer sk-master")],
+        "",
+    );
+    request.extensions_mut().insert(Received {
+        at: Some(existing),
+        span: None,
+    });
+    let authenticated = authorized(&state, master("sk-master"), request)
+        .await
+        .expect("an existing receive timestamp is preserved");
+    assert_eq!(received(&authenticated).at, Some(existing));
+
     let denied_state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  allowed_routes:\n    - /v1/embeddings\n",
     );
