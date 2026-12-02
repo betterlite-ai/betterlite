@@ -126,24 +126,20 @@ fn mapped(
             optional = NvidiaNimConfig::map_params(model, standard, OpenAiObject::new());
         }
         HostedPlatform::Groq => {
-            optional = map_groq(model, standard, context, call_drop)?;
+            optional = groq_map(&MapParams {
+                model,
+                non_default: standard,
+                optional_params: &optional,
+                config: &openai,
+                catalog: context.catalog,
+                capabilities: &*context.hosted.catalog,
+                drop_params: call_drop,
+            })
+            .map_err(|error| map_error(&MapError::Groq(error)))?
+            .optional_params;
         }
         HostedPlatform::TogetherAi => {
-            TogetherAiChatConfig { base: openai }
-                .map_openai_params(
-                    OptionMapping {
-                        model,
-                        non_default_params: standard,
-                        optional_params: &mut optional,
-                        catalog: context.catalog,
-                        drop_params: DropParams {
-                            global: context.deployment.global_drop_params,
-                            request: call_drop,
-                        },
-                    },
-                    &*context.hosted.catalog,
-                )
-                .map_err(|error| map_error(&MapError::Together(error)))?;
+            context.map_together(standard, &mut optional, call_drop)?;
         }
         HostedPlatform::FireworksAi => {
             map_fireworks(model, standard, context, &mut optional)?;
@@ -227,23 +223,27 @@ fn map_fireworks(
     Ok(())
 }
 
-fn map_groq(
-    model: &str,
-    standard: &OpenAiObject,
-    context: &Context<'_>,
-    call_drop: bool,
-) -> Result<OpenAiObject, OperationError> {
-    let empty = OpenAiObject::new();
-    let mapped = groq_map(&MapParams {
-        model,
-        non_default: standard,
-        optional_params: &empty,
-        config: &config(),
-        catalog: context.catalog,
-        capabilities: &*context.hosted.catalog,
-        drop_params: call_drop,
-    })
-    .map_err(|error| map_error(&MapError::Groq(error)))?
-    .optional_params;
-    Ok(mapped)
+impl Context<'_> {
+    fn map_together(
+        &self,
+        standard: &OpenAiObject,
+        optional: &mut OpenAiObject,
+        call_drop: bool,
+    ) -> Result<(), OperationError> {
+        TogetherAiChatConfig { base: config() }
+            .map_openai_params(
+                OptionMapping {
+                    model: self.deployment.model.as_str(),
+                    non_default_params: standard,
+                    optional_params: optional,
+                    catalog: self.catalog,
+                    drop_params: DropParams {
+                        global: self.deployment.global_drop_params,
+                        request: call_drop,
+                    },
+                },
+                &*self.hosted.catalog,
+            )
+            .map_err(|error| map_error(&MapError::Together(error)))
+    }
 }

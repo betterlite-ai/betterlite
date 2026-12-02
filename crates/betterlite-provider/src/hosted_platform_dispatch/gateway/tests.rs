@@ -659,6 +659,7 @@ fn deployments_without_a_base_reach_the_default_host(
     "accounts/fireworks/models/llama-v3p1-8b-instruct"
 )]
 #[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+#[case::together_ai(HostedPlatform::TogetherAi, "meta-llama/Llama-3.3-70B-Instruct-Turbo")]
 fn chat_parameter_policy_mapped(#[case] platform: HostedPlatform, #[case] model: &str) {
     let prepared = Provider::HostedPlatform(platform)
         .prepare(
