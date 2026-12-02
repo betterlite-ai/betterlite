@@ -13,7 +13,6 @@ cargo-fuzz = true
 [dependencies]
 axum.workspace = true
 betterlite-auth = { path = "../../betterlite-auth" }
-betterlite-config = { path = "../../betterlite-config" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }

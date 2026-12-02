@@ -451,6 +451,16 @@ if (@fuzz) {
     $out =~ s/\n+\z/\n/;
     spit("$fdir/Cargo.toml", $out);
     git("add", "--", "$fdir/Cargo.toml");
+    # dependencies only the moved targets used leave the server's fuzz package
+    my %left;
+    scan(strip(slurp($_)), \%left) for tracked("$S/fuzz/fuzz_targets");
+    for my $n (sort keys %tt) {
+        next unless $fk{$n};
+        my $k = $fk{$n};
+        next if $left{$n} || $k eq "betterlite-server" || $k eq "libfuzzer-sys";
+        $sfuzz = del_dep($sfuzz, "dependencies", $k);
+        print "dropped unused dependency $k from $S/fuzz/Cargo.toml [dependencies]\n";
+    }
     for my $t (@fuzz) { $sfuzz =~ s/\[\[bin\]\]\nname = "\Q$t\E"\npath = "[^"]*"\ntest = false\ndoc = false\nbench = false\n\n?//; }
     # removing the last [[bin]] block leaves the blank line before it
     $sfuzz =~ s/\n+\z/\n/;

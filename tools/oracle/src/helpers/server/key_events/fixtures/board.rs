@@ -36,7 +36,7 @@ impl<S: Subscriber> Layer<S> for Levels {
         if *metadata.level() != Level::WARN
             || !metadata
                 .target()
-                .starts_with("betterlite_server::key_event")
+                .starts_with("betterlite_server_management::key_event")
         {
             return;
         }
