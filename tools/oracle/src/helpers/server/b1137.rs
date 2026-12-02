@@ -1,3 +1,5 @@
+mod tests;
+
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::request_headers::Settings as HeadersSettings;
