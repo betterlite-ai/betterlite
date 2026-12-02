@@ -282,7 +282,7 @@ pub(super) struct FakeRouting {
     pub(super) specifics: Mutex<Vec<Option<String>>>,
     pub(super) sync_selections: Mutex<Vec<String>>,
     pub(super) checks: Mutex<Vec<String>>,
-    pub(super) sync_checks: Mutex<Vec<String>>,
+    pub(super) sync_checks: Mutex<VecDeque<String>>,
 }
 
 impl FakeRouting {
@@ -292,11 +292,6 @@ impl FakeRouting {
             return Err(error);
         }
         Ok(self.deployment.clone())
-    }
-
-    fn record_check(&self, deployment: &Deployment, request: &RequestMap) {
-        black_box(request);
-        lock(&self.checks).push(deployment.model_name.clone());
     }
 }
 
@@ -327,8 +322,11 @@ impl Routing for FakeRouting {
         deployment: &Deployment,
         request: &RequestMap,
     ) -> Result<(), RouterError> {
-        self.record_check(deployment, request);
-        lock(&self.check_error).clone().map_or(Ok(()), Err)
+        black_box(request);
+        let model_name = deployment.model_name.clone();
+        lock(&self.checks).push(model_name);
+        let error = lock(&self.check_error).clone();
+        error.map_or_else(|| Ok(()), Err)
     }
 
     async fn check_sync(
@@ -338,9 +336,7 @@ impl Routing for FakeRouting {
     ) -> Result<(), RouterError> {
         black_box(request);
         let deployment_name = deployment.model_name.clone();
-        let mut sync_checks = lock(&self.sync_checks);
-        sync_checks.push(deployment_name);
-        drop(sync_checks);
+        lock(&self.sync_checks).push_back(deployment_name);
         Ok(())
     }
 
@@ -439,7 +435,7 @@ impl Compaction for FakeCompaction {
 }
 
 pub(super) struct FakeGenericFallbacks {
-    pub(super) updates: Mutex<Vec<(String, String)>>,
+    pub(super) updates: Mutex<VecDeque<(String, String)>>,
     pub(super) runs: Mutex<Vec<FallbackRun>>,
     pub(super) run_error: Mutex<Option<GenericError>>,
 }
@@ -453,8 +449,7 @@ impl GenericFallbacks for FakeGenericFallbacks {
         metadata_key: &str,
     ) -> Result<(), RouterError> {
         black_box(request);
-        let update = (model.to_owned(), metadata_key.to_owned());
-        lock(&self.updates).push(update);
+        lock(&self.updates).push_back((model.to_owned(), metadata_key.to_owned()));
         Ok(())
     }
 

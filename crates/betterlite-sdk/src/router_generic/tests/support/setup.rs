@@ -80,7 +80,7 @@ fn fake_routing() -> Arc<FakeRouting> {
         specifics: Mutex::new(Vec::new()),
         sync_selections: Mutex::new(Vec::new()),
         checks: Mutex::new(Vec::new()),
-        sync_checks: Mutex::new(Vec::new()),
+        sync_checks: Mutex::new(VecDeque::new()),
     })
 }
 
@@ -108,7 +108,7 @@ fn fake_compaction() -> Arc<FakeCompaction> {
 
 fn fake_fallbacks() -> Arc<FakeGenericFallbacks> {
     Arc::new(FakeGenericFallbacks {
-        updates: Mutex::new(Vec::new()),
+        updates: Mutex::new(VecDeque::new()),
         runs: Mutex::new(Vec::new()),
         run_error: Mutex::new(None),
     })
