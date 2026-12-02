@@ -54,7 +54,7 @@ async fn backend_dispatch_flag_set_keeps_main_answer() {
             outcome => panic!("the flag set keeps the pre-stage identity, got {outcome:?}"),
         },
         PreStage::Rejected(failure) => match outcome {
-            Err(answer) => assert_eq!(answer.to_string(), failure.to_string()),
+            Err(answer) => assert_eq!(format!("{answer:?}"), format!("{failure:?}")),
             outcome => panic!("the flag set keeps the pre-stage rejection, got {outcome:?}"),
         },
     }

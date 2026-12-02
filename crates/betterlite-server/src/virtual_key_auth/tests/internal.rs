@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::http::{HeaderMap, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -75,7 +75,7 @@ impl InternalAdmission for RecordingAdmission {
 
 fn internal_state(resolver: Arc<StoredHashResolver>) -> Arc<crate::state::ServerState> {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
-    let port: Arc<dyn MasterKeyResolver> = Arc::clone(&resolver);
+    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
     let slot = Arc::get_mut(&mut state).expect("the state is unshared");
     slot.auth_key_validation.has_database = true;
     *slot
@@ -110,7 +110,7 @@ async fn internal_hash_not_external_bearer() {
 
     let master_key = master("sk-master");
     let denied = authorized_external(&state, master_key, "stored-hash").await;
-    assert_eq!(denied_status(&denied), axum::http::StatusCode::UNAUTHORIZED);
+    assert_eq!(denied_status(&denied), StatusCode::UNAUTHORIZED);
     assert_eq!(
         resolver.calls.load(Ordering::Acquire),
         1_usize,
@@ -136,7 +136,7 @@ async fn internal_resolve_before_safety() {
     let mut state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  allowed_routes:\n    - /v1/embeddings\n",
     );
-    let port: Arc<dyn MasterKeyResolver> = Arc::clone(&resolver);
+    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.auth_key_validation.has_database = true;
@@ -169,7 +169,7 @@ async fn internal_forced_admission_recovery() {
         "user_id",
         JsonData::String("recovered-user".to_owned()),
     )])));
-    let port: Arc<dyn InternalAdmission> = Arc::clone(&admission);
+    let port: Arc<dyn InternalAdmission> = admission.clone();
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -194,7 +194,7 @@ async fn internal_raw_route_and_principal_error_propagates() {
     let resolver = Arc::new(StoredHashResolver::new("stored-hash"));
     let mut state = internal_state(Arc::clone(&resolver));
     let admission = Arc::new(RecordingAdmission::new());
-    let port: Arc<dyn InternalAdmission> = Arc::clone(&admission);
+    let port: Arc<dyn InternalAdmission> = admission.clone();
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -222,7 +222,7 @@ async fn internal_raw_route_and_principal_error_propagates() {
     let resolver = Arc::new(StoredHashResolver::new("stored-hash"));
     let mut state = internal_state(Arc::clone(&resolver));
     let principal = Arc::new(FailingPrincipal::new());
-    let port: Arc<dyn crate::virtual_key_auth::ports::PrincipalProjection> = Arc::clone(&principal);
+    let port: Arc<dyn crate::virtual_key_auth::ports::PrincipalProjection> = principal.clone();
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth

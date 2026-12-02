@@ -47,6 +47,15 @@ pub(crate) struct Denied {
     pub response: Response,
     pub failure: Option<StageFailure>,
 }
+impl std::fmt::Debug for Denied {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Denied")
+            .field("status", &self.response.status())
+            .field("failure", &self.failure)
+            .finish()
+    }
+}
 pub(crate) async fn authenticate(
     state: Arc<ServerState>,
     master: Option<SecretString>,

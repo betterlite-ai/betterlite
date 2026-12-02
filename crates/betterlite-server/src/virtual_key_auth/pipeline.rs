@@ -90,7 +90,7 @@ pub(super) async fn finish(answer: Finish) -> Result<Request<Body>, Denied> {
         .insert(PipelineCredential(presented));
     request.extensions_mut().insert(PreAuthenticated(context));
     let (mut staged, authenticated, body) =
-        run_stages(&state, request, master.as_deref(), failure_response).await?;
+        run_stages(request, master.as_ref(), failure_response).await?;
     let rewritten = rewritten_body(&mut staged, body);
     if let Some(applied) = lifecycle::recovered(&staged) {
         staged.extensions_mut().insert(applied);
@@ -155,7 +155,6 @@ pub(super) fn buffer_denied(error: BufferError, limit: usize) -> Denied {
     }
 }
 async fn run_stages(
-    state: &Arc<ServerState>,
     request: Request<Body>,
     master: Option<&SecretString>,
     failure_response: fn(&StageFailure) -> Response,

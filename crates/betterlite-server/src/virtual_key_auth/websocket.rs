@@ -64,7 +64,15 @@ pub(crate) async fn authenticate(
         }
     };
     *request.headers_mut() = socket.headers.clone();
-    request.headers_mut().remove("x-litellm-api-key");
+    let custom_header_is_api_key = state
+        .auth_headers
+        .settings
+        .custom_key_header_name
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("x-litellm-api-key"));
+    if !custom_header_is_api_key {
+        request.headers_mut().remove("x-litellm-api-key");
+    }
     let Ok(value) = HeaderValue::from_bytes(format!("Bearer {credential}").as_bytes()) else {
         return SocketAnswer::Denied(other("the WebSocket credential is not a header value"));
     };

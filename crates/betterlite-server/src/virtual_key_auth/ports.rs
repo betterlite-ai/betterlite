@@ -45,7 +45,9 @@ impl PrincipalProjection for RequestPrincipal {
         request: &PrincipalRequest<'_>,
         auth: &UserAPIKeyAuth,
     ) -> Result<AuthContext, ProjectionError> {
-        Ok(resolve_request_principal(request, auth))
+        Ok(AuthContext {
+            principal: resolve_request_principal(request, auth),
+        })
     }
 }
 #[async_trait]

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, Uri};
 use betterlite_auth::agent_policy::caller::AgentCaller;
 use betterlite_auth::auth_admission::input::{CentralChecksGate, CommonChecksRun};
 use betterlite_auth::auth_admission::ports::ManagedAdmission;
@@ -15,7 +15,7 @@ use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_auth::auth_errors::request_state::{ReceivedClock, RequestTelemetry};
 use betterlite_auth::auth_request_models::catalog::CatalogError;
 use betterlite_auth::auth_route_patterns::canonical::{
-    RequestRouteSource, ScopeFields, get_request_route,
+    RequestRouteSource, ScopeError, ScopeFields, get_request_route,
 };
 use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_auth::central_auth_checks::input::EndUserIdResolution;
@@ -651,15 +651,15 @@ pub async fn build(
     .await
 }
 
-fn scope_of(parts: &Parts) -> Option<ScopeFields<'_>> {
-    parts
+fn scope_of(parts: &Parts) -> Result<Option<ScopeFields<'_>>, ScopeError> {
+    Ok(parts
         .extensions
         .get::<super::RouteScope>()
         .map(|scope| ScopeFields {
             path: Some(scope.path.as_str()),
             root_path: scope.root_path.as_deref(),
             app_root_path: scope.app_root_path.as_deref(),
-        })
+        }))
 }
 
 pub async fn authorized(
@@ -714,7 +714,7 @@ pub fn principal_subject(request: &Request<Body>) -> Option<String> {
 
 pub fn job<'request>(
     key_hash: &'request SecretString,
-    uri: &'request axum::http::Uri,
+    uri: &'request Uri,
     headers: &'request HeaderMap,
     bytes: &'request [u8],
 ) -> internal_job::Job<'request> {

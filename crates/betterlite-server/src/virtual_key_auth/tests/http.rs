@@ -18,6 +18,8 @@ use crate::auth::auth_identity::StageFailure;
 use crate::routes;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
+use crate::virtual_key_auth::intake::Received;
+use crate::virtual_key_auth::intake::Source;
 use crate::virtual_key_auth::lifecycle;
 use crate::virtual_key_auth::ports::{
     AuthScopes, CustomAuth, IdentitySeal, PostCustomAuth, PrincipalProjection, Telemetry,
@@ -32,7 +34,7 @@ async fn receive_span_before_body_then_preflight() {
         .expect("the fixed instant exists");
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let telemetry = Arc::new(RecordingTelemetry::default());
-    let recorded: Telemetry = Arc::clone(&telemetry);
+    let recorded: Telemetry = telemetry.clone();
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.virtual_key_auth.clock = Arc::new(FixedClock(moment));
@@ -197,7 +199,7 @@ async fn mit_custom_structured_string_and_postcheck() {
         "user_id",
         JsonData::String("custom-user".to_owned()),
     )]));
-    let port: Arc<dyn CustomAuth> = Arc::clone(&answer);
+    let port: Arc<dyn CustomAuth> = answer.clone();
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -237,8 +239,8 @@ async fn mit_custom_structured_string_and_postcheck() {
     );
 
     let mut post_state = state_yaml("litellm_settings:\n  enable_post_custom_auth_checks: true\n");
-    let post = Arc::new(PostCheck::new(Some("post-user")));
-    let post_port: Arc<dyn PostCustomAuth> = Arc::clone(&post);
+    let post_check = Arc::new(PostCheck::new(Some("post-user")));
+    let post_port: Arc<dyn PostCustomAuth> = post_check.clone();
     let custom_port: Arc<dyn CustomAuth> = Arc::new(CustomAnswer::fields(vec![(
         "user_id",
         JsonData::String("custom-user".to_owned()),
@@ -248,7 +250,7 @@ async fn mit_custom_structured_string_and_postcheck() {
         slot.virtual_key_auth.custom = Some(custom_port);
         slot.virtual_key_auth.post = Some(post_port);
     }
-    let resolved = build(
+    let resolution = build(
         &post_state,
         None,
         request("GET", "/v1/models", &[("authorization", "Bearer sk-x")], ""),
@@ -256,10 +258,10 @@ async fn mit_custom_structured_string_and_postcheck() {
     .await
     .expect("the post check answers");
     assert_eq!(
-        token_view(&resolved.token).user_id.as_deref(),
+        token_view(&resolution.token).user_id.as_deref(),
         Some("post-user")
     );
-    assert_eq!(post.calls.load(Ordering::Acquire), 1_usize);
+    assert_eq!(post_check.calls.load(Ordering::Acquire), 1_usize);
 
     let mut missing = state_yaml("litellm_settings:\n  enable_post_custom_auth_checks: true\n");
     let missing_port: Arc<dyn CustomAuth> = Arc::new(CustomAnswer::fields(vec![(
@@ -494,7 +496,7 @@ async fn master_stage_delegation() {
         "user_id",
         JsonData::String("user-1".to_owned()),
     )])));
-    let port: Arc<dyn MasterKeyResolver> = Arc::clone(&resolver);
+    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
     *Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .master_database_auth
@@ -502,7 +504,7 @@ async fn master_stage_delegation() {
         .lock()
         .expect("the resolver slot locks") = Some(port);
     let master_key = master("sk-master");
-    let resolved = build(
+    let master_outcome = build(
         &state,
         master_key.as_ref(),
         request(
@@ -514,7 +516,7 @@ async fn master_stage_delegation() {
     )
     .await
     .expect("the master branch answers without the database");
-    let view = token_view(&resolved.token);
+    let view = token_view(&master_outcome.token);
     assert_eq!(view.api_key.as_deref(), Some("litellm_proxy_master_key"));
     assert_eq!(view.user_role.as_deref(), Some("proxy_admin"));
     assert_eq!(view.user_id.as_deref(), Some("default_user_id"));
@@ -547,7 +549,7 @@ async fn malformed_body_wins_after_auth_failure() {
 async fn malformed_body_no_admission_or_reservation() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let hook = Arc::new(RecordingHook::default());
-    let hook_port: Arc<dyn AuthFailureHook> = Arc::clone(&hook);
+    let hook_port: Arc<dyn AuthFailureHook> = hook.clone();
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .auth_errors
@@ -645,7 +647,7 @@ async fn scopes_close_before_identity_baggage() {
 async fn deferred_body_failure_logging() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let hook = Arc::new(RecordingHook::default());
-    let hook_port: Arc<dyn AuthFailureHook> = Arc::clone(&hook);
+    let hook_port: Arc<dyn AuthFailureHook> = hook.clone();
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .auth_errors
@@ -692,7 +694,7 @@ async fn deferred_body_failure_logging() {
 async fn principal_projection_warns_without_second_lookup() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let principal = Arc::new(FailingPrincipal::new());
-    let port: Arc<dyn PrincipalProjection> = Arc::clone(&principal);
+    let port: Arc<dyn PrincipalProjection> = principal.clone();
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -820,7 +822,7 @@ async fn unauthorized_never_dispatches() {
 async fn revoked_key_no_dispatch() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let resolver = Arc::new(FakeResolver::invalid());
-    let port: Arc<dyn MasterKeyResolver> = Arc::clone(&resolver);
+    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.auth_key_validation.has_database = true;

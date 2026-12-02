@@ -29,6 +29,7 @@ use betterlite_models::model_registration::JsonObject;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::fmt::Display;
 use std::sync::Arc;
+#[derive(Debug)]
 pub(super) struct Resolved {
     pub(super) token: UserAPIKeyAuth,
     pub(super) context: Option<AuthContext>,
@@ -98,12 +99,12 @@ impl Builder<'_> {
         let mut token = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
             .map_err(|error| self.failure(error))?;
         if self.state.config.sections.virtual_key_auth.post_checks {
-            let Some(post) = self.state.virtual_key_auth.post.as_ref() else {
+            let Some(post_check) = self.state.virtual_key_auth.post.as_ref() else {
                 let message =
                     "enable_post_custom_auth_checks is set but no post-check hook is installed";
                 return Err(self.failure(message.to_owned()));
             };
-            token = post
+            token = post_check
                 .check(token, self.custom_request(selected))
                 .await
                 .map_err(|failure| self.failed(failure))?;
@@ -271,7 +272,10 @@ impl Builder<'_> {
             server_root_path: &slot.server_root_path,
         }
     }
-    fn custom_request(&self, key: Option<&SecretString>) -> CustomRequest<'_> {
+    fn custom_request<'request>(
+        &'request self,
+        key: Option<&'request SecretString>,
+    ) -> CustomRequest<'request> {
         CustomRequest {
             headers: &self.parts.headers,
             route: self.route,
@@ -279,7 +283,10 @@ impl Builder<'_> {
             api_key: key,
         }
     }
-    fn failure<M: Display>(&self, message: M) -> StageFailure {
+    fn failure<M>(&self, message: M) -> StageFailure
+    where
+        M: Display,
+    {
         self.failed(AuthFailure::Other {
             message: message.to_string(),
             param: None,

@@ -24,6 +24,7 @@ pub(crate) struct Job<'request> {
     pub headers: &'request HeaderMap,
     pub bytes: &'request [u8],
 }
+#[derive(Debug)]
 pub(crate) struct Authorized {
     pub token: UserAPIKeyAuth,
     pub principal: Option<AuthContext>,

@@ -32,6 +32,7 @@ class Scenario(TypedDict):
     headers: dict[str, str]
     body: str
     model: str | None
+    litellm_key_header_name: NotRequired[str]
 
 
 class Input(TypedDict):
@@ -50,6 +51,7 @@ class Output(TypedDict):
 
 class GeneralSettings(TypedDict):
     allow_user_auth: bool
+    litellm_key_header_name: NotRequired[str]
 
 
 class Database:
@@ -152,9 +154,12 @@ async def websocket(scenario: Scenario) -> Observed:
 
 async def observe(scenario: Scenario) -> Observed:
     proxy_server.master_key = scenario["master_key"]
-    proxy_server.general_settings = GeneralSettings(
-        allow_user_auth=scenario["allow_user_auth"]
-    )  # type: ignore[assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2596
+    general_settings: GeneralSettings = {
+        "allow_user_auth": scenario["allow_user_auth"]
+    }
+    if "litellm_key_header_name" in scenario:
+        general_settings["litellm_key_header_name"] = scenario["litellm_key_header_name"]
+    proxy_server.general_settings = general_settings  # type: ignore[assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2596
     proxy_server.user_api_key_cache = UserApiKeyCache(in_memory_cache=InMemoryCache())
     proxy_server.prisma_client = (
         cast(PrismaClient | None, Database()) if scenario["has_database"] else None  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4395-L4400

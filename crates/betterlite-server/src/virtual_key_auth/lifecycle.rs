@@ -61,8 +61,8 @@ pub(crate) fn project_or_warn(
     }
 }
 fn principal_request<'request>(
-    state: &ServerState,
-    uri: &Uri,
+    state: &'request ServerState,
+    uri: &'request Uri,
     headers: &'request HeaderMap,
 ) -> PrincipalRequest<'request> {
     PrincipalRequest {

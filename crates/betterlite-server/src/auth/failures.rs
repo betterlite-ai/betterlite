@@ -54,6 +54,14 @@ pub(crate) enum StageFailure {
     // the failure was already handled, or it was never one the client may see
     Unhandled,
 }
+impl std::fmt::Debug for StageFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("StageFailure")
+            .field(&std::mem::discriminant(self))
+            .finish()
+    }
+}
 
 impl From<AuthenticationFailure> for StageFailure {
     fn from(failure: AuthenticationFailure) -> Self {

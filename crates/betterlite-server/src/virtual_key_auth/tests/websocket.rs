@@ -97,12 +97,12 @@ async fn websocket_first_protocol_empty_stops() {
         "sec-websocket-protocol",
         "openai-insecure-api-key.,openai-insecure-api-key.sk-master",
     )]);
-    let denied =
+    let denial =
         denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
-    assert_eq!(denied.close_code, Some(1008));
-    match &denied.exception {
+    assert_eq!(denial.close_code, Some(1008));
+    match &denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(*status, 403);
+            assert_eq!(status, 403);
             assert_eq!(detail, "No API key provided");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
@@ -113,12 +113,12 @@ async fn websocket_first_protocol_empty_stops() {
 async fn websocket_empty_bearer_reaches_auth() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[("authorization", "Bearer ")]);
-    let denied =
+    let denial =
         denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
-    assert_eq!(denied.close_code, Some(1008));
-    match &denied.exception {
+    assert_eq!(denial.close_code, Some(1008));
+    match &denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(*status, 403);
+            assert_eq!(status, 403);
             assert!(detail.contains("Malformed API Key passed in."), "{detail}");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
@@ -129,12 +129,12 @@ async fn websocket_empty_bearer_reaches_auth() {
 async fn websocket_missing_and_malformed_close1008_http403() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[]);
-    let denied =
+    let denial =
         denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
-    assert_eq!(denied.close_code, Some(1008));
-    match &denied.exception {
+    assert_eq!(denial.close_code, Some(1008));
+    match &denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(*status, 403);
+            assert_eq!(status, 403);
             assert_eq!(detail, "No API key provided");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
@@ -142,12 +142,12 @@ async fn websocket_missing_and_malformed_close1008_http403() {
 
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[("authorization", "Token sk-x")]);
-    let denied =
+    let denial =
         denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
-    assert_eq!(denied.close_code, Some(1008));
-    match &denied.exception {
+    assert_eq!(denial.close_code, Some(1008));
+    match &denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(*status, 403);
+            assert_eq!(status, 403);
             assert_eq!(detail, "Invalid Authorization header format");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
@@ -158,7 +158,7 @@ async fn websocket_missing_and_malformed_close1008_http403() {
 async fn websocket_invalid_key_quiet1008() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let resolver = Arc::new(FakeResolver::invalid());
-    let port: Arc<dyn MasterKeyResolver> = Arc::clone(&resolver);
+    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.auth_key_validation.has_database = true;
@@ -169,10 +169,10 @@ async fn websocket_invalid_key_quiet1008() {
             .expect("the resolver slot locks") = Some(port);
     }
     let headers = header_map(&[("authorization", "Bearer sk-revoked")]);
-    let denied =
+    let denial =
         denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
-    assert!(denied.close_code.is_none());
-    match &denied.exception {
+    assert!(denial.close_code.is_none());
+    match &denial.exception {
         SocketException::WebSocket { code } => assert_eq!(*code, 1008),
         SocketException::Http { status, detail } => {
             panic!("an invalid key is quiet, got HTTP {status}: {detail}")
@@ -193,7 +193,7 @@ async fn websocket_other_failure_logs_close403() {
     assert_eq!(denied.close_code, Some(1008));
     match &denied.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(*status, 403);
+            assert_eq!(status, 403);
             assert_eq!(detail, "No connected db.");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
