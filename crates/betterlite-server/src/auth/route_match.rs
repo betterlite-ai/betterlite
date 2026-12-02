@@ -12,6 +12,7 @@ use betterlite_auth::route_match::templates::{
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
+use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::auto_router_read_api::READ_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::router_settings::ROUTE_PATHS;
@@ -67,6 +68,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == CACHE_ACTIVITY_PATH
+        || route == EVENT_LOGGING_PATH
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
         || SHADOW_EVAL_ROUTES

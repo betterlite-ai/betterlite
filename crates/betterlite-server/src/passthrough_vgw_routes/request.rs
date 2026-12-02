@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -7,7 +6,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_error::proxy_exception::ProxyException as EnvelopeException;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::passthrough::get_response_headers;
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -17,7 +16,6 @@ use crate::api::proxy_endpoint_support::ModelNameCatalog;
 use crate::api::request_form::RequestFormError;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::json_error;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::oauth_routes::body_failure;
 use crate::mcp::oauth_routes::wire::header_text;
@@ -135,16 +133,7 @@ pub(super) fn error_detail(status: StatusCode, message: &str) -> Response {
 
 // openai_exception_handler: the exception's envelope with the headers it carries, as the configured pass-through answers
 pub(super) fn exception_response(exception: &ProxyException) -> Response {
-    let envelope = EnvelopeException {
-        message: exception.message.clone(),
-        error_type: exception.error_type.clone(),
-        param: exception.param.clone(),
-        code: exception.code.clone(),
-        openai_code: None,
-        headers: BTreeMap::new(),
-        provider_specific_fields: BTreeMap::new(),
-    };
-    let mut response = sso_response::proxy_exception(&envelope);
+    let mut response = sso_response::proxy_exception(exception);
     for (name, value) in &exception.headers {
         if let (Ok(header_name), Ok(header_value)) = (
             HeaderName::from_bytes(name.as_bytes()),

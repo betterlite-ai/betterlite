@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::parameters::tags_from_request_body;
 use betterlite_core::api::request_metadata_safety::metadata;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::NullTracer;
 use betterlite_logging::logging_state::LoggingState;
@@ -27,7 +28,7 @@ use super::{
     PreCallError, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep, held_error, internal,
 };
 use crate::auth::route_match::decoded_route_path;
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::PreCallPorts;
 use crate::pre_call::rewrites::write_queue_time;
@@ -133,12 +134,17 @@ fn reject_model(data: &JsonMap) -> Option<PreCallFailure> {
     match requested {
         JsonValue::Null | JsonValue::String(_) => None,
         JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_) => {
-            Some(PreCallFailure::Proxy(ProxyFailure {
-                message: String::from("'model' must be a string."),
-                error_type: ProxyErrorTypes::BadRequestError.to_string(),
-                param: Some(String::from("model")),
-                code: 400,
-            }))
+            Some(PreCallFailure::Proxy(Box::new(ProxyException::new(
+                ProxyExceptionInit {
+                    message: String::from("'model' must be a string."),
+                    error_type: ProxyErrorTypes::BadRequestError.to_string(),
+                    param: Some(String::from("model")),
+                    code: ExceptionCode::Status(400),
+                    headers: BTreeMap::new(),
+                    openai_code: None,
+                    provider_specific_fields: BTreeMap::new(),
+                },
+            ))))
         }
     }
 }

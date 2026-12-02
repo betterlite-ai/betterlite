@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use axum::http::StatusCode;
 use rstest::rstest;
 
-use crate::guardrails::callback_caps::errors::ProxyException;
+use betterlite_error::proxy_exception::ProxyException;
 
 use super::support::{Harness, body_json, request, request_with, send};
 
@@ -136,7 +136,9 @@ async fn route_table_a_pass_through_exception_answers_the_proxy_exception() {
         error_type: String::from("rate_limit_error"),
         param: Some(String::from("model")),
         code: String::from("429"),
+        openai_code: Some(String::from("429")),
         headers: BTreeMap::from([(String::from("x-litellm-call-id"), String::from("call-1"))]),
+        provider_specific_fields: BTreeMap::new(),
     });
     let response = send(&harness.app, request("POST", AGENT_ENDPOINT, "{}")).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);

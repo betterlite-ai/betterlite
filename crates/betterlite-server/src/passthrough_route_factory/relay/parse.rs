@@ -2,11 +2,10 @@ use axum::http::HeaderMap;
 use axum::http::Uri;
 use axum::http::header::CONTENT_TYPE;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use url::form_urlencoded;
-
-use crate::guardrails::callback_caps::errors::ProxyException;
 
 use super::super::failure;
 
@@ -52,7 +51,7 @@ pub(super) fn parsed_envelope(
     content_type: &str,
     bytes: &[u8],
     query: &IndexMap<String, String>,
-) -> Result<ParsedEnvelope, ProxyException> {
+) -> Result<ParsedEnvelope, Box<ProxyException>> {
     if content_type.contains("application/json") {
         return json_envelope(bytes, false);
     }
@@ -73,7 +72,7 @@ pub(super) fn parsed_envelope(
 }
 
 // await request.json() under both the JSON and the multipart content type; a body that is not JSON is left alone
-fn json_envelope(bytes: &[u8], multipart: bool) -> Result<ParsedEnvelope, ProxyException> {
+fn json_envelope(bytes: &[u8], multipart: bool) -> Result<ParsedEnvelope, Box<ProxyException>> {
     let Ok(parsed) = serde_json::from_slice::<JsonValue>(bytes) else {
         return Ok(ParsedEnvelope::default());
     };
@@ -117,7 +116,7 @@ fn json_envelope(bytes: &[u8], multipart: bool) -> Result<ParsedEnvelope, ProxyE
 
 fn typed_query_params(
     value: Option<&JsonValue>,
-) -> Result<Option<IndexMap<String, String>>, ProxyException> {
+) -> Result<Option<IndexMap<String, String>>, Box<ProxyException>> {
     match value {
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::Object(fields)) => {

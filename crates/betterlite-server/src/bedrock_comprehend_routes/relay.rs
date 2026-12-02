@@ -1,14 +1,11 @@
-use std::collections::BTreeMap;
-
 use axum::extract::Request;
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_body::JsonObject;
-use betterlite_error::proxy_exception::ProxyException as ResponseException;
+use betterlite_error::proxy_exception::ProxyException;
 use bytes::Bytes;
 
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::passthrough_route_factory::state::{PassThroughState, set_passthrough_state};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
@@ -48,16 +45,7 @@ pub(super) async fn relay_to_routes(
 
 // openai_exception_handler: {"error": ...} at the exception's code, with the exception's headers copied over
 fn exception_response(exception: &ProxyException) -> Response {
-    let mapped = ResponseException {
-        message: exception.message.clone(),
-        error_type: exception.error_type.clone(),
-        param: exception.param.clone(),
-        code: exception.code.clone(),
-        openai_code: None,
-        headers: BTreeMap::new(),
-        provider_specific_fields: BTreeMap::new(),
-    };
-    let mut response = proxy_exception(&mapped);
+    let mut response = proxy_exception(exception);
     for (name, value) in &exception.headers {
         if let (Ok(header_name), Ok(header_value)) = (
             HeaderName::from_bytes(name.as_bytes()),

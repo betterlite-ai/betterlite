@@ -132,6 +132,25 @@ description: >-
   as a literal with code "500" and a no-deployment message ends as code "429" after with_call_id.
 scope:
   paths:
+  - "tools/oracle/src/helpers/server/b1054/world.rs"
+  - "tools/oracle/src/helpers/server/b088/world.rs"
+  - "crates/betterlite-server/src/vertex_passthrough_routes/deps.rs"
+  - "crates/betterlite-server/src/vertex_passthrough_routes/**"
+  - "crates/betterlite-server/src/proxy_logging/tests/wiring.rs"
+  - "crates/betterlite-server/src/passthrough_vgw_routes/request.rs"
+  - "crates/betterlite-server/src/passthrough_vgw_routes/**"
+  - "crates/betterlite-server/src/passthrough_saas_routes/**"
+  - "crates/betterlite-server/src/passthrough_route_helpers/**"
+  - "crates/betterlite-server/src/bedrock_comprehend_routes/relay.rs"
+  - "crates/betterlite-server/src/bedrock_comprehend_routes/**"
+  - "crates/betterlite-server/src/app/pass_through/configured/**"
+  - "crates/betterlite-server/src/api/vector_file_mutation_routes/tests.rs"
+  - "crates/betterlite-server/src/api/fine_tuning_routes/tests/hooks.rs"
+  - "crates/betterlite-server/src/api/fine_tuning_routes/ports.rs"
+  - "crates/betterlite-server/src/api/fine_tuning_routes/**"
+  - "crates/betterlite-server/src/api/fine_tuning_cancel/tests/route.rs"
+  - "crates/betterlite-server/src/api/fine_tuning_cancel/ports.rs"
+  - "crates/betterlite-server/src/api/fine_tuning_cancel/**"
   - crates/betterlite-server-base/src/sse_error_frames.rs
   - crates/betterlite-server-base/src/sse_error_frames/tests.rs
   - crates/betterlite-server-guardrails/src/guardrails/callback_caps/errors.rs

@@ -15,6 +15,7 @@ use betterlite_config::sections::gigachat_route::Settings as GigachatRouteSettin
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::request_principal_metadata::Metadata;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
 use betterlite_http::gigachat_tokens::error::GigachatAuthError;
 use betterlite_http::gigachat_tokens::request::GigachatTokenRequest;
@@ -34,7 +35,6 @@ use super::super::{CatalogSource, VgwRouteDeps, router};
 use crate::api::proxy_endpoint_support::ModelNameCatalog;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_lifecycle::handler::ports::SseByteStream;
 use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor};
@@ -373,7 +373,7 @@ impl PassThroughRoutes for RecordingRoutes {
         &self,
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
-    ) -> Result<Response, ProxyException> {
+    ) -> Result<Response, Box<ProxyException>> {
         let method = call.request.method().as_str().to_owned();
         let auth_user = serde_json::to_value(call.auth)
             .unwrap()
@@ -392,7 +392,7 @@ impl PassThroughRoutes for RecordingRoutes {
         });
         let failure = self.error.lock().unwrap().take();
         if let Some(exception) = failure {
-            return Err(exception);
+            return Err(Box::new(exception));
         }
         let (status, answer_body) = {
             let answer = self.answer.lock().unwrap();

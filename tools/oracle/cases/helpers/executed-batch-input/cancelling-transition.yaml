@@ -1,0 +1,96 @@
+kind: helper
+name: executed-batch-input-cancelling-transition
+call:
+  executed_batch_input:
+    call: {op: transition, current_status: cancelling, requested: completed}
+    env: {}
+    probes: []
+    router_credentials: []
+calls:
+  - executed_batch_input:
+      call: {op: transition, current_status: cancelling, requested: expired}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: transition, current_status: cancelling, requested: in_progress}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: transition, current_status: cancelling, requested: finalizing}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: transition, current_status: cancelling, requested: failed}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: transition, current_status: cancelling, requested: cancelled}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: transition, current_status: cancelling, requested: cancelling}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: transition, current_status: in_progress, requested: completed}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: transition, current_status: completed, requested: cancelled}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: runner_lost, status: completed, updated_at: "2026-11-17T11:00:00+00:00", now: "2026-11-17T12:00:00+00:00"}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: runner_lost, status: in_progress, updated_at: "2026-11-17T11:57:00+00:00", now: "2026-11-17T12:00:00+00:00"}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: runner_lost, status: in_progress, updated_at: "2026-11-17T11:56:59+00:00", now: "2026-11-17T12:00:00+00:00"}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: runner_lost, status: in_progress, updated_at: "2026-11-17T11:57:01+00:00", now: "2026-11-17T12:00:00+00:00"}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: runner_lost, status: cancelling, updated_at: "2026-11-17T11:56:00+00:00", now: "2026-11-17T12:00:00+00:00"}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: stop_watch, interval_seconds: 5.0, statuses: [in_progress, completed], ticks: [0.0, 4.999, 5.0, 10.0]}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: stop_watch, interval_seconds: 0.0, statuses: [in_progress], ticks: [0.0, 0.0]}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: stop_watch, interval_seconds: 1000000000.0, statuses: [failed], ticks: [0.0, 1.0]}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: stop_watch, interval_seconds: 1.0, statuses: [cancelling], ticks: [0.0, 0.5, 1.0]}
+      env: {}
+      probes: []
+      router_credentials: []
+env: {}
+compare: {ignore: []}

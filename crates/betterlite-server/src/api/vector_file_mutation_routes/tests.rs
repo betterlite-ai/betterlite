@@ -11,7 +11,7 @@ use rstest::rstest;
 use self::support::{build, call, state_with};
 use crate::api::vector_file_routes::tests::support::{
     Catalog, Checker, Processor, Setup, context, encoded, header, json, object, proxy_failure,
-    settings, store,
+    rate_limited_failure, settings, store,
 };
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
@@ -600,10 +600,8 @@ async fn provider_failures_keep_status_and_headers() {
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.body, json(MISSING_PROVIDER_BODY));
     let limited_state = build(Setup::plain(Arc::new(
-        Processor::failing(PreCallFailure::RateLimited(proxy_failure(
+        Processor::failing(PreCallFailure::RateLimited(rate_limited_failure(
             "slow down",
-            "rate_limit_error",
-            429,
         )))
         .with_failure_headers(&[("retry-after", "4")]),
     )));

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
+use betterlite_error::proxy_exception::ProxyException;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
@@ -9,7 +10,6 @@ use super::support::{
     FACTORY_BODY, TEST_KEY, TestDeps, auth_json, call, detail_text, error_message, header_text,
     request, text,
 };
-use crate::guardrails::callback_caps::errors::ProxyException;
 
 const QUEUE_BASE: &str = "https://queue.example/fal";
 const DEFAULT_QUEUE_BASE: &str = "https://queue.fal.run";
@@ -78,7 +78,9 @@ async fn fal_route_answers_the_factory_exception() {
         error_type: "rate_limit_error".to_owned(),
         param: Some("model".to_owned()),
         code: "429".to_owned(),
+        openai_code: Some("429".to_owned()),
         headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-1".to_owned())]),
+        provider_specific_fields: BTreeMap::new(),
     });
     let app = deps.app();
     let response = app
