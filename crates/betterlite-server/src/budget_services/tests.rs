@@ -431,6 +431,28 @@ fn cached_values_map_to_the_spend_shapes_the_limiter_reads() {
 }
 
 #[tokio::test]
+async fn the_window_start_and_the_reset_spend_reach_the_shared_cache() {
+    let windows = SpendWindows { dual: cache() };
+    let ttl = Duration::from_secs(60);
+    windows
+        .write_start_time("window_start", 1_700_000_000.0_f64, ttl)
+        .await
+        .unwrap();
+    windows
+        .reset_spend("window_spend", Decimal::from(2_i32), ttl)
+        .await
+        .unwrap();
+    assert_eq!(
+        windows.read_start_time("window_start").await.unwrap(),
+        Some(1_700_000_000.0_f64)
+    );
+    assert_eq!(
+        windows.read_start_time("window_spend").await.unwrap(),
+        Some(2.0_f64)
+    );
+}
+
+#[tokio::test]
 async fn queued_increments_flush_without_redis() {
     let cache = cache();
     let windows = SpendWindows { dual: cache };
