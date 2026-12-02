@@ -20,7 +20,7 @@ pub fn explicit_credential_matches_envelope(
         SubjectType::UserId => stored.user_id == Some(identity.subject.as_str()),
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum AdmissionErrorCode<'code> {
     HttpStatus(u16),
     ProxyCode(Option<&'code str>),

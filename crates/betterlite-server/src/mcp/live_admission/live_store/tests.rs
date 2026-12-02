@@ -184,7 +184,7 @@ enum Link {
     #[error("end")]
     End(#[source] IoError),
     #[error("wrapper")]
-    Next(#[source] Box<Link>),
+    Next(#[source] Box<Self>),
 }
 #[rstest]
 #[case::inside(18_usize, true)]

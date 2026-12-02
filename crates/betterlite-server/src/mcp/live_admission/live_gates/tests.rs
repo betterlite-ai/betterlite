@@ -45,10 +45,10 @@ fn proxy_is_unchanged() {
 #[rstest]
 #[case::explicit(Some(422), 422)]
 #[case::absent(None, 429)]
-fn budget_status(#[case] status: Option<u16>, #[case] expected: u16) {
+fn budget_status(#[case] budget_code: Option<u16>, #[case] expected: u16) {
     let error = AuthFailure::BudgetExceeded {
         message: "budget".to_owned(),
-        status_code: status,
+        status_code: budget_code,
         llm_provider: String::new(),
     };
     assert!(

@@ -12,8 +12,9 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, Method};
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::io::Error;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 pub(super) struct Store {
     pub database: bool,
@@ -31,27 +32,30 @@ impl AdmittedKeyStore for Store {
     fn has_database(&self) -> bool {
         self.database
     }
-    async fn key_by_hash(
+    fn key_by_hash(
         &self,
-        hash: &str,
-        fresh: bool,
-    ) -> Result<UserAPIKeyAuth, KeyReadFailure<Error>> {
+        key_hash: &str,
+        check_db_only: bool,
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, KeyReadFailure<Error>>> + Send {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("key:{hash}:{fresh}"));
-        match self.failure {
+            .push(format!("key:{key_hash}:{check_db_only}"));
+        ready(match self.failure {
             Some(401) => Err(KeyReadFailure::Refused),
             Some(503) => Err(KeyReadFailure::DatabaseUnavailable {
                 message: "outage".to_owned(),
             }),
             Some(_) => Err(KeyReadFailure::Other(Error::other("original"))),
             None => Ok(self.key.clone()),
-        }
+        })
     }
-    async fn user_by_id(&self, id: &str) -> Result<Option<LiteLLMUserTable>, Error> {
-        self.calls.lock().unwrap().push(format!("user:{id}"));
-        self.owner.clone().map_err(|()| Error::other("owner read"))
+    fn user_by_id(
+        &self,
+        user_id: &str,
+    ) -> impl Future<Output = Result<Option<LiteLLMUserTable>, Error>> + Send {
+        self.calls.lock().unwrap().push(format!("user:{user_id}"));
+        ready(self.owner.clone().map_err(|()| Error::other("owner read")))
     }
 }
 #[derive(Default)]
@@ -60,6 +64,7 @@ pub(super) struct Gates {
     pub fail_common: bool,
     pub calls: Mutex<Vec<&'static str>>,
 }
+#[derive(Clone, Copy)]
 enum GateStep {
     Route,
     Common,
@@ -67,7 +72,11 @@ enum GateStep {
 type GateResult = Result<(), GateFailure<Error>>;
 impl Gates {
     fn check(&self, key: &UserAPIKeyAuth, step: GateStep) -> GateResult {
-        assert!(format!("{key:?}").contains("budget_reservation: None"));
+        if !format!("{key:?}").contains("budget_reservation: None") {
+            return Err(GateFailure::Rejected(Error::other(
+                "stale budget reservation",
+            )));
+        }
         let (name, failure) = match step {
             GateStep::Route => (
                 "route",
@@ -79,23 +88,30 @@ impl Gates {
                     .then(|| GateFailure::Rejected(Error::other("common"))),
             ),
         };
-        self.calls.lock().unwrap().push(name);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(name);
         failure.map_or(Ok(()), Err)
     }
 }
 impl AdmissionGates for Gates {
     type Rejection = Error;
-    async fn pre_db_read_checks(
+    fn pre_db_read_checks(
         &self,
         _request: &AdmissionRequest,
-    ) -> Result<(), GateFailure<Error>> {
-        Ok(())
+    ) -> impl Future<Output = GateResult> + Send {
+        ready(Ok(()))
     }
     fn route_allowed(&self, key: &UserAPIKeyAuth, _request: &AdmissionRequest) -> GateResult {
         self.check(key, GateStep::Route)
     }
-    async fn common_checks(&self, key: &UserAPIKeyAuth, _request: &AdmissionRequest) -> GateResult {
-        self.check(key, GateStep::Common)
+    fn common_checks(
+        &self,
+        key: &UserAPIKeyAuth,
+        _request: &AdmissionRequest,
+    ) -> impl Future<Output = GateResult> + Send {
+        ready(self.check(key, GateStep::Common))
     }
 }
 pub(super) fn key(fields: &str) -> UserAPIKeyAuth {

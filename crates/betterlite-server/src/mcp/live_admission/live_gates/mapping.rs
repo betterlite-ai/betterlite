@@ -13,12 +13,14 @@ pub enum GateRejection {
     Body(RequestBodyError),
 }
 
+#[must_use]
 pub fn map_proxy_failure(exception: ProxyException) -> GateFailure<GateRejection> {
     GateFailure::Rejected(GateRejection::Auth(Box::new(AuthFailure::Proxy {
         exception,
         invalid_virtual_key: false,
     })))
 }
+#[must_use]
 pub fn map_common_failure(error: CentralChecksError) -> GateFailure<GateRejection> {
     match error {
         CentralChecksError::Proxy(exception) => map_proxy_failure(*exception),

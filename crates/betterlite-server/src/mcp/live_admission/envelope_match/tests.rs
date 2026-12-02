@@ -53,7 +53,7 @@ fn envelope_missing_user() {
 #[case::none(AdmissionErrorCode::ProxyCode(None), false)]
 #[case::empty(AdmissionErrorCode::ProxyCode(Some("")), false)]
 #[case::underscore(AdmissionErrorCode::ProxyCode(Some("4_01")), false)]
-#[case::unicode(AdmissionErrorCode::ProxyCode(Some("٤٠١")), false)]
+#[case::unicode(AdmissionErrorCode::ProxyCode(Some("\u{664}\u{660}\u{661}")), false)]
 fn admission_error_code(#[case] code: AdmissionErrorCode<'_>, #[case] expected: bool) {
     assert_eq!(is_auth_admission_error(code), expected);
 }

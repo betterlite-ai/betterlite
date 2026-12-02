@@ -73,6 +73,7 @@ impl<Clock: InvalidationClock> AdmittedKeyStore for LiveAdmittedKeyStore<'_, Clo
     }
 }
 
+#[must_use]
 pub fn map_key_failure(error: KeyLookupError) -> KeyReadFailure<KeyLookupError> {
     if let KeyLookupError::Read(KeyReadError::Database(DatabaseFailure::Driver(driver))) = &error {
         return driver_outage(&driver.driver).map_or(KeyReadFailure::Other(error), |message| {

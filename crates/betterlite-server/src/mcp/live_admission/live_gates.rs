@@ -25,6 +25,7 @@ use betterlite_config::sections::request_body::Settings as BodySettings;
 use betterlite_core::api::{api_boundaries::ApiLimits, request_body::RequestBodyInput};
 use betterlite_models::model_registration::JsonObject;
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::PoisonError;
 pub mod mapping;
 mod tests;
@@ -40,12 +41,13 @@ pub struct LiveAdmissionGates<'deps> {
 }
 impl AdmissionGates for LiveAdmissionGates<'_> {
     type Rejection = GateRejection;
-    async fn pre_db_read_checks(
+    fn pre_db_read_checks(
         &self,
         request: &AdmissionRequest,
-    ) -> Result<(), GateFailure<GateRejection>> {
-        let body = read_body(request, self.body_settings, self.limits)?;
-        pre_db_checks(self.pre_db, request, &body)
+    ) -> impl Future<Output = Result<(), GateFailure<GateRejection>>> + Send {
+        let result = read_body(request, self.body_settings, self.limits)
+            .and_then(|body| pre_db_checks(self.pre_db, request, &body));
+        ready(result)
     }
     fn route_allowed(
         &self,
@@ -131,8 +133,9 @@ fn read_body(
     };
     let decoded = read_request_body(&input, settings, limits)
         .map_err(|error| GateFailure::Rejected(GateRejection::Body(error)))?;
-    let encoded = serde_json::to_vec(&decoded.body).map_err(|_| GateFailure::Unclassified)?;
-    serde_json::from_slice(&encoded).map_err(|_| GateFailure::Unclassified)
+    let encoded =
+        serde_json::to_vec(&decoded.body).map_err(|_conversion_error| GateFailure::Unclassified)?;
+    serde_json::from_slice(&encoded).map_err(|_conversion_error| GateFailure::Unclassified)
 }
 
 fn pre_db_checks(
@@ -140,12 +143,7 @@ fn pre_db_checks(
     request: &AdmissionRequest,
     body: &JsonObject,
 ) -> Result<(), GateFailure<GateRejection>> {
-    let read_header = |name| {
-        request
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-    };
+    let read_header = |name| request.headers.get(name)?.to_str().ok();
     let safety = RequestBodySafety {
         body,
         model: request_model(body),

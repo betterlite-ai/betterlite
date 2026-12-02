@@ -1,32 +1,8 @@
-use super::{
-    AdmissionGates, AdmissionRejection, AdmissionRequest, AdmittedKeyStore, GateFailure,
-    INVALID_CREDENTIAL_DETAIL, LiveAdmission,
-};
-use betterlite_auth::admitted_key::clear_budget_reservation;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use std::error::Error;
+use super::{AdmissionRejection, GateFailure, INVALID_CREDENTIAL_DETAIL};
 mod tests;
 
-impl<K: AdmittedKeyStore, G: AdmissionGates> LiveAdmission<K, G> {
-    pub async fn enforce_live_policy(
-        &self,
-        admitted: &mut UserAPIKeyAuth,
-        request: &AdmissionRequest,
-    ) -> Result<(), AdmissionRejection<K::KeyFault, G::Rejection>> {
-        clear_budget_reservation(admitted);
-        self.gates
-            .route_allowed(admitted, request)
-            .map_err(map_gate_failure)?;
-        self.gates
-            .common_checks(admitted, request)
-            .await
-            .map_err(map_gate_failure)
-    }
-}
-
-pub fn map_gate_failure<K: Error + 'static, G: Error + 'static>(
-    failure: GateFailure<G>,
-) -> AdmissionRejection<K, G> {
+#[must_use]
+pub fn map_gate_failure<K, G>(failure: GateFailure<G>) -> AdmissionRejection<K, G> {
     match failure {
         GateFailure::Rejected(error) => AdmissionRejection::Gate(error),
         GateFailure::BudgetExceeded { status, message } => AdmissionRejection::Http {

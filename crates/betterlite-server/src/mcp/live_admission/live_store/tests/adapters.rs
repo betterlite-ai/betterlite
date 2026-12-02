@@ -1,4 +1,4 @@
-use super::super::super::{AdmittedKeyStore, KeyReadFailure, tests::key};
+use super::super::super::{AdmittedKeyStore as _, KeyReadFailure, tests::key};
 use super::super::LiveAdmittedKeyStore;
 use async_trait::async_trait;
 use betterlite_auth::admitted_key::key_identity;
@@ -43,8 +43,11 @@ impl InvalidationClock for Backend {
 }
 #[async_trait]
 impl KeyCache for Backend {
-    async fn read_key(&self, hash: &str) -> Option<UserAPIKeyAuth> {
-        self.calls.lock().unwrap().push(format!("cache:{hash}"));
+    async fn read_key(&self, hashed_token: &str) -> Option<UserAPIKeyAuth> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("cache:{hashed_token}"));
         Some(key(r#"{"user_id":"cached"}"#))
     }
 }
@@ -52,7 +55,7 @@ impl KeyCache for Backend {
 impl KeyCacheWriter for Backend {
     async fn write_key(
         &self,
-        _hash: &str,
+        _hashed_token: &str,
         _auth: &mut UserAPIKeyAuth,
     ) -> Result<(), InvalidationError> {
         panic!("a missing row cannot be cached")
@@ -62,14 +65,14 @@ impl KeyCacheWriter for Backend {
 impl KeySource for Backend {
     async fn read_key(
         &self,
-        hash: &str,
-        writer: bool,
+        hashed_token: &str,
+        use_writer: bool,
         _span: Option<SpanContext>,
     ) -> Result<Option<CombinedKeyView>, KeyReadError> {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("database:{hash}:{writer}"));
+            .push(format!("database:{hashed_token}:{use_writer}"));
         Ok(None)
     }
 }
@@ -93,11 +96,15 @@ impl UserCache for Backend {
 }
 #[async_trait]
 impl UserStore for Backend {
-    async fn find_by_id(&self, id: &str, writer: bool) -> UserStoreResult<Option<JsonData>> {
+    async fn find_by_id(
+        &self,
+        user_id: &str,
+        use_writer: bool,
+    ) -> UserStoreResult<Option<JsonData>> {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("user:{id}:{writer}"));
+            .push(format!("user:{user_id}:{use_writer}"));
         Ok(None)
     }
     async fn find_by_sso_id(&self, _id: &str) -> UserStoreResult<Option<JsonData>> {
@@ -121,7 +128,7 @@ impl UserStore for Backend {
 }
 impl BudgetResetCalculator for Backend {
     fn reset_time(&self, _duration: &str) -> Result<Timestamp, PortError> {
-        panic!("no created budget")
+        Err(PortError::new("no created budget"))
     }
 }
 
