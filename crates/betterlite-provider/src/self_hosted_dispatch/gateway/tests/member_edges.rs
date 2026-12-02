@@ -12,7 +12,6 @@ use super::{
     server_runtime,
 };
 
-// a chat operation whose user message carries a text-only content list
 fn chat_with_parts() -> OperationRequest {
     let request = ChatRequest::parse(
         br#"{"model":"g","messages":[{"role":"user","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]}"#,
@@ -25,7 +24,6 @@ fn chat_with_parts() -> OperationRequest {
     }))
 }
 
-// the content of the request's first message, over a base every member here accepts
 fn content_of(request: &OperationRequest, member: SelfHosted) -> Json {
     let runtime = server_runtime(NO_SETTINGS, &[]);
     let built = deployment(
@@ -56,7 +54,6 @@ fn docker_model_runner_joins_text_parts() {
     assert_eq!(content, Json::Text(String::from("ab")));
 }
 
-// a member with no transform of its own keeps the caller's content list as sent
 #[test]
 fn other_members_keep_their_text_parts() {
     let content = content_of(&chat_with_parts(), SelfHosted::Llamafile);
