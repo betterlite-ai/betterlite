@@ -7,6 +7,8 @@ use betterlite_core::api::file_credentials::routing::{
 use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::file_provider_read::target::ReadAnswer;
 use betterlite_core::api::file_read_route::restore_file_id;
+use betterlite_core::api::file_upload_options::error::ResourceKind;
+use betterlite_core::api::file_upload_options::managed::validate_managed_id;
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -67,7 +69,15 @@ where
         + Sync
         + 'static,
 {
-    flow.validate_managed(file_id).await?;
+    validate_managed_id(
+        flow.state.require_managed_files,
+        Some(file_id),
+        ResourceKind::File,
+        flow.state.managed_files.as_deref(),
+        flow.principal,
+    )
+    .await
+    .map_err(|error| Failure::Refused(errors::managed(&error)))?;
     flow.absorb().await?;
     let selected = flow.provider(provider_path, query, Some("openai"))?;
     let custom_llm_provider = selected.unwrap_or_else(|| String::from("openai"));

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::mem;
 
-use super::errors;
 use super::ports::{FileReadFailure, FileReadState, Operation, ReadKey};
 use super::request::Query;
 use crate::api::fine_tuning_reply;
@@ -19,8 +18,6 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_read_route::{ProviderHints, ProviderSelection, select_provider};
-use betterlite_core::api::file_upload_options::error::ResourceKind;
-use betterlite_core::api::file_upload_options::managed::validate_managed_id;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
@@ -116,22 +113,6 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
                 ))))
             }
         }
-    }
-
-    pub(super) async fn validate_managed(&mut self, file_id: &str) -> Result<(), Failure>
-    where
-        Catalog: Send + Sync,
-        Grants: Send + Sync,
-    {
-        validate_managed_id(
-            self.state.require_managed_files,
-            Some(file_id),
-            ResourceKind::File,
-            self.state.managed_files.as_deref(),
-            self.principal,
-        )
-        .await
-        .map_err(|error| Failure::Refused(errors::managed(&error)))
     }
 
     pub(super) async fn absorb(&mut self) -> Result<(), Failure>
