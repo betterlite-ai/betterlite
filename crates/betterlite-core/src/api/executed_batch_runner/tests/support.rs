@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::pending;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -486,6 +487,8 @@ pub(crate) struct ScriptedRouter {
     pub reject: Option<String>,
     answers: Mutex<VecDeque<RouterAnswer>>,
     calls: Mutex<Vec<RouterCall>>,
+    active: AtomicUsize,
+    max_active: AtomicUsize,
 }
 
 impl ScriptedRouter {
@@ -500,11 +503,17 @@ impl ScriptedRouter {
             reject: None,
             answers: Mutex::new(VecDeque::from(answers)),
             calls: Mutex::new(Vec::new()),
+            active: AtomicUsize::new(0),
+            max_active: AtomicUsize::new(0),
         }
     }
 
     pub(crate) fn calls(&self) -> Vec<RouterCall> {
         self.calls.lock().unwrap().clone()
+    }
+
+    pub(crate) fn max_active(&self) -> usize {
+        self.max_active.load(Ordering::SeqCst)
     }
 
     pub(crate) fn set_answers(&self, answers: Vec<RouterAnswer>) {
@@ -544,7 +553,10 @@ impl BatchRouter for ScriptedRouter {
             Some(RouterAnswer::Body(text)) => Ok(serde_json::from_str(&text).unwrap()),
             Some(RouterAnswer::Failure(failure)) => Err(failure),
             Some(RouterAnswer::AfterBody { seconds, body }) => {
+                let active = self.active.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+                self.max_active.fetch_max(active, Ordering::SeqCst);
                 tokio::time::sleep(Duration::from_secs(seconds)).await;
+                self.active.fetch_sub(1, Ordering::SeqCst);
                 Ok(Json::Object(serde_json::from_str(&body).unwrap()))
             }
             Some(RouterAnswer::Hang) => {

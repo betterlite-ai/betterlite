@@ -266,3 +266,6 @@ pub struct BatchCreated<'name> {
 pub trait BatchMetrics: Send + Sync {
     fn record_batch_created(&self, created: BatchCreated<'_>);
 }
+
+#[cfg(test)]
+mod tests;

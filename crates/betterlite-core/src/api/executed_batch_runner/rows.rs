@@ -122,3 +122,6 @@ where
         Ok(Some(file_id))
     }
 }
+
+#[cfg(test)]
+mod tests;

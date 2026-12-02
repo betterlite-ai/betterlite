@@ -1,20 +1,33 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::auxiliary_repository::batch::{BatchUnchanged, ManagedBatchRepository};
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::managed_resource_rows::files::ManagedObjectPurpose;
 use betterlite_models::decisions::Json;
-use betterlite_openai::batches::records::{BatchStatus, RequestCounts};
+use betterlite_openai::batches::records::{
+    BatchEndpoint as StoredEndpoint, BatchStatus, RequestCounts,
+};
 use betterlite_openai::files::records::FilesPurpose;
+use betterlite_redis::config_sync::publish::PublishChange;
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
 
+use crate::api::executed_batch_input::parse::BatchEndpoint as InputEndpoint;
 use crate::api::executed_batch_input::row::{EXPIRED_MESSAGE, RowFailure, proxy_exception_status};
+use crate::api::executed_batch_input::transition::BatchStatus as TransitionStatus;
 use crate::api::executed_batch_runner::error::RunnerError;
-use crate::api::executed_batch_runner::ports::RouterMethod;
+use crate::api::executed_batch_runner::ports::{
+    BatchStore, RandomIds, RouterMethod, RunnerClock, SystemClock,
+};
+use crate::api::executed_batch_runner::records::{
+    BatchUpdate, apply_update, endpoint_name, set_status_at, status_name,
+};
 use crate::api::executed_batch_runner::{
     CancelExecutedBatch, ExecutedBatchRunnerInput, ExecutedBatchRunnerResult,
     ExecutedBatchRunnerSettings, FailAbandonedExecutedBatch, RUNNER_LOST_MESSAGE,
@@ -244,6 +257,29 @@ async fn batch_cancel_race() {
 }
 
 #[tokio::test]
+async fn concurrency_is_bounded() {
+    let mut harness = Harness::new();
+    harness.settings = settings(1, 86_400);
+    harness.storage =
+        ScriptedStorage::new(StorageAnswer::Content(input_lines(&["req-1", "req-2"])));
+    harness.router.set_answers(vec![
+        RouterAnswer::AfterBody {
+            seconds: 1,
+            body: serde_json::to_string(&answer_body("chatcmpl-1")).unwrap(),
+        },
+        RouterAnswer::AfterBody {
+            seconds: 1,
+            body: serde_json::to_string(&answer_body("chatcmpl-2")).unwrap(),
+        },
+    ]);
+    let input = ExecutedBatchRunnerInput::Create(create_input("gpt-4o", None));
+
+    harness.runner().execute(&input).await.unwrap();
+
+    assert_eq!(harness.router.max_active(), 1);
+}
+
+#[tokio::test]
 async fn stale_runner_failed() {
     let harness = Harness::new();
     let stale = batch_object("litellm_batch_unified", BatchStatus::InProgress);
@@ -270,6 +306,156 @@ async fn stale_runner_failed() {
     assert_eq!(
         calls[0].unchanged_updated_before,
         Some(DateTime::from_timestamp(999_820, 0).unwrap())
+    );
+}
+
+#[tokio::test]
+async fn managed_repository_adapter_forwards_store_operations() {
+    let publish: PublishChange<TableError> = Arc::new(|_| Box::pin(async { Ok(()) }));
+    let repository = ManagedBatchRepository::new(None, publish);
+    let batch = batch_object("litellm_batch_adapter", BatchStatus::InProgress);
+
+    assert!(
+        BatchStore::load_batch(&repository, &batch.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        BatchStore::load_status(&repository, &batch.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        BatchStore::compare_and_set(&repository, &batch, &BatchUnchanged::default(), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        BatchStore::touch(&repository, &batch.id, None)
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn status_names_and_endpoint_paths_cover_stored_values() {
+    let statuses = [
+        (BatchStatus::Validating, "validating"),
+        (BatchStatus::Failed, "failed"),
+        (BatchStatus::InProgress, "in_progress"),
+        (BatchStatus::Finalizing, "finalizing"),
+        (BatchStatus::Completed, "completed"),
+        (BatchStatus::Expired, "expired"),
+        (BatchStatus::Cancelling, "cancelling"),
+        (BatchStatus::Cancelled, "cancelled"),
+    ];
+    for (status, name) in statuses {
+        assert_eq!(status_name(status), name);
+    }
+    let endpoints = [
+        (StoredEndpoint::ChatCompletions, "/v1/chat/completions"),
+        (StoredEndpoint::Embeddings, "/v1/embeddings"),
+        (StoredEndpoint::Completions, "/v1/completions"),
+        (StoredEndpoint::Responses, "/v1/responses"),
+        (StoredEndpoint::Ocr, "/v1/ocr"),
+        (StoredEndpoint::ImageGenerations, "/v1/images/generations"),
+        (StoredEndpoint::ImageEdits, "/v1/images/edits"),
+        (StoredEndpoint::VideoGenerations, "/v1/videos/generations"),
+        (StoredEndpoint::Videos, "/v1/videos"),
+        (StoredEndpoint::VideoEdits, "/v1/videos/edits"),
+        (StoredEndpoint::VideoExtensions, "/v1/videos/extensions"),
+    ];
+    for (endpoint, name) in endpoints {
+        assert_eq!(endpoint_name(endpoint), Some(name));
+    }
+}
+
+#[test]
+fn endpoint_router_methods_and_status_conversion_cover_all_supported_values() {
+    let methods = [
+        (InputEndpoint::ChatCompletions, RouterMethod::Completion),
+        (InputEndpoint::Completions, RouterMethod::TextCompletion),
+        (InputEndpoint::Embeddings, RouterMethod::Embedding),
+        (InputEndpoint::Responses, RouterMethod::Responses),
+    ];
+    for (endpoint, method) in methods {
+        assert_eq!(RouterMethod::for_endpoint(endpoint), method);
+    }
+    let statuses = [
+        (TransitionStatus::InProgress, BatchStatus::InProgress),
+        (TransitionStatus::Finalizing, BatchStatus::Finalizing),
+        (TransitionStatus::Completed, BatchStatus::Completed),
+        (TransitionStatus::Failed, BatchStatus::Failed),
+        (TransitionStatus::Cancelling, BatchStatus::Cancelling),
+        (TransitionStatus::Cancelled, BatchStatus::Cancelled),
+        (TransitionStatus::Expired, BatchStatus::Expired),
+    ];
+    for (transition, stored) in statuses {
+        assert_eq!(BatchStatus::from(transition), stored);
+    }
+}
+
+#[test]
+fn system_clock_and_random_ids_supply_live_values() {
+    let clock = SystemClock::new();
+    let wall = clock.wall_time();
+    assert!(wall.whole_seconds > 1_700_000_000);
+    assert!(clock.utc_now().timestamp() > 1_700_000_000);
+    std::thread::sleep(Duration::from_millis(5));
+    let monotonic = clock.monotonic_seconds();
+    assert!(monotonic > 0.0);
+    assert!(monotonic < 1.0);
+    let id = RandomIds.next_hex();
+    assert_eq!(id.len(), 32);
+    assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+}
+
+#[test]
+fn updates_status_timestamps_and_optional_fields() {
+    let statuses = [
+        TransitionStatus::InProgress,
+        TransitionStatus::Finalizing,
+        TransitionStatus::Completed,
+        TransitionStatus::Failed,
+        TransitionStatus::Cancelling,
+        TransitionStatus::Cancelled,
+        TransitionStatus::Expired,
+    ];
+    for status in statuses {
+        let mut batch = batch_object("litellm_batch_update", BatchStatus::InProgress);
+        set_status_at(&mut batch, status, 123);
+        let timestamp = match status {
+            TransitionStatus::InProgress => batch.in_progress_at,
+            TransitionStatus::Finalizing => batch.finalizing_at,
+            TransitionStatus::Completed => batch.completed_at,
+            TransitionStatus::Failed => batch.failed_at,
+            TransitionStatus::Cancelling => batch.cancelling_at,
+            TransitionStatus::Cancelled => batch.cancelled_at,
+            TransitionStatus::Expired => batch.expired_at,
+        };
+        assert_eq!(timestamp, Some(123));
+    }
+    let mut batch = batch_object("litellm_batch_update", BatchStatus::InProgress);
+    let update = BatchUpdate {
+        errors: Some(crate::api::executed_batch_runner::records::failure_errors(
+            "internal_error",
+            "failure",
+        )),
+        output_file_id: Some(Some("output".to_owned())),
+        error_file_id: Some(None),
+        request_counts: Some(RequestCounts {
+            completed: 1,
+            failed: 2,
+            total: 3,
+        }),
+    };
+    apply_update(&mut batch, &update);
+    assert_eq!(batch.output_file_id.as_deref(), Some("output"));
+    assert_eq!(batch.error_file_id, None);
+    assert_eq!(batch.request_counts.unwrap().failed, 2);
+    assert_eq!(
+        batch.errors.unwrap().data.unwrap()[0].code.as_deref(),
+        Some("internal_error")
     );
 }
 
