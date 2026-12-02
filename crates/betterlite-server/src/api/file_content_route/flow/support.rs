@@ -73,7 +73,7 @@ fn credential_envelope(source: &CredentialLookupError<ProxyException>) -> ErrorE
         CredentialLookupError::RouterMissing | CredentialLookupError::ModelNotFound(_) => {
             let status = source.status().unwrap_or(500);
             let detail = source.detail_error().unwrap_or_default();
-            ErrorEnvelope::openai(status, format!("{{'error': '{detail}'}}"))
+            ErrorEnvelope::new(status, format!("{{'error': '{detail}'}}"))
         }
     }
 }
@@ -89,9 +89,7 @@ pub(crate) fn pre_call_envelope(failure: &PreCallFailure) -> ErrorEnvelope {
             param: None,
             code: String::from("429"),
         },
-        PreCallFailure::Http { status, detail } => {
-            ErrorEnvelope::openai(*status, detail_text(detail))
-        }
+        PreCallFailure::Http { status, detail } => ErrorEnvelope::new(*status, detail_text(detail)),
     }
 }
 

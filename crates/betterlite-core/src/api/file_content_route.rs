@@ -64,20 +64,14 @@ pub struct ErrorEnvelope {
 
 impl ErrorEnvelope {
     #[must_use]
-    pub fn new(status: u16, message: String, error_type: String) -> Self {
+    pub fn new(status: u16, message: String) -> Self {
         Self {
             status,
             message,
-            error_type,
+            error_type: openai_error_type_for(status).to_owned(),
             param: None,
             code: status.to_string(),
         }
-    }
-
-    // openai_exception_handler: with no carried type, the status decides it
-    #[must_use]
-    pub fn openai(status: u16, message: String) -> Self {
-        Self::new(status, message, openai_error_type_for(status).to_owned())
     }
 }
 
@@ -144,7 +138,7 @@ impl ContentLifecycleError {
                 format!("Invalid response - response.response is None - got {response}"),
             ),
         };
-        ErrorEnvelope::openai(status, message)
+        ErrorEnvelope::new(status, message)
     }
 }
 

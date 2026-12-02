@@ -158,5 +158,5 @@ fn provider_hint(
     hints
         .provider()
         .map(str::to_owned)
-        .map_err(|error| ErrorEnvelope::openai(400, error.to_string()))
+        .map_err(|error| ErrorEnvelope::new(400, error.to_string()))
 }

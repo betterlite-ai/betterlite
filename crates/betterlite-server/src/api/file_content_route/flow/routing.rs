@@ -89,7 +89,7 @@ where
         Ok(()) => Ok(()),
         Err(error) => Err(Refusal {
             data: Box::new(data.clone()),
-            envelope: ErrorEnvelope::openai(500, error.to_string()),
+            envelope: ErrorEnvelope::new(500, error.to_string()),
         }),
     }
 }
@@ -111,7 +111,7 @@ pub(super) fn stream_params(
         Ok(resolved) => Ok(resolved),
         Err(error) => Err(Refusal {
             data: Box::new(data.clone()),
-            envelope: ErrorEnvelope::openai(500, error.to_string()),
+            envelope: ErrorEnvelope::new(500, error.to_string()),
         }),
     }
 }

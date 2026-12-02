@@ -58,13 +58,13 @@ fn routed_call(
     outcome: &RoutingOutcome,
 ) -> Result<(String, String, Option<TrustedCredentials>), ErrorEnvelope> {
     let Some(credentials) = outcome.credentials.as_ref() else {
-        return Err(ErrorEnvelope::openai(
+        return Err(ErrorEnvelope::new(
             500,
             String::from("the model credentials are missing"),
         ));
     };
     let Some(credentials_provider) = text(credentials, "custom_llm_provider") else {
-        return Err(ErrorEnvelope::openai(
+        return Err(ErrorEnvelope::new(
             500,
             String::from("the model credentials have no custom_llm_provider"),
         ));
@@ -112,7 +112,7 @@ pub(super) async fn open_answered<Catalog, Grants>(
         Err(error) => {
             let envelope = match error {
                 OpenFailure::Status(status) => status_error_envelope(&status),
-                OpenFailure::Failure(message) => ErrorEnvelope::openai(500, message),
+                OpenFailure::Failure(message) => ErrorEnvelope::new(500, message),
             };
             refuse(state.hooks.as_ref(), caller, &failure_data, envelope).await
         }

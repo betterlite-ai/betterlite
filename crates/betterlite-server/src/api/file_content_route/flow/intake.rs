@@ -42,7 +42,7 @@ where
     {
         return Err(Refusal {
             data: Box::new(decision_map(&data)),
-            envelope: ErrorEnvelope::openai(error.status(), error.to_string()),
+            envelope: ErrorEnvelope::new(error.status(), error.to_string()),
         });
     }
     let key = ContentKey;
