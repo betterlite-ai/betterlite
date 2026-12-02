@@ -7,10 +7,10 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
     ModelGrant, RoutingOutcome, RoutingRequest, handle_model_based_routing,
 };
-use betterlite_core::api::file_credentials::team::apply_team_credentials_with_trusted;
 use betterlite_core::api::file_stream_logging::handler::{
     ResolvedStreamingParams, StreamingParamsCall, resolve_streaming_params,
 };
+use betterlite_core::api::model_credentials::apply_team_trusted;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
@@ -80,7 +80,7 @@ where
         credentials: &credentials,
         deployments: None,
     };
-    match apply_team_credentials_with_trusted(
+    match apply_team_trusted(
         data,
         state.catalog.as_deref(),
         caller.principal,
