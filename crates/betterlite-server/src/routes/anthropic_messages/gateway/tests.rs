@@ -141,6 +141,25 @@ fn chat_config(api_base: &str) -> Config {
     ))
 }
 
+#[tokio::test]
+async fn the_route_builds_the_gateway_dispatch_and_optional_routing() {
+    let empty_state = state_for(&load(""));
+    let (dispatch, routing) = super::super::dispatch_and_routing(&empty_state);
+    assert!(routing.is_none());
+    let data = anthropic_request(
+        "http://127.0.0.1:1",
+        r#", "mock_response":"route dispatch""#,
+    );
+    assert_eq!(
+        text_of(&answer_of(dispatch.dispatch(data).await.unwrap())),
+        Some("route dispatch")
+    );
+
+    let configured_state = state_for(&anthropic_config("http://127.0.0.1:1"));
+    let (_, routing) = super::super::dispatch_and_routing(&configured_state);
+    assert!(routing.is_some());
+}
+
 fn summary_config(api_base: &str, summary_api_base: &str) -> Config {
     load(&format!(
         "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\ngeneral_settings:\n  context_management_summary_model: summary-deployment\nmodel_list:\n  - model_name: messages-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {api_base}\n      api_key: sk-upstream\n  - model_name: summary-deployment\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {summary_api_base}\n      api_key: sk-upstream\n"
