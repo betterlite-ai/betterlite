@@ -51,12 +51,14 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         let number = Number::from_f64(start_time).ok_or(IncrementError::InvalidSeconds {
             seconds: start_time,
         })?;
-        self.store_number(key, number, ttl).await
+        self.store_number(key, number, ttl).await;
+        Ok(())
     }
 
     async fn reset_spend(&self, key: &str, cost: Decimal, ttl: Duration) -> WindowResult<()> {
         let number = spend_number(key, cost)?;
-        self.store_number(key, number, ttl).await
+        self.store_number(key, number, ttl).await;
+        Ok(())
     }
 
     async fn increment_spend(
@@ -87,11 +89,10 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
 }
 
 impl<Memory: MemoryCacheOps> SpendWindows<Memory> {
-    async fn store_number(&self, key: &str, number: Number, ttl: Duration) -> WindowResult<()> {
+    async fn store_number(&self, key: &str, number: Number, ttl: Duration) {
         self.dual
             .async_set_cache(key, &Json::Number(number), window_options(ttl))
             .await;
-        Ok(())
     }
 }
 
