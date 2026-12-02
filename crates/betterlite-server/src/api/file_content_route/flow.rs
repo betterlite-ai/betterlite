@@ -55,22 +55,7 @@ where
     Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
 {
-    let mut payload = match intake::prepare(state, caller, &request).await {
-        Ok(data) => data,
-        Err(Refusal { data, envelope }) => {
-            return refuse(state.hooks.as_ref(), caller, &data, envelope).await;
-        }
-    };
-    let provider = match provider_hint(request.path_provider, request.parts, request.body) {
-        Ok(provider) => provider,
-        Err(envelope) => {
-            return refuse(state.hooks.as_ref(), caller, &payload, envelope).await;
-        }
-    };
-    if let Some(failure) = intake::lifecycle(request.file_id) {
-        return refuse(state.hooks.as_ref(), caller, &payload, failure.envelope()).await;
-    }
-    match route(state, caller, &mut payload, &request, &provider).await {
+    match route(state, caller, request).await {
         Ok(response) => response,
         Err(Refusal { data, envelope }) => {
             refuse(state.hooks.as_ref(), caller, &data, envelope).await
@@ -81,27 +66,39 @@ where
 async fn route<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,
-    data: &mut JsonObject,
-    request: &ContentRequest<'_>,
-    provider: &str,
+    request: ContentRequest<'_>,
 ) -> Result<Response, Refusal>
 where
     Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
 {
-    let outcome = routing::grant(state, caller, data, request).await?;
+    let mut data = intake::prepare(state, caller, &request).await?;
+    let provider =
+        provider_hint(request.path_provider, request.parts, request.body).map_err(|envelope| {
+            Refusal {
+                data: Box::new(data.clone()),
+                envelope,
+            }
+        })?;
+    if let Some(failure) = intake::lifecycle(request.file_id) {
+        return Err(Refusal {
+            data: Box::new(data),
+            envelope: failure.envelope(),
+        });
+    }
+    let outcome = routing::grant(state, caller, &data, &request).await?;
     let team_credentials = if outcome.use_model_routing {
         None
     } else {
-        routing::apply_team(state, caller, data, provider)?
+        routing::apply_team(state, caller, &mut data, &provider)?
     };
     let chosen = Chosen {
-        provider,
+        provider: &provider,
         outcome: &outcome,
     };
     let resolved = routing::stream_params(
         state.catalog.as_deref(),
-        data,
+        &data,
         request,
         &chosen,
         team_credentials.clone(),
@@ -109,7 +106,7 @@ where
     if should_stream_file_content(Some(resolved.provider.as_str())) {
         Ok(streamed(state, caller, resolved, &outcome, &request.tasks).await)
     } else {
-        Ok(buffered(state, caller, data, request, &chosen, team_credentials).await)
+        Ok(buffered(state, caller, &data, &request, &chosen, team_credentials).await)
     }
 }
 
