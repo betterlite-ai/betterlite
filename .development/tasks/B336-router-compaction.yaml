@@ -27,9 +27,13 @@ description: 'Integrate B3545 native compaction with B385 typed summary inputs a
   read is_native_compaction_call, and an executor failure is answered as the BadRequestError it stands for.
   Leave strategy.rs, context.rs, routes.rs and state.rs as they are and build only in the modules this task owns; B366 composes this service.
   B8630''s RouterCompletion compaction adapter hands the request back unchanged until this task lands; replace it
-  in crates/betterlite-server/src/app/inference/router_completion with one over compact_to_fit that passes None for
+  in B10248''s crate, crates/betterlite-router-ports/src/completion_ports, where B8630 put it so the server and the
+  Python NativeRouter build the same adapter, with one over compact_to_fit that passes None for
   the executor, since no gateway chat, messages or responses request reaches RouterCompletion''s attempt (the chat
-  route dispatches through B014''s ChatExecutor) and B9810 passes the loopback executor on the route path instead.'
+  route dispatches through B014''s ChatExecutor) and B9810 passes the loopback executor on the route path instead.
+  Like B8630''s adapters it reads the router through `Arc<dyn RouterSource>` and takes what else it needs through its
+  constructor, never a betterlite-server type; B8630''s assembly in crates/betterlite-server/src/app/inference/router_completion
+  passes those inputs.'
 scope:
   paths:
   - crates/betterlite-router/src/router_compaction.rs
@@ -45,6 +49,8 @@ scope:
   - tools/oracle/helpers/b336/**
   - tools/oracle/src/helpers/router/b336.rs
   - tools/oracle/src/helpers/router/b336/**
+  - crates/betterlite-router-ports/src/completion_ports.rs
+  - crates/betterlite-router-ports/src/completion_ports/**
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
   lint_tables: false
