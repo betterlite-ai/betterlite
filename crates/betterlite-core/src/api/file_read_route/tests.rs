@@ -9,8 +9,8 @@ use serde_json::to_string;
 use crate::api::file_provider_read::target::FileListing;
 
 use super::{
-    FileMetadata, FilePageBody, ListedResponse, ProviderHints, ProviderSelection, TargetSelection,
-    built_page, restore_file_id, select_provider, select_target,
+    FileMetadata, ListedResponse, ProviderHints, ProviderSelection, TargetSelection, built_page,
+    restore_file_id, select_provider, select_target,
 };
 
 fn file(id: &str) -> FileObject {
@@ -122,12 +122,10 @@ fn target_names_are_not_trimmed_and_need_exactly_one() {
 
 #[test]
 fn native_list_becomes_a_constructed_page() {
-    let first = file("f");
-    let second = file("g");
-    let page = FilePageBody::from(FileListing::Files(vec![first, second]));
+    let page = ListedResponse::from(FileListing::Files(vec![file("f"), file("g")]));
     assert_eq!(
         page,
-        FilePageBody::Built(built_page(vec![file("f"), file("g")]))
+        ListedResponse::Built(built_page(vec![file("f"), file("g")]))
     );
     let text = to_string(&page).unwrap();
     assert_eq!(
@@ -138,7 +136,7 @@ fn native_list_becomes_a_constructed_page() {
 
 #[test]
 fn empty_native_list_has_null_cursors() {
-    let page = FilePageBody::from(FileListing::Files(Vec::new()));
+    let page = ListedResponse::from(FileListing::Files(Vec::new()));
     let text = to_string(&page).unwrap();
     assert_eq!(
         text,
@@ -155,7 +153,7 @@ fn a_passed_page_keeps_its_own_fields() {
         first_id: Some(String::from("f")),
         last_id: None,
     };
-    let body = FilePageBody::from(FileListing::Page(Box::new(page)));
+    let body = ListedResponse::from(FileListing::Page(Box::new(page)));
     let text = to_string(&body).unwrap();
     assert_eq!(
         text,
@@ -194,7 +192,7 @@ fn leaves_an_empty_returned_id_empty() {
 
 #[test]
 fn a_file_listing_serializes_as_a_page_or_a_file() {
-    let page = ListedResponse::Page(FilePageBody::from(FileListing::Files(Vec::new())));
+    let page = ListedResponse::from(FileListing::Files(Vec::new()));
     assert!(
         to_string(&page)
             .unwrap()

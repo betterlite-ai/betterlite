@@ -1,4 +1,3 @@
-use axum::body::Body;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
@@ -7,20 +6,16 @@ use betterlite_core::api::file_credentials::routing::{
 };
 use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::file_provider_read::target::ReadAnswer;
-use betterlite_core::api::file_read_route::{
-    FileMetadata, FilePageBody, ListedResponse, restore_file_id,
-};
+use betterlite_core::api::file_read_route::restore_file_id;
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
-use betterlite_models::controls::call_params::TrustedCredentials;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
-use super::flow::{self, Failure, Flow, Start, TeamContext};
-use super::ports::{FileReadFailure, FileReply, Operation, ReadCall};
+use super::flow::{self, Failure, Flow, Start};
+use super::ports::{FileReply, Operation};
 use super::request::{self, Query};
+use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
 
 const MANAGED_FILE_ID_PREFIX: &str = "litellm_proxy";
@@ -35,17 +30,10 @@ where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
 {
-    let mut flow = Flow {
-        state: start.state,
-        principal: start.caller.principal,
-        auth: start.caller.auth,
-        key: start.key,
-        parts: start.parts,
-        operation: Operation::Retrieve,
-        data: flow::initial_data(&file_id),
-        hidden: JsonMap::new(),
-    };
-    match retrieve(&mut flow, &file_id, provider_path, &query, start.body).await {
+    let mut data = JsonMap::new();
+    data.insert(String::from("file_id"), JsonValue::String(file_id.clone()));
+    let mut flow = Flow::new(start, Operation::Retrieve, data);
+    match retrieve(&mut flow, &file_id, provider_path, &query).await {
         Ok(response) => response,
         Err(failure) => flow::refuse(&flow, failure).await,
     }
@@ -56,19 +44,18 @@ async fn retrieve<Catalog, Grants>(
     file_id: &str,
     provider_path: Option<&str>,
     query: &Query,
-    incoming: Body,
 ) -> Result<Response, Failure>
 where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
 {
     flow.validate_managed(file_id).await?;
-    flow.absorb(incoming).await?;
+    flow.absorb().await?;
     let selected = flow.provider(provider_path, query, Some("openai"))?;
     let custom_llm_provider = selected.unwrap_or_else(|| String::from("openai"));
     flow.pre_call(RouteType::FileRetrieve).await?;
 
-    let hints = request::model_hints(&flow.data, query, &flow.parts.headers);
+    let hints = request::model_hints(query, &flow.parts.headers);
     let routing = handle_model_based_routing(
         flow.state.catalog.as_deref(),
         flow.state.grants.as_ref(),
@@ -93,8 +80,14 @@ where
             true,
         );
         flow.data = request::untyped(&data);
-        let called = called_file_id(&flow.data).unwrap_or_else(|| file_id.to_owned());
-        let answer = read(flow, Operation::Retrieve, called, None, &provider, trusted).await?;
+        let called = flow
+            .data
+            .get("file_id")
+            .and_then(JsonValue::as_str)
+            .map_or_else(|| file_id.to_owned(), str::to_owned);
+        let answer = flow::read(flow, Operation::Retrieve, called, None, &provider, trusted)
+            .await
+            .map_err(Failure::Refused)?;
         let model = routing.model.clone().unwrap_or_default();
         flow::routed_debug(
             Operation::Retrieve,
@@ -110,11 +103,9 @@ where
     }
 
     if is_base64_encoded_unified_id(file_id, MANAGED_FILE_ID_PREFIX).is_some() {
-        // the MIT build registers no managed files hook, so the branch's first check answers
         return Err(Failure::Refused(errors::managed_hook_missing()));
     }
 
-    // Remove file_id from data: litellm.afile_retrieve takes it as its own argument
     flow.data.remove("file_id");
     let mut data = request::typed(&flow.data);
     let team = TeamContext::new();
@@ -127,8 +118,7 @@ where
     )
     .map_err(|error| Failure::Refused(errors::team(error)))?;
     flow.data = request::untyped(&data);
-
-    let answer = read(
+    let answer = flow::read(
         flow,
         Operation::Retrieve,
         file_id.to_owned(),
@@ -136,11 +126,11 @@ where
         &custom_llm_provider,
         None,
     )
-    .await?;
+    .await
+    .map_err(Failure::Refused)?;
     finish(flow, answer, None).await
 }
 
-// The OpenAI object answers as itself; a page keeps the shape its provider built.
 async fn finish<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     answer: Option<FileReply>,
@@ -157,28 +147,4 @@ async fn finish<Catalog, Grants>(
     flow.hidden = reply.hidden;
     let body = flow::listed_response(&reply.answer);
     flow.finish(&body)
-}
-
-fn called_file_id(data: &JsonMap) -> Option<String> {
-    data.get("file_id")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-}
-
-async fn read<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
-    operation: Operation,
-    file_id: String,
-    purpose: Option<String>,
-    provider: &str,
-    trusted: Option<TrustedCredentials>,
-) -> Result<Option<FileReply>, Failure> {
-    let call = ReadCall {
-        operation,
-        file_id,
-        purpose,
-        kwargs: request::read_kwargs(&flow.data, provider),
-        trusted,
-    };
-    flow.state.sdk.read(&call).await.map_err(Failure::Refused)
 }

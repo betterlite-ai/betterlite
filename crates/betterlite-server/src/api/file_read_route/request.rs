@@ -16,14 +16,11 @@ use serde::Serialize;
 const INTEGER_PARSING_MESSAGE: &str =
     "Input should be a valid integer, unable to parse string as an integer";
 
-// The query parameters FastAPI declares for the two routes; every repeated name keeps its last value
 pub(super) struct Query {
     pub provider: Option<String>,
-    pub custom_llm_provider: Option<String>,
     pub target_model_names: Option<String>,
     pub purpose: Option<String>,
     pub limit: Option<i64>,
-    pub after: Option<String>,
     pub model: Option<String>,
 }
 
@@ -42,7 +39,10 @@ struct ValidationBody {
 }
 
 pub(super) fn decode(uri: &Uri) -> Result<Query, Response> {
-    let values = uri_values(uri);
+    let values: BTreeMap<String, String> =
+        form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+            .into_owned()
+            .collect();
     let limit = match values.get("limit") {
         None => None,
         Some(text) => match text.trim().parse::<i64>() {
@@ -52,11 +52,9 @@ pub(super) fn decode(uri: &Uri) -> Result<Query, Response> {
     };
     Ok(Query {
         provider: values.get("provider").cloned(),
-        custom_llm_provider: values.get("custom_llm_provider").cloned(),
         target_model_names: values.get("target_model_names").cloned(),
         purpose: values.get("purpose").cloned(),
         limit,
-        after: values.get("after").cloned(),
         model: values.get("model").cloned(),
     })
 }
@@ -73,32 +71,19 @@ fn invalid_limit(input: &str) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }
 
-fn uri_values(uri: &Uri) -> BTreeMap<String, String> {
-    form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
-        .into_owned()
-        .collect()
-}
-
-pub(super) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-}
-
-// handle_model_based_routing's second source: the post-pre-call body's model, then the query model, then x-litellm-model
-pub(super) fn model_hints(data: &JsonMap, query: &Query, headers: &HeaderMap) -> ModelHints {
+// LiteLLM's data dict on these two routes is the endpoint's own dict plus proxy fields, never the
+// request body, so only the query and x-litellm-model header name a model here
+pub(super) fn model_hints(query: &Query, headers: &HeaderMap) -> ModelHints {
     ModelHints {
-        body: data
-            .get("model")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
+        body: None,
         query: query.model.clone(),
-        header: header_text(headers, "x-litellm-model"),
+        header: headers
+            .get("x-litellm-model")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
     }
 }
 
-// The server keeps request data as serde_json's map; credential preparation works on the decisions Json model
 pub(super) fn typed(data: &JsonMap) -> JsonObject {
     data.iter()
         .filter_map(|(name, value)| {
@@ -126,7 +111,7 @@ pub(super) fn read_kwargs(data: &JsonMap, provider: &str) -> ReadKwargs {
         api_key: text(data, "api_key").map(SecretString::from),
         api_version: text(data, "api_version"),
         organization: text(data, "organization"),
-        timeout: read_timeout(data.get("timeout")),
+        timeout: plain_timeout(data.get("timeout")).map(ReadTimeout::Plain),
         request_timeout: plain_timeout(data.get("request_timeout")),
         max_retries: data.get("max_retries").and_then(JsonValue::as_i64),
         is_async: false,
@@ -139,7 +124,8 @@ pub(super) fn read_kwargs(data: &JsonMap, provider: &str) -> ReadKwargs {
 }
 
 fn text(data: &JsonMap, key: &str) -> Option<String> {
-    data.get(key).and_then(JsonValue::as_str).map(str::to_owned)
+    let value = data.get(key)?;
+    Some(value.as_str()?.to_owned())
 }
 
 fn string_map(value: Option<&JsonValue>) -> Option<BTreeMap<String, String>> {
@@ -173,10 +159,6 @@ fn kwarg(value: Option<&JsonValue>) -> Kwarg {
         )
         | None => Kwarg::Absent,
     }
-}
-
-fn read_timeout(value: Option<&JsonValue>) -> Option<ReadTimeout> {
-    plain_timeout(value).map(ReadTimeout::Plain)
 }
 
 fn plain_timeout(value: Option<&JsonValue>) -> Option<ReadTimeoutValue> {

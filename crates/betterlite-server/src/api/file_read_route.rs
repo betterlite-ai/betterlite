@@ -11,7 +11,7 @@ use betterlite_config::types::Config;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::ModelGrant;
 
-use self::flow::{Caller, Start};
+use self::flow::Start;
 use self::ports::{FileReadState, ReadKey};
 use crate::api::fine_tuning_reply;
 use crate::auth::auth_identity::AuthContext;
@@ -25,8 +25,7 @@ pub mod ports;
 mod production;
 mod request;
 mod retrieve;
-
-#[cfg(test)]
+mod team;
 mod tests;
 
 pub const FILES_PATH: &str = "/files";
@@ -36,7 +35,6 @@ pub const FILE_PATH: &str = "/files/{*file_id}";
 pub const V1_FILE_PATH: &str = "/v1/files/{*file_id}";
 pub const PROVIDER_FILE_PATH: &str = "/{provider}/v1/files/{*file_id}";
 
-// the three listing and three retrieval aliases, unmounted: the app's router owns the mount
 pub fn routes<Catalog, Grants>(state: Arc<FileReadState<Catalog, Grants>>) -> Router
 where
     Catalog: CredentialCatalog + Send + Sync + 'static,
@@ -52,12 +50,11 @@ where
         .with_state(state)
 }
 
-// the production state over the loaded config and the app's outbound client
 pub(crate) fn production_routes(config: &Config, shared: &Shared) -> Router {
-    routes(Arc::new(production::state(config, shared)))
+    let state = Arc::new(production::state(config, shared));
+    routes(state)
 }
 
-// the collection lists and an id path retrieves; FastAPI gets the provider from the path or its query alias
 async fn serve<Catalog, Grants>(
     State(state): State<Arc<FileReadState<Catalog, Grants>>>,
     params: Option<Path<HashMap<String, String>>>,
@@ -76,13 +73,10 @@ where
         Err(response) => return response,
     };
     let params = params.map(|Path(values)| values).unwrap_or_default();
-    let caller = Caller {
-        principal: &principal,
-        auth: &auth,
-    };
     let start = Start {
         state: state.as_ref(),
-        caller: &caller,
+        principal: &principal,
+        auth: &auth,
         key: ReadKey::from_auth(&auth),
         parts: &parts,
         body,

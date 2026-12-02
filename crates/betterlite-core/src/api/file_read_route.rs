@@ -10,7 +10,6 @@ use crate::api::file_provider_read::target::FileListing;
 
 mod tests;
 
-// LiteLLM's literals for the refusals this route builds itself
 pub const TARGET_NAMES_MESSAGE: &str =
     "target_model_names on list files must be a list of one model name. Example: ['gpt-4o']";
 pub const ROUTER_NOT_INITIALIZED_MESSAGE: &str =
@@ -19,7 +18,6 @@ pub const MANAGED_HOOK_MISSING_MESSAGE: &str = "Managed files hook not found";
 pub const PROVIDER_OR_TARGET_REQUIRED_MESSAGE: &str =
     "Either 'provider' or 'target_model_names' must be provided e.g. `?target_model_names=gpt-4o`";
 
-// The raw provider sources in LiteLLM's `or` chain, before truthiness picks one
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProviderHints<'hint> {
     pub path: Option<&'hint str>,
@@ -28,7 +26,6 @@ pub struct ProviderHints<'hint> {
     pub body: Option<&'hint JsonValue>,
 }
 
-// What the provider chain answers: a name, nothing, or a truthy body value that is not text
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderSelection {
     Named(String),
@@ -36,33 +33,24 @@ pub enum ProviderSelection {
     NotText(JsonValue),
 }
 
-// provider or header or query or body or fallback, where an empty string is falsy exactly as in Python
 #[must_use]
 pub fn select_provider(hints: ProviderHints<'_>, fallback: Option<&str>) -> ProviderSelection {
-    for text in [hints.path, hints.header, hints.query]
+    if let Some(text) = [hints.path, hints.header, hints.query]
         .into_iter()
         .flatten()
+        .find(|text| !text.is_empty())
     {
-        if !text.is_empty() {
-            return ProviderSelection::Named(text.to_owned());
-        }
+        return ProviderSelection::Named(text.to_owned());
     }
-    if let Some(value) = hints.body.filter(|value| python_truthy(value)) {
-        return match value {
-            JsonValue::String(text) => ProviderSelection::Named(text.clone()),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_) => ProviderSelection::NotText(value.clone()),
-        };
+    match hints.body.filter(|value| python_truthy(value)) {
+        Some(JsonValue::String(text)) => ProviderSelection::Named(text.clone()),
+        Some(value) => ProviderSelection::NotText(value.clone()),
+        None => fallback.map_or(ProviderSelection::Missing, |name| {
+            ProviderSelection::Named(name.to_owned())
+        }),
     }
-    fallback.map_or(ProviderSelection::Missing, |name| {
-        ProviderSelection::Named(name.to_owned())
-    })
 }
 
-// Python's `if value:`, which decides whether a source in the chain is used at all
 fn python_truthy(value: &JsonValue) -> bool {
     match value {
         JsonValue::Null => false,
@@ -76,7 +64,6 @@ fn python_truthy(value: &JsonValue) -> bool {
     }
 }
 
-// target_model_names is split on commas without trimming, and a split that is not one name is refused
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetSelection<'target> {
     Missing,
@@ -86,17 +73,13 @@ pub enum TargetSelection<'target> {
 
 #[must_use]
 pub fn select_target(raw: Option<&str>) -> TargetSelection<'_> {
-    let Some(text) = raw.filter(|text| !text.is_empty()) else {
-        return TargetSelection::Missing;
-    };
-    if text.contains(',') {
-        TargetSelection::Many
-    } else {
-        TargetSelection::One(text)
+    match raw.filter(|text| !text.is_empty()) {
+        None => TargetSelection::Missing,
+        Some(text) if text.contains(',') => TargetSelection::Many,
+        Some(text) => TargetSelection::One(text),
     }
 }
 
-// The wire shape of one OpenAIFileObject, with the nullable fields written as null like its pydantic model
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileMetadata {
     pub id: String,
@@ -126,7 +109,6 @@ impl From<&FileObject> for FileMetadata {
     }
 }
 
-// build_list_page over a provider list: its own page shape, with the cursor from the list itself
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BuiltPage {
     pub object: ListKind,
@@ -136,7 +118,6 @@ pub struct BuiltPage {
     pub has_more: bool,
 }
 
-// A page the provider already built, whose undeclared extras stay exactly as they came
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PassedPage {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -151,53 +132,38 @@ pub struct PassedPage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
-pub enum FilePageBody {
+pub enum ListedResponse {
     Built(BuiltPage),
     Passed(PassedPage),
+    File(FileMetadata),
 }
 
-impl From<FileListing> for FilePageBody {
+impl From<FileListing> for ListedResponse {
     fn from(listing: FileListing) -> Self {
         match listing {
             FileListing::Files(files) => Self::Built(built_page(files)),
-            FileListing::Page(page) => Self::Passed(passed_page(*page)),
+            FileListing::Page(page) => Self::Passed(PassedPage {
+                object: page.object,
+                data: page.data.iter().map(FileMetadata::from).collect(),
+                has_more: page.has_more,
+                first_id: page.first_id,
+                last_id: page.last_id,
+            }),
         }
     }
 }
 
 #[must_use]
 pub fn built_page(files: Vec<FileObject>) -> BuiltPage {
-    let first_id = files.first().map(|file| file.id.clone());
-    let last_id = files.last().map(|file| file.id.clone());
-    let data = files.iter().map(FileMetadata::from).collect();
     BuiltPage {
         object: ListKind::List,
-        data,
-        first_id,
-        last_id,
+        first_id: files.first().map(|file| file.id.clone()),
+        last_id: files.last().map(|file| file.id.clone()),
+        data: files.iter().map(FileMetadata::from).collect(),
         has_more: false,
     }
 }
 
-fn passed_page(page: FilePage) -> PassedPage {
-    PassedPage {
-        object: page.object,
-        data: page.data.iter().map(FileMetadata::from).collect(),
-        has_more: page.has_more,
-        first_id: page.first_id,
-        last_id: page.last_id,
-    }
-}
-
-// What GET /files answers after _as_file_list_page, before a success hook can replace it
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub enum ListedResponse {
-    Page(FilePageBody),
-    File(FileMetadata),
-}
-
-// Keep the encoded ID in the response when the caller's routed id carried one
 pub fn restore_file_id(file: &mut FileObject, requested: &str, original_file_id: Option<&str>) {
     if original_file_id.is_some_and(|original| !original.is_empty()) && !file.id.is_empty() {
         file.id = requested.to_owned();
