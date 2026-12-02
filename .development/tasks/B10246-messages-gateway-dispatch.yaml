@@ -132,5 +132,5 @@ pitfalls:
 - "continuation.resume classifies only a BaseLLMException; an exception the port already raised passes through untouched, as LiteLLM re-raises it."
 review_level: security
 budget:
-  max_changed_lines: 2250
+  max_changed_lines: 2925
   max_new_expects: 0
