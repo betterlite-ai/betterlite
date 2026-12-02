@@ -92,21 +92,21 @@ fn embeddings_url(base: &str) -> String {
 
 fn prepared(
     url: &str,
-    openai_headers: &OpenAiHeaders,
+    headers: &OpenAiHeaders,
     body: &Object,
     deployment: &Deployment,
     operation: &EmbeddingOperation,
 ) -> Result<PreparedRequest, OperationError> {
     let parsed =
         Url::parse(url).map_err(|source| failure(format!("the {url} is not a URL: {source}")))?;
-    let headers = sensitive_credentials(
-        header_map(openai_headers).map_err(|error| raised(None, error.to_string()))?,
+    let map = sensitive_credentials(
+        header_map(headers).map_err(|error| raised(None, error.to_string()))?,
     );
     Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
             url: parsed,
-            headers,
+            headers: map,
             body: serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?,
             deadline: deployment.timeout,
             body_limit: Some(EMBEDDING_BODY_LIMIT),
