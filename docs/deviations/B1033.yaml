@@ -9,6 +9,9 @@ deviations:
   - what: An xai batch-results file id answers 500 "the xai batch results file content call is not implemented in this build".
     why: The xai batch results handler is not built in betterlite, so the target is selected but cannot be executed.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L929-L936
+  - what: The deployment api_key never enters the request data; the credential lookup hands it over as a SecretString that the outbound call reads.
+    why: LiteLLM's data.update(credentials) puts the plaintext key into the data that the failure hook and the pre-call rewrite see; betterlite keeps it out of the data and authenticates from the snapshot instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L638-L640
 kept_bugs:
   - what: A buffered content reply is a new Response carrying only the upstream status and headers; the x-litellm custom headers LiteLLM writes on fastapi_response never reach the client.
     why: LiteLLM updates fastapi_response.headers and then returns a fresh Response built from the httpx response, so a caller can observe only the upstream headers and existing setups rely on that exact shape.
