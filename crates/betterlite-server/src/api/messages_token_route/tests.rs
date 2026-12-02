@@ -611,11 +611,11 @@ fn typed_body_keeps_every_json_shape() {
     let fields = typed_body(BTreeMap::from([
         (String::from("null"), serde_json::json!(null)),
         (String::from("bool"), serde_json::json!(true)),
-        (String::from("number"), serde_json::json!(7)),
+        (String::from("number"), serde_json::json!(7_i32)),
         (String::from("text"), serde_json::json!("hi")),
         (
             String::from("list"),
-            serde_json::json!([1, {"nested": false}]),
+            serde_json::json!([1_i32, {"nested": false}]),
         ),
         (String::from("object"), serde_json::json!({"nested": "v"})),
     ]));
