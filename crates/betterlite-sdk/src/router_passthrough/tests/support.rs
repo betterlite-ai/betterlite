@@ -665,13 +665,9 @@ impl RouterMetrics for Unused {
 }
 
 impl DeploymentClients for Unused {
-    fn update(
-        &self,
-        _deployment: &Deployment,
-        _request: &mut RequestMap,
-    ) -> Result<(), RouterError> {
+    fn update(&self, _: &Deployment, _: &mut RequestMap) -> Result<(), RouterError> {
         Err(RouterError::from(
-            "the passthrough route selects no deployment",
+            "the passthrough route reads no deployment client",
         ))
     }
 
@@ -746,14 +742,9 @@ impl CallTarget for Unused {
 }
 
 impl GenericDeployments for Unused {
-    fn update(
-        &self,
-        _deployment: &Deployment,
-        _request: &mut RequestMap,
-        _function_name: &str,
-    ) -> Result<(), RouterError> {
+    fn update(&self, _: &Deployment, _: &mut RequestMap, _: &str) -> Result<(), RouterError> {
         Err(RouterError::from(
-            "the passthrough route selects no deployment",
+            "the passthrough route updates no deployment",
         ))
     }
 }
