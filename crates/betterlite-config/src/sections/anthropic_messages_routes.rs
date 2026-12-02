@@ -10,9 +10,8 @@ const STRIP_PATH: &str = "litellm_settings.strip_anthropic_total_tokens";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
-    // a null or absent litellm_settings table holds no setting, as an empty one does
     #[serde(default)]
-    litellm_settings: Option<RawLiteLlm>,
+    litellm_settings: RawLiteLlm,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -40,10 +39,7 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let strip = match self
-            .litellm_settings
-            .and_then(|settings| settings.strip_anthropic_total_tokens)
-        {
+        let strip = match self.litellm_settings.strip_anthropic_total_tokens {
             None => false,
             Some(RawFlag::Boolean(flag)) => flag,
             Some(RawFlag::Other(_other)) => {

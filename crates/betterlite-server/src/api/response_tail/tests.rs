@@ -114,8 +114,13 @@ fn hidden_params_fill_the_shared_input() {
     "{}",
     None
 )]
-#[case::malformed_guardrail_entry(
+#[case::single_guardrail_entry(
     r#"{"metadata": {"standard_logging_guardrail_information": {"guardrail_cost": 0.25}}}"#,
+    r#"{"response_cost": 0.5}"#,
+    Some("0.75")
+)]
+#[case::malformed_guardrail_entry(
+    r#"{"metadata": {"standard_logging_guardrail_information": {"guardrail_cost": "invalid"}}}"#,
     r#"{"response_cost": 0.5}"#,
     Some("0.5")
 )]

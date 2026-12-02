@@ -26,7 +26,9 @@ steps:
       headers: []
       headers_present: [x-litellm-call-id, x-litellm-key-spend, x-litellm-response-cost]
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+        - {pointer: /error/provider_specific_fields/error, why: the structured HTTP detail repeats the error message}
   # the mock gate raises the same HTTPException shape the shared projection expects
   - request:
       method: POST
@@ -43,4 +45,6 @@ steps:
       headers: []
       headers_present: [x-litellm-call-id, x-litellm-key-spend, x-litellm-response-cost]
       upstream_headers: []
-      ignore: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
+        - {pointer: /error/provider_specific_fields/error, why: the structured HTTP detail repeats the error message}

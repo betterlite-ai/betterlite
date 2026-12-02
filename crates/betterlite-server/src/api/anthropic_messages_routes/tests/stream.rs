@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
@@ -78,7 +79,8 @@ async fn stream_answers_with_sse_headers() {
 async fn stream_restamps_pre_rewrite_client_model() {
     let mut event = JsonObject::new();
     event.insert("type".to_owned(), Json::Text("message_start".to_owned()));
-    event.insert("model".to_owned(), Json::Text("resolved-model".to_owned()));
+    let message = JsonObject::from([("model".to_owned(), Json::Text("resolved-model".to_owned()))]);
+    event.insert("message".to_owned(), Json::Object(message));
     let events = new_events();
     let harness = harness_with(
         DispatchReply::Stream {
@@ -107,7 +109,10 @@ async fn stream_restamps_pre_rewrite_client_model() {
     });
     let answer = send(&harness.router(), request).await;
     assert_eq!(answer.status, StatusCode::OK);
-    assert!(answer.text().contains("\"model\":\"client-alias\""));
+    let text = answer.text();
+    let payload = text.strip_prefix("data: ").unwrap().trim_end();
+    let decoded: JsonValue = serde_json::from_str(payload).unwrap();
+    assert_eq!(decoded["message"]["model"], "client-alias");
 }
 
 #[tokio::test]

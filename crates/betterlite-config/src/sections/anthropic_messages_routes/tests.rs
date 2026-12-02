@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use rstest::rstest;
 
-use super::Settings;
-use crate::loader::{ConfigError, ConfigLoader};
+use super::{Raw, Settings};
+use crate::loader::{ConfigError, ConfigLoader, parse_view};
 
 fn load(yaml: &str) -> Result<Settings, ConfigError> {
     let config = ConfigLoader {
@@ -50,4 +50,22 @@ fn loads_message_route_settings(
 #[test]
 fn default_keeps_the_usage_total() {
     assert!(!Settings::default().strip_anthropic_total_tokens);
+}
+
+#[rstest]
+#[case::without_strip("litellm_settings:\n  vendor_flag: true\n")]
+#[case::with_strip(
+    "litellm_settings:\n  strip_anthropic_total_tokens: true\n  vendor_flag: true\n"
+)]
+fn unknown_siblings_remain_unsupported(#[case] yaml: &str) {
+    let (_, ignored) = parse_view::<Raw>(yaml).unwrap();
+    assert!(ignored.contains("litellm_settings.vendor_flag"));
+    let ConfigError::Unsupported { paths } = load(yaml).unwrap_err() else {
+        panic!("the unknown sibling must be rejected");
+    };
+    assert!(
+        paths
+            .iter()
+            .any(|path| path == "litellm_settings.vendor_flag")
+    );
 }

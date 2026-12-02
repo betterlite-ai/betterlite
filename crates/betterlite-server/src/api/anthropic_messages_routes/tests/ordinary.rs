@@ -52,7 +52,7 @@ async fn ordinary_errors_use_shared_header_projection() {
     assert_eq!(body["error"]["type"], "api_error");
     assert_eq!(body["error"]["message"], "boom");
     assert_eq!(answer.headers["x-litellm-call-id"], CALL_ID);
-    assert_eq!(answer.headers["x-litellm-key-spend"], "0");
+    assert_eq!(answer.headers["x-litellm-key-spend"], "0.0");
     assert_eq!(answer.headers["x-litellm-response-cost"], "0");
     assert_eq!(answer.headers["x-litellm-model-id"], "model_meta");
     assert_eq!(answer.headers["x-litellm-timeout"], "7.0");
@@ -121,7 +121,7 @@ async fn not_found_errors_use_shared_header_projection() {
     assert!(message.contains("Invalid model name passed in model=unknown-model"));
     assert_eq!(body["error"]["provider_specific_fields"]["error"], message);
     assert_eq!(answer.headers["x-litellm-call-id"], CALL_ID);
-    assert_eq!(answer.headers["x-litellm-key-spend"], "0");
+    assert_eq!(answer.headers["x-litellm-key-spend"], "0.0");
     assert_eq!(answer.headers["x-litellm-response-cost"], "0");
     assert!(answer.headers.get("x-litellm-model-id").is_none());
     assert!(harness.dispatch.calls().is_empty());

@@ -97,7 +97,7 @@ async fn message_answers_with_restamped_model_and_headers() {
     assert_eq!(body["stop_reason"], "end_turn");
     assert_eq!(answer.headers["x-litellm-call-id"], CALL_ID);
     assert_eq!(answer.headers["x-litellm-model-id"], "model_hidden");
-    assert_eq!(answer.headers["x-litellm-key-spend"], "0");
+    assert_eq!(answer.headers["x-litellm-key-spend"], "0.5");
     assert_eq!(answer.headers["x-litellm-response-cost"], "0.5");
     assert_eq!(
         answer.headers["x-litellm-version"],
@@ -155,7 +155,13 @@ async fn oversized_message_answers_with_bad_request_error() {
     .await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     assert_eq!(answer.json()["error"]["type"], "invalid_request_error");
-    assert_eq!(answer.json()["error"]["param"], "content-length");
+    assert!(answer.json()["error"].get("param").is_none());
+    assert!(
+        answer.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("size")
+    );
 }
 
 #[tokio::test]

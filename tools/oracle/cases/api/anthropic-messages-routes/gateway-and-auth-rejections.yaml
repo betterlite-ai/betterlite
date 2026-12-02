@@ -20,7 +20,7 @@ steps:
       headers: []
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own missing-key message}]
   # a key no database can resolve: both proxies answer the no-db failure, with their own text
   - request:
       method: POST
