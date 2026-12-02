@@ -6,7 +6,8 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use super::super::ports::StreamedReply;
 use super::super::pump::ContentPump;
 use super::super::reply::stream_response;
-use super::super::state::{Caller, FileContentState};
+use super::super::state::FileContentState;
+use crate::api::vector_file_resolution::Caller;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 
@@ -42,6 +43,7 @@ pub(super) fn streamed_response<Catalog, Grants>(
         state.hooks.clone(),
         data,
         caller.auth.clone(),
+        state.tasks.clone(),
     );
     stream_response(headers, pump.body())
 }

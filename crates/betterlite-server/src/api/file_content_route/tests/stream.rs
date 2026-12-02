@@ -2,18 +2,23 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::file_stream_logging::source::{EmptySource, StreamSource};
+use betterlite_core::api::file_stream_logging::source::{
+    CloseCall, CloseResult, EmptySource, SourceFailure, StreamSource, SyncByteSource,
+};
 use betterlite_core::api::file_stream_logging::{FileContentStreamingResponse, FileStreamSetup};
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
-use tokio::task::yield_now;
+use tokio::sync::Notify;
 use tokio::time::timeout;
+use tokio_util::task::TaskTracker;
 
-use super::super::ports::{OpenFailure, OpenedContent, StreamHidden, StreamedReply};
+use super::super::ports::{ContentHooks, OpenFailure, OpenedContent, StreamHidden, StreamedReply};
 use super::super::pump::ContentPump;
 use super::support::{self, Fixture};
 
@@ -177,10 +182,94 @@ async fn absent_call_id() {
         hooks.clone(),
         JsonObject::new(),
         support::empty_key(),
+        TaskTracker::new(),
     );
     let (_, _, body) = support::read(Response::new(pump.body())).await;
     assert_eq!(body, b"z");
     assert_eq!(hooks.events(), vec![String::from("success:")]);
+}
+
+// LiteLLM's cancellation bypasses the exception handler: close only, with no status and no failure callback
+#[tokio::test]
+async fn cancelled_stream_closes_without_logging() {
+    let fixture = support::basic();
+    let (reply, closed) = support::cancelled_reply();
+    fixture
+        .opener
+        .replies(vec![Ok(OpenedContent::Streamed(Box::new(reply)))]);
+    let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
+    let (status, _, body) = support::read(response).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_empty());
+    assert!(closed.load(Ordering::SeqCst));
+    assert!(fixture.hooks.events().is_empty());
+}
+
+// the source a sync pump wraps: its close is the only observable cleanup
+struct ClosingSyncSource {
+    closed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SyncByteSource for ClosingSyncSource {
+    fn next_chunk(&mut self) -> Option<Result<Vec<u8>, SourceFailure>> {
+        None
+    }
+
+    fn close(&mut self) -> Option<CloseResult> {
+        self.closed.store(true, Ordering::SeqCst);
+        Some(Ok(()))
+    }
+}
+
+struct BlockingFailureHooks {
+    entered: Arc<Notify>,
+}
+
+#[async_trait]
+impl ContentHooks for BlockingFailureHooks {
+    fn success_status(&self, _call_id: &str) {}
+
+    async fn post_call_failure(&self, _data: &JsonObject, _auth: &UserAPIKeyAuth, _error: &str) {
+        self.entered.notify_one();
+        std::future::pending::<()>().await;
+    }
+}
+
+// a client that disconnects inside the failure hook still closes the stream, because the response is handed only to the tracked close
+#[tokio::test]
+async fn a_pump_dropped_during_the_failure_hook_still_closes() {
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let response = FileContentStreamingResponse::new(
+        FileStreamSetup {
+            source: StreamSource::Sync(Box::new(ClosingSyncSource {
+                closed: Arc::clone(&closed),
+            })),
+            file_id: String::from("file-1"),
+            model: None,
+            custom_llm_provider: Some(String::from("openai")),
+            logger: None,
+        },
+        Arc::new(support::FixedClock),
+    );
+    let entered = Arc::new(Notify::new());
+    let tasks = TaskTracker::new();
+    let pump = ContentPump::new(
+        response,
+        Arc::new(BlockingFailureHooks {
+            entered: Arc::clone(&entered),
+        }),
+        JsonObject::new(),
+        support::empty_key(),
+        tasks.clone(),
+    );
+    let mut body = Box::pin(to_bytes(pump.body(), usize::MAX));
+    tokio::select! {
+        () = entered.notified() => {}
+        _ = &mut body => panic!("the failure hook did not block"),
+    }
+    drop(body);
+    timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
+    assert!(closed.load(Ordering::SeqCst));
 }
 
 // a source error reaches the failure hook and breaks the committed body, never a JSON envelope
@@ -197,23 +286,20 @@ async fn source_error_breaks_the_body() {
     assert!(!events.iter().any(|event| event.starts_with("success:")));
 }
 
-// a client that drops the stream closes the upstream without inventing a status or a failure
+// a client that drops the stream closes the upstream without inventing a status or a failure, and the tracker owns the close
 async fn dropped_stream_closes() {
     let hooks = Arc::new(support::RecordingHooks::default());
     let (reply, closed) = support::streamed_reply(&["ab"], &[]);
+    let tasks = TaskTracker::new();
     let pump = ContentPump::new(
         reply.response,
         hooks.clone(),
         JsonObject::new(),
         support::empty_key(),
+        tasks.clone(),
     );
     drop(pump.body());
-    timeout(Duration::from_secs(1), async {
-        while !closed.load(Ordering::SeqCst) {
-            yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
+    assert!(closed.load(Ordering::SeqCst));
     assert!(hooks.events().is_empty());
 }

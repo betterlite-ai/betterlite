@@ -31,6 +31,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
 use indexmap::IndexMap;
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -354,6 +355,7 @@ pub(crate) fn fixture(
         limits: ApiLimits::default(),
         detailed_timing: DetailedTiming::default(),
         version: String::from("1.105.1"),
+        tasks: TaskTracker::new(),
     });
     Fixture {
         state,
@@ -502,6 +504,51 @@ pub(crate) fn streamed_reply_with(
                 .collect(),
             response,
             hidden,
+        },
+        closed,
+    )
+}
+
+// an async source whose first read reports the cancellation LiteLLM lets bypass its exception handler
+pub(crate) struct CancellingSource {
+    closed: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl AsyncByteSource for CancellingSource {
+    async fn next_chunk(&mut self) -> Option<Result<Vec<u8>, SourceFailure>> {
+        Some(Err(SourceFailure::Cancellation))
+    }
+
+    async fn aclose(&mut self) -> Option<CloseResult> {
+        self.closed.store(true, Ordering::SeqCst);
+        Some(Ok(()))
+    }
+
+    fn close(&mut self) -> CloseCall<'_> {
+        CloseCall::Absent
+    }
+}
+
+pub(crate) fn cancelled_reply() -> (StreamedReply, Arc<AtomicBool>) {
+    let closed = Arc::new(AtomicBool::new(false));
+    let response = FileContentStreamingResponse::new(
+        FileStreamSetup {
+            source: StreamSource::Async(Box::new(CancellingSource {
+                closed: Arc::clone(&closed),
+            })),
+            file_id: String::from("file-1"),
+            model: None,
+            custom_llm_provider: Some(String::from("openai")),
+            logger: None,
+        },
+        Arc::new(FixedClock),
+    );
+    (
+        StreamedReply {
+            headers: IndexMap::new(),
+            response,
+            hidden: StreamHidden::default(),
         },
         closed,
     )

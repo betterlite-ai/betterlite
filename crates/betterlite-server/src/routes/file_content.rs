@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use tokio_util::task::TaskTracker;
 
 use crate::api::file_content_route::catalog::{ConfigCatalog, ConfigGrants};
 use crate::api::file_content_route::key::ContentKey;
@@ -16,7 +17,9 @@ use crate::state::ServerState;
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let content = FileContentState {
         catalog: Some(Arc::new(ConfigCatalog::from_config(&state.config))),
-        grants: Arc::new(ConfigGrants),
+        grants: Arc::new(ConfigGrants {
+            max_recurse_depth: state.auth_model_patterns.max_recurse_depth,
+        }),
         opener: Arc::new(ProductionOpener::new(state)),
         hooks: Arc::new(SilentHooks),
         pre_call: Arc::new(PreCallStep::<ContentKey>::standalone(
@@ -32,6 +35,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         limits: ApiLimits::default(),
         detailed_timing: state.config.sections.detailed_timing,
         version: String::from(env!("CARGO_PKG_VERSION")),
+        tasks: TaskTracker::new(),
     };
     Arc::new(content).router()
 }

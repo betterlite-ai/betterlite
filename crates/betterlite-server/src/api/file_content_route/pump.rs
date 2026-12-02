@@ -5,10 +5,12 @@ use async_stream::stream;
 use axum::body::{Body, Bytes};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_stream_logging::FileContentStreamingResponse;
-use betterlite_models::decisions::Json;
+use betterlite_core::api::file_stream_logging::source::StreamError;
 use betterlite_models::model_registration::JsonObject;
 use tokio::runtime::Handle;
+use tokio_util::task::TaskTracker;
 
+use super::open::text;
 use super::ports::ContentHooks;
 
 // stream_file_content_with_logging: the SDK iterator, then the status, failure hook and aclose LiteLLM wraps it in
@@ -17,13 +19,14 @@ pub(super) struct ContentPump {
     hooks: Arc<dyn ContentHooks>,
     data: JsonObject,
     auth: UserAPIKeyAuth,
-    finished: bool,
+    tasks: TaskTracker,
 }
 
 enum Step {
     Chunk(Vec<u8>),
     End,
-    Failed(String),
+    Cancelled,
+    Failed(StreamError),
 }
 
 impl ContentPump {
@@ -32,13 +35,14 @@ impl ContentPump {
         hooks: Arc<dyn ContentHooks>,
         data: JsonObject,
         auth: UserAPIKeyAuth,
+        tasks: TaskTracker,
     ) -> Self {
         Self {
             response: Some(response),
             hooks,
             data,
             auth,
-            finished: false,
+            tasks,
         }
     }
 
@@ -65,10 +69,11 @@ impl ContentPump {
             match response.async_iter() {
                 Ok(mut iter) => match iter.next_chunk().await {
                     Some(Ok(chunk)) => Step::Chunk(chunk),
-                    Some(Err(error)) => Step::Failed(error.to_string()),
+                    Some(Err(StreamError::Cancelled)) => Step::Cancelled,
+                    Some(Err(error)) => Step::Failed(error),
                     None => Step::End,
                 },
-                Err(error) => Step::Failed(error.to_string()),
+                Err(error) => Step::Failed(error),
             }
         };
         match step {
@@ -77,27 +82,25 @@ impl ContentPump {
                 self.finish().await;
                 None
             }
-            Step::Failed(message) => self.fail(message).await,
+            // a cancellation bypasses the Exception handler, so only the finally's close runs
+            Step::Cancelled => {
+                self.close().await;
+                None
+            }
+            Step::Failed(error) => self.fail(error).await,
         }
     }
 
     // the status runs only after the iterator ended, with the call id's fallback empty string
     async fn finish(&mut self) {
-        self.finished = true;
-        let call_id = match self.data.get("litellm_call_id") {
-            Some(Json::Text(text)) => text.as_str(),
-            Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
-            )
-            | None => "",
-        };
+        let call_id = text(&self.data, "litellm_call_id").unwrap_or_default();
         self.hooks.success_status(call_id);
         self.close().await;
     }
 
     // the failure hook sees the original data, then the error propagates out of the committed body
-    async fn fail(&mut self, message: String) -> Option<Result<Bytes, IoError>> {
-        self.finished = true;
+    async fn fail(&mut self, error: StreamError) -> Option<Result<Bytes, IoError>> {
+        let message = error.to_string();
         self.hooks
             .post_call_failure(&self.data, &self.auth, &message)
             .await;
@@ -116,18 +119,17 @@ impl ContentPump {
 // a stream the client abandoned still closes the upstream, with no success or failure callback invented
 impl Drop for ContentPump {
     fn drop(&mut self) {
-        if self.finished {
-            return;
-        }
         let Some(response) = self.response.take() else {
             return;
         };
-        let Ok(handle) = Handle::try_current() else {
+        let Ok(_handle) = Handle::try_current() else {
             return;
         };
-        let _task = handle.spawn(async move {
+        let _task = self.tasks.spawn(async move {
             let mut response = response;
-            let _closed = response.aclose().await;
+            if let Err(error) = response.aclose().await {
+                tracing::error!(error = %error, "the file content stream could not be closed");
+            }
         });
     }
 }

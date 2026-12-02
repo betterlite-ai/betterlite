@@ -2,8 +2,6 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::routing::get;
-use betterlite_auth::auth_identity::records::Principal;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -11,17 +9,12 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::ModelGrant;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_error::proxy_exception::ProxyException;
+use tokio_util::task::TaskTracker;
 
 use super::handler::content;
 use super::key::ContentKey;
 use super::ports::{ContentHooks, ContentOpener};
 use crate::pre_call_step::PreCall;
-
-// the authenticated caller every content request runs as
-pub(crate) struct Caller<'call> {
-    pub(crate) principal: &'call Principal,
-    pub(crate) auth: &'call UserAPIKeyAuth,
-}
 
 // Everything get_file_content reads: the router ports, the pre-call step, the opener, the hooks and the body limits
 pub(crate) struct FileContentState<Catalog, Grants> {
@@ -36,6 +29,8 @@ pub(crate) struct FileContentState<Catalog, Grants> {
     pub(crate) limits: ApiLimits,
     pub(crate) detailed_timing: DetailedTiming,
     pub(crate) version: String,
+    // the server's tracker for the stream cleanup a dropped reply still has to await
+    pub(crate) tasks: TaskTracker,
 }
 
 impl<Catalog, Grants> FileContentState<Catalog, Grants>
