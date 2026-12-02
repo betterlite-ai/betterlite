@@ -129,7 +129,7 @@ fn managed_file(storage_url: Option<&str>) -> ManagedFileTable {
 fn create_call() -> CreateProviderBatchCall {
     CreateProviderBatchCall {
         create_batch_data: serde_json::from_str(
-            r#"{"completion_window": "24h", "endpoint": "/v1/chat/completions", "input_file_id": "litellm_file_lookup", "model": "gpt-4o"}"#,
+            r#"{"completion_window": "24h", "endpoint": "/v1/chat/completions", "input_file_id": "litellm_file_stale", "model": "gpt-4o", "disable_fallbacks": false}"#,
         )
         .expect("the create data is valid"),
         input_file_id: "litellm_file_lookup".to_owned(),
@@ -432,6 +432,7 @@ fn fallback_input(setup: &FallbackSetup) -> BatchRouteSupportInput {
 #[case::empty_configured_key_is_not_found(FallbackSetup { config_api_key: Some(""), ..FallbackSetup::default() }, FallbackExpectation::NotFound)]
 #[case::empty_configured_openai_key_is_not_found(FallbackSetup { config_openai_key: Some(""), ..FallbackSetup::default() }, FallbackExpectation::NotFound)]
 #[case::empty_environment_key_is_not_found(FallbackSetup { env_key: Some(""), ..FallbackSetup::default() }, FallbackExpectation::NotFound)]
+#[case::empty_named_provider_serves(FallbackSetup { requested_provider: Some(""), ..FallbackSetup::default() }, FallbackExpectation::Served)]
 fn batch_openai_fallback_mis_7880(
     #[case] setup: FallbackSetup,
     #[case] expected: FallbackExpectation,
@@ -466,6 +467,11 @@ enum HookCase {
     NoBatch,
     NoRow,
     NoTimestamp,
+    Finalizing,
+    Cancelling,
+    Failed,
+    Cancelled,
+    Expired,
 }
 
 fn hook_input(case: HookCase) -> BatchRouteSupportInput {
@@ -490,6 +496,11 @@ fn hook_input(case: HookCase) -> BatchRouteSupportInput {
             Some(timestamp_missing()),
             Some(batch(BatchStatus::InProgress)),
         )),
+        HookCase::Finalizing => database_call(aged_call(181, BatchStatus::Finalizing)),
+        HookCase::Cancelling => database_call(aged_call(181, BatchStatus::Cancelling)),
+        HookCase::Failed => database_call(aged_call(181, BatchStatus::Failed)),
+        HookCase::Cancelled => database_call(aged_call(181, BatchStatus::Cancelled)),
+        HookCase::Expired => database_call(aged_call(181, BatchStatus::Expired)),
     }
 }
 
@@ -506,6 +517,11 @@ fn hook_input(case: HookCase) -> BatchRouteSupportInput {
 #[case::missing_batch_is_kept(HookCase::NoBatch, false)]
 #[case::missing_row_is_kept(HookCase::NoRow, false)]
 #[case::missing_timestamp_is_kept(HookCase::NoTimestamp, false)]
+#[case::failed_batch_is_not_lost(HookCase::Failed, false)]
+#[case::cancelled_batch_is_not_lost(HookCase::Cancelled, false)]
+#[case::expired_batch_is_not_lost(HookCase::Expired, false)]
+#[case::finalizing_batch_is_lost(HookCase::Finalizing, true)]
+#[case::cancelling_batch_is_lost(HookCase::Cancelling, true)]
 fn batch_managed_hook_unavailable(#[case] case: HookCase, #[case] refused: bool) {
     let result = Deps::new(Settings::default(), None).run(&hook_input(case));
     if refused {
@@ -542,6 +558,8 @@ fn batch_managed_hook_unavailable(#[case] case: HookCase, #[case] refused: bool)
 #[case::non_list_tags_fall_through(r#"{"litellm_metadata": {"tags": "own", "user_api_key_auth_metadata": {"tags": ["key"]}}}"#, Some(&["key"][..]))]
 #[case::non_string_entries_are_dropped(r#"{"litellm_metadata": {"tags": ["a", 1, null, true, ["x"], {"k": "v"}, "b"]}}"#, Some(&["a", "b"][..]))]
 #[case::null_bytes_are_stripped(r#"{"litellm_metadata": {"tags": ["a\u0000b"]}}"#, Some(&["ab"][..]))]
+#[case::empty_metadata_names_no_tags("{\"litellm_metadata\": {}}", None)]
+#[case::non_object_key_metadata_names_no_tags(r#"{"litellm_metadata": {"user_api_key_auth_metadata": "key"}}"#, None)]
 fn request_tags_follow_the_request_and_the_key(
     #[case] body: &str,
     #[case] expected: Option<&[&str]>,
