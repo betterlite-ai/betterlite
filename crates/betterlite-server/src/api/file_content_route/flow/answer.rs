@@ -4,14 +4,15 @@ use betterlite_core::api::file_content_route::{
 };
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{ModelGrant, RoutingOutcome};
-use betterlite_core::api::model_credentials::{TrustedCredentials, prepare_data_with_credentials};
+use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 use tokio_util::task::TaskTracker;
 
 use super::super::catalog::CredentialSecret;
 use super::super::open::text;
-use super::super::ports::{ContentHooks, OpenCall, OpenFailure, OpenedContent};
+use super::super::ports::{BufferedReply, ContentHooks, OpenCall, OpenFailure, OpenedContent};
 use super::super::reply::{buffered_response, envelope_response};
 use super::super::state::FileContentState;
 use super::stream;
@@ -140,7 +141,7 @@ fn buffered_answered<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,
     data: &JsonObject,
-    reply: super::ports::BufferedReply,
+    reply: BufferedReply,
 ) -> Response {
     // update_request_status is enqueued before response.response is validated
     state

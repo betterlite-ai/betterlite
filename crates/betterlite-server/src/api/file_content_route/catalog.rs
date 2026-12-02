@@ -64,9 +64,13 @@ impl ConfigCatalog {
             extra.insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
             let registered = litellm_params(&entry_params)
                 .and_then(|params| {
-                    DeploymentSpec::new(input.model_name, params, input.model_info, extra, || {
-                        Uuid::new_v4().to_string()
-                    })
+                    DeploymentSpec::new(
+                        input.model_name,
+                        params,
+                        input.model_info,
+                        extra,
+                        deployment_id,
+                    )
                 })
                 .map_err(RegistrationError::Invalid)
                 .and_then(|spec| {
@@ -99,6 +103,10 @@ impl ConfigCatalog {
         let index: usize = entry.parse().ok()?;
         self.secrets.get(index)?.clone()
     }
+}
+
+fn deployment_id() -> String {
+    Uuid::new_v4().to_string()
 }
 
 // The deployment's api_key, which never enters the credential JSON the routing layer hands on.
@@ -196,8 +204,7 @@ impl ModelGrant<ConfigCatalog> for ConfigGrants {
         &self,
         request: &GrantRequest<'_, ConfigCatalog>,
     ) -> Result<(), ProxyException> {
-        let key = request.principal.source_key.0.as_ref();
-        key_grant(None, key, request.model, self.max_recurse_depth).await
+        authorize_key(request, None, self.max_recurse_depth).await
     }
 }
 
@@ -217,21 +224,27 @@ where
     type Error = ProxyException;
 
     async fn authorize(&self, request: &GrantRequest<'_, Catalog>) -> Result<(), ProxyException> {
-        let Some(rule) = self.rule else {
-            return self.shared.authorize(request).await;
-        };
-        key_grant(
-            Some(rule),
-            rule.key.as_ref(),
-            request.model,
-            self.max_recurse_depth,
-        )
-        .await
+        match self.rule {
+            Some(rule) => authorize_key(request, Some(rule), self.max_recurse_depth).await,
+            None => self.shared.authorize(request).await,
+        }
     }
 }
 
 static EMPTY_ALIASES: BTreeMap<String, String> = BTreeMap::new();
 static UNRESOLVED_PROVIDER: UnresolvedProviderInference = UnresolvedProviderInference;
+
+async fn authorize_key<Catalog>(
+    request: &GrantRequest<'_, Catalog>,
+    rule: Option<&EntityModelRule>,
+    max_recurse_depth: i64,
+) -> Result<(), ProxyException> {
+    let key = rule.map_or_else(
+        || request.principal.source_key.0.as_ref(),
+        |entry| entry.key.as_ref(),
+    );
+    key_grant(rule, key, request.model, max_recurse_depth).await
+}
 
 // can_key_call_resolved_model over the routed model: key, team, member scope and project with a rule, key grants without one
 async fn key_grant(

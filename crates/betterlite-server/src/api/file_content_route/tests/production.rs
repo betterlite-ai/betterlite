@@ -11,7 +11,6 @@ use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::target::{
     ContentLogging as _, FileContentDispatch as _, StreamIdentity,
 };
-use betterlite_core::api::file_stream_logging::logging::FileStreamLogger as _;
 use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
 use betterlite_models::controls::call_params::TrustedCredentials;
@@ -130,7 +129,7 @@ fn kwargs_carry_the_fields_the_sdk_accepts() {
     let data = support::object(
         r#"{"api_key":"sk-up","api_base":"https://up.test/v1","api_version":"2024-01-01","organization":"org","max_retries":2,"litellm_call_id":"call-1","id":"file-id","timeout":30,"request_timeout":10}"#,
     );
-    let kwargs = kwargs(&data, None);
+    let kwargs = kwargs(&data, None).unwrap();
     assert!(kwargs.api_key.is_some());
     assert_eq!(kwargs.api_base.as_deref(), Some("https://up.test/v1"));
     assert_eq!(kwargs.api_version.as_deref(), Some("2024-01-01"));
@@ -158,7 +157,7 @@ fn a_trusted_key_precedes_the_data_key() {
         SecretString::from(String::from("sk-deployment")),
     );
     let trusted = TrustedCredentials { values };
-    let kwargs = kwargs(&data, Some(&trusted));
+    let kwargs = kwargs(&data, Some(&trusted)).unwrap();
     assert_eq!(
         kwargs.api_key.map(|key| key.expose_secret().to_owned()),
         Some(String::from("sk-deployment"))

@@ -70,6 +70,7 @@ pub(crate) trait ContentHooks: Send + Sync {
 #[derive(Debug, Default)]
 pub(crate) struct SilentHooks;
 
+#[async_trait]
 impl ContentHooks for SilentHooks {
     fn success_status(&self, _call_id: &str) {}
 

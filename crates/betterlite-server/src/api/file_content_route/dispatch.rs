@@ -109,7 +109,7 @@ async fn compatible_answer(
     let client = select_client(
         get_openai_client(args, None, content.mode.is_async)?,
         content.mode.is_async,
-    );
+    )?;
     match operation {
         ContentOperation::Buffered { request } => Ok(ContentReply::Buffered(Box::new(
             openai.file_content(&client, request).await?,

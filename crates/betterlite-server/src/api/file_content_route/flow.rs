@@ -136,7 +136,7 @@ fn provider_hint(
     parts: &Parts,
     body: &RequestObject,
 ) -> Result<String, ErrorEnvelope> {
-    let header = provider_from_headers(parts.headers);
+    let header = provider_from_headers(&parts.headers);
     let query = provider_from_query(parts.uri.query());
     let hints = ProviderHints {
         path: path_provider,
