@@ -9,10 +9,10 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
-// Everything the proxy hands Router(...): the deployments, the router settings, the alias map, the routing groups, the search tools and the cache flag.
+// Everything the proxy hands Router(...): the model list entries, the router settings, the alias map, the routing groups, the search tools and the cache flag.
 #[derive(Debug)]
 pub struct RouterParts {
-    pub deployments: Vec<ModelDeployment>,
+    pub entries: Vec<ModelEntry>,
     pub settings: RouterSettings,
     pub model_group_alias: IndexMap<String, GroupAlias>,
     pub routing_groups: Option<Box<RoutingGroupsSettings>>,
@@ -25,7 +25,7 @@ impl RouterParts {
     #[must_use]
     pub fn from_config(config: &Config, cache_enabled: bool) -> Self {
         Self {
-            deployments: config.model_list.clone(),
+            entries: config.model_list.iter().map(model_entry).collect(),
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
             routing_groups: config.sections.routing_groups.clone(),
