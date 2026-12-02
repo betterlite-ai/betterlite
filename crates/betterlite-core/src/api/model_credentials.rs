@@ -171,24 +171,3 @@ where
     }
     Ok(Some(trusted))
 }
-
-pub(crate) fn apply_provider_credentials<Catalog>(
-    data: Option<&mut JsonObject>,
-    catalog: Option<&Catalog>,
-    principal: &Principal,
-    provider: &str,
-    expansion: &ExpansionContext<'_>,
-) -> Result<Option<JsonObject>, TeamCredentialError<Catalog::Error>>
-where
-    Catalog: CredentialCatalog,
-{
-    let Some((credentials, _secret)) =
-        selected_provider_credentials(catalog, principal, provider, expansion)?
-    else {
-        return Ok(None);
-    };
-    if let Some(data) = data {
-        let _snapshot = prepare_data_with_credentials(data, &credentials, None, false);
-    }
-    Ok(Some(credentials))
-}
