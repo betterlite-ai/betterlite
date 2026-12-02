@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use betterlite_core::api::messages_native_call::records::{CallSettings, IS_ASYNC_KEY};
-use betterlite_core::api::messages_native_execute::error::RaisedException;
+use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;

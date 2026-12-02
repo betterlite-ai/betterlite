@@ -529,6 +529,7 @@ pub(super) enum MessagesAnswer {
     Stream(Vec<Vec<u8>>),
     StreamError(ErrorClass),
     StreamRaised(RaisedException),
+    StreamFailure,
     None,
     Error(ErrorClass),
 }
@@ -536,6 +537,7 @@ pub(super) enum MessagesAnswer {
 pub(super) struct FakeMessages {
     pub(super) answer: Mutex<MessagesAnswer>,
     pub(super) source: Mutex<MessagesStreamSource>,
+    pub(super) stream_error: Mutex<Option<MessagesExecuteError>>,
     pub(super) inputs: Mutex<Vec<MessagesNativeCallInput>>,
 }
 
@@ -557,6 +559,13 @@ impl MessagesCall for FakeMessages {
             }
             MessagesAnswer::StreamRaised(raised) => {
                 let items = VecDeque::from([Err(MessagesExecuteError::Raised(Box::new(raised)))]);
+                MessagesEntryResult::Stream(Box::new(EntryStream { items }))
+            }
+            MessagesAnswer::StreamFailure => {
+                let error = lock(&self.stream_error)
+                    .take()
+                    .expect("the stream failure is set");
+                let items = VecDeque::from([Err(error)]);
                 MessagesEntryResult::Stream(Box::new(EntryStream { items }))
             }
             MessagesAnswer::None => MessagesEntryResult::None,
@@ -796,6 +805,7 @@ fn fakes() -> Fakes {
                 r#"{"id":"msg_1","type":"message"}"#,
             ))),
             source: Mutex::new(MessagesStreamSource::default()),
+            stream_error: Mutex::new(None),
             inputs: Mutex::new(Vec::new()),
         }),
         entry: Arc::new(FakeEntry {

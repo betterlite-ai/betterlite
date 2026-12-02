@@ -5,7 +5,8 @@ use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
 };
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
-use betterlite_error::error::details::ApiDetails;
+use betterlite_core::api::messages_native_transform::error::TransformError;
+use betterlite_error::error::details::{ApiDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::{HiddenParams, Json};
 
@@ -81,19 +82,39 @@ impl GenericStream for MessagesSource {
     }
 }
 
-// B011 already classified the provider's exception; a raised one keeps its wire fields and every other variant is a plain Python Exception.
+// B011 already classified the provider's exception; a raised one keeps its wire fields, a transform failure keeps its status, and the rest are plain Python Exceptions.
 fn stream_error(error: MessagesExecuteError) -> GenericError {
     match error {
         MessagesExecuteError::Classified(class) => GenericError::from(*class),
         MessagesExecuteError::Raised(raised) => GenericError::from(raised_class(*raised)),
-        other @ (MessagesExecuteError::Transform(_)
-        | MessagesExecuteError::FakeStream(_)
+        MessagesExecuteError::Transform(transform) => {
+            GenericError::from(transform_class(transform))
+        }
+        other @ (MessagesExecuteError::FakeStream(_)
         | MessagesExecuteError::MissingAttribute { .. }
         | MessagesExecuteError::DuplicateKeyword { .. }
         | MessagesExecuteError::AdvisorNotBuilt
         | MessagesExecuteError::FieldType { .. }) => {
             GenericError::from(plain_error(&other.to_string()))
         }
+    }
+}
+
+// B982 reports a transform failure as BadRequestError for its 400s and InternalServerError for the rest.
+fn transform_class(error: TransformError) -> ErrorClass {
+    let context = ErrorContext {
+        message: error.to_string(),
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    match error.status_code() {
+        400 => ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::from(context))),
+        _ => ErrorClass::InternalServer(Box::new(context)),
     }
 }
 

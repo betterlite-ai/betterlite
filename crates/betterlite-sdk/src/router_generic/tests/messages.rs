@@ -255,6 +255,40 @@ async fn generic_attempt_keeps_a_raised_stream_error_typed() {
 }
 
 #[tokio::test]
+async fn generic_attempt_keeps_a_transform_stream_error_status() {
+    let cases = [
+        (
+            TransformError::Anthropic {
+                message: String::from("bad effort"),
+            },
+            400_u16,
+        ),
+        (
+            TransformError::Json(serde_json::from_str::<Json>("{").unwrap_err()),
+            500_u16,
+        ),
+    ];
+    for (transform, status) in cases {
+        let h = harness();
+        *lock(&h.fakes.messages.answer) = MessagesAnswer::StreamFailure;
+        *lock(&h.fakes.messages.stream_error) = Some(MessagesExecuteError::Transform(transform));
+        let outcome = h
+            .router
+            .anthropic_messages(anthropic_request())
+            .await
+            .unwrap();
+        let GenericOutcome::Stream(mut stream) = outcome else {
+            panic!("the messages answer is a stream");
+        };
+        let failure = failed(stream.next_chunk().await.err().unwrap());
+        let FailureCause::Class(class) = &failure.cause else {
+            panic!("a transform stream error keeps its class");
+        };
+        assert_eq!(class.metadata().status_code, status);
+    }
+}
+
+#[tokio::test]
 async fn generic_attempt_carries_the_messages_stream_source() {
     let h = harness();
     *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
