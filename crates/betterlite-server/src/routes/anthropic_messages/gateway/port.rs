@@ -94,11 +94,11 @@ async fn host_execute(
         .await
         .map_err(|error| Box::new(context.transport(&error).into_native()))?;
     if upstream.status >= 400_u16 {
-        return Err(host_status(
+        return Err(Box::new(host_status(
             config,
             upstream.status,
             from_utf8(&upstream.body).unwrap_or(""),
-        ));
+        )));
     }
     answered(host, config, &upstream)
 }
@@ -109,7 +109,7 @@ async fn send(
     call: &NativeMessagesCall<GatewayMessagesConfig>,
 ) -> PortResult<StreamResponse> {
     let (messages, optional_params) = prompt_request(call)?;
-    let optional_params = drop_host_params(optional_params, &call.kwargs)?;
+    let cleaned_params = drop_host_params(optional_params, &call.kwargs)?;
     let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
         .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
     let sources = MessagesHostSources {
@@ -121,17 +121,17 @@ async fn send(
     let host_call = MessagesHostCall {
         model: &call.model,
         messages: &messages,
-        optional_params: &optional_params,
+        optional_params: &cleaned_params,
         api_base: call.resolved_api_base(false),
         api_key: call.api_key.as_ref(),
         sources,
     };
     let prepared = config
         .validate_environment(&host_call, headers)
-        .map_err(|error| host_failure(&error))?;
+        .map_err(|error| Box::new(host_failure(&error)))?;
     let url = config
         .complete_url(&host_call, prepared.api_base.as_deref())
-        .map_err(|error| host_failure(&error))?;
+        .map_err(|error| Box::new(host_failure(&error)))?;
     let body = transformed(host, config, &host_call).await?;
     let mut request = outbound(&url, &prepared.headers, &body)
         .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
@@ -182,11 +182,11 @@ async fn answer_stream(
             .buffered(limits.body_bytes)
             .await
             .map_err(|error| Box::new(context.transport(&error).into_native()))?;
-        return Err(host_status(
+        return Err(Box::new(host_status(
             config,
             status,
             from_utf8(&upstream.body).unwrap_or(""),
-        ));
+        )));
     }
     Ok(MessagesEntryResult::Stream(Box::new(HostSseStream::new(
         response.body_stream(),
@@ -246,27 +246,27 @@ fn not_built(entry: &'static str) -> NativeMessagesFailure {
     )
     .into_native()
 }
-fn host_failure(error: &MessagesHostError) -> Box<NativeMessagesFailure> {
-    Box::new(NativeMessagesFailure {
+fn host_failure(error: &MessagesHostError) -> NativeMessagesFailure {
+    NativeMessagesFailure {
         class: error.class_name().to_owned(),
         message: error.to_string(),
         status: Some(error.status_code().unwrap_or(500_u16)),
         kind: None,
         param: None,
         code: None,
-    })
+    }
 }
 
-fn host_status(config: &MessagesHostConfig, status: u16, text: &str) -> Box<NativeMessagesFailure> {
+fn host_status(config: &MessagesHostConfig, status: u16, text: &str) -> NativeMessagesFailure {
     let exception = config.error_class(text, status);
-    Box::new(NativeMessagesFailure {
+    NativeMessagesFailure {
         class: exception.class_name.to_owned(),
         message: exception.message,
         status: Some(exception.status_code),
         kind: None,
         param: None,
         code: None,
-    })
+    }
 }
 
 fn failure_context<'call>(

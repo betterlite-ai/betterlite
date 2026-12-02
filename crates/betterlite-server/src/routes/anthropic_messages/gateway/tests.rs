@@ -8,17 +8,18 @@ use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_compaction::dispatch::ClearCall;
-use betterlite_core::api::messages_native_call::MessagesConfigSelector;
+use betterlite_core::api::messages_native_call::MessagesConfigSelector as _;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::McpExpansion;
 use betterlite_core::api::messages_native_execute::dispatch::MessagesDispatchOutcome;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_native_execute::seams::{
-    CacheControlHook, CacheControlRequest, InterceptorRequest, MessagesInterceptor,
+    CacheControlHook as _, CacheControlRequest, InterceptorRequest, MessagesInterceptor,
 };
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::arguments::json::Object as PromptObject;
@@ -151,12 +152,7 @@ async fn the_clear_editor_rejects_an_invalid_spec() {
     let config = load("");
     let state = state_for(&config);
     let client = Arc::new(state.executor.client.clone());
-    let counter = runtime_counter(
-        &config,
-        &client,
-        &betterlite_models::catalog::BundledCatalog::default().get(),
-    )
-    .unwrap();
+    let counter = runtime_counter(&config, &client, &BundledCatalog::default().get()).unwrap();
     let result = clear_call(
         Arc::new(counter),
         Handle::current(),
@@ -177,14 +173,24 @@ fn entry_of(error: MessagesCallError) -> String {
             assert_eq!(failure.status, Some(500));
             failure.message
         }
-        other => panic!("the call answered {other}"),
+        other @ (MessagesCallError::Steps(_)
+        | MessagesCallError::Context(_)
+        | MessagesCallError::Blocked
+        | MessagesCallError::MissingModel
+        | MessagesCallError::NotFound(_)
+        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
     }
 }
 
 fn failure_of(result: Result<MessagesOutcome, MessagesCallError>) -> CallFailure {
     match error_of(result) {
         MessagesCallError::Call(failure) => *failure,
-        other => panic!("the call answered {other}"),
+        other @ (MessagesCallError::Steps(_)
+        | MessagesCallError::Context(_)
+        | MessagesCallError::Blocked
+        | MessagesCallError::MissingModel
+        | MessagesCallError::NotFound(_)
+        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
     }
 }
 
@@ -228,8 +234,8 @@ async fn the_route_builds_the_gateway_dispatch_and_optional_routing() {
     );
 
     let configured_state = state_for(&anthropic_config("http://127.0.0.1:1"));
-    let (_, routing) = super::super::dispatch_and_routing(&configured_state);
-    assert!(routing.is_some());
+    let (_, configured_routing) = super::super::dispatch_and_routing(&configured_state);
+    assert!(configured_routing.is_some());
 }
 
 fn summary_config(api_base: &str, summary_api_base: &str) -> Config {
@@ -662,7 +668,7 @@ async fn a_compact_edit_summarizes_the_history_with_the_configured_summary_model
         .expect("the compact edit is reported");
     let tokens = edit
         .get("summary_input_tokens")
-        .and_then(|value| value.as_u64());
+        .and_then(serde_json::Value::as_u64);
     assert_eq!(tokens, Some(123));
     let main_request = main.finish().unwrap();
     assert!(main_request.body.contains("condensed"));
@@ -683,7 +689,12 @@ async fn a_compaction_trigger_error_is_the_context_management_failure() {
             assert_eq!(context.status, 400_u16);
             assert!(context.message.contains("at least 50000 tokens"));
         }
-        other => panic!("the call answered {other}"),
+        other @ (MessagesCallError::Steps(_)
+        | MessagesCallError::Call(_)
+        | MessagesCallError::Blocked
+        | MessagesCallError::MissingModel
+        | MessagesCallError::NotFound(_)
+        | MessagesCallError::UserConfig) => panic!("the call answered {other}"),
     }
 }
 
@@ -789,14 +800,10 @@ fn additional_drop_params_removes_top_level_and_nested_host_params() {
     let kwargs: IndexMap<String, Json> =
         serde_json::from_str(r#"{"additional_drop_params":["top_p","extra.inner"]}"#).unwrap();
     let dropped = drop_host_params(params, &kwargs).unwrap();
-    let value = serde_json::to_value(&dropped).unwrap();
     assert_eq!(
-        value.get("temperature").and_then(serde_json::Value::as_f64),
-        Some(1.0)
+        serde_json::to_string(&dropped).unwrap(),
+        r#"{"temperature":1.0,"extra":{"keep":"y"}}"#
     );
-    assert!(value.get("top_p").is_none());
-    assert!(value["extra"].get("inner").is_none());
-    assert!(value["extra"].get("keep").is_some());
     let invalid: IndexMap<String, Json> =
         serde_json::from_str(r#"{"additional_drop_params":"top_p"}"#).unwrap();
     let refused = drop_host_params(PromptObject::new(), &invalid).unwrap_err();

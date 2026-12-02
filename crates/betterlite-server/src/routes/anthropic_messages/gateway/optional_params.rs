@@ -26,6 +26,13 @@ pub(super) fn drop_host_params(
     if nested.is_empty() {
         return Ok(params);
     }
+    drop_nested(params, &nested)
+}
+
+fn drop_nested(
+    params: PromptObject,
+    nested: &[String],
+) -> Result<PromptObject, Box<NativeMessagesFailure>> {
     let plain: Params = serde_json::to_value(&params)
         .and_then(serde_json::from_value)
         .map_err(|error| {
@@ -34,7 +41,7 @@ pub(super) fn drop_host_params(
                     .into_native(),
             )
         })?;
-    let dropped = apply_nested_drop_params(plain, &nested).map_err(|error| {
+    let dropped = apply_nested_drop_params(plain, nested).map_err(|error| {
         Box::new(NativeMessagesFailure {
             class: String::from("BadRequestError"),
             message: error.to_string(),

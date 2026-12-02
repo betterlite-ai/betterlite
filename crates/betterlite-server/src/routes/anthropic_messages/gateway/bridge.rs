@@ -242,20 +242,8 @@ fn chat_failure(
                 true,
             ))
         }
-        MessagesChatCallError::Completion(GatewayChatError::Failure(ChatFailure::Route(
-            ChatError::Provider { response },
-        ))) => {
-            let text = from_utf8(&response.body).unwrap_or("");
-            render::failure(context.status(response.status, text))
-        }
         MessagesChatCallError::Completion(GatewayChatError::Failure(ChatFailure::Route(route))) => {
-            let facts = route.failure(context.redactor);
-            render::called(
-                facts.status,
-                facts.error_type,
-                facts.param,
-                route.to_string(),
-            )
+            route_failure(context, route)
         }
         MessagesChatCallError::Completion(GatewayChatError::Failure(
             ChatFailure::InvalidControl { source },
@@ -269,13 +257,27 @@ fn chat_failure(
         MessagesChatCallError::Completion(GatewayChatError::Request(source)) => {
             request_failure(&source)
         }
-        other @ MessagesChatCallError::Arguments(_)
-        | other @ MessagesChatCallError::Preparation(_)
-        | other @ MessagesChatCallError::Completion(_)
-        | other @ MessagesChatCallError::Output(_)
-        | other @ MessagesChatCallError::StreamTranslation
-        | other @ MessagesChatCallError::ResponseTranslation => render::plain(other.to_string()),
+        other @ (MessagesChatCallError::Arguments(_)
+        | MessagesChatCallError::Preparation(_)
+        | MessagesChatCallError::Completion(_)
+        | MessagesChatCallError::Output(_)
+        | MessagesChatCallError::StreamTranslation
+        | MessagesChatCallError::ResponseTranslation) => render::plain(other.to_string()),
     }
+}
+
+fn route_failure(context: &FailureContext<'_>, error: ChatError) -> MessagesCallError {
+    if let ChatError::Provider { response } = &error {
+        let text = from_utf8(&response.body).unwrap_or("");
+        return render::failure(context.status(response.status, text));
+    }
+    let facts = error.failure(context.redactor);
+    render::called(
+        facts.status,
+        facts.error_type,
+        facts.param,
+        error.to_string(),
+    )
 }
 
 fn request_failure(source: &RequestError) -> MessagesCallError {

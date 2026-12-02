@@ -129,15 +129,13 @@ impl GatewayPolyfill {
 fn summary_failure(error: SummaryExecutionError<Infallible>) -> GatewayEditorFailure {
     match error {
         SummaryExecutionError::Trigger(trigger) => GatewayEditorFailure::Context(trigger),
-        other @ SummaryExecutionError::Access(_)
-        | other @ SummaryExecutionError::Budget(_)
-        | other @ SummaryExecutionError::Rate(_)
-        | other @ SummaryExecutionError::History(_)
-        | other @ SummaryExecutionError::Extraction(_)
-        | other @ SummaryExecutionError::Principal(_)
-        | other @ SummaryExecutionError::Encode(_) => {
-            GatewayEditorFailure::Compact(other.to_string())
-        }
+        other @ (SummaryExecutionError::Access(_)
+        | SummaryExecutionError::Budget(_)
+        | SummaryExecutionError::Rate(_)
+        | SummaryExecutionError::History(_)
+        | SummaryExecutionError::Extraction(_)
+        | SummaryExecutionError::Principal(_)
+        | SummaryExecutionError::Encode(_)) => GatewayEditorFailure::Compact(other.to_string()),
     }
 }
 
@@ -158,8 +156,8 @@ fn legacy(outcome: ClearToolUsesOutcome) -> EditorOutcome {
 }
 impl ContextEditor for GatewayPolyfill {
     type Failure = GatewayEditorFailure;
-    async fn edit(&self, edit_call: EditCall<'_>) -> Result<EditorOutcome, Self::Failure> {
-        match edit_call {
+    async fn edit(&self, call: EditCall<'_>) -> Result<EditorOutcome, Self::Failure> {
+        match call {
             EditCall::Clear(clear_request) => {
                 let counter = Arc::clone(&self.counter);
                 let blocking = Handle::current();
