@@ -40,12 +40,10 @@ where
         })?;
     response.usage = ChatUsage {
         passthrough: BTreeMap::new(),
-        prompt_tokens: u64::try_from(i128::from(prompt)).map_err(|_error| {
-            InvokeReplyError::UsageRange {
-                name: "prompt_tokens",
-            }
+        prompt_tokens: u64::try_from(prompt).map_err(|_error| InvokeReplyError::UsageRange {
+            name: "prompt_tokens",
         })?,
-        completion_tokens: u64::try_from(i128::from(completion)).map_err(|_error| {
+        completion_tokens: u64::try_from(completion).map_err(|_error| {
             InvokeReplyError::UsageRange {
                 name: "completion_tokens",
             }

@@ -8,9 +8,10 @@ use betterlite_openai::fireworks_ai_chat::auth::{FireworksChatEnv, validate_envi
 use betterlite_openai::fireworks_ai_chat::request::{RequestInput, transform_request};
 use betterlite_openai::fireworks_ai_common::SessionParams;
 use betterlite_openai::groq_chat::messages::{MessageTransform, transform_messages};
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
+use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::together_ai_chat::TogetherAiChatConfig;
-use betterlite_prompts::arguments::json::Json;
+use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_prompts::message_content::Message;
 use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Error as JsonError;
@@ -50,7 +51,8 @@ pub(super) fn prepare(
             deployment,
         },
     )?;
-    let messages = logging::convert(&operation.request.messages).map_err(dispatch_error)?;
+    let messages: Vec<Message> =
+        logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let call =
         chat_call::completion_call(platform, deployment, runtime, &optional, &messages, stream)?;
     let key = match platform {
@@ -146,12 +148,12 @@ fn headers(
     };
     let mut headers = HeaderMap::new();
     for (name, value) in &wire {
-        let header = http::HeaderName::try_from(name.as_str()).map_err(|source| {
-            OperationError::InvalidHeader {
-                name: name.clone(),
-                source,
-            }
-        })?;
+        let header =
+            http::HeaderName::try_from(name.as_str()).map_err(|source| OperationError::Encode {
+                source: JsonError::io(IoError::other(format!(
+                    "the header name {name} is invalid: {source}"
+                ))),
+            })?;
         let value = if name.eq_ignore_ascii_case("authorization") {
             authorization_value(value)?
         } else {

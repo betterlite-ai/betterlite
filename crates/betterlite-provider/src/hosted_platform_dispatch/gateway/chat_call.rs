@@ -2,7 +2,7 @@ use std::io::Error as IoError;
 
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_openai::openai_base_config::Object;
+use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use chrono::Utc;
 use futures_executor::block_on;
@@ -138,11 +138,11 @@ pub(super) fn dispatch_error(error: DispatchError) -> OperationError {
         DispatchError::Handler(HandlerError::EmptyReply) => {
             params::provider_error(500, String::from("the provider reply holds no choice"))
         }
-        DispatchError::Cloudflare(error) => params::provider_error(500, error.to_string()),
         DispatchError::Encode { source } => OperationError::Encode { source },
-        DispatchError::PerplexityEmbedding(error)
-        | DispatchError::PerplexityResponses(error)
-        | DispatchError::PerplexitySearch(error) => params::provider_error(500, error.to_string()),
-        DispatchError::Decisions(error) => params::provider_error(500, error.to_string()),
+        DispatchError::Cloudflare(_)
+        | DispatchError::PerplexityEmbedding(_)
+        | DispatchError::PerplexityResponses(_)
+        | DispatchError::PerplexitySearch(_)
+        | DispatchError::Decisions(_) => params::provider_error(500, error.to_string()),
     }
 }
