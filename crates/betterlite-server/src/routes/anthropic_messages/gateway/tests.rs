@@ -169,6 +169,24 @@ async fn the_anthropic_arm_answers_the_upstream_message() {
 }
 
 #[tokio::test]
+async fn the_native_request_projects_optional_parameters_to_the_provider() {
+    let upstream = answering(MESSAGE);
+    let api_base = format!("http://{}", upstream.address);
+    let state = state_for(&anthropic_config(&api_base));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = anthropic_request(
+        &api_base,
+        r#", "temperature":0.25,"top_p":0.8,"top_k":7,"stop_sequences":["stop"]"#,
+    );
+    dispatch.dispatch(data).await.unwrap();
+    let request = upstream.finish().unwrap();
+    assert!(request.body.contains("\"temperature\":0.25"));
+    assert!(request.body.contains("\"top_p\":0.8"));
+    assert!(request.body.contains("\"top_k\":7"));
+    assert!(request.body.contains("\"stop_sequences\":[\"stop\"]"));
+}
+
+#[tokio::test]
 async fn the_anthropic_arm_relays_the_upstream_stream() {
     let upstream = serve(
         reply("200 OK", &[("content-type", "text/event-stream")], STREAM),
@@ -279,6 +297,22 @@ fn the_selector_answers_unbuilt_for_claude_only_native_arms() {
     ));
 }
 
+#[test]
+fn the_selector_names_each_registered_json_messages_provider() {
+    let selector = GatewaySelector::new();
+    for (provider, entry) in [
+        ("meta", "anthropic_messages_meta"),
+        ("prism", "anthropic_messages_prism"),
+        ("cortecs", "anthropic_messages_cortecs"),
+        ("sail", "anthropic_messages_sail"),
+    ] {
+        assert!(matches!(
+            selector.select(provider, "claude-3-haiku"),
+            Some(GatewayMessagesConfig::Unbuilt(actual)) if actual == entry
+        ));
+    }
+}
+
 #[tokio::test]
 async fn a_vertex_claude_deployment_answers_the_not_built_failure() {
     let state = state_for(&load(""));
@@ -370,6 +404,58 @@ async fn an_openai_deployment_with_the_setting_bridges_to_chat_completions() {
     ));
     let body = answer_of(dispatch.dispatch(data).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
+    let request = upstream.finish().unwrap();
+    assert!(request.line.contains("/chat/completions"));
+}
+
+#[tokio::test]
+async fn the_chat_bridge_falls_back_to_the_litellm_model_without_metadata() {
+    let upstream = answering(COMPLETION);
+    let api_base = format!("http://{}/v1", upstream.address);
+    let state = state_for(&chat_config(&api_base));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(r#", "api_base":"{api_base}""#));
+    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    assert_eq!(text_of(&body), Some("bridged"));
+    let request = upstream.finish().unwrap();
+    assert!(request.line.contains("/chat/completions"));
+}
+
+#[tokio::test]
+async fn the_chat_bridge_streams_translated_completion_chunks() {
+    let chunks = concat!(
+        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1730000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"bridged\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1730000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], chunks),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let api_base = format!("http://{}/v1", upstream.address);
+    let state = state_for(&chat_config(&api_base));
+    let model_id = state.executor.deployments[0].model_id.clone();
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(
+        r#", "stream":true,"api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
+    ));
+    let MessagesOutcome::Stream { mut source, .. } = dispatch.dispatch(data).await.unwrap() else {
+        panic!("the call answered a message");
+    };
+    let mut frames = Vec::new();
+    while let Some(item) = source.items.next().await {
+        match item.unwrap() {
+            StreamItem::Bytes(bytes) => frames.extend_from_slice(&bytes),
+            StreamItem::Chunk(_) | StreamItem::Text(_) => {
+                panic!("the stream yielded a shaped item")
+            }
+        }
+    }
+    let body = String::from_utf8(frames).unwrap();
+    assert!(body.contains("message_start"));
+    assert!(body.contains("message_delta"));
+    assert!(body.contains("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
 }
@@ -507,6 +593,21 @@ async fn the_callers_timeout_reaches_the_chat_deployment() {
             .message
             .contains("did not answer within the deployment timeout")
     );
+    let _request = upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_null_chat_timeout_keeps_the_deployment_timeout() {
+    let upstream = answering(COMPLETION);
+    let api_base = format!("http://{}/v1", upstream.address);
+    let state = state_for(&chat_config(&api_base));
+    let model_id = state.executor.deployments[0].model_id.clone();
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(
+        r#", "api_base":"{api_base}","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}},"timeout":null"#
+    ));
+    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    assert_eq!(text_of(&body), Some("bridged"));
     let _request = upstream.finish().unwrap();
 }
 

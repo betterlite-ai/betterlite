@@ -3,7 +3,6 @@ use std::sync::Arc;
 use super::host::GatewayHost;
 use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
 use super::port::GatewayNativePort;
-use super::projection::number;
 use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -239,13 +238,16 @@ fn native_request(
             .metadata
             .clone()
             .filter(|value| !matches!(value, Json::Null)),
-        stop_sequences: number::<Vec<String>>(dispatch.stop_sequences.clone(), "stop_sequences")?,
+        stop_sequences: projection::number::<Vec<String>>(
+            dispatch.stop_sequences.clone(),
+            "stop_sequences",
+        )?,
         stream: dispatch.stream.unwrap_or(false),
         system: dispatch
             .system
             .clone()
             .filter(|value| !matches!(value, Json::Null)),
-        temperature: number::<f64>(dispatch.temperature.clone(), "temperature")?,
+        temperature: projection::number::<f64>(dispatch.temperature.clone(), "temperature")?,
         thinking: dispatch
             .thinking
             .clone()
@@ -255,8 +257,8 @@ fn native_request(
             .clone()
             .filter(|value| !matches!(value, Json::Null)),
         tools: dispatch.tools.clone(),
-        top_k: number::<i64>(dispatch.top_k.clone(), "top_k")?,
-        top_p: number::<f64>(dispatch.top_p.clone(), "top_p")?,
+        top_k: projection::number::<i64>(dispatch.top_k.clone(), "top_k")?,
+        top_p: projection::number::<f64>(dispatch.top_p.clone(), "top_p")?,
         container,
         api_base: dispatch.api_base.clone(),
         custom_llm_provider: dispatch.custom_llm_provider.clone(),
