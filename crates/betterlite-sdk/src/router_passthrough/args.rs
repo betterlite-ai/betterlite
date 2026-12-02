@@ -11,11 +11,12 @@ use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::keys::{
-    API_BASE, API_KEY, CLIENT, CONNECT_TIMEOUT_SECONDS, CONTENT, CONTENT_TYPE, COOKIES, DATA,
-    DATA_BASE64, FIELD, FILENAME, FILES, JSON, METHOD, PARAMS, REQUEST_HEADERS,
-    REQUEST_QUERY_PARAMS, TIMEOUT_SECONDS,
+    API_BASE, API_KEY, CLIENT, CONNECT_TIMEOUT_SECONDS, CONTENT, COOKIES, DATA, DATA_BASE64, FILES,
+    JSON, METHOD, PARAMS, REQUEST_HEADERS, REQUEST_QUERY_PARAMS, TIMEOUT_SECONDS,
 };
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
@@ -25,6 +26,28 @@ const TEXT: &str = "a string";
 const PAIRS: &str = "a list of name and value strings";
 const BASE64: &str = "a base64 string";
 const SECONDS: &str = "a number of seconds";
+
+// The wire shape of the content argument: the encoded bytes under data_base64
+#[derive(Deserialize)]
+struct ContentWire {
+    data_base64: String,
+}
+
+// The wire shape of one uploaded file
+#[derive(Deserialize)]
+struct UploadWire {
+    field: String,
+    filename: String,
+    content_type: Option<String>,
+    data_base64: String,
+}
+
+// The wire shape of the client timeouts
+#[derive(Deserialize)]
+struct ClientWire {
+    timeout_seconds: f64,
+    connect_timeout_seconds: f64,
+}
 
 // B10154's Argument failure, naming the key its value sits under
 pub(super) fn argument_error(key: &str, expected: &'static str) -> GenericError {
@@ -50,14 +73,18 @@ pub(super) fn read_args(mut map: RequestMap) -> Result<PassthroughCallArgs, Gene
     let api_base = optional_text_at(map.shift_remove(API_BASE).as_ref(), API_BASE)?;
     let api_key =
         optional_text_at(map.shift_remove(API_KEY).as_ref(), API_KEY)?.map(SecretString::from);
-    let request_query_params = take_query_params(&mut map)?;
-    let request_headers = take_pairs(&mut map, REQUEST_HEADERS)?;
+    let request_query_params = take_wire::<IndexMap<String, String>>(
+        &mut map,
+        REQUEST_QUERY_PARAMS,
+        "an object of strings",
+    )?;
+    let request_headers = take_wire::<Vec<(String, String)>>(&mut map, REQUEST_HEADERS, PAIRS)?;
     let content = take_content(&mut map)?;
-    let data = take_data(&mut map)?;
+    let data = take_wire::<Object>(&mut map, DATA, "an object")?;
     let files = take_files(&mut map)?;
     let json = take_json(&mut map)?;
-    let params = take_pairs(&mut map, PARAMS)?;
-    let cookies = take_pairs(&mut map, COOKIES)?;
+    let params = take_wire::<Vec<(String, String)>>(&mut map, PARAMS, PAIRS)?;
+    let cookies = take_wire::<Vec<(String, String)>>(&mut map, COOKIES, PAIRS)?;
     let client = take_client(&mut map)?;
     let extra = take_extra(map);
     Ok(PassthroughCallArgs {
@@ -82,14 +109,10 @@ pub(super) fn read_args(mut map: RequestMap) -> Result<PassthroughCallArgs, Gene
 
 // A required string the map holds under its key
 pub(super) fn text_at(value: Option<&Json>, key: &'static str) -> Result<String, GenericError> {
-    match value {
-        Some(Json::Text(text)) => Ok(text.clone()),
-        None
-        | Some(Json::Null)
-        | Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(argument_error(key, TEXT))
-        }
-    }
+    let Some(Json::Text(text)) = value else {
+        return Err(argument_error(key, TEXT));
+    };
+    Ok(text.clone())
 }
 
 // An optional string the map holds under its key; absent and null both mean unset
@@ -106,115 +129,41 @@ pub(super) fn optional_text_at(
     }
 }
 
-fn take_query_params(
-    map: &mut RequestMap,
-) -> Result<Option<IndexMap<String, String>>, GenericError> {
-    match map.shift_remove(REQUEST_QUERY_PARAMS) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Object(fields)) => {
-            let mut params = IndexMap::with_capacity(fields.len());
-            for (name, value) in fields {
-                let Json::Text(text) = value else {
-                    return Err(argument_error(REQUEST_QUERY_PARAMS, "an object of strings"));
-                };
-                params.insert(name, text);
-            }
-            Ok(Some(params))
-        }
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            Err(argument_error(REQUEST_QUERY_PARAMS, "an object of strings"))
-        }
-    }
-}
-
-fn take_pairs(
+// A key's value read through its wire type; absent and null both mean unset
+fn take_wire<T>(
     map: &mut RequestMap,
     key: &'static str,
-) -> Result<Option<Vec<(String, String)>>, GenericError> {
-    match map.shift_remove(key) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::List(items)) => {
-            let mut pairs = Vec::with_capacity(items.len());
-            for item in items {
-                let Json::List(pair) = item else {
-                    return Err(argument_error(key, PAIRS));
-                };
-                let [Json::Text(name), Json::Text(value)] = pair.as_slice() else {
-                    return Err(argument_error(key, PAIRS));
-                };
-                pairs.push((name.clone(), value.clone()));
-            }
-            Ok(Some(pairs))
-        }
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-            Err(argument_error(key, PAIRS))
-        }
+    expected: &'static str,
+) -> Result<Option<T>, GenericError>
+where
+    T: DeserializeOwned,
+{
+    let Some(value) = map.shift_remove(key) else {
+        return Ok(None);
+    };
+    if matches!(value, Json::Null) {
+        return Ok(None);
     }
+    serde_json::from_value(value_of(&value))
+        .map(Some)
+        .map_err(|_error| argument_error(key, expected))
 }
 
 fn take_content(map: &mut RequestMap) -> Result<Option<Bytes>, GenericError> {
-    match map.shift_remove(CONTENT) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Object(mut fields)) => {
-            let Some(value) = fields.shift_remove(DATA_BASE64) else {
-                return Err(argument_error(DATA_BASE64, BASE64));
-            };
-            Ok(Some(Bytes::from(decode_base64(DATA_BASE64, value)?)))
-        }
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            Err(argument_error(CONTENT, "an object carrying data_base64"))
-        }
-    }
-}
-
-fn take_data(map: &mut RequestMap) -> Result<Option<Object>, GenericError> {
-    match map.shift_remove(DATA) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Object(fields)) => Ok(Some(
-            fields
-                .iter()
-                .map(|(name, value)| (name.clone(), value_of(value)))
-                .collect(),
-        )),
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            Err(argument_error(DATA, "an object"))
-        }
-    }
+    let wire = take_wire::<ContentWire>(map, CONTENT, "an object carrying data_base64")?;
+    wire.map(|wire| decode_base64(DATA_BASE64, &wire.data_base64).map(Bytes::from))
+        .transpose()
 }
 
 fn take_files(map: &mut RequestMap) -> Result<Option<Vec<PassthroughUpload>>, GenericError> {
-    match map.shift_remove(FILES) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::List(items)) => {
-            let mut files = Vec::with_capacity(items.len());
-            for item in items {
-                files.push(upload_of(item)?);
-            }
-            Ok(Some(files))
-        }
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-            Err(argument_error(FILES, "a list of upload objects"))
-        }
-    }
-}
-
-fn upload_of(item: Json) -> Result<PassthroughUpload, GenericError> {
-    let Json::Object(mut fields) = item else {
-        return Err(argument_error(FILES, "a list of upload objects"));
+    let Some(wires) = take_wire::<Vec<UploadWire>>(map, FILES, "a list of upload objects")? else {
+        return Ok(None);
     };
-    let field = text_at(fields.shift_remove(FIELD).as_ref(), FIELD)?;
-    let filename = text_at(fields.shift_remove(FILENAME).as_ref(), FILENAME)?;
-    let content_type = optional_text_at(fields.shift_remove(CONTENT_TYPE).as_ref(), CONTENT_TYPE)?;
-    let Some(value) = fields.shift_remove(DATA_BASE64) else {
-        return Err(argument_error(DATA_BASE64, BASE64));
-    };
-    let bytes = Bytes::from(decode_base64(DATA_BASE64, value)?);
-    Ok(PassthroughUpload {
-        field,
-        filename,
-        content_type,
-        bytes,
-    })
+    wires
+        .into_iter()
+        .map(upload_of)
+        .collect::<Result<Vec<_>, GenericError>>()
+        .map(Some)
 }
 
 fn take_json(map: &mut RequestMap) -> Result<Option<JsonValue>, GenericError> {
@@ -225,39 +174,32 @@ fn take_json(map: &mut RequestMap) -> Result<Option<JsonValue>, GenericError> {
 }
 
 fn take_client(map: &mut RequestMap) -> Result<Option<PassthroughClient>, GenericError> {
-    match map.shift_remove(CLIENT) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Object(mut fields)) => {
-            let timeout = seconds_of(&mut fields, TIMEOUT_SECONDS)?;
-            let connect_timeout = seconds_of(&mut fields, CONNECT_TIMEOUT_SECONDS)?;
-            Ok(Some(PassthroughClient {
-                timeout,
-                connect_timeout,
-            }))
-        }
-        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            Err(argument_error(CLIENT, "an object of timeouts"))
-        }
-    }
+    let Some(wire) = take_wire::<ClientWire>(map, CLIENT, "an object of timeouts")? else {
+        return Ok(None);
+    };
+    let timeout = timeout_of(TIMEOUT_SECONDS, wire.timeout_seconds)?;
+    let connect_timeout = timeout_of(CONNECT_TIMEOUT_SECONDS, wire.connect_timeout_seconds)?;
+    Ok(Some(PassthroughClient {
+        timeout,
+        connect_timeout,
+    }))
 }
 
-fn seconds_of(
-    fields: &mut IndexMap<String, Json>,
-    key: &'static str,
-) -> Result<Duration, GenericError> {
-    let Some(Json::Number(number)) = fields.shift_remove(key) else {
-        return Err(argument_error(key, SECONDS));
-    };
-    let Some(seconds) = number.as_f64() else {
-        return Err(argument_error(key, SECONDS));
-    };
+fn upload_of(wire: UploadWire) -> Result<PassthroughUpload, GenericError> {
+    let bytes = Bytes::from(decode_base64(DATA_BASE64, &wire.data_base64)?);
+    Ok(PassthroughUpload {
+        field: wire.field,
+        filename: wire.filename,
+        content_type: wire.content_type,
+        bytes,
+    })
+}
+
+fn timeout_of(key: &'static str, seconds: f64) -> Result<Duration, GenericError> {
     Duration::try_from_secs_f64(seconds).map_err(|_error| argument_error(key, SECONDS))
 }
 
-fn decode_base64(key: &'static str, value: Json) -> Result<Vec<u8>, GenericError> {
-    let Json::Text(text) = value else {
-        return Err(argument_error(key, BASE64));
-    };
+fn decode_base64(key: &'static str, text: &str) -> Result<Vec<u8>, GenericError> {
     STANDARD
         .decode(text)
         .map_err(|_error| argument_error(key, BASE64))

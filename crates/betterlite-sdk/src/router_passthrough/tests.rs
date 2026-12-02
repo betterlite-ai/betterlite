@@ -237,7 +237,7 @@ async fn executor_keeps_unknown_keys_in_extra() {
 #[case::form_params("params", Json::Object(IndexMap::new()), "params")]
 #[case::cookies("cookies", Json::Number(Number::from(1_u8)), "cookies")]
 #[case::content_shape("content", Json::Text(String::from("x")), "content")]
-#[case::content_payload("content", Json::Object(IndexMap::new()), "data_base64")]
+#[case::content_payload("content", Json::Object(IndexMap::new()), "content")]
 #[case::files_shape("files", Json::Object(IndexMap::new()), "files")]
 #[case::upload_shape(
     "files",
@@ -250,7 +250,7 @@ async fn executor_keeps_unknown_keys_in_extra() {
         String::from("field"),
         Json::Text(String::from("file"))
     )]))]),
-    "filename"
+    "files"
 )]
 #[case::client_shape("client", Json::List(Vec::new()), "client")]
 #[case::client_timeout(
@@ -265,7 +265,7 @@ async fn executor_keeps_unknown_keys_in_extra() {
             Json::Number(Number::from(1_u8))
         )
     ])),
-    "timeout_seconds"
+    "client"
 )]
 #[case::client_negative(
     "client",
