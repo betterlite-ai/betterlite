@@ -32,7 +32,8 @@ use crate::transform_retry::TransformRetry;
 
 use super::params;
 use super::{
-    call_logging, dispatch_error, failure, flatten_extra, missing_base, raised, unavailable,
+    call_logging, dispatch_error, failure, flatten_extra, missing_base, raised,
+    sensitive_credentials, unavailable,
 };
 
 // The values the member's arm resolved, whether B8157's dispatch or _complete_custom_openai's chain
@@ -247,7 +248,9 @@ impl ChatPrepare<'_> {
     }
 
     fn headers(&self, headers: &OpenAiHeaders) -> Result<HeaderMap, OperationError> {
-        let mut map = header_map(headers).map_err(|error| raised(None, error.to_string()))?;
+        let mut map = sensitive_credentials(
+            header_map(headers).map_err(|error| raised(None, error.to_string()))?,
+        );
         if self.stream {
             map.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         }

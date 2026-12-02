@@ -8,6 +8,7 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
 use chrono::Utc;
 use http::HeaderMap;
+use http::header::AUTHORIZATION;
 use serde_json::Error as JsonError;
 use uuid::Uuid;
 
@@ -147,6 +148,16 @@ pub(super) fn call_logging<'runtime>(
         Utc::now().fixed_offset(),
     )
     .map_err(|source| raised(None, source.to_string()))
+}
+
+// A prepared request derives Debug, so every credential header must print the name and nothing else.
+pub(super) fn sensitive_credentials(mut headers: HeaderMap) -> HeaderMap {
+    for (name, value) in &mut headers {
+        if *name == AUTHORIZATION {
+            value.set_sensitive(true);
+        }
+    }
+    headers
 }
 
 // The OpenAI client merges extra_body into the request body last, so its keys land at the top level.

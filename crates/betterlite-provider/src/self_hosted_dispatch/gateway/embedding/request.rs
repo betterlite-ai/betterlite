@@ -15,7 +15,7 @@ use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::transform_retry::TransformRetry;
 
-use super::super::{failure, flatten_extra, missing_base, raised};
+use super::super::{failure, flatten_extra, missing_base, raised, sensitive_credentials};
 use super::Compatible;
 
 // the executor's embedding path caps a provider answer at 32 MiB
@@ -99,7 +99,9 @@ fn prepared(
 ) -> Result<PreparedRequest, OperationError> {
     let parsed =
         Url::parse(url).map_err(|source| failure(format!("the {url} is not a URL: {source}")))?;
-    let headers = header_map(headers).map_err(|error| raised(None, error.to_string()))?;
+    let headers = sensitive_credentials(
+        header_map(headers).map_err(|error| raised(None, error.to_string()))?,
+    );
     Ok(PreparedRequest::Embedding(Box::new(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,

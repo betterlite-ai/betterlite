@@ -2,9 +2,13 @@ use betterlite_context::embedding_optional_params::embedding_optional_params;
 use betterlite_context::embedding_optional_params::request::EmbeddingRequest as ParamsRequest;
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
-use betterlite_context::non_default_params::filters::filter_out_litellm_params;
+use betterlite_context::non_default_params::extra_body::{
+    ProviderSpecificRequest, add_provider_specific_params,
+};
+use betterlite_context::non_default_params::filters::{
+    apply_openai_param_overrides, filter_out_litellm_params,
+};
 use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
-use betterlite_context::non_default_params::names::is_openai_compatible_provider;
 use betterlite_models::controls::call_params::normalize_drop_params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::projections::reasoning_effort::ThinkingBudgetThresholds;
@@ -26,14 +30,14 @@ use crate::prepared::deployment::Deployment;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::logging;
 
-use super::{dispatch_error, failure, raised};
+use super::{dispatch_error, raised};
 
 // main.py's default_params: never a provider argument, so a body field of this name stays out of the params
 const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id \
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     extra_headers";
 
-// get_optional_params for the member: the supported list checks the names and the member's own map sorts them.
+// get_optional_params for the member: the supported list, the member's map, the provider names, the allowed overrides, then the nested drops.
 pub(super) fn chat_options(
     member: SelfHosted,
     operation: &ChatOperation,
@@ -54,11 +58,27 @@ pub(super) fn chat_options(
             body::convert(JsonValue::Bool(true))?,
         );
     }
-    let mut optional = mapped(member, &standard, &deployment.model, catalog)?;
-    let extra: IndexMap<String, JsonValue> = body::convert(mapping.provider_fields)?;
-    merge_extra(member, &mut optional, extra)?;
-    body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-    logging::convert(&optional).map_err(dispatch_error)
+    let mut optional_params: Params =
+        body::convert(mapped(member, &standard, &deployment.model, catalog)?)?;
+    let mut non_default: Params = body::convert(standard)?;
+    let provider_params: Params = body::convert(mapping.provider_fields)?;
+    let provider_request = ProviderSpecificRequest {
+        passed_params: &provider_params,
+        custom_llm_provider: member.slug(),
+        // listed_parameters already separated the provider names from the OpenAI ones
+        openai_params: &[],
+        additional_drop_params: &policy.additional_drop_params,
+    };
+    optional_params = add_provider_specific_params(optional_params, &provider_request)
+        .map_err(|error| raised(Some(error.status_code()), error.to_string()))?;
+    optional_params = apply_openai_param_overrides(
+        optional_params,
+        &mut non_default,
+        &policy.allowed_openai_params,
+    );
+    let mut ordered: IndexMap<String, JsonValue> = body::convert(optional_params)?;
+    body::drop_nested_paths(&mut ordered, &policy.additional_drop_params)?;
+    logging::convert(&ordered).map_err(dispatch_error)
 }
 
 // get_optional_params_embeddings for the member, over the body fields the route sent.
@@ -69,8 +89,28 @@ pub(super) fn embedding_options(
 ) -> Result<Object, OperationError> {
     let request = &operation.request;
     let kwargs: Params = body::convert(request.passthrough.clone())?;
+    // the call's own drop controls, resolved against the deployment's, as get_optional_params_embeddings takes them
+    let call_drop = match kwargs.get("drop_params") {
+        None | Some(JsonValue::Null) => normalize_drop_params(deployment.drop_params.as_ref()),
+        Some(value) => Some(body::convert(value)?),
+    };
+    let dropped: Vec<String> = match kwargs.get("additional_drop_params") {
+        None | Some(JsonValue::Null) => deployment.additional_drop_params.clone(),
+        Some(value) => body::convert(value)?,
+    };
+    let allowed: Vec<String> = match kwargs.get("allowed_openai_params") {
+        None | Some(JsonValue::Null) => Vec::new(),
+        Some(value) => body::convert(value)?,
+    };
     let excluded: Vec<&str> = EXCLUDED.split_whitespace().collect();
-    let filtered = filter_out_litellm_params(&kwargs, &excluded);
+    // the three controls are named arguments of get_optional_params_embeddings, never provider kwargs
+    let mut filtered = filter_out_litellm_params(&kwargs, &excluded);
+    filtered.retain(|key, _value| {
+        !matches!(
+            key.as_str(),
+            "drop_params" | "additional_drop_params" | "allowed_openai_params"
+        )
+    });
     let passed = passed_params(request, &deployment.model, &filtered);
     let config = EmbeddingConfig { member };
     let (provider_config, mapper): (
@@ -88,10 +128,10 @@ pub(super) fn embedding_options(
         custom_llm_provider: member.slug(),
         passed_params: &passed,
         special_params: &filtered,
-        additional_drop_params: &[],
-        allowed_openai_params: &[],
+        additional_drop_params: &dropped,
+        allowed_openai_params: &allowed,
         drop_policy: DropPolicy {
-            drop_params: normalize_drop_params(deployment.drop_params.as_ref()),
+            drop_params: call_drop,
             litellm_drop_params: deployment.global_drop_params,
         },
         provider_config,
@@ -139,18 +179,21 @@ fn supported_names(
     if member == SelfHosted::HostedVllm {
         return hosted_vllm::chat::supported_params(model, catalog);
     }
+    let base = OpenAiConfig {
+        // every self-hosted member extends LiteLLM's plain OpenAIGPTConfig, without OpenAIConfig's unknown-model reasoning_effort
+        family: ConfigFamily::Other,
+        api_key: None,
+        headers: OpenAiHeaders::new(),
+        settings: OpenAiSettings::default(),
+    };
     if member == SelfHosted::DockerModelRunner {
-        return docker_model_runner::ChatConfig {
-            base: openai_config(),
-        }
+        return docker_model_runner::ChatConfig { base }
+            .base
+            .supported_params(model, catalog);
+    }
+    lm_studio::ChatConfig { base }
         .base
-        .supported_params(model, catalog);
-    }
-    lm_studio::ChatConfig {
-        base: openai_config(),
-    }
-    .base
-    .supported_params(model, catalog)
+        .supported_params(model, catalog)
 }
 
 // the member's own map_openai_params over the listed names
@@ -160,79 +203,42 @@ fn mapped(
     model: &str,
     catalog: &CatalogCapabilities,
 ) -> Result<IndexMap<String, JsonValue>, OperationError> {
+    let base = OpenAiConfig {
+        // every self-hosted member extends LiteLLM's plain OpenAIGPTConfig, without OpenAIConfig's unknown-model reasoning_effort
+        family: ConfigFamily::Other,
+        api_key: None,
+        headers: OpenAiHeaders::new(),
+        settings: OpenAiSettings::default(),
+    };
     let mut optional = OpenAiObject::new();
     if member == SelfHosted::HostedVllm {
         hosted_vllm::chat::ChatConfig {
-            base: openai_config(),
+            base,
             thresholds: ThinkingBudgetThresholds::default(),
         }
         .map_openai_params(model, standard, &mut optional, catalog)
         .map_err(|error| raised(None, error.to_string()))?;
     } else if member == SelfHosted::DockerModelRunner {
         let requested = body::convert(standard.clone())?;
-        docker_model_runner::ChatConfig {
-            base: openai_config(),
-        }
-        .map_openai_params(model, &requested, &mut optional, catalog);
+        docker_model_runner::ChatConfig { base }.map_openai_params(
+            model,
+            &requested,
+            &mut optional,
+            catalog,
+        );
     } else if member == SelfHosted::Lemonade {
         ChatParams {
-            config: &openai_config(),
+            config: &base,
             catalog,
             replace_max_completion_tokens: true,
         }
         .map(model, standard, &mut optional);
     } else if member == SelfHosted::LmStudio {
-        lm_studio::ChatConfig {
-            base: openai_config(),
-        }
-        .map_openai_params(model, standard, &mut optional, catalog);
+        lm_studio::ChatConfig { base }.map_openai_params(model, standard, &mut optional, catalog);
     } else {
-        openai_config().map_params(model, standard, &mut optional, catalog);
+        base.map_params(model, standard, &mut optional, catalog);
     }
     body::convert(optional)
-}
-
-// add_provider_specific_params_to_optional_params: the OpenAI-compatible members carry the names under extra_body, the rest at the top level.
-fn merge_extra(
-    member: SelfHosted,
-    optional: &mut IndexMap<String, JsonValue>,
-    provider: IndexMap<String, JsonValue>,
-) -> Result<(), OperationError> {
-    if provider.is_empty() {
-        return Ok(());
-    }
-    if !is_openai_compatible_provider(member.slug()) {
-        optional.extend(provider);
-        return Ok(());
-    }
-    let mut extra = match optional.shift_remove("extra_body") {
-        None => IndexMap::new(),
-        Some(JsonValue::Object(existing)) => existing,
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Text(_)
-            | JsonValue::Array(_),
-        ) => {
-            return Err(failure(String::from(
-                "the extra_body parameter is not an object",
-            )));
-        }
-    };
-    extra.extend(provider);
-    optional.insert(String::from("extra_body"), JsonValue::Object(extra));
-    Ok(())
-}
-
-fn openai_config() -> OpenAiConfig {
-    OpenAiConfig {
-        // every self-hosted member extends LiteLLM's plain OpenAIGPTConfig, without OpenAIConfig's unknown-model reasoning_effort
-        family: ConfigFamily::Other,
-        api_key: None,
-        headers: OpenAiHeaders::new(),
-        settings: OpenAiSettings::default(),
-    }
 }
 
 // The embedding configs get_optional_params_embeddings asks a member for: hosted_vllm maps its names, lm_studio lists none.

@@ -52,7 +52,12 @@ pub(super) fn prepare(
         return Err(unsupported(member));
     }
     let call = embedding_call(member, operation, deployment)?;
-    let context = embedding_context(runtime);
+    let context = EmbeddingContext {
+        settings: DispatchSettings::from(&runtime.settings),
+        environment: &runtime.environment,
+        compatible: &runtime.compatible,
+        globals: &runtime.globals,
+    };
     let request = dispatch_arm(provider_id(member), &call, &context)
         .ok_or_else(|| unsupported(member))?
         .map_err(dispatch_error)?;
@@ -100,7 +105,12 @@ pub(super) async fn execute(
 ) -> Result<Upstream, OperationError> {
     let SharedCall { member, call } = &inner.0;
     let runtime = runtime_for(*member, deployment)?;
-    let context = embedding_context(runtime);
+    let context = EmbeddingContext {
+        settings: DispatchSettings::from(&runtime.settings),
+        environment: &runtime.environment,
+        compatible: &runtime.compatible,
+        globals: &runtime.globals,
+    };
     let request = dispatch_arm(provider_id(*member), call, &context)
         .ok_or_else(|| unsupported(*member))?
         .map_err(dispatch_error)?;
@@ -213,15 +223,6 @@ fn embedding_call(
         timeout: deployment.timeout,
         aembedding: true,
     })
-}
-
-fn embedding_context(runtime: &SelfHostedRuntime) -> EmbeddingContext<'_> {
-    EmbeddingContext {
-        settings: DispatchSettings::from(&runtime.settings),
-        environment: &runtime.environment,
-        compatible: &runtime.compatible,
-        globals: &runtime.globals,
-    }
 }
 
 const fn provider_id(member: SelfHosted) -> ProviderId {

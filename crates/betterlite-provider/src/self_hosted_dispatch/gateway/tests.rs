@@ -31,9 +31,11 @@ use crate::operation::{
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedHttp, PreparedRequest, Upstream};
 use crate::provider::Provider;
-use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use crate::self_hosted_dispatch::{SelfHosted, SelfHostedPrepared};
 use crate::vllm::completion::ENGINE_ERROR;
+
+use super::SharedCall;
 
 const NO_SETTINGS: &str = "model_list: []\n";
 const LITELLM_BASE: &str = "litellm_settings:\n  api_base: http://litellm:9000/v1\n";
@@ -787,6 +789,78 @@ fn embedding_requests_carry_the_advertised_optional_params() {
         body.get("encoding_format"),
         Some(&Json::Text(String::from("base64")))
     );
+}
+
+// The member's map drops a name it does not know; get_optional_params restores an explicitly allowed one after it.
+#[test]
+fn allowed_openai_params_survive_the_member_map() {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:1234/v1", Some("sk-lm"), Some(&runtime));
+    let request = ChatRequest::parse(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high","allowed_openai_params":["reasoning_effort"]}"#,
+    )
+    .expect("the chat request");
+    let operation = OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up-model"),
+        request,
+        control: ControlOptions::default(),
+    }));
+    let prepared = Provider::SelfHosted(SelfHosted::LmStudio)
+        .prepare(&operation, &built, &catalog())
+        .expect("the prepared call");
+    let body = body_of(&prepared);
+    assert_eq!(
+        body.get("reasoning_effort"),
+        Some(&Json::Text(String::from("high")))
+    );
+}
+
+// The request's own drop controls reach get_optional_params_embeddings, so a name they drop never fails the call.
+#[rstest]
+#[case::drop_params(br#"{"model":"emb","input":"hello","dimensions":2,"drop_params":true}"#)]
+#[case::additional_drop_params(
+    br#"{"model":"emb","input":"hello","dimensions":2,"additional_drop_params":["dimensions"]}"#
+)]
+fn embedding_drop_controls_follow_the_request(#[case] raw: &[u8]) {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:1234/v1", Some("sk-lm"), Some(&runtime));
+    let request = EmbeddingRequest::parse(raw).expect("the embedding request");
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("emb"),
+        request,
+    }));
+    let prepared = Provider::SelfHosted(SelfHosted::LmStudio)
+        .prepare(&operation, &built, &catalog())
+        .expect("the dropped dimensions still prepare");
+    let PreparedRequest::SelfHosted(inner) = &prepared else {
+        panic!("lm_studio prepares the shared embedding call");
+    };
+    let SharedCall { call, .. } = &inner.0;
+    assert!(
+        call.optional_params.is_empty(),
+        "{:?}",
+        call.optional_params
+    );
+}
+
+// A prepared request derives Debug, so its credential header prints the name and hides the key.
+#[test]
+fn prepared_debug_hides_the_key() {
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let built = deployment("http://host:8000/v1", Some("sk-secret"), Some(&runtime));
+    let provider = Provider::SelfHosted(SelfHosted::HostedVllm);
+    let chat_prepared = provider
+        .prepare(&chat(None, false), &built, &catalog())
+        .expect("the prepared call");
+    let chat_text = format!("{chat_prepared:?}");
+    assert!(!chat_text.contains("sk-secret"), "{chat_text}");
+    assert!(chat_text.contains("Sensitive"), "{chat_text}");
+    let embedding_prepared = provider
+        .prepare(&embedding(), &built, &catalog())
+        .expect("the prepared embedding");
+    let embedding_text = format!("{embedding_prepared:?}");
+    assert!(!embedding_text.contains("sk-secret"), "{embedding_text}");
+    assert!(embedding_text.contains("Sensitive"), "{embedding_text}");
 }
 
 fn provider_error(error: &OperationError) -> (u16, String) {
