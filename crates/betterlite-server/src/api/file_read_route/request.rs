@@ -110,10 +110,23 @@ pub(super) fn read_kwargs(data: &JsonMap, provider: &str) -> ReadKwargs {
         custom_llm_provider: ReadProvider(provider.to_owned()),
         extra_headers: string_map(data.get("extra_headers")),
         extra_body: string_map(data.get("extra_body")),
-        api_base: text(data, "api_base"),
-        api_key: text(data, "api_key").map(SecretString::from),
-        api_version: text(data, "api_version"),
-        organization: text(data, "organization"),
+        api_base: data
+            .get("api_base")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        api_key: data
+            .get("api_key")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned)
+            .map(SecretString::from),
+        api_version: data
+            .get("api_version")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        organization: data
+            .get("organization")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
         timeout: plain_timeout(data.get("timeout")).map(ReadTimeout::Plain),
         request_timeout: plain_timeout(data.get("request_timeout")),
         max_retries: data.get("max_retries").and_then(JsonValue::as_i64),
@@ -124,11 +137,6 @@ pub(super) fn read_kwargs(data: &JsonMap, provider: &str) -> ReadKwargs {
         limit: None,
         order: None,
     }
-}
-
-fn text(data: &JsonMap, key: &str) -> Option<String> {
-    let value = data.get(key)?;
-    Some(value.as_str()?.to_owned())
 }
 
 fn string_map(value: Option<&JsonValue>) -> Option<BTreeMap<String, String>> {
