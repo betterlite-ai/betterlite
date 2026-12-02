@@ -14,7 +14,7 @@ deviations:
       own key and base plus the section's litellm.api_base and litellm.api_key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2617-L2629
   - what: >-
-      A buffered hosted_vllm chat answer writes provider_specific_fields {"refusal": null} on its message,
+      A buffered self-hosted chat answer writes provider_specific_fields {"refusal": null} on its message,
       where LiteLLM leaves the key out when the provider's reply carries no refusal.
     why: >-
       betterlite's shared chat answer type always writes the refusal holder, while LiteLLM sets the map
