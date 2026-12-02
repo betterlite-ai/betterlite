@@ -1,0 +1,13 @@
+id: B10248
+milestone: M8 platform
+title: ProxyRouter moves from betterlite-server into a new betterlite-router-ports crate, so the server and the Python router build the same one
+status: todo
+depends_on: [B8611]
+file: tasks/B10248-router-ports-crate.yaml
+covers: []
+parent: null
+split_from: B8630
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
