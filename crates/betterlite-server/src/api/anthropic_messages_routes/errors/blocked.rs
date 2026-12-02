@@ -34,7 +34,10 @@ pub(crate) fn blocked_message(failure: &ModifyResponseFailure) -> JsonObject {
 }
 
 fn blocked_usage(failure: &ModifyResponseFailure) -> JsonObject {
-    let original = failure.original_response.as_ref().map(guardrail_json);
+    let original = failure
+        .original_response
+        .as_ref()
+        .map(|value| serde_json::to_value(value).unwrap_or(JsonValue::Null));
     let response = blocked_original_response(original.as_ref());
     let usage = blocked_response_usage(&response);
     let mut fields = JsonObject::new();
@@ -49,14 +52,15 @@ fn blocked_usage(failure: &ModifyResponseFailure) -> JsonObject {
     fields
 }
 
-fn guardrail_json(value: &GuardrailValue) -> JsonValue {
-    serde_json::to_value(value).unwrap_or(JsonValue::Null)
-}
-
 pub(crate) fn guardrail_map(fields: &BTreeMap<String, GuardrailValue>) -> JsonMap {
     fields
         .iter()
-        .map(|(name, value)| (name.clone(), guardrail_json(value)))
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                serde_json::to_value(value).unwrap_or(JsonValue::Null),
+            )
+        })
         .collect()
 }
 

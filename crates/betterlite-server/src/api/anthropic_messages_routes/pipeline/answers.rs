@@ -9,8 +9,8 @@ use super::AnswerInputs;
 use super::CLIENT_MODEL_KEY;
 use super::MessagesPipeline;
 use super::ROUTE_TYPE;
-use crate::api::anthropic_messages_routes::errors::MessagesFailure;
 use crate::api::anthropic_messages_routes::errors::blocked::{decision_object, strip_total_tokens};
+use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
 use crate::api::anthropic_messages_routes::hooks::{MessagesHooks, SuccessfulCall};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
@@ -43,8 +43,10 @@ impl MessagesPipeline {
             .hooks
             .post_call_response_headers_hook(&key, ROUTE_TYPE, None, &parts.headers)
             .await
-            .map_err(|error| MessagesFailure::from_hook(error, data.clone()))
-        {
+            .map_err(|error| MessagesFailure {
+                kind: FailureKind::from(error),
+                data: data.clone(),
+            }) {
             Ok(callback) => callback,
             Err(failure) => return self.fail(&key, failure, &parts).await,
         };
@@ -87,8 +89,10 @@ impl MessagesPipeline {
                 body,
             })
             .await
-            .map_err(|error| MessagesFailure::from_hook(error, data.clone()))
-        {
+            .map_err(|error| MessagesFailure {
+                kind: FailureKind::from(error),
+                data: data.clone(),
+            }) {
             Ok(body) => body,
             Err(failure) => return self.fail(key, failure, parts).await,
         };
@@ -99,8 +103,10 @@ impl MessagesPipeline {
             .hooks
             .post_call_response_headers_hook(key, ROUTE_TYPE, Some(&body), &parts.headers)
             .await
-            .map_err(|error| MessagesFailure::from_hook(error, data.clone()))
-        {
+            .map_err(|error| MessagesFailure {
+                kind: FailureKind::from(error),
+                data: data.clone(),
+            }) {
             Ok(Some(callback)) => headers.extend(callback),
             Ok(None) => {}
             Err(failure) => return self.fail(key, failure, parts).await,

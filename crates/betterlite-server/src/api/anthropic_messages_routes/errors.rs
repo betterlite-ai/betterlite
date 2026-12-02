@@ -81,11 +81,6 @@ impl MessagesFailure {
         };
         Self { kind, data }
     }
-
-    pub(crate) fn from_hook(error: HookError, data: JsonMap) -> Self {
-        let kind = FailureKind::from(error);
-        Self { kind, data }
-    }
 }
 
 impl From<HookError> for FailureKind {

@@ -5,8 +5,8 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::api::anthropic_messages_routes::errors::MessagesFailure;
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
+use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
 use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
@@ -153,7 +153,12 @@ impl MessagesPipeline {
                 result = &mut during, if !during_done => {
                     match result {
                         Ok(()) => during_done = true,
-                        Err(error) => return Err(MessagesFailure::from_hook(error, data.clone())),
+                        Err(error) => {
+                            return Err(MessagesFailure {
+                                kind: FailureKind::from(error),
+                                data: data.clone(),
+                            });
+                        }
                     }
                 }
                 result = &mut call, if call_done.is_none() => {

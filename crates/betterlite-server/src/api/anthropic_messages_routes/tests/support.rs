@@ -551,13 +551,17 @@ impl MessagesHooks for FakeHooks {
     }
 
     async fn post_call_success_hook(&self, call: SuccessfulCall<'_>) -> Result<JsonMap, HookError> {
-        record(&self.events, "success".to_owned());
         let replacement = self
             .override_body
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        Ok(replacement.unwrap_or(call.body))
+        let body = match replacement {
+            Some(body) => body,
+            None => call.body,
+        };
+        record(&self.events, "success".to_owned());
+        Ok(body)
     }
 
     async fn post_call_response_headers_hook(
