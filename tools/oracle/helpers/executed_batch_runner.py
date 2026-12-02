@@ -1,16 +1,18 @@
+from __future__ import annotations
+
 import asyncio
 import contextlib
 import io
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime, tzinfo
 from functools import partial
 from typing import ClassVar, Final, Literal, Self, TypedDict, assert_never, cast
 
 from litellm.llms.base_llm.files.storage_backend import BaseFileStorageBackend
 from litellm.models.managed_files import LiteLLM_ManagedFileTable
-from litellm.proxy._types import ProxyException, UserAPIKeyAuth
+from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.batches_endpoints import litellm_executed_batches as executed_batches
 from litellm.proxy.batches_endpoints.litellm_executed_batches import (
     ManagedBatchStore,
@@ -25,8 +27,9 @@ from litellm.types.llms.openai import (
     OpenAIFilesPurpose,
 )
 from litellm.types.utils import ExtractedFileData, LiteLLMBatch
+from opentelemetry.trace import Span
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
-from typing_extensions import override
+from typing_extensions import NotRequired, override
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 REQUEST_ID: Final = re.compile(r"(batch_req_|req_)[0-9a-f]{24}")
@@ -68,6 +71,15 @@ class Input(BaseModel):
     script: Script = Script()
 
 
+class UpdatedBefore(TypedDict):
+    lt: datetime
+
+
+class Unchanged(TypedDict):
+    status: str
+    updated_at: NotRequired[UpdatedBefore]
+
+
 class Answer(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -81,43 +93,53 @@ class FrozenDatetime(datetime):
         return cls.fromtimestamp(cls.instant.timestamp(), tz)
 
 
+class ScriptedClock:
+    def __init__(self, wall: list[float]) -> None:
+        self._wall = list(wall)
+
+    def __call__(self) -> float:
+        if len(self._wall) > 1:
+            return self._wall.pop(0)
+        return next(iter(self._wall), 0.0)
+
+
 class Scripted:
     def __init__(self, script: Script, events: list[JsonValue]) -> None:
         self._script = script
         self._events = events
         self.batch = script.batch
-        self._wall = list(script.wall)
 
-    def _event(self, name: str, **fields: JsonValue) -> None:
-        self._events.append({"event": name, **fields})
-
-    def wall_time(self) -> float:
-        return self._wall.pop(0) if len(self._wall) > 1 else next(iter(self._wall), 0.0)
+    def __getattr__(self, name: str) -> RouterCallable:
+        if name not in {"acompletion", "aembedding"}:
+            raise AttributeError(name)
+        return RouterCallable(self, name)
 
     async def download_file(self, storage_url: str) -> bytes:
-        self._event("download", storage_url=storage_url)
+        self._events.append({"event": "download", "storage_url": storage_url})
         return self._script.content.encode()
 
     async def load_batch(self, unified_batch_id: str) -> LiteLLMBatch | None:
-        self._event("load_batch", batch_id=unified_batch_id)
+        self._events.append({"event": "load_batch", "batch_id": unified_batch_id})
         return self.batch
 
     async def load_status(self, unified_batch_id: str) -> str | None:
-        self._event("load_status", batch_id=unified_batch_id)
+        self._events.append({"event": "load_status", "batch_id": unified_batch_id})
         return None if self.batch is None else self.batch.status
 
     async def compare_and_set(
-        self, batch: LiteLLMBatch, unchanged: Mapping[str, object], updated_by: str | None
+        self, batch: LiteLLMBatch, unchanged: Unchanged, updated_by: str | None
     ) -> bool:
-        rebuilt: dict[str, JsonValue] = {"status": cast(str, unchanged["status"])}  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L505-L507
+        rebuilt: dict[str, JsonValue] = {"status": unchanged["status"]}
         if "updated_at" in unchanged:
-            bound = cast(dict[str, datetime], unchanged["updated_at"])  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L518-L525
+            bound = unchanged["updated_at"]
             rebuilt["updated_at"] = {"lt": bound["lt"].isoformat()}
-        self._event(
-            "compare_and_set",
-            unchanged=rebuilt,
-            updated_by=updated_by,
-            batch=JSON.validate_json(batch.model_dump_json()),
+        self._events.append(
+            {
+                "event": "compare_and_set",
+                "unchanged": rebuilt,
+                "updated_by": updated_by,
+                "batch": JSON.validate_json(batch.model_dump_json()),
+            }
         )
         stored = self._script.cas.pop(0) if self._script.cas else False
         if stored:
@@ -125,18 +147,20 @@ class Scripted:
         return stored
 
     def get_unified_batch_id(self, batch_id: str, model_id: str) -> str:
-        self._event(
-            "unified_batch_id",
-            batch_id=BATCH_ID.sub("litellm_batch_<hex>", batch_id),
-            model_id=model_id,
+        self._events.append(
+            {
+                "event": "unified_batch_id",
+                "batch_id": BATCH_ID.sub("litellm_batch_<hex>", batch_id),
+                "model_id": model_id,
+            }
         )
         return self._script.unified_batch_id
 
     async def get_unified_file_id(
-        self, file_id: str, litellm_parent_otel_span: object | None = None
+        self, file_id: str, litellm_parent_otel_span: Span | None = None
     ) -> LiteLLM_ManagedFileTable | None:
         del litellm_parent_otel_span
-        self._event("load_file", file_id=file_id)
+        self._events.append({"event": "load_file", "file_id": file_id})
         return LiteLLM_ManagedFileTable(
             unified_file_id=file_id,
             model_mappings={},
@@ -145,11 +169,11 @@ class Scripted:
             storage_url="s3://bucket/input.jsonl",
         )
 
-    async def store_unified_object_id(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L157-L168
+    async def store_unified_object_id(  # noqa: FBT001, FBT002, PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L157-L168
         self,
         unified_object_id: str,
         file_object: LiteLLMBatch,
-        litellm_parent_otel_span: object | None,
+        litellm_parent_otel_span: Span | None,
         model_object_id: str,
         file_purpose: Literal["batch", "fine-tune", "response"],
         user_api_key_dict: UserAPIKeyAuth,
@@ -158,32 +182,28 @@ class Scripted:
         batch_processed: bool = False,
     ) -> None:
         del litellm_parent_otel_span, persist_attribution, batch_processed
-        self._event(
-            "store",
-            unified_object_id=unified_object_id,
-            model_object_id=BATCH_ID.sub("litellm_batch_<hex>", model_object_id),
-            file_purpose=file_purpose,
-            request_tags=None if request_tags is None else list(request_tags),
-            user_id=user_api_key_dict.user_id,
+        self._events.append(
+            {
+                "event": "store",
+                "unified_object_id": unified_object_id,
+                "model_object_id": BATCH_ID.sub("litellm_batch_<hex>", model_object_id),
+                "file_purpose": file_purpose,
+                "request_tags": None if request_tags is None else list(request_tags),
+                "user_id": user_api_key_dict.user_id,
+            }
         )
         self.batch = file_object
 
     def get_model_ids(self, model_name: str) -> list[str]:
-        self._event("model_ids", model_name=model_name)
+        self._events.append({"event": "model_ids", "model_name": model_name})
         return []
 
     def answer(self, method: str, params: dict[str, JsonValue]) -> BaseModel:
-        self._event("router", method=method, params=params)
+        self._events.append({"event": "router", "method": method, "params": params})
         found = self._script.answers.pop(0) if self._script.answers else None
         if found is None:
             raise RuntimeError("the provider refused this row")
         return Answer.model_validate(found)
-
-    async def acompletion(self, **params: JsonValue) -> BaseModel:
-        return self.answer("acompletion", params)
-
-    async def aembedding(self, **params: JsonValue) -> BaseModel:
-        return self.answer("aembedding", params)
 
     async def __call__(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L175-L185
         self,
@@ -197,21 +217,26 @@ class Scripted:
     ) -> OpenAIFileObject:
         del proxy_logging_obj, prisma_client, purpose
         filename = file_data["filename"]
+        content = file_data["content"]
+        if filename is None or content is None:
+            raise ValueError("uploaded file data needs a filename and content")
         lines: list[JsonValue] = [
             JSON.validate_json(REQUEST_ID.sub(r"\1<hex>", raw))
-            for raw in file_data["content"].decode().splitlines()
+            for raw in content.decode().splitlines()
         ]
-        self._event(
-            "upload",
-            filename=BATCH_ID.sub("litellm_batch_<hex>", filename),
-            target_storage=target_storage,
-            target_model_names=list(target_model_names),
-            lines=lines,
-            user_id=user_api_key_dict.user_id,
+        self._events.append(
+            {
+                "event": "upload",
+                "filename": BATCH_ID.sub("litellm_batch_<hex>", filename),
+                "target_storage": target_storage,
+                "target_model_names": list(target_model_names),
+                "lines": lines,
+                "user_id": user_api_key_dict.user_id,
+            }
         )
         return OpenAIFileObject(
             id=self._script.uploads.pop(0),
-            bytes=len(file_data["content"]),
+            bytes=len(content),
             created_at=0,
             filename=filename,
             object="file",
@@ -225,11 +250,20 @@ class Scripted:
         return cast(BaseFileStorageBackend, self)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L172-L172
 
 
+class RouterCallable:
+    def __init__(self, scripted: Scripted, method: str) -> None:
+        self._scripted = scripted
+        self._method = method
+
+    async def __call__(self, **params: JsonValue) -> BaseModel:
+        return self._scripted.answer(self._method, params)
+
+
 async def answer(request: Input, events: list[JsonValue]) -> JsonValue:
     script = request.script
     operation = request.operation
     scripted = Scripted(script, events)
-    time.time = scripted.wall_time
+    time.time = ScriptedClock(script.wall)
     time.monotonic = partial(float, 0.0)
     executed_batches.datetime = FrozenDatetime  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L387-L390
     FrozenDatetime.instant = datetime.fromisoformat(script.utc_now)
@@ -263,7 +297,7 @@ async def answer(request: Input, events: list[JsonValue]) -> JsonValue:
                 operation.principal,
                 operation.request_tags,
             )
-            while running := executed_batches._RUNNING_BATCHES:  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L72-L72
+            while running := executed_batches._RUNNING_BATCHES:  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/litellm_executed_batches.py#L72-L72
                 await asyncio.gather(*list(running))
             return {"op": "created", "batch": JSON.validate_json(batch.model_dump_json())}
         case "cancel":
@@ -286,12 +320,22 @@ def run(input_value: dict[str, JsonValue]) -> JsonValue:
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             result = asyncio.run(answer(request, events))
-    except ProxyException as error:
+    except Exception as error:
+        if type(error).__name__ != "ProxyException":
+            raise
+        code: int | str | None = getattr(error, "code", None)
+        error_type: str | None = getattr(error, "type", None)
+        message: str = getattr(error, "message", str(error))
+        param: str | None = getattr(error, "param", None)
+        if not isinstance(code, (int, str)) or not isinstance(error_type, str):
+            raise TypeError("LiteLLM proxy error fields have unexpected types")
+        if not isinstance(message, str) or (param is not None and not isinstance(param, str)):
+            raise TypeError("LiteLLM proxy error fields have unexpected types")
         result = {
             "op": "raised",
-            "code": error.code,
-            "type": error.type,
-            "message": error.message,
-            "param": error.param,
+            "code": code,
+            "type": error_type,
+            "message": message,
+            "param": param,
         }
     return {"result": result, "events": events}

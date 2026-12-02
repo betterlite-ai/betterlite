@@ -42,7 +42,7 @@ pub trait BatchStore: Send + Sync {
 }
 
 // the comparison keeps the status and, for a stale take-over, the last beat the row may carry
-fn stored_batch(batch: &BatchObject) -> Result<BatchWrite, TableError> {
+pub(super) fn stored_batch(batch: &BatchObject) -> Result<BatchWrite, TableError> {
     let file_object = serde_json::to_string(batch).map_err(TableError::Row)?;
     Ok(BatchWrite {
         id: batch.id.clone(),
@@ -266,6 +266,3 @@ pub struct BatchCreated<'name> {
 pub trait BatchMetrics: Send + Sync {
     fn record_batch_created(&self, created: BatchCreated<'_>);
 }
-
-#[cfg(test)]
-mod tests;

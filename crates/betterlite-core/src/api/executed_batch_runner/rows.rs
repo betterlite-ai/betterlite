@@ -25,7 +25,7 @@ pub(super) enum ResultKind {
 
 impl ResultKind {
     // the file name suffix _upload_results builds
-    const fn name(self) -> &'static str {
+    pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Output => "output",
             Self::Error => "error",
@@ -57,7 +57,7 @@ pub(super) fn row_metadata(run: &BatchRun) -> Result<JsonObject, serde_json::Err
     Ok(metadata)
 }
 
-fn text_or_null(value: Option<&str>) -> Json {
+pub(super) fn text_or_null(value: Option<&str>) -> Json {
     match value {
         Some(text) => Json::Text(text.to_owned()),
         None => Json::Null,
@@ -65,7 +65,7 @@ fn text_or_null(value: Option<&str>) -> Json {
 }
 
 // UserAPIKeyAuth declares end_user_max_budget as a float, and a float prints a whole amount as 4.0
-fn budget_number(amount: Option<Decimal>) -> Result<Json, serde_json::Error> {
+pub(super) fn budget_number(amount: Option<Decimal>) -> Result<Json, serde_json::Error> {
     let Some(mut float) = amount else {
         return Ok(Json::Null);
     };
@@ -122,6 +122,3 @@ where
         Ok(Some(file_id))
     }
 }
-
-#[cfg(test)]
-mod tests;

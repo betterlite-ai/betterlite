@@ -17,6 +17,7 @@ use betterlite_redis::config_sync::publish::PublishChange;
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rstest::rstest;
+use rust_decimal::Decimal;
 
 use crate::api::executed_batch_input::parse::BatchEndpoint as InputEndpoint;
 use crate::api::executed_batch_input::row::{EXPIRED_MESSAGE, RowFailure, proxy_exception_status};
@@ -339,61 +340,140 @@ async fn managed_repository_adapter_forwards_store_operations() {
 }
 
 #[test]
+fn stored_batch_preserves_the_typed_row() {
+    let batch = batch_object("litellm_batch_1", BatchStatus::InProgress);
+    let write = super::ports::stored_batch(&batch).unwrap();
+    assert_eq!(write.id, batch.id);
+    assert_eq!(write.status, "in_progress");
+    assert_eq!(
+        serde_json::from_str::<betterlite_openai::batches::records::BatchObject>(
+            &write.file_object
+        )
+        .unwrap(),
+        batch
+    );
+}
+
+#[test]
+fn result_kinds_name_the_published_files() {
+    assert_eq!(super::rows::ResultKind::Output.name(), "output");
+    assert_eq!(super::rows::ResultKind::Error.name(), "error");
+}
+
+#[test]
+fn metadata_budget_preserves_float_precision_and_optional_key() {
+    assert_eq!(super::rows::budget_number(None).unwrap(), Json::Null);
+    assert_eq!(
+        super::rows::budget_number(Some(Decimal::new(4, 0))).unwrap(),
+        Json::Number(serde_json::Number::from_f64(4.0).unwrap())
+    );
+    assert_eq!(
+        super::rows::budget_number(Some(Decimal::new(425, 2))).unwrap(),
+        Json::Number(serde_json::Number::from_f64(4.25).unwrap())
+    );
+    assert_eq!(super::rows::text_or_null(None), Json::Null);
+    assert_eq!(
+        super::rows::text_or_null(Some("key")),
+        Json::Text("key".to_owned())
+    );
+}
+
+#[test]
 fn status_names_and_endpoint_paths_cover_stored_values() {
-    let statuses = [
-        (BatchStatus::Validating, "validating"),
-        (BatchStatus::Failed, "failed"),
-        (BatchStatus::InProgress, "in_progress"),
-        (BatchStatus::Finalizing, "finalizing"),
-        (BatchStatus::Completed, "completed"),
-        (BatchStatus::Expired, "expired"),
-        (BatchStatus::Cancelling, "cancelling"),
-        (BatchStatus::Cancelled, "cancelled"),
-    ];
-    for (status, name) in statuses {
-        assert_eq!(status_name(status), name);
-    }
-    let endpoints = [
-        (StoredEndpoint::ChatCompletions, "/v1/chat/completions"),
-        (StoredEndpoint::Embeddings, "/v1/embeddings"),
-        (StoredEndpoint::Completions, "/v1/completions"),
-        (StoredEndpoint::Responses, "/v1/responses"),
-        (StoredEndpoint::Ocr, "/v1/ocr"),
-        (StoredEndpoint::ImageGenerations, "/v1/images/generations"),
-        (StoredEndpoint::ImageEdits, "/v1/images/edits"),
-        (StoredEndpoint::VideoGenerations, "/v1/videos/generations"),
-        (StoredEndpoint::Videos, "/v1/videos"),
-        (StoredEndpoint::VideoEdits, "/v1/videos/edits"),
-        (StoredEndpoint::VideoExtensions, "/v1/videos/extensions"),
-    ];
-    for (endpoint, name) in endpoints {
-        assert_eq!(endpoint_name(endpoint), Some(name));
-    }
+    assert_eq!(status_name(BatchStatus::Validating), "validating");
+    assert_eq!(status_name(BatchStatus::Failed), "failed");
+    assert_eq!(status_name(BatchStatus::InProgress), "in_progress");
+    assert_eq!(status_name(BatchStatus::Finalizing), "finalizing");
+    assert_eq!(status_name(BatchStatus::Completed), "completed");
+    assert_eq!(status_name(BatchStatus::Expired), "expired");
+    assert_eq!(status_name(BatchStatus::Cancelling), "cancelling");
+    assert_eq!(status_name(BatchStatus::Cancelled), "cancelled");
+    assert_eq!(
+        endpoint_name(StoredEndpoint::ChatCompletions),
+        Some("/v1/chat/completions")
+    );
+    assert_eq!(
+        endpoint_name(StoredEndpoint::Embeddings),
+        Some("/v1/embeddings")
+    );
+    assert_eq!(
+        endpoint_name(StoredEndpoint::Completions),
+        Some("/v1/completions")
+    );
+    assert_eq!(
+        endpoint_name(StoredEndpoint::Responses),
+        Some("/v1/responses")
+    );
+    assert_eq!(endpoint_name(StoredEndpoint::Ocr), Some("/v1/ocr"));
+    assert_eq!(
+        endpoint_name(StoredEndpoint::ImageGenerations),
+        Some("/v1/images/generations")
+    );
+    assert_eq!(
+        endpoint_name(StoredEndpoint::ImageEdits),
+        Some("/v1/images/edits")
+    );
+    assert_eq!(
+        endpoint_name(StoredEndpoint::VideoGenerations),
+        Some("/v1/videos/generations")
+    );
+    assert_eq!(endpoint_name(StoredEndpoint::Videos), Some("/v1/videos"));
+    assert_eq!(
+        endpoint_name(StoredEndpoint::VideoEdits),
+        Some("/v1/videos/edits")
+    );
+    assert_eq!(
+        endpoint_name(StoredEndpoint::VideoExtensions),
+        Some("/v1/videos/extensions")
+    );
 }
 
 #[test]
 fn endpoint_router_methods_and_status_conversion_cover_all_supported_values() {
-    let methods = [
-        (InputEndpoint::ChatCompletions, RouterMethod::Completion),
-        (InputEndpoint::Completions, RouterMethod::TextCompletion),
-        (InputEndpoint::Embeddings, RouterMethod::Embedding),
-        (InputEndpoint::Responses, RouterMethod::Responses),
-    ];
-    for (endpoint, method) in methods {
-        assert_eq!(RouterMethod::for_endpoint(endpoint), method);
-    }
-    let statuses = [
-        (TransitionStatus::InProgress, BatchStatus::InProgress),
-        (TransitionStatus::Finalizing, BatchStatus::Finalizing),
-        (TransitionStatus::Completed, BatchStatus::Completed),
-        (TransitionStatus::Failed, BatchStatus::Failed),
-        (TransitionStatus::Cancelling, BatchStatus::Cancelling),
-        (TransitionStatus::Cancelled, BatchStatus::Cancelled),
-        (TransitionStatus::Expired, BatchStatus::Expired),
-    ];
-    for (transition, stored) in statuses {
-        assert_eq!(BatchStatus::from(transition), stored);
-    }
+    assert_eq!(
+        RouterMethod::for_endpoint(InputEndpoint::ChatCompletions),
+        RouterMethod::Completion
+    );
+    assert_eq!(
+        RouterMethod::for_endpoint(InputEndpoint::Completions),
+        RouterMethod::TextCompletion
+    );
+    assert_eq!(
+        RouterMethod::for_endpoint(InputEndpoint::Embeddings),
+        RouterMethod::Embedding
+    );
+    assert_eq!(
+        RouterMethod::for_endpoint(InputEndpoint::Responses),
+        RouterMethod::Responses
+    );
+    assert_eq!(
+        BatchStatus::from(TransitionStatus::InProgress),
+        BatchStatus::InProgress
+    );
+    assert_eq!(
+        BatchStatus::from(TransitionStatus::Finalizing),
+        BatchStatus::Finalizing
+    );
+    assert_eq!(
+        BatchStatus::from(TransitionStatus::Completed),
+        BatchStatus::Completed
+    );
+    assert_eq!(
+        BatchStatus::from(TransitionStatus::Failed),
+        BatchStatus::Failed
+    );
+    assert_eq!(
+        BatchStatus::from(TransitionStatus::Cancelling),
+        BatchStatus::Cancelling
+    );
+    assert_eq!(
+        BatchStatus::from(TransitionStatus::Cancelled),
+        BatchStatus::Cancelled
+    );
+    assert_eq!(
+        BatchStatus::from(TransitionStatus::Expired),
+        BatchStatus::Expired
+    );
 }
 
 #[test]
@@ -411,31 +491,31 @@ fn system_clock_and_random_ids_supply_live_values() {
     assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
 }
 
+#[rstest]
+#[case::in_progress(TransitionStatus::InProgress)]
+#[case::finalizing(TransitionStatus::Finalizing)]
+#[case::completed(TransitionStatus::Completed)]
+#[case::failed(TransitionStatus::Failed)]
+#[case::cancelling(TransitionStatus::Cancelling)]
+#[case::cancelled(TransitionStatus::Cancelled)]
+#[case::expired(TransitionStatus::Expired)]
+fn updates_status_timestamps_and_optional_fields(#[case] status: TransitionStatus) {
+    let mut batch = batch_object("litellm_batch_update", BatchStatus::InProgress);
+    set_status_at(&mut batch, status, 123);
+    let timestamp = match status {
+        TransitionStatus::InProgress => batch.in_progress_at,
+        TransitionStatus::Finalizing => batch.finalizing_at,
+        TransitionStatus::Completed => batch.completed_at,
+        TransitionStatus::Failed => batch.failed_at,
+        TransitionStatus::Cancelling => batch.cancelling_at,
+        TransitionStatus::Cancelled => batch.cancelled_at,
+        TransitionStatus::Expired => batch.expired_at,
+    };
+    assert_eq!(timestamp, Some(123));
+}
+
 #[test]
-fn updates_status_timestamps_and_optional_fields() {
-    let statuses = [
-        TransitionStatus::InProgress,
-        TransitionStatus::Finalizing,
-        TransitionStatus::Completed,
-        TransitionStatus::Failed,
-        TransitionStatus::Cancelling,
-        TransitionStatus::Cancelled,
-        TransitionStatus::Expired,
-    ];
-    for status in statuses {
-        let mut batch = batch_object("litellm_batch_update", BatchStatus::InProgress);
-        set_status_at(&mut batch, status, 123);
-        let timestamp = match status {
-            TransitionStatus::InProgress => batch.in_progress_at,
-            TransitionStatus::Finalizing => batch.finalizing_at,
-            TransitionStatus::Completed => batch.completed_at,
-            TransitionStatus::Failed => batch.failed_at,
-            TransitionStatus::Cancelling => batch.cancelling_at,
-            TransitionStatus::Cancelled => batch.cancelled_at,
-            TransitionStatus::Expired => batch.expired_at,
-        };
-        assert_eq!(timestamp, Some(123));
-    }
+fn updates_optional_batch_fields() {
     let mut batch = batch_object("litellm_batch_update", BatchStatus::InProgress);
     let update = BatchUpdate {
         errors: Some(crate::api::executed_batch_runner::records::failure_errors(
