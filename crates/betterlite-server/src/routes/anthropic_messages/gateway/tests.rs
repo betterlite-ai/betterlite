@@ -191,14 +191,18 @@ async fn the_anthropic_arm_answers_the_upstream_message() {
 async fn the_native_request_projects_optional_parameters_to_the_provider() {
     let upstream = answering(MESSAGE);
     let api_base = format!("http://{}", upstream.address);
-    let state = state_for(&anthropic_config(&api_base));
+    let mut config = anthropic_config(&api_base);
+    config.litellm_settings.default_max_tokens = 99;
+    let state = state_for(&config);
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let data = anthropic_request(
+    let mut data = anthropic_request(
         &api_base,
         r#", "temperature":0.25,"top_p":0.8,"top_k":7,"stop_sequences":["stop"]"#,
     );
+    data.shift_remove("max_tokens");
     dispatch.dispatch(data).await.unwrap();
     let request = upstream.finish().unwrap();
+    assert!(request.body.contains("\"max_tokens\":99"));
     assert!(request.body.contains("\"temperature\":0.25"));
     assert!(request.body.contains("\"top_p\":0.8"));
     assert!(request.body.contains("\"top_k\":7"));
