@@ -1,0 +1,63 @@
+use axum::body::to_bytes;
+use axum::extract::Request;
+use axum::http::HeaderMap;
+use axum::response::Response;
+use betterlite_core::api::batch_list_route::BatchListQuery;
+use betterlite_core::api::request_body::{DecodedJson, decode_request_body};
+use betterlite_models::model_registration::JsonObject;
+
+use super::BatchListRouteState;
+use super::response::validation_failure;
+
+pub(super) async fn request_body(
+    state: &BatchListRouteState,
+    request: Request,
+) -> Result<JsonObject, Response> {
+    let bytes = to_bytes(request.into_body(), state.limits.max_json_bytes)
+        .await
+        .map_err(|_error| {
+            validation_failure("body", "body", "json_invalid", "Invalid JSON body")
+        })?;
+    let decoded = decode_request_body(&bytes, &state.limits)
+        .map_err(|error| validation_failure("body", "body", "json_invalid", &error.to_string()))?;
+    match decoded {
+        DecodedJson::Parsed { body, .. } => Ok(body),
+        DecodedJson::Unreadable(_) => Err(validation_failure(
+            "body",
+            "body",
+            "json_invalid",
+            "Invalid JSON body",
+        )),
+    }
+}
+
+pub(super) fn query_params(raw: Option<&str>) -> Result<BatchListQuery, Response> {
+    let mut query = BatchListQuery::default();
+    for (name, value) in form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
+        match name.as_ref() {
+            "model" => query.model = Some(value.into_owned()),
+            "target_model_names" => query.target_model_names = Some(value.into_owned()),
+            "custom_llm_provider" => query.custom_llm_provider = Some(value.into_owned()),
+            "after" => query.after = Some(value.into_owned()),
+            "limit" => {
+                query.limit = Some(value.parse::<i64>().map_err(|_error| {
+                    validation_failure(
+                        "query",
+                        "limit",
+                        "int_parsing",
+                        "Input should be a valid integer",
+                    )
+                })?);
+            }
+            _other => {}
+        }
+    }
+    Ok(query)
+}
+
+pub(super) fn header_text(headers: &HeaderMap, name: &'static str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
