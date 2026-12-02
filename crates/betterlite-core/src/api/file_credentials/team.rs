@@ -19,7 +19,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
-use crate::api::model_credentials::{CredentialSource, prepare_data_with_credentials};
+use crate::api::model_credentials::CredentialSource;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -278,11 +278,12 @@ pub fn apply_team_credentials<Catalog>(
 where
     Catalog: CredentialCatalog,
 {
-    match get_team_provider_credentials(catalog, principal, provider, expansion)? {
-        Some(credentials) => {
-            let _snapshot = prepare_data_with_credentials(data, &credentials, None, false);
-            Ok(())
+    let credentials = get_team_provider_credentials(catalog, principal, provider, expansion)?;
+    if let Some(credentials) = credentials {
+        for (name, value) in credentials {
+            data.insert(name, value);
         }
-        None => Ok(()),
+        data.shift_remove("custom_llm_provider");
     }
+    Ok(())
 }
