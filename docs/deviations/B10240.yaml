@@ -1,0 +1,28 @@
+task: B10240
+deviations:
+  - what: >-
+      Hosted chat requests do not fall back to litellm.openai_key, OPENAI_API_KEY or
+      OPENAI_ORGANIZATION, and never inherit the OpenAI organization header. In
+      particular, Perplexity and NVIDIA NIM requests without a deployment key, a
+      provider-resolved key or litellm.api_key return OperationError::MissingApiKey
+      before sending, whereas LiteLLM's _complete_custom_openai can send the
+      OpenAI key and organization to those platforms.
+    why: >-
+      Security fix: OpenAI credentials must not be sent to another provider's
+      host. Provider-specific credentials and the shared litellm.api_key remain
+      supported. no_openai_value_reaches_a_platform proves that chat preparation
+      rejects missing platform keys even when OpenAI credentials are configured.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2614-L2630
+  - what: >-
+      Together AI and NVIDIA NIM embeddings do not fall back to litellm.openai_key,
+      OPENAI_API_KEY, OPENAI_ORGANIZATION, OPENAI_BASE_URL or OPENAI_API_BASE.
+      Without a deployment key, a provider-resolved key or litellm.api_key they
+      return OperationError::MissingApiKey before sending. LiteLLM's OpenAI
+      embedding branch falls back to those OpenAI values for these platforms.
+    why: >-
+      Security fix: the hosted platforms keep their own credentials and resolved
+      bases, preventing OpenAI credentials from reaching another provider or a
+      hosted request from inheriting an unrelated OpenAI endpoint. This follows
+      the same credential isolation policy as hosted chat.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6504-L6524
+kept_bugs: []
