@@ -25,4 +25,4 @@ compare:
   headers_present: []
   upstream_headers: []
   ignore:
-    - {pointer: /detail/error, why: the exception text of a failed local token count is each implementation's own wording, while the 500 status and the FastAPI detail.error envelope are the contract}
+    - {pointer: /detail/error, why: "the exception text of a failed local token count is each implementation's own wording, while the 500 status and the FastAPI detail.error envelope are the contract"}
