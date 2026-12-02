@@ -26,7 +26,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::{AuthBackend, AuthContext, INSTALLED_STAGES, dispatch};
-use crate::auth::parse_key_header;
+use crate::auth::{parse_key_header, resolver_for, stage_input};
 use crate::auth_context::testing::MASTER_TEXT;
 pub(crate) use crate::auth_context::testing::master_caller;
 use crate::management_admins::scope::AdminCaller;
@@ -211,6 +211,8 @@ fn stage_input_debug_redacts_keys() {
         presented: Some(SecretString::from("sk-presented-secret".to_owned())),
         authenticator: None,
         master_key: Some(SecretString::from("master-key-secret".to_owned())),
+        state: None,
+        route: "/v1/chat/completions".to_owned(),
     };
     let text = format!("{input:?}");
     assert!(text.contains("presented: true"));
@@ -276,7 +278,10 @@ fn master_input_before_lookup() {
         .header(header::AUTHORIZATION, "Bearer master")
         .body(Body::empty())
         .unwrap();
-    let super::StageInput::MasterKey(Some(key)) = super::master_stage_input(&request, None) else {
+    let resolver = resolver_for(&request);
+    let Ok(super::StageInput::MasterKey(Some(key))) =
+        stage_input(AuthBackend::MasterKey, &request, None, &resolver, None)
+    else {
         panic!("the master stage extracts an unprocessed credential");
     };
     assert_eq!(key.expose_secret(), "master");
