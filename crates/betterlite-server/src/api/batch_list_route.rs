@@ -8,10 +8,8 @@ mod tests;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::Router;
-use axum::extract::{Path, Request, State};
+use axum::extract::{Request, State};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
@@ -34,7 +32,7 @@ pub(crate) struct BatchListRouteState {
 }
 
 impl BatchListRouteState {
-    fn new(server: &Arc<ServerState>) -> Self {
+    pub(crate) fn new(server: &Arc<ServerState>) -> Self {
         Self {
             server: Arc::clone(server),
             limits: ApiLimits::default(),
@@ -46,32 +44,16 @@ impl BatchListRouteState {
     }
 }
 
-pub(crate) fn routes(server: &Arc<ServerState>) -> Router {
-    let state = Arc::new(BatchListRouteState::new(server));
-    Router::new()
-        .route(BATCHES_PATH, get(list_default))
-        .route(V1_BATCHES_PATH, get(list_default))
-        .route(PROVIDER_BATCHES_PATH, get(list_provider))
-        .with_state(state)
-}
-
-async fn list_default(State(state): State<Arc<BatchListRouteState>>, request: Request) -> Response {
-    list(state, None, request).await
-}
-
-async fn list_provider(
+pub(crate) async fn list(
     State(state): State<Arc<BatchListRouteState>>,
-    Path(provider): Path<String>,
     request: Request,
 ) -> Response {
-    list(state, Some(provider), request).await
-}
-
-async fn list(
-    state: Arc<BatchListRouteState>,
-    path_provider: Option<String>,
-    request: Request,
-) -> Response {
+    let path_provider = request
+        .uri()
+        .path()
+        .strip_suffix("/v1/batches")
+        .filter(|provider| !provider.is_empty())
+        .map(str::to_owned);
     let query = match request::query_params(request.uri().query()) {
         Ok(query) => query,
         Err(response) => return response,
