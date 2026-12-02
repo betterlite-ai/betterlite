@@ -15,6 +15,8 @@ use crate::auth_context;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
+use super::master_database_auth;
+
 pub(crate) mod key_headers;
 pub(crate) mod tests;
 
@@ -87,7 +89,7 @@ fn master_key_for(request: &Request<Body>) -> Option<SecretString> {
 // Installed master_and_database collaborators run before the legacy key lookup.
 pub(crate) async fn prefetch(stage: KeyLookupStageInput) -> Result<StageInput, StageFailure> {
     if let (Some(state), Some(master_key)) = (stage.state.as_ref(), stage.master_key.as_ref())
-        && let Some(context) = super::master_database_auth::prefetch(
+        && let Some(context) = master_database_auth::prefetch(
             state,
             stage.presented.as_ref(),
             master_key,

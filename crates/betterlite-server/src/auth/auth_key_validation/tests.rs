@@ -45,6 +45,8 @@ use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::auth_key_validation::{Installed, Slot as ValidationSlot};
 
+use super::adapters::Ports;
+
 const MASTER_KEY: &str = "secret-master-key";
 const PRESENTED: &str = "sk-virtual-key";
 const USER_ID: &str = "u1";
@@ -340,7 +342,7 @@ async fn user_lookup_config_expiry() {
 #[tokio::test]
 async fn unwired_ports_preserve_defaults() {
     let state = state_for(&config_without_database());
-    let ports = super::adapters::Ports::new();
+    let ports = Ports::new();
     let deps = super::dependencies(&state.auth_key_validation, &ports, None);
     assert!(deps.access.is_none());
     assert!(deps.key_budget.is_none());

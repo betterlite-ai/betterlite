@@ -7,13 +7,15 @@ use crate::auth_key_budgets::spend::SpendReadFailure;
 use crate::auth_key_validation::validate_resolved_virtual_key;
 use crate::current_spend::{BUDGET_UNVERIFIABLE_DETAIL, CurrentSpendError};
 
+use crate::resolved_key::auth::UserAPIKeyAuth;
+
 use super::support::{DepsOptions, Harness, dec, key, validation_request};
 
 fn membership(text: &str) -> LiteLLMTeamMembership {
     serde_json::from_str(text).expect("the fixture membership parses")
 }
 
-fn member_token() -> crate::resolved_key::auth::UserAPIKeyAuth {
+fn member_token() -> UserAPIKeyAuth {
     key(
         r#"{"token":"sk-member","user_id":"user-1","team_id":"team-1","team_alias":"team-alias","org_id":"org-1","team_member_spend":2}"#,
     )
@@ -90,7 +92,7 @@ async fn member_cache_miss_query_and_five_second_ttl() {
 #[case::no_database(member_token(), None, false)]
 #[tokio::test]
 async fn member_missing_context_and_nonpositive_budget_skip(
-    #[case] token: crate::resolved_key::auth::UserAPIKeyAuth,
+    #[case] token: UserAPIKeyAuth,
     #[case] budget: Option<&str>,
     #[case] has_database: bool,
 ) {

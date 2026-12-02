@@ -10,7 +10,7 @@ use crate::current_spend::{SpendQuery, WindowDescriptors};
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::errors;
-use super::ports::Dependencies;
+use super::ports::{Dependencies, TeamMemberSource};
 
 // the membership cache entry lives for exactly five seconds, as the source's async_set_cache call
 const MEMBER_CACHE_TTL: f64 = 5.0;
@@ -133,7 +133,7 @@ fn team_member_exceeded(
 
 // the cache read, then the budget-including row query whose result is remembered for five seconds
 async fn membership(
-    members: &dyn super::ports::TeamMemberSource,
+    members: &dyn TeamMemberSource,
     user_id: &str,
     team_id: &str,
 ) -> Result<Option<LiteLLMTeamMembership>, AuthFailure> {

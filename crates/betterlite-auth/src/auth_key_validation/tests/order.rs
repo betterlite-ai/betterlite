@@ -1,9 +1,10 @@
 use rstest::rstest;
 
+use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_validation::validate_resolved_virtual_key;
 use crate::auth_request_models::RequestedModels;
 
-use super::support::{DepsOptions, Harness, key, validation_request};
+use super::support::{DepsOptions, Harness, dec, key, payload, validation_request};
 
 #[tokio::test]
 async fn temp_increase_before_blocked_key() {
@@ -45,10 +46,7 @@ async fn temp_increase_before_blocked_key() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        outcome.token.view.token.max_budget,
-        Some(super::support::dec(15))
-    );
+    assert_eq!(outcome.token.view.token.max_budget, Some(dec(15)));
 }
 
 #[tokio::test]
@@ -117,7 +115,7 @@ async fn live_user_model_budget_refresh() {
     .unwrap();
     assert_eq!(
         outcome.token.extra.user_model_max_budget,
-        Some(super::support::payload(r#"{"gpt-4":10}"#))
+        Some(payload(r#"{"gpt-4":10}"#))
     );
     assert_eq!(outcome.token.extra.user_email, None);
     let writes = harness.cache.writes.lock().unwrap().clone();
@@ -199,7 +197,7 @@ async fn zero_cost_info_skips_budgets_not_expiry() {
         validate_resolved_virtual_key(&harness.deps(options), validation_request(Some(token)))
             .await
             .unwrap_err();
-    let crate::auth_errors::conversion::AuthFailure::Proxy { exception, .. } = error else {
+    let AuthFailure::Proxy { exception, .. } = error else {
         panic!("an expired key must be a ProxyException");
     };
     assert_eq!(exception.error_type, "expired_key");

@@ -2,15 +2,13 @@ use rstest::rstest;
 use secrecy::SecretString;
 
 use crate::auth_errors::conversion::AuthFailure;
-use crate::auth_key_validation::validate_resolved_virtual_key;
+use crate::auth_key_validation::{ValidationOutcome, validate_resolved_virtual_key};
 
 use super::support::{DepsOptions, Harness, key, validation_request};
 
 const LONG_KEY: &str = "sk-abcdefghijklmnop1234";
 
-fn expired_error(
-    result: Result<crate::auth_key_validation::ValidationOutcome, AuthFailure>,
-) -> AuthFailure {
+fn expired_error(result: Result<ValidationOutcome, AuthFailure>) -> AuthFailure {
     match result {
         Ok(_) => panic!("the expired key must be rejected"),
         Err(error) => error,
@@ -22,6 +20,15 @@ fn expired_error(
 #[case::naive("2026-06-01T10:00:00", Some("2026-06-01 10:00:00+00:00"))]
 #[case::equal_now("2026-06-01T12:00:00+00:00", None)]
 #[case::equal_now_with_micros("2026-06-01T12:00:00.500000+00:00", None)]
+#[case::future_date_only("2030-01-01", None)]
+#[case::expired_date_only("2026-06-01", Some("2026-06-01 00:00:00+00:00"))]
+#[case::minute_precision("2026-06-01T10:00+02:00", Some("2026-06-01 10:00:00+02:00"))]
+#[case::space_separator("2026-06-01 10:00:00", Some("2026-06-01 10:00:00+00:00"))]
+#[case::negative_offset("2026-06-01T06:00:00-03:00", Some("2026-06-01 06:00:00-03:00"))]
+#[case::fraction_truncated(
+    "2026-06-01T10:00:00.123456789Z",
+    Some("2026-06-01 10:00:00.123456+00:00")
+)]
 #[tokio::test]
 async fn expiry_datetime_iso_naive_utc_and_equal_now(
     #[case] expiry: &str,
@@ -107,6 +114,7 @@ async fn expired_key_message_and_masked_param() {
 #[rstest]
 #[case::text("not-a-date")]
 #[case::impossible_month("2026-13-01T00:00:00")]
+#[case::unix_timestamp("1780315200")]
 #[tokio::test]
 async fn malformed_expiry_maps_through_auth_errors(#[case] expiry: &str) {
     let harness = Harness::new();

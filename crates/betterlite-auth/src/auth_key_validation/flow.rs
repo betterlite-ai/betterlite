@@ -7,8 +7,8 @@ use secrecy::SecretString;
 use tracing::{debug, info};
 
 use crate::auth_errors::conversion::AuthFailure;
-use crate::auth_key_budgets::KeyBudgets;
 use crate::auth_key_budgets::effective_budgets;
+use crate::auth_key_budgets::key_budget::KeyBudgets;
 use crate::auth_key_budgets::money::Money;
 use crate::auth_request_models::RequestedModels;
 use crate::auth_user_lookup::lookup::UserLookupRequest;
@@ -16,8 +16,9 @@ use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::budget_checks::{BudgetCheck, budget_checks};
 use super::errors;
-use super::ports::Dependencies;
+use super::ports::{Dependencies, model_from_request};
 use super::session;
+use super::team_member::check_team_member_budget;
 
 const BLOCKED_KEY: &str = "Key is blocked. Update via `/key/unblock` if you're an admin.";
 
@@ -87,7 +88,7 @@ async fn prepare(
     let skip = skip_budget_checks(deps, model.as_ref());
     if !skip {
         let user_email = user.as_ref().and_then(|row| row.user_email.as_deref());
-        super::team_member::check_team_member_budget(deps, token, user_email).await?;
+        check_team_member_budget(deps, token, user_email).await?;
     }
     if token.view.token.expires.is_some() {
         session::check_expiry(
@@ -160,16 +161,6 @@ fn scim_inactive(user: &LiteLLMUserTable) -> bool {
         .as_ref()
         .and_then(|metadata| metadata.0.get("scim_active"))
         == Some(&JsonData::Bool(false))
-}
-
-fn model_from_request(
-    deps: &Dependencies<'_>,
-    request_data: &JsonObject,
-    route: &str,
-    token: &UserAPIKeyAuth,
-) -> Result<Option<RequestedModels>, AuthFailure> {
-    deps.models
-        .model(request_data, route, token.view.token.team_id.as_deref())
 }
 
 // _is_model_cost_zero needs a resolved model and the router; a skipped budget still lets expiry run

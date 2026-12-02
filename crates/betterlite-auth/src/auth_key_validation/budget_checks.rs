@@ -5,8 +5,7 @@ use chrono::Utc;
 use crate::auth_context_sources::budgets::model_names_for_budget_checks;
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::Admission;
-use crate::auth_key_budgets::KeyBudgets;
-use crate::auth_key_budgets::key_budget::virtual_key_max_budget_check;
+use crate::auth_key_budgets::key_budget::{KeyBudgets, virtual_key_max_budget_check};
 use crate::auth_key_budgets::max_alert::max_budget_alert_check;
 use crate::auth_key_budgets::soft::virtual_key_soft_budget_check;
 use crate::auth_model_budgets::checks::check_user_model_budget;
@@ -16,7 +15,7 @@ use crate::route_match::classifier::is_llm_api_route;
 use crate::route_match::templates::RouteValue;
 
 use super::errors;
-use super::ports::Dependencies;
+use super::ports::{Dependencies, model_from_request};
 
 pub(super) struct BudgetCheck<'request, 'deps> {
     pub(super) deps: &'request Dependencies<'deps>,
@@ -123,14 +122,4 @@ async fn user_and_end_user_budgets(
             .map_err(|error| errors::class_failure(&error))?;
     }
     Ok(())
-}
-
-fn model_from_request(
-    deps: &Dependencies<'_>,
-    request_data: &JsonObject,
-    route: &str,
-    token: &UserAPIKeyAuth,
-) -> Result<Option<RequestedModels>, AuthFailure> {
-    deps.models
-        .model(request_data, route, token.view.token.team_id.as_deref())
 }

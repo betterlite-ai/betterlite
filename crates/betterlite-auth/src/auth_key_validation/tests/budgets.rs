@@ -215,7 +215,7 @@ async fn fallback_recomputed_for_user_and_end_user() {
         .models
         .script(Some(RequestedModels::One("b".to_owned())));
     let token = key(
-        r#"{"token":"sk-fallback","user_id":"user-1","model_max_budget":{"a":5},"end_user_id":"eu","end_user_model_max_budget":{"b":100}}"#,
+        r#"{"token":"sk-fallback","user_id":"user-1","team_id":"team-fallback","model_max_budget":{"a":5},"end_user_id":"eu","end_user_model_max_budget":{"b":100}}"#,
     );
     let outcome = validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
@@ -234,7 +234,10 @@ async fn fallback_recomputed_for_user_and_end_user() {
     );
     assert_eq!(
         harness.models.calls.lock().unwrap().clone(),
-        vec![None, None]
+        vec![
+            Some("team-fallback".to_owned()),
+            Some("team-fallback".to_owned())
+        ]
     );
     assert!(outcome.token.extra.provenance.via_virtual_key);
 }

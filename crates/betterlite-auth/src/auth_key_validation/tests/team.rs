@@ -1,8 +1,10 @@
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 
+use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_validation::ports::{ProjectSnapshot, TeamSnapshot};
 use crate::auth_key_validation::validate_resolved_virtual_key;
+use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::support::{DepsOptions, Harness, TeamScript, key, payload, validation_request};
 
@@ -11,7 +13,7 @@ fn permission(id: &str) -> LiteLLMObjectPermissionTable {
         .expect("the fixture permission parses")
 }
 
-fn permission_id(token: &crate::resolved_key::auth::UserAPIKeyAuth) -> Option<&str> {
+fn permission_id(token: &UserAPIKeyAuth) -> Option<&str> {
     token
         .extra
         .team_object_permission
@@ -117,7 +119,7 @@ async fn team_nonhttp_failure_propagates() {
     )
     .await
     .unwrap_err();
-    let crate::auth_errors::conversion::AuthFailure::Other { message, .. } = error else {
+    let AuthFailure::Other { message, .. } = error else {
         panic!("a non-HTTP team failure is a plain exception");
     };
     assert_eq!(message, "the team read failed");

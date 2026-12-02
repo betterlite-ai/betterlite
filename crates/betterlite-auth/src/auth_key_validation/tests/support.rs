@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::mem;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -11,15 +12,14 @@ use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::{DateTime, FixedOffset};
+use chrono::{DateTime, FixedOffset, Utc};
 use rust_decimal::Decimal;
-use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::alerts::{BudgetAlert, BudgetAlertSink};
 use crate::auth_key_budgets::money::Money;
-use crate::auth_key_budgets::spend::SpendReadError;
+use crate::auth_key_budgets::spend::{SpendReadError, SpendReader};
 use crate::auth_key_validation::ValidationRequest;
 use crate::auth_key_validation::ports::{
     Dependencies, EndUserModelBudgetLimiter, GlobalSpendSource, KeyAccessEnforcer,
@@ -111,7 +111,7 @@ impl SuccessClock for FixedClock {
 pub(crate) struct FixedDurations;
 
 impl DurationParser for FixedDurations {
-    fn seconds(&self, spec: &str, _now: chrono::DateTime<chrono::Utc>) -> Option<i64> {
+    fn seconds(&self, spec: &str, _now: DateTime<Utc>) -> Option<i64> {
         match spec {
             "1m" => Some(60_i64),
             "1h" => Some(3_600_i64),
@@ -250,7 +250,7 @@ impl SpendFake {
 }
 
 #[async_trait]
-impl crate::auth_key_budgets::spend::SpendReader for SpendFake {
+impl SpendReader for SpendFake {
     async fn read_spend(&self, query: &SpendQuery<'_>) -> Result<Decimal, SpendReadError> {
         self.queries.lock().unwrap().push(snapshot(query));
         self.log.push("spend");
@@ -336,7 +336,7 @@ pub(crate) struct AlertsFake {
 
 impl AlertsFake {
     pub(crate) fn take(&self) -> Vec<BudgetAlert> {
-        std::mem::take(&mut *self.alerts.lock().unwrap())
+        mem::take(&mut *self.alerts.lock().unwrap())
     }
 }
 
@@ -798,31 +798,31 @@ impl Harness {
             members: self
                 .members
                 .as_ref()
-                .map(|fake| fake as &dyn TeamMemberSource),
+                .map(|fake| -> &dyn TeamMemberSource { fake }),
             alerts: self
                 .alerts
                 .as_ref()
-                .map(|fake| fake as &dyn BudgetAlertSink),
+                .map(|fake| -> &dyn BudgetAlertSink { fake }),
             user_model_budget: Some(&self.user_model_budget),
             key_budget: Some(&self.key_budget),
             end_user_model_budget: Some(&self.end_user_model_budget),
-            teams: self.teams.as_ref().map(|fake| fake as &dyn TeamSource),
+            teams: self.teams.as_ref().map(|fake| -> &dyn TeamSource { fake }),
             permissions: self
                 .permissions
                 .as_ref()
-                .map(|fake| fake as &dyn UnresolvableTeamPermissions),
+                .map(|fake| -> &dyn UnresolvableTeamPermissions { fake }),
             projects: self
                 .projects
                 .as_ref()
-                .map(|fake| fake as &dyn ProjectSource),
+                .map(|fake| -> &dyn ProjectSource { fake }),
             global_spend: self
                 .global_spend
                 .as_ref()
-                .map(|fake| fake as &dyn GlobalSpendSource),
+                .map(|fake| -> &dyn GlobalSpendSource { fake }),
             proxy_alerts: self
                 .proxy_alerts
                 .as_ref()
-                .map(|fake| fake as &dyn ProxyAlertSink),
+                .map(|fake| -> &dyn ProxyAlertSink { fake }),
             service: &self.service,
         }
     }

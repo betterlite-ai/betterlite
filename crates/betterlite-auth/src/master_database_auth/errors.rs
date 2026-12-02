@@ -1,4 +1,5 @@
 use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_key_validation::errors::other;
 
 // a nonstring configured master is a 500 before any credential comparison happens
 pub(super) fn invalid_master_type(kind: &str) -> AuthFailure {
@@ -12,7 +13,7 @@ pub(super) fn invalid_master_type(kind: &str) -> AuthFailure {
 
 // a nonmaster request to a master-only route is a plain Exception, not a ProxyException
 pub(super) fn master_only_route(route: &str) -> AuthFailure {
-    crate::auth_key_validation::errors::other(format!(
+    other(format!(
         "Tried to access route={route}, which is only for MASTER KEY"
     ))
 }

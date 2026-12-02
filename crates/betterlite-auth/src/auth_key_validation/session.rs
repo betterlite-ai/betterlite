@@ -1,16 +1,18 @@
+use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::identity_rows::key::Expiry;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
-use chrono::{DateTime, FixedOffset, NaiveDateTime};
+use chrono::{DateTime, FixedOffset};
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tracing::debug;
 
 use crate::auth_context_sources::sso::abbreviate_api_key;
 use crate::auth_errors::conversion::AuthFailure;
+use crate::budget_primitives::window_start::coerce_datetime;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::errors;
-use super::ports::{Dependencies, ProjectSnapshot, TeamLookup, TeamSnapshot};
+use super::ports::{Dependencies, ProjectSnapshot, ProxyBudgetEvent, TeamLookup, TeamSnapshot};
 
 // LiteLLM's no-database team read raises a plain Exception, which the HTTPException catch does not take
 const NO_DATABASE_TEAM: &str =
@@ -51,19 +53,8 @@ pub(super) fn check_expiry(
 fn expiry_moment(expires: &Expiry) -> Result<DateTime<FixedOffset>, AuthFailure> {
     match expires {
         Expiry::DateTime(at) => Ok(*at),
-        Expiry::Text(text) => parse_isoformat(text),
-    }
-}
-
-fn parse_isoformat(text: &str) -> Result<DateTime<FixedOffset>, AuthFailure> {
-    if let Ok(aware) = DateTime::parse_from_rfc3339(text) {
-        return Ok(aware);
-    }
-    let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-        .or_else(|_error| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f"));
-    match naive {
-        Ok(value) => Ok(value.and_utc().fixed_offset()),
-        Err(_error) => Err(errors::other(format!("Invalid isoformat string: '{text}'"))),
+        Expiry::Text(text) => coerce_datetime(Some(&JsonData::String(text.clone())))
+            .ok_or_else(|| errors::other(format!("Invalid isoformat string: '{text}'"))),
     }
 }
 
@@ -135,8 +126,7 @@ fn apply_team(token: &mut UserAPIKeyAuth, team: TeamSnapshot) {
 async fn resolve_permission(
     deps: &Dependencies<'_>,
     token: &UserAPIKeyAuth,
-) -> Result<Option<betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable>, AuthFailure>
-{
+) -> Result<Option<LiteLLMObjectPermissionTable>, AuthFailure> {
     let Some(permissions) = deps.permissions else {
         return Ok(None);
     };
@@ -180,7 +170,7 @@ pub(super) async fn schedule_global_alert(
         return Ok(());
     };
     if let Some(spend) = spend {
-        alerts.schedule(super::ports::ProxyBudgetEvent {
+        alerts.schedule(ProxyBudgetEvent {
             token: token.view.token.token.clone(),
             spend,
             max_budget: deps.global_max_budget,

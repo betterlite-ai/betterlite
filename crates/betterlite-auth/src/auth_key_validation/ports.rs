@@ -137,6 +137,16 @@ pub trait RequestModels: Send + Sync {
     ) -> Result<Option<RequestedModels>, AuthFailure>;
 }
 
+pub(super) fn model_from_request(
+    deps: &Dependencies<'_>,
+    request_data: &JsonObject,
+    route: &str,
+    token: &UserAPIKeyAuth,
+) -> Result<Option<RequestedModels>, AuthFailure> {
+    deps.models
+        .model(request_data, route, token.view.token.team_id.as_deref())
+}
+
 // _is_model_cost_zero: false when the cost map or the router is absent
 pub trait ZeroCostProbe: Send + Sync {
     fn is_zero(&self, model: &RequestedModels) -> bool;
