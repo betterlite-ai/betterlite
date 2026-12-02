@@ -100,45 +100,10 @@ fn config_with_master_key(master_key: &str) -> Config {
 
 fn master_context(master_key: &SecretString) -> AuthContext {
     let input = StageInput::MasterKey(Some(master_key.clone()));
-    match dispatch(AuthBackend::MasterKey, &input, master_key) {
-        Ok(context) => context,
-        Err(StageFailure::Authentication(_)) => panic!("the master key stage authenticates"),
-        Err(
-            StageFailure::ModelAccess(_)
-            | StageFailure::EntityModelAccess(_)
-            | StageFailure::AuthModelGrants(_)
-            | StageFailure::AuthRequestPolicy(_)
-            | StageFailure::ResourceGrants(_)
-            | StageFailure::Pricing(_)
-            | StageFailure::TagBudgets(_)
-            | StageFailure::RequestBodySafety(_)
-            | StageFailure::JwtPermissions(_)
-            | StageFailure::VirtualKeyRoutes(_)
-            | StageFailure::KeyBudgets(_)
-            | StageFailure::ModelBudgets(_)
-            | StageFailure::TeamBudgets(_)
-            | StageFailure::OrganizationRoutePolicy(_)
-            | StageFailure::AuthRoutePolicy(_)
-            | StageFailure::OrgLookup(_)
-            | StageFailure::EndUsers(_)
-            | StageFailure::AuthPolicySupport(_)
-            | StageFailure::ModelGrants(_)
-            | StageFailure::KeyLookup(_)
-            | StageFailure::TenantBudgets(_)
-            | StageFailure::EndUserIdentity(_)
-            | StageFailure::TrustedNetwork(_)
-            | StageFailure::AuthContextSources(_)
-            | StageFailure::JwtKeys(_)
-            | StageFailure::JwtVerification(_)
-            | StageFailure::JwtTeamSelection(_)
-            | StageFailure::JwtDbTeams(_)
-            | StageFailure::OauthTokens(_)
-            | StageFailure::AuthCommonChecks(_)
-            | StageFailure::KeyContext(_)
-            | StageFailure::AuthHeaders(_)
-            | StageFailure::BudgetAdmissionHandoff(_),
-        ) => panic!("the master key stage runs no other auth check"),
-    }
+    let Ok(context) = dispatch(AuthBackend::MasterKey, &input, master_key) else {
+        panic!("the master key stage authenticates");
+    };
+    context
 }
 
 fn stage_input(

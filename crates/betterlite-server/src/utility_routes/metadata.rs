@@ -38,7 +38,6 @@ impl MetadataState {
     ) -> Result<Self, UtilityRouteError> {
         let bytes = (BundledCatalog::default().asset)().map_err(|error| internal(&error))?;
         let cost_map = ModelCostMap::parse(&bytes).map_err(|error| internal(&error))?;
-        let sdk = &config.sections.resource_sdk_settings;
         Ok(Self {
             catalog,
             cost_map,
@@ -51,13 +50,7 @@ impl MetadataState {
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
             policies: ProviderPolicies::default(),
-            globals: GlobalCredentials {
-                api_key: sdk.api_key.clone(),
-                api_base: sdk.api_base.clone(),
-                xai_key: None,
-                inception_key: None,
-                lemonade_key: None,
-            },
+            globals: GlobalCredentials::from(config),
         })
     }
 

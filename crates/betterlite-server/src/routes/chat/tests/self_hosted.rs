@@ -1,1 +1,273 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, Request};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_openai::chat::execution::ChatExecutor;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+use tower::ServiceExt as _;
+
+use crate::routes::chat::chat_routes_with_call_id;
+use crate::routes::chat::streaming::ChatCalls;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+
+use super::header;
+
+const CHAT: &str = r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#;
+const STREAM_CHAT: &str =
+    r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+const REPLY: &str = r#"{"id":"chatcmpl-route","object":"chat.completion","created":7,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"hello over the local server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const STREAM: &str = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"local-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n";
+const JSON_HEADERS: &str = "content-type: application/json\r\n";
+const STREAM_HEADERS: &str = "content-type: text/event-stream\r\n";
+
+#[derive(Deserialize)]
+struct Reply {
+    object: String,
+    model: String,
+    choices: Vec<Choice>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    message: Message,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    content: Option<String>,
+}
+
+// the booted chat router over one config; the loaded Config drops here, not across the exchange's awaits
+fn calls(config: &Config, executor: ChatExecutor) -> ChatCalls {
+    let shared_state = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .expect("shared");
+    let state = ServerState::new(config, Arc::new(executor), Arc::new(shared_state));
+    ChatCalls::new(config, Arc::clone(&state.executor), &state).expect("calls")
+}
+
+fn booted(config: &Config, environment: &BTreeMap<String, String>) -> Router {
+    let executor = chat_executor(config, environment, StdRng::seed_from_u64(3)).expect("executor");
+    chat_routes_with_call_id(Arc::new(calls(config, executor)), false).expect("routes")
+}
+
+#[derive(Clone, Copy)]
+enum Scenario {
+    HostedVllmBuffered,
+    HostedVllmStream,
+    OpenaiKeyUnused,
+    XinferenceOpenaiKeyUnused,
+    DockerModelRunnerDummyKey,
+}
+
+// The model_list entry a case boots and the environment it boots with; the deployment's own base comes from the loopback where the case names one.
+fn boot_inputs(scenario: Scenario, base: &str) -> (String, BTreeMap<String, String>) {
+    let source = match scenario {
+        Scenario::HostedVllmBuffered | Scenario::HostedVllmStream | Scenario::OpenaiKeyUnused => {
+            format!(
+                "model_list:\n  - {{model_name: g, litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}/v1', timeout: 30}}}}\n"
+            )
+        }
+        Scenario::XinferenceOpenaiKeyUnused => format!(
+            "model_list:\n  - {{model_name: g, litellm_params: {{model: xinference/local-model, api_base: '{base}/v1', timeout: 30}}}}\n"
+        ),
+        Scenario::DockerModelRunnerDummyKey => String::from(
+            "model_list:\n  - {model_name: g, litellm_params: {model: docker_model_runner/local-model, timeout: 30}}\n",
+        ),
+    };
+    // The OpenAI variables a self-hosted deployment must never read, and the one base docker_model_runner resolves from.
+    let environment = match scenario {
+        Scenario::OpenaiKeyUnused | Scenario::XinferenceOpenaiKeyUnused => BTreeMap::from([
+            (
+                String::from("OPENAI_API_KEY"),
+                String::from("openai-env-key"),
+            ),
+            (String::from("OPENAI_API_BASE"), format!("{base}/openai/v1")),
+            (
+                String::from("OPENAI_ORGANIZATION"),
+                String::from("openai-env-org"),
+            ),
+        ]),
+        Scenario::DockerModelRunnerDummyKey => BTreeMap::from([(
+            String::from("DOCKER_MODEL_RUNNER_API_BASE"),
+            format!("{base}/engines/llama.cpp"),
+        )]),
+        Scenario::HostedVllmBuffered | Scenario::HostedVllmStream => BTreeMap::new(),
+    };
+    (source, environment)
+}
+
+struct Inputs {
+    request: &'static str,
+    reply_headers: &'static str,
+    reply_body: &'static str,
+    path: &'static str,
+    authorization: Option<&'static str>,
+    streamed: bool,
+}
+
+const BUFFERED: Inputs = Inputs {
+    request: CHAT,
+    reply_headers: JSON_HEADERS,
+    reply_body: REPLY,
+    path: "/v1/chat/completions",
+    authorization: Some("Bearer fake-api-key"),
+    streamed: false,
+};
+
+const STREAMED: Inputs = Inputs {
+    request: STREAM_CHAT,
+    reply_headers: STREAM_HEADERS,
+    reply_body: STREAM,
+    path: "/v1/chat/completions",
+    authorization: Some("Bearer fake-api-key"),
+    streamed: true,
+};
+
+const XINFERENCE: Inputs = Inputs {
+    request: CHAT,
+    reply_headers: JSON_HEADERS,
+    reply_body: REPLY,
+    path: "/v1/chat/completions",
+    authorization: None,
+    streamed: false,
+};
+
+const DOCKER_MODEL_RUNNER: Inputs = Inputs {
+    request: CHAT,
+    reply_headers: JSON_HEADERS,
+    reply_body: REPLY,
+    path: "/engines/llama.cpp/v1/chat/completions",
+    authorization: Some("Bearer dummy-key"),
+    streamed: false,
+};
+
+const fn inputs(scenario: Scenario) -> Inputs {
+    match scenario {
+        Scenario::HostedVllmBuffered | Scenario::OpenaiKeyUnused => BUFFERED,
+        Scenario::HostedVllmStream => STREAMED,
+        Scenario::XinferenceOpenaiKeyUnused => XINFERENCE,
+        Scenario::DockerModelRunnerDummyKey => DOCKER_MODEL_RUNNER,
+    }
+}
+
+async fn upstream(listener: TcpListener, headers: &str, body: &str) -> String {
+    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(5), listener.accept()).await else {
+        return String::new();
+    };
+    let mut received = Vec::new();
+    while !received.ends_with(b"\r\n\r\n") {
+        let Ok(byte) = stream.read_u8().await else {
+            return String::from_utf8(received).unwrap_or_default();
+        };
+        received.push(byte);
+    }
+    let mut payload = vec![0_u8; 16 * 1024];
+    let read = stream.read(&mut payload).await.unwrap_or(0);
+    payload.truncate(read);
+    received.extend(payload);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _written = stream.write_all(head.as_bytes()).await;
+    String::from_utf8(received).unwrap_or_default()
+}
+
+async fn run(scenario: Scenario) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let (source, environment) = boot_inputs(scenario, &base);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&source)
+    .expect("config");
+    let router = booted(&config, &environment);
+    let given = inputs(scenario);
+    let built = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(given.request.to_owned()))
+        .expect("request");
+    let served = upstream(listener, given.reply_headers, given.reply_body);
+    let (sent, answered) = tokio::join!(served, router.oneshot(built));
+    let response = answered.expect("response");
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("body")
+        .to_vec();
+    assert_reply(&given, status, &headers, &sent, body);
+}
+
+fn assert_reply(given: &Inputs, status: u16, headers: &HeaderMap, sent: &str, body: Vec<u8>) {
+    assert_eq!(status, 200, "{sent}");
+    let lowered = sent.to_lowercase();
+    assert!(sent.starts_with(&format!("POST {} ", given.path)), "{sent}");
+    assert!(!lowered.contains("openai-organization"), "{sent}");
+    assert!(!lowered.contains("openai-env-key"), "{sent}");
+    match given.authorization {
+        Some(authorization) => assert!(
+            lowered.contains(&format!("authorization: {}", authorization.to_lowercase())),
+            "{sent}"
+        ),
+        None => assert!(!lowered.contains("authorization:"), "{sent}"),
+    }
+    if given.streamed {
+        assert_stream_reply(headers, sent, body);
+        return;
+    }
+    // the chat route names its stream flag even when it is false, since the router hands completion() one
+    assert!(sent.contains(r#""stream":false"#), "{sent}");
+    let reply: Reply = serde_json::from_slice(&body).expect("reply");
+    assert_eq!(reply.object, "chat.completion");
+    assert_eq!(reply.model, "g");
+    assert_eq!(
+        reply.choices[0].message.content.as_deref(),
+        Some("hello over the local server")
+    );
+}
+
+fn assert_stream_reply(headers: &HeaderMap, sent: &str, body: Vec<u8>) {
+    assert_eq!(
+        header(headers, "content-type"),
+        Some("text/event-stream; charset=utf-8")
+    );
+    let text = String::from_utf8(body).expect("stream text");
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+    assert!(text.contains("hello"), "{text}");
+    // the chat route asks the member for usage; the text route is the one that leaves it out
+    assert!(
+        sent.contains(r#""stream_options":{"include_usage":true}"#),
+        "{sent}"
+    );
+    assert!(sent.contains(r#""stream":true"#), "{sent}");
+}
+
+#[rstest]
+#[case::hosted_vllm_buffered(Scenario::HostedVllmBuffered)]
+#[case::hosted_vllm_stream(Scenario::HostedVllmStream)]
+#[case::openai_key_unused(Scenario::OpenaiKeyUnused)]
+#[case::xinference_openai_key_unused(Scenario::XinferenceOpenaiKeyUnused)]
+#[case::docker_model_runner_dummy_key(Scenario::DockerModelRunnerDummyKey)]
+#[tokio::test]
+async fn self_hosted_route_cases(#[case] scenario: Scenario) {
+    run(scenario).await;
+}

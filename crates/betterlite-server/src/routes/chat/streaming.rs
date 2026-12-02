@@ -30,6 +30,7 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use tokio::sync::OnceCell;
@@ -39,9 +40,7 @@ use super::headers::stream_headers;
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::provider_call::{CallError, Runtimes, answer_chat, control_options};
 use crate::server::error::ChatCallsError;
-use crate::state::anthropic_runtime::Slot;
-use crate::state::azure_runtime;
-use crate::state::regional_runtime;
+use crate::state::ServerState;
 
 use self::mock::mock_stream;
 use self::relay::{
@@ -54,6 +53,7 @@ pub(crate) struct ChatCalls {
     pub(crate) counter: Arc<Counter>,
     pub(crate) anthropic: Arc<AnthropicRuntime>,
     pub(crate) regional: Arc<RegionalRuntime>,
+    pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) azure: Arc<Composition>,
 }
 
@@ -61,9 +61,7 @@ impl ChatCalls {
     pub(crate) fn new(
         config: &Config,
         executor: Arc<ChatExecutor>,
-        anthropic: &Slot,
-        azure: &azure_runtime::Slot,
-        regional: &regional_runtime::Slot,
+        state: &ServerState,
     ) -> Result<Self, ChatCallsError> {
         let counter = runtime_counter(
             config,
@@ -73,9 +71,10 @@ impl ChatCalls {
         Ok(Self {
             executor,
             counter: Arc::new(counter),
-            anthropic: anthropic.runtime.clone()?,
-            regional: regional.runtime.clone()?,
-            azure: Arc::clone(&azure.composition),
+            anthropic: state.anthropic_runtime.runtime.clone()?,
+            regional: state.regional_runtime.runtime.clone()?,
+            self_hosted: state.self_hosted_runtime.runtime.clone()?,
+            azure: Arc::clone(&state.azure_runtime.composition),
         })
     }
 }
@@ -109,6 +108,7 @@ impl ChatCall for ChatCalls {
             Runtimes {
                 anthropic: Some(&self.anthropic),
                 regional: Some(&self.regional),
+                self_hosted: Some(&self.self_hosted),
                 azure: &self.azure,
             },
         )
@@ -157,6 +157,7 @@ impl ChatCall for ChatCalls {
                 usage: StreamUsage::Chat,
                 anthropic: Some(&self.anthropic),
                 regional: Some(&self.regional),
+                self_hosted: Some(&self.self_hosted),
                 azure: &self.azure,
             },
         )

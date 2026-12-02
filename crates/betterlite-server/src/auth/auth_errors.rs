@@ -30,8 +30,8 @@ use crate::state::auth_errors::AuthFailureHook;
 
 mod tests;
 
-struct ServerPorts {
-    hook: Option<Arc<dyn AuthFailureHook>>,
+pub(crate) struct ServerPorts {
+    pub(crate) hook: Option<Arc<dyn AuthFailureHook>>,
 }
 
 #[async_trait]
@@ -202,10 +202,11 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::AuthContextSources(exception)
         | StageFailure::EndUserIdentity(exception)
         | StageFailure::AuthCommonChecks(exception)
+        | StageFailure::CentralAuthChecks(exception)
         | StageFailure::KeyContext(exception)
         | StageFailure::BudgetAdmissionHandoff(exception) => Some((**exception).clone()),
         StageFailure::Authentication(authentication) => authentication_exception(authentication),
-        StageFailure::ModelAccess(_) => None,
+        StageFailure::ModelAccess(_) | StageFailure::AuthAdmission(_) | StageFailure::Unhandled => None,
     }
 }
 

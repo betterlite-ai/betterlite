@@ -108,7 +108,6 @@ fn resolution_context<'context>(
     known_names: &'context BTreeSet<String>,
     custom_providers: &'context BTreeSet<String>,
 ) -> ResolutionContext<'context> {
-    let sdk = &config.sections.resource_sdk_settings;
     ResolutionContext {
         catalog,
         known_model_names: known_names,
@@ -116,13 +115,7 @@ fn resolution_context<'context>(
         environment,
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
-        globals: GlobalCredentials {
-            api_key: sdk.api_key.clone(),
-            api_base: sdk.api_base.clone(),
-            xai_key: None,
-            inception_key: None,
-            lemonade_key: None,
-        },
+        globals: GlobalCredentials::from(config),
     }
 }
 
