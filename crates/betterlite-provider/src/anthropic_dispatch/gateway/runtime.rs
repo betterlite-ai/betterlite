@@ -175,9 +175,10 @@ fn beta_config(config: &Config, client: &ProxiedClient) -> BetaConfigLoader {
     )
 }
 
-// The runtime tests read their expected credentials through this name, and the value is the one builder GlobalCredentials::from.
-const CREDENTIALS: fn(&Config) -> GlobalCredentials = GlobalCredentials::from;
-use self::CREDENTIALS as credentials;
+// ast-grep-ignore: no-one-line-functions - the anthropic runtime tests call this fixed name, and the value is GlobalCredentials::from
+fn credentials(config: &Config) -> GlobalCredentials {
+    GlobalCredentials::from(config)
+}
 
 // The Messages surface never reads the legacy prompt factory, so its hub never resolves.
 const fn prompt_factory() -> PromptFactory {
