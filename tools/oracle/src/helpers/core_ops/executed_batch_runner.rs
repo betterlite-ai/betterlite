@@ -147,10 +147,10 @@ async fn run_operation(
     }
 }
 
-fn build_runner<'deps>(
-    scripted: &'deps Scripted,
+fn build_runner(
+    scripted: &Scripted,
     settings: ExecutedBatchRunnerSettings,
-) -> ExecutedBatchRunner<'deps, Scripted, Scripted, Scripted, Scripted> {
+) -> ExecutedBatchRunner<'_, Scripted, Scripted, Scripted, Scripted> {
     ExecutedBatchRunner::new(
         RunnerDependencies {
             store: scripted,
@@ -167,7 +167,7 @@ fn build_runner<'deps>(
     )
 }
 
-fn settings(script: &Script) -> ExecutedBatchRunnerSettings {
+const fn settings(script: &Script) -> ExecutedBatchRunnerSettings {
     ExecutedBatchRunnerSettings {
         concurrency: 1,
         heartbeat: Duration::from_secs(30),
