@@ -77,10 +77,13 @@ fn count_input(input: &JsonValue) -> Result<Option<Json>, InputTokensError> {
 }
 
 // LiteLLM forwards a field as sent: absent or null is None, and a present value is read into the field's type
-fn optional_field<T: DeserializeOwned>(
+fn optional_field<T>(
     setting: Option<&JsonValue>,
     field: &'static str,
-) -> Result<Option<T>, InputTokensError> {
+) -> Result<Option<T>, InputTokensError>
+where
+    T: DeserializeOwned,
+{
     match setting {
         None | Some(JsonValue::Null) => Ok(None),
         Some(value) => from_value(value.clone())
