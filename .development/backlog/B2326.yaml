@@ -1,14 +1,14 @@
 id: B2326
 milestone: M4 keys, spend and management
 title: Virtual key validation and session expiry, master identity and uncached virtual-key resolution
-status: todo
+status: done
 depends_on: [B001, B003, B732, B734, B744, B753, B757, B760, B860, B866, B869, B870, B881, B889, B2314, B10165, B10171, B10207, B002, B4025, B171, B726, B733, B735, B736, B738, B750, B751, B856, B879, B882, B2310, B2321]
 file: tasks/B2326-master-and-database-auth.yaml
 covers:
   - "litellm/proxy/auth/user_api_key_auth.py"
 parent: B052
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3669
