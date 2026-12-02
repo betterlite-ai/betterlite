@@ -28,8 +28,11 @@ pub(super) async fn run<Catalog, Grants>(
     query: Query,
 ) -> Response
 where
-    Catalog: CredentialCatalog + Sync,
-    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException> + Sync,
+    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
+        + Send
+        + Sync
+        + 'static,
 {
     let mut data = JsonMap::new();
     data.insert(String::from("file_id"), JsonValue::String(file_id.clone()));
@@ -58,8 +61,11 @@ async fn retrieve<Catalog, Grants>(
     query: &Query,
 ) -> Result<Response, Failure>
 where
-    Catalog: CredentialCatalog + Sync,
-    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException> + Sync,
+    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
+        + Send
+        + Sync
+        + 'static,
 {
     flow.validate_managed(file_id).await?;
     flow.absorb().await?;
