@@ -20,6 +20,7 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::shared_state::shared;
 use crate::state::regional_runtime;
 
@@ -114,8 +115,12 @@ fn embedding_router(executor: &Arc<ChatExecutor>, regional: &regional_runtime::S
         Arc::clone(executor),
         None,
         None,
-        &Arc::new(Composition::default()),
-        regional,
+        Runtimes {
+            anthropic: None,
+            regional: regional.runtime.as_ref().ok(),
+            self_hosted: None,
+            azure: &Arc::new(Composition::default()),
+        },
     )
 }
 
