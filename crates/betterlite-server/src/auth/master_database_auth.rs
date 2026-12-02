@@ -1,19 +1,17 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_errors::conversion::{
-    AuthFailure, as_proxy_exception, other_message_exception,
-};
+use betterlite_auth::auth_errors::conversion::{AuthFailure, other_message_exception};
 use betterlite_auth::auth_identity::records::{CredentialRef, Principal};
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::auth_model_budgets::end_user::EndUserParams;
 use betterlite_auth::identity_store::IdentityStore;
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
-use betterlite_auth::master_database_auth::master_database_auth;
 use betterlite_auth::master_database_auth::ports::{
     ConfiguredMaster, MasterDatabaseDependencies, MasterKeyCacheSink, MasterKeyResolver,
     PresentedCredential,
 };
+use betterlite_auth::master_database_auth::resolve_with_state;
 use betterlite_auth::master_database_auth::{MasterDatabaseRequest, MasterOutcome};
 use betterlite_auth::master_key_admin::master_key_admin_auth;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -69,22 +67,6 @@ async fn run(
     resolver: Option<Arc<dyn MasterKeyResolver>>,
     request: StageRequest<'_>,
 ) -> Result<MasterOutcome, StageFailure> {
-    let slot = &state.master_database_auth;
-    let cache = slot.cache();
-    let resolver_ref = resolver.as_deref().unwrap_or(&MissingResolver);
-    let cache_ref = cache.as_deref().unwrap_or(&MissingCache);
-    let ports = Ports::new();
-    let users = state.auth_key_validation.user_lookup(state, None);
-    let validation =
-        auth_key_validation::dependencies(&state.auth_key_validation, &ports, users.as_deref());
-    let configured_master = ConfiguredMaster::Text(request.master_key.clone());
-    let dependencies = MasterDatabaseDependencies {
-        master_key: &configured_master,
-        enable_jwt_auth: slot.enable_jwt_auth,
-        resolver: resolver_ref,
-        cache: cache_ref,
-        validation: &validation,
-    };
     let stage_request = MasterDatabaseRequest {
         presented: request
             .presented
@@ -100,11 +82,34 @@ async fn run(
         end_user_params: EndUserParams::default(),
         end_user_object: None,
     };
-    Box::pin(master_database_auth(&dependencies, stage_request))
+    resolve(state, resolver, stage_request, request.master_key).await
+}
+
+pub(crate) async fn resolve(
+    state: &Arc<ServerState>,
+    resolver: Option<Arc<dyn MasterKeyResolver>>,
+    stage_request: MasterDatabaseRequest,
+    master_key: &SecretString,
+) -> Result<MasterOutcome, StageFailure> {
+    let slot = &state.master_database_auth;
+    let cache = slot.cache();
+    let resolver_ref = resolver.as_deref().unwrap_or(&MissingResolver);
+    let cache_ref = cache.as_deref().unwrap_or(&MissingCache);
+    let ports = Ports::new();
+    let users = state.auth_key_validation.user_lookup(state, None);
+    let validation =
+        auth_key_validation::dependencies(&state.auth_key_validation, &ports, users.as_deref());
+    let configured_master = ConfiguredMaster::Text(master_key.clone());
+    let dependencies = MasterDatabaseDependencies {
+        master_key: &configured_master,
+        enable_jwt_auth: slot.enable_jwt_auth,
+        resolver: resolver_ref,
+        cache: cache_ref,
+        validation: &validation,
+    };
+    Box::pin(resolve_with_state(&dependencies, stage_request))
         .await
-        .map_err(|failure| {
-            StageFailure::KeyLookup(Box::new(as_proxy_exception(&failure).exception().clone()))
-        })
+        .map_err(StageFailure::ResolvedKey)
 }
 
 fn is_master_credential(
@@ -123,7 +128,7 @@ fn is_master_credential(
 }
 
 // The master branch is LiteLLM's master record; a virtual key projects exactly as the older lookup projected it.
-fn project(
+pub(crate) fn project(
     token: &UserAPIKeyAuth,
     presented: Option<&SecretString>,
     is_master: bool,
@@ -158,7 +163,7 @@ fn project(
 }
 
 // B870's store resolves the key and hands back its own record; its failure translation is B757's.
-fn resolver_for(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKeyResolver>> {
+pub(crate) fn resolver_for(state: &Arc<ServerState>) -> Option<Arc<dyn MasterKeyResolver>> {
     if let Some(resolver) = state.master_database_auth.resolver() {
         return Some(resolver);
     }

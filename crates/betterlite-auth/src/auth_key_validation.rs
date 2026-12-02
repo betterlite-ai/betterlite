@@ -8,9 +8,9 @@ mod team_member;
 pub(crate) mod tests;
 
 pub mod ports;
+pub mod request_identity;
 
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
-use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
@@ -39,56 +39,68 @@ pub struct ValidationOutcome {
     pub request_data: JsonObject,
 }
 
-// validate_resolved_virtual_key: a resolved key passes every shared check in the pinned order
+#[derive(Debug, thiserror::Error)]
+#[error("{source}")]
+pub struct ValidationFailure {
+    #[source]
+    pub source: Box<AuthFailure>,
+    pub identity: Option<UserAPIKeyAuth>,
+    pub request_data: JsonObject,
+}
+
+// Existing callers need only the verdict; the authentication boundary retains the failure state.
 pub async fn validate_resolved_virtual_key(
     deps: &Dependencies<'_>,
     request: ValidationRequest,
 ) -> Result<ValidationOutcome, Box<AuthFailure>> {
-    let ValidationRequest {
-        token,
-        presented_key,
-        mut request_data,
-        route,
-        start_time,
-        parent_otel_span,
-        end_user_params,
-        end_user_object,
-    } = request;
+    validate_with_state(deps, request)
+        .await
+        .map_err(|failure| failure.source)
+}
+
+pub async fn validate_with_state(
+    deps: &Dependencies<'_>,
+    mut request: ValidationRequest,
+) -> Result<ValidationOutcome, Box<ValidationFailure>> {
+    validate(deps, &mut request).await.map_err(|source| {
+        Box::new(ValidationFailure {
+            source,
+            identity: request.token,
+            request_data: request.request_data,
+        })
+    })
+}
+
+async fn validate(
+    deps: &Dependencies<'_>,
+    request: &mut ValidationRequest,
+) -> Result<ValidationOutcome, Box<AuthFailure>> {
     let stage = Stage {
-        route: &route,
-        presented: presented_key.as_ref(),
-        end_user_id: end_user_params.end_user_id.as_deref(),
+        route: &request.route,
+        presented: request.presented_key.as_ref(),
+        end_user_id: request.end_user_params.end_user_id.as_deref(),
     };
-    let (checked, user) = Box::pin(checked_token(deps, token, &mut request_data, &stage)).await?;
+    let user = if let Some(token) = request.token.as_mut() {
+        flow::validate_token(deps, token, &mut request.request_data, &stage).await?
+    } else {
+        None
+    };
+    // Assembly can fail too; retain the post-validation identity until it succeeds.
     let resolved = result::assemble_result(
         deps,
         result::ResultInput {
-            token: checked,
+            token: request.token.clone(),
             user,
-            end_user_params,
-            end_user_object,
-            parent_otel_span,
-            route,
-            start_time,
+            end_user_params: request.end_user_params.clone(),
+            end_user_object: request.end_user_object.clone(),
+            parent_otel_span: request.parent_otel_span.clone(),
+            route: request.route.clone(),
+            start_time: request.start_time,
         },
-        request_data,
+        request.request_data.clone(),
     )?;
     Ok(ValidationOutcome {
         token: resolved.token,
         request_data: resolved.request_data,
     })
-}
-
-// a present token runs every shared check and keeps its mutations; an absent one reaches the result builder unchanged
-async fn checked_token(
-    deps: &Dependencies<'_>,
-    token: Option<UserAPIKeyAuth>,
-    request_data: &mut JsonObject,
-    stage: &Stage<'_>,
-) -> Result<(Option<UserAPIKeyAuth>, Option<LiteLLMUserTable>), Box<AuthFailure>> {
-    let Some(mut valid) = token else {
-        return Ok((None, None));
-    };
-    let user = flow::validate_token(deps, &mut valid, request_data, stage).await?;
-    Ok((Some(valid), user))
 }

@@ -24,7 +24,7 @@ use super::ports::{
     ConfiguredMaster, MasterDatabaseDependencies, MasterKeyCacheSink, MasterKeyResolver,
     PresentedCredential,
 };
-use super::{MasterDatabaseRequest, MasterOutcome, master_database_auth};
+use super::{MasterDatabaseRequest, MasterOutcome, master_database_auth, resolve_with_state};
 
 const HINT: &str = " This key has the structure of a JWT, but JWT auth is not enabled on this proxy, so it was treated as a virtual key. Set `enable_jwt_auth: true` under `general_settings` in your proxy config to authenticate with JWTs.";
 const LONG_KEY: &str = "sk-abcdefghijklmnop1234";
@@ -638,4 +638,34 @@ async fn supplied_expired_token_keeps_presented_mask() {
     assert_eq!(exception.error_type, "expired_key");
     assert_eq!(exception.param.as_deref(), Some("sk-...1234"));
     assert!(harness.resolver.hashed().is_empty());
+}
+
+#[tokio::test]
+async fn failure_keeps_resolved_overlay() {
+    let harness = MasterHarness::text_master();
+    harness
+        .resolver
+        .returns(key(r#"{"token":"sk-blocked","blocked":true}"#));
+    let mut input = request(PresentedCredential::Text(secret(LONG_KEY)));
+    input.end_user_params.end_user_id = Some("current-user".to_owned());
+    let validation = harness.validation.deps(harness.options);
+    let deps = MasterDatabaseDependencies {
+        master_key: &harness.master,
+        enable_jwt_auth: false,
+        resolver: &harness.resolver,
+        cache: &harness.cache,
+        validation: &validation,
+    };
+    let failed = Box::pin(resolve_with_state(&deps, input))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failed.identity.unwrap().view.end_user_id.as_deref(),
+        Some("current-user")
+    );
+    assert_eq!(
+        failed.source.to_string(),
+        "Key is blocked. Update via `/key/unblock` if you're an admin."
+    );
+    assert_eq!(harness.resolver.hashed().len(), 1_usize);
 }

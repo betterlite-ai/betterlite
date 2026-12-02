@@ -2,6 +2,8 @@ use axum::Json;
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_errors::conversion::as_proxy_exception;
+use betterlite_auth::auth_key_validation::ValidationFailure;
 use betterlite_auth::auth_request_models::catalog::CatalogError;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
@@ -12,6 +14,7 @@ use crate::auth::auth_resource_grants::denial_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 
 pub(crate) enum StageFailure {
+    ResolvedKey(Box<ValidationFailure>),
     JwtKeys(Box<ProxyException>),
     JwtVerification(Box<ProxyException>),
     JwtTeamSelection(Box<ProxyException>),
@@ -70,6 +73,9 @@ const UNHANDLED_ERROR: (StatusCode, &str) =
 
 pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
     match failure {
+        StageFailure::ResolvedKey(failed) => {
+            denial_response(as_proxy_exception(&failed.source).exception())
+        }
         StageFailure::Authentication(authentication) => authentication_error(authentication),
         StageFailure::ModelAccess(rejection) => rejection_response(rejection),
         StageFailure::KeyLookup(exception)
