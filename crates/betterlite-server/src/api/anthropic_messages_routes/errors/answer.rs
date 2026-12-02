@@ -20,10 +20,10 @@ use crate::request_error_span::exception_facts;
 use crate::sse_error_frames::{SseFailure, sse_error_payload};
 
 fn json_status(code: &str) -> u16 {
-    if code.is_empty() || !code.bytes().all(|byte| byte.is_ascii_digit()) {
-        return 500;
+    if code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return code.parse().unwrap_or(500);
     }
-    code.parse().unwrap_or(500)
+    500
 }
 
 // _anthropic_error_json_response: the envelope, the augmented error detail and the exception's headers
