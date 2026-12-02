@@ -9,9 +9,10 @@ deviations:
       crates/betterlite-server-base/src/error_body.rs::authentication_error), and the six paths are not on it.
     why: >-
       That list belongs to auth_route_patterns.rs, outside this task's scope. The route adapter answers the 401
-      itself through B080's missing_key_response, and the api::responses_input_tokens::tests::authentication nextest
-      and the authentication oracle case prove it wherever the adapter is reached; a follow-up task has to add
-      these paths to dependency_failure_response so the assembled proxy reaches it.
+      itself through B080's missing_key_response, and the api::responses_input_tokens::tests::authentication
+      nextest proves it wherever the adapter is reached; the authentication oracle case covers the admitted-request
+      path only, since the 401 envelope belongs to the shared auth owners. A follow-up task has to add these paths
+      to dependency_failure_response so the assembled proxy reaches it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L972-L989
   - what: >-
       The production wiring of POST /responses/compact and its aliases answers 500 "the acompact_responses
