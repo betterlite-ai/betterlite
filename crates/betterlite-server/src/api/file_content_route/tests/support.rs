@@ -1,0 +1,561 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use async_trait::async_trait;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, HeaderName, Request, StatusCode};
+use axum::response::Response;
+use betterlite_auth::auth_identity::records::{Principal, SourceKey};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::detailed_timing::DetailedTiming;
+use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
+use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
+use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
+use betterlite_core::api::file_stream_logging::source::{
+    AsyncByteSource, CloseCall, CloseResult, SourceFailure, StreamSource,
+};
+use betterlite_core::api::file_stream_logging::{FileContentStreamingResponse, FileStreamSetup};
+use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_logging::logging_success::ports::SuccessClock;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use chrono::{DateTime, FixedOffset, Utc};
+use indexmap::IndexMap;
+use tower::ServiceExt as _;
+
+use super::super::key::ContentKey;
+use super::super::ports::{
+    BufferedReply, ContentHooks, ContentOpener, OpenCall, OpenFailure, OpenedContent, StreamHidden,
+    StreamedReply,
+};
+use super::super::state::FileContentState;
+use crate::auth::auth_identity::AuthContext;
+use crate::pre_call::failure::PreCallError;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+
+pub(crate) fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
+    match slot.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+pub(crate) fn object(text: &str) -> JsonObject {
+    serde_json::from_str(text).unwrap()
+}
+
+// A caller whose key carries the fields the test names, the way the auth stage hands one to a route
+pub(crate) fn context(fields: &str) -> AuthContext {
+    let decoded: BTreeMap<String, betterlite_db::budget_permission_rows::JsonData> =
+        serde_json::from_str(fields).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).unwrap();
+    let mut principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"caller","auth_method":"api_key"}"#,
+    )
+    .unwrap();
+    principal.source_key = SourceKey(Some(key));
+    AuthContext { principal }
+}
+
+pub(crate) fn empty_key() -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
+}
+
+pub(crate) fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (name, value) in pairs {
+        headers.insert(name.parse::<HeaderName>().unwrap(), value.parse().unwrap());
+    }
+    headers
+}
+
+#[derive(Default)]
+pub(crate) struct Catalog {
+    credentials: IndexMap<String, JsonObject>,
+}
+
+impl Catalog {
+    pub(crate) fn with(pairs: &[(&str, &str)]) -> Self {
+        let mut catalog = Self::default();
+        for (model_id, text) in pairs {
+            catalog
+                .credentials
+                .insert((*model_id).to_owned(), object(text));
+        }
+        catalog
+    }
+}
+
+impl CredentialSource for Catalog {
+    type Error = ProxyException;
+
+    fn credentials_with_provider(
+        &self,
+        model_id: &str,
+        _team_id: Option<&str>,
+    ) -> Result<Option<JsonObject>, ProxyException> {
+        Ok(self.credentials.get(model_id).cloned())
+    }
+}
+
+impl CredentialCatalog for Catalog {
+    fn model_names(&self, _team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
+        Ok(Vec::new())
+    }
+
+    fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
+        Ok(IndexMap::new())
+    }
+
+    fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
+        Ok(Vec::new())
+    }
+
+    fn resolved_model_info(&self, _model_id: &str) -> Result<Option<JsonObject>, ProxyException> {
+        Ok(None)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Grants {
+    denial: Option<ProxyException>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Grants {
+    pub(crate) fn denying(exception: ProxyException) -> Self {
+        Self {
+            denial: Some(exception),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn asked(&self) -> Vec<String> {
+        locked(&self.asked).clone()
+    }
+}
+
+#[async_trait]
+impl ModelGrant<Catalog> for Grants {
+    type Error = ProxyException;
+
+    async fn authorize(&self, request: &GrantRequest<'_, Catalog>) -> Result<(), ProxyException> {
+        locked(&self.asked).push(request.model.to_owned());
+        self.denial.clone().map_or(Ok(()), Err)
+    }
+}
+
+pub(crate) struct Managed {
+    pub(crate) allow: bool,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Managed {
+    pub(crate) fn allowing(allow: bool) -> Self {
+        Self {
+            allow,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn asked(&self) -> Vec<String> {
+        locked(&self.asked).clone()
+    }
+}
+
+#[async_trait]
+impl ManagedResourceAccessChecker for Managed {
+    async fn can_call_unified_file_id(
+        &self,
+        unified_file_id: &str,
+        _principal: &Principal,
+    ) -> bool {
+        locked(&self.asked).push(unified_file_id.to_owned());
+        self.allow
+    }
+
+    async fn can_call_unified_object_id(
+        &self,
+        _unified_object_id: &str,
+        _principal: &Principal,
+    ) -> bool {
+        false
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SeenPreCall {
+    pub(crate) route_type: RouteType,
+    pub(crate) data: JsonMap,
+}
+
+// the standalone step, wrapped so the test sees the route type and data the handler handed it
+pub(crate) struct RecordingPreCall {
+    inner: PreCallStep<ContentKey>,
+    seen: Mutex<Vec<SeenPreCall>>,
+    extras: Vec<(String, JsonValue)>,
+}
+
+impl RecordingPreCall {
+    pub(crate) fn new(extras: Vec<(&str, JsonValue)>) -> Self {
+        Self {
+            inner: PreCallStep::standalone(PreCallSettings::default()),
+            seen: Mutex::new(Vec::new()),
+            extras: extras
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn seen(&self) -> Vec<SeenPreCall> {
+        locked(&self.seen).clone()
+    }
+}
+
+#[async_trait]
+impl PreCall<ContentKey> for RecordingPreCall {
+    async fn pre_call(
+        &self,
+        input: PreCallInput<'_, ContentKey>,
+    ) -> Result<PreCallOutput, PreCallError> {
+        locked(&self.seen).push(SeenPreCall {
+            route_type: input.route_type,
+            data: input.data.clone(),
+        });
+        let mut output = self.inner.pre_call(input).await?;
+        for (name, value) in &self.extras {
+            output.data.insert(name.clone(), value.clone());
+        }
+        Ok(output)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RecordedOpen {
+    pub(crate) file_id: String,
+    pub(crate) provider: String,
+    pub(crate) stream: bool,
+    pub(crate) data: JsonObject,
+    pub(crate) trusted: bool,
+}
+
+pub(crate) struct RecordingOpener {
+    replies: Mutex<VecDeque<Result<OpenedContent, OpenFailure>>>,
+    calls: Mutex<Vec<RecordedOpen>>,
+}
+
+impl RecordingOpener {
+    pub(crate) fn new() -> Self {
+        Self {
+            replies: Mutex::new(VecDeque::new()),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn replies(&self, replies: Vec<Result<OpenedContent, OpenFailure>>) {
+        locked(&self.replies).extend(replies);
+    }
+
+    pub(crate) fn calls(&self) -> &Mutex<Vec<RecordedOpen>> {
+        &self.calls
+    }
+
+    pub(crate) fn recorded(&self) -> Vec<RecordedOpen> {
+        let mut recorded = Vec::new();
+        for call in locked(&self.calls).drain(..) {
+            recorded.push(call);
+        }
+        recorded
+    }
+}
+
+#[async_trait]
+impl ContentOpener for RecordingOpener {
+    async fn open(&self, call: OpenCall) -> Result<OpenedContent, OpenFailure> {
+        locked(&self.calls).push(RecordedOpen {
+            file_id: call.file_id,
+            provider: call.provider,
+            stream: call.stream,
+            data: call.data,
+            trusted: call.trusted.is_some(),
+        });
+        locked(&self.replies)
+            .pop_front()
+            .unwrap_or_else(|| Err(OpenFailure::Failure(String::from("no reply queued"))))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RecordingHooks {
+    events: Mutex<Vec<String>>,
+}
+
+impl RecordingHooks {
+    pub(crate) fn events(&self) -> Vec<String> {
+        locked(&self.events).clone()
+    }
+}
+
+impl ContentHooks for RecordingHooks {
+    fn success_status(&self, call_id: &str) {
+        locked(&self.events).push(format!("success:{call_id}"));
+    }
+
+    async fn post_call_failure(&self, _data: &JsonObject, _auth: &UserAPIKeyAuth, error: &str) {
+        locked(&self.events).push(format!("failure:{error}"));
+    }
+}
+
+pub(crate) struct Fixture {
+    pub(crate) state: Arc<FileContentState<Catalog, Grants>>,
+    pub(crate) pre_call: Arc<RecordingPreCall>,
+    pub(crate) opener: Arc<RecordingOpener>,
+    pub(crate) hooks: Arc<RecordingHooks>,
+    pub(crate) grants: Arc<Grants>,
+    pub(crate) managed: Option<Arc<Managed>>,
+}
+
+pub(crate) fn fixture(
+    catalog: Catalog,
+    grants: Grants,
+    require_managed_files: bool,
+    managed: Option<Arc<Managed>>,
+    extras: Vec<(&str, JsonValue)>,
+) -> Fixture {
+    let pre_call = Arc::new(RecordingPreCall::new(extras));
+    let opener = Arc::new(RecordingOpener::new());
+    let hooks = Arc::new(RecordingHooks::default());
+    let shared_grants = Arc::new(grants);
+    let state = Arc::new(FileContentState {
+        catalog: Some(Arc::new(catalog)),
+        grants: Arc::clone(&shared_grants),
+        opener: opener.clone(),
+        hooks: hooks.clone(),
+        pre_call: pre_call.clone(),
+        managed_files: managed
+            .as_ref()
+            .map(|checker| Arc::clone(checker) as Arc<dyn ManagedResourceAccessChecker>),
+        require_managed_files,
+        request_body: RequestBodySettings::default(),
+        limits: ApiLimits::default(),
+        detailed_timing: DetailedTiming::default(),
+        version: String::from("1.105.1"),
+    });
+    Fixture {
+        state,
+        pre_call,
+        opener,
+        hooks,
+        grants: shared_grants,
+        managed,
+    }
+}
+
+pub(crate) fn basic() -> Fixture {
+    fixture(
+        Catalog::default(),
+        Grants::default(),
+        false,
+        None,
+        Vec::new(),
+    )
+}
+
+pub(crate) fn get(path: &str) -> Request<Body> {
+    request("GET", path, Some("{}"), &[], None)
+}
+
+pub(crate) fn request(
+    method: &str,
+    path: &str,
+    fields: Option<&str>,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let request_body = Body::from(body.unwrap_or_default().to_owned());
+    let mut built = builder.body(request_body).unwrap();
+    if let Some(key_fields) = fields {
+        built.extensions_mut().insert(context(key_fields));
+    }
+    built
+}
+
+pub(crate) async fn send(fixture: &Fixture, request: Request<Body>) -> Response {
+    Arc::clone(&fixture.state)
+        .router()
+        .oneshot(request)
+        .await
+        .unwrap()
+}
+
+pub(crate) async fn read(response: Response) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, headers, body.to_vec())
+}
+
+pub(crate) fn error_body(bytes: &[u8]) -> JsonValue {
+    serde_json::from_slice(bytes).unwrap()
+}
+
+pub(crate) fn header(response_headers: &HeaderMap, name: &str) -> Option<String> {
+    response_headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+pub(crate) struct FixedClock;
+
+impl SuccessClock for FixedClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        Utc::now().fixed_offset()
+    }
+}
+
+// an async byte source the test hands chunks to and watches for its close
+pub(crate) struct FakeSource {
+    chunks: VecDeque<Option<Result<Vec<u8>, SourceFailure>>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl FakeSource {
+    pub(crate) fn new(chunks: Vec<Vec<u8>>, closed: Arc<AtomicBool>) -> Self {
+        Self {
+            chunks: chunks
+                .into_iter()
+                .map(|chunk| Some(Ok(chunk)))
+                .chain(std::iter::once(None))
+                .collect(),
+            closed,
+        }
+    }
+}
+
+#[async_trait]
+impl AsyncByteSource for FakeSource {
+    async fn next_chunk(&mut self) -> Option<Result<Vec<u8>, SourceFailure>> {
+        self.chunks.pop_front().flatten()
+    }
+
+    async fn aclose(&mut self) -> Option<CloseResult> {
+        self.closed.store(true, Ordering::SeqCst);
+        Some(Ok(()))
+    }
+
+    fn close(&mut self) -> CloseCall<'_> {
+        CloseCall::Absent
+    }
+}
+
+pub(crate) fn streamed_reply(
+    texts: &[&str],
+    headers: &[(&str, &str)],
+) -> (StreamedReply, Arc<AtomicBool>) {
+    streamed_reply_with(texts, headers, StreamHidden::default())
+}
+
+pub(crate) fn streamed_reply_with(
+    texts: &[&str],
+    headers: &[(&str, &str)],
+    hidden: StreamHidden,
+) -> (StreamedReply, Arc<AtomicBool>) {
+    let closed = Arc::new(AtomicBool::new(false));
+    let source = FakeSource::new(
+        texts.iter().map(|text| text.as_bytes().to_vec()).collect(),
+        Arc::clone(&closed),
+    );
+    let response = FileContentStreamingResponse::new(
+        FileStreamSetup {
+            source: StreamSource::Async(Box::new(source)),
+            file_id: String::from("file-1"),
+            model: None,
+            custom_llm_provider: Some(String::from("openai")),
+            logger: None,
+        },
+        Arc::new(FixedClock),
+    );
+    (
+        StreamedReply {
+            headers: headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            response,
+            hidden,
+        },
+        closed,
+    )
+}
+
+pub(crate) fn buffered_reply(status: u16, headers: &[(&str, &str)], body: &[u8]) -> OpenedContent {
+    OpenedContent::Buffered(BufferedReply {
+        status,
+        headers: headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        body: body.to_vec(),
+    })
+}
+
+// the route's tracing events, captured on the test thread so parallel suites never share a buffer
+#[derive(Clone, Default)]
+pub(crate) struct LogBuffer {
+    bytes: Arc<Mutex<Vec<u8>>>,
+}
+
+impl LogBuffer {
+    pub(crate) fn text(&self) -> String {
+        let bytes = locked(&self.bytes).clone();
+        String::from_utf8(bytes).unwrap()
+    }
+}
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        locked(&self.bytes).extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+pub(crate) fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(buffer.clone())
+        .finish();
+    (buffer, tracing::subscriber::set_default(subscriber))
+}
+
+pub(crate) fn encoded(text: &str) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
+}
