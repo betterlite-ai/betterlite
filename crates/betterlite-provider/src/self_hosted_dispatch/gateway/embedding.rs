@@ -44,13 +44,6 @@ pub(super) fn prepare(
     if member == SelfHosted::Llamafile || member == SelfHosted::LmStudio {
         return shared_prepared(member, operation, deployment);
     }
-    if member == SelfHosted::Lemonade
-        || member == SelfHosted::DockerModelRunner
-        || member == SelfHosted::Vllm
-    {
-        // main.py's embedding() has no arm for these three providers
-        return Err(unsupported(member));
-    }
     let call = embedding_call(member, operation, deployment)?;
     let context = EmbeddingContext {
         settings: DispatchSettings::from(&runtime.settings),
