@@ -110,19 +110,20 @@ async fn compatible_answer(
         get_openai_client(args, None, content.mode.is_async)?,
         content.mode.is_async,
     )?;
-    match operation {
-        ContentOperation::Buffered { request } => Ok(ContentReply::Buffered(Box::new(
-            openai.file_content(&client, request).await?,
-        ))),
+    let reply = match operation {
+        ContentOperation::Buffered { request } => openai
+            .file_content(&client, request)
+            .await
+            .map(|binary| ContentReply::Buffered(Box::new(binary))),
         ContentOperation::Streamed {
             request,
             chunk_size,
-        } => Ok(ContentReply::Streamed(Box::new(
-            openai
-                .file_content_streaming(&client, request, chunk_size)
-                .await?,
-        ))),
-    }
+        } => openai
+            .file_content_streaming(&client, request, chunk_size)
+            .await
+            .map(|stream| ContentReply::Streamed(Box::new(stream))),
+    };
+    reply.map_err(DispatchError::from)
 }
 
 // read, connect, write, pool, then the SDK default
