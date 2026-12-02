@@ -31,7 +31,6 @@ pub enum ProviderHintError {
 }
 
 impl<'hint> ProviderHints<'hint> {
-    #[must_use]
     pub fn provider(&self) -> Result<&'hint str, ProviderHintError> {
         for hint in [self.path, self.header, self.query] {
             if let Some(text) = hint.filter(|text| !text.is_empty()) {
@@ -112,10 +111,9 @@ fn status_message(error: &StatusError) -> String {
         return error.message.clone();
     };
     let data = parsed.get("error").unwrap_or(&parsed);
-    match data.get("message").and_then(JsonValue::as_str) {
-        Some(message) => message.to_owned(),
-        None => error.message.clone(),
-    }
+    data.get("message")
+        .and_then(JsonValue::as_str)
+        .map_or_else(|| error.message.clone(), str::to_owned)
 }
 
 // The three failures the route raises itself after LiteLLM's own checks
@@ -147,13 +145,13 @@ impl ContentLifecycleError {
 pub fn merge_stream_headers(provider: &IndexMap<String, String>, custom: &HeaderMap) -> HeaderMap {
     let mut merged = HeaderMap::new();
     for (name, value) in provider {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+        let Ok(header_name) = HeaderName::from_bytes(name.as_bytes()) else {
             continue;
         };
-        let Ok(value) = HeaderValue::from_bytes(value.as_bytes()) else {
+        let Ok(header_value) = HeaderValue::from_bytes(value.as_bytes()) else {
             continue;
         };
-        merged.insert(name, value);
+        merged.insert(header_name, header_value);
     }
     for (name, value) in custom {
         merged.insert(name.clone(), value.clone());
