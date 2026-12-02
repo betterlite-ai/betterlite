@@ -433,10 +433,11 @@ async fn generic_attempt_reads_source_updates_between_facts_without_polling() {
         panic!("the messages answer is a stream");
     };
     *lock(&h.fakes.messages.source.facts) = LiveFacts {
+        hidden_params: HiddenParams::new(),
+        has_buffered_provider_output: false,
         chunks: Some(vec![json(r#"{"delta":"new"}"#)]),
         messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
         model: Some(String::from("updated-model")),
-        ..LiveFacts::default()
     };
     assert_eq!(stream.chunks(), Some(vec![json(r#"{"delta":"new"}"#)]));
     assert_eq!(
