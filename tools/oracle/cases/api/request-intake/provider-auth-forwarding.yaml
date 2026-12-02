@@ -1,0 +1,219 @@
+{
+  "kind": "helper",
+  "name": "provider-auth-forwarding",
+  "call": {
+    "b1137": {
+      "calls": [
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "metadata": {}
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ],
+              [
+                "x-litellm-api-key",
+                "proxy-key"
+              ],
+              [
+                "authorization",
+                "Bearer proxy-key"
+              ],
+              [
+                "x-api-key",
+                "provider-key"
+              ],
+              [
+                "x-request-id",
+                "req_1"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {}
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": {
+            "forward_llm_provider_auth_headers": true
+          },
+          "litellm_settings": {},
+          "carried_budget": {}
+        },
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "metadata": {}
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ],
+              [
+                "x-api-key",
+                "proxy-key"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {}
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": {
+            "forward_llm_provider_auth_headers": true
+          },
+          "litellm_settings": {},
+          "carried_budget": {}
+        },
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "metadata": {}
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ],
+              [
+                "x-litellm-api-key",
+                "proxy-key"
+              ],
+              [
+                "authorization",
+                "Bearer proxy-key"
+              ],
+              [
+                "x-api-key",
+                "provider-key"
+              ],
+              [
+                "x-request-id",
+                "req_2"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {}
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": {
+            "forward_llm_provider_auth_headers": false
+          },
+          "litellm_settings": {
+            "forward_llm_provider_auth_headers": true
+          },
+          "carried_budget": {}
+        },
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "metadata": {}
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ],
+              [
+                "x-litellm-api-key",
+                "proxy-key"
+              ],
+              [
+                "authorization",
+                "Bearer proxy-key"
+              ],
+              [
+                "x-api-key",
+                "provider-key"
+              ],
+              [
+                "x-request-id",
+                "req_2"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {}
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": null,
+          "litellm_settings": {},
+          "carried_budget": {}
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/value/calls/0/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      },
+      {
+        "pointer": "/value/calls/1/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      },
+      {
+        "pointer": "/value/calls/2/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      },
+      {
+        "pointer": "/value/calls/3/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      }
+    ]
+  }
+}
