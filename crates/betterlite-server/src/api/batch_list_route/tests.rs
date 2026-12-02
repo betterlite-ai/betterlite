@@ -133,17 +133,28 @@ async fn route_aliases(#[case] path: &str) {
     );
 }
 
+#[rstest]
+#[case::bare("/batches")]
+#[case::v1("/v1/batches")]
+#[case::provider("/openai/v1/batches")]
 #[tokio::test]
-async fn auth_missing() {
+async fn auth_missing(#[case] path: &str) {
     let response = configured_application()
         .oneshot(
-            Request::get("/v1/batches")
+            Request::get(path)
                 .body(Body::empty())
                 .expect("the request builds"),
         )
         .await
         .expect("the route answers");
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = to_bytes(response.into_body(), 4096)
+        .await
+        .expect("the response body is bounded");
+    let error = std::str::from_utf8(&body).expect("the body is UTF-8");
+    assert!(error.contains("\"type\":\"auth_error\""));
+    assert!(error.contains("\"code\":\"401\""));
+    assert!(!error.contains("\"param\""));
 }
 
 #[tokio::test]
