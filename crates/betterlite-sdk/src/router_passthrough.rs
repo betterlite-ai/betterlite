@@ -8,7 +8,6 @@ mod wire;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::Arc;
 
 use betterlite_core::api::passthrough_call::ports::PassthroughPorts;
@@ -35,14 +34,12 @@ pub struct RouterPassthroughCalls {
 }
 
 impl PassthroughRouterCalls for RouterPassthroughCalls {
-    fn allm_passthrough_route(
+    async fn allm_passthrough_route(
         &self,
         args: PassthroughCallArgs,
-    ) -> impl Future<Output = Result<PassthroughReply, PassthroughCallError>> + Send {
-        async move {
-            let request = wire::passthrough_request(args)?;
-            route_passthrough_call(&self.generic, request).await
-        }
+    ) -> Result<PassthroughReply, PassthroughCallError> {
+        let request = wire::passthrough_request(args)?;
+        route_passthrough_call(&self.generic, request).await
     }
 }
 
@@ -70,6 +67,7 @@ pub struct PassthroughRuntime {
     pub ids: Arc<dyn IdSource>,
 }
 
+#[must_use]
 pub fn passthrough_executors(
     http: ProxiedClient,
     environment: BTreeMap<String, String>,

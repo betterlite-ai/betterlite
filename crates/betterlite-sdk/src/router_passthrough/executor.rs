@@ -65,10 +65,7 @@ pub(crate) struct PassthroughExecutor {
 #[async_trait]
 impl GenericCallExecutor for PassthroughExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let GenericRequest {
-            call_type: _,
-            args: mut map,
-        } = request;
+        let GenericRequest { args: mut map, .. } = request;
         let logging = Arc::new(Mutex::new(hop_log(
             &mut map,
             self.success.clone(),

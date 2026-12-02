@@ -268,7 +268,7 @@ pub(crate) enum CallAnswer {
 }
 
 pub(crate) struct RecordingCall {
-    answers: StdMutex<VecDeque<CallAnswer>>,
+    pub answers: StdMutex<VecDeque<CallAnswer>>,
     pub calls: StdMutex<Vec<CallRecord>>,
 }
 
@@ -361,7 +361,7 @@ pub(crate) struct RecordedCall {
 }
 
 pub(crate) struct RecordingExecutor {
-    answer: StdMutex<Option<ExecutorAnswer>>,
+    pub answer: StdMutex<Option<ExecutorAnswer>>,
     pub calls: StdMutex<Vec<RecordedCall>>,
 }
 

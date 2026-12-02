@@ -55,10 +55,14 @@ pub(super) enum HopError {
 }
 
 impl From<HopError> for GenericError {
-    fn from(error: HopError) -> Self {
-        match error {
+    fn from(failure: HopError) -> Self {
+        match failure {
             HopError::Argument(error) => error,
-            other => Self::from(plain_error(&other.to_string())),
+            HopError::Callback(callback) => Self::from(plain_error(&callback.to_string())),
+            HopError::Json { source: json } => Self::from(plain_error(&json.to_string())),
+            HopError::Redactor { source: redactor } => {
+                Self::from(plain_error(&redactor.to_string()))
+            }
         }
     }
 }
@@ -92,7 +96,7 @@ pub(super) fn hop_log(
         move || IdSource::next_call_id(ids.as_ref()),
         move || WrapperClock::monotonic(clock.as_ref()),
     )
-    .map_err(logging_error)?;
+    .map_err(|error| logging_error(&error))?;
     Ok(PassthroughLog {
         state,
         correlation,
@@ -198,7 +202,7 @@ fn logging_params(map: &RequestMap) -> Result<IndexMap<String, Json>, GenericErr
 }
 
 // B247's constructor rejects a litellm_session_id that is not a string, and the field name is the argument
-fn logging_error(error: LoggingStateError) -> GenericError {
+fn logging_error(error: &LoggingStateError) -> GenericError {
     match error {
         LoggingStateError::FieldType { field } => argument_error(field, "a string"),
     }

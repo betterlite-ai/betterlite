@@ -79,8 +79,8 @@ fn insert_field<T>(
     value: Option<T>,
     encode: fn(T) -> Json,
 ) {
-    if let Some(value) = value {
-        map.insert(String::from(key), encode(value));
+    if let Some(field) = value {
+        map.insert(String::from(key), encode(field));
     }
 }
 
@@ -136,14 +136,17 @@ fn insert_client(
     map: &mut RequestMap,
     client: Option<PassthroughClient>,
 ) -> Result<(), PassthroughCallError> {
-    let Some(client) = client else {
+    let Some(settings) = client else {
         return Ok(());
     };
     let fields = IndexMap::from([
-        (String::from(TIMEOUT_SECONDS), seconds_json(client.timeout)?),
+        (
+            String::from(TIMEOUT_SECONDS),
+            seconds_json(settings.timeout)?,
+        ),
         (
             String::from(CONNECT_TIMEOUT_SECONDS),
-            seconds_json(client.connect_timeout)?,
+            seconds_json(settings.connect_timeout)?,
         ),
     ]);
     map.insert(String::from(CLIENT), Json::Object(fields));
@@ -170,7 +173,7 @@ fn json_of(value: JsonValue) -> Json {
         JsonValue::Object(fields) => Json::Object(
             fields
                 .into_iter()
-                .map(|(name, value)| (name, json_of(value)))
+                .map(|(name, item)| (name, json_of(item)))
                 .collect(),
         ),
     }
