@@ -40,14 +40,20 @@ const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api
     organization base_url default_headers timeout max_retries encoding_format aembedding \
     extra_headers";
 
+// The chat route's stream values for get_optional_params: whether the call streams, and general_settings.always_include_stream_usage.
+#[derive(Clone, Copy)]
+pub(super) struct StreamUsage {
+    pub(super) stream: bool,
+    pub(super) always_include: Option<bool>,
+}
+
 // get_optional_params for the member: the stream usage policy, the supported list, the member's map, the provider names, the allowed overrides, then the nested drops.
 pub(super) fn chat_options(
     member: SelfHosted,
     operation: &ChatOperation,
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
-    always_include_stream_usage: Option<bool>,
-    stream: bool,
+    usage: StreamUsage,
 ) -> Result<Object, OperationError> {
     let mut fields = body::chat_request_fields(&operation.request)?;
     // the text route's streaming path names this key, so the policy never mistakes /v1/completions for the chat route
@@ -62,16 +68,16 @@ pub(super) fn chat_options(
     };
     apply_stream_usage(
         &mut fields.params,
-        stream,
+        usage.stream,
         route,
-        always_include_stream_usage,
+        usage.always_include,
     );
     let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
     let mapping =
         body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
     let mut standard: OpenAiObject = body::convert(mapping.standard)?;
     // the router's stream flag is a request kwarg, so the member's map sees it like any other name
-    if stream {
+    if usage.stream {
         standard.insert(
             String::from("stream"),
             body::convert(JsonValue::Bool(true))?,

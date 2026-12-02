@@ -61,13 +61,16 @@ pub(super) fn prepare(
         // LiteLLM wraps oobabooga's raw stream lines in CustomStreamWrapper, which B10234 builds
         return Err(unavailable(member));
     }
+    let usage = params::StreamUsage {
+        stream: prepare.stream,
+        always_include: prepare.runtime.always_include_stream_usage,
+    };
     let optional = params::chat_options(
         member,
         operation,
         prepare.deployment,
         prepare.catalog,
-        prepare.runtime.always_include_stream_usage,
-        prepare.stream,
+        usage,
     )?;
     let messages: Vec<Message> =
         logging::convert(&operation.request.messages).map_err(dispatch_error)?;
