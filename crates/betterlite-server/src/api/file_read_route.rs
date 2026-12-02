@@ -81,17 +81,10 @@ where
         parts: &parts,
         body,
     };
+    let provider_path = params.get("provider").map(String::as_str);
     match params.get("file_id") {
-        Some(file_id) => {
-            retrieve::run(
-                start,
-                file_id.clone(),
-                params.get("provider").map(String::as_str),
-                query,
-            )
-            .await
-        }
-        None => list::run(start, query).await,
+        Some(file_id) => retrieve::run(start, file_id.clone(), provider_path, query).await,
+        None => list::run(start, provider_path, query).await,
     }
 }
 

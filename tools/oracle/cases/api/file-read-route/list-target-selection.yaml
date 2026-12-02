@@ -154,6 +154,33 @@ steps:
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
       ignore: []
+  - name: path-provider-beats-query
+    request:
+      method: GET
+      path: /openai/v1/files?custom_llm_provider=zzz
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
   - name: header-provider-selected
     request:
       method: GET

@@ -505,6 +505,25 @@ async fn list_target_selection() {
         sdk.answers().last().and_then(|call| call.purpose.clone()),
         Some(String::new())
     );
+
+    let path_sdk = Arc::new(Sdk::replying(Some(listing_reply(listing.clone()))));
+    let path_state = Setup::new(Arc::clone(&path_sdk))
+        .with_catalog(catalog(&[(
+            "gpt-4o",
+            credentials("openai", "sk-team", "https://team.mock"),
+        )]))
+        .state();
+    let reply = call(
+        &path_state,
+        Some(&caller()),
+        "/openai/v1/files?custom_llm_provider=zzz",
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        path_sdk.answers()[0].kwargs.custom_llm_provider.0,
+        String::from("openai")
+    );
 }
 
 #[tokio::test]

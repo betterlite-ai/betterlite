@@ -22,6 +22,7 @@ use crate::pre_call::route_type::RouteType;
 
 pub(super) async fn run<Catalog, Grants>(
     start: Start<'_, Catalog, Grants>,
+    provider_path: Option<&str>,
     query: Query,
 ) -> Response
 where
@@ -29,7 +30,7 @@ where
     Grants: ModelGrant<Catalog> + Sync,
 {
     let mut flow = Flow::new(start, Operation::List, JsonMap::new());
-    match list(&mut flow, &query).await {
+    match list(&mut flow, provider_path, &query).await {
         Ok(response) => response,
         Err(failure) => flow::refuse(&flow, failure).await,
     }
@@ -37,6 +38,7 @@ where
 
 async fn list<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
+    provider_path: Option<&str>,
     query: &Query,
 ) -> Result<Response, Failure>
 where
@@ -90,7 +92,7 @@ where
                 return Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE)));
             }
             TargetSelection::Missing => {
-                let selected = flow.provider(None, query, None)?;
+                let selected = flow.provider(provider_path, query, None)?;
                 let provider = selected.unwrap_or_else(|| String::from("openai"));
                 let mut data = request::typed(&flow.data);
                 let team = TeamContext::new();
