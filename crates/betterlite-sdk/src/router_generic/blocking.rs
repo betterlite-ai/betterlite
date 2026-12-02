@@ -1,0 +1,118 @@
+use std::sync::Arc;
+
+use betterlite_models::decisions::Json;
+
+use super::support::{argument_error, generic_from_router, take_specific, text_argument};
+use super::{
+    BLOCKING_FUNCTION, CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT, MESSAGES, METADATA_KEY, MODEL,
+    RouterGeneric, RouterGenericParts,
+};
+use crate::call_setup::RequestMap;
+use crate::router_call_contract::error::GenericError;
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use crate::router_completion::CountKind;
+use crate::router_completion::types::Selection;
+
+impl RouterGeneric {
+    // _generic_api_call_with_fallbacks for call types with no async form: one pass, no retries and no compaction.
+    pub async fn generic_call_blocking(
+        &self,
+        call_type: &str,
+        executor: Arc<dyn GenericCallExecutor>,
+        mut request: RequestMap,
+    ) -> Result<GenericOutcome, GenericError> {
+        let group = text_argument(&request, MODEL)?;
+        let outcome = blocking_call(&self.parts, call_type, &executor, &group, &mut request).await;
+        match outcome {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                self.parts.completion.record_count(&group, CountKind::Fail);
+                Err(error)
+            }
+        }
+    }
+}
+
+// The single pass in LiteLLM's order: update, selection, deployment update, counter, endpoint text replace, model, checks, call.
+async fn blocking_call(
+    parts: &RouterGenericParts,
+    call_type: &str,
+    executor: &Arc<dyn GenericCallExecutor>,
+    group: &str,
+    request: &mut RequestMap,
+) -> Result<GenericOutcome, GenericError> {
+    parts
+        .fallbacks
+        .update(group, request, METADATA_KEY)
+        .map_err(generic_from_router)?;
+    let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
+    let specific = take_specific(request)?;
+    let selection = Selection(group, &messages, specific.as_deref(), request);
+    let deployment = parts
+        .completion
+        .parts
+        .routing
+        .select_sync(&selection)
+        .await
+        .map_err(generic_from_router)?;
+    parts
+        .deployments
+        .update(&deployment, request, BLOCKING_FUNCTION)
+        .map_err(generic_from_router)?;
+    let data = deployment.litellm_params.clone();
+    let model_name = text_argument(&data, MODEL)?;
+    parts.completion.record_count(&model_name, CountKind::Total);
+    replace_endpoint(group, &model_name, request)?;
+    request.insert(String::from(MODEL), Json::Text(model_name.clone()));
+    parts
+        .completion
+        .parts
+        .routing
+        .check_sync(&deployment, request)
+        .await
+        .map_err(generic_from_router)?;
+    let provider = parts.providers.provider(&data);
+    let mut args = data;
+    args.insert(
+        String::from(CUSTOM_LLM_PROVIDER),
+        provider.map_or(Json::Null, Json::Text),
+    );
+    args.insert(
+        String::from(CACHING),
+        Json::Bool(parts.completion.settings.cache_responses),
+    );
+    args.extend(request.clone());
+    let outcome = executor
+        .call(GenericRequest {
+            call_type: call_type.to_owned(),
+            args,
+        })
+        .await?;
+    parts
+        .completion
+        .record_count(&model_name, CountKind::Success);
+    Ok(outcome)
+}
+
+// The blocking path swaps the group name in endpoint with a plain text replace, not B401's segment-aware rewrite.
+fn replace_endpoint(
+    group: &str,
+    model_name: &str,
+    request: &mut RequestMap,
+) -> Result<(), GenericError> {
+    let endpoint = match request.get(ENDPOINT) {
+        None | Some(Json::Null) => return Ok(()),
+        Some(Json::Text(endpoint)) => endpoint.clone(),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            return Err(argument_error(ENDPOINT, "a string"));
+        }
+    };
+    if endpoint.is_empty() {
+        return Ok(());
+    }
+    request.insert(
+        String::from(ENDPOINT),
+        Json::Text(endpoint.replace(group, model_name)),
+    );
+    Ok(())
+}

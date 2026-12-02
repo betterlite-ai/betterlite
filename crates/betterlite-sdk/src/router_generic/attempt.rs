@@ -1,0 +1,236 @@
+use std::sync::Arc;
+
+use betterlite_core::api::messages_options::refusal::{
+    safeguard_refusal_error, safeguard_refusal_stop_details,
+};
+use betterlite_error::error::ErrorClass;
+use betterlite_models::decisions::Json;
+
+use super::session::resolved_session_model;
+use super::support::{
+    argument_error, generic_from_router, passthrough_flag, stamp_failure, take_specific,
+    text_argument,
+};
+use super::{
+    CACHING, CUSTOM_LLM_PROVIDER, ENDPOINT, GENERIC_FUNCTION, MESSAGES, MODEL,
+    ORIGINAL_GENERIC_FUNCTION, RouterGenericParts, SESSION,
+};
+use crate::call_setup::RequestMap;
+use crate::router_call_contract::error::GenericError;
+use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use crate::router_completion::CountKind;
+use crate::router_completion::types::{Deployment, DeploymentSlot, Selection};
+
+// One selected deployment's attempt: the group its failures count against, the deployment a stamp names, and the executor it runs.
+struct DeploymentCall<'call> {
+    parts: &'call RouterGenericParts,
+    call_type: &'call str,
+    executor: &'call Arc<dyn GenericCallExecutor>,
+    group: String,
+    deployment: Deployment,
+}
+
+// _ageneric_api_call_with_fallbacks_helper: the passthrough rule, the deployment pick and one provider call.
+pub(super) async fn generic_attempt(
+    parts: &RouterGenericParts,
+    call_type: &str,
+    executor: &Arc<dyn GenericCallExecutor>,
+    mut request: RequestMap,
+) -> Result<GenericOutcome, GenericError> {
+    let passthrough = passthrough_flag(&mut request)?;
+    let group = text_argument(&request, MODEL)?;
+    // the helper's signature binds original_generic_function, so it never joins the provider's arguments
+    request.shift_remove(ORIGINAL_GENERIC_FUNCTION);
+    let messages = request.get(MESSAGES).cloned().unwrap_or(Json::Null);
+    let specific = take_specific(&mut request)?;
+    let selection = Selection(&group, &messages, specific.as_deref(), &request);
+    let deployment = match parts.completion.parts.routing.select(&selection).await {
+        Ok(deployment) => deployment,
+        Err(error) => {
+            if !passthrough {
+                return Err(fail_selection(parts, &group, generic_from_router(error)));
+            }
+            return passthrough_call(parts, call_type, executor, &group, request).await;
+        }
+    };
+    let call = DeploymentCall {
+        parts,
+        call_type,
+        executor,
+        group,
+        deployment,
+    };
+    attempt_selected(&call, request).await
+}
+
+// passthrough_on_no_deployment: the call goes out once with the request as it came, so nothing counts unless the executor fails.
+async fn passthrough_call(
+    parts: &RouterGenericParts,
+    call_type: &str,
+    executor: &Arc<dyn GenericCallExecutor>,
+    group: &str,
+    request: RequestMap,
+) -> Result<GenericOutcome, GenericError> {
+    let answer = executor
+        .call(GenericRequest {
+            call_type: call_type.to_owned(),
+            args: request,
+        })
+        .await;
+    match answer {
+        Ok(outcome) => Ok(outcome),
+        Err(error) => Err(fail_selection(parts, group, error)),
+    }
+}
+
+// The helper after the pick: the arguments, the slot, the call, then the refusal check before the success count.
+async fn attempt_selected(
+    call: &DeploymentCall<'_>,
+    mut request: RequestMap,
+) -> Result<GenericOutcome, GenericError> {
+    let (model_name, outcome) = match run_with_deployment(call, &mut request).await {
+        Ok(pair) => pair,
+        Err(error) => return Err(fail_attempt(call, error, &request)),
+    };
+    if let Some(class) = refusal_error(call, &outcome, &request) {
+        return Err(fail_attempt(call, GenericError::from(class), &request));
+    }
+    call.parts
+        .completion
+        .record_count(&model_name, CountKind::Success);
+    Ok(outcome)
+}
+
+// The slot is held across the provider call and released before the refusal check, as LiteLLM's async with block ends first.
+async fn run_with_deployment(
+    call: &DeploymentCall<'_>,
+    request: &mut RequestMap,
+) -> Result<(String, GenericOutcome), GenericError> {
+    let (model_name, args) = build_arguments(call, request).await?;
+    let slot = call
+        .parts
+        .completion
+        .parts
+        .clients
+        .slot(&call.deployment, request);
+    let answer = call.executor.call(GenericRequest {
+        call_type: call.call_type.to_owned(),
+        args,
+    });
+    let outcome = answer.await;
+    release_slot(slot);
+    Ok((model_name, outcome?))
+}
+
+// {**data, "caching", **kwargs, "model", **session} plus the provider only when one is known, then compaction.
+async fn build_arguments(
+    call: &DeploymentCall<'_>,
+    request: &mut RequestMap,
+) -> Result<(String, RequestMap), GenericError> {
+    call.parts
+        .deployments
+        .update(&call.deployment, request, GENERIC_FUNCTION)
+        .map_err(generic_from_router)?;
+    let data = call.deployment.litellm_params.clone();
+    let model_name = text_argument(&data, MODEL)?;
+    call.parts
+        .completion
+        .record_count(&model_name, CountKind::Total);
+    rewrite_endpoint(call, &model_name, request)?;
+    let provider = call.parts.providers.provider(&data);
+    let mut args = data;
+    args.insert(
+        String::from(CACHING),
+        Json::Bool(call.parts.completion.settings.cache_responses),
+    );
+    args.extend(request.clone());
+    args.insert(String::from(MODEL), Json::Text(model_name.clone()));
+    args.extend(resolved_session_model(request.get(SESSION), &model_name));
+    if let Some(provider) = provider {
+        args.insert(String::from(CUSTOM_LLM_PROVIDER), Json::Text(provider));
+    }
+    let compacted = call
+        .parts
+        .completion
+        .parts
+        .compaction
+        .compact(&call.deployment, args, call.call_type)
+        .await
+        .map_err(generic_from_router)?;
+    Ok((model_name, compacted))
+}
+
+// _add_deployment_model_to_endpoint_for_llm_passthrough_route, through B401's segment-aware rewrite.
+fn rewrite_endpoint(
+    call: &DeploymentCall<'_>,
+    model_name: &str,
+    request: &mut RequestMap,
+) -> Result<(), GenericError> {
+    let endpoint = match request.get(ENDPOINT) {
+        None | Some(Json::Null) => return Ok(()),
+        Some(Json::Text(endpoint)) => endpoint.clone(),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            return Err(argument_error(ENDPOINT, "a string"));
+        }
+    };
+    if endpoint.is_empty() {
+        return Ok(());
+    }
+    let rewritten = call
+        .parts
+        .endpoints
+        .rewrite(&endpoint, &call.group, model_name, request);
+    request.insert(String::from(ENDPOINT), Json::Text(rewritten));
+    Ok(())
+}
+
+// _should_raise_anthropic_refusal_error: only a Json answer carries stop_details, and only the messages function can raise.
+fn refusal_error(
+    call: &DeploymentCall<'_>,
+    outcome: &GenericOutcome,
+    request: &RequestMap,
+) -> Option<ErrorClass> {
+    let GenericOutcome::Json(response) = outcome else {
+        return None;
+    };
+    if !call
+        .parts
+        .refusal
+        .raises(call.call_type, &call.group, response, request)
+    {
+        return None;
+    }
+    let details = safeguard_refusal_stop_details(response)?;
+    Some(safeguard_refusal_error(&call.group, details))
+}
+
+// The helper's except: the group's fail count moves and the picked deployment's id is stamped into the failure.
+fn fail_attempt(
+    call: &DeploymentCall<'_>,
+    error: GenericError,
+    request: &RequestMap,
+) -> GenericError {
+    call.parts
+        .completion
+        .record_count(&call.group, CountKind::Fail);
+    match error {
+        GenericError::Failed(mut failure) => {
+            let stamps = call.parts.completion.parts.stamps.as_ref();
+            stamp_failure(&mut failure, &call.deployment, request, stamps);
+            GenericError::Failed(failure)
+        }
+        GenericError::UnknownCallType(call_type) => GenericError::UnknownCallType(call_type),
+    }
+}
+
+// The outer except with no deployment picked: only the group's fail count moves.
+fn fail_selection(parts: &RouterGenericParts, group: &str, error: GenericError) -> GenericError {
+    parts.completion.record_count(group, CountKind::Fail);
+    error
+}
+
+fn release_slot(slot: Option<Box<dyn DeploymentSlot>>) {
+    if let Some(slot) = slot {
+        slot.release();
+    }
+}
