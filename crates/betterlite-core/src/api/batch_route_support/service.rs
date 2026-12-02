@@ -9,7 +9,7 @@ use crate::api::executed_batch_runner::ports::RunnerClock;
 
 use super::error::BatchRouteSupportError;
 use super::fallback::check_fallback_unservable;
-use super::input::{BatchRouteSupportInput, CreateProviderBatchCall, FallbackCall};
+use super::input::{BatchRouteSupportInput, FallbackCall};
 use super::lookup::{ManagedFileStorageLookup, resolve_managed_storage_url};
 use super::provider::{ProviderBatchCreate, create_provider_batch};
 use super::result::{BatchRouteSupportResult, ResolvedInputFileStorageUrl};
@@ -59,7 +59,10 @@ where
             BatchRouteSupportInput::ResolveInputFileStorageUrl { input_file_id } => {
                 self.storage_url_result(input_file_id).await
             }
-            BatchRouteSupportInput::CreateProviderBatch { call } => self.create_result(call).await,
+            BatchRouteSupportInput::CreateProviderBatch { call } => {
+                let created = create_provider_batch(self.provider, self.files, call).await?;
+                Ok(BatchRouteSupportResult::CreatedProviderBatch(created))
+            }
         }
     }
 
@@ -103,13 +106,5 @@ where
         Ok(BatchRouteSupportResult::ResolvedInputFileStorageUrl(
             ResolvedInputFileStorageUrl { url, diagnostics },
         ))
-    }
-
-    async fn create_result(
-        &self,
-        call: &CreateProviderBatchCall,
-    ) -> Result<BatchRouteSupportResult, BatchRouteSupportError<Provider::Error>> {
-        let created = create_provider_batch(self.provider, self.files, call).await?;
-        Ok(BatchRouteSupportResult::CreatedProviderBatch(created))
     }
 }
