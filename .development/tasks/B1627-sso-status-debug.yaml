@@ -29,8 +29,8 @@ description: >-
   all input bytes; this task adds only configuration replay seeds.
 scope:
   paths:
-    - crates/betterlite-server/src/sso_status_debug.rs
-    - crates/betterlite-server/src/sso_status_debug/**
+    - crates/betterlite-server-management/src/sso_status_debug.rs
+    - crates/betterlite-server-management/src/sso_status_debug/**
     - crates/betterlite-config/src/sso_status_debug.rs
     - crates/betterlite-config/src/sso_status_debug/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/sso-status-debug-*
@@ -60,7 +60,7 @@ checks:
   commands:
     - id: status-debug-tests
       why: SSO status endpoints or debug rendering violate authentication, projection or no-license behavior.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^sso_status_debug::/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^sso_status_debug::/)'
     - id: status-debug-config
       why: A status/debug setting is ignored or resolves with the wrong precedence/default.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sso_status_debug::tests::loads_status_debug_settings/)'

@@ -25,8 +25,8 @@ description: >-
   endpoint class.
 scope:
   paths:
-    - crates/betterlite-server/src/microsoft_login.rs
-    - crates/betterlite-server/src/microsoft_login/**
+    - crates/betterlite-server-management/src/microsoft_login.rs
+    - crates/betterlite-server-management/src/microsoft_login/**
     - crates/betterlite-auth/fuzz/corpus/oauth_provider_document/microsoft-*
     - crates/betterlite-auth/fuzz/corpus/jwt_claims/microsoft-roles-*
     - crates/betterlite-config/src/microsoft_login.rs
@@ -59,7 +59,7 @@ checks:
   commands:
     - id: microsoft-tests
       why: Microsoft profile conversion, callback sequencing or enrollment context is incorrect.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^microsoft_login::/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^microsoft_login::/)'
     - id: microsoft-config
       why: A Microsoft user attribute name is unsupported by the config loader.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^microsoft_login::tests::loads_microsoft_settings/)'

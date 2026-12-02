@@ -17,7 +17,9 @@ async fn fail_proxy_exception_is_returned_as_is() {
         error_type: "invalid_request_error".to_owned(),
         param: Some("model".to_owned()),
         code: "400".to_owned(),
+        openai_code: Some("400".to_owned()),
         headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
     };
     let failure = handler_failure(
         failure_context(None),
@@ -26,7 +28,66 @@ async fn fail_proxy_exception_is_returned_as_is() {
     let Err(returned) = failure_reply(&handler, &failure, &auth()) else {
         panic!("a ProxyException should be returned");
     };
-    assert_eq!(returned, exception);
+    assert_eq!(*returned, exception);
+}
+
+#[tokio::test]
+async fn fail_routing_message_no_deployments_other() {
+    let harness = Harness::new();
+    let handler = harness.handler(settings());
+    let failure = handler_failure(
+        failure_context(None),
+        FailureCause::Other("No deployments available for selected model".to_owned()),
+    );
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
+        panic!("an Other failure should be raised");
+    };
+    assert_eq!(error.code, "429");
+}
+
+#[tokio::test]
+async fn fail_routing_message_no_healthy_deployment_http() {
+    let harness = Harness::new();
+    let handler = harness.handler(settings());
+    let failure = handler_failure(
+        failure_context(None),
+        FailureCause::Http(HttpException {
+            status: 503,
+            detail: "No healthy deployment available".to_owned(),
+        }),
+    );
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
+        panic!("an Http failure should be raised");
+    };
+    assert_eq!(error.code, "429");
+}
+
+#[tokio::test]
+async fn fail_routing_message_tags_configuration() {
+    let harness = Harness::new();
+    let handler = harness.handler(settings());
+    let failure = handler_failure(
+        failure_context(None),
+        FailureCause::Other("Not allowed to access model due to tags configuration".to_owned()),
+    );
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
+        panic!("an Other failure should be raised");
+    };
+    assert_eq!(error.code, "401");
+}
+
+#[tokio::test]
+async fn fail_routing_message_unrelated_keeps_500() {
+    let harness = Harness::new();
+    let handler = harness.handler(settings());
+    let failure = handler_failure(
+        failure_context(None),
+        FailureCause::Other("the upstream refused".to_owned()),
+    );
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
+        panic!("an Other failure should be raised");
+    };
+    assert_eq!(error.code, "500");
 }
 
 #[tokio::test]

@@ -199,7 +199,9 @@ async fn guard_proxy_error_from_the_hook_is_returned_as_is() {
         error_type: "invalid_request_error".to_owned(),
         param: Some("model".to_owned()),
         code: "400".to_owned(),
+        openai_code: Some("400".to_owned()),
         headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
     };
     harness
         .hooks
@@ -213,7 +215,7 @@ async fn guard_proxy_error_from_the_hook_is_returned_as_is() {
     else {
         panic!("the hook's ProxyException should fail the request");
     };
-    assert_eq!(error, exception);
+    assert_eq!(*error, exception);
     assert_eq!(harness.hooks.failures().len(), 1);
 }
 

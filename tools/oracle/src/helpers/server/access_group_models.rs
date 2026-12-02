@@ -1,9 +1,11 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server::access_group_models::{
+use betterlite_server_management::access_group_models::{
     ModelSyncError, config_sourced_sibling, served_by_a_config_deployment,
 };
-use betterlite_server::model_visibility::testing::{FixtureError, Row as SnapshotRow, Snapshot};
+use betterlite_server_management::model_visibility::testing::{
+    FixtureError, Row as SnapshotRow, Snapshot,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

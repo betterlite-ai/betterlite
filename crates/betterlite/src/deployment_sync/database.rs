@@ -8,9 +8,9 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::resource_repository::credential::{CredentialError, CredentialsRepository};
 use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_server::db_row_decrypt::rows::read_model_rows as read_rows_from_db;
-use betterlite_server::ui_settings_state::projection::GeneralSettingsTarget;
-use betterlite_server::ui_settings_state::repository::DatabaseUiSettingsRepository;
+use betterlite_server_management::db_row_decrypt::rows::read_model_rows as read_rows_from_db;
+use betterlite_server_management::ui_settings_state::projection::GeneralSettingsTarget;
+use betterlite_server_management::ui_settings_state::repository::DatabaseUiSettingsRepository;
 
 use super::ports::{CredentialRows, ModelRows, NonLlmSync, UiSettingsSync};
 use crate::db_config_overlay::state::OverlayState;

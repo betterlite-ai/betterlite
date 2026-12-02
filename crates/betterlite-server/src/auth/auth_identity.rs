@@ -17,7 +17,8 @@ use crate::auth::auth_context_sources;
 use crate::auth::auth_end_users::EndUserStageInput;
 use crate::auth::auth_headers;
 use crate::auth::auth_key_budgets::{self, KeyBudgetStageInput};
-use crate::auth::auth_key_lookup::{self, KeyLookupStageInput};
+use crate::auth::auth_key_lookup::KeyLookupStageInput;
+use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::auth_model_budgets::{self, ModelBudgetStageInput};
 use crate::auth::auth_model_grants::{self, AgentModelGrantsStageInput};
 use crate::auth::auth_model_patterns::ModelPatternStageInput;
@@ -185,7 +186,7 @@ pub(crate) fn stage_input(
 ) -> Result<StageInput, StageFailure> {
     match backend {
         AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
-        MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
+        MasterKey => Ok(authenticated.map_or_else(|| StageInput::MasterKey(extract_key(request.headers())), |context| StageInput::Authenticated(Box::new(context.clone())))),
         AuthBackend::AuthHeaders => auth_headers::stage_input(request, authenticated),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
         AuthBackend::JwtVerification => Ok(jwt_verification::stage_input(request)),

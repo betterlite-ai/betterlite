@@ -2,14 +2,16 @@ mod fixture;
 mod reads;
 mod records;
 
-use betterlite_server::model_info_scope::annotate::visible_models;
-use betterlite_server::model_info_scope::compose::GroupLookups;
-use betterlite_server::model_info_scope::compose::{
+use betterlite_server_management::model_info_scope::annotate::visible_models;
+use betterlite_server_management::model_info_scope::compose::GroupLookups;
+use betterlite_server_management::model_info_scope::compose::{
     ScopeCaller, TeamSelection, get_all_team_models, non_admin_all_models, read_caller_rows,
     read_team_models, read_user_models,
 };
-use betterlite_server::model_info_scope::grants::{direct_access_models, grant_deployment_ids};
-use betterlite_server::model_visibility::testing::Snapshot;
+use betterlite_server_management::model_info_scope::grants::{
+    direct_access_models, grant_deployment_ids,
+};
+use betterlite_server_management::model_visibility::testing::Snapshot;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 

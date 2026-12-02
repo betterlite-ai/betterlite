@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::datadog::apm::{Span, Tracer};
@@ -11,7 +12,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
 
 use super::{Behavior, Call, TestKey};
-use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::ports::{
     CompressionArming, GuardrailMerge, PreCallHooks, RequestPreparer, RetrievalPipelines,
     RouterSettingsSource, RouterView, StreamOptionsCheck, TagBudgets, VectorStoreAccess,
@@ -254,10 +255,14 @@ impl LoggerResolver for TestLoggers {
 }
 
 pub(super) fn rate_limited() -> PreCallFailure {
-    PreCallFailure::RateLimited(ProxyFailure {
-        message: String::from("rate limited"),
-        error_type: String::from("rate_limit_error"),
-        param: None,
-        code: 429,
+    let limited = ProxyRateLimitError::new(ProxyRateLimitErrorInit {
+        detail: JsonValue::String(String::from("rate limited")),
+        headers: None,
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
     })
+    .expect("the fixture detail is a rate limit payload");
+    PreCallFailure::RateLimited(Box::new(limited))
 }

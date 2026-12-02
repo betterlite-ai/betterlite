@@ -1,0 +1,24 @@
+kind: helper
+name: executed_batch_runner-create
+call:
+  executed_batch_runner:
+    operation:
+      op: create
+      request:
+        endpoint: /v1/chat/completions
+        completion_window: 24h
+        input_file_id: file-input
+      input_file_id: file-input
+      model: gpt-4o
+      provider: openai
+      principal: {api_key: hashed-key, user_id: user-1}
+    script:
+      content: |
+        {"custom_id":"row-1","method":"POST","url":"/v1/chat/completions","body":{"messages":[]}}
+      wall: [1000.0]
+      cas: [true, true, true]
+      answers:
+        - {id: chatcmpl-1, object: chat.completion, choices: []}
+      uploads: [file-output]
+env: {}
+compare: {ignore: []}

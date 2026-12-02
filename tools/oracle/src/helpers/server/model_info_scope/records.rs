@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::io;
 
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server::model_info_scope::error::ScopeError;
-use betterlite_server::model_visibility::testing::FixtureError;
+use betterlite_server_management::model_info_scope::error::ScopeError;
+use betterlite_server_management::model_visibility::testing::FixtureError;
 use serde::Deserialize;
 
 #[derive(Debug, thiserror::Error)]

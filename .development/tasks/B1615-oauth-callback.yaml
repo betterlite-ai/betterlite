@@ -24,8 +24,8 @@ description: >-
   B10119's input pieces are not reimplemented.
 scope:
   paths:
-    - crates/betterlite-server/src/oauth_callback.rs
-    - crates/betterlite-server/src/oauth_callback/**
+    - crates/betterlite-server-management/src/oauth_callback.rs
+    - crates/betterlite-server-management/src/oauth_callback/**
     - tools/oracle/fixtures/multipart-oracle/oauth-callback/**
     - tools/oracle/helpers/b1615.py
     - tools/oracle/helpers/b1615/**
@@ -47,7 +47,7 @@ checks:
   commands:
     - id: callback-tests
       why: Callback dispatch changes authority before all identity checks finish.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^oauth_callback::/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^oauth_callback::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

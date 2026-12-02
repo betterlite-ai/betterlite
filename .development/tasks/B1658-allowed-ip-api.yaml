@@ -41,11 +41,11 @@ description: >-
   cases within 550 changed lines.
 scope:
   paths:
-    - crates/betterlite-server/src/allowed_ip_routes.rs
-    - crates/betterlite-server/src/allowed_ip_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/allowed_ip_request.rs
-    - crates/betterlite-server/fuzz/corpus/allowed_ip_request/**
+    - crates/betterlite-server-management/src/allowed_ip_routes.rs
+    - crates/betterlite-server-management/src/allowed_ip_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/allowed_ip_request.rs
+    - crates/betterlite-server-management/fuzz/corpus/allowed_ip_request/**
     - tools/oracle/cases/management/allowed-ips/**
     - tools/oracle/fuzz/corpus/http_case/allowed-ips-*
     - tools/oracle/helpers/b1658.py
@@ -72,10 +72,10 @@ checks:
   commands:
     - id: allowed-ip-tests
       why: Allowed-IP updates apply the wrong guard order or unexpectedly restore failed mutations.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^allowed_ip_routes::/) - test(replays_the_allowed_ip_request_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^allowed_ip_routes::/) - test(replays_the_allowed_ip_request_corpus)'
     - id: allowed-ip-corpus
       why: Allowed-IP request decoding has no new malformed-body replay examples.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/allowed_ip_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_allowed_ip_request_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/allowed_ip_request)" && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_allowed_ip_request_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/allowed-ips/get-absent-and-configured.yaml
   - tools/oracle/cases/management/allowed-ips/arbitrary-string-roundtrip.yaml

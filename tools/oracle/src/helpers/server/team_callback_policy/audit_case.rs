@@ -4,15 +4,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_config::sections::audit_events::Settings;
 use betterlite_models::decisions::Json;
-use betterlite_server::team_callback_policy::audit::{
-    TeamAuditWriter, TeamCallbackAudit, TeamCallbackChange,
-};
-use betterlite_server::team_callback_policy::error::TeamCallbackError;
 use betterlite_server_base::audit_events::callbacks::{AuditCallbackFuture, AuditTaskSpawner};
 use betterlite_server_base::audit_events::identity::CallerIdentity;
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
 use betterlite_server_base::audit_events::sink::{AuditClock, AuditRepositoryError};
+use betterlite_server_management::team_callback_policy::audit::{
+    TeamAuditWriter, TeamCallbackAudit, TeamCallbackChange,
+};
+use betterlite_server_management::team_callback_policy::error::TeamCallbackError;
 use chrono::{DateTime, FixedOffset};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};

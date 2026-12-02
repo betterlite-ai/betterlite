@@ -6,7 +6,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::resource_repository::credential::CredentialError;
 use betterlite_db::resource_rows::ResourceRowsError;
 use betterlite_db::resource_rows::credential::CredentialItem as StoredCredential;
-use betterlite_server::db_row_decrypt::credentials::decrypt_credential;
+use betterlite_server_management::db_row_decrypt::credentials::decrypt_credential;
 
 use super::DeploymentSync;
 use super::error::DeploymentSyncError;

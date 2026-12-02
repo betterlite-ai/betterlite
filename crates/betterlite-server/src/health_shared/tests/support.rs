@@ -35,7 +35,6 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::health::router::error::RouterHealthError;
 use crate::health_cycle::endpoints::HealthCheckResult;
 use crate::health_cycle::error::HealthCycleError;
 use crate::health_cycle::ports::ProbeFailure;
@@ -52,6 +51,7 @@ use crate::health_shared::status_view::{
     RedisStatus, SharedHealthStatus, SharedHealthStatusError, SharedHealthStatusSource,
 };
 use crate::model_deprecation::clock::UtcClock;
+use betterlite_server_management::health::router::error::RouterHealthError;
 
 use super::fixtures::{FakeDeployments, FakeLock};
 

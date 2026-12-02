@@ -1,7 +1,7 @@
 id: B8272
 title: Serve model insights and task insights routes
 description: >-
-  Register `GET /model-insights` and `GET /model-insights/tasks` (no aliases) in betterlite-server and read their numbers from the `LiteLLM_DailyModelUsage` table. These two routes are the admin UI's Model Insights page backend. Files: `crates/betterlite-server/src/model_insights_routes.rs` and its folder for the routes and the shaping, and `crates/betterlite-db/src/model_usage_reads.rs` for the three grouped reads. B1734 owns the write side (`model_usage_rollup`) and the `ModelInsightTask` record plus `load_model_insight_tasks` with the twenty-entry task catalog; call those, do not rebuild them. The response records are this task's: `ModelInsightMetric`, `ModelInsightDailyMetric`, `ModelInsightDailyTotal`, `ModelInsightTaskSummary`, `ModelInsightsResponse` and `ModelInsightTasksResponse` (litellm/types/model_insights.py), with the field order LiteLLM prints. `pub fn routes()` is built like the sibling route modules, and this task merges it into B8676's mount_models (see Mount).
+  Register `GET /model-insights` and `GET /model-insights/tasks` (no aliases) in betterlite-server and read their numbers from the `LiteLLM_DailyModelUsage` table. These two routes are the admin UI's Model Insights page backend. Files: `crates/betterlite-server-management/src/model_insights_routes.rs` and its folder for the routes and the shaping, and `crates/betterlite-db/src/model_usage_reads.rs` for the three grouped reads. B1734 owns the write side (`model_usage_rollup`) and the `ModelInsightTask` record plus `load_model_insight_tasks` with the twenty-entry task catalog; call those, do not rebuild them. The response records are this task's: `ModelInsightMetric`, `ModelInsightDailyMetric`, `ModelInsightDailyTotal`, `ModelInsightTaskSummary`, `ModelInsightsResponse` and `ModelInsightTasksResponse` (litellm/types/model_insights.py), with the field order LiteLLM prints. `pub fn routes()` is built like the sibling route modules, and this task merges it into B8676's mount_models (see Mount).
 
   Constants (litellm/constants.py L1796-L1799): top models 10, max range 365 days, default task `uncategorized`.
 
@@ -18,8 +18,8 @@ description: >-
   Mount. B8676 builds `mount_models` in crates/betterlite-server/src/app/admin/models.rs without these routes and lands first. Add one line there that merges `model_insights_routes::routes` over `shared.db`, inside the auth layers since LiteLLM puts user_api_key_auth on both paths (model_insights_endpoints.py L180-L190), and write the HTTP oracle cases through the booted proxy in tools/oracle/cases/model-insights/: auth-required, no-database, tasks-no-database and invalid-metric.
 scope:
   paths:
-    - crates/betterlite-server/src/model_insights_routes.rs
-    - crates/betterlite-server/src/model_insights_routes/**
+    - crates/betterlite-server-management/src/model_insights_routes.rs
+    - crates/betterlite-server-management/src/model_insights_routes/**
     - crates/betterlite-db/src/model_usage_reads.rs
     - crates/betterlite-db/src/model_usage_reads/**
     - tools/oracle/helpers/b8272.py
@@ -64,22 +64,22 @@ checks:
   commands:
     - id: route-tests
       why: a route path, method, role check or response shape is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_insights_routes::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_insights_routes::tests::route_/)'
     - id: window-tests
       why: the date window, the database gate or the metric parameter is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_insights_routes::tests::window_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_insights_routes::tests::window_/)'
     - id: insights-tests
       why: top model ranking, the daily rows or the daily totals are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_insights_routes::tests::insights_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_insights_routes::tests::insights_/)'
     - id: tasks-tests
       why: task grouping, share, leader or the uncategorized rule is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_insights_routes::tests::tasks_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_insights_routes::tests::tasks_/)'
     - id: reads-tests
       why: the grouped database reads are missing or wrong
       run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^model_usage_reads::/)'
     - id: new-cases
       why: the handlers are not tested with tower's oneshot over the module's own Router and fake ports
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_insights_routes::tests::oneshot_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_insights_routes::tests::oneshot_/)'
 oracle_cases:
 - tools/oracle/cases/model-insights/auth-required.yaml
 - tools/oracle/cases/model-insights/no-database.yaml

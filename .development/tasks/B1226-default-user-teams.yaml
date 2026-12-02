@@ -73,9 +73,9 @@ description: >-
   exclusions apply; production SQL counts. Do not duplicate dependency implementations.
 scope:
   paths:
-    - crates/betterlite-server/src/default_user_teams.rs
-    - crates/betterlite-server/src/default_user_teams/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/default_user_teams.rs
+    - crates/betterlite-server-management/src/default_user_teams/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/default_user_teams.rs
     - tools/oracle/src/helpers/server/default_user_teams/**
     - tools/oracle/helpers/default_user_teams.py
@@ -120,7 +120,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^default_user_teams::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^default_user_teams::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.

@@ -33,8 +33,8 @@ description: >-
   B1100 registers routes/organization_activity.rs as a stub, so fill only crates/betterlite-server/src/routes/organization_activity.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/organization_activity.rs
-    - crates/betterlite-server/src/organization_activity/**
+    - crates/betterlite-server-management/src/organization_activity.rs
+    - crates/betterlite-server-management/src/organization_activity/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/organization_activity.rs
     - crates/betterlite-server/src/routes/organization_activity/**
@@ -61,7 +61,7 @@ checks:
   commands:
     - id: behavior-tests
       why: Scope or observable route behavior differs from the pinned implementation.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^organization_activity::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^organization_activity::tests::/) - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/organization-activity/admin-view-all.yaml
   - tools/oracle/cases/management/organization-activity/org-admin-explicit-and-default.yaml

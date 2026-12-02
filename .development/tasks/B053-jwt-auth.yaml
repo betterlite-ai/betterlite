@@ -81,8 +81,8 @@ description: >-
   B1100 registers state/jwt_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/jwt_auth.rs and leave state.rs as it is.
 scope:
   paths:
-    - crates/betterlite-server/src/jwt_auth.rs
-    - crates/betterlite-server/src/jwt_auth/**
+    - crates/betterlite-server-management/src/jwt_auth.rs
+    - crates/betterlite-server-management/src/jwt_auth/**
     - crates/betterlite-server/Cargo.toml
     - tools/oracle/src/helpers/server/jwt_auth.rs
     - tools/oracle/src/helpers/server/jwt_auth/**
@@ -149,7 +149,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^jwt_auth::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^jwt_auth::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.

@@ -63,8 +63,8 @@ description: >-
   B1100 registers routes/model_group_budget.rs as a stub, so fill only crates/betterlite-server/src/routes/model_group_budget.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/model_group_budget.rs
-    - crates/betterlite-server/src/model_group_budget/**
+    - crates/betterlite-server-management/src/model_group_budget.rs
+    - crates/betterlite-server-management/src/model_group_budget/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/model_group_budget.rs
     - crates/betterlite-server/src/routes/model_group_budget/**
@@ -95,7 +95,7 @@ checks:
   commands:
     - id: behavior-tests
       why: Shared-budget route tests are missing or change linking/deletion effects.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E
         'test(/^model_group_budget::tests::/) - test(/replays_the_/)'
 oracle_cases:
   - tools/oracle/cases/management/model-group-budget/database-first.yaml

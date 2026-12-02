@@ -11,13 +11,15 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_core::api::fine_tuning_create::CreateFineTuningJobCall;
 use betterlite_core::api::fine_tuning_read::{FineTuningListCall, FineTuningRetrieveCall};
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::proxy_exception::{
+    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
+};
+use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_openai::fine_tuning::job::FineTuneJob;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::fine_tuning_provider_config::FineTuningProviderConfig;
 use crate::api::proxy_endpoint_support::{CaughtException, FailureFacts, HttpFailure};
-use crate::pre_call::failure::ProxyFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call_step::PreCall;
 use crate::state::proxy_diagnostics;
@@ -230,12 +232,17 @@ fn validation_error(error: &serde_json::Error) -> TuningError {
     }
 }
 
-pub(super) fn proxy_exception(failure: ProxyFailure) -> ProxyException {
+pub(super) fn proxy_exception(mut exception: ProxyException) -> ProxyException {
+    exception.param = exception.param.filter(|param| param != STRINGIFIED_NONE);
+    exception
+}
+
+pub(super) fn rate_limited_exception(limited: &ProxyRateLimitError) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
-        message: failure.message,
-        error_type: failure.error_type,
-        param: failure.param.filter(|param| param != STRINGIFIED_NONE),
-        code: ExceptionCode::Status(i64::from(failure.code)),
+        message: limited.message.clone(),
+        error_type: String::from(openai_error_type_for(429_u16)),
+        param: None,
+        code: ExceptionCode::Status(429),
         headers: BTreeMap::new(),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),

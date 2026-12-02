@@ -8,7 +8,7 @@ use betterlite_server::alerting::model_alerts::model_added::{
 use betterlite_server::alerting::model_alerts::model_deprecation::{
     deprecation_alert_level, deprecation_alert_metadata,
 };
-use betterlite_server::model_deprecation::types::{
+use betterlite_server_management::model_deprecation::types::{
     DEFAULT_DEPRECATION_WARN_DAYS, DeprecationStatus, ModelDeprecationInfo,
     ModelDeprecationResponse,
 };
