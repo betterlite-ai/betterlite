@@ -1,0 +1,28 @@
+kind: helper
+name: partial-row-failure
+call:
+  executed_batch_runner:
+    operation:
+      op: create
+      request:
+        endpoint: /v1/chat/completions
+        completion_window: 24h
+        input_file_id: file-input
+      input_file_id: file-input
+      model: gpt-4o
+      provider: openai
+      principal: {api_key: hashed-key, user_id: user-1}
+      request_tags: [batch-partial]
+    script:
+      content: |
+        {"custom_id":"row-1","method":"POST","url":"/v1/chat/completions","body":{"messages":[]}}
+        {"custom_id":"row-2","method":"POST","url":"/v1/chat/completions","body":{"messages":[{"role":"user","content":"hi"}]}}
+      wall: [1000.0]
+      unified_batch_id: litellm_batch_unified
+      cas: [true, true, true]
+      answers:
+        - {id: chatcmpl-1, object: chat.completion, choices: []}
+        - null
+      uploads: [file-output, file-error]
+env: {}
+compare: {ignore: []}
