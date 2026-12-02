@@ -7,11 +7,11 @@ use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
 
 use crate::first_byte_sse::ProducedResponse;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_lifecycle::handler::{PassThroughHandler, PassThroughReply};
 use crate::pass_through_lifecycle::request_prep::types::{IncomingRequest, PassThroughArgs};
 use crate::pre_call::rewrites::CliOverrides;
@@ -78,13 +78,13 @@ pub struct CustomHeaderCall<'headers> {
 // the proxy globals and logging object chat_completion_pass_through_endpoint calls
 #[async_trait]
 pub trait CompletionRuntime: Send + Sync {
-    async fn add_litellm_data(&self, call: EnrichCall<'_>) -> Result<JsonMap, ProxyException>;
+    async fn add_litellm_data(&self, call: EnrichCall<'_>) -> Result<JsonMap, Box<ProxyException>>;
     async fn pre_call_hook(
         &self,
         key: &UserAPIKeyAuth,
         data: JsonMap,
         call_type: &str,
-    ) -> Result<JsonMap, ProxyException>;
+    ) -> Result<JsonMap, Box<ProxyException>>;
     async fn post_call_failure_hook(
         &self,
         key: &UserAPIKeyAuth,
@@ -97,8 +97,8 @@ pub trait CompletionRuntime: Send + Sync {
     async fn adapter_completion(
         &self,
         call: AdapterCall<'_>,
-    ) -> Result<AdapterAnswer, ProxyException>;
-    fn custom_headers(&self, call: CustomHeaderCall<'_>) -> Result<HeaderMap, ProxyException>;
+    ) -> Result<AdapterAnswer, Box<ProxyException>>;
+    fn custom_headers(&self, call: CustomHeaderCall<'_>) -> Result<HeaderMap, Box<ProxyException>>;
 }
 
 // a CustomLogger resolved by get_instance_fn or passed as the target itself
@@ -119,9 +119,9 @@ pub trait Adapters: Send + Sync {
 pub trait SseOpener: Send + Sync {
     async fn open(
         &self,
-        produced: BoxFuture<'static, Result<ProducedResponse, ProxyException>>,
+        produced: BoxFuture<'static, Result<ProducedResponse, Box<ProxyException>>>,
         ping_interval_seconds: Option<PingSetting>,
-    ) -> Result<Response, ProxyException>;
+    ) -> Result<Response, Box<ProxyException>>;
 }
 
 // the proxy globals chat_completion_pass_through_endpoint reads, held instead of in module state
@@ -143,7 +143,7 @@ pub trait PassThroughRelay: Send + Sync {
         args: &PassThroughArgs,
         req: &IncomingRequest,
         auth: &UserAPIKeyAuth,
-    ) -> Result<PassThroughReply, ProxyException>;
+    ) -> Result<PassThroughReply, Box<ProxyException>>;
 }
 
 #[async_trait]
@@ -153,7 +153,7 @@ impl PassThroughRelay for PassThroughHandler {
         args: &PassThroughArgs,
         req: &IncomingRequest,
         auth: &UserAPIKeyAuth,
-    ) -> Result<PassThroughReply, ProxyException> {
+    ) -> Result<PassThroughReply, Box<ProxyException>> {
         self.handle(args, req, auth).await
     }
 }

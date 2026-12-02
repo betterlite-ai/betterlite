@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
-use crate::guardrails::callback_caps::errors::{ProxyException, ProxyHookError};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 
 const INTERNAL_SERVER_ERROR: &str = "internal_server_error";
-const SERVER_ERROR_CODE: &str = "500";
 const MALFORMED_RETURN: &str = "async_filter_listed_models must return a sequence of model names";
 
 // LiteLLM's ProxyLogging.hidden_by_listing_callbacks
@@ -40,11 +40,13 @@ pub async fn hidden_by_listing_callbacks(
 
 // _raise_malformed_listing_filter_return; a typed filter can only fail by erroring
 fn malformed_filter_return(class_name: &str) -> ProxyHookError {
-    ProxyHookError::Proxy(Box::new(ProxyException {
+    ProxyHookError::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
         message: format!("{class_name}.{MALFORMED_RETURN}"),
         error_type: INTERNAL_SERVER_ERROR.to_owned(),
         param: None,
-        code: SERVER_ERROR_CODE.to_owned(),
+        code: ExceptionCode::Status(500),
         headers: BTreeMap::new(),
-    }))
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })))
 }

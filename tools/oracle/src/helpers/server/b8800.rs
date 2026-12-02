@@ -82,15 +82,21 @@ fn value_error(message: String) -> Box<HelperError> {
 
 fn failure(error: PreCallFailure) -> Box<HelperError> {
     let (class, status, message) = match error {
-        PreCallFailure::Proxy(proxy) => ("ProxyException", proxy.code, proxy.message),
+        PreCallFailure::Proxy(proxy) => (
+            "ProxyException",
+            proxy.code.parse::<u16>().ok(),
+            proxy.message,
+        ),
         PreCallFailure::RateLimited(limited) => {
-            ("ProxyRateLimitError", limited.code, limited.message)
+            ("ProxyRateLimitError", Some(429_u16), limited.message)
         }
-        PreCallFailure::Http { status, detail } => ("HTTPException", status, detail.to_string()),
+        PreCallFailure::Http { status, detail } => {
+            ("HTTPException", Some(status), detail.to_string())
+        }
     };
     Box::new(HelperError {
         class: class.to_owned(),
-        status: Some(status),
+        status,
         error_type: None,
         param: None,
         code: None,

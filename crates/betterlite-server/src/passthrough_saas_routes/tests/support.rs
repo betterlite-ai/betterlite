@@ -16,6 +16,7 @@ use betterlite_config::sections::passthrough_request_policies::Settings as PassT
 use betterlite_config::sections::tinyfish_route::Settings as TinyfishRouteSettings;
 use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::generic_timeout::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
@@ -24,7 +25,6 @@ use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::passthrough_saas_routes::deps::{ProviderCredentials, SaasRouteDeps};
@@ -181,7 +181,7 @@ impl PassThroughRoutes for RecordingRoutes {
         &self,
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
-    ) -> Result<Response, ProxyException> {
+    ) -> Result<Response, Box<ProxyException>> {
         self.calls.lock().unwrap().push(Recorded {
             endpoint: params.endpoint,
             target: params.target,
@@ -196,7 +196,7 @@ impl PassThroughRoutes for RecordingRoutes {
         });
         let failure = self.failure.lock().unwrap().clone();
         if let Some(exception) = failure {
-            return Err(exception);
+            return Err(Box::new(exception));
         }
         Ok(Response::builder()
             .status(StatusCode::ACCEPTED)

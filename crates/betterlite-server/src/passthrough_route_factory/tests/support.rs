@@ -11,6 +11,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::passthrough_policies::query_merge::{QueryParameters, QueryValue};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
@@ -25,7 +26,6 @@ use super::super::{
     EndpointCall, EndpointDeps, EndpointKind, FactoryParts, PassThroughEndpoint,
     PassThroughRouteParams, create_endpoint,
 };
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_lifecycle::handler::{PassThroughReply, ReplyBody};
 use crate::pass_through_lifecycle::request_prep::types::{IncomingRequest, PassThroughArgs};
 use crate::pass_through_logging::byte_relay::RelayError;
@@ -180,7 +180,9 @@ pub(crate) fn proxy_error(code: &str, error_type: &str, message: &str) -> ProxyE
         error_type: error_type.to_owned(),
         param: None,
         code: code.to_owned(),
+        openai_code: Some(code.to_owned()),
         headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
     }
 }
 
@@ -259,7 +261,7 @@ pub(crate) async fn call(
     request: &mut Request,
     auth: &UserAPIKeyAuth,
     subpath: Option<&str>,
-) -> Result<Response, ProxyException> {
+) -> Result<Response, Box<ProxyException>> {
     endpoint
         .call(EndpointCall {
             request,
@@ -273,7 +275,7 @@ pub(crate) async fn call(
 pub(crate) async fn call_default(
     endpoint: &PassThroughEndpoint,
     request: &mut Request,
-) -> Result<Response, ProxyException> {
+) -> Result<Response, Box<ProxyException>> {
     call(endpoint, request, &default_auth(), None).await
 }
 

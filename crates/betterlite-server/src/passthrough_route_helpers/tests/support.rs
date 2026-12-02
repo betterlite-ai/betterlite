@@ -15,6 +15,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::JsonObject as RequestBody;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Headers;
@@ -29,7 +30,6 @@ use super::super::router_relay::{
     RouterPassthrough, RouterPassthroughCall, RouterPassthroughError, RouterPassthroughReply,
 };
 use super::super::routes::PassThroughRoutes;
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_lifecycle::handler::ports::{SseByteStream, SseKeepalive};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
@@ -217,7 +217,7 @@ impl PassThroughRoutes for RecordingRoutes {
         &self,
         params: PassThroughRouteParams,
         call: EndpointCall<'_>,
-    ) -> Result<Response, ProxyException> {
+    ) -> Result<Response, Box<ProxyException>> {
         let method = call.request.method().as_str().to_owned();
         let auth_user = serde_json::to_value(call.auth)
             .unwrap()

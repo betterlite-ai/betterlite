@@ -15,6 +15,7 @@ use betterlite_core::api::file_batch_guardrails::record_json::{RecordJson, Recor
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_core::api::messages_stream_logging::slots::{HookFailure, PostCallFailureHook as _};
 use betterlite_core::routes::CallType;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::prompt_contracts::PromptManagementClient;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -30,7 +31,7 @@ use crate::api::proxy_endpoint_support::{
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{
-    HttpException, ModifiedResponseError, ProxyException, ProxyHookError, SensitiveRouteError,
+    HttpException, ModifiedResponseError, ProxyHookError, SensitiveRouteError,
 };
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
@@ -388,7 +389,9 @@ fn batch_failure(kind: BatchFailure) -> ProxyHookError {
             error_type: "APIError".to_owned(),
             param: None,
             code: "500".to_owned(),
+            openai_code: Some("500".to_owned()),
             headers: BTreeMap::new(),
+            provider_specific_fields: BTreeMap::new(),
         })),
         BatchFailure::RejectedRequest => ProxyHookError::RejectedRequest {
             message: "rejected".to_owned(),

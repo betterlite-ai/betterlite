@@ -8,6 +8,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_form::values::FormParts;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
 use betterlite_http::passthrough::construct_url_with_subpath;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -22,7 +23,6 @@ use super::state::take_passthrough_state;
 use super::{EndpointCall, PassThroughRouteParams, read_request_body};
 use crate::api::request_form::decode_request_form;
 use crate::first_byte_sse::{ProducedResponse, StreamedResponse};
-use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::pass_through_lifecycle::handler::{PassThroughReply, ReplyBody};
 use crate::pass_through_lifecycle::request_prep::types::{
     IncomingBody, IncomingRequest, PassThroughArgs,
@@ -49,7 +49,7 @@ struct RelayInput {
 pub(super) async fn call_url(
     branch: &UrlBranch,
     call: EndpointCall<'_>,
-) -> Result<Response, ProxyException> {
+) -> Result<Response, Box<ProxyException>> {
     let RelayInput {
         args,
         incoming,
@@ -62,7 +62,7 @@ pub(super) async fn call_url(
         None
     };
     let relay = Arc::clone(&branch.relay);
-    let produced: BoxFuture<'static, Result<ProducedResponse, ProxyException>> =
+    let produced: BoxFuture<'static, Result<ProducedResponse, Box<ProxyException>>> =
         Box::pin(async move {
             relay
                 .relay(&args, &incoming, &key)
@@ -72,7 +72,10 @@ pub(super) async fn call_url(
     branch.sse.open(produced, ping).await
 }
 
-async fn prepare(branch: &UrlBranch, call: EndpointCall<'_>) -> Result<RelayInput, ProxyException> {
+async fn prepare(
+    branch: &UrlBranch,
+    call: EndpointCall<'_>,
+) -> Result<RelayInput, Box<ProxyException>> {
     let request = call.request;
     let key = call.auth;
     let subpath = call.subpath.unwrap_or_default();

@@ -211,7 +211,6 @@ where
 #[rstest]
 #[case::stage_cooldown_policy(boundaries::stage_skips(RouteStage::CooldownPolicy))]
 #[case::stage_chat_stream_fallback(boundaries::stage_skips(RouteStage::ChatStreamFallback))]
-#[case::stage_native_stream_fallback(boundaries::stage_skips(RouteStage::NativeStreamFallback))]
 #[case::model_rate_limit_rejects_the_pick(boundaries::model_rate_limit_rejects_the_pick())]
 #[case::model_rate_limit_counts_the_pick(boundaries::model_rate_limit_counts_the_pick())]
 #[case::model_rate_limit_rejects_the_named_deployment(

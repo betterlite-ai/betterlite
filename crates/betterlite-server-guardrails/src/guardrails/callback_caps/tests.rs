@@ -7,12 +7,13 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
 use super::caps::{CallbackCache, CallbackCapabilities, IteratorKind, combined_callback_list};
 use super::errors::{
-    GuardrailGateError, ModifiedResponseError, ProxyException, ProxyHookError, SensitiveRouteError,
+    GuardrailGateError, ModifiedResponseError, ProxyHookError, SensitiveRouteError,
     changes_request_flow, is_client_error,
 };
 use super::traits::{
@@ -186,7 +187,9 @@ fn proxy_error(code: &str) -> ProxyHookError {
         error_type: "proxy_error".to_owned(),
         param: None,
         code: code.to_owned(),
+        openai_code: None,
         headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
     }))
 }
 
