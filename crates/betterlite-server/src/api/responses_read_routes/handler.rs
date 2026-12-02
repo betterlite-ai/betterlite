@@ -58,7 +58,14 @@ async fn dispatch(
     if operation != ProviderOperation::InputItems && is_polling_id(&response_id) {
         return polling(&state, &context, &response_id, operation).await;
     }
-    provider::provider_flow(&state, context, response_id, request, operation).await
+    Box::pin(provider::provider_flow(
+        &state,
+        context,
+        response_id,
+        request,
+        operation,
+    ))
+    .await
 }
 
 // input_items never selects polling; only the id route carries GET and DELETE at the same pattern
@@ -85,61 +92,62 @@ async fn polling(
     response_id: &str,
     operation: ProviderOperation,
 ) -> Response {
+    let route = match operation {
+        ProviderOperation::Get => PollingRoute::Get,
+        ProviderOperation::Delete => PollingRoute::Delete,
+        ProviderOperation::Cancel => PollingRoute::Cancel,
+        ProviderOperation::InputItems => {
+            return internal("input_items must never take the polling branch");
+        }
+    };
+    let caller = poll_caller(context);
+    let result = run_polling_route(
+        state.polling.as_ref(),
+        response_id,
+        PollAccess::Caller(&caller),
+        route,
+    )
+    .await;
+    polling_result(operation, response_id, result)
+}
+
+fn poll_caller(context: &AuthContext) -> PollCaller {
     let principal = &context.principal;
     let fingerprint = principal
         .credential_ref
         .key_id
         .as_deref()
         .or(principal.credential_ref.token_id.as_deref());
-    let caller = PollCaller::from_principal(principal, fingerprint);
-    let access = PollAccess::Caller(&caller);
-    match operation {
-        ProviderOperation::Get => {
-            match run_polling_route(
-                state.polling.as_ref(),
-                response_id,
-                access,
-                PollingRoute::Get,
-            )
-            .await
-            {
-                Ok(PollingRouteResult::State(record)) => Json(record).into_response(),
-                Err(error) => polling_failure(error),
-                Ok(_) => internal(String::from("GET polling returned a mutation result")),
-            }
+    PollCaller::from_principal(principal, fingerprint)
+}
+
+fn polling_result(
+    operation: ProviderOperation,
+    response_id: &str,
+    result: Result<PollingRouteResult, PollingRouteError>,
+) -> Response {
+    match result {
+        (ProviderOperation::Get, Ok(PollingRouteResult::State(record)))
+        | (ProviderOperation::Cancel, Ok(PollingRouteResult::Cancelled(Some(record)))) => {
+            Json(record).into_response()
         }
-        ProviderOperation::Delete => {
-            match run_polling_route(
-                state.polling.as_ref(),
-                response_id,
-                access,
-                PollingRoute::Delete,
-            )
-            .await
-            {
-                Ok(PollingRouteResult::Deleted) => Json(deleted_body(response_id)).into_response(),
-                Err(error) => polling_failure(error),
-                Ok(_) => internal(String::from("DELETE polling returned a non-delete result")),
-            }
+        (ProviderOperation::Delete, Ok(PollingRouteResult::Deleted)) => {
+            Json(deleted_body(response_id)).into_response()
         }
-        ProviderOperation::Cancel => {
-            match run_polling_route(
-                state.polling.as_ref(),
-                response_id,
-                access,
-                PollingRoute::Cancel,
-            )
-            .await
-            {
-                Ok(PollingRouteResult::Cancelled(Some(record))) => Json(record).into_response(),
-                Ok(PollingRouteResult::Cancelled(None)) => Json(DecisionJson::Null).into_response(),
-                Err(error) => polling_failure(error),
-                Ok(_) => internal(String::from("cancel polling returned a non-cancel result")),
-            }
+        (ProviderOperation::Cancel, Ok(PollingRouteResult::Cancelled(None))) => {
+            Json(DecisionJson::Null).into_response()
         }
-        ProviderOperation::InputItems => internal(String::from(
-            "input_items must never take the polling branch",
-        )),
+        (_, Err(error)) => polling_failure(error),
+        (ProviderOperation::Get, Ok(_)) => internal("GET polling returned a mutation result"),
+        (ProviderOperation::Delete, Ok(_)) => {
+            internal("DELETE polling returned a non-delete result")
+        }
+        (ProviderOperation::Cancel, Ok(_)) => {
+            internal("cancel polling returned a non-cancel result")
+        }
+        (ProviderOperation::InputItems, _) => {
+            internal("input_items must never take the polling branch")
+        }
     }
 }
 
@@ -162,7 +170,10 @@ fn deleted_body(response_id: &str) -> DeletedPollingResponse<'_> {
 fn polling_failure(error: PollingRouteError) -> Response {
     match error {
         PollingRouteError::Forbidden(denial) => denial_response(denial.to_string(), 403, None),
-        other => {
+        other @ (PollingRouteError::CacheUnavailable { .. }
+        | PollingRouteError::NotFound { .. }
+        | PollingRouteError::MutationFailed { .. }
+        | PollingRouteError::Store(_)) => {
             let status = other.status_code();
             detail_response(status, &other.to_string())
         }

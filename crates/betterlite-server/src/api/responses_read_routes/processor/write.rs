@@ -8,60 +8,61 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use std::collections::BTreeMap;
 
 use super::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
-    ServerProcessor, answered, new_redactor, provider_label, text,
+    ServerProcessor, answered, extra_headers, new_redactor, provider_label, text,
 };
 
-impl ServerProcessor {
-    pub(super) async fn write(
-        &self,
-        request: ProviderRequest,
-        deployment: &ChatDeployment,
-    ) -> Result<ProviderOutcome, Box<ProviderFailure>> {
-        let operation = lifecycle_operation(request.operation)?;
-        let body = self.run_write(operation, request, deployment).await?;
-        Ok(answered(deployment, body))
-    }
+pub(super) async fn write(
+    processor: &ServerProcessor,
+    request: ProviderRequest,
+    deployment: &ChatDeployment,
+) -> Result<ProviderOutcome, Box<ProviderFailure>> {
+    let operation = lifecycle_operation(request.operation)?;
+    let body = run_write(processor, operation, request, deployment).await?;
+    Ok(answered(deployment, body))
+}
 
-    async fn run_write(
-        &self,
-        operation: LifecycleOperation,
-        request: ProviderRequest,
-        deployment: &ChatDeployment,
-    ) -> Result<ProviderBody, Box<ProviderFailure>> {
-        let redactor = new_redactor()?;
-        let env = Self::env(&redactor);
-        let config =
-            OpenAiResponsesConfig::new(&self.credentials, LiteLlmGlobals::default(), None, None);
-        let source = self.proxied();
-        let lifecycle = ResponsesLifecycleWrite {
-            deps: WriteDeps {
-                config: &config,
-                source: &source,
-                supplied: None,
-                shared_session: None,
-            },
-            request_timeout: self.request_timeout,
-        };
-        let call = write_call(&request.data, deployment, operation);
-        let mut logging = request.logging;
-        match operation {
-            LifecycleOperation::Delete => {
-                match lifecycle.adelete_responses(&call, &mut logging, &env).await {
-                    Ok(result) => Ok(ProviderBody::Delete(result)),
-                    Err(error) => Err(Box::new(ProviderFailure::from_write(&error, &redactor))),
-                }
+async fn run_write(
+    processor: &ServerProcessor,
+    operation: LifecycleOperation,
+    request: ProviderRequest,
+    deployment: &ChatDeployment,
+) -> Result<ProviderBody, Box<ProviderFailure>> {
+    let redactor = new_redactor()?;
+    let env = ServerProcessor::env(&redactor);
+    let config = OpenAiResponsesConfig::new(
+        &processor.credentials,
+        LiteLlmGlobals::default(),
+        None,
+        None,
+    );
+    let source = processor.proxied();
+    let lifecycle = ResponsesLifecycleWrite {
+        deps: WriteDeps {
+            config: &config,
+            source: &source,
+            supplied: None,
+            shared_session: None,
+        },
+        request_timeout: processor.request_timeout,
+    };
+    let call = write_call(&request.data, deployment, operation);
+    let mut logging = request.logging;
+    match operation {
+        LifecycleOperation::Delete => {
+            match lifecycle.adelete_responses(&call, &mut logging, &env).await {
+                Ok(result) => Ok(ProviderBody::Delete(result)),
+                Err(error) => Err(Box::new(ProviderFailure::from_write(&error, &redactor))),
             }
-            LifecycleOperation::Cancel => {
-                let reply = lifecycle
-                    .acancel_responses(&call, &mut logging, &env)
-                    .await
-                    .map_err(|error| Box::new(ProviderFailure::from_write(&error, &redactor)))?;
-                Ok(ProviderBody::Response(Box::new(reply.response)))
-            }
+        }
+        LifecycleOperation::Cancel => {
+            let reply = lifecycle
+                .acancel_responses(&call, &mut logging, &env)
+                .await
+                .map_err(|error| Box::new(ProviderFailure::from_write(&error, &redactor)))?;
+            Ok(ProviderBody::Response(Box::new(reply.response)))
         }
     }
 }
@@ -105,23 +106,6 @@ fn write_call(
         adelete_responses: None,
         acancel_responses: None,
     }
-}
-
-fn extra_headers(data: &JsonMap) -> Option<BTreeMap<String, String>> {
-    let Some(Json::Object(headers)) = data.get("extra_headers") else {
-        return None;
-    };
-    Some(
-        headers
-            .iter()
-            .filter_map(|(name, value)| match value {
-                Json::Text(text) => Some((name.clone(), text.clone())),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                    None
-                }
-            })
-            .collect(),
-    )
 }
 
 fn timeout(data: &JsonMap) -> Option<f64> {

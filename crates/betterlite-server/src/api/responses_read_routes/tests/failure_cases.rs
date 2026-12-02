@@ -8,14 +8,12 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::model::ModelDefaults;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_error::envelope::WireField;
-use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::harness::{
     Answer, FakeProcessor, FakeReply, MODEL_BODY, config, detail_text, error_member, managed_id,
     master_config, no_cache_store, provider_request, read_state, router_for, send, text_at,
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::responses_read_routes::policy::ResponsesIdPolicy as _;
 use crate::api::responses_read_routes::processor::{
     ProviderFailure, ResponsesProcessor, provider_label,
 };
@@ -73,7 +71,7 @@ fn provider_label_is_openai(server: &Arc<ServerState>) {
 
 async fn failing_pre_call(server: &Arc<ServerState>, failure: PreCallFailure) -> Answer {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
     let (mut state, _recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -125,7 +123,7 @@ async fn assert_pre_call_failure(
 
 async fn non_object_body_is_internal(server: &Arc<ServerState>) {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
     let (state, _recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -158,10 +156,10 @@ fn assert_encrypted_echo(
     plain: &str,
 ) {
     assert_ne!(returned, plain);
-    let mut data = JsonMap::new();
+    let mut data = indexmap::IndexMap::new();
     data.insert(
         String::from("response_id"),
-        JsonValue::String(returned.to_owned()),
+        betterlite_models::decisions::Json::Text(returned.to_owned()),
     );
     policy_state
         .policy
@@ -181,7 +179,7 @@ async fn assert_managed_echo(
 ) {
     let managed = managed_id(server, &caller.principal);
     let fake = FakeProcessor::new(reply);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
     let (state, _recorder) = read_state(
         server,
         ModelDefaults::default(),

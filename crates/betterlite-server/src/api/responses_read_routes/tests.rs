@@ -47,6 +47,11 @@ async fn provider_flow_headers_and_errors() {
 }
 
 #[tokio::test]
+async fn provider_options_reach_all_operations() {
+    provider_cases::provider_options_reach_all_operations().await;
+}
+
+#[tokio::test]
 async fn compatibility_deviations() {
     deviation_cases::compatibility_deviations().await;
 }

@@ -114,7 +114,7 @@ fn envelope(status: u16, message: String, fields: ErrorFields, call_id: Option<&
     response
 }
 
-pub(crate) fn internal(message: String) -> Response {
+pub(crate) fn internal(message: &str) -> Response {
     tracing::warn!(%message, "the responses read route could not finish");
     internal_error()
 }

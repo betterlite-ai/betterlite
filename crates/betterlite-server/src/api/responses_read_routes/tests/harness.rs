@@ -27,12 +27,11 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use tower::ServiceExt as _;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::handler;
-use crate::api::responses_read_routes::policy::ResponsesIdPolicy as _;
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderFailure, ProviderOperation, ProviderOutcome, ProviderRequest,
     ResponsesProcessor, ServerProcessor,
@@ -102,7 +101,7 @@ pub(super) fn read_state(
 ) -> (ResponsesReadState, Arc<RecordingPreCall>) {
     let mut state = ResponsesReadState::from_server(server);
     let recorder = RecordingPreCall::new(pre_call_settings(&server.config, defaults));
-    let pre_call: Arc<dyn PreCall<MessagesKey>> = Arc::clone(&recorder);
+    let pre_call: Arc<dyn PreCall<MessagesKey>> = recorder.clone();
     state.pre_call = pre_call;
     state.processor = processor;
     state.polling = polling;
@@ -113,6 +112,7 @@ pub(super) fn router_for(state: ResponsesReadState) -> Router {
     handler::router(Arc::new(state))
 }
 
+#[derive(Clone)]
 pub(super) struct RecordedCall {
     pub(super) data: JsonMap,
     pub(super) route_type: RouteType,
@@ -202,6 +202,7 @@ pub(super) fn text_at(data: &JsonMap, name: &str) -> Option<String> {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct RecordedProviderCall {
     pub(super) operation: ProviderOperation,
     pub(super) data: JsonMap,
@@ -407,7 +408,7 @@ pub(super) fn polling_router(
     polling: Arc<dyn PollingRouteStore>,
 ) -> (Router, Arc<FakeProcessor>) {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
     let (state, _recorder) = read_state(server, ModelDefaults::default(), processor, polling);
     (router_for(state), fake)
 }
@@ -535,6 +536,7 @@ pub(super) fn managed_id(server: &Arc<ServerState>, principal: &Principal) -> St
 pub(super) struct ProviderCall {
     pub(super) method: String,
     pub(super) target: String,
+    pub(super) headers: BTreeMap<String, String>,
     pub(super) body: String,
 }
 
@@ -578,9 +580,18 @@ fn parse_provider_call(received: &[u8]) -> Option<ProviderCall> {
     let mut fields = head.split("\r\n").next()?.split_whitespace();
     let method = fields.next()?.to_owned();
     let target = fields.next()?.to_owned();
+    let headers = head
+        .split("\r\n")
+        .skip(1)
+        .filter_map(|line| {
+            line.split_once(':')
+                .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
+        })
+        .collect();
     Some(ProviderCall {
         method,
         target,
+        headers,
         body: body.to_owned(),
     })
 }
@@ -595,24 +606,42 @@ pub(super) fn query_params(target: &str) -> (String, BTreeMap<String, String>) {
     (path.to_owned(), params)
 }
 
-async fn answer_provider(listener: &TcpListener, status: u16, reply: &str) -> Option<ProviderCall> {
+async fn answer_provider_after(
+    listener: &TcpListener,
+    status: u16,
+    reply: &str,
+    delay: Duration,
+) -> Option<ProviderCall> {
     let Ok(Ok((mut stream, _peer))) = timeout(Duration::from_secs(2), listener.accept()).await
     else {
         return None;
     };
     let received = read_request(&mut stream).await;
+    tokio::time::sleep(delay).await;
     let head = format!(
         "HTTP/1.1 {status} X\r\ncontent-length: {}\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n",
         reply.len()
     );
-    if stream
-        .write_all(format!("{head}{reply}").as_bytes())
-        .await
-        .is_err()
-    {
-        return None;
-    }
+    let _write_result = stream.write_all(format!("{head}{reply}").as_bytes()).await;
     parse_provider_call(&received)
+}
+
+pub(super) async fn timed_provider_exchange(
+    router: &Router,
+    request: Request<Body>,
+    listener: Arc<TcpListener>,
+    delay: Duration,
+) -> (Answer, ProviderCall, Duration) {
+    let provider =
+        tokio::spawn(async move { answer_provider_after(&listener, 200, GET_BODY, delay).await });
+    let started = Instant::now();
+    let answer = send(router, request).await;
+    let elapsed = started.elapsed();
+    let call = provider
+        .await
+        .expect("the provider task joins")
+        .expect("the provider received the request");
+    (answer, call, elapsed)
 }
 
 pub(super) async fn exchange(
@@ -624,7 +653,7 @@ pub(super) async fn exchange(
 ) -> (Answer, ProviderCall) {
     let (answer, call) = tokio::join!(
         send(router, request),
-        answer_provider(listener, status, reply)
+        answer_provider_after(listener, status, reply, Duration::ZERO)
     );
     (answer, call.expect("the provider received the request"))
 }

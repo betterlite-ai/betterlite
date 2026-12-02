@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_lifecycle_call::error::LifecycleFailure;
 use betterlite_core::api::responses_lifecycle_write::error::ResponsesLifecycleWriteError;
 use betterlite_core::api::responses_write_http::service::ClientSource as WriteClientSource;
 use betterlite_core::api::responses_write_http::service::SharedSession;
@@ -25,6 +26,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::Utc;
+use std::collections::BTreeMap;
 
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
@@ -68,6 +70,16 @@ pub(crate) struct ProviderFailure {
 }
 
 impl ProviderFailure {
+    pub(crate) fn from_lifecycle(failure: &LifecycleFailure) -> Self {
+        Self {
+            message: failure.message.clone(),
+            status: failure.status,
+            error_type: failure.kind.clone(),
+            param: failure.param.clone(),
+            code: failure.code.clone(),
+        }
+    }
+
     pub(crate) fn from_write(error: &ResponsesLifecycleWriteError, redactor: &Redactor) -> Self {
         let class = error.error_class(redactor);
         let metadata = class.metadata();
@@ -175,7 +187,7 @@ impl ServerProcessor {
         }
     }
 
-    fn env<'lifecycle>(redactor: &'lifecycle Redactor) -> PrePostEnv<'lifecycle> {
+    fn env(redactor: &Redactor) -> PrePostEnv<'_> {
         PrePostEnv {
             debug: DebugSettings::default(),
             globals: GlobalFlags::default(),
@@ -206,10 +218,10 @@ impl ResponsesProcessor for ServerProcessor {
         let deployment = self.deployment(&model)?;
         match request.operation {
             ProviderOperation::Get | ProviderOperation::InputItems => {
-                self.read(request, deployment).await
+                read::read(self, request, deployment).await
             }
             ProviderOperation::Delete | ProviderOperation::Cancel => {
-                self.write(request, deployment).await
+                write::write(self, request, deployment).await
             }
         }
     }
@@ -227,6 +239,23 @@ pub(super) fn text(data: &JsonMap, name: &str) -> Option<String> {
         )
         | None => None,
     }
+}
+
+pub(super) fn extra_headers(data: &JsonMap) -> Option<BTreeMap<String, String>> {
+    let Some(Json::Object(headers)) = data.get("extra_headers") else {
+        return None;
+    };
+    Some(
+        headers
+            .iter()
+            .filter_map(|(name, value)| match value {
+                Json::Text(text) => Some((name.clone(), text.clone())),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                    None
+                }
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn provider_label(deployment: &ChatDeployment) -> String {

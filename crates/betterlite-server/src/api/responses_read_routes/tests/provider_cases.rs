@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -15,7 +16,7 @@ use super::harness::{
     ITEMS_BODY, MODEL_BODY, OVERRIDE_BODY, PROVIDER_BUSY, RecordedCall, RecordedProviderCall,
     RecordingPreCall, config, error_member, exchange, live_rig, managed_response_id,
     no_cache_store, operation_for, provider_request, query_params, read_state, router_for, send,
-    text_at,
+    text_at, timed_provider_exchange,
 };
 use crate::api::responses_read_routes::processor::ResponsesProcessor;
 use crate::auth::auth_identity::AuthContext;
@@ -30,7 +31,7 @@ async fn fake_exchange(
     reply: FakeReply,
 ) -> (Answer, Vec<RecordedCall>, Vec<RecordedProviderCall>) {
     let fake = FakeProcessor::new(reply);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
     let (state, recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -109,7 +110,7 @@ fn assert_reply_body(answer: &Answer, reply: FakeReply) {
 async fn check_alias(server: &Arc<ServerState>, version: &str, prefix: &str, alias: &Alias) {
     let path = format!("{prefix}/responses/{}{}", alias.id, alias.suffix);
     let fake = FakeProcessor::new(alias.reply);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
     let (state, recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -561,13 +562,13 @@ pub(super) async fn provider_flow_headers_and_errors() {
         JsonValue::Null,
     )
     .await;
-    let routes: Vec<&str> = recorder
+    let route_names: Vec<&str> = recorder
         .calls()
         .iter()
         .map(|call| <&str>::from(call.route_type))
         .collect();
     assert_eq!(
-        routes,
+        route_names,
         [
             "aget_responses",
             "adelete_responses",
@@ -577,4 +578,43 @@ pub(super) async fn provider_flow_headers_and_errors() {
             "adelete_responses"
         ]
     );
+}
+
+pub(super) async fn provider_options_reach_all_operations() {
+    let (listener, server, router, _recorder) = live_rig().await;
+    let listener = Arc::new(listener);
+    let caller = master_caller();
+    let operations = [
+        (Method::GET, "", "resp_get"),
+        (Method::DELETE, "", "resp_delete"),
+        (Method::POST, "/cancel", "resp_cancel"),
+        (Method::GET, "/input_items", "resp_items"),
+    ];
+    for (method, suffix, response) in operations {
+        let managed = managed_response_id(&server, &caller.principal, response);
+        let path = format!("/v1/responses/{managed}{suffix}");
+        let request = provider_request(
+            method,
+            &path,
+            r#"{"model":"mock-model","extra_headers":{"x-caller-option":"forwarded"},"timeout":0.03}"#,
+            &caller,
+            "options-call",
+        );
+        let (answer, call, elapsed) = timed_provider_exchange(
+            &router,
+            request,
+            Arc::clone(&listener),
+            Duration::from_millis(200),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "timeout was not applied: {elapsed:?}"
+        );
+        assert_eq!(
+            call.headers.get("x-caller-option").map(String::as_str),
+            Some("forwarded")
+        );
+    }
 }

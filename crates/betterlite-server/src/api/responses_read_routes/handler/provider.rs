@@ -36,7 +36,7 @@ pub(super) async fn provider_flow(
 ) -> Response {
     let (data, parts, key) = match prepare_request(state, &context, response_id, request).await {
         Ok(prepared) => prepared,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let input = PreCallInput {
         data,
@@ -59,37 +59,33 @@ async fn prepare_request(
     context: &AuthContext,
     response_id: String,
     request: Request,
-) -> Result<(JsonMap, Parts, MessagesKey), Response> {
+) -> Result<(JsonMap, Parts, MessagesKey), Box<Response>> {
     let source_key = context.principal.source_key.0.as_ref();
     let Ok(auth) = default_management_auth(source_key) else {
-        return Err(internal(String::from("the caller's key cannot be rebuilt")));
+        return Err(Box::new(internal("the caller's key cannot be rebuilt")));
     };
     let Ok(key) = MessagesKey::new(&auth) else {
-        return Err(internal(String::from(
-            "the caller's key fields cannot be read",
-        )));
+        return Err(Box::new(internal("the caller's key fields cannot be read")));
     };
     let limit = max_body_bytes(&request);
     let (parts, body) = request.into_parts();
     let bytes = match read_body(body, limit).await {
         Ok(bytes) => bytes,
         Err(BufferError::TooLarge { observed }) => {
-            return Err(body_too_large_response(observed, limit));
+            return Err(Box::new(body_too_large_response(observed, limit)));
         }
         Err(BufferError::Unreadable(error)) => {
             tracing::warn!(%error, "the request body could not be read");
-            return Err(unreadable_body_response());
+            return Err(Box::new(unreadable_body_response()));
         }
     };
     let parsed = match request_json(&parts, &bytes, &state.request_body, &state.limits) {
         Ok(RequestJson::Object(object)) => object,
         Ok(RequestJson::NonObject(kind)) => {
             tracing::warn!(kind, "the responses body is not a JSON object");
-            return Err(internal(String::from(
-                "the request body is not a JSON object",
-            )));
+            return Err(Box::new(internal("the request body is not a JSON object")));
         }
-        Err(response) => return Err(*response),
+        Err(response) => return Err(Box::new(*response)),
     };
     let data = request_data(parsed, &response_id, &parts);
     Ok((data, parts, key))
@@ -142,9 +138,9 @@ fn request_data(mut data: JsonMap, response_id: &str, parts: &Parts) -> JsonMap 
     data
 }
 
-fn query_api_version(query: Option<&str>) -> Option<String> {
-    let query = query?;
-    form_urlencoded::parse(query.as_bytes())
+fn query_api_version(raw_query: Option<&str>) -> Option<String> {
+    let query_text = raw_query?;
+    form_urlencoded::parse(query_text.as_bytes())
         .find_map(|(name, value)| (name == "api-version").then(|| value.into_owned()))
 }
 
@@ -166,8 +162,8 @@ fn authorize(
     state
         .policy
         .authorize(responses_call(operation), &mut decision, &context.principal)?;
-    for (name, value) in decision {
-        if let DecisionJson::Text(value) = value {
+    for (name, decision_value) in decision {
+        if let DecisionJson::Text(value) = decision_value {
             data.insert(name, JsonValue::String(value));
         }
     }
@@ -194,19 +190,7 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         outcome,
         request_data,
     } = input;
-    let body = match &outcome.body {
-        ProviderBody::Response(response) => {
-            let mut answer = (**response).clone();
-            if operation == ProviderOperation::Get || operation == ProviderOperation::Cancel {
-                if let Err(error) = state.policy.encrypt(&mut answer, &context.principal) {
-                    return denial_response(error.to_string(), error.status_code(), Some(call_id));
-                }
-            }
-            Json(answer).into_response()
-        }
-        ProviderBody::Delete(result) => Json(result.clone()).into_response(),
-        ProviderBody::InputItems(items) => Json(items.clone()).into_response(),
-    };
+    let body = response_body(state, context, operation, call_id, &outcome.body);
     let headers_input = CustomHeadersInput {
         key: key.headers.clone(),
         call_id: Some(call_id.to_owned()),
@@ -228,4 +212,26 @@ fn body_response(input: BodyResponse<'_>) -> Response {
     let mut response = body;
     response.headers_mut().extend(headers);
     response
+}
+
+fn response_body(
+    state: &ResponsesReadState,
+    context: &AuthContext,
+    operation: ProviderOperation,
+    call_id: &str,
+    body: &ProviderBody,
+) -> Response {
+    match body {
+        ProviderBody::Response(response) => {
+            let mut answer = (**response).clone();
+            if (operation == ProviderOperation::Get || operation == ProviderOperation::Cancel)
+                && let Err(error) = state.policy.encrypt(&mut answer, &context.principal)
+            {
+                return denial_response(error.to_string(), error.status_code(), Some(call_id));
+            }
+            Json(answer).into_response()
+        }
+        ProviderBody::Delete(result) => Json(result.clone()).into_response(),
+        ProviderBody::InputItems(items) => Json(items.clone()).into_response(),
+    }
 }

@@ -479,7 +479,7 @@ async fn provider_denials(
     for (method, suffix) in cases {
         let path = format!("/v1/responses/{managed}{suffix}");
         let fake = FakeProcessor::new(FakeReply::Get);
-        let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+        let processor: Arc<dyn ResponsesProcessor> = fake.clone();
         let (state, recorder) = read_state(
             server,
             ModelDefaults::default(),
@@ -511,7 +511,7 @@ async fn same_owner_provider_success(
     caller: &AuthContext,
 ) {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
     let (state, _recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -601,7 +601,7 @@ pub(super) async fn authentication() {
         &record_for("litellm_poll_auth", "in_progress"),
     );
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
     let (state, _recorder) = read_state(
         &server,
         ModelDefaults::default(),
