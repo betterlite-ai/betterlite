@@ -81,16 +81,16 @@ async fn team_provider_key_reaches_buffered_open_as_trusted_credentials() {
         None,
         Vec::new(),
     );
-    fixture.opener.replies(vec![support::buffered_reply(
+    fixture.opener.replies(vec![Ok(support::buffered_reply(
         200,
         &[("content-type", "application/octet-stream")],
         b"abc",
-    )]);
+    ))]);
     let response = support::send(
         &fixture,
         support::request(
             "GET",
-            "/v1/files/file-1/content",
+            "/azure/v1/files/file-1/content",
             Some(r#"{"models":["gpt-4o"]}"#),
             &[],
             None,

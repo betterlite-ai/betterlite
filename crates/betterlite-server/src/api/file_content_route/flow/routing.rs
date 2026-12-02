@@ -100,7 +100,6 @@ pub(super) fn stream_params<Catalog>(
     data: &JsonObject,
     request: &ContentRequest<'_>,
     chosen: &Chosen<'_>,
-    team_credentials: Option<TrustedCredentials>,
 ) -> Result<ResolvedStreamingParams, Refusal>
 where
     Catalog: CredentialSecret,
@@ -121,7 +120,7 @@ where
                 snapshot.values.insert(String::from("api_key"), secret);
             }
             if resolved.trusted_credentials.is_none() {
-                resolved.trusted_credentials = team_credentials;
+                resolved.trusted_credentials = chosen.team_credentials.clone();
             }
             Ok(resolved)
         }

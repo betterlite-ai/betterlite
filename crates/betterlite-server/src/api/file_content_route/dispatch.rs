@@ -80,19 +80,7 @@ impl FileContentDispatch for ContentDispatch {
                 ContentTarget::Compatible(content) => {
                     compatible_answer(&self.openai, &content, operation).await
                 }
-                ContentTarget::Azure(content) => {
-                    let opened = open_azure(self, &content)?;
-                    // azure is outside the streaming set, so file_content_streaming never selects it
-                    let ContentOperation::Buffered { request } = operation else {
-                        return Err(DispatchError::Reply);
-                    };
-                    let AzureReply::Content(binary) =
-                        call(&opened, &self.client, AzureOperation::Content(request)).await?
-                    else {
-                        return Err(DispatchError::Reply);
-                    };
-                    Ok(ContentReply::Buffered(Box::new(binary)))
-                }
+                ContentTarget::Azure(content) => azure_answer(self, &content, operation).await,
                 ContentTarget::Generic(content) => Err(DispatchError::Unbuilt {
                     config: content.config.class_name(),
                 }),
@@ -102,6 +90,24 @@ impl FileContentDispatch for ContentDispatch {
             }
         }
     }
+}
+
+async fn azure_answer(
+    dispatch: &ContentDispatch,
+    content: &AzureContent,
+    operation: ContentOperation<'_>,
+) -> Result<ContentReply, DispatchError> {
+    let opened = open_azure(dispatch, content)?;
+    // Azure is outside the streaming set, so the route never selects its stream operation.
+    let ContentOperation::Buffered { request } = operation else {
+        return Err(DispatchError::Reply);
+    };
+    let AzureReply::Content(binary) =
+        call(&opened, &dispatch.client, AzureOperation::Content(request)).await?
+    else {
+        return Err(DispatchError::Reply);
+    };
+    Ok(ContentReply::Buffered(Box::new(binary)))
 }
 
 async fn compatible_answer(

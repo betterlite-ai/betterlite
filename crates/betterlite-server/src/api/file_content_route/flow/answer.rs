@@ -29,7 +29,6 @@ pub(super) async fn buffered<Catalog, Grants>(
     data: &mut JsonObject,
     request: &ContentRequest<'_>,
     chosen: &Chosen<'_>,
-    team_credentials: Option<TrustedCredentials>,
 ) -> Response
 where
     Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Sync,
@@ -51,7 +50,7 @@ where
         (
             request.file_id.to_owned(),
             chosen.provider.to_owned(),
-            team_credentials,
+            chosen.team_credentials.clone(),
         )
     };
     let call = OpenCall {
@@ -118,9 +117,7 @@ pub(super) async fn open_answered<Catalog, Grants>(
     tasks: &TaskTracker,
 ) -> Response {
     match state.opener.open(call).await {
-        Ok(OpenedContent::Buffered(reply)) => {
-            buffered_answered(state, caller, &failure_data, reply)
-        }
+        Ok(OpenedContent::Buffered(reply)) => buffered_answered(state, &failure_data, reply),
         Ok(OpenedContent::Streamed(reply)) => {
             stream::streamed_response(state, caller, failure_data, *reply, tasks)
         }
@@ -144,7 +141,6 @@ pub(super) async fn open_answered<Catalog, Grants>(
 
 fn buffered_answered<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
-    caller: &Caller<'_>,
     data: &JsonObject,
     reply: BufferedReply,
 ) -> Response {

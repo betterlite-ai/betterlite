@@ -226,8 +226,8 @@ fn stream_headers_default_only_when_the_provider_sends_no_content_type() {
 }
 
 #[rstest::rstest]
-#[case::plain("file-abc", Some("file-abc"))]
-#[case::slashes("a/b/file-abc", Some("a/b/file-abc"))]
+#[case::plain("file-abc/content", Some("file-abc"))]
+#[case::slashes("a/b/file-abc/content", Some("a/b/file-abc"))]
 #[case::suffix_only_content("content", None)]
 #[case::other_suffix("file-abc/retrieve", None)]
 #[case::empty_id("/content", None)]

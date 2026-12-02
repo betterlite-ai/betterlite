@@ -20,6 +20,7 @@ use betterlite_router::catalog_updates::entries::deployment_inputs;
 use betterlite_router::deployment_credentials::error::CredentialError;
 use betterlite_router::deployment_credentials::resolve::credentials_with_provider;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
+use betterlite_router::deployment_identity::construct::DeploymentInput;
 use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::deployment_identity::params::litellm_params;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -58,25 +59,8 @@ impl ConfigCatalog {
             .into_iter()
             .enumerate()
         {
-            let mut entry_params = input.litellm_params;
-            entry_params.shift_remove("api_key");
-            let mut extra = input.extra;
-            extra.insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
-            let registered = litellm_params(&entry_params)
-                .and_then(|params| {
-                    DeploymentSpec::new(input.model_name, params, input.model_info, extra, || {
-                        Uuid::new_v4().to_string()
-                    })
-                })
-                .map_err(RegistrationError::Invalid)
-                .and_then(|spec| {
-                    catalog
-                        .index_patterns(&spec)
-                        .map(|()| spec)
-                        .map_err(RegistrationError::Patterns)
-                });
-            match registered {
-                Ok(spec) => catalog.push(spec),
+            match register_deployment(&mut catalog, input, index) {
+                Ok(()) => {}
                 Err(error) => {
                     tracing::error!(
                         "Error creating deployment: {error}, ignoring and continuing with other deployments."
@@ -99,6 +83,27 @@ impl ConfigCatalog {
         let index: usize = entry.parse().ok()?;
         self.secrets.get(index)?.clone()
     }
+}
+
+fn register_deployment(
+    catalog: &mut DeploymentCatalog,
+    input: DeploymentInput,
+    index: usize,
+) -> Result<(), RegistrationError> {
+    let mut entry_params = input.litellm_params;
+    entry_params.shift_remove("api_key");
+    let mut extra = input.extra;
+    extra.insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
+    let params = litellm_params(&entry_params).map_err(RegistrationError::Invalid)?;
+    let spec = DeploymentSpec::new(input.model_name, params, input.model_info, extra, || {
+        Uuid::new_v4().to_string()
+    })
+    .map_err(RegistrationError::Invalid)?;
+    catalog
+        .index_patterns(&spec)
+        .map_err(RegistrationError::Patterns)?;
+    catalog.push(spec);
+    Ok(())
 }
 
 // The deployment's api_key, which never enters the credential JSON the routing layer hands on.

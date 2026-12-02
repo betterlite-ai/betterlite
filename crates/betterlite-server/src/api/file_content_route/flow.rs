@@ -7,6 +7,7 @@ use betterlite_core::api::file_stream_logging::handler::{
 };
 use betterlite_core::api::request_body::JsonObject as RequestObject;
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 use http::request::Parts;
 use tokio_util::task::TaskTracker;
@@ -38,6 +39,7 @@ pub(super) struct ContentRequest<'request> {
 pub(super) struct Chosen<'chosen> {
     pub(super) provider: &'chosen str,
     pub(super) outcome: &'chosen RoutingOutcome,
+    pub(super) team_credentials: Option<TrustedCredentials>,
 }
 
 // a step that gave up: the data its failure hook sees, boxed under result_large_err's limit, and the envelope it renders
@@ -95,18 +97,13 @@ where
     let chosen = Chosen {
         provider: &provider,
         outcome: &outcome,
+        team_credentials,
     };
-    let resolved = routing::stream_params(
-        state.catalog.as_deref(),
-        &data,
-        request,
-        &chosen,
-        team_credentials.clone(),
-    )?;
+    let resolved = routing::stream_params(state.catalog.as_deref(), &data, &request, &chosen)?;
     if should_stream_file_content(Some(resolved.provider.as_str())) {
         Ok(streamed(state, caller, resolved, &outcome, &request.tasks).await)
     } else {
-        Ok(buffered(state, caller, &data, &request, &chosen, team_credentials).await)
+        Ok(buffered(state, caller, &mut data, &request, &chosen).await)
     }
 }
 

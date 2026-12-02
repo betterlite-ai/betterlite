@@ -344,6 +344,7 @@ impl RecordingHooks {
     }
 }
 
+#[async_trait]
 impl ContentHooks for RecordingHooks {
     fn success_status(&self, call_id: &str) {
         locked(&self.events).push(format!("success:{call_id}"));
@@ -381,10 +382,11 @@ pub(crate) fn fixture(
         opener: opener.clone(),
         hooks: hooks.clone(),
         pre_call: pre_call.clone(),
-        managed_files: managed.as_ref().map(|checker| {
-            let checker: Arc<dyn ManagedResourceAccessChecker> = Arc::clone(checker);
-            checker
-        }),
+        managed_files: managed
+            .as_ref()
+            .map(|checker| -> Arc<dyn ManagedResourceAccessChecker> {
+                Arc::<Managed>::clone(checker)
+            }),
         require_managed_files,
         request_body: RequestBodySettings::default(),
         limits: ApiLimits::default(),
