@@ -124,6 +124,7 @@ scope:
   paths:
   - "crates/betterlite-server/src/server.rs"
   - "crates/betterlite-core/src/api/request_setup_options.rs"
+  - "crates/betterlite-logging/src/logging_service_events/pipeline.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/request_intake.rs
   - crates/betterlite-server/src/api/request_intake/**
