@@ -276,12 +276,12 @@ pub(crate) struct MembersFake {
     pub(crate) remember_failure: Mutex<Option<String>>,
 }
 
-fn named_failure(message: Option<String>) -> Result<(), AuthFailure> {
+fn named_failure(message: Option<String>) -> Result<(), Box<AuthFailure>> {
     message.map_or(Ok(()), |detail| {
-        Err(AuthFailure::Other {
+        Err(Box::new(AuthFailure::Other {
             message: detail,
             param: None,
-        })
+        }))
     })
 }
 
@@ -307,7 +307,7 @@ impl MemberSource for MembersFake {
 
     async fn find(&self, user_id: &str, team_id: &str) -> MemberAnswer {
         note(&self.find_calls, user_id, team_id);
-        named_failure(self.find_failure.lock().unwrap().take())?;
+        named_failure(self.find_failure.lock().unwrap().take()).map_err(|failure| *failure)?;
         Ok(self.found.lock().unwrap().clone())
     }
 
@@ -431,7 +431,7 @@ impl KeyBudgetFallback for KeyBudgetFake {
     ) -> Result<(), AuthFailure> {
         self.calls.lock().unwrap().push(model.to_owned());
         let failure = self.failures.lock().unwrap().pop_front();
-        named_failure(failure)
+        named_failure(failure).map_err(|error| *error)
     }
 }
 
@@ -519,8 +519,8 @@ impl GlobalSpend for GlobalSpendFake {
     async fn current_spend(&self) -> Result<Option<Decimal>, AuthFailure> {
         {
             let mut calls = self.calls.lock().unwrap();
-            *calls = calls.saturating_add(1);
-        }
+            *calls = calls.saturating_add(1)
+        };
         Ok(*self.spend.lock().unwrap())
     }
 }
@@ -590,8 +590,8 @@ impl UserStore for FakeStore {
     async fn create(&self, _data: UserCreateData) -> Result<JsonData, UserStoreError> {
         {
             let mut calls = self.create_calls.lock().unwrap();
-            *calls = calls.saturating_add(1);
-        }
+            *calls = calls.saturating_add(1)
+        };
         Err(UserStoreError::Other(Box::new(NamedFailure(
             "create must not run for a resolving lookup".to_owned(),
         ))))
@@ -753,7 +753,16 @@ impl Harness {
     }
 
     pub(crate) fn deps(&self, options: DepsOptions) -> Dependencies<'_> {
-        let src = &self.sources;
+        let OptionalSources {
+            members,
+            alerts,
+            teams,
+            permissions,
+            projects,
+            global_spend,
+            proxy_alerts,
+            lookup,
+        } = &self.sources;
         Dependencies {
             has_database: options.has_database,
             has_router: options.has_router,
@@ -767,20 +776,20 @@ impl Harness {
             durations: &self.durations,
             access: Some(&self.access),
             prefetch: &self.prefetch,
-            users: src.lookup.as_ref(),
+            users: lookup.as_ref(),
             models: &self.models,
             zero_cost: &self.zero_cost,
             spend: &self.spend,
-            members: src.members.as_ref().map(|v| -> &dyn MemberSource { v }),
-            alerts: src.alerts.as_ref().map(|v| -> &dyn AlertSink { v }),
+            members: members.as_ref().map::<&dyn MemberSource, _>(|dep| dep),
+            alerts: alerts.as_ref().map::<&dyn AlertSink, _>(|dep| dep),
             user_model_budget: Some(&self.user_model_budget),
             key_budget: Some(&self.key_budget),
             end_user_model_budget: Some(&self.end_user_model_budget),
-            teams: src.teams.as_ref().map(|v| -> &dyn TeamSource { v }),
-            permissions: src.permissions.as_ref().map(|v| -> &dyn Permissions { v }),
-            projects: src.projects.as_ref().map(|v| -> &dyn ProjectSource { v }),
-            global_spend: src.global_spend.as_ref().map(|v| -> &dyn GlobalSpend { v }),
-            proxy_alerts: src.proxy_alerts.as_ref().map(|v| -> &dyn ProxyAlerts { v }),
+            teams: teams.as_ref().map::<&dyn TeamSource, _>(|dep| dep),
+            permissions: permissions.as_ref().map::<&dyn Permissions, _>(|dep| dep),
+            projects: projects.as_ref().map::<&dyn ProjectSource, _>(|dep| dep),
+            global_spend: global_spend.as_ref().map::<&dyn GlobalSpend, _>(|dep| dep),
+            proxy_alerts: proxy_alerts.as_ref().map::<&dyn ProxyAlerts, _>(|dep| dep),
             service: &self.service,
         }
     }

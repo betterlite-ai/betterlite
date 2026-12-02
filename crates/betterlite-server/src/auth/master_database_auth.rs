@@ -53,7 +53,7 @@ pub(crate) async fn prefetch(
         is_master,
     };
     let outcome = run(state, resolver, request).await?;
-    Ok(Some(project(outcome.token, presented, is_master)))
+    Ok(Some(project(&outcome.token, presented, is_master)))
 }
 
 // The credential facts the stage request carries; is_master_key_valid was compared just before it.
@@ -71,16 +71,8 @@ async fn run(
 ) -> Result<MasterOutcome, StageFailure> {
     let slot = &state.master_database_auth;
     let cache = slot.cache();
-    let missing_resolver = MissingResolver;
-    let missing_cache = MissingCache;
-    let resolver_ref: &dyn MasterKeyResolver = match resolver.as_deref() {
-        Some(found) => found,
-        None => &missing_resolver,
-    };
-    let cache_ref: &dyn MasterKeyCacheSink = match cache.as_deref() {
-        Some(found) => found,
-        None => &missing_cache,
-    };
+    let resolver_ref = resolver.as_deref().unwrap_or(&MissingResolver);
+    let cache_ref = cache.as_deref().unwrap_or(&MissingCache);
     let ports = Ports::new();
     let users = state.auth_key_validation.user_lookup(state, None);
     let validation =
@@ -94,7 +86,11 @@ async fn run(
         validation: &validation,
     };
     let stage_request = MasterDatabaseRequest {
-        presented: presented_credential(request.presented),
+        presented: request
+            .presented
+            .map_or(PresentedCredential::Missing, |key| {
+                PresentedCredential::Text(key.clone())
+            }),
         is_master_key_valid: request.is_master,
         resolved_token: None,
         request_data: JsonObject::new(),
@@ -128,7 +124,7 @@ fn is_master_credential(
 
 // The master branch is LiteLLM's master record; a virtual key projects exactly as the older lookup projected it.
 fn project(
-    token: UserAPIKeyAuth,
+    token: &UserAPIKeyAuth,
     presented: Option<&SecretString>,
     is_master: bool,
 ) -> AuthContext {
@@ -149,7 +145,7 @@ fn project(
         }),
         network: None,
     };
-    let principal = principal_from_key(&token, projection);
+    let principal = principal_from_key(token, projection);
     if is_master {
         return AuthContext {
             principal: Principal {
@@ -159,13 +155,6 @@ fn project(
         };
     }
     AuthContext { principal }
-}
-
-fn presented_credential(presented: Option<&SecretString>) -> PresentedCredential {
-    match presented {
-        Some(key) => PresentedCredential::Text(key.clone()),
-        None => PresentedCredential::Missing,
-    }
 }
 
 // B870's store resolves the key and hands back its own record; its failure translation is B757's.

@@ -279,8 +279,8 @@ fn master_input_before_lookup() {
         .body(Body::empty())
         .unwrap();
     let resolver = resolver_for(&request);
-    let super::StageInput::MasterKey(Some(key)) =
-        stage_input(AuthBackend::MasterKey, &request, None, &resolver, None).unwrap()
+    let Ok(super::StageInput::MasterKey(Some(key))) =
+        stage_input(AuthBackend::MasterKey, &request, None, &resolver, None)
     else {
         panic!("the master stage extracts an unprocessed credential");
     };

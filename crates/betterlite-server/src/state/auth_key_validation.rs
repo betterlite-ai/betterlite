@@ -31,14 +31,14 @@ const CADENCE_MAX_SIZE: usize = 100;
 
 // The settings validate_resolved_virtual_key reads, plus the user lookup the slot builds once the proxy owns a database.
 pub struct Slot {
-    pub has_database: bool,
-    pub has_router: bool,
-    pub global_max_budget: Decimal,
-    pub minimum_custom_key_length: i64,
-    pub global_alert_emails: Option<BTreeMap<String, JsonData>>,
-    pub alert_fraction: Money,
-    pub throttle_pct: Option<f64>,
-    pub db_cache_expiry: i64,
+    pub(crate) has_database: bool,
+    pub(crate) has_router: bool,
+    pub(crate) global_max_budget: Decimal,
+    pub(crate) minimum_custom_key_length: i64,
+    pub(crate) global_alert_emails: Option<BTreeMap<String, JsonData>>,
+    pub(crate) alert_fraction: Money,
+    pub(crate) throttle_pct: Option<f64>,
+    pub(crate) db_cache_expiry: i64,
     defaults: Option<DefaultUserParams>,
     pub(crate) users: Mutex<Installed>,
 }

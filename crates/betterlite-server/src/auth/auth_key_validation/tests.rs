@@ -20,7 +20,7 @@ use betterlite_auth::auth_user_lookup::ports::{
     BudgetResetCalculator, DefaultTeamEnrollment, NoDefaultTeams, PortError,
 };
 use betterlite_auth::auth_user_lookup::rows::UserCreateData;
-use betterlite_auth::auth_user_lookup::store::{UserStore, UserStoreError, UserStoreResult};
+use betterlite_auth::auth_user_lookup::store::{UserStore, UserStoreResult};
 use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};

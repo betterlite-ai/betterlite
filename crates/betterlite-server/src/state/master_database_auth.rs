@@ -7,7 +7,7 @@ use crate::state::shared::Shared;
 
 // The master branch's collaborators: the configured JWT switch, and the store and cache the proxy installs once it owns them.
 pub struct Slot {
-    pub enable_jwt_auth: bool,
+    pub(crate) enable_jwt_auth: bool,
     pub(crate) resolver: Mutex<Option<Arc<dyn MasterKeyResolver>>>,
     pub(crate) cache: Mutex<Option<Arc<dyn MasterKeyCacheSink>>>,
 }
