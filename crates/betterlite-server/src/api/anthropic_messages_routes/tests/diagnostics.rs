@@ -5,7 +5,7 @@ use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::{
-    MessagesDiagnostics, TracingDiagnostics,
+    MessagesDiagnostics as _, TracingDiagnostics,
 };
 
 #[derive(Clone, Default)]

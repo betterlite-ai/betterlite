@@ -10,7 +10,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use super::support::*;
 use crate::api::anthropic_messages_routes::handler::MESSAGES_PATH;
 use crate::api::anthropic_messages_routes::hooks::{
-    MessagesHooks, PassThroughHooks, SuccessfulCall,
+    MessagesHooks as _, PassThroughHooks, SuccessfulCall,
 };
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::pre_call::route_type::RouteType;

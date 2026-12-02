@@ -4,7 +4,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::pre_call::key::PreCallKey;
+use crate::pre_call::key::PreCallKey as _;
 
 fn auth_with(fields: BTreeMap<String, JsonData>) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
