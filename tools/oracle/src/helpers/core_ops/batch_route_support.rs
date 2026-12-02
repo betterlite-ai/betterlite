@@ -32,7 +32,7 @@ pub(crate) struct Op;
 // One batch-route call the case picks, plus the settings and environment the route reads
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     plan: Plan,
     #[serde(default)]
     litellm_settings: ConfiguredSettings,
