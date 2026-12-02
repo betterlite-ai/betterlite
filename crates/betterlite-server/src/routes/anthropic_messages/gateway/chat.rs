@@ -1,6 +1,8 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::GatewaySetupError;
+use super::chunk_source::GatewayChunkSource;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::state::ServerState;
 use async_trait::async_trait;
@@ -8,34 +10,40 @@ use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_call::records::CompletionArguments;
 use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
-use betterlite_core::api::messages_stream_split::errors::StreamFailure;
-use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
-use betterlite_http::error::HttpError;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
-use betterlite_openai::text_completion_transport::sdk::{ByteStream, SdkError};
-use betterlite_openai::text_completion_transport::stream::{
-    ProviderStream, PumpError, StreamSetup, provider_stream,
-};
 use betterlite_prompts::arguments::json::{Json, Object};
-use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_streaming::stream_chunk_shaping::records::{
-    JsonObject, StreamChunk, StreamOptions as WrapperStreamOptions,
-};
-use futures_util::StreamExt as _;
-use futures_util::stream::BoxStream;
 use thiserror::Error;
-use uuid::Uuid;
 
-const LITELLM_KEYS: &str = "timeout litellm_metadata is_async _litellm_messages_presanitized \
-    _skip_mcp_handler litellm_logging_obj litellm_router model_info proxy_server_request \
-    user_api_key_auth custom_llm_provider api_base api_key api_version base_url caching \
-    context_window_fallback_dict extra_headers max_retries mock_delay mock_timeout \
-    num_retries stream_timeout container enable_tag_filtering";
-const DEFAULT_PROVIDER: &str = "openai";
-const REPEATED_CHUNK_LIMIT: usize = 100;
+// acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects
+const CALL_KEYS: [&str; 11] = [
+    "custom_llm_provider",
+    "litellm_metadata",
+    "context_management",
+    "litellm_logging_obj",
+    "litellm_router",
+    "proxy_server_request",
+    "user_api_key_auth",
+    "is_async",
+    "_litellm_messages_presanitized",
+    "_skip_mcp_handler",
+    "enable_tag_filtering",
+];
+// a call control the chat call cannot apply is refused by name instead of reaching the provider body
+const REFUSED_KEYS: [&str; 10] = [
+    "api_version",
+    "base_url",
+    "caching",
+    "context_window_fallback_dict",
+    "extra_headers",
+    "max_retries",
+    "mock_delay",
+    "mock_timeout",
+    "num_retries",
+    "stream_timeout",
+];
 
 #[derive(Debug, Error)]
 pub(crate) enum GatewayChatError {
@@ -80,8 +88,12 @@ impl GatewayChatCompletion {
         arguments: &CompletionArguments,
         mode: CallMode,
     ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
-        let request = chat_request(&arguments.fields)?;
-        let deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
+        let (request, timeout) = chat_request(&arguments.fields)?;
+        let mut deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
+        if let Some(timeout) = timeout {
+            deployment.timeout = timeout;
+            deployment.timeout_seconds = timeout.as_secs_f64();
+        }
         let control = self.calls.prepare(&request)?;
         let input = ChatCallInput {
             deployment,
@@ -119,13 +131,43 @@ impl ChatCompletion for GatewayChatCompletion {
     }
 }
 
-fn chat_request(fields: &Object) -> Result<ChatRequest, GatewayChatError> {
+fn chat_request(fields: &Object) -> Result<(ChatRequest, Option<Duration>), GatewayChatError> {
     let mut kept = fields.clone();
-    for key in LITELLM_KEYS.split(' ') {
+    let timeout = take_timeout(&mut kept)?;
+    for key in CALL_KEYS {
         kept.shift_remove(key);
     }
+    if let Some(name) = REFUSED_KEYS.iter().find(|name| kept.contains_key(*name)) {
+        return Err(GatewayChatError::Request(RequestError::Unsupported {
+            name: (*name).to_owned(),
+        }));
+    }
     let bytes = serde_json::to_vec(&kept).map_err(GatewayChatError::Encode)?;
-    ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)
+    let request = ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)?;
+    Ok((request, timeout))
+}
+
+// LiteLLM's acompletion reads timeout in seconds; the chat call applies it to the deployment it picked
+fn take_timeout(fields: &mut Object) -> Result<Option<Duration>, GatewayChatError> {
+    let Some(value) = fields
+        .shift_remove("timeout")
+        .filter(|value| !matches!(value, Json::Null))
+    else {
+        return Ok(None);
+    };
+    let Json::Number(number) = value else {
+        return Err(GatewayChatError::Request(RequestError::FieldType {
+            name: "timeout",
+        }));
+    };
+    let timeout = number
+        .as_f64()
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+        .ok_or(GatewayChatError::Request(RequestError::FieldType {
+            name: "timeout",
+        }))?;
+    Ok(Some(timeout))
 }
 fn pick_deployment(
     executor: &ChatExecutor,
@@ -162,92 +204,5 @@ fn model_info_id(fields: &Object) -> Option<&str> {
         Some(Json::Text(id)) => Some(id.as_str()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => None,
-    }
-}
-fn text_field<'fields>(fields: &'fields Object, name: &str) -> Option<&'fields str> {
-    match fields.get(name) {
-        Some(Json::Text(text)) => Some(text.as_str()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
-    }
-}
-
-pub(crate) struct GatewayChunkSource {
-    chunks: ProviderStream<StreamFailure>,
-}
-impl GatewayChunkSource {
-    fn new(
-        fields: &Object,
-        request: &ChatRequest,
-        body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
-    ) -> Self {
-        let provider = text_field(fields, "custom_llm_provider").unwrap_or(DEFAULT_PROVIDER);
-        let stream_options = request
-            .stream_options
-            .as_ref()
-            .map(|options| WrapperStreamOptions {
-                include_usage: options.include_usage.unwrap_or(false),
-            });
-        // the pump reads the OpenAI SDK's error type, so the call's own read failure enters it as its text
-        let bytes: ByteStream = Box::pin(body.map(|read| {
-            read.map_err(|source| SdkError::Other {
-                message: source.to_string(),
-            })
-        }));
-        let chunks = provider_stream(
-            provider,
-            bytes,
-            StreamSetup {
-                model: request.model.clone().unwrap_or_default(),
-                stream_options,
-                merge_reasoning_in_choices: false,
-                is_function_call: false,
-                base_hidden_params: JsonObject::new(),
-                repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
-                now: system_instant,
-                next_id: Uuid::new_v4,
-            },
-            chunk_failure,
-        );
-        Self { chunks }
-    }
-}
-
-fn chunk_failure(error: PumpError) -> StreamFailure {
-    match error {
-        PumpError::Sdk(source) => match *source {
-            SdkError::Status(status) => StreamFailure::Reported {
-                status_code: status.status.unwrap_or(500_u16),
-                message: status.message,
-            },
-            SdkError::Decode(_) | SdkError::Sse(_) | SdkError::Other { .. } => {
-                StreamFailure::Unclassified {
-                    text: source.to_string(),
-                }
-            }
-        },
-        PumpError::Chunk(chunk) => StreamFailure::Unclassified {
-            text: chunk.to_string(),
-        },
-        PumpError::Usage(usage) => StreamFailure::Unclassified {
-            text: usage.to_string(),
-        },
-    }
-}
-#[async_trait]
-impl AsyncChunkSource for GatewayChunkSource {
-    async fn next_chunk(&mut self) -> Result<Option<StreamChunk>, StreamFailure> {
-        let Some(item) = self.chunks.next().await else {
-            return Ok(None);
-        };
-        item.map(Some)
-    }
-}
-
-impl ChunkSource for GatewayChunkSource {
-    fn next_chunk(&mut self) -> Result<Option<StreamChunk>, StreamFailure> {
-        Err(StreamFailure::Unclassified {
-            text: "the chat bridge stream is only read asynchronously".to_owned(),
-        })
     }
 }

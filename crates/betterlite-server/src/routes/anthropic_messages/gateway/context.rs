@@ -1,17 +1,17 @@
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 
 use super::GatewaySetupError;
+use super::standins::{GatewayCompletion, GatewayStandins};
 use async_trait::async_trait;
+use betterlite_config::sections::summary_model_access::Settings;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_prepare::prepare::{DispatchFailure, PolyfillDispatch};
 use betterlite_core::api::messages_compaction::convert::{
     SystemShapeError, prompt_json, system_prompt,
 };
 use betterlite_core::api::messages_compaction::dispatch::{
-    ClearCall, CompactCall, ContextEditor, DispatchRequest, EditCall, EditorOutcome,
-    apply_context_management,
+    CompactCall, ContextEditor, DispatchRequest, EditCall, EditorOutcome, apply_context_management,
 };
 use betterlite_core::api::messages_compaction::error::DispatchError;
 use betterlite_core::api::messages_context_clear::counter::TokenizerCounter;
@@ -23,9 +23,13 @@ use betterlite_core::api::messages_context_clear::error::{
 };
 use betterlite_core::api::messages_context_clear::result::PolyfillResult;
 use betterlite_core::api::messages_context_clear::spec::ClearToolUsesEditSpec;
-use betterlite_core::api::summary_execution::draft::{phase_a, slice_only};
-use betterlite_core::api::summary_execution::edit_spec::{CompactEditSpec, validate};
-use betterlite_core::api::summary_execution::encoding::encode;
+use betterlite_core::api::summary_execution::edit_spec::CompactEditSpec;
+use betterlite_core::api::summary_execution::editor::{
+    EditorRequest as CompactEditorRequest, EditorServices, apply_compact_20260112,
+};
+use betterlite_core::api::summary_execution::error::SummaryExecutionError;
+use betterlite_core::api::summary_history::count::TokenizerHistoryCounter;
+use betterlite_core::api::summary_model_access::settings::read_summary_settings;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -38,6 +42,9 @@ use tokio::task::JoinError;
 
 pub(crate) struct GatewayPolyfill {
     counter: Arc<Counter>,
+    settings: Settings,
+    history: TokenizerHistoryCounter,
+    completion: GatewayCompletion,
 }
 #[derive(Debug, Error)]
 pub(crate) enum GatewayEditorFailure {
@@ -61,51 +68,65 @@ impl GatewayPolyfill {
         executor: &Arc<ChatExecutor>,
     ) -> Result<Self, GatewaySetupError> {
         let client = Arc::new(executor.client.clone());
-        let counter = runtime_counter(config, &client, &BundledCatalog::default().get())
-            .map_err(GatewaySetupError::Counter)?;
+        let counter = Arc::new(
+            runtime_counter(config, &client, &BundledCatalog::default().get())
+                .map_err(GatewaySetupError::Counter)?,
+        );
         Ok(Self {
-            counter: Arc::new(counter),
+            history: TokenizerHistoryCounter {
+                counter: Arc::clone(&counter),
+            },
+            counter,
+            settings: config.sections.summary_model_access.clone(),
+            completion: GatewayCompletion {
+                executor: Arc::clone(executor),
+                summary_model: read_summary_settings(Some(&config.sections.summary_model_access)).0,
+            },
         })
     }
-    async fn clear(&self, call: ClearCall) -> Result<EditorOutcome, GatewayEditorFailure> {
-        let counter = Arc::clone(&self.counter);
-        let blocking = Handle::current();
-        let counting = blocking.clone();
-        let outcome = blocking
-            .spawn_blocking(move || {
-                let spec: ClearToolUsesEditSpec = parse_spec(&call.edit_spec)?;
-                let state = TokenizerCounter {
-                    counter,
-                    runtime: counting,
-                };
-                apply_clear_tool_uses_20250919(
-                    ClearEditorRequest {
-                        model: &call.model,
-                        messages: call.messages,
-                        tools: call.tools.as_deref(),
-                        system: call.system.as_ref(),
-                        edit_spec: &spec,
-                    },
-                    &state,
-                )
-                .map_err(GatewayEditorFailure::Clear)
-            })
-            .await
-            .map_err(GatewayEditorFailure::Task)??;
-        Ok(legacy(outcome))
-    }
-    fn compact(&self, call: CompactCall<'_>) -> Result<EditorOutcome, GatewayEditorFailure> {
+    async fn compact(&self, call: CompactCall<'_>) -> Result<EditorOutcome, GatewayEditorFailure> {
         let system = system_prompt(call.system.as_ref())?;
         let messages: Vec<PromptJson> = call.messages.iter().map(prompt_json).collect();
+        let tools: Option<Vec<PromptJson>> = call
+            .tools
+            .as_ref()
+            .map(|tools| tools.iter().map(prompt_json).collect());
         let spec: CompactEditSpec = parse_spec(&call.edit_spec)?;
-        let (_trigger, mut applied) = validate(&spec).map_err(GatewayEditorFailure::Context)?;
-        let phase = phase_a(&messages, system.as_ref());
-        applied.error = Some("summary_model_not_configured".to_owned());
-        encode::<Infallible>(slice_only(&phase, applied))
+        let services: EditorServices<
+            '_,
+            GatewayStandins,
+            GatewayStandins,
+            GatewayStandins,
+            GatewayStandins,
+            TokenizerHistoryCounter,
+        > = EditorServices {
+            settings: Some(&self.settings),
+            proxy: None,
+            budgets: None,
+            hooks: None,
+            counter: &self.history,
+            router: call.llm_router,
+            direct: &self.completion,
+        };
+        let request = CompactEditorRequest {
+            model: call.model,
+            messages: &messages,
+            tools: tools.as_deref(),
+            system: system.as_ref(),
+            edit_spec: &spec,
+            litellm_metadata: call.litellm_metadata,
+            principal: call.user_api_key_auth,
+        };
+        apply_compact_20260112(request, &services)
+            .await
             .map(EditorOutcome::Polyfilled)
-            .map_err(|error| GatewayEditorFailure::Compact(error.to_string()))
+            .map_err(|error| match error {
+                SummaryExecutionError::Trigger(trigger) => GatewayEditorFailure::Context(trigger),
+                other => GatewayEditorFailure::Compact(other.to_string()),
+            })
     }
 }
+
 fn parse_spec<T: serde::de::DeserializeOwned>(
     spec: &DecisionJson,
 ) -> Result<T, GatewayEditorFailure> {
@@ -128,8 +149,34 @@ impl ContextEditor for GatewayPolyfill {
     ) -> impl Future<Output = Result<EditorOutcome, Self::Failure>> + Send {
         async move {
             match call {
-                EditCall::Clear(clear) => self.clear(clear).await,
-                EditCall::Compact(compact) => self.compact(compact),
+                EditCall::Clear(call) => {
+                    let counter = Arc::clone(&self.counter);
+                    let blocking = Handle::current();
+                    let counting = blocking.clone();
+                    let outcome = blocking
+                        .spawn_blocking(move || {
+                            let spec: ClearToolUsesEditSpec = parse_spec(&call.edit_spec)?;
+                            let state = TokenizerCounter {
+                                counter,
+                                runtime: counting,
+                            };
+                            apply_clear_tool_uses_20250919(
+                                ClearEditorRequest {
+                                    model: &call.model,
+                                    messages: call.messages,
+                                    tools: call.tools.as_deref(),
+                                    system: call.system.as_ref(),
+                                    edit_spec: &spec,
+                                },
+                                &state,
+                            )
+                            .map_err(GatewayEditorFailure::Clear)
+                        })
+                        .await
+                        .map_err(GatewayEditorFailure::Task)??;
+                    Ok(legacy(outcome))
+                }
+                EditCall::Compact(call) => self.compact(call).await,
             }
         }
     }

@@ -27,14 +27,17 @@ use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::RequestError;
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
-use super::chat::{GatewayChatCompletion, GatewayChatError, GatewayChunkSource};
+use super::chat::{GatewayChatCompletion, GatewayChatError};
+use super::chunk_source::GatewayChunkSource;
 use super::context::GatewayPolyfill;
 use super::host::{self, GatewayHost};
-use super::policies::{GatewayBridge, GatewayMetadata, GatewayParameters};
+use super::policies::{
+    GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata, GatewayParameters,
+};
 use super::{GatewayParts, render};
 use crate::messages_call::MessagesCallError;
 pub(super) async fn chat_entry(
@@ -46,17 +49,17 @@ pub(super) async fn chat_entry(
     let context = failure_context(parts, &call)?;
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
     let mut message_call = message_call(&call, &metadata);
-    let parameters = GatewayParameters;
+    let parameters = GatewayParameters { host };
     let model_metadata = GatewayMetadata {
         cost: &host.anthropic.map,
     };
-    let bridge = GatewayBridge::new(&model_metadata);
+    let bridge = GatewayBridge {
+        capabilities: GatewayBridgeCapabilities {
+            metadata: &model_metadata,
+        },
+    };
     let policies = policies(parts, host, &parameters, &model_metadata, &bridge);
-    let summary_deployment = summary_deployment(parts, parts.executor.as_ref());
-    let executor_completion = summary_deployment.map(|deployment| ExecutorCompletion {
-        executor: parts.executor.as_ref(),
-        deployment,
-    });
+    let executor_completion = summary_completion(parts);
     let proxy_router = executor_completion
         .as_ref()
         .map(|router| router as &dyn SummaryCompletion);
@@ -128,9 +131,12 @@ fn message_call<'call>(
         tools: call.tools.as_deref(),
         top_k: call.top_k,
         top_p: call.top_p,
-        output_format: None,
+        output_format: call.kwargs.get("output_format"),
     };
     let mut extras = call.kwargs.clone();
+    // LiteLLM pops both before _prepare_completion_kwargs, so neither is re-merged into the chat kwargs
+    extras.shift_remove("output_format");
+    extras.shift_remove("context_management");
     extras.insert(
         "custom_llm_provider".to_owned(),
         Json::Text(call.custom_llm_provider.clone()),
@@ -150,7 +156,7 @@ fn message_call<'call>(
 fn policies<'seams>(
     parts: &'seams GatewayParts,
     host: &'seams GatewayHost,
-    parameters: &'seams GatewayParameters,
+    parameters: &'seams GatewayParameters<'seams>,
     metadata: &'seams GatewayMetadata<'seams>,
     bridge: &'seams GatewayBridge<'seams>,
 ) -> MessagesChatPolicies<'seams> {
@@ -175,15 +181,16 @@ fn policies<'seams>(
     }
 }
 
-fn summary_deployment<'parts>(
-    parts: &'parts GatewayParts,
-    executor: &'parts ChatExecutor,
-) -> Option<&'parts ChatDeployment> {
+fn summary_completion(parts: &GatewayParts) -> Option<ExecutorCompletion<'_>> {
     let group = parts.summary_model.as_deref()?;
-    executor
-        .deployments
-        .iter()
-        .find(|deployment| deployment.model_group == group || deployment.litellm_model == group)
+    let deployment =
+        parts.executor.deployments.iter().find(|deployment| {
+            deployment.model_group == group || deployment.litellm_model == group
+        })?;
+    Some(ExecutorCompletion {
+        executor: parts.executor.as_ref(),
+        deployment,
+    })
 }
 
 fn message_entry(message: &MessageResponse) -> Result<MessagesEntryResult, MessagesCallError> {
@@ -259,6 +266,27 @@ fn chat_failure(
             source.to_string(),
         ),
         MessagesChatCallError::Preparation(PrepareError::Context(inner)) => render::context(&inner),
+        MessagesChatCallError::Completion(GatewayChatError::Request(source)) => {
+            request_failure(&source)
+        }
         other => render::plain(other.to_string()),
+    }
+}
+
+fn request_failure(source: &RequestError) -> MessagesCallError {
+    match source {
+        RequestError::Unsupported { name } => render::called(
+            400_u16,
+            "invalid_request_error".to_owned(),
+            Some(name.clone()),
+            source.to_string(),
+        ),
+        RequestError::FieldType { name } => render::called(
+            400_u16,
+            "invalid_request_error".to_owned(),
+            Some((*name).to_owned()),
+            source.to_string(),
+        ),
+        RequestError::Body { .. } => render::plain(source.to_string()),
     }
 }

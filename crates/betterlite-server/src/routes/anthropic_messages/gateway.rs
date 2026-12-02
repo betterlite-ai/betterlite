@@ -23,14 +23,17 @@ use thiserror::Error;
 mod bridge;
 mod cache;
 mod chat;
+mod chunk_source;
 mod context;
 mod host;
+mod optional_params;
 mod policies;
 mod port;
 mod projection;
 mod render;
 mod selector;
 mod service;
+mod standins;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use port::GatewayNativePort;
@@ -75,6 +78,7 @@ impl GatewayMessagesDispatch {
     pub(crate) fn new(
         state: &ServerState,
         interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
+        clock: host::Clock,
     ) -> Self {
         let config = &state.config;
         let executor = Arc::clone(&state.executor);
@@ -82,6 +86,8 @@ impl GatewayMessagesDispatch {
             config,
             executor.client.clone(),
             Arc::clone(&state.shared.bundled_catalog),
+            &state.shared.environment,
+            clock,
         )
         .map(Arc::new)
         .map_err(Arc::new);
@@ -94,7 +100,7 @@ impl GatewayMessagesDispatch {
                 selector: GatewaySelector::new(),
                 chat: GatewayChatCompletion::new(config, executor, state),
                 polyfill: context::GatewayPolyfill::new(config, &state.executor),
-                cache: cache::GatewayCache::new(config),
+                cache: cache::GatewayCache::new(config, &state.shared.environment),
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                     .map(Arc::new)
                     .map_err(GatewaySetupError::Redactor),

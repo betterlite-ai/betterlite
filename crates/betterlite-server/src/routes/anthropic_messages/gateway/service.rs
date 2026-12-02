@@ -1,22 +1,27 @@
 use std::sync::Arc;
 
 use super::host::GatewayHost;
-use super::policies::{GatewayBridge, GatewayMetadata};
+use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
 use super::port::GatewayNativePort;
 use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
+use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
+use betterlite_core::api::messages_native_call::error::{
+    MessagesNativeCallError, NativeMessagesFailure,
+};
 use betterlite_core::api::messages_native_call::records::{
     MessagesNativeCallResult, MessagesNativeRequest,
 };
 use betterlite_core::api::messages_native_call::seams::{McpExpansion, MessagesNativeCallSeams};
 use betterlite_core::api::messages_native_execute::dispatch::{
-    MessagesDispatchOutcome, MessagesDispatchRequest,
+    MessagesBaseLlmException, MessagesDispatchOutcome, MessagesDispatchRequest,
 };
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
+use betterlite_core::api::messages_native_execute::error::RaisedException;
 use betterlite_core::api::messages_native_execute::pipeline::{self, MessagesEntryOutcome};
 use betterlite_core::api::messages_native_execute::seams::{
     MessagesEntrySeams, MessagesInterceptor,
@@ -61,11 +66,56 @@ pub(super) async fn dispatch_with(
         MessagesEntryOutcome::Returned(result) => return render::entry(result, errors),
         MessagesEntryOutcome::Dispatch(continuation) => continuation,
     };
-    let result = native_entry(parts, host, mcp, &context, &continuation.dispatch).await?;
+    let outcome = dispatch_outcome(parts, host, mcp, &context, &continuation.dispatch).await?;
     let resumed = continuation
-        .resume(MessagesDispatchOutcome::Returned(result))
+        .resume(outcome)
         .map_err(|error| render::failure(context.execute(&error)))?;
     render::entry(resumed, errors)
+}
+
+// a port failure is the BaseLlmException resume classifies; a chat bridge error is already raised
+enum GatewayEntryError {
+    Provider(NativeMessagesFailure),
+    Classified(MessagesCallError),
+}
+
+async fn dispatch_outcome(
+    parts: &GatewayParts,
+    host: &GatewayHost,
+    mcp: &(dyn McpExpansion + Send + Sync),
+    context: &FailureContext<'_>,
+    dispatch: &MessagesDispatchRequest,
+) -> Result<MessagesDispatchOutcome, MessagesCallError> {
+    match native_entry(parts, host, mcp, context, dispatch).await {
+        Ok(result) => Ok(MessagesDispatchOutcome::Returned(result)),
+        Err(error) => failure_outcome(error),
+    }
+}
+
+fn failure_outcome(error: GatewayEntryError) -> Result<MessagesDispatchOutcome, MessagesCallError> {
+    match error {
+        GatewayEntryError::Provider(failure) => Ok(MessagesDispatchOutcome::BaseLlmException(
+            MessagesBaseLlmException {
+                status_code: failure.status.unwrap_or(500_u16),
+                message: failure.message,
+            },
+        )),
+        GatewayEntryError::Classified(error) => {
+            let MessagesCallError::Call(failure) = error else {
+                return Err(error);
+            };
+            Ok(MessagesDispatchOutcome::Raised(RaisedException {
+                class: failure
+                    .error_type
+                    .unwrap_or_else(|| String::from("InternalServerError")),
+                message: failure.message,
+                status: failure.status,
+                kind: None,
+                param: failure.param,
+                code: None,
+            }))
+        }
+    }
 }
 
 fn tracking<'tracking>(
@@ -91,7 +141,7 @@ async fn native_entry(
     mcp: &(dyn McpExpansion + Send + Sync),
     context: &FailureContext<'_>,
     dispatch: &MessagesDispatchRequest,
-) -> Result<MessagesEntryResult, MessagesCallError> {
+) -> Result<MessagesEntryResult, GatewayEntryError> {
     let input = dispatch_input(dispatch, parts)?;
     let port = GatewayNativePort {
         host: parts.host.clone(),
@@ -104,7 +154,11 @@ async fn native_entry(
     let metadata = GatewayMetadata {
         cost: &host.anthropic.map,
     };
-    let bridge = GatewayBridge::new(&metadata);
+    let bridge = GatewayBridge {
+        capabilities: GatewayBridgeCapabilities {
+            metadata: &metadata,
+        },
+    };
     let native_seams = MessagesNativeCallSeams {
         selector: &parts.selector,
         provider: &host.anthropic,
@@ -118,8 +172,15 @@ async fn native_entry(
     }
     .dispatch::<GatewayMessagesConfig, GatewayNativePort>(&input, &port)
     .await
-    .map_err(|error| render::failure(context.dispatch(&error)))?;
-    outcome_entry(parts, host, answered.outcome).await
+    .map_err(|error| match error {
+        MessagesDispatchError::Native(MessagesNativeCallError::Native(failure)) => {
+            GatewayEntryError::Provider(*failure)
+        }
+        other => GatewayEntryError::Classified(render::failure(context.dispatch(&other))),
+    })?;
+    outcome_entry(parts, host, answered.outcome)
+        .await
+        .map_err(GatewayEntryError::Classified)
 }
 
 async fn outcome_entry(

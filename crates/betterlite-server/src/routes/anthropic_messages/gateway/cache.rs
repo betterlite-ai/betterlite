@@ -16,7 +16,6 @@ use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
 use betterlite_prompts::cache_placement::system::SystemPrompt as CacheSystemPrompt;
 use betterlite_prompts::message_content::Message;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -33,15 +32,13 @@ pub(crate) struct GatewayCache {
 }
 
 impl GatewayCache {
-    pub(super) fn new(config: &Config) -> Self {
+    pub(super) fn new(config: &Config, environment: &BTreeMap<String, String>) -> Self {
         let map = (BundledCatalog::default().asset)()
             .map_err(GatewaySetupError::Asset)
             .and_then(|bytes| ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap));
-        let global_enabled = config
-            .environment_variables
+        let global_enabled = environment
             .get(GLOBAL_FLAG_ENV)
-            .and_then(|value| value.as_ref())
-            .is_some_and(|secret| secret.expose_secret().to_lowercase() == "true");
+            .is_some_and(|value| value.to_lowercase() == "true");
         Self {
             map,
             global_enabled,
@@ -50,7 +47,7 @@ impl GatewayCache {
                 .prompt_cache_accounting
                 .ttl
                 .map(|ttl| ttl.as_str()),
-            environment: super::host::environment(config),
+            environment: environment.clone(),
         }
     }
 }

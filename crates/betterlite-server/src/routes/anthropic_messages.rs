@@ -64,8 +64,9 @@ fn dispatch_and_routing(
 ) -> (Arc<dyn MessagesDispatch>, Option<Arc<dyn MessagesRouting>>) {
     // B987 puts the advisor interceptor in this slice; until then the route passes none
     let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(Vec::new());
+    let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
     let dispatch: Arc<dyn MessagesDispatch> =
-        Arc::new(GatewayMessagesDispatch::new(state, interceptors));
+        Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
     let routing = if state.config.model_list.is_empty() {
         None
     } else {

@@ -37,6 +37,8 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::request::
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
+use super::optional_params::drop_host_params;
+
 pub(crate) struct GatewayNativePort {
     pub(super) host: Result<Arc<GatewayHost>, Arc<GatewaySetupError>>,
 }
@@ -111,6 +113,7 @@ async fn send(
     call: &NativeMessagesCall<GatewayMessagesConfig>,
 ) -> Result<StreamResponse, NativeMessagesFailure> {
     let (messages, params) = prompt_request(call)?;
+    let params = drop_host_params(params, &call.kwargs)?;
     let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     let sources = MessagesHostSources {
@@ -155,7 +158,7 @@ fn answered(
     config: &MessagesHostConfig,
     upstream: &UpstreamResponse,
 ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-    let mut logging = super::host::logging_state(&host.anthropic.redactor)
+    let mut logging = super::host::logging_state(&host.anthropic.redactor, (host.clock)())
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     let record = config
         .transform_response(MessagesHostReply {

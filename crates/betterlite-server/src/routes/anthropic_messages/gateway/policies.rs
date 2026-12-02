@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::convert::Infallible;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -10,13 +11,19 @@ use betterlite_core::responses_bridge::{
     responses_api_bridge_check,
 };
 use betterlite_models::decisions::Json;
-use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
+use betterlite_models::full_model_metadata::parameters::{
+    ProviderParameterSource, SupportedParameterSource,
+};
 use betterlite_models::full_model_metadata::record::ModelInfo;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::params::CallType;
+use betterlite_models::params::capabilities::OpenAiConfigTag;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::openai_base_config::{CatalogCapabilities, ModelFamily, model_family};
 use betterlite_openai::reasoning_models::{
     is_model_gpt_5_4_plus_model, is_model_gpt_5_search_model,
 };
+use betterlite_openai::text_completion_execution::catalog::CompletionCatalog;
 use betterlite_sdk::completion_call::bridge_facts::is_gpt_5_model;
 const MODE: &str = "mode";
 
@@ -41,8 +48,8 @@ impl ModelMetadata for GatewayMetadata<'_> {
     }
 }
 
-struct GatewayBridgeCapabilities<'metadata> {
-    metadata: &'metadata GatewayMetadata<'metadata>,
+pub(super) struct GatewayBridgeCapabilities<'metadata> {
+    pub(super) metadata: &'metadata GatewayMetadata<'metadata>,
 }
 impl ResponsesBridgeCapabilities for GatewayBridgeCapabilities<'_> {
     fn model_info(&self, model: &str, custom_llm_provider: &str) -> Result<Object, ModelInfoError> {
@@ -82,14 +89,7 @@ impl ResponsesBridgeCapabilities for GatewayBridgeCapabilities<'_> {
 }
 
 pub(super) struct GatewayBridge<'metadata> {
-    capabilities: GatewayBridgeCapabilities<'metadata>,
-}
-impl<'metadata> GatewayBridge<'metadata> {
-    pub(super) const fn new(metadata: &'metadata GatewayMetadata<'metadata>) -> Self {
-        Self {
-            capabilities: GatewayBridgeCapabilities { metadata },
-        }
-    }
+    pub(super) capabilities: GatewayBridgeCapabilities<'metadata>,
 }
 
 impl BridgePolicy for GatewayBridge<'_> {
@@ -161,15 +161,37 @@ impl McpExpansion for GatewayMcp {
         false
     }
 }
-pub(super) struct GatewayParameters;
+pub(super) struct GatewayParameters<'host> {
+    pub(super) host: &'host super::host::GatewayHost,
+}
 
-impl SupportedParameterSource for GatewayParameters {
+impl SupportedParameterSource for GatewayParameters<'_> {
     type Error = Infallible;
     fn supported_openai_params(
         &self,
-        _model: &str,
-        _custom_llm_provider: Option<&str>,
+        model: &str,
+        custom_llm_provider: Option<&str>,
     ) -> Result<Option<Vec<String>>, Infallible> {
-        Ok(None)
+        let completion = CompletionCatalog::new(&self.host.anthropic.catalog);
+        let catalog = CatalogCapabilities {
+            chat_models: completion.chat_models,
+            text_models: completion.text_models,
+        };
+        let config = match model_family(model, &catalog) {
+            ModelFamily::OSeries => OpenAiConfigTag::OSeries,
+            ModelFamily::GptReasoning => OpenAiConfigTag::Gpt5,
+            ModelFamily::Audio | ModelFamily::Gpt => OpenAiConfigTag::Gpt,
+            ModelFamily::Unknown => OpenAiConfigTag::UnknownModel,
+        };
+        let capabilities = BTreeSet::new();
+        let resolution = super::host::resolution(&self.host.anthropic);
+        let source = ProviderParameterSource {
+            resolution: &resolution,
+            call_type: CallType::ChatCompletion,
+            config,
+            capabilities: &capabilities,
+            base_model: None,
+        };
+        source.supported_openai_params(model, custom_llm_provider)
     }
 }

@@ -32,27 +32,31 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 
 use super::GatewaySetupError;
+// the wall clock one gateway reads, injected so a test can pin the logging start time
+pub(crate) type Clock = Arc<dyn Fn() -> DateTime<FixedOffset> + Send + Sync>;
 pub(super) struct GatewayHost {
     pub(super) anthropic: AnthropicMessagesHost,
     pub(super) hosts: HostSettings,
     pub(super) eden: EdenAiEnv,
+    pub(super) clock: Clock,
 }
 
 pub(super) fn build(
     config: &Config,
     client: ProxiedClient,
     catalog: Arc<ModelCatalog>,
+    environment: &BTreeMap<String, String>,
+    clock: Clock,
 ) -> Result<GatewayHost, GatewaySetupError> {
     let bytes = (BundledCatalog::default().asset)().map_err(GatewaySetupError::Asset)?;
     let map = ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap)?;
     let source = serde_json::from_slice(&bytes).map_err(GatewaySetupError::CatalogJson)?;
     let patterns = CandidatePatterns::new().map_err(GatewaySetupError::Patterns)?;
-    let environment = environment(config);
     let hosts = config.sections.native_messages_hosts_settings.clone();
     let eden = EdenAiEnv {
         api_key: environment
@@ -72,7 +76,7 @@ pub(super) fn build(
             source,
             patterns,
             provider_catalog: Catalog::new(),
-            environment,
+            environment: environment.clone(),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             credentials: GlobalCredentials::default(),
@@ -84,6 +88,7 @@ pub(super) fn build(
         },
         hosts,
         eden,
+        clock,
     })
 }
 fn anthropic_settings(config: &Config) -> AnthropicSettings {
@@ -96,18 +101,6 @@ fn anthropic_settings(config: &Config) -> AnthropicSettings {
         anthropic_version: AnthropicSettings::default().anthropic_version,
     }
 }
-pub(super) fn environment(config: &Config) -> BTreeMap<String, String> {
-    config
-        .environment_variables
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .as_ref()
-                .map(|secret| (name.clone(), secret.expose_secret().to_owned()))
-        })
-        .collect()
-}
-
 pub(super) fn resolution(host: &AnthropicMessagesHost) -> ResolutionContext<'_> {
     ResolutionContext {
         catalog: &host.catalog,
@@ -144,12 +137,15 @@ pub(super) fn capabilities<'stack>(
     }
 }
 
-pub(super) fn logging_state(redactor: &Redactor) -> Result<LoggingState, GatewaySetupError> {
+pub(super) fn logging_state(
+    redactor: &Redactor,
+    start_time: DateTime<FixedOffset>,
+) -> Result<LoggingState, GatewaySetupError> {
     LoggingState::new(
         LoggingInit {
             model: "messages-host".to_owned(),
             call_type: "anthropic_messages".to_owned(),
-            start_time: Utc::now().fixed_offset(),
+            start_time,
             litellm_call_id: "messages-host".to_owned(),
             function_id: "messages-host".to_owned(),
             messages: None,
