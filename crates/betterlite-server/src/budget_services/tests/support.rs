@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error;
+use std::future::Future;
+use std::future::ready;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,11 +34,8 @@ use betterlite_db::spend_rows::rows::{
 };
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
-use betterlite_logging::fields::payload::records::{
-    StandardLoggingHiddenParams, StandardLoggingMetadata,
-};
-use betterlite_logging::fields::status::{GuardrailStatus, LoggingStatus, StatusFields};
 use betterlite_models::decisions::Json;
+use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::connect::{RedisCacheOptions, connect};
 use betterlite_redis::redis_client_reuse::breaker::{BreakerAdmission, BreakerOpen};
@@ -106,6 +105,18 @@ pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
         .await
         .expect("a connected cache");
     Arc::new(cache)
+}
+
+pub(super) async fn redis_number(redis: &RedisCache, key: &str) -> f64 {
+    let value = redis
+        .async_get_cache(key)
+        .await
+        .expect("the redis read")
+        .expect("the stored spend");
+    let CachedValue::Number(number) = value else {
+        panic!("the stored spend is not a redis number");
+    };
+    number.as_f64().expect("the number as f64")
 }
 
 struct NoHooks;
@@ -182,6 +193,23 @@ pub(super) fn services(
 pub(super) fn disabled_services(cache: &Arc<DualCache<LocalMemoryOps>>) -> BudgetServices {
     BudgetServices::new::<_, FakeRows>(Arc::clone(cache), None, limiter_parts(), false)
         .expect("the disabled budget services")
+}
+
+pub(super) async fn charged_services() -> BudgetServices {
+    let cache = cache();
+    let services = services(&cache, true);
+    let callback = services.callback();
+    let key_user_end = budget_metadata(Some(CAP_TWO), None, Some(CAP_TWO), Some(CAP_TWO));
+    callback
+        .async_log_success_event(event(key_user_end, Some(MODEL), "3", Some(END_USER_ID)))
+        .await
+        .unwrap();
+    let team_only = budget_metadata(None, Some(CAP_THREE), None, None);
+    callback
+        .async_log_success_event(event(team_only, Some(MODEL), "4", None))
+        .await
+        .unwrap();
+    services
 }
 
 pub(super) fn auth_with(
@@ -309,94 +337,22 @@ fn payload(
     response_cost: &str,
     end_user: Option<&str>,
 ) -> StandardLoggingPayload {
-    StandardLoggingPayload {
-        classifier_input: None,
-        originating_request_masked: None,
-        id: "payload".to_owned(),
-        trace_id: "trace".to_owned(),
-        session_id: "session".to_owned(),
-        litellm_call_id: None,
-        call_type: "completion".to_owned(),
-        stream: None,
-        response_cost: response_cost.parse().expect("the response cost"),
-        cost_breakdown: None,
-        autorouter_savings: None,
-        autorouter_savings_estimate: None,
-        baseline_observation: None,
-        cost_failure_info: None,
-        zero_cost_diagnostic: None,
-        status: LoggingStatus::Success,
-        status_fields: StatusFields {
-            llm_api_status: LoggingStatus::Success,
-            guardrail_status: GuardrailStatus::NotRun,
-        },
-        custom_llm_provider: None,
-        total_tokens: 0,
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        start_time: Decimal::ZERO,
-        end_time: Decimal::ZERO,
-        completion_start_time: Decimal::ZERO,
-        response_time: Decimal::ZERO,
-        model_map_information: IndexMap::new(),
-        model: MODEL.to_owned(),
-        model_id: None,
-        model_group: model_group.map(str::to_owned),
-        api_base: String::new(),
-        metadata: StandardLoggingMetadata {
-            user_api_key_hash: Some(KEY_TOKEN.to_owned()),
-            user_api_key_alias: None,
-            user_api_key_spend: None,
-            user_api_key_max_budget: None,
-            user_api_key_budget_reset_at: None,
-            user_api_key_user_spend: None,
-            user_api_key_user_max_budget: None,
-            user_api_key_team_spend: None,
-            user_api_key_team_max_budget: None,
-            user_api_key_org_id: None,
-            user_api_key_org_alias: None,
-            user_api_key_team_id: Some(TEAM_ID.to_owned()),
-            user_api_key_project_id: None,
-            user_api_key_project_alias: None,
-            user_api_key_user_id: Some(USER_ID.to_owned()),
-            user_api_key_user_email: None,
-            user_api_key_team_alias: None,
-            user_api_key_end_user_id: Some(END_USER_ID.to_owned()),
-            user_api_key_request_route: None,
-            user_api_key_auth_metadata: None,
-            spend_logs_metadata: None,
-            requester_ip_address: None,
-            user_agent: None,
-            requester_metadata: None,
-            requester_custom_headers: None,
-            prompt_management_metadata: None,
-            mcp_tool_call_metadata: None,
-            vector_store_request_metadata: None,
-            routing_decision: None,
-            applied_guardrails: None,
-            usage_object: None,
-            cold_storage_object_key: None,
-            team_alias: None,
-            team_id: None,
-            used_client_oauth_token: None,
-        },
-        cache_hit: None,
-        cache_key: None,
-        saved_cache_cost: Decimal::ZERO,
-        request_tags: Vec::new(),
-        request_model_access_groups: None,
-        end_user: end_user.map(str::to_owned),
-        requester_ip_address: None,
-        user_agent: None,
-        messages: None,
-        response: None,
-        error_str: None,
-        error_information: None,
-        model_parameters: IndexMap::new(),
-        hidden_params: StandardLoggingHiddenParams::default(),
-        guardrail_information: None,
-        standard_built_in_tools_params: None,
-    }
+    let text = format!(
+        r#"{{"id": "payload", "trace_id": "trace", "session_id": "session", "call_type": "completion",
+        "response_cost": {response_cost}, "status": "success",
+        "status_fields": {{"llm_api_status": "success", "guardrail_status": "not_run"}},
+        "total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 0,
+        "startTime": 0, "endTime": 0, "completionStartTime": 0, "response_time": 0,
+        "model_map_information": {{}}, "model": "{MODEL}", "api_base": "",
+        "metadata": {{"user_api_key_hash": "{KEY_TOKEN}", "user_api_key_team_id": "{TEAM_ID}",
+        "user_api_key_user_id": "{USER_ID}", "user_api_key_end_user_id": "{END_USER_ID}"}},
+        "saved_cache_cost": 0, "request_tags": [], "model_parameters": {{}}, "hidden_params": {{}}}}"#
+    );
+    let mut payload: StandardLoggingPayload =
+        serde_json::from_str(&text).expect("the logging payload");
+    payload.model_group = model_group.map(str::to_owned);
+    payload.end_user = end_user.map(str::to_owned);
+    payload
 }
 
 pub(super) fn seed_spend(cache: &DualCache<LocalMemoryOps>, key: &str, amount: f64) {
@@ -424,33 +380,33 @@ pub(super) struct FakeRows;
 impl SpendCounterRows for FakeRows {
     type Error = Infallible;
 
-    async fn window_row(
+    fn window_row(
         &self,
         _entity: WindowEntity,
         _entity_id: &str,
         _window_duration: &str,
-    ) -> Result<Option<WindowSpendRow>, Infallible> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<WindowSpendRow>, Infallible>> {
+        ready(Ok(None))
     }
 
-    async fn window_log_rows(
+    fn window_log_rows(
         &self,
         _entity: WindowEntity,
         _entity_id: &str,
         _window_start: DateTime<Utc>,
-    ) -> Result<Vec<SpendAggregateRow>, Infallible> {
-        Ok(Vec::new())
+    ) -> impl Future<Output = Result<Vec<SpendAggregateRow>, Infallible>> {
+        ready(Ok(Vec::new()))
     }
 }
 
 impl DbSpendCounterRows for FakeRows {
     type Error = Infallible;
 
-    async fn spend_row(
+    fn spend_row(
         &self,
         _lookup: SpendRowLookup<'_>,
-    ) -> Result<Option<DbSpendRow>, Infallible> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<DbSpendRow>, Infallible>> {
+        ready(Ok(None))
     }
 }
 

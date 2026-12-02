@@ -6,10 +6,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use betterlite_auth::auth_key_validation::ports::EndUserModelBudgetLimiter as _;
-use betterlite_auth::auth_model_budgets::limits::{
-    KeyModelBudgetLimiter as _, TeamModelBudgetLimiter as _, UserModelBudgetLimiter as _,
-};
 use betterlite_auth::budget_counter::CounterEntityType;
 use betterlite_auth::model_budget_values::spend_reads::CachedSpend;
 use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
@@ -20,7 +16,6 @@ use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::BudgetExceededDetails;
-use betterlite_logging::callback_logger::CallbackLogger as _;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::phases::CallbackList;
@@ -29,24 +24,20 @@ use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router::budget_increment::queue::QueuedIncrement;
 use betterlite_router::budget_increment::window::WindowCache as _;
-use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
 use self::support::{
     CAP_THREE, CAP_TWO, END_USER_ID, FALLBACK_CAPS, FALLBACK_MODEL, FakeRows, KEY_TOKEN, MODEL,
     OTHER_MODEL, TEAM_ID, USER_ID, ZERO_CAP, batch_event, budget_map, budget_metadata, cache,
-    capped_auth, counter, disabled_services, event, fallback_auth, key_spend_key, limiter_parts,
-    logged_response, redis_cache, seed_spend, services, zero_auth,
+    capped_auth, charged_services, counter, disabled_services, event, fallback_auth, key_spend_key,
+    limiter_parts, logged_response, redis_cache, redis_number, seed_spend, services, zero_auth,
 };
 use super::BudgetServices;
 use super::cache::values::{spend_from_cached_value, spend_from_json};
 use super::cache::windows::SpendWindows;
 use super::error::BudgetServicesError;
 use super::model_budget::callback::CALLBACK_NAME;
-use crate::shadow_eval_job_loading::attempt::SpendCounter as _;
-use crate::shadow_evaluation::pipeline::JobSpendReader as _;
-use crate::spend::settlement::ports::ReservationSettlement as _;
 
 const COUNTER: &str = "spend:user:u1";
 
@@ -62,27 +53,15 @@ fn reserved(counter_key: &str, amount: i32) -> ReservationHandle {
 }
 
 fn exceeded(error: ErrorClass) -> Box<BudgetExceededDetails> {
-    match error {
-        ErrorClass::BudgetExceeded(details) => details,
-        other => panic!("expected a budget refusal, got {other:?}"),
-    }
+    let ErrorClass::BudgetExceeded(details) = error else {
+        panic!("expected a budget refusal, got {error:?}");
+    };
+    details
 }
 
 #[tokio::test]
-async fn the_callback_charges_every_port_through_one_instance() {
-    let cache = cache();
-    let services = services(&cache, true);
-    let callback = services.callback();
-    let key_user_end = budget_metadata(Some(CAP_TWO), None, Some(CAP_TWO), Some(CAP_TWO));
-    callback
-        .async_log_success_event(event(key_user_end, Some(MODEL), "3", Some(END_USER_ID)))
-        .await
-        .unwrap();
-    let team_only = budget_metadata(None, Some(CAP_THREE), None, None);
-    callback
-        .async_log_success_event(event(team_only, Some(MODEL), "4", None))
-        .await
-        .unwrap();
+async fn the_callback_charge_reaches_the_key_and_user_ports() {
+    let services = charged_services().await;
 
     let auth = capped_auth();
     let key = exceeded(
@@ -108,6 +87,11 @@ async fn the_callback_charges_every_port_through_one_instance() {
     assert_eq!(user.entity_type.as_deref(), Some("user"));
     assert_eq!(user.entity_id.as_deref(), Some(USER_ID));
     assert_eq!(user.current_cost, Decimal::from(3_i32));
+}
+
+#[tokio::test]
+async fn the_callback_charge_reaches_the_team_and_end_user_ports() {
+    let services = charged_services().await;
 
     let end_user = exceeded(
         services
@@ -212,8 +196,13 @@ async fn the_zero_cap_refusal_is_returned_unchanged() {
             .unwrap_err(),
     );
     assert_eq!(end_user.max_budget, Decimal::ZERO);
+}
 
-    // the key's own cap for the model means the team budget does not apply
+#[tokio::test]
+async fn a_key_cap_suppresses_the_team_budget() {
+    let cache = cache();
+    let services = services(&cache, true);
+    let zero = budget_map(ZERO_CAP);
     assert!(
         services
             .team_limiter()
@@ -341,6 +330,14 @@ async fn disabled_reservations_without_a_backend_refuse_a_supplied_reservation()
         invalidated,
         SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
     ));
+    assert_eq!(counter(&cache, COUNTER).await, None);
+}
+
+#[tokio::test]
+async fn disabled_reservations_without_a_backend_refuse_the_reconcile_and_the_releaser() {
+    let cache = cache();
+    let services = disabled_services(&cache);
+    let unpriced = reserved(COUNTER, 0);
     let reconciled = services
         .settlement()
         .reconcile(
@@ -360,32 +357,26 @@ async fn disabled_reservations_without_a_backend_refuse_a_supplied_reservation()
         unbound,
         SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
     ));
-    // a finalized handle still holds counter keys, and invalidate drops them regardless of finalization
+    assert!(!unpriced.0.lock().unwrap().finalized);
+}
+
+#[tokio::test]
+async fn disabled_reservations_without_a_backend_refuse_a_finalized_reservation() {
+    let cache = cache();
+    let services = disabled_services(&cache);
     let settled = reserved(COUNTER, 5);
     settled.0.lock().unwrap().finalized = true;
-    let invalidated_settled = services
+    let invalidated = services
         .settlement()
         .invalidate(&settled)
         .await
         .unwrap_err();
     assert!(matches!(
-        invalidated_settled,
+        invalidated,
         SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
     ));
-    assert!(!handle.0.lock().unwrap().finalized);
-    assert!(!unpriced.0.lock().unwrap().finalized);
     assert!(settled.0.lock().unwrap().finalized);
     assert_eq!(counter(&cache, COUNTER).await, None);
-
-    let auth = zero_auth();
-    let key = exceeded(
-        services
-            .key_limiter()
-            .is_key_within_model_budget(&auth, MODEL)
-            .await
-            .unwrap_err(),
-    );
-    assert_eq!(key.max_budget, Decimal::ZERO);
 }
 
 #[tokio::test]
@@ -611,15 +602,7 @@ async fn a_redis_reset_stays_readable_to_the_next_increment() {
         .await
         .unwrap();
     // redis holds a bare number, so its INCRBYFLOAT accepts the reset value
-    let reset_value = redis
-        .async_get_cache(COUNTER)
-        .await
-        .expect("the redis read")
-        .expect("the reset spend");
-    let CachedValue::Number(reset) = reset_value else {
-        panic!("the reset spend is not a redis number");
-    };
-    assert_eq!(reset.as_f64(), Some(2.5_f64));
+    assert_eq!(redis_number(&redis, COUNTER).await, 2.5_f64);
 
     let operations = [QueuedIncrement {
         key: COUNTER.to_owned(),
@@ -627,15 +610,7 @@ async fn a_redis_reset_stays_readable_to_the_next_increment() {
         ttl,
     }];
     assert!(windows.write_increments(&operations).await);
-    let after_increment = redis
-        .async_get_cache(COUNTER)
-        .await
-        .expect("the redis read")
-        .expect("the incremented spend");
-    let CachedValue::Number(incremented) = after_increment else {
-        panic!("the incremented spend is not a redis number");
-    };
-    assert_eq!(incremented.as_f64(), Some(2.6_f64));
+    assert_eq!(redis_number(&redis, COUNTER).await, 2.6_f64);
 
     // the memory tier keeps the exact decimal text and charges the next cost onto it
     assert_eq!(

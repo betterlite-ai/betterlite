@@ -21,8 +21,7 @@ pub(crate) fn spend_from_json(value: &Json) -> Option<CachedSpend> {
                 .map_or(CachedSpend::Unreadable, CachedSpend::Number),
         ),
         Json::Text(text) => Some(CachedSpend::Text(text.clone())),
-        Json::List(_) => Some(CachedSpend::Unreadable),
-        Json::Object(_) => Some(CachedSpend::Unreadable),
+        Json::List(_) | Json::Object(_) => Some(CachedSpend::Unreadable),
     }
 }
 
@@ -31,7 +30,10 @@ pub(crate) fn spend_from_cached_value(value: CachedValue) -> Option<CachedSpend>
     match value {
         CachedValue::Array(_) => Some(CachedSpend::Unreadable),
         CachedValue::Object(fields) => Some(marker_spend(&fields)),
-        scalar => spend_from_json(&json_from_cached(scalar)),
+        scalar @ (CachedValue::Null
+        | CachedValue::Boolean(_)
+        | CachedValue::Number(_)
+        | CachedValue::Text(_)) => spend_from_json(&json_from_cached(scalar)),
     }
 }
 

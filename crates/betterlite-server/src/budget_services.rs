@@ -121,28 +121,7 @@ impl BudgetServices {
         let end_user_limiter: Arc<dyn EndUserModelBudgetLimiter> =
             Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&shared);
         let callback: Arc<dyn CallbackLogger> = shared;
-        let settled = match settlement {
-            Some(settlement_parts) => {
-                let engine = Arc::new(SpendCounterEngine {
-                    writes: Arc::new(SpendCounterWrites {
-                        layers: spend_counter_cache,
-                        batch: settlement_parts.batch,
-                        reseed: settlement_parts.reseed,
-                        sources: settlement_parts.sources,
-                    }),
-                });
-                let spend = SpendCounters {
-                    reader: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
-                    writer: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
-                };
-                SettlementPorts {
-                    settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
-                    releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
-                    spend: Some(spend),
-                }
-            }
-            None => no_settlement(reservations_enabled)?,
-        };
+        let settled = settlement_ports(spend_counter_cache, settlement, reservations_enabled)?;
         Ok(Self {
             key_limiter,
             user_limiter,
@@ -216,6 +195,37 @@ impl BudgetServices {
             CallbackList::Callbacks,
         )
     }
+}
+
+fn settlement_ports<Memory, Rows>(
+    spend_counter_cache: Arc<DualCache<Memory>>,
+    settlement: Option<SettlementParts<Rows>>,
+    reservations_enabled: bool,
+) -> Result<SettlementPorts, BudgetServicesError>
+where
+    Memory: MemoryCacheOps + 'static,
+    Rows: SpendCounterRows + DbSpendCounterRows + 'static,
+{
+    let Some(settlement_parts) = settlement else {
+        return no_settlement(reservations_enabled);
+    };
+    let engine = Arc::new(SpendCounterEngine {
+        writes: Arc::new(SpendCounterWrites {
+            layers: spend_counter_cache,
+            batch: settlement_parts.batch,
+            reseed: settlement_parts.reseed,
+            sources: settlement_parts.sources,
+        }),
+    });
+    let spend = SpendCounters {
+        reader: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
+        writer: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
+    };
+    Ok(SettlementPorts {
+        settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
+        releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
+        spend: Some(spend),
+    })
 }
 
 fn no_settlement(reservations_enabled: bool) -> Result<SettlementPorts, BudgetServicesError> {

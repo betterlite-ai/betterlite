@@ -200,11 +200,11 @@ fn spend_read_error(error: CurrentSpendError<ReseedCacheError>) -> SpendReadErro
         CurrentSpendError::Value(source) => CurrentSpendError::Value(source),
         CurrentSpendError::Batch(source) => CurrentSpendError::Batch(source),
         CurrentSpendError::Reseed(source) => match source {
-            CoalescedError::Cache(source) => CurrentSpendError::Cache(SpendReadFailure {
-                message: source.to_string(),
+            CoalescedError::Cache(cache_error) => CurrentSpendError::Cache(SpendReadFailure {
+                message: cache_error.to_string(),
             }),
-            CoalescedError::Spend(source) => CurrentSpendError::Value(source),
-            CoalescedError::Batch(source) => CurrentSpendError::Batch(source),
+            CoalescedError::Spend(spend_error) => CurrentSpendError::Value(spend_error),
+            CoalescedError::Batch(batch_error) => CurrentSpendError::Batch(batch_error),
         },
     }
 }
@@ -218,6 +218,7 @@ fn reject_unsettled(handle: &ReservationHandle) -> Result<(), SettlementError> {
     if state.entries.is_empty() && state.reserved_cost == Decimal::ZERO {
         return Ok(());
     }
+    drop(state);
     Err(SettlementError::Write(SpendWriteError::from(
         LayersError::Unavailable,
     )))
