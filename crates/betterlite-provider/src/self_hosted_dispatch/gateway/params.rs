@@ -33,7 +33,7 @@ use super::{TEXT_COMPLETION_ROUTE, dispatch_error, raised};
 
 mod stream_usage;
 
-use self::stream_usage::apply_stream_usage;
+use self::stream_usage::{Route, apply_stream_usage};
 
 // main.py's default_params: never a provider argument, so a body field of this name stays out of the params
 const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id \
@@ -53,12 +53,18 @@ pub(super) fn chat_options(
     // the text route's streaming path names this key, so the policy never mistakes /v1/completions for the chat route
     let text_route = fields.params.shift_remove(TEXT_COMPLETION_ROUTE).is_some();
     let supported = supported_names(member, &deployment.model, catalog);
+    let route = if text_route {
+        Route::Text
+    } else if supported.contains(&"stream_options") {
+        Route::Chat
+    } else {
+        Route::ChatWithoutStreamOptions
+    };
     apply_stream_usage(
         &mut fields.params,
         stream,
-        text_route,
+        route,
         always_include_stream_usage,
-        supported.contains(&"stream_options"),
     );
     let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
     let mapping =

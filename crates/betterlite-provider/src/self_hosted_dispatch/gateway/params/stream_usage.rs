@@ -1,13 +1,20 @@
 use betterlite_models::controls::json_value::JsonValue;
 use indexmap::IndexMap;
 
-// _stream_usage_tracking_updates: the proxy's policy over the request's own options, before get_optional_params drops or checks them; only the text route stays outside acompletion.
+// The call the policy sees: only a chat stream takes usage in the general branch, since the text route stays outside acompletion and a member without stream_options would refuse the key.
+#[derive(Clone, Copy)]
+pub(super) enum Route {
+    Chat,
+    ChatWithoutStreamOptions,
+    Text,
+}
+
+// _stream_usage_tracking_updates: the proxy's policy over the request's own options, before get_optional_params drops or checks them.
 pub(super) fn apply_stream_usage(
     params: &mut IndexMap<String, JsonValue>,
     stream: bool,
-    text_route: bool,
+    route: Route,
     always_include: Option<bool>,
-    supports_stream_options: bool,
 ) {
     if !stream {
         return;
@@ -18,7 +25,10 @@ pub(super) fn apply_stream_usage(
         }
         return;
     }
-    if always_include == Some(false) || text_route || !supports_stream_options {
+    if always_include == Some(false) {
+        return;
+    }
+    if matches!(route, Route::Text | Route::ChatWithoutStreamOptions) {
         return;
     }
     // a caller's include_usage true asks for the usage chunk itself, so the merge would only rewrite its own value
