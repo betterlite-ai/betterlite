@@ -483,10 +483,14 @@ fn forged_body() -> Json {
     for (name, value) in attacker_entries(&ROOT_CONTROLS) {
         body.insert(name, value);
     }
+    body.insert("input_cost_per_token".to_owned(), json("\"attacker\""));
+    body.insert("dd_api_key".to_owned(), json("\"attacker\""));
     body.insert("mock_response".to_owned(), json(r#"{"ok":true}"#));
     body.insert("mock_tool_calls".to_owned(), json(r#"[{"id":"t1"}]"#));
     let mut metadata = attacker_entries(&METADATA_CONTROLS);
     metadata.insert("tenant".to_owned(), json("\"kept\""));
+    metadata.insert("model_info".to_owned(), json("\"attacker\""));
+    metadata.insert("request_retry_count".to_owned(), json("\"attacker\""));
     let mut secondary = attacker_entries(&METADATA_CONTROLS);
     secondary.insert("tenant".to_owned(), json("\"secondary\""));
     body.insert("metadata".to_owned(), Json::Object(metadata));
