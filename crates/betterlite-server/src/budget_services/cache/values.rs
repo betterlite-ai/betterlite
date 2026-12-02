@@ -6,6 +6,8 @@ use betterlite_models::decisions::Json;
 use betterlite_redis::cache_primitives::decode::CachedValue;
 use rust_decimal::Decimal;
 
+use crate::health_shared::cached::json_from_cached;
+
 // serde writes a float under arbitrary_precision as this one-entry object, and the Redis decoder hands it back that way
 const NUMBER_KEY: &str = "$serde_json::private::Number";
 
@@ -27,15 +29,9 @@ pub(crate) fn spend_from_json(value: &Json) -> Option<CachedSpend> {
 // redis_cache.async_get_cache: a JSON float arrives as the marker object and float() would still read it
 pub(crate) fn spend_from_cached_value(value: CachedValue) -> Option<CachedSpend> {
     match value {
-        CachedValue::Null => None,
-        CachedValue::Boolean(flag) => Some(CachedSpend::Number(Decimal::from(u8::from(flag)))),
-        CachedValue::Number(number) => Some(
-            amount_from_text(&number.to_string())
-                .map_or(CachedSpend::Unreadable, CachedSpend::Number),
-        ),
-        CachedValue::Text(text) => Some(CachedSpend::Text(text)),
         CachedValue::Array(_) => Some(CachedSpend::Unreadable),
         CachedValue::Object(fields) => Some(marker_spend(&fields)),
+        scalar => spend_from_json(&json_from_cached(scalar)),
     }
 }
 

@@ -172,13 +172,8 @@ pub(super) fn capped_auth() -> UserAPIKeyAuth {
 }
 
 pub(super) fn zero_auth() -> UserAPIKeyAuth {
-    auth_with(
-        Some(ZERO_CAP),
-        Some(ZERO_CAP),
-        Some(ZERO_CAP),
-        Some(ZERO_CAP),
-        None,
-    )
+    let zero = Some(ZERO_CAP);
+    auth_with(zero, zero, zero, zero, None)
 }
 
 pub(super) fn fallback_auth() -> UserAPIKeyAuth {

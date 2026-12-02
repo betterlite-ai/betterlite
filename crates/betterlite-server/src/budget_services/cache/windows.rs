@@ -51,23 +51,12 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         let number = Number::from_f64(start_time).ok_or(IncrementError::InvalidSeconds {
             seconds: start_time,
         })?;
-        self.dual
-            .async_set_cache(key, &Json::Number(number), window_options(ttl))
-            .await;
-        Ok(())
+        self.store_number(key, number, ttl).await
     }
 
     async fn reset_spend(&self, key: &str, cost: Decimal, ttl: Duration) -> WindowResult<()> {
-        let amount = cost.to_f64().ok_or_else(|| IncrementError::SpendOverflow {
-            key: key.to_owned(),
-        })?;
-        let number = Number::from_f64(amount).ok_or_else(|| IncrementError::SpendOverflow {
-            key: key.to_owned(),
-        })?;
-        self.dual
-            .async_set_cache(key, &Json::Number(number), window_options(ttl))
-            .await;
-        Ok(())
+        let number = spend_number(key, cost)?;
+        self.store_number(key, number, ttl).await
     }
 
     async fn increment_spend(
@@ -76,9 +65,7 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         cost: Decimal,
         ttl: Duration,
     ) -> WindowResult<Decimal> {
-        let amount = cost.to_f64().ok_or_else(|| IncrementError::SpendOverflow {
-            key: key.to_owned(),
-        })?;
+        let amount = spend_amount(key, cost)?;
         let counted = self
             .dual
             .in_memory_cache
@@ -97,6 +84,27 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
             .write_increments(operations)
             .await
     }
+}
+
+impl<Memory: MemoryCacheOps> SpendWindows<Memory> {
+    async fn store_number(&self, key: &str, number: Number, ttl: Duration) -> WindowResult<()> {
+        self.dual
+            .async_set_cache(key, &Json::Number(number), window_options(ttl))
+            .await;
+        Ok(())
+    }
+}
+
+fn spend_amount(key: &str, cost: Decimal) -> WindowResult<f64> {
+    cost.to_f64().ok_or_else(|| IncrementError::SpendOverflow {
+        key: key.to_owned(),
+    })
+}
+
+fn spend_number(key: &str, cost: Decimal) -> WindowResult<Number> {
+    Number::from_f64(spend_amount(key, cost)?).ok_or_else(|| IncrementError::SpendOverflow {
+        key: key.to_owned(),
+    })
 }
 
 fn window_options(ttl: Duration) -> CacheOptions {

@@ -66,19 +66,29 @@ impl<C: ModelBudgetCache + 'static> KeyModelBudgetLimiter for ModelBudgetPorts<C
         token: &UserAPIKeyAuth,
         model: &str,
     ) -> Result<Option<String>, ErrorClass> {
-        let fields = key_budget_fields(token)?;
-        let Some(key_token) = fields.limits.token.as_ref() else {
-            return Ok(None);
-        };
-        let query = FallbackQuery {
-            entity_id: key_token.expose_secret(),
-            key_alias: fields.limits.key_alias.as_deref(),
-            model_max_budget: fields.limits.model_max_budget.as_ref(),
-            budget_fallbacks: Some(&fields.budget_fallbacks),
-            model,
-        };
-        Ok(fallback_model_within_budget(self.limiter.as_ref(), query).await)
+        key_fallback(self.limiter.as_ref(), token, model).await
     }
+}
+
+async fn key_fallback<C: ModelBudgetCache>(
+    limiter: &ModelBudgetLimiter<C>,
+    token: &UserAPIKeyAuth,
+    model: &str,
+) -> Result<Option<String>, ErrorClass> {
+    let fields = key_budget_fields(token)?;
+    let Some(key_token) = fields.limits.token.as_ref() else {
+        return Ok(None);
+    };
+    let entity_id = key_token.expose_secret();
+    let key_alias = fields.limits.key_alias.as_deref();
+    let query = FallbackQuery {
+        entity_id,
+        key_alias,
+        model_max_budget: fields.limits.model_max_budget.as_ref(),
+        budget_fallbacks: Some(&fields.budget_fallbacks),
+        model,
+    };
+    Ok(fallback_model_within_budget(limiter, query).await)
 }
 
 #[async_trait]
@@ -89,10 +99,9 @@ impl<C: ModelBudgetCache + 'static> UserModelBudgetLimiter for ModelBudgetPorts<
         user_model_max_budget: &BTreeMap<String, JsonData>,
         model: &str,
     ) -> Result<bool, ErrorClass> {
-        let subject = BudgetSubject::User { user_id };
         admit(
             self.limiter.as_ref(),
-            &subject,
+            &BudgetSubject::User { user_id },
             Some(user_model_max_budget),
             model,
         )
@@ -113,13 +122,8 @@ impl<C: ModelBudgetCache + 'static> TeamModelBudgetLimiter for ModelBudgetPorts<
             team_id,
             key_model_max_budget,
         };
-        admit(
-            self.limiter.as_ref(),
-            &subject,
-            Some(team_model_max_budget),
-            model,
-        )
-        .await
+        let budget = Some(team_model_max_budget);
+        admit(self.limiter.as_ref(), &subject, budget, model).await
     }
 }
 
@@ -132,14 +136,10 @@ impl<C: ModelBudgetCache + 'static> EndUserModelBudgetLimiter for ModelBudgetPor
         end_user_model_max_budget: &BTreeMap<String, JsonData>,
         model: &str,
     ) -> Result<bool, ErrorClass> {
+        let limiter = self.limiter.as_ref();
         let subject = BudgetSubject::EndUser { end_user_id };
-        admit(
-            self.limiter.as_ref(),
-            &subject,
-            Some(end_user_model_max_budget),
-            model,
-        )
-        .await
+        let budget = Some(end_user_model_max_budget);
+        admit(limiter, &subject, budget, model).await
     }
 }
 
