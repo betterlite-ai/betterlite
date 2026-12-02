@@ -52,9 +52,16 @@ async fn member_cache_miss_query_and_five_second_ttl() {
     assert!(harness.alerts.as_ref().unwrap().take().is_empty());
 
     let harness = Harness::new();
-    *harness.members.as_ref().unwrap().cached.lock().unwrap() = Some(membership(
-        r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
-    ));
+    harness
+        .members
+        .as_ref()
+        .unwrap()
+        .cached_answers
+        .lock()
+        .unwrap()
+        .push_back(Ok(Some(membership(
+            r#"{"user_id":"user-1","team_id":"team-1","litellm_budget_table":{"max_budget":10}}"#,
+        ))));
     harness.spend.script(dec(3));
     validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
@@ -241,13 +248,17 @@ async fn member_read_decode_and_cache_errors_propagate() {
     assert_eq!(exception.message, BUDGET_UNVERIFIABLE_DETAIL);
 
     let harness = Harness::new();
-    *harness
+    harness
         .members
         .as_ref()
         .unwrap()
-        .cached_failure
+        .cached_answers
         .lock()
-        .unwrap() = Some("the membership cache read failed".to_owned());
+        .unwrap()
+        .push_back(Err(AuthFailure::Other {
+            message: "the membership cache read failed".to_owned(),
+            param: None,
+        }));
     let error = validate_resolved_virtual_key(
         &harness.deps(DepsOptions::default()),
         validation_request(Some(member_token())),

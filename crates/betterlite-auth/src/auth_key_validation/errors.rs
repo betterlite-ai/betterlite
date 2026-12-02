@@ -52,14 +52,16 @@ pub(super) fn class_failure(error: &ErrorClass) -> AuthFailure {
 
 // a key-budget denial keeps its status; the reader and window failures keep the handler's 401
 pub(super) fn key_budget_failure(error: KeyBudgetError) -> AuthFailure {
-    match &error {
-        KeyBudgetError::Denied(denial) => AuthFailure::BudgetExceeded {
-            message: denial.message.clone(),
-            status_code: Some(denial.status_code),
-            llm_provider: String::new(),
-        },
-        KeyBudgetError::Spend(error) => spend_failure(error),
-        KeyBudgetError::Window(_) | KeyBudgetError::Alert(_) => other(error.to_string()),
+    if let KeyBudgetError::Spend(read) = &error {
+        return spend_failure(read);
+    }
+    let KeyBudgetError::Denied(denial) = &error else {
+        return other(error.to_string());
+    };
+    AuthFailure::BudgetExceeded {
+        message: denial.message.clone(),
+        status_code: Some(denial.status_code),
+        llm_provider: String::new(),
     }
 }
 

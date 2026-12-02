@@ -1,6 +1,7 @@
 use betterlite_db::identity_rows::key::Expiry;
 use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use chrono::{DateTime, FixedOffset, NaiveDateTime};
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tracing::debug;
 
@@ -90,34 +91,39 @@ pub(super) async fn refresh_team(
     deps: &Dependencies<'_>,
     token: &mut UserAPIKeyAuth,
 ) -> Result<(), AuthFailure> {
-    let Some(team_id) = token.view.token.team_id.clone() else {
-        token.extra.team_object_permission = None;
-        return Ok(());
-    };
-    let snapshot = fetch_team(deps, &team_id).await?;
-    match snapshot {
-        Some(team) => apply_team(token, team),
-        None => {
+    match fetch_team(deps, token.view.token.team_id.as_deref()).await? {
+        TeamResolution::Fetched(team) => apply_team(token, team),
+        TeamResolution::Unavailable => {
             token.extra.team_object_permission = resolve_permission(deps, token).await?;
             // the fallback team is built from the token's own metadata, so it stays as it is
         }
+        TeamResolution::Absent => token.extra.team_object_permission = None,
     }
     Ok(())
 }
 
+enum TeamResolution {
+    Fetched(TeamSnapshot),
+    Unavailable,
+    Absent,
+}
+
 async fn fetch_team(
     deps: &Dependencies<'_>,
-    team_id: &str,
-) -> Result<Option<TeamSnapshot>, AuthFailure> {
+    team_id: Option<&str>,
+) -> Result<TeamResolution, AuthFailure> {
+    let Some(team_id) = team_id else {
+        return Ok(TeamResolution::Absent);
+    };
     if team_id == UI_TEAM_ID {
-        return Ok(None);
+        return Ok(TeamResolution::Unavailable);
     }
     let Some(source) = deps.teams else {
         return Err(errors::other(NO_DATABASE_TEAM.to_owned()));
     };
     match source.get(team_id).await? {
-        TeamLookup::Found(snapshot) => Ok(Some(snapshot)),
-        TeamLookup::HttpFailure => Ok(None),
+        TeamLookup::Found(snapshot) => Ok(TeamResolution::Fetched(snapshot)),
+        TeamLookup::HttpFailure => Ok(TeamResolution::Unavailable),
     }
 }
 
@@ -150,11 +156,10 @@ pub(super) async fn refresh_project(
     let Some(source) = deps.projects else {
         return Ok(());
     };
-    let Some(ProjectSnapshot { metadata, alias }) = source.get(&project_id).await? else {
-        return Ok(());
-    };
-    token.view.project_metadata = metadata;
-    token.view.project_alias = alias;
+    if let Some(ProjectSnapshot { metadata, alias }) = source.get(&project_id).await? {
+        token.view.project_metadata = metadata;
+        token.view.project_alias = alias;
+    }
     Ok(())
 }
 
@@ -163,24 +168,25 @@ pub(super) async fn schedule_global_alert(
     deps: &Dependencies<'_>,
     token: &UserAPIKeyAuth,
 ) -> Result<(), AuthFailure> {
-    if deps.global_max_budget <= rust_decimal::Decimal::ZERO || !deps.has_database {
+    let budget_enforced = deps.global_max_budget > Decimal::ZERO && deps.has_database;
+    if !budget_enforced {
         return Ok(());
     }
     let Some(source) = deps.global_spend else {
         return Ok(());
     };
-    let Some(spend) = source.current_spend().await? else {
-        return Ok(());
-    };
+    let spend = source.current_spend().await?;
     let Some(alerts) = deps.proxy_alerts else {
         return Ok(());
     };
-    alerts.schedule(super::ports::ProxyBudgetEvent {
-        token: token.view.token.token.clone(),
-        spend,
-        max_budget: deps.global_max_budget,
-        user_id: deps.admin_name.to_owned(),
-        team_id: token.view.token.team_id.clone(),
-    });
+    if let Some(spend) = spend {
+        alerts.schedule(super::ports::ProxyBudgetEvent {
+            token: token.view.token.token.clone(),
+            spend,
+            max_budget: deps.global_max_budget,
+            user_id: deps.admin_name.to_owned(),
+            team_id: token.view.token.team_id.clone(),
+        });
+    }
     Ok(())
 }

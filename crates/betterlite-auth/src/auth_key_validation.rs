@@ -5,7 +5,6 @@ mod flow;
 mod result;
 mod session;
 mod team_member;
-#[cfg(test)]
 pub(crate) mod tests;
 
 pub mod ports;

@@ -157,10 +157,10 @@ impl KeyAccessEnforcer for AccessFake {
         _route: &str,
     ) -> Result<(), AuthFailure> {
         self.log.push("access");
-        match self.failure.lock().unwrap().take() {
-            Some(failure) => Err(failure),
-            None => Ok(()),
+        if let Some(failure) = self.failure.lock().unwrap().take() {
+            return Err(failure);
         }
+        Ok(())
     }
 }
 
@@ -264,12 +264,11 @@ impl crate::auth_key_budgets::spend::SpendReader for SpendFake {
 
 #[derive(Default)]
 pub(crate) struct MembersFake {
-    pub(crate) cached: Mutex<Option<LiteLLMTeamMembership>>,
+    pub(crate) cached_answers: Mutex<VecDeque<Result<Option<LiteLLMTeamMembership>, AuthFailure>>>,
     pub(crate) found: Mutex<Option<LiteLLMTeamMembership>>,
     pub(crate) cached_calls: Mutex<Vec<(String, String)>>,
     pub(crate) find_calls: Mutex<Vec<(String, String)>>,
     pub(crate) remembers: Mutex<Vec<f64>>,
-    pub(crate) cached_failure: Mutex<Option<String>>,
     pub(crate) find_failure: Mutex<Option<String>>,
     pub(crate) remember_failure: Mutex<Option<String>>,
 }
@@ -284,30 +283,28 @@ fn named_failure(message: Option<String>) -> Result<(), AuthFailure> {
     }
 }
 
+type MemberAnswer = Result<Option<LiteLLMTeamMembership>, AuthFailure>;
+
+fn note(calls: &Mutex<Vec<(String, String)>>, user_id: &str, team_id: &str) {
+    calls
+        .lock()
+        .unwrap()
+        .push((user_id.to_owned(), team_id.to_owned()));
+}
+
 #[async_trait]
 impl TeamMemberSource for MembersFake {
-    async fn cached(
-        &self,
-        user_id: &str,
-        team_id: &str,
-    ) -> Result<Option<LiteLLMTeamMembership>, AuthFailure> {
-        self.cached_calls
+    async fn cached(&self, user_id: &str, team_id: &str) -> MemberAnswer {
+        note(&self.cached_calls, user_id, team_id);
+        self.cached_answers
             .lock()
             .unwrap()
-            .push((user_id.to_owned(), team_id.to_owned()));
-        named_failure(self.cached_failure.lock().unwrap().take())?;
-        Ok(self.cached.lock().unwrap().clone())
+            .pop_front()
+            .unwrap_or(Ok(None))
     }
 
-    async fn find(
-        &self,
-        user_id: &str,
-        team_id: &str,
-    ) -> Result<Option<LiteLLMTeamMembership>, AuthFailure> {
-        self.find_calls
-            .lock()
-            .unwrap()
-            .push((user_id.to_owned(), team_id.to_owned()));
+    async fn find(&self, user_id: &str, team_id: &str) -> MemberAnswer {
+        note(&self.find_calls, user_id, team_id);
         named_failure(self.find_failure.lock().unwrap().take())?;
         Ok(self.found.lock().unwrap().clone())
     }
@@ -320,7 +317,14 @@ impl TeamMemberSource for MembersFake {
         ttl: f64,
     ) -> Result<(), AuthFailure> {
         self.remembers.lock().unwrap().push(ttl);
-        named_failure(self.remember_failure.lock().unwrap().take())
+        let failure = self.remember_failure.lock().unwrap().take();
+        if let Some(message) = failure {
+            return Err(AuthFailure::Other {
+                message,
+                param: None,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -346,6 +350,7 @@ impl BudgetAlertSink for AlertsFake {
 #[derive(Default)]
 pub(crate) struct UserModelBudgetFake {
     pub(crate) answer: bool,
+    pub(crate) failure: Mutex<Option<ErrorClass>>,
     pub(crate) calls: Mutex<Vec<Vec<String>>>,
 }
 
@@ -353,31 +358,54 @@ pub(crate) struct UserModelBudgetFake {
 impl UserModelBudgetLimiter for UserModelBudgetFake {
     async fn is_user_within_model_budget(
         &self,
-        _user_id: &str,
+        user_id: &str,
         _user_model_max_budget: &BTreeMap<String, JsonData>,
         model: &str,
     ) -> Result<bool, ErrorClass> {
-        self.calls.lock().unwrap().push(vec![model.to_owned()]);
-        Ok(self.answer)
+        self.calls
+            .lock()
+            .unwrap()
+            .push(vec![user_id.to_owned(), model.to_owned()]);
+        let Some(error) = self.failure.lock().unwrap().take() else {
+            return Ok(self.answer);
+        };
+        Err(error)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct EndUserLimiterFake {
-    pub(crate) answer: bool,
-    pub(crate) calls: Mutex<Vec<String>>,
+    pub(crate) calls: Mutex<Vec<(String, String)>>,
+    pub(crate) scripted: Mutex<VecDeque<Result<bool, ErrorClass>>>,
+}
+
+impl EndUserLimiterFake {
+    pub(crate) fn script(&self, answer: Result<bool, ErrorClass>) {
+        self.scripted.lock().unwrap().push_back(answer);
+    }
+
+    fn next_answer(&self, end_user_id: &str, model: &str) -> Result<bool, ErrorClass> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((end_user_id.to_owned(), model.to_owned()));
+        self.scripted
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Ok(true))
+    }
 }
 
 #[async_trait]
 impl EndUserModelBudgetLimiter for EndUserLimiterFake {
     async fn is_end_user_within_model_budget(
         &self,
-        _end_user_id: &str,
+        end_user_id: &str,
         _end_user_model_max_budget: &BTreeMap<String, JsonData>,
         model: &str,
     ) -> Result<bool, ErrorClass> {
-        self.calls.lock().unwrap().push(model.to_owned());
-        Ok(self.answer)
+        self.next_answer(end_user_id, model)
     }
 }
 

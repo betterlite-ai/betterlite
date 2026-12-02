@@ -1,3 +1,5 @@
+use betterlite_error::error::{ErrorClass, ErrorContext};
+
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::alerts::BudgetAlertKind;
 use crate::auth_key_validation::validate_resolved_virtual_key;
@@ -178,11 +180,11 @@ async fn fallback_recomputed_for_user_and_end_user() {
     assert_eq!(harness.key_budget.calls.lock().unwrap().clone(), vec!["a"]);
     assert_eq!(
         harness.user_model_budget.calls.lock().unwrap().clone(),
-        vec![vec!["b".to_owned()]]
+        vec![vec!["user-1".to_owned(), "b".to_owned()]]
     );
     assert_eq!(
         harness.end_user_model_budget.calls.lock().unwrap().clone(),
-        vec!["b"]
+        vec![("eu".to_owned(), "b".to_owned())]
     );
     assert_eq!(
         harness.models.calls.lock().unwrap().clone(),
@@ -198,6 +200,7 @@ async fn limiter_false_returns_ignored() {
     harness
         .models
         .script(Some(RequestedModels::One("m".to_owned())));
+    harness.end_user_model_budget.script(Ok(false));
     let token = key(
         r#"{"token":"sk-limiter","user_id":"user-1","end_user_id":"eu","end_user_model_max_budget":{"m":10}}"#,
     );
@@ -209,11 +212,85 @@ async fn limiter_false_returns_ignored() {
     .unwrap();
     assert_eq!(
         harness.user_model_budget.calls.lock().unwrap().clone(),
-        vec![vec!["m".to_owned()]]
+        vec![vec!["user-1".to_owned(), "m".to_owned()]]
     );
     assert_eq!(
         harness.end_user_model_budget.calls.lock().unwrap().clone(),
-        vec!["m"]
+        vec![("eu".to_owned(), "m".to_owned())]
     );
     assert!(outcome.token.extra.provenance.via_virtual_key);
+}
+
+#[tokio::test]
+async fn user_limiter_error_maps_through_auth_failure() {
+    let harness = Harness::new();
+    harness.set_user("user-1", r#""model_max_budget":{"m":10}"#);
+    harness
+        .models
+        .script(Some(RequestedModels::One("m".to_owned())));
+    *harness.user_model_budget.failure.lock().unwrap() =
+        Some(ErrorClass::Unclassified(Box::new(ErrorContext {
+            message: "the user budget check failed".to_owned(),
+            model: None,
+            provider: None,
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        })));
+    let token = key(r#"{"token":"sk-user-error","user_id":"user-1"}"#);
+    let error = validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap_err();
+    let AuthFailure::Other { message, param } = error else {
+        panic!("a plain limiter error maps through the handler's 401");
+    };
+    assert_eq!(message, "the user budget check failed");
+    assert_eq!(param, None);
+    assert_eq!(
+        harness.user_model_budget.calls.lock().unwrap().clone(),
+        vec![vec!["user-1".to_owned(), "m".to_owned()]]
+    );
+}
+
+#[tokio::test]
+async fn end_user_limiter_error_maps_through_auth_failure() {
+    let harness = Harness::new();
+    harness
+        .models
+        .script(Some(RequestedModels::One("m".to_owned())));
+    harness
+        .end_user_model_budget
+        .script(Err(ErrorClass::Unclassified(Box::new(ErrorContext {
+            message: "the end-user budget check failed".to_owned(),
+            model: None,
+            provider: None,
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        }))));
+    let token = key(
+        r#"{"token":"sk-end-user-error","user_id":"user-1","end_user_id":"eu","end_user_model_max_budget":{"m":10}}"#,
+    );
+    let error = validate_resolved_virtual_key(
+        &harness.deps(DepsOptions::default()),
+        validation_request(Some(token)),
+    )
+    .await
+    .unwrap_err();
+    let AuthFailure::Other { message, param } = error else {
+        panic!("a plain limiter error maps through the handler's 401");
+    };
+    assert_eq!(message, "the end-user budget check failed");
+    assert_eq!(param, None);
+    assert_eq!(
+        harness.end_user_model_budget.calls.lock().unwrap().clone(),
+        vec![("eu".to_owned(), "m".to_owned())]
+    );
 }
