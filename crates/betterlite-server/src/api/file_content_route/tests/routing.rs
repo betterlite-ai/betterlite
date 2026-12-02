@@ -197,6 +197,32 @@ async fn stream_flag_is_ignored(fixture: &Fixture) {
     assert!(!calls[1].trusted);
 }
 
+// a non-string body hint is a 400 naming the field, before routing or any open
+#[tokio::test]
+async fn a_non_text_body_provider_is_a_400() {
+    let fixture = support::basic();
+    let request = support::request(
+        "GET",
+        "/v1/files/file-1/content",
+        Some("{}"),
+        &[],
+        Some(r#"{"custom_llm_provider":1}"#),
+    );
+    let response = support::send(&fixture, request).await;
+    let (status, _, body) = support::read(response).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let error = support::error_body(&body);
+    assert_eq!(
+        error["error"]["message"],
+        "'custom_llm_provider' must be a string"
+    );
+    assert_eq!(error["error"]["type"], "invalid_request_error");
+    assert_eq!(error["error"]["param"], JsonValue::Null);
+    assert_eq!(error["error"]["code"], "400");
+    assert!(support::locked(fixture.opener.calls()).is_empty());
+    assert!(fixture.grants.asked().is_empty());
+}
+
 fn catalog() -> support::Catalog {
     support::Catalog::with(&[
         (
