@@ -10,6 +10,7 @@ use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
+use secrecy::ExposeSecret as _;
 
 use self::support::{
     DEPLOYMENT_MODEL, ExecutorAnswer, FakeStream, GROUP, Harness, MessagesAnswer, VIDEO, counts,
@@ -601,7 +602,8 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
         Some("https://api.example")
     );
     assert_eq!(input.request.custom_llm_provider.as_deref(), Some("openai"));
-    assert!(input.request.api_key.is_some());
+    let key = input.request.api_key.as_ref().expect("the api key is read");
+    assert_eq!(key.expose_secret(), "sk-test");
     assert!(input.request.client.is_none());
     assert!(!input.request.presanitized);
     assert_eq!(input.settings, CallSettings::default());
@@ -614,6 +616,32 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
     assert_eq!(input.forwarded.get(MODEL), None);
     assert_eq!(input.forwarded.get("api_key"), None);
     assert_eq!(input.forwarded.get("client"), None);
+}
+
+#[tokio::test]
+async fn generic_attempt_defaults_the_absent_messages_fields() {
+    let h = harness();
+    let request = request(&[
+        ("model", text(GROUP)),
+        ("messages", json(r#"[{"role":"user","content":"hi"}]"#)),
+    ]);
+    let outcome = h.router.anthropic_messages(request).await.unwrap();
+    assert_eq!(body(outcome), json(r#"{"id":"msg_1","type":"message"}"#));
+    let inputs = lock(&h.fakes.messages.inputs);
+    let input = &inputs[0];
+    assert!(!input.request.stream);
+    assert_eq!(input.request.max_tokens, None);
+    assert_eq!(input.request.metadata, None);
+    assert_eq!(input.request.stop_sequences, None);
+    assert_eq!(input.request.system, None);
+    assert_eq!(input.request.temperature, None);
+    assert_eq!(input.request.thinking, None);
+    assert_eq!(input.request.tool_choice, None);
+    assert_eq!(input.request.tools, None);
+    assert_eq!(input.request.top_k, None);
+    assert_eq!(input.request.top_p, None);
+    assert_eq!(input.request.container, None);
+    assert!(input.request.api_key.is_none());
 }
 
 #[tokio::test]
@@ -636,6 +664,23 @@ async fn generic_attempt_bridges_the_messages_stream() {
     assert_eq!(stream.chunks(), None);
     assert_eq!(stream.messages(), None);
     assert_eq!(stream.model(), None);
+    stream.close().await;
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn generic_attempt_closes_the_messages_stream() {
+    let h = harness();
+    *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec(), b"bb".to_vec()]);
+    let outcome = h
+        .router
+        .anthropic_messages(anthropic_request())
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(mut stream) = outcome else {
+        panic!("the messages answer is a stream");
+    };
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(b"aa".to_vec()));
     stream.close().await;
     assert_eq!(stream.next_chunk().await.unwrap(), None);
 }

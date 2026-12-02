@@ -36,6 +36,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 bytes = "1.12.1"
+mutants = "0.0.4"
 rstest = "=0.27.0"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true, features = ["registry"] }

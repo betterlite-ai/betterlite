@@ -55,6 +55,8 @@ impl GenericStream for MessagesSource {
         self.stream = None;
     }
 
+    // B982's message stream exposes chunks only, so this adapter has no hidden params and the empty map is its only value
+    #[cfg_attr(test, mutants::skip)]
     fn hidden_params(&self) -> HiddenParams {
         HiddenParams::new()
     }
