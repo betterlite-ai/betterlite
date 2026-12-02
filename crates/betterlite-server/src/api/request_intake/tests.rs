@@ -555,12 +555,15 @@ async fn invalid_metadata_field(field: &str, body: Json) {
     );
 }
 
-const AUTH_HEADERS: [(&str, &str); 5] = [
+const AUTH_HEADERS: [(&str, &str); 8] = [
     ("x-litellm-api-key", "proxy-key"),
     ("authorization", "Bearer proxy-key"),
     ("x-api-key", "provider-key"),
+    ("anthropic-version", "2023-06-01"),
+    ("anthropic-beta", "prompt-caching-2024-07-31"),
     ("x-request-id", "req_1"),
     ("cache-control", "s-maxage=60, public"),
+    ("x-mcp-authorization", "mcp-secret"),
 ];
 
 async fn auth_case(
@@ -589,6 +592,7 @@ async fn forwarded_by_general_setting() {
             .contains("authorization: bearer provider-key")
     );
     assert_eq!(text(&result.data, "api_key"), Some("provider-key"));
+    assert!(json_text(&result.data).contains("2023-06-01"));
     assert_eq!(
         result
             .secret_fields
@@ -605,6 +609,7 @@ async fn forwarded_by_general_setting() {
     let safe = object_field(snapshot, "headers");
     assert_eq!(text(safe, "x-api-key"), Some("***REDACTED***"));
     assert!(!safe.contains_key("x-litellm-api-key"));
+    assert!(!safe.contains_key("x-mcp-authorization"));
     assert_eq!(text(safe, "x-request-id"), Some("req_1"));
     let slot = slot_of(&result);
     assert_eq!(
