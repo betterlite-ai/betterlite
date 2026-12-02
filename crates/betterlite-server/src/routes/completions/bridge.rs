@@ -24,6 +24,7 @@ use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use betterlite_provider::regional_host_dispatch::gateway::{Regional, RegionalResult};
+use betterlite_provider::self_hosted_dispatch::gateway::TEXT_COMPLETION_ROUTE;
 use futures_util::stream::BoxStream;
 use futures_util::stream::StreamExt as _;
 
@@ -88,6 +89,23 @@ fn mark_text_stream_absent(
     }
 }
 
+// The self-hosted params add stream usage only on the chat route, so the text bridge names its own route.
+fn mark_self_hosted_text_route(
+    chat: &mut ChatRequest,
+    call: &TextCompletionCallInput<'_>,
+    runtimes: Runtimes<'_>,
+) {
+    if matches!(
+        Provider::from_deployment(&call.deployment, runtimes.azure),
+        Ok(Provider::SelfHosted(_))
+    ) {
+        chat.passthrough.insert(
+            String::from(TEXT_COMPLETION_ROUTE),
+            serde_json::Value::Bool(true),
+        );
+    }
+}
+
 // the chat endpoint reached for a chat-catalog deployment, with the one Anthropic runtime the application built
 pub(super) async fn chat_bridge(
     calls: &CompletionCalls,
@@ -113,6 +131,7 @@ pub(super) async fn chat_bridge(
         azure: &calls.state.azure_runtime.composition,
     };
     mark_text_stream_absent(&mut chat, call, runtimes);
+    mark_self_hosted_text_route(&mut chat, call, runtimes);
     if matches!(mode, ChatCallMode::Streamed) {
         let stream = streamed_answer(calls, call, &chat, control, runtimes).await?;
         return Ok(ChatCallAnswer::Streamed(stream));

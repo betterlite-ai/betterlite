@@ -9,9 +9,11 @@ use tokio::net::TcpListener;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
-use super::answered;
+use super::{CHAT_STREAM, answered};
 
 const BUFFERED: &str = r#"{"model":"text-model","prompt":"Once upon a time"}"#;
+const STREAMED: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":true}"#;
+const STREAMED_WITH_CHOSEN_USAGE: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":true,"stream_options":{"include_usage":false}}"#;
 const REPLY: &str = r#"{"id":"chatcmpl-route","object":"chat.completion","created":7,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"hello over the local server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 
 fn config(source: &str) -> Config {
@@ -26,6 +28,14 @@ fn config(source: &str) -> Config {
 fn state(base: &str) -> Arc<ServerState> {
     let source = format!(
         "model_list:\n  - model_name: text-model\n    litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}', timeout: 30}}\n"
+    );
+    state_for(&config(&source))
+}
+
+// the same deployment with general_settings.always_include_stream_usage on, which asks every stream for usage
+fn included_state(base: &str) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:\n  - model_name: text-model\n    litellm_params: {{model: hosted_vllm/local-model, api_base: '{base}', timeout: 30}}\ngeneral_settings:\n  always_include_stream_usage: true\n"
     );
     state_for(&config(&source))
 }
@@ -61,16 +71,85 @@ async fn hosted_vllm_buffered() {
     );
 }
 
+// A /v1/completions stream keeps the caller's include_usage false, where the chat route would ask for usage.
+async fn hosted_vllm_text_stream_keeps_the_usage_choice() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = state(&format!("http://{address}/v1"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED_WITH_CHOSEN_USAGE,
+        (200, CHAT_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered
+            .sent
+            .contains(r#""stream_options":{"include_usage":false}"#),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        !answered.sent.contains(r#""include_usage":true"#),
+        "{}",
+        answered.sent
+    );
+    // the bridge's own route marker is not a provider parameter
+    assert!(
+        !answered.sent.contains("text_completion_route"),
+        "{}",
+        answered.sent
+    );
+}
+
+// With always_include_stream_usage on, the text route asks for usage too, and the route keeps the options the provider got.
+async fn hosted_vllm_text_stream_includes_usage_when_configured() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = included_state(&format!("http://{address}/v1"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED,
+        (200, CHAT_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered
+            .sent
+            .contains(r#""stream_options":{"include_usage":true}"#),
+        "{}",
+        answered.sent
+    );
+}
+
 #[derive(Clone, Copy)]
 enum Scenario {
     HostedVllmBuffered,
+    HostedVllmTextStreamKeepsUsage,
+    HostedVllmTextStreamAlwaysIncludesUsage,
 }
 
 #[rstest]
 #[case::hosted_vllm_buffered(Scenario::HostedVllmBuffered)]
+#[case::hosted_vllm_text_stream_keeps_usage(Scenario::HostedVllmTextStreamKeepsUsage)]
+#[case::hosted_vllm_text_stream_always_includes_usage(
+    Scenario::HostedVllmTextStreamAlwaysIncludesUsage
+)]
 #[tokio::test]
 async fn self_hosted_text_cases(#[case] scenario: Scenario) {
     match scenario {
         Scenario::HostedVllmBuffered => hosted_vllm_buffered().await,
+        Scenario::HostedVllmTextStreamKeepsUsage => {
+            hosted_vllm_text_stream_keeps_the_usage_choice().await;
+        }
+        Scenario::HostedVllmTextStreamAlwaysIncludesUsage => {
+            hosted_vllm_text_stream_includes_usage_when_configured().await;
+        }
     }
 }

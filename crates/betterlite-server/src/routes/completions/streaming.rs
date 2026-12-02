@@ -82,8 +82,12 @@ pub(crate) async fn provider_stream(
     let mut prepared = provider
         .prepare(&operation, &inputs, &executor.catalog)
         .map_err(chat_error)?;
-    // atext_completion never asks the chat provider for stream usage unless the caller chose it
-    if matches!(route.usage, StreamUsage::Text) && request.stream_options.is_none() {
+    // atext_completion asks for stream usage only under always_include_stream_usage, and only then keeps the options
+    let keeps_usage = route
+        .self_hosted
+        .is_some_and(|runtime| runtime.always_include_stream_usage == Some(true));
+    if matches!(route.usage, StreamUsage::Text) && request.stream_options.is_none() && !keeps_usage
+    {
         strip_stream_usage(&mut prepared)?;
     }
     let client = executor
