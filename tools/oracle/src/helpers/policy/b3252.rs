@@ -1,7 +1,7 @@
 mod tests;
 
-use betterlite_oracle_helper_api::error::OrHelperError as _;
-use betterlite_oracle_helper_api::helper::{Helper, HelperError, HelperResult};
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_policy::competitor_enrich::builders::build_guardrail_definitions;
 use betterlite_policy::competitor_enrich::clean::clean_competitor_line;
 use betterlite_policy::competitor_enrich::prompts::build_refinement_prompt;
