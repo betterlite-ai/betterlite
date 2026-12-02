@@ -790,16 +790,16 @@ impl GenericStream for FakeStream {
         self.buffered
     }
 
-    fn chunks(&self) -> Option<&[Json]> {
-        self.chunks.as_ref().map(Vec::as_slice)
+    fn chunks(&self) -> Option<Vec<Json>> {
+        self.chunks.clone()
     }
 
-    fn messages(&self) -> Option<&[Json]> {
-        self.messages.as_ref().map(Vec::as_slice)
+    fn messages(&self) -> Option<Vec<Json>> {
+        self.messages.clone()
     }
 
-    fn model(&self) -> Option<&str> {
-        self.model.as_deref()
+    fn model(&self) -> Option<String> {
+        self.model.clone()
     }
 }
 

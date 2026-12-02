@@ -32,15 +32,9 @@ impl GenericCallExecutor for MessagesExecutor {
             MessagesEntryResult::Response(body) => GenericOutcome::Json(body),
             MessagesEntryResult::Stream(stream) => {
                 let facts = answer.source;
-                let chunks = facts.chunks();
-                let messages = facts.messages();
-                let model = facts.model();
                 GenericOutcome::Stream(Box::new(MessagesSource {
                     stream: Some(stream),
                     facts,
-                    chunks,
-                    messages,
-                    model,
                 }))
             }
             MessagesEntryResult::None => GenericOutcome::Json(Json::Null),
@@ -52,30 +46,6 @@ impl GenericCallExecutor for MessagesExecutor {
 struct MessagesSource {
     stream: Option<Box<dyn MessagesExecuteStream>>,
     facts: Arc<dyn MessagesStreamSource>,
-    chunks: Option<Vec<Json>>,
-    messages: Option<Vec<Json>>,
-    model: Option<String>,
-}
-
-struct RefreshFacts<'a> {
-    facts: Arc<dyn MessagesStreamSource>,
-    chunks: &'a mut Option<Vec<Json>>,
-    messages: &'a mut Option<Vec<Json>>,
-    model: &'a mut Option<String>,
-}
-
-impl RefreshFacts<'_> {
-    fn refresh(&mut self) {
-        *self.chunks = self.facts.chunks();
-        *self.messages = self.facts.messages();
-        *self.model = self.facts.model();
-    }
-}
-
-impl Drop for RefreshFacts<'_> {
-    fn drop(&mut self) {
-        self.refresh();
-    }
 }
 
 #[async_trait]
@@ -84,16 +54,7 @@ impl GenericStream for MessagesSource {
         let Some(stream) = self.stream.as_mut() else {
             return Ok(None);
         };
-        let facts = Arc::clone(&self.facts);
-        let mut refresh = RefreshFacts {
-            facts,
-            chunks: &mut self.chunks,
-            messages: &mut self.messages,
-            model: &mut self.model,
-        };
-        let result = stream.next_chunk().await;
-        refresh.refresh();
-        result.map_err(stream_error)
+        stream.next_chunk().await.map_err(stream_error)
     }
 
     async fn close(&mut self) {
@@ -109,16 +70,16 @@ impl GenericStream for MessagesSource {
         self.facts.has_buffered_provider_output()
     }
 
-    fn chunks(&self) -> Option<&[Json]> {
-        self.chunks.as_deref()
+    fn chunks(&self) -> Option<Vec<Json>> {
+        self.facts.chunks()
     }
 
-    fn messages(&self) -> Option<&[Json]> {
-        self.messages.as_deref()
+    fn messages(&self) -> Option<Vec<Json>> {
+        self.facts.messages()
     }
 
-    fn model(&self) -> Option<&str> {
-        self.model.as_deref()
+    fn model(&self) -> Option<String> {
+        self.facts.model()
     }
 }
 

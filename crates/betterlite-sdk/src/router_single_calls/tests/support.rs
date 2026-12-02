@@ -439,15 +439,15 @@ impl GenericStream for EmptyStream {
         false
     }
 
-    fn chunks(&self) -> Option<&[Json]> {
+    fn chunks(&self) -> Option<Vec<Json>> {
         None
     }
 
-    fn messages(&self) -> Option<&[Json]> {
+    fn messages(&self) -> Option<Vec<Json>> {
         None
     }
 
-    fn model(&self) -> Option<&str> {
+    fn model(&self) -> Option<String> {
         None
     }
 }

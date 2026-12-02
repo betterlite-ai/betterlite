@@ -310,11 +310,8 @@ async fn generic_attempt_refreshes_stream_facts_before_returning_an_error() {
         panic!("the messages answer is a stream");
     };
     assert!(stream.next_chunk().await.is_err());
-    assert_eq!(
-        stream.chunks(),
-        Some([json(r#"{"delta":"buffered"}"#)].as_slice())
-    );
-    assert_eq!(stream.model(), Some("buffered-model"));
+    assert_eq!(stream.chunks(), Some(vec![json(r#"{"delta":"buffered"}"#)]));
+    assert_eq!(stream.model(), Some(String::from("buffered-model")));
 }
 
 #[tokio::test]
@@ -345,15 +342,12 @@ async fn generic_attempt_refreshes_stream_facts_when_read_is_cancelled() {
             () = tokio::task::yield_now() => {}
         }
     }
-    assert_eq!(
-        stream.chunks(),
-        Some([json(r#"{"delta":"buffered"}"#)].as_slice())
-    );
+    assert_eq!(stream.chunks(), Some(vec![json(r#"{"delta":"buffered"}"#)]));
     assert_eq!(
         stream.messages(),
-        Some([json(r#"{"role":"assistant"}"#)].as_slice())
+        Some(vec![json(r#"{"role":"assistant"}"#)])
     );
-    assert_eq!(stream.model(), Some("buffered-model"));
+    assert_eq!(stream.model(), Some(String::from("buffered-model")));
 }
 
 #[tokio::test]
@@ -383,10 +377,10 @@ async fn generic_attempt_carries_the_messages_stream_source() {
     assert_eq!(wrapped.hidden_params(), hidden);
     assert!(wrapped.has_buffered_provider_output());
     let chunks = vec![json(r#"{"delta":"a"}"#)];
-    assert_eq!(wrapped.chunks(), Some(chunks.as_slice()));
+    assert_eq!(wrapped.chunks(), Some(chunks));
     let messages = vec![json(r#"{"role":"assistant"}"#)];
-    assert_eq!(wrapped.messages(), Some(messages.as_slice()));
-    assert_eq!(wrapped.model(), Some("bedrock-claude"));
+    assert_eq!(wrapped.messages(), Some(messages));
+    assert_eq!(wrapped.model(), Some(String::from("bedrock-claude")));
 }
 
 #[tokio::test]
@@ -419,11 +413,37 @@ async fn generic_attempt_reads_the_messages_stream_live() {
         object(&[("model_id", text("dep-deepseek"))])
     );
     let chunks = vec![json(r#"{"delta":"a"}"#)];
-    assert_eq!(stream.chunks(), Some(chunks.as_slice()));
+    assert_eq!(stream.chunks(), Some(chunks));
     let messages = vec![json(r#"{"role":"assistant"}"#)];
-    assert_eq!(stream.messages(), Some(messages.as_slice()));
-    assert_eq!(stream.model(), Some("bedrock-claude"));
+    assert_eq!(stream.messages(), Some(messages));
+    assert_eq!(stream.model(), Some(String::from("bedrock-claude")));
     assert_eq!(stream.next_chunk().await.unwrap(), Some(b"bb".to_vec()));
+}
+
+#[tokio::test]
+async fn generic_attempt_reads_source_updates_between_facts_without_polling() {
+    let h = harness();
+    *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
+    let outcome = h
+        .router
+        .anthropic_messages(anthropic_request())
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(stream) = outcome else {
+        panic!("the messages answer is a stream");
+    };
+    *lock(&h.fakes.messages.source.facts) = LiveFacts {
+        chunks: Some(vec![json(r#"{"delta":"new"}"#)]),
+        messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
+        model: Some(String::from("updated-model")),
+        ..LiveFacts::default()
+    };
+    assert_eq!(stream.chunks(), Some(vec![json(r#"{"delta":"new"}"#)]));
+    assert_eq!(
+        stream.messages(),
+        Some(vec![json(r#"{"role":"assistant"}"#)])
+    );
+    assert_eq!(stream.model(), Some(String::from("updated-model")));
 }
 
 #[tokio::test]
@@ -485,10 +505,10 @@ fn messages_stream_reads_the_four_source_fields() {
     let stream = MessagesStream::new(Box::new(source));
     assert!(stream.has_buffered_provider_output());
     let chunks = vec![json(r#"{"delta":"a"}"#)];
-    assert_eq!(stream.chunks(), Some(chunks.as_slice()));
+    assert_eq!(stream.chunks(), Some(chunks));
     let messages = vec![json(r#"{"role":"assistant"}"#)];
-    assert_eq!(stream.messages(), Some(messages.as_slice()));
-    assert_eq!(stream.model(), Some(DEPLOYMENT_MODEL));
+    assert_eq!(stream.messages(), Some(messages));
+    assert_eq!(stream.model(), Some(String::from(DEPLOYMENT_MODEL)));
 }
 
 #[test]

@@ -42,15 +42,15 @@ impl GenericStream for MessagesStream {
         self.source.has_buffered_provider_output()
     }
 
-    fn chunks(&self) -> Option<&[Json]> {
+    fn chunks(&self) -> Option<Vec<Json>> {
         self.source.chunks()
     }
 
-    fn messages(&self) -> Option<&[Json]> {
+    fn messages(&self) -> Option<Vec<Json>> {
         self.source.messages()
     }
 
-    fn model(&self) -> Option<&str> {
+    fn model(&self) -> Option<String> {
         self.source.model()
     }
 }
