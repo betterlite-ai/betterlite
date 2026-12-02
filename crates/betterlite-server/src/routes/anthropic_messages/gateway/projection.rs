@@ -51,24 +51,33 @@ fn fields_of(data: JsonMap) -> Result<IndexMap<String, Json>, MessagesCallError>
     Ok(fields)
 }
 
-fn optional<T: DeserializeOwned>(
+fn optional<T>(
     fields: &mut IndexMap<String, Json>,
     name: &'static str,
-) -> Result<Option<T>, MessagesCallError> {
+) -> Result<Option<T>, MessagesCallError>
+where
+    T: DeserializeOwned,
+{
     match fields.shift_remove(name) {
         None | Some(Json::Null) => Ok(None),
         Some(value) => typed(value, name).map(Some),
     }
 }
-fn typed<T: DeserializeOwned>(value: Json, name: &'static str) -> Result<T, MessagesCallError> {
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map_err(|_error| field_error(name, "has the wrong type"))
+fn typed<T>(value: Json, name: &'static str) -> Result<T, MessagesCallError>
+where
+    T: DeserializeOwned,
+{
+    let converted =
+        serde_json::to_value(value).map_err(|_error| field_error(name, "has the wrong type"))?;
+    serde_json::from_value(converted).map_err(|_error| field_error(name, "has the wrong type"))
 }
-fn number<T: DeserializeOwned>(
+pub(super) fn number<T>(
     value: Option<Json>,
     name: &'static str,
-) -> Result<Option<T>, MessagesCallError> {
+) -> Result<Option<T>, MessagesCallError>
+where
+    T: DeserializeOwned,
+{
     let Some(candidate) = value.filter(|candidate| !matches!(candidate, Json::Null)) else {
         return Ok(None);
     };

@@ -127,9 +127,10 @@ impl GatewayPolyfill {
     }
 }
 
-fn parse_spec<T: serde::de::DeserializeOwned>(
-    spec: &DecisionJson,
-) -> Result<T, GatewayEditorFailure> {
+fn parse_spec<T>(spec: &DecisionJson) -> Result<T, GatewayEditorFailure>
+where
+    T: serde::de::DeserializeOwned,
+{
     serde_json::to_value(spec)
         .and_then(serde_json::from_value)
         .map_err(GatewayEditorFailure::Spec)

@@ -36,7 +36,6 @@ mod service;
 mod standins;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
-pub(crate) use port::GatewayNativePort;
 pub(crate) use selector::{GatewayMessagesConfig, GatewaySelector};
 
 #[derive(Debug, Error)]

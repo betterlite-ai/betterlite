@@ -62,7 +62,7 @@ pub(super) async fn chat_entry(
     let executor_completion = summary_completion(parts);
     let proxy_router = executor_completion
         .as_ref()
-        .map(|router| router as &dyn SummaryCompletion);
+        .map(|completion| -> &dyn SummaryCompletion { completion });
     let deps = MessagesChatDeps {
         policies,
         dispatcher: polyfill,

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::host::GatewayHost;
 use super::policies::{GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata};
 use super::port::GatewayNativePort;
+use super::projection::number;
 use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
 use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
@@ -265,7 +266,10 @@ fn native_request(
     })
 }
 
-fn json_of<T: Serialize>(value: &T) -> Result<Json, MessagesCallError> {
+fn json_of<T>(value: &T) -> Result<Json, MessagesCallError>
+where
+    T: Serialize,
+{
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(|error| {

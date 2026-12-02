@@ -339,10 +339,8 @@ async fn a_mock_response_answers_without_a_provider() {
 #[tokio::test]
 async fn the_interceptor_answers_before_the_provider() {
     let state = state_for(&load(""));
-    let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> =
-        Arc::from(vec![
-            Arc::new(AnsweringInterceptor) as Arc<dyn MessagesInterceptor>
-        ]);
+    let interceptor: Arc<dyn MessagesInterceptor> = Arc::new(AnsweringInterceptor);
+    let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(vec![interceptor]);
     let dispatch = GatewayMessagesDispatch::new(&state, interceptors, clock());
     let data = anthropic_request("http://127.0.0.1:1", "");
     let body = answer_of(dispatch.dispatch(data).await.unwrap());

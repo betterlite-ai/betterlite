@@ -109,7 +109,10 @@ struct GatewayCacheFacts<'map> {
     map: &'map ModelCostMap,
 }
 impl GatewayCacheFacts<'_> {
-    fn value<T: DeserializeOwned>(&self, model: &str, name: &str) -> Option<T> {
+    fn value<T>(&self, model: &str, name: &str) -> Option<T>
+    where
+        T: DeserializeOwned,
+    {
         let raw = self.map.entries.get(model)?;
         let parsed: PromptJson = serde_json::from_str(raw.get()).ok()?;
         let PromptJson::Object(fields) = parsed else {

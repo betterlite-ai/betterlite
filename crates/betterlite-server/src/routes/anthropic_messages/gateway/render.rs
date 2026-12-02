@@ -19,7 +19,6 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 };
 use betterlite_redact::secret::Redactor;
 use bytes::Bytes;
-use futures_util::StreamExt as _;
 use futures_util::stream;
 use serde::Serialize;
 
@@ -94,7 +93,10 @@ pub(super) fn entry(
         )),
     }
 }
-fn body_object<T: Serialize>(value: &T) -> Result<JsonMap, MessagesCallError> {
+fn body_object<T>(value: &T) -> Result<JsonMap, MessagesCallError>
+where
+    T: Serialize,
+{
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
         .map_err(|error| {
