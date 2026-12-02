@@ -72,12 +72,12 @@ async fn model_budget_checks(
     if !configured {
         return Ok(models);
     }
-    for name in &models {
-        context
-            .deps
-            .key_budget
-            .check(context.token, name, context.request_data, context.route)
-            .await?;
+    if let Some(key_budget) = context.deps.key_budget {
+        for name in &models {
+            key_budget
+                .check(context.token, name, context.request_data, context.route)
+                .await?;
+        }
     }
     context.model = model_from_request(
         context.deps,
@@ -99,9 +99,14 @@ async fn user_and_end_user_budgets(
     if models.is_empty() {
         return Ok(());
     }
-    check_user_model_budget(context.deps.user_model_budget, context.token, models)
-        .await
-        .map_err(|error| errors::class_failure(&error))?;
+    if let Some(user_budget) = context.deps.user_model_budget {
+        check_user_model_budget(user_budget, context.token, models)
+            .await
+            .map_err(|error| errors::class_failure(&error))?;
+    }
+    let Some(end_user_budget) = context.deps.end_user_model_budget else {
+        return Ok(());
+    };
     let Some(budget) = context.token.view.end_user_model_max_budget.as_ref() else {
         return Ok(());
     };
@@ -112,9 +117,7 @@ async fn user_and_end_user_budgets(
         return Ok(());
     };
     for model in models {
-        context
-            .deps
-            .end_user_model_budget
+        end_user_budget
             .is_end_user_within_model_budget(end_user_id, &budget.0, model)
             .await
             .map_err(|error| errors::class_failure(&error))?;

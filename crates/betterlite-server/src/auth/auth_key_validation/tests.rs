@@ -12,6 +12,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_identity::roles::Role;
+use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::{UserLookup, UserLookupRequest};
@@ -20,6 +21,7 @@ use betterlite_auth::auth_user_lookup::ports::{
 };
 use betterlite_auth::auth_user_lookup::rows::UserCreateData;
 use betterlite_auth::auth_user_lookup::store::{UserStore, UserStoreError, UserStoreResult};
+use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
@@ -27,7 +29,10 @@ use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use chrono::Utc;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -323,4 +328,73 @@ async fn user_lookup_config_expiry() {
         !second_read_sees_created_user(None, 5).await,
         "the default expiry keeps the absent marker for five seconds"
     );
+}
+
+#[tokio::test]
+async fn unwired_ports_preserve_defaults() {
+    let state = state_for(&config_without_database());
+    let ports = super::adapters::Ports::new();
+    let deps = super::dependencies(&state.auth_key_validation, &ports, None);
+    assert!(deps.access.is_none());
+    assert!(deps.key_budget.is_none());
+    assert!(deps.user_model_budget.is_none());
+    assert!(deps.end_user_model_budget.is_none());
+    assert_eq!(deps.durations.seconds("1d", Utc::now()), None);
+    assert_eq!(
+        deps.models
+            .model(&JsonObject::new(), CHAT_ROUTE, None)
+            .unwrap(),
+        None
+    );
+    assert!(
+        !deps
+            .zero_cost
+            .is_zero(&RequestedModels::One("m".to_owned()))
+    );
+    let query = SpendQuery {
+        counter_key: "spend:key:test",
+        fallback_spend: Decimal::ZERO,
+        max_budget: Some(Decimal::ONE),
+        window: WindowDescriptors {
+            entity_type: None,
+            entity_id: None,
+            duration: None,
+            start: None,
+        },
+        fallback_authoritative: false,
+    };
+    let error = deps.spend.read_spend(&query).await.unwrap_err();
+    assert!(error.to_string().contains("spend:key:test"));
+}
+
+#[tokio::test]
+async fn built_user_lookup_keeps_ports() {
+    let state = state_for(&config_with_database());
+    let tasks = TaskTracker::new();
+    tasks.close();
+    let lookup = state
+        .auth_key_validation
+        .user_lookup(&state, Some(&tasks))
+        .unwrap();
+    assert!(lookup.tasks.is_closed());
+    assert!(lookup.store.is_some());
+    assert_eq!(lookup.db_cache_expiry, 5_i64);
+    assert!(lookup.cache.read(USER_ID).await.unwrap().is_none());
+    assert_eq!(lookup.cache.management_ttl(), 0.0_f64);
+    assert_eq!(
+        lookup
+            .budget_reset
+            .reset_time("1d")
+            .unwrap_err()
+            .to_string(),
+        "the budget reset time is not wired yet"
+    );
+    let reused = state.auth_key_validation.user_lookup(&state, None).unwrap();
+    assert!(Arc::ptr_eq(&lookup, &reused));
+    let replacement = Arc::new(lookup_with(Arc::new(ScriptedUsers::default()), 0));
+    state
+        .auth_key_validation
+        .install_user_lookup(Arc::clone(&replacement));
+    let installed = state.auth_key_validation.user_lookup(&state, None).unwrap();
+    assert!(Arc::ptr_eq(&replacement, &installed));
 }

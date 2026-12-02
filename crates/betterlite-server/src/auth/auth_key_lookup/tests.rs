@@ -278,7 +278,10 @@ fn master_input_before_lookup() {
         .header(header::AUTHORIZATION, "Bearer master")
         .body(Body::empty())
         .unwrap();
-    let super::StageInput::MasterKey(Some(key)) = super::master_stage_input(&request, None) else {
+    let resolver = super::super::resolver_for(&request);
+    let super::StageInput::MasterKey(Some(key)) =
+        super::super::stage_input(AuthBackend::MasterKey, &request, None, &resolver, None).unwrap()
+    else {
         panic!("the master stage extracts an unprocessed credential");
     };
     assert_eq!(key.expose_secret(), "master");

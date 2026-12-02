@@ -78,9 +78,9 @@ async fn prepare(
     if token.view.token.blocked == Some(PydanticBool(true)) {
         return Err(errors::other(BLOCKED_KEY.to_owned()));
     }
-    deps.access
-        .enforce(token, request_data, stage.route)
-        .await?;
+    if let Some(access) = deps.access {
+        access.enforce(token, request_data, stage.route).await?;
+    }
     deps.prefetch.prefetch(token, stage.end_user_id).await;
     let user = load_user(deps, token).await?;
     let model = model_from_request(deps, request_data, stage.route, token)?;

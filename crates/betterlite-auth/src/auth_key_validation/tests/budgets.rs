@@ -8,6 +8,52 @@ use crate::auth_request_models::RequestedModels;
 use super::support::{DepsOptions, Harness, dec, dec_text, key, validation_request};
 
 #[tokio::test]
+async fn absent_stage_ports_preserve_validation() {
+    let harness = Harness::new();
+    harness.access.refuse("uninstalled access");
+    harness.key_budget.fail("uninstalled key budget");
+    harness.set_user("user-1", r#""model_max_budget":{"m":10}"#);
+    harness
+        .models
+        .script(Some(RequestedModels::One("m".to_owned())));
+    harness
+        .models
+        .script(Some(RequestedModels::One("m".to_owned())));
+    let mut deps = harness.deps(DepsOptions::default());
+    deps.access = None;
+    deps.key_budget = None;
+    deps.user_model_budget = None;
+    deps.end_user_model_budget = None;
+    let token = key(
+        r#"{"token":"sk-optional","user_id":"user-1","model_max_budget":{"m":5},"end_user_id":"eu","end_user_model_max_budget":{"m":10}}"#,
+    );
+    let outcome = validate_resolved_virtual_key(&deps, validation_request(Some(token)))
+        .await
+        .unwrap();
+    assert!(outcome.token.extra.provenance.via_virtual_key);
+    assert_eq!(harness.log.events(), vec!["prefetch", "user"]);
+    assert!(harness.key_budget.calls.lock().unwrap().is_empty());
+    assert!(harness.user_model_budget.calls.lock().unwrap().is_empty());
+    assert!(
+        harness
+            .end_user_model_budget
+            .calls
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    let expired = key(r#"{"token":"sk-expired","expires":"2020-01-01T00:00:00Z"}"#);
+    let failure = validate_resolved_virtual_key(&deps, validation_request(Some(expired)))
+        .await
+        .unwrap_err();
+    let AuthFailure::Proxy { exception, .. } = failure else {
+        panic!("expiry still returns its typed failure without the stage ports");
+    };
+    assert_eq!(exception.error_type, "expired_key");
+    assert_eq!(exception.code, "401");
+}
+
+#[tokio::test]
 async fn threshold_hard_soft_budget_order() {
     let harness = Harness::new();
     harness.spend.script(dec(6));

@@ -158,7 +158,7 @@ async fn scim_exact_false_only(#[case] metadata: &str, #[case] inactive: bool) {
 
 #[tokio::test]
 async fn zero_cost_info_skips_budgets_not_expiry() {
-    let harness = Harness::new();
+    let mut harness = Harness::new();
     harness.zero_cost.zero = true;
     harness
         .models
@@ -189,7 +189,7 @@ async fn zero_cost_info_skips_budgets_not_expiry() {
     assert!(harness.alerts.as_ref().unwrap().take().is_empty());
     assert!(outcome.token.extra.provenance.via_virtual_key);
 
-    let harness = Harness::new();
+    let mut harness = Harness::new();
     harness.zero_cost.zero = true;
     harness
         .models

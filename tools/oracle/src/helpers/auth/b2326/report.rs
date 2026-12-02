@@ -70,24 +70,36 @@ pub(crate) fn failure_report(failure: &AuthFailure) -> Report {
 fn token_out(token: &UserAPIKeyAuth) -> Result<TokenOut, Box<HelperError>> {
     let fields = serde_json::to_value(token)?;
     Ok(TokenOut {
-        api_key: text(&fields, "api_key"),
-        user_id: text(&fields, "user_id"),
-        user_role: text(&fields, "user_role"),
-        end_user_id: text(&fields, "end_user_id"),
-        end_user_tpm_limit: integer(&fields, "end_user_tpm_limit"),
-        end_user_rpm_limit: integer(&fields, "end_user_rpm_limit"),
-        end_user_tpd_limit: integer(&fields, "end_user_tpd_limit"),
+        api_key: fields
+            .get("api_key")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        user_id: fields
+            .get("user_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        user_role: fields
+            .get("user_role")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        end_user_id: fields
+            .get("end_user_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        end_user_tpm_limit: fields.get("end_user_tpm_limit").and_then(Value::as_i64),
+        end_user_rpm_limit: fields.get("end_user_rpm_limit").and_then(Value::as_i64),
+        end_user_tpd_limit: fields.get("end_user_tpd_limit").and_then(Value::as_i64),
     })
 }
 
 fn cache_out(entry: (&str, &UserAPIKeyAuth)) -> Result<CacheOut, Box<HelperError>> {
     let (hashed_token, token) = entry;
-    let fields = serde_json::to_value(token)?;
+    let fields = token_out(token)?;
     Ok(CacheOut {
         hashed_token: hashed_token.to_owned(),
-        api_key: text(&fields, "api_key"),
-        user_id: text(&fields, "user_id"),
-        user_role: text(&fields, "user_role"),
+        api_key: fields.api_key,
+        user_id: fields.user_id,
+        user_role: fields.user_role,
     })
 }
 
@@ -99,12 +111,4 @@ fn failure_out(exception: &ProxyException) -> FailureOut {
         status: exception.code.parse::<u16>().ok(),
         hint: exception.message.contains(JWT_HINT),
     }
-}
-
-fn text(fields: &Value, name: &str) -> Option<String> {
-    fields.get(name).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn integer(fields: &Value, name: &str) -> Option<i64> {
-    fields.get(name).and_then(Value::as_i64)
 }

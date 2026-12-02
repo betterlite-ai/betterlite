@@ -62,17 +62,6 @@ fn state_for(request: &Request<Body>) -> Option<Arc<ServerState>> {
         .map(Arc::clone)
 }
 
-// An earlier stage that read the key leaves the identity here, and the master key stage only forwards it.
-pub(crate) fn master_stage_input(
-    request: &Request<Body>,
-    authenticated: Option<&AuthContext>,
-) -> StageInput {
-    authenticated.map_or_else(
-        || StageInput::MasterKey(super::extract_key(request.headers())),
-        |context| StageInput::Authenticated(Box::new(context.clone())),
-    )
-}
-
 // A test or a later composition installs the authenticator as an extension or in the state slot.
 fn authenticator_for(request: &Request<Body>) -> Option<Arc<dyn KeyAuthenticator>> {
     request

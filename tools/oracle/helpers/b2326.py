@@ -9,9 +9,8 @@ from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.models.budget import LiteLLM_BudgetTable
 from litellm.models.end_user import LiteLLM_EndUserTable
 from litellm.models.user import LiteLLM_UserTable
-from litellm.models.verification_token import LiteLLM_VerificationTokenView
 from litellm.proxy import proxy_server
-from litellm.proxy._types import ProxyErrorTypes, ProxyException, UserAPIKeyAuth
+from litellm.proxy._types import LiteLLM_VerificationTokenView, ProxyErrorTypes, ProxyException, UserAPIKeyAuth
 from litellm.proxy.auth import user_api_key_auth
 from litellm.proxy.common_utils.user_api_key_cache import UserApiKeyCache, end_user_cache_key
 from litellm.proxy.utils import PrismaClient
@@ -262,15 +261,15 @@ async def answered(input_value: Input) -> Report:
         }
     return {
         "outcome": "success",
-        "token": {
-            "api_key": authenticated.api_key,
-            "user_id": authenticated.user_id,
-            "user_role": role_text(authenticated),
-            "end_user_id": authenticated.end_user_id,
-            "end_user_tpm_limit": authenticated.end_user_tpm_limit,
-            "end_user_rpm_limit": authenticated.end_user_rpm_limit,
-            "end_user_tpd_limit": authenticated.end_user_tpd_limit,
-        },
+        "token": TokenOut(
+            api_key=authenticated.api_key,
+            user_id=authenticated.user_id,
+            user_role=role_text(authenticated),
+            end_user_id=authenticated.end_user_id,
+            end_user_tpm_limit=authenticated.end_user_tpm_limit,
+            end_user_rpm_limit=authenticated.end_user_rpm_limit,
+            end_user_tpd_limit=authenticated.end_user_tpd_limit,
+        ),
         "failure": None,
         "cache": cache_out,
     }

@@ -13,8 +13,6 @@ use betterlite_auth::master_database_auth::ports::{
 use betterlite_auth::master_database_auth::{MasterDatabaseRequest, master_database_auth};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
-use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
@@ -24,7 +22,8 @@ use chrono::DateTime;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Deserialize;
-use serde_json::json;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use tokio::runtime::Builder;
 use tokio_util::task::TaskTracker;
 
@@ -32,9 +31,8 @@ mod fakes;
 mod report;
 
 use self::fakes::{
-    AllowEndUser, AllowUserModel, DbResolver, FixedClock, NeverZero, NoAccess, NoBudgetReset,
-    NoDurations, NoKeyBudget, NoModels, NoPrefetch, NoService, NoSpend, RecordingCache,
-    SeededUsers,
+    DbResolver, FixedClock, NeverZero, NoBudgetReset, NoDurations, NoModels, NoPrefetch, NoService,
+    NoSpend, RecordingCache, SeededUsers,
 };
 use self::report::{failure_report, success_report};
 
@@ -109,7 +107,12 @@ async fn execute(input: &Input) -> HelperResult {
     let cache = RecordingCache::default();
     let users = UserLookup {
         cache: Arc::new(SeededUsers {
-            user: user_table(input.user_row.as_ref())?,
+            user: table(input.user_row.as_ref(), |spec| {
+                let metadata = spec
+                    .scim_active
+                    .map(|active| json!({ "scim_active": active }));
+                json!({ "user_id": spec.user_id, "metadata": metadata })
+            })?,
         }),
         store: None,
         cadence: Arc::new(Cadence::new(CADENCE_MAX_SIZE, Arc::new(WallClock))),
@@ -121,14 +124,10 @@ async fn execute(input: &Input) -> HelperResult {
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).or_config_error()?),
     };
     let durations = NoDurations;
-    let access = NoAccess;
     let prefetch = NoPrefetch;
     let models = NoModels;
     let zero_cost = NeverZero;
     let spend = NoSpend;
-    let user_model_budget = AllowUserModel;
-    let key_budget = NoKeyBudget;
-    let end_user_model_budget = AllowEndUser;
     let service = NoService;
     let minimum_length = i64::try_from(MINIMUM_CUSTOM_KEY_LENGTH).or_config_error()?;
     let validation = ValidationDependencies {
@@ -143,7 +142,7 @@ async fn execute(input: &Input) -> HelperResult {
         throttle_pct: None,
         clock: &clock,
         durations: &durations,
-        access: &access,
+        access: None,
         prefetch: &prefetch,
         users: Some(&users),
         models: &models,
@@ -151,9 +150,9 @@ async fn execute(input: &Input) -> HelperResult {
         spend: &spend,
         members: None,
         alerts: None,
-        user_model_budget: &user_model_budget,
-        key_budget: &key_budget,
-        end_user_model_budget: &end_user_model_budget,
+        user_model_budget: None,
+        key_budget: None,
+        end_user_model_budget: None,
         teams: None,
         permissions: None,
         projects: None,
@@ -177,7 +176,17 @@ async fn execute(input: &Input) -> HelperResult {
         start_time: now,
         parent_otel_span: None,
         end_user_params: end_user_params(input.end_user_row.as_ref()),
-        end_user_object: end_user_table(input.end_user_row.as_ref())?,
+        end_user_object: table(input.end_user_row.as_ref(), |spec| {
+            json!({
+                "user_id": spec.user_id,
+                "blocked": false,
+                "litellm_budget_table": {
+                    "tpm_limit": spec.tpm_limit,
+                    "rpm_limit": spec.rpm_limit,
+                    "tpd_limit": spec.tpd_limit,
+                },
+            })
+        })?,
     };
     let answer = match master_database_auth(&deps, request).await {
         Ok(outcome) => {
@@ -217,37 +226,18 @@ fn end_user_params(spec: Option<&EndUserSpec>) -> EndUserParams {
         end_user_tpm_limit: spec.tpm_limit,
         end_user_rpm_limit: spec.rpm_limit,
         end_user_tpd_limit: spec.tpd_limit,
-        ..EndUserParams::default()
+        end_user_max_budget: None,
+        end_user_model_max_budget: None,
+        allowed_model_region: None,
     }
 }
 
-// the request's end-user row the result overlay reads, with the budget the running end user carries
-fn end_user_table(
-    spec: Option<&EndUserSpec>,
-) -> Result<Option<LiteLLMEndUserTable>, Box<HelperError>> {
+fn table<Spec, Row: DeserializeOwned>(
+    spec: Option<&Spec>,
+    fields: fn(&Spec) -> Value,
+) -> Result<Option<Row>, Box<HelperError>> {
     let Some(spec) = spec else {
         return Ok(None);
     };
-    let row = json!({
-        "user_id": spec.user_id,
-        "blocked": false,
-        "litellm_budget_table": {
-            "tpm_limit": spec.tpm_limit,
-            "rpm_limit": spec.rpm_limit,
-            "tpd_limit": spec.tpd_limit,
-        },
-    });
-    Ok(Some(serde_json::from_value(row)?))
-}
-
-// the user row B736 finds before it asks the database; a null scim_active leaves plain metadata off the row
-fn user_table(spec: Option<&UserSpec>) -> Result<Option<LiteLLMUserTable>, Box<HelperError>> {
-    let Some(spec) = spec else {
-        return Ok(None);
-    };
-    let metadata = spec
-        .scim_active
-        .map(|active| json!({ "scim_active": active }));
-    let row = json!({ "user_id": spec.user_id, "metadata": metadata });
-    Ok(Some(serde_json::from_value(row)?))
+    Ok(Some(serde_json::from_value(fields(spec))?))
 }

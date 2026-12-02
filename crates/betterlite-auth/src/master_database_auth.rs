@@ -31,6 +31,7 @@ pub struct MasterDatabaseRequest {
     pub end_user_object: Option<LiteLLMEndUserTable>,
 }
 
+#[derive(Debug)]
 pub struct MasterOutcome {
     pub token: UserAPIKeyAuth,
     pub request_data: JsonObject,

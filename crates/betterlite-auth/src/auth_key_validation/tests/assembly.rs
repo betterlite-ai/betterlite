@@ -16,7 +16,7 @@ fn end_user(text: &str) -> LiteLLMEndUserTable {
 
 #[tokio::test]
 async fn zero_cost_still_loads_global_spend_and_alerts() {
-    let harness = Harness::new();
+    let mut harness = Harness::new();
     harness.zero_cost.zero = true;
     harness
         .models
@@ -63,7 +63,7 @@ async fn zero_cost_still_loads_global_spend_and_alerts() {
 
 #[tokio::test]
 async fn global_alert_payload() {
-    let harness = Harness::new();
+    let mut harness = Harness::new();
     harness.global_max_budget = dec(100);
     *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
     let token = key(r#"{"token":"sk-global","team_id":"team-1"}"#);
@@ -119,7 +119,7 @@ async fn global_alert_payload() {
         0_usize
     );
 
-    let harness = Harness::new();
+    let mut harness = Harness::new();
     harness.global_max_budget = dec(100);
     *harness.global_spend.as_ref().unwrap().spend.lock().unwrap() = Some(dec(50));
     let options = DepsOptions {
@@ -141,7 +141,7 @@ async fn global_alert_payload() {
             .is_empty()
     );
 
-    let harness = Harness::new();
+    let mut harness = Harness::new();
     harness.global_max_budget = dec(100);
     let token = key(r#"{"token":"sk-global"}"#);
     validate_resolved_virtual_key(
@@ -200,7 +200,7 @@ async fn null_token_and_missing_internal_token_errors() {
 
 #[tokio::test]
 async fn result_excludes_null_and_token_carries_throttle() {
-    let harness = Harness::new();
+    let mut harness = Harness::new();
     harness.throttle_pct = Some(0.5_f64);
     harness.spend.script(dec(6));
     let token = key(
@@ -298,7 +298,7 @@ async fn end_user_overlay_requires_row() {
 
 #[tokio::test]
 async fn returned_object_marks_virtual_key_without_common_checks() {
-    let harness = Harness::new();
+    let mut harness = Harness::new();
     harness.zero_cost.zero = true;
     harness
         .models

@@ -1,20 +1,14 @@
-use std::collections::BTreeMap;
-
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_key_budgets::spend::{SpendReadError, SpendReader};
 use betterlite_auth::auth_key_validation::ports::{
-    EndUserModelBudgetLimiter, KeyAccessEnforcer, KeyBudgetFallback, ReferencedObjects,
-    RequestModels, ZeroCostProbe,
+    ReferencedObjects, RequestModels, ZeroCostProbe,
 };
-use betterlite_auth::auth_model_budgets::limits::UserModelBudgetLimiter;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::current_spend::SpendQuery;
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_service_events::clock::SystemClock;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
@@ -28,14 +22,10 @@ use rust_decimal::Decimal;
 pub(crate) struct Ports {
     pub(crate) clock: SystemClock,
     pub(crate) durations: Durations,
-    pub(crate) access: Access,
     pub(crate) prefetch: Prefetch,
     pub(crate) models: Models,
     pub(crate) zero_cost: ZeroCost,
     pub(crate) spend: Spend,
-    pub(crate) user_budget: UserBudget,
-    pub(crate) key_budget: KeyBudget,
-    pub(crate) end_user_budget: EndUserBudget,
     pub(crate) service: Service,
 }
 
@@ -44,14 +34,10 @@ impl Ports {
         Self {
             clock: SystemClock,
             durations: Durations,
-            access: Access,
             prefetch: Prefetch,
             models: Models,
             zero_cost: ZeroCost,
             spend: Spend,
-            user_budget: UserBudget,
-            key_budget: KeyBudget,
-            end_user_budget: EndUserBudget,
             service: Service,
         }
     }
@@ -62,20 +48,6 @@ pub(crate) struct Durations;
 impl DurationParser for Durations {
     fn seconds(&self, _spec: &str, _now: DateTime<Utc>) -> Option<i64> {
         None
-    }
-}
-
-pub(crate) struct Access;
-
-#[async_trait]
-impl KeyAccessEnforcer for Access {
-    async fn enforce(
-        &self,
-        _token: &UserAPIKeyAuth,
-        _request_data: &mut JsonObject,
-        _route: &str,
-    ) -> Result<(), AuthFailure> {
-        Ok(())
     }
 }
 
@@ -115,50 +87,6 @@ impl SpendReader for Spend {
         Err(SpendReadError::Unverifiable {
             counter_key: query.counter_key.to_owned(),
         })
-    }
-}
-
-pub(crate) struct UserBudget;
-
-#[async_trait]
-impl UserModelBudgetLimiter for UserBudget {
-    async fn is_user_within_model_budget(
-        &self,
-        _user_id: &str,
-        _user_model_max_budget: &BTreeMap<String, JsonData>,
-        _model: &str,
-    ) -> Result<bool, ErrorClass> {
-        Ok(true)
-    }
-}
-
-pub(crate) struct KeyBudget;
-
-#[async_trait]
-impl KeyBudgetFallback for KeyBudget {
-    async fn check(
-        &self,
-        _token: &UserAPIKeyAuth,
-        _model: &str,
-        _request_data: &mut JsonObject,
-        _route: &str,
-    ) -> Result<(), AuthFailure> {
-        Ok(())
-    }
-}
-
-pub(crate) struct EndUserBudget;
-
-#[async_trait]
-impl EndUserModelBudgetLimiter for EndUserBudget {
-    // ast-grep-ignore: no-long-names
-    async fn is_end_user_within_model_budget(
-        &self,
-        _end_user_id: &str,
-        _end_user_model_max_budget: &BTreeMap<String, JsonData>,
-        _model: &str,
-    ) -> Result<bool, ErrorClass> {
-        Ok(true)
     }
 }
 

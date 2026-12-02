@@ -1,14 +1,11 @@
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_key_budgets::spend::{SpendReadError, SpendReader};
 use betterlite_auth::auth_key_validation::ports::{
-    EndUserModelBudgetLimiter, KeyAccessEnforcer, KeyBudgetFallback, ReferencedObjects,
-    RequestModels, ZeroCostProbe,
+    ReferencedObjects, RequestModels, ZeroCostProbe,
 };
-use betterlite_auth::auth_model_budgets::limits::UserModelBudgetLimiter;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
@@ -17,9 +14,8 @@ use betterlite_auth::current_spend::SpendQuery;
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
 use betterlite_auth::master_database_auth::ports::{MasterKeyCacheSink, MasterKeyResolver};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::request_batch::lock;
@@ -121,20 +117,6 @@ impl DurationParser for NoDurations {
     }
 }
 
-pub(crate) struct NoAccess;
-
-#[async_trait]
-impl KeyAccessEnforcer for NoAccess {
-    async fn enforce(
-        &self,
-        _token: &UserAPIKeyAuth,
-        _request_data: &mut JsonObject,
-        _route: &str,
-    ) -> Result<(), AuthFailure> {
-        Ok(())
-    }
-}
-
 pub(crate) struct NoPrefetch;
 
 #[async_trait]
@@ -172,50 +154,6 @@ impl SpendReader for NoSpend {
         Err(SpendReadError::Unverifiable {
             counter_key: query.counter_key.to_owned(),
         })
-    }
-}
-
-pub(crate) struct AllowUserModel;
-
-#[async_trait]
-impl UserModelBudgetLimiter for AllowUserModel {
-    async fn is_user_within_model_budget(
-        &self,
-        _user_id: &str,
-        _user_model_max_budget: &BTreeMap<String, JsonData>,
-        _model: &str,
-    ) -> Result<bool, ErrorClass> {
-        Ok(true)
-    }
-}
-
-pub(crate) struct NoKeyBudget;
-
-#[async_trait]
-impl KeyBudgetFallback for NoKeyBudget {
-    async fn check(
-        &self,
-        _token: &UserAPIKeyAuth,
-        _model: &str,
-        _request_data: &mut JsonObject,
-        _route: &str,
-    ) -> Result<(), AuthFailure> {
-        Ok(())
-    }
-}
-
-pub(crate) struct AllowEndUser;
-
-#[async_trait]
-impl EndUserModelBudgetLimiter for AllowEndUser {
-    // ast-grep-ignore: no-long-names
-    async fn is_end_user_within_model_budget(
-        &self,
-        _end_user_id: &str,
-        _end_user_model_max_budget: &BTreeMap<String, JsonData>,
-        _model: &str,
-    ) -> Result<bool, ErrorClass> {
-        Ok(true)
     }
 }
 

@@ -789,7 +789,7 @@ impl Harness {
             throttle_pct: self.throttle_pct,
             clock: &self.clock,
             durations: &self.durations,
-            access: &self.access,
+            access: Some(&self.access),
             prefetch: &self.prefetch,
             users: self.lookup.as_ref(),
             models: &self.models,
@@ -803,9 +803,9 @@ impl Harness {
                 .alerts
                 .as_ref()
                 .map(|fake| fake as &dyn BudgetAlertSink),
-            user_model_budget: &self.user_model_budget,
-            key_budget: &self.key_budget,
-            end_user_model_budget: &self.end_user_model_budget,
+            user_model_budget: Some(&self.user_model_budget),
+            key_budget: Some(&self.key_budget),
+            end_user_model_budget: Some(&self.end_user_model_budget),
             teams: self.teams.as_ref().map(|fake| fake as &dyn TeamSource),
             permissions: self
                 .permissions

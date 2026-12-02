@@ -7,8 +7,7 @@ use crate::state::auth_key_validation::Slot;
 pub(crate) mod adapters;
 mod tests;
 
-// validate_resolved_virtual_key's collaborators: the slot's config-derived settings, the ports no task has wired yet,
-// and the user lookup the state built from the configured B735 expiry.
+// Compose validation dependencies from configured state, stage ports and user lookup.
 pub(crate) fn dependencies<'deps>(
     slot: &'deps Slot,
     ports: &'deps adapters::Ports,
@@ -25,7 +24,7 @@ pub(crate) fn dependencies<'deps>(
         throttle_pct: slot.throttle_pct,
         clock: &ports.clock,
         durations: &ports.durations,
-        access: &ports.access,
+        access: None,
         prefetch: &ports.prefetch,
         users,
         models: &ports.models,
@@ -33,9 +32,9 @@ pub(crate) fn dependencies<'deps>(
         spend: &ports.spend,
         members: None,
         alerts: None,
-        user_model_budget: &ports.user_budget,
-        key_budget: &ports.key_budget,
-        end_user_model_budget: &ports.end_user_budget,
+        user_model_budget: None,
+        key_budget: None,
+        end_user_model_budget: None,
         teams: None,
         permissions: None,
         projects: None,
