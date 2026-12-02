@@ -4,6 +4,7 @@ use crate::auth::route_match::decoded_route_path;
 use crate::state::ServerState;
 use axum::http::{HeaderMap, Uri};
 use betterlite_auth::auth_admission::destinations::seed_request_destinations;
+use betterlite_auth::auth_admission::principal::PrincipalRequest;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_key_validation::ValidationFailure;
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
@@ -91,7 +92,16 @@ pub(crate) async fn authorize(
         Some(headers),
     );
     *request_identity(&mut token).route = Some(route);
-    let principal = super::lifecycle::principal(state, uri, headers, &token)
+    let principal_request = PrincipalRequest {
+        peer: None,
+        scheme: uri.scheme_str().unwrap_or("http"),
+        headers,
+        trusted_proxy_ranges: state.trusted_network.settings.trusted_proxy_ranges.as_ref(),
+    };
+    let principal = state
+        .virtual_key_auth
+        .principal
+        .project(&principal_request, &token)
         .map_err(|_error| StageFailure::Unhandled)?;
     Ok(Authorized {
         token,

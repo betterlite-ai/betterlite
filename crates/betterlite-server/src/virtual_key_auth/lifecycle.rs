@@ -1,4 +1,3 @@
-use super::ports::ProjectionError;
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
 use crate::auth::auth_common_checks::rule::CommonChecksRule;
 use crate::auth::auth_identity::AuthContext;
@@ -48,22 +47,18 @@ pub(crate) fn project_or_warn(
     request: &Request<Body>,
     auth: &UserAPIKeyAuth,
 ) -> Option<AuthContext> {
-    match principal(state, request.uri(), request.headers(), auth) {
+    let principal_request = principal_request(state, request.uri(), request.headers());
+    match state
+        .virtual_key_auth
+        .principal
+        .project(&principal_request, auth)
+    {
         Ok(context) => Some(context),
         Err(error) => {
             tracing::warn!(error = %error, "Principal projection at auth seam failed (non-fatal)");
             None
         }
     }
-}
-pub(crate) fn principal(
-    state: &ServerState,
-    uri: &Uri,
-    headers: &HeaderMap,
-    auth: &UserAPIKeyAuth,
-) -> Result<AuthContext, ProjectionError> {
-    let request = principal_request(state, uri, headers);
-    state.virtual_key_auth.principal.project(&request, auth)
 }
 fn principal_request<'request>(
     state: &ServerState,

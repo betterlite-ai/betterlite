@@ -47,6 +47,10 @@ class Observed(TypedDict):
     close: NotRequired[int]
 
 
+class GeneralSettings(TypedDict):
+    allow_user_auth: bool
+
+
 class Database:
     async def get_data(self, token: str, table_name: str, **_kwargs: JsonValue) -> JsonValue:
         del token, table_name, _kwargs
@@ -70,7 +74,13 @@ class Recorder:
     def __init__(self) -> None:
         self.status: int | None = None
 
-    async def __call__(self, message: Mapping[str, object]) -> None:
+    async def __call__(
+        self,
+        message: Mapping[
+            str,
+            int | str | bytes | bool | None | list[bytes] | list[tuple[bytes, bytes]],
+        ],
+    ) -> None:
         if message["type"] == "http.response.start":
             self.status = cast(int, message["status"])  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/middleware/prometheus_auth_middleware.py#L85-L93
 
@@ -107,11 +117,11 @@ async def http(scenario: Scenario) -> Observed:
         return {"outcome": "denied", "status": recorder.status}
     request = Request(scope=scope, receive=body)
     try:
-        await user_api_key_auth.user_api_key_auth(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432-L3441
+        await user_api_key_auth.user_api_key_auth(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3432-L3441
             request=request,
             api_key=cast(str, request.headers.get("authorization")),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3435-L3441
         )
-    except ProxyException as error:
+    except ProxyException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325-L4341
         return {"outcome": "denied", "status": int(error.code)}
     return {"outcome": "allowed"}
 
@@ -132,7 +142,7 @@ async def websocket(scenario: Scenario) -> Observed:
         )
     except WebSocketException as error:
         return {"outcome": "denied", "close": error.code}
-    except HTTPException as error:
+    except HTTPException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L689-L707
         if socket.close_code is None:
             return {"outcome": "denied", "status": error.status_code}
         return {"outcome": "denied", "status": error.status_code, "close": socket.close_code}
@@ -141,10 +151,12 @@ async def websocket(scenario: Scenario) -> Observed:
 
 async def observe(scenario: Scenario) -> Observed:
     proxy_server.master_key = scenario["master_key"]
-    proxy_server.general_settings = {"allow_user_auth": scenario["allow_user_auth"]}
+    proxy_server.general_settings = GeneralSettings(
+        allow_user_auth=scenario["allow_user_auth"]
+    )
     proxy_server.user_api_key_cache = UserApiKeyCache(in_memory_cache=InMemoryCache())
     proxy_server.prisma_client = (
-        cast(PrismaClient | None, Database()) if scenario["has_database"] else None
+        cast(PrismaClient | None, Database()) if scenario["has_database"] else None  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4395-L4400
     )
     litellm.require_auth_for_metrics_endpoint = scenario["metrics_required"]
     if scenario["mode"] == "websocket":

@@ -123,25 +123,25 @@ impl FakeResolver {
     }
 
     pub fn invalid() -> Self {
-        Self {
-            token: None,
-            failure: Some(AuthFailure::Http {
-                detail: "invalid virtual key".to_owned(),
-                param: None,
-                status_code: 401,
-                invalid_virtual_key: true,
-            }),
-            calls: AtomicUsize::new(0),
-        }
+        Self::failed(AuthFailure::Http {
+            detail: "invalid virtual key".to_owned(),
+            param: None,
+            status_code: 401,
+            invalid_virtual_key: true,
+        })
     }
 
     pub fn missing() -> Self {
+        Self::failed(AuthFailure::Other {
+            message: "not in the database".to_owned(),
+            param: None,
+        })
+    }
+
+    fn failed(failure: AuthFailure) -> Self {
         Self {
             token: None,
-            failure: Some(AuthFailure::Other {
-                message: "not in the database".to_owned(),
-                param: None,
-            }),
+            failure: Some(failure),
             calls: AtomicUsize::new(0),
         }
     }

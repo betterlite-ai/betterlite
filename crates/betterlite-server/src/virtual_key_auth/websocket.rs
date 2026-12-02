@@ -98,16 +98,13 @@ fn credential(headers: &HeaderMap) -> Result<String, SocketDenied> {
     for protocol in protocols.split(',') {
         if let Some(token) = protocol.trim().strip_prefix("openai-insecure-api-key.") {
             return if token.is_empty() {
-                Err(missing())
+                Err(other("No API key provided"))
             } else {
                 Ok(token.to_owned())
             };
         }
     }
-    Err(missing())
-}
-fn missing() -> SocketDenied {
-    other("No API key provided")
+    Err(other("No API key provided"))
 }
 fn other(detail: &str) -> SocketDenied {
     SocketDenied {
