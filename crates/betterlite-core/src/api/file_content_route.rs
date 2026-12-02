@@ -73,6 +73,12 @@ impl ErrorEnvelope {
             code: status.to_string(),
         }
     }
+
+    // openai_exception_handler: with no carried type, the status decides it
+    #[must_use]
+    pub fn openai(status: u16, message: String) -> Self {
+        Self::new(status, message, openai_error_type_for(status).to_owned())
+    }
 }
 
 // openai_error_type: a carried type wins unless it is the literal "None", then the status decides
@@ -138,7 +144,7 @@ impl ContentLifecycleError {
                 format!("Invalid response - response.response is None - got {response}"),
             ),
         };
-        ErrorEnvelope::new(status, message, openai_error_type_for(status).to_owned())
+        ErrorEnvelope::openai(status, message)
     }
 }
 
