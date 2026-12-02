@@ -254,38 +254,38 @@ async fn generic_attempt_keeps_a_raised_stream_error_typed() {
     assert!(metadata.status_code != 429 && metadata.status_code < 500);
 }
 
+#[rstest]
+#[case::bad_request(
+    TransformError::Anthropic {
+        message: String::from("bad effort"),
+    },
+    400_u16
+)]
+#[case::server_error(
+    TransformError::Json(serde_json::from_str::<Json>("{").unwrap_err()),
+    500_u16
+)]
 #[tokio::test]
-async fn generic_attempt_keeps_a_transform_stream_error_status() {
-    let cases = [
-        (
-            TransformError::Anthropic {
-                message: String::from("bad effort"),
-            },
-            400_u16,
-        ),
-        (
-            TransformError::Json(serde_json::from_str::<Json>("{").unwrap_err()),
-            500_u16,
-        ),
-    ];
-    for (transform, status) in cases {
-        let h = harness();
-        *lock(&h.fakes.messages.answer) = MessagesAnswer::StreamFailure;
-        *lock(&h.fakes.messages.stream_error) = Some(MessagesExecuteError::Transform(transform));
-        let outcome = h
-            .router
-            .anthropic_messages(anthropic_request())
-            .await
-            .unwrap();
-        let GenericOutcome::Stream(mut stream) = outcome else {
-            panic!("the messages answer is a stream");
-        };
-        let failure = failed(stream.next_chunk().await.err().unwrap());
-        let FailureCause::Class(class) = &failure.cause else {
-            panic!("a transform stream error keeps its class");
-        };
-        assert_eq!(class.metadata().status_code, status);
-    }
+async fn generic_attempt_keeps_a_transform_stream_error_status(
+    #[case] transform: TransformError,
+    #[case] status: u16,
+) {
+    let h = harness();
+    *lock(&h.fakes.messages.answer) = MessagesAnswer::StreamFailure;
+    *lock(&h.fakes.messages.stream_error) = Some(MessagesExecuteError::Transform(transform));
+    let outcome = h
+        .router
+        .anthropic_messages(anthropic_request())
+        .await
+        .unwrap();
+    let GenericOutcome::Stream(mut stream) = outcome else {
+        panic!("the messages answer is a stream");
+    };
+    let failure = failed(stream.next_chunk().await.err().unwrap());
+    let FailureCause::Class(class) = &failure.cause else {
+        panic!("a transform stream error keeps its class");
+    };
+    assert_eq!(class.metadata().status_code, status);
 }
 
 #[tokio::test]
