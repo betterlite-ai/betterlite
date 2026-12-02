@@ -3,15 +3,13 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
+use rust_decimal::Decimal;
 
 use super::{finish_body, header_cost, header_input};
 use crate::custom_headers::input::KeyHeaderView;
 
 fn object(text: &str) -> JsonMap {
-    match serde_json::from_str::<JsonValue>(text).expect("the fixture parses") {
-        JsonValue::Object(fields) => fields,
-        other => panic!("the fixture is an object, got {other:?}"),
-    }
+    serde_json::from_str(text).expect("the fixture is an object")
 }
 
 fn key(region: Option<&str>) -> KeyHeaderView {
@@ -78,27 +76,23 @@ fn hidden_params_fill_the_shared_input() {
     assert!(input.logging.is_none());
 }
 
-fn cost(value: Option<JsonValue>) -> Option<f64> {
-    value.and_then(|cost| cost.as_f64())
-}
-
 #[rstest]
-#[case::hidden_cost_only("{}", r#"{"response_cost": 0.5}"#, Some(0.5))]
+#[case::hidden_cost_only("{}", r#"{"response_cost": 0.5}"#, Some("0.5"))]
 #[case::no_cost_at_all("{}", "{}", None)]
 #[case::guardrail_only(
     r#"{"metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0.25}]}}"#,
     "{}",
-    Some(0.25)
+    Some("0.25")
 )]
 #[case::both_costs(
     r#"{"metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0.25}]}}"#,
     r#"{"response_cost": 0.5}"#,
-    Some(0.75)
+    Some("0.75")
 )]
 #[case::zero_guardrail_keeps_the_hidden_cost(
     r#"{"metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0}]}}"#,
     r#"{"response_cost": 0.5}"#,
-    Some(0.5)
+    Some("0.5")
 )]
 #[case::zero_guardrail_without_a_cost(
     r#"{"metadata": {"standard_logging_guardrail_information": []}}"#,
@@ -108,7 +102,7 @@ fn cost(value: Option<JsonValue>) -> Option<f64> {
 #[case::guardrail_in_the_litellm_metadata_bucket(
     r#"{"litellm_metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0.25}]}}"#,
     "{}",
-    Some(0.25)
+    Some("0.25")
 )]
 #[case::metadata_ignored_when_litellm_metadata_is_present(
     r#"{"metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0.25}]}, "litellm_metadata": {}}"#,
@@ -123,19 +117,17 @@ fn cost(value: Option<JsonValue>) -> Option<f64> {
 #[case::malformed_guardrail_entry(
     r#"{"metadata": {"standard_logging_guardrail_information": {"guardrail_cost": 0.25}}}"#,
     r#"{"response_cost": 0.5}"#,
-    Some(0.5)
+    Some("0.5")
 )]
 fn header_cost_adds_the_guardrail_cost(
     #[case] data: &str,
     #[case] hidden: &str,
-    #[case] want: Option<f64>,
+    #[case] want: Option<&str>,
 ) {
     let computed_cost = header_cost(&object(hidden), &object(data));
-    match (cost(computed_cost), want) {
-        (None, None) => {}
-        (Some(got), Some(want)) => assert!((got - want).abs() < f64::EPSILON),
-        (got, want) => panic!("expected {want:?}, got {got:?}"),
-    }
+    let actual = computed_cost.map(|value| Decimal::from_str_exact(&value.to_string()).unwrap());
+    let expected = want.map(|value| Decimal::from_str_exact(value).unwrap());
+    assert_eq!(actual, expected);
 }
 
 #[test]

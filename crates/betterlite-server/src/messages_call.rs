@@ -158,7 +158,6 @@ async fn call_router(
     input: &MessagesRouteInput,
     specific_deployment: bool,
 ) -> Result<MessagesOutcome, MessagesCallError> {
-    // The team mapping runs only where LiteLLM reaches the router, never on the api_key or override branches
     if !input.has_api_key_or_base.0
         && !input.has_override.0
         && let Some(team_id) = input.team_id.as_deref()
@@ -238,7 +237,6 @@ pub struct Context {
 pub enum MessagesCallError {
     #[error(transparent)]
     Steps(#[from] CallStepError),
-    // boxed to keep the error under result_large_err's 128-byte limit
     #[error("{}", .0.message)]
     Call(Box<CallFailure>),
     #[error(transparent)]
@@ -259,11 +257,13 @@ impl MessagesCallError {
         match self {
             Self::Steps(
                 CallStepError::MissingParam { .. } | CallStepError::MockParamsDisabled { .. },
-            ) => 400,
+            )
+            | Self::MissingModel
+            | Self::NotFound(_)
+            | Self::UserConfig => 400,
             Self::Call(failure) => failure.status.unwrap_or(500),
             Self::Context(context) => context.status,
             Self::Blocked => 403,
-            Self::MissingModel | Self::NotFound(_) | Self::UserConfig => 400,
         }
     }
 

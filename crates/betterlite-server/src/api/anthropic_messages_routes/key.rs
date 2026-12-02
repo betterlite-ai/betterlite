@@ -21,8 +21,8 @@ pub struct MessagesKey {
     team_id: Option<String>,
     aliases: Option<JsonMap>,
     router_settings: Option<JsonValue>,
-    pub is_proxy_admin: bool,
-    pub headers: KeyHeaderView,
+    pub(crate) is_proxy_admin: bool,
+    pub(crate) headers: KeyHeaderView,
 }
 
 impl MessagesKey {

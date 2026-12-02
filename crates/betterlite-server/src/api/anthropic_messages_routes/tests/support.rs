@@ -27,6 +27,7 @@ use chrono::DateTime;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use indexmap::IndexMap;
+use tokio::time::sleep;
 use tower::ServiceExt as _;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
@@ -236,9 +237,9 @@ impl FakeDispatch {
     }
 }
 
-fn stream_source(items: Vec<StreamItem>) -> SharedSource {
-    let items: ItemStream = stream::iter(items)
-        .map(|item| Ok::<StreamItem, StreamFailure>(item))
+fn stream_source(chunks: Vec<StreamItem>) -> SharedSource {
+    let items: ItemStream = stream::iter(chunks)
+        .map(Ok::<StreamItem, StreamFailure>)
         .boxed();
     SharedSource {
         items,
@@ -249,7 +250,7 @@ fn stream_source(items: Vec<StreamItem>) -> SharedSource {
 
 fn delayed_source(item: StreamItem, delay: Duration) -> SharedSource {
     let items: ItemStream = stream::once(async move {
-        tokio::time::sleep(delay).await;
+        sleep(delay).await;
         Ok::<StreamItem, StreamFailure>(item)
     })
     .boxed();
@@ -268,16 +269,22 @@ impl MessagesDispatch for FakeDispatch {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(data);
-        match &self.reply {
-            DispatchReply::Message { body, hidden } => Ok(MessagesOutcome::Message {
+        self.reply.outcome()
+    }
+}
+
+impl DispatchReply {
+    fn outcome(&self) -> Result<MessagesOutcome, MessagesCallError> {
+        match self {
+            Self::Message { body, hidden } => Ok(MessagesOutcome::Message {
                 body: body.clone(),
                 hidden: hidden.clone(),
             }),
-            DispatchReply::Stream { items, hidden } => Ok(MessagesOutcome::Stream {
+            Self::Stream { items, hidden } => Ok(MessagesOutcome::Stream {
                 source: stream_source(items.clone()),
                 hidden: hidden.clone(),
             }),
-            DispatchReply::Delayed {
+            Self::Delayed {
                 item,
                 delay,
                 hidden,
@@ -285,13 +292,11 @@ impl MessagesDispatch for FakeDispatch {
                 source: delayed_source(item.clone(), *delay),
                 hidden: hidden.clone(),
             }),
-            DispatchReply::Context { status, message } => {
-                Err(MessagesCallError::Context(Context {
-                    status: *status,
-                    message: (*message).to_owned(),
-                }))
-            }
-            DispatchReply::Ordinary {
+            Self::Context { status, message } => Err(MessagesCallError::Context(Context {
+                status: *status,
+                message: (*message).to_owned(),
+            })),
+            Self::Ordinary {
                 status,
                 message,
                 timeout,
@@ -536,7 +541,7 @@ impl MessagesHooks for FakeHooks {
         match &self.during {
             DuringReply::Ok => Ok(()),
             DuringReply::Delayed(delay) => {
-                tokio::time::sleep(*delay).await;
+                sleep(*delay).await;
                 record(&self.events, "during:done".to_owned());
                 Ok(())
             }
@@ -635,7 +640,7 @@ pub(crate) fn harness_with(
             routing: routing.clone(),
             read_through: None,
             mock: MockTestingParams::default(),
-            user_model: user_model.clone(),
+            user_model,
         },
     );
     let parts = MessagesRouteParts {
@@ -689,10 +694,10 @@ pub(crate) fn request(
             .header("x-api-key", MASTER_KEY)
             .extension(master_caller());
     }
-    let body = body.map_or_else(Body::empty, |value| {
+    let encoded = body.map_or_else(Body::empty, |value| {
         Body::from(JsonValue::Object(value.clone()).to_string())
     });
-    builder.body(body).unwrap()
+    builder.body(encoded).unwrap()
 }
 
 pub(crate) struct Answer {
@@ -707,7 +712,7 @@ impl Answer {
     }
 
     pub(crate) fn text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
+        String::from_utf8(self.body.clone()).unwrap()
     }
 }
 

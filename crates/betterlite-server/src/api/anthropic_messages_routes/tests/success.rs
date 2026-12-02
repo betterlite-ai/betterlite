@@ -53,6 +53,7 @@ async fn pipeline_runs_in_order() {
     assert_eq!(calls[0].route_type, RouteType::AnthropicMessages);
     assert_eq!(calls[0].version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
     assert_eq!(calls[0].model, None);
+    assert_eq!(calls[0].data, messages_body(None));
 }
 
 #[tokio::test]
@@ -73,12 +74,12 @@ async fn pipeline_waits_for_during_hook_and_dispatch() {
     let answer = answer_message(&harness).await;
 
     assert_eq!(answer.status, StatusCode::OK);
-    let events = recorded(&events);
-    let during_done = events
+    let completed = recorded(&events);
+    let during_done = completed
         .iter()
         .position(|event| event == "during:done")
         .expect("the during-call hook must finish");
-    let success = events
+    let success = completed
         .iter()
         .position(|event| event == "status:success")
         .expect("the call must reach its success status");
@@ -91,8 +92,8 @@ async fn message_answers_with_restamped_model_and_headers() {
     let answer = answer_message(&harness).await;
     let body = answer.json();
     assert_eq!(body["model"], "messages-test");
-    assert_eq!(body["usage"]["total_tokens"], 2);
-    assert_eq!(body["metadata"]["usage"]["total_tokens"], 9);
+    assert_eq!(body["usage"]["total_tokens"], 2_i64);
+    assert_eq!(body["metadata"]["usage"]["total_tokens"], 9_i64);
     assert_eq!(body["stop_reason"], "end_turn");
     assert_eq!(answer.headers["x-litellm-call-id"], CALL_ID);
     assert_eq!(answer.headers["x-litellm-model-id"], "model_hidden");
@@ -221,15 +222,15 @@ fn stripped_harness(reply: DispatchReply, events: &Events) -> Harness {
 async fn strips_only_dictionary_usage() {
     let harness = harness(message_reply("gpt-4o"));
     let body = answer_message(&harness).await.json();
-    assert_eq!(body["usage"]["total_tokens"], 2);
-    assert_eq!(body["metadata"]["usage"]["total_tokens"], 9);
+    assert_eq!(body["usage"]["total_tokens"], 2_i64);
+    assert_eq!(body["metadata"]["usage"]["total_tokens"], 9_i64);
 
     let events = new_events();
     let stripped = stripped_harness(message_reply("gpt-4o"), &events);
-    let body = answer_message(&stripped).await.json();
-    assert!(body["usage"].get("total_tokens").is_none());
-    assert_eq!(body["usage"]["input_tokens"], 1);
-    assert_eq!(body["metadata"]["usage"]["total_tokens"], 9);
+    let stripped_body = answer_message(&stripped).await.json();
+    assert!(stripped_body["usage"].get("total_tokens").is_none());
+    assert_eq!(stripped_body["usage"]["input_tokens"], 1_i64);
+    assert_eq!(stripped_body["metadata"]["usage"]["total_tokens"], 9_i64);
 }
 
 #[tokio::test]
@@ -249,16 +250,16 @@ async fn strip_leaves_missing_and_null_usage_alone() {
 
     let mut null_usage = message_body("gpt-4o");
     null_usage.insert("usage".to_owned(), JsonValue::Null);
-    let events = new_events();
-    let harness = stripped_harness(
+    let null_events = new_events();
+    let null_harness = stripped_harness(
         DispatchReply::Message {
             body: null_usage,
             hidden: hidden(),
         },
-        &events,
+        &null_events,
     );
-    let body = answer_message(&harness).await.json();
-    assert!(body["usage"].is_null());
+    let null_body = answer_message(&null_harness).await.json();
+    assert!(null_body["usage"].is_null());
 }
 
 #[tokio::test(start_paused = true)]

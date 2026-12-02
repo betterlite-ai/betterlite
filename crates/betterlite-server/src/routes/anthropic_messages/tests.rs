@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use tower::ServiceExt as _;
@@ -13,7 +14,7 @@ use super::routes;
 use super::unbuilt::UnbuiltDispatch;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::messages_call::MessagesCallError;
-use crate::messages_call::outcome::MessagesDispatch;
+use crate::messages_call::outcome::MessagesDispatch as _;
 use crate::routes::tests::state_for;
 
 const ROUTE_CONFIG: &str = "model_list:\n  - model_name: messages-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: https://upstream.mock\n      api_key: sk-upstream\ngeneral_settings:\n  master_key: sk-route-test\n";
@@ -63,7 +64,7 @@ async fn route_state_dispatches_through_the_unbuilt_dispatch() {
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["type"], "error");
     assert_eq!(body["error"]["type"], "api_error");
     assert_eq!(
@@ -93,7 +94,7 @@ async fn an_unknown_model_never_reaches_the_unbuilt_dispatch() {
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
     let message = body["error"]["message"].as_str().unwrap();
     assert!(message.contains("Invalid model name passed in model=unknown-model"));
     assert!(!message.contains("does not dispatch"));

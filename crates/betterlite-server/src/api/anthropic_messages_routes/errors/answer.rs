@@ -68,9 +68,7 @@ fn attach_error_detail(
     let ErrorField::Known(error) = &mut record.head.error else {
         return Ok(());
     };
-    let mut changed = if provider.is_empty() {
-        false
-    } else {
+    if !provider.is_empty() {
         let fields: Fields = provider
             .iter()
             .map(|(name, value)| Ok((name.clone(), to_raw_value(value)?)))
@@ -80,16 +78,14 @@ fn attach_error_detail(
             "provider_specific_fields".to_owned(),
             to_raw_value(provider)?,
         );
-        true
-    };
+    }
     if let Some(identifier) = call_id {
         error.head.litellm_call_id = TextField::Known(identifier.to_owned());
         error
             .fields
             .insert("litellm_call_id".to_owned(), to_raw_value(identifier)?);
-        changed = true;
     }
-    if changed {
+    if !provider.is_empty() || call_id.is_some() {
         record
             .fields
             .insert("error".to_owned(), to_raw_value(error)?);

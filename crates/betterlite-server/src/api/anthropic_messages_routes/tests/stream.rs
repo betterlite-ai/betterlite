@@ -122,11 +122,11 @@ async fn strip_does_not_touch_streams() {
     );
     let kept_answer = answer_stream(&kept).await;
 
-    let events = new_events();
+    let strip_events = new_events();
     let stripped = harness_with(
         stream_reply(),
-        FakeHooks::passthrough(Arc::clone(&events)),
-        strip_config(&events),
+        FakeHooks::passthrough(Arc::clone(&strip_events)),
+        strip_config(&strip_events),
         None,
         Some("messages-test".to_owned()),
     );

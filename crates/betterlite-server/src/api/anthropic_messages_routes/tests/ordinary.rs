@@ -35,7 +35,7 @@ fn ordinary_reply(status: Option<u16>, timeout: Option<f64>) -> DispatchReply {
 
 #[tokio::test]
 async fn ordinary_errors_use_shared_header_projection() {
-    let first_harness = harness(ordinary_reply(Some(500), Some(7.0)));
+    let first_harness = harness(ordinary_reply(Some(500), Some(7.0_f64)));
     let answer = send(
         &first_harness.router(),
         request(
@@ -73,7 +73,10 @@ async fn ordinary_errors_use_shared_header_projection() {
     assert!(log < close);
     assert!(events[log].contains(CALL_ID));
     assert!(events[close].ends_with(":500"));
+}
 
+#[tokio::test]
+async fn ordinary_errors_omit_absent_header_inputs() {
     let harness = harness(ordinary_reply(Some(500), None));
     let answer = send(
         &harness.router(),
@@ -101,14 +104,14 @@ async fn not_found_errors_use_shared_header_projection() {
         Some(routing),
         None,
     );
-    let mut body = messages_body(None);
-    body.insert(
+    let mut request_body = messages_body(None);
+    request_body.insert(
         "model".to_owned(),
         JsonValue::String("unknown-model".to_owned()),
     );
     let answer = send(
         &harness.router(),
-        request(Method::POST, MESSAGES_PATH, Some(&body), true),
+        request(Method::POST, MESSAGES_PATH, Some(&request_body), true),
     )
     .await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
@@ -127,11 +130,11 @@ async fn not_found_errors_use_shared_header_projection() {
 #[tokio::test]
 async fn mock_gate_errors_use_shared_header_projection() {
     let harness = harness(ordinary_reply(Some(500), None));
-    let mut body = messages_body(None);
-    body.insert("mock_timeout".to_owned(), JsonValue::from(1_i64));
+    let mut request_body = messages_body(None);
+    request_body.insert("mock_timeout".to_owned(), JsonValue::from(1_i64));
     let answer = send(
         &harness.router(),
-        request(Method::POST, MESSAGES_PATH, Some(&body), true),
+        request(Method::POST, MESSAGES_PATH, Some(&request_body), true),
     )
     .await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
@@ -228,12 +231,12 @@ async fn proxy_errors_keep_headers_and_optional_details() {
     assert_eq!(answer.headers["retry-after"], "2");
     assert_eq!(answer.headers["x-litellm-call-id"], CALL_ID);
     assert_eq!(answer.headers.get("x-litellm-key-spend"), None);
-    let events = recorded(&harness.events);
-    assert_eq!(events.len(), 3);
-    assert_eq!(events[0], "failure:proxy");
-    assert!(events[1].starts_with("log:false:Some(\"call_fixed\")"));
-    assert!(events[1].ends_with(":limited"));
-    assert_eq!(events[2], "close:429");
+    let completed = recorded(&harness.events);
+    assert_eq!(completed.len(), 3);
+    assert_eq!(completed[0], "failure:proxy");
+    assert!(completed[1].starts_with("log:false:Some(\"call_fixed\")"));
+    assert!(completed[1].ends_with(":limited"));
+    assert_eq!(completed[2], "close:429");
 }
 
 #[tokio::test]
@@ -256,11 +259,16 @@ async fn proxy_errors_add_the_body_call_id_only_on_request() {
     .await;
     let body = plain_answer(produced).await.json();
     assert_eq!(body["error"]["litellm_call_id"], CALL_ID);
+}
 
+#[tokio::test]
+async fn proxy_errors_omit_empty_body_call_id() {
     let events = new_events();
     let mut empty_header = proxy_headers();
     empty_header.insert("x-litellm-call-id".to_owned(), String::new());
-    let harness = proxy_harness(&events, settings(&events));
+    let mut route_settings = settings(&events);
+    route_settings.include_call_id_in_error_body = true;
+    let harness = proxy_harness(&events, route_settings);
     let produced = generic_error(
         Arc::clone(&harness.services.pipeline),
         key(),
@@ -303,7 +311,7 @@ async fn proxy_error_codes_that_are_not_statuses_answer_500(#[case] code: Except
     assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(answer.json()["error"]["type"], "api_error");
 
-    let produced = generic_error(
+    let numeric_result = generic_error(
         Arc::clone(&harness.services.pipeline),
         key(),
         data_with_call_id(),
@@ -315,7 +323,47 @@ async fn proxy_error_codes_that_are_not_statuses_answer_500(#[case] code: Except
         parts(&[]),
     )
     .await;
-    let answer = plain_answer(produced).await;
-    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
-    assert_eq!(answer.json()["error"]["type"], "invalid_request_error");
+    let numeric_answer = plain_answer(numeric_result).await;
+    assert_eq!(numeric_answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        numeric_answer.json()["error"]["type"],
+        "invalid_request_error"
+    );
+}
+
+#[rstest]
+#[case::http(DuringReply::Http { status: 429, detail: JsonValue::String("limited".to_owned()) }, 429_u16, "rate_limit_error", "failure:http")]
+#[case::ordinary(DuringReply::Other("hook failed".to_owned()), 500_u16, "api_error", "failure:other")]
+#[tokio::test]
+async fn during_hook_failures_use_error_pipeline(
+    #[case] reply: DuringReply,
+    #[case] status: u16,
+    #[case] error_type: &str,
+    #[case] failure_event: &str,
+) {
+    let events = new_events();
+    let fixture = harness_with(
+        ordinary_reply(Some(503), None),
+        FakeHooks::new(Arc::clone(&events), reply),
+        settings(&events),
+        None,
+        Some("messages-test".to_owned()),
+    );
+    let answer = send(
+        &fixture.router(),
+        request(
+            Method::POST,
+            MESSAGES_PATH,
+            Some(&messages_body(None)),
+            true,
+        ),
+    )
+    .await;
+    assert_eq!(answer.status.as_u16(), status);
+    assert_eq!(answer.json()["error"]["type"], error_type);
+    assert_eq!(answer.headers["x-litellm-call-id"], CALL_ID);
+    assert_eq!(fixture.hooks.failures()[0]["litellm_call_id"], CALL_ID);
+    let completed = recorded(&events);
+    assert!(completed.iter().any(|event| event == failure_event));
+    assert!(!completed.contains(&"status:success".to_owned()));
 }
