@@ -201,5 +201,5 @@ pitfalls:
 - 'The blocked branch answers with empty headers and never includes the call id in its first-chunk JSON, because endpoints.py calls create_response without request or settings.'
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
