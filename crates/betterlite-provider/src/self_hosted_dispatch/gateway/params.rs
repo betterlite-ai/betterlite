@@ -31,6 +31,10 @@ use crate::self_hosted_dispatch::logging;
 
 use super::{TEXT_COMPLETION_ROUTE, dispatch_error, raised};
 
+mod stream_usage;
+
+use self::stream_usage::apply_stream_usage;
+
 // main.py's default_params: never a provider argument, so a body field of this name stays out of the params
 const EXCLUDED: &str = "user dimensions request_timeout api_base api_version api_key deployment_id \
     organization base_url default_headers timeout max_retries encoding_format aembedding \
@@ -46,17 +50,13 @@ pub(super) fn chat_options(
     stream: bool,
 ) -> Result<Object, OperationError> {
     let mut fields = body::chat_request_fields(&operation.request)?;
-    // the text route's bridge names this key, so the policy never mistakes /v1/completions for the chat route
-    let route = if fields.params.shift_remove(TEXT_COMPLETION_ROUTE).is_some() {
-        Route::TextCompletion
-    } else {
-        Route::Chat
-    };
+    // the text route's streaming path names this key, so the policy never mistakes /v1/completions for the chat route
+    let text_route = fields.params.shift_remove(TEXT_COMPLETION_ROUTE).is_some();
     let supported = supported_names(member, &deployment.model, catalog);
     apply_stream_usage(
         &mut fields.params,
         stream,
-        route,
+        text_route,
         always_include_stream_usage,
         supported.contains(&"stream_options"),
     );
@@ -171,73 +171,6 @@ fn encoding_text(format: EncodingFormat) -> String {
         EncodingFormat::Float => String::from("float"),
         EncodingFormat::Base64 => String::from("base64"),
     }
-}
-
-// The route a call arrived on: the proxy adds stream usage only for acompletion unless always_include_stream_usage is on.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Route {
-    Chat,
-    TextCompletion,
-}
-
-// _stream_usage_tracking_updates: the proxy's policy over the request's own options, before get_optional_params drops or checks them.
-fn apply_stream_usage(
-    params: &mut IndexMap<String, JsonValue>,
-    stream: bool,
-    route: Route,
-    always_include: Option<bool>,
-    supports_stream_options: bool,
-) {
-    if !stream {
-        return;
-    }
-    if always_include == Some(true) {
-        if missing_include_usage(params) {
-            merge_include_usage(params);
-        }
-        return;
-    }
-    if always_include == Some(false) || route == Route::TextCompletion || !supports_stream_options {
-        return;
-    }
-    // a caller's include_usage true asks for the usage chunk itself, so the merge would only rewrite its own value
-    if matches!(
-        params.get("stream_options"),
-        Some(JsonValue::Object(options)) if matches!(options.get("include_usage"), Some(JsonValue::Bool(true)))
-    ) {
-        return;
-    }
-    merge_include_usage(params);
-}
-
-// with always_include_stream_usage on, the proxy only completes options that carry no include_usage, and leaves any other value alone
-fn missing_include_usage(params: &IndexMap<String, JsonValue>) -> bool {
-    match params.get("stream_options") {
-        None => true,
-        Some(JsonValue::Object(options)) => !options.contains_key("include_usage"),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Text(_)
-            | JsonValue::Array(_),
-        ) => false,
-    }
-}
-
-// the caller's own options stay, and a value that is not an object is replaced, as the proxy's merge does
-fn merge_include_usage(params: &mut IndexMap<String, JsonValue>) {
-    if let Some(JsonValue::Object(options)) = params.get_mut("stream_options") {
-        options.insert(String::from("include_usage"), JsonValue::Bool(true));
-        return;
-    }
-    params.insert(
-        String::from("stream_options"),
-        JsonValue::Object(IndexMap::from([(
-            String::from("include_usage"),
-            JsonValue::Bool(true),
-        )])),
-    );
 }
 
 fn supported_names(
