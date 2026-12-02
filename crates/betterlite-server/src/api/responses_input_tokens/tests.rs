@@ -106,6 +106,24 @@ async fn list_instructions_tools() {
     );
 }
 
+#[tokio::test]
+async fn reasoning_item_stays_visible_content() {
+    let harness = required();
+    let body = concat!(
+        r#"{"model":"gpt-4o","input":[{"type":"reasoning","id":"rs_1","#,
+        r#""summary":[{"type":"summary_text","text":"thinking about it"}]}]}"#
+    );
+    let (status, _bytes) = call(&harness.router, post(INPUT_PRIMARY, body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let calls = harness.counter.calls();
+    assert_eq!(calls.len(), 1);
+    let messages = calls[0].request.messages.as_ref().unwrap();
+    assert_eq!(
+        as_json(messages),
+        parsed(r#"[{"role":"user","content":"thinking about it"}]"#)
+    );
+}
+
 #[rstest]
 #[case::absent_model("/v1/responses/input_tokens", r#"{"input":"Hello"}"#)]
 #[case::null_model("/v1/responses/input_tokens", r#"{"model":null,"input":"Hello"}"#)]

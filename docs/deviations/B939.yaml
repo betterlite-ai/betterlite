@@ -35,6 +35,20 @@ deviations:
       makes a value of the wrong type an error that names the field. The conversion-validation oracle case ignores
       exactly the message pointer for that reason.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L1186-L1191
+  - what: >-
+      The served OpenAPI document (/openapi.json) lists none of the six responses/compact and responses/input_tokens
+      POST operations. app::edge::openapi::llm_routes builds it from fixed chat, embedding and responses_api path
+      lists, so the adapter's OPENAPI_TAG ("responses") is referenced only by
+      api::responses_input_tokens::tests::route_table_is_post_only_under_both_aliases and no operation metadata
+      reaches the document. LiteLLM's decorators tag both endpoints "responses" and their auth dependency marks them
+      authenticated (endpoints.py:973-989 for compact, endpoints.py:1128-1142 for input_tokens).
+    why: >-
+      crates/betterlite-server/src/app/edge/openapi.rs is outside this task's scope.paths, so the document owner has
+      to add the six RouteDoc POST entries with the responses tag and the route-level auth requirement and test the
+      served document; the adapter cannot register them from its own files. The route_table and authentication
+      nextest cases prove the path table, the tag literal and the per-route key check until a follow-up task wires
+      them into the document.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L973-L989
 kept_bugs:
   - what: >-
       An input that is neither a string nor a list (a number, a bool or an object) is counted as an empty message

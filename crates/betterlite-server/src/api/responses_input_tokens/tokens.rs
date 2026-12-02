@@ -4,7 +4,8 @@ use axum::Json;
 use axum::extract::{Extension, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_core::api::responses_input_tokens::{InputTokensError, project};
+use betterlite_core::api::responses_input_tokens::error::InputTokensError;
+use betterlite_core::api::responses_input_tokens::project;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 

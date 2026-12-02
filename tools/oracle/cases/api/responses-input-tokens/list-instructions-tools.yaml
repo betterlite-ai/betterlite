@@ -26,6 +26,19 @@ call:
         counter_tokens: 7
         compact_reply: null
         compact_failure: false
+      # a reasoning item's summary stays visible content for the count, not replayed reasoning
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body:
+          model: gpt-4o
+          input:
+            - type: reasoning
+              id: rs_1
+              summary: [{type: summary_text, text: thinking about it}]
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
       # the system message leads a string input's user message too
       - operation: input_tokens
         path: /v1/responses/input_tokens

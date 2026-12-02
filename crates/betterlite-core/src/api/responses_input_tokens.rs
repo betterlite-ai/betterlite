@@ -1,53 +1,18 @@
+pub mod error;
+mod tests;
+
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use serde::de::DeserializeOwned;
 use serde_json::from_value;
-use thiserror::Error;
 
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::request_body::JsonObject as RequestBody;
 use crate::api::responses_input_messages::{InputRequest, input_messages};
 
-mod tests;
-
-// LiteLLM's four rejections for a token count: two missing params, the empty str/list, and every conversion failure
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum InputTokensError {
-    #[error("Missing required parameter: 'model'.")]
-    MissingModel,
-    #[error("Missing required parameter: 'input'.")]
-    MissingInput,
-    #[error(
-        "One of \"input\" or \"previous_response_id\" or 'prompt' or 'conversation' must be provided."
-    )]
-    EmptyInput,
-    #[error("Invalid request for token counting: {message}")]
-    Conversion { message: String },
-}
-
-impl InputTokensError {
-    // the 400 envelope's param: LiteLLM names the missing parameter and leaves it null on a conversion failure
-    #[must_use]
-    pub const fn param(&self) -> Option<&'static str> {
-        match self {
-            Self::MissingModel => Some("model"),
-            Self::MissingInput => Some("input"),
-            Self::EmptyInput | Self::Conversion { .. } => None,
-        }
-    }
-
-    // the 400 envelope's code: missing_required_parameter for the three guards, null for a conversion failure
-    #[must_use]
-    pub const fn code(&self) -> Option<&'static str> {
-        match self {
-            Self::MissingModel | Self::MissingInput | Self::EmptyInput => {
-                Some("missing_required_parameter")
-            }
-            Self::Conversion { .. } => None,
-        }
-    }
-}
+use self::error::InputTokensError;
 
 // the three fields LiteLLM builds into its TokenCountRequest payload for a Responses input
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,23 +40,22 @@ pub fn project(
     }
     let request = InputRequest {
         input: count_input(input)?,
-        instructions: instructions(body.get("instructions"))?,
+        instructions: optional_field(body.get("instructions"), "instructions")?,
     };
     let messages = input_messages(&request, false, limits, cache)
-        .map_err(|error| InputTokensError::Conversion {
-            message: error.to_string(),
-        })?
+        .map_err(InputTokensError::InputConversion)?
         .into_iter()
         .map(|message| {
-            from_value::<JsonObject>(message).map_err(|error| InputTokensError::Conversion {
-                message: error.to_string(),
+            from_value::<JsonObject>(message).map_err(|source| InputTokensError::FieldConversion {
+                field: "messages",
+                source,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(InputTokensCall {
         model,
         messages,
-        tools: tools(body.get("tools"))?,
+        tools: optional_field(body.get("tools"), "tools")?,
     })
 }
 
@@ -99,11 +63,12 @@ pub fn project(
 fn count_input(input: &JsonValue) -> Result<Option<Json>, InputTokensError> {
     match input {
         JsonValue::String(_) | JsonValue::Array(_) => {
-            from_value(input.clone())
-                .map(Some)
-                .map_err(|error| InputTokensError::Conversion {
-                    message: error.to_string(),
-                })
+            from_value(input.clone()).map(Some).map_err(|source| {
+                InputTokensError::FieldConversion {
+                    field: "input",
+                    source,
+                }
+            })
         }
         JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_) => {
             Ok(None)
@@ -111,20 +76,14 @@ fn count_input(input: &JsonValue) -> Result<Option<Json>, InputTokensError> {
     }
 }
 
-fn instructions(setting: Option<&JsonValue>) -> Result<Option<String>, InputTokensError> {
+// LiteLLM forwards a field as sent: absent or null is None, and a present value is read into the field's type
+fn optional_field<T: DeserializeOwned>(
+    setting: Option<&JsonValue>,
+    field: &'static str,
+) -> Result<Option<T>, InputTokensError> {
     match setting {
         None | Some(JsonValue::Null) => Ok(None),
-        Some(value) => from_value(value.clone()).map_err(|error| InputTokensError::Conversion {
-            message: format!("instructions: {error}"),
-        }),
-    }
-}
-
-fn tools(setting: Option<&JsonValue>) -> Result<Option<Vec<JsonObject>>, InputTokensError> {
-    match setting {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(value) => from_value(value.clone()).map_err(|error| InputTokensError::Conversion {
-            message: format!("tools: {error}"),
-        }),
+        Some(value) => from_value(value.clone())
+            .map_err(|source| InputTokensError::FieldConversion { field, source }),
     }
 }
