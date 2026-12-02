@@ -1,11 +1,12 @@
 import asyncio
+import json
 import sys
 from collections.abc import Mapping
 from contextlib import redirect_stdout
 from typing import Final, cast
 
-import litellm
 from fastapi import HTTPException
+import litellm
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.proxy import proxy_server
 from litellm.proxy._types import ProxyException
@@ -153,7 +154,7 @@ async def observe(scenario: Scenario) -> Observed:
     proxy_server.master_key = scenario["master_key"]
     proxy_server.general_settings = GeneralSettings(
         allow_user_auth=scenario["allow_user_auth"]
-    )
+    )  # type: ignore[assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2596
     proxy_server.user_api_key_cache = UserApiKeyCache(in_memory_cache=InMemoryCache())
     proxy_server.prisma_client = (
         cast(PrismaClient | None, Database()) if scenario["has_database"] else None  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4395-L4400
@@ -168,4 +169,5 @@ def run(input_value: Input) -> JsonValue:
     # LiteLLM writes debug records to stdout, which carries the helper's answer
     with redirect_stdout(sys.stderr):
         answers = [asyncio.run(observe(scenario)) for scenario in input_value["scenarios"]]
-    return JSON.validate_python({"scenarios": answers})
+    encoded = json.dumps({"scenarios": answers})
+    return JSON.validate_json(encoded)

@@ -873,10 +873,14 @@ mod oracle_adapter_tests {
         let denied = observe(ObserveInput {
             mode: "http".to_owned(),
             master_key: Some("sk-master".to_owned()),
+            allow_user_auth: false,
+            metrics_required: false,
+            has_database: false,
             method: "POST".to_owned(),
             path: "/v1/chat/completions".to_owned(),
+            headers: std::collections::BTreeMap::new(),
             body: r#"{"model":"gpt-test"}"#.to_owned(),
-            ..ObserveInput::default()
+            model: None,
         })
         .await
         .expect("the HTTP scenario runs");
@@ -886,13 +890,17 @@ mod oracle_adapter_tests {
         let allowed = observe(ObserveInput {
             mode: "websocket".to_owned(),
             master_key: Some("sk-master".to_owned()),
+            allow_user_auth: false,
+            metrics_required: false,
+            has_database: false,
+            method: String::new(),
             path: "/v1/realtime".to_owned(),
             model: Some("gpt-test".to_owned()),
             headers: std::collections::BTreeMap::from([(
                 "authorization".to_owned(),
                 "Bearer sk-master".to_owned(),
             )]),
-            ..ObserveInput::default()
+            body: String::new(),
         })
         .await
         .expect("the WebSocket scenario runs");
