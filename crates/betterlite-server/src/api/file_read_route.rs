@@ -34,42 +34,32 @@ pub const FILE_PATH: &str = "/files/{*file_id}";
 pub const V1_FILE_PATH: &str = "/v1/files/{*file_id}";
 pub const PROVIDER_FILE_PATH: &str = "/{provider}/v1/files/{*file_id}";
 
-pub(crate) trait FileReadCatalog: CredentialCatalog + Send + Sync + 'static {}
-
-impl<Catalog> FileReadCatalog for Catalog where Catalog: CredentialCatalog + Send + Sync + 'static {}
-
-pub(crate) trait FileReadGrants<Catalog>:
-    ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
-    + Send
-    + Sync
-    + 'static
-where
-    Catalog: FileReadCatalog,
-{
-}
-
-impl<Catalog, Grants> FileReadGrants<Catalog> for Grants
-where
-    Catalog: FileReadCatalog,
-    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
-        + Send
-        + Sync
-        + 'static,
-{
-}
-
-pub fn routes<Catalog, Grants>(state: Arc<FileReadState<Catalog, Grants>>) -> Router
-where
-    Catalog: FileReadCatalog,
-    Grants: FileReadGrants<Catalog>,
-{
+pub fn routes(state: Arc<production::ProductionState>) -> Router {
     Router::new()
-        .route(FILES_PATH, get(serve::<Catalog, Grants>))
-        .route(V1_FILES_PATH, get(serve::<Catalog, Grants>))
-        .route(PROVIDER_FILES_PATH, get(serve::<Catalog, Grants>))
-        .route(FILE_PATH, get(serve::<Catalog, Grants>))
-        .route(V1_FILE_PATH, get(serve::<Catalog, Grants>))
-        .route(PROVIDER_FILE_PATH, get(serve::<Catalog, Grants>))
+        .route(
+            FILES_PATH,
+            get(serve::<production::catalog::ConfigCatalog, production::catalog::ConfigGrants>),
+        )
+        .route(
+            V1_FILES_PATH,
+            get(serve::<production::catalog::ConfigCatalog, production::catalog::ConfigGrants>),
+        )
+        .route(
+            PROVIDER_FILES_PATH,
+            get(serve::<production::catalog::ConfigCatalog, production::catalog::ConfigGrants>),
+        )
+        .route(
+            FILE_PATH,
+            get(serve::<production::catalog::ConfigCatalog, production::catalog::ConfigGrants>),
+        )
+        .route(
+            V1_FILE_PATH,
+            get(serve::<production::catalog::ConfigCatalog, production::catalog::ConfigGrants>),
+        )
+        .route(
+            PROVIDER_FILE_PATH,
+            get(serve::<production::catalog::ConfigCatalog, production::catalog::ConfigGrants>),
+        )
         .with_state(state)
 }
 
@@ -79,8 +69,11 @@ fn serve<Catalog, Grants>(
     request: Request,
 ) -> impl Future<Output = Response> + Send
 where
-    Catalog: FileReadCatalog,
-    Grants: FileReadGrants<Catalog>,
+    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
+        + Send
+        + Sync
+        + 'static,
 {
     async move {
         let Some((principal, auth)) = authorize(&request) else {

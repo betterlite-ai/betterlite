@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
+use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
@@ -30,7 +32,10 @@ use tower::ServiceExt as _;
 use super::super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, ReadCall, ReadKey,
 };
-use super::super::routes;
+use super::super::{
+    FILE_PATH, FILES_PATH, PROVIDER_FILE_PATH, PROVIDER_FILES_PATH, V1_FILE_PATH, V1_FILES_PATH,
+    serve,
+};
 use crate::auth::auth_identity::AuthContext;
 use crate::pass_through_logging::vertex_batch_logging::testing::logging_state;
 use crate::pre_call::failure::PreCallError;
@@ -478,7 +483,14 @@ pub(super) async fn call_with(
     let request = builder
         .body(Body::from(payload.to_owned()))
         .expect("the request builds");
-    let response = routes(Arc::clone(state))
+    let response = Router::new()
+        .route(FILES_PATH, get(serve::<Catalog, Grants>))
+        .route(V1_FILES_PATH, get(serve::<Catalog, Grants>))
+        .route(PROVIDER_FILES_PATH, get(serve::<Catalog, Grants>))
+        .route(FILE_PATH, get(serve::<Catalog, Grants>))
+        .route(V1_FILE_PATH, get(serve::<Catalog, Grants>))
+        .route(PROVIDER_FILE_PATH, get(serve::<Catalog, Grants>))
+        .with_state(Arc::clone(state))
         .oneshot(request)
         .await
         .expect("the router answers");
