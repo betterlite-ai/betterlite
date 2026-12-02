@@ -129,7 +129,7 @@ impl AnthropicRuntime {
             environment: environment(config),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
-            credentials: GlobalCredentials::from(config),
+            credentials: credentials(config),
             fetcher: fetcher(config, client)?,
             defaults,
             legacy_defaults: legacy_defaults(config),
@@ -175,10 +175,8 @@ fn beta_config(config: &Config, client: &ProxiedClient) -> BetaConfigLoader {
     )
 }
 
-// The runtime tests read their expected credentials through this name, and the builder itself is GlobalCredentials::from.
-#[cfg(test)]
+// The runtime tests read their expected credentials through this name, and the value is the one builder GlobalCredentials::from.
 const CREDENTIALS: fn(&Config) -> GlobalCredentials = GlobalCredentials::from;
-#[cfg(test)]
 use self::CREDENTIALS as credentials;
 
 // The Messages surface never reads the legacy prompt factory, so its hub never resolves.
