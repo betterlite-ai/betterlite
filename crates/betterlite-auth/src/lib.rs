@@ -131,3 +131,6 @@ pub mod ui_session_identity;
 pub mod user_roles;
 pub mod vector_index_admin;
 pub mod virtual_key_routes;
+
+#[cfg(test)]
+pub(crate) mod test_support;
