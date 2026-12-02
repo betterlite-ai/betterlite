@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_native_call::seams::McpExpansion;
 use betterlite_core::api::messages_reasoning_route::seams::{
     BridgeOutcome, BridgePolicy, BridgeRequest as SeamsBridgeRequest, ModelMetadata,
@@ -28,11 +29,11 @@ impl ModelMetadata for GatewayMetadata<'_> {
         model: Option<&str>,
         custom_llm_provider: Option<&str>,
     ) -> Option<ModelInfo> {
-        let model = model?;
-        if let Some(entry) = self.cost.entries.get(model) {
+        let name = model?;
+        if let Some(entry) = self.cost.entries.get(name) {
             return ModelInfo::parse(entry).ok();
         }
-        let prefixed = format!("{}/{model}", custom_llm_provider?);
+        let prefixed = format!("{}/{name}", custom_llm_provider?);
         ModelInfo::parse(self.cost.entries.get(&prefixed)?).ok()
     }
     fn model_cost(&self) -> &ModelCostMap {
@@ -93,35 +94,19 @@ impl<'metadata> GatewayBridge<'metadata> {
 
 impl BridgePolicy for GatewayBridge<'_> {
     fn bridge(&self, request: &SeamsBridgeRequest<'_>) -> Result<BridgeOutcome, ModelInfoError> {
-        let unknown = || ModelInfoError::Unknown {
-            model: request.model.to_owned(),
-        };
-        let tool_values: Vec<_> = request
-            .tools
-            .unwrap_or_default()
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<_, _>>()
-            .map_err(|_error| unknown())?;
-        let web_search = request
-            .web_search_options
-            .map(serde_json::to_value)
-            .transpose()
-            .map_err(|_error| unknown())?;
-        let reasoning: Option<Object> = serde_json::to_value(request.reasoning_effort)
-            .and_then(serde_json::from_value)
-            .map_err(|_error| unknown())?;
-        let summary = reasoning
+        let facts = BridgeFacts::of(request)?;
+        let summary = facts
+            .reasoning
             .as_ref()
             .and_then(|fields| fields.get("summary"))
             .cloned();
-        let effort = reasoning.map(ReasoningEffort::Object);
+        let effort = facts.reasoning.map(ReasoningEffort::Object);
         let checked = responses_api_bridge_check(
             &BridgeRequest {
                 model: request.model,
                 custom_llm_provider: request.custom_llm_provider,
-                web_search_options: web_search.as_ref(),
-                tools: &tool_values,
+                web_search_options: facts.web_search.as_ref(),
+                tools: &facts.tools,
                 reasoning_effort: effort.as_ref(),
                 reasoning_summary: summary.as_ref(),
                 api_base: request.api_base,
@@ -136,6 +121,39 @@ impl BridgePolicy for GatewayBridge<'_> {
                 .and_then(|value| value.as_str())
                 .map(str::to_owned),
             model: checked.model,
+        })
+    }
+}
+
+struct BridgeFacts {
+    tools: Vec<JsonValue>,
+    web_search: Option<JsonValue>,
+    reasoning: Option<Object>,
+}
+impl BridgeFacts {
+    fn of(request: &SeamsBridgeRequest<'_>) -> Result<Self, ModelInfoError> {
+        let unknown = || ModelInfoError::Unknown {
+            model: request.model.to_owned(),
+        };
+        let tools = request
+            .tools
+            .unwrap_or_default()
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()
+            .map_err(|_error| unknown())?;
+        let web_search = request
+            .web_search_options
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_error| unknown())?;
+        let reasoning: Option<Object> = serde_json::to_value(request.reasoning_effort)
+            .and_then(serde_json::from_value)
+            .map_err(|_error| unknown())?;
+        Ok(Self {
+            tools,
+            web_search,
+            reasoning,
         })
     }
 }

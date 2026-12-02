@@ -22,6 +22,7 @@ use betterlite_core::messages_host_binding::{
 };
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::StreamResponse;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -64,12 +65,12 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
                     .await
                     .map_err(MessagesFailure::into_native)
             }
-            GatewayMessagesConfig::Host(config) => {
+            GatewayMessagesConfig::Host(host_config) => {
                 let host = self
                     .host
                     .as_ref()
                     .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-                host_execute(host, &config, call).await
+                host_execute(host, &host_config, call).await
             }
         }
     }
@@ -80,7 +81,36 @@ async fn host_execute(
     config: &MessagesHostConfig,
     call: NativeMessagesCall<GatewayMessagesConfig>,
 ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-    let (messages, params) = prompt_request(&call)?;
+    let context = FailureContext {
+        model: &call.model,
+        provider: Some(&call.custom_llm_provider),
+        redactor: &host.anthropic.redactor,
+    };
+    let response = send(host, config, &call).await?;
+    let limits = &host.anthropic.client.limits;
+    if call.stream {
+        return answer_stream(config, response, limits, &context).await;
+    }
+    let upstream = response
+        .buffered(limits.body_bytes)
+        .await
+        .map_err(|error| context.transport(&error).into_native())?;
+    if upstream.status >= 400_u16 {
+        return Err(host_status(
+            config,
+            upstream.status,
+            from_utf8(&upstream.body).unwrap_or(""),
+        ));
+    }
+    answered(host, config, &upstream)
+}
+
+async fn send(
+    host: &GatewayHost,
+    config: &MessagesHostConfig,
+    call: &NativeMessagesCall<GatewayMessagesConfig>,
+) -> Result<StreamResponse, NativeMessagesFailure> {
+    let (messages, params) = prompt_request(call)?;
     let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     let sources = MessagesHostSources {
@@ -113,27 +143,18 @@ async fn host_execute(
         provider: Some(&call.custom_llm_provider),
         redactor: &host.anthropic.redactor,
     };
-    let response = host
-        .anthropic
+    host.anthropic
         .client
         .send_following(request)
         .await
-        .map_err(|error| context.transport(&error).into_native())?;
-    let limits = &host.anthropic.client.limits;
-    if call.stream {
-        return answer_stream(config, response, limits, &context).await;
-    }
-    let upstream = response
-        .buffered(limits.body_bytes)
-        .await
-        .map_err(|error| context.transport(&error).into_native())?;
-    if upstream.status >= 400_u16 {
-        return Err(host_status(
-            config,
-            upstream.status,
-            from_utf8(&upstream.body).unwrap_or(""),
-        ));
-    }
+        .map_err(|error| context.transport(&error).into_native())
+}
+
+fn answered(
+    host: &GatewayHost,
+    config: &MessagesHostConfig,
+    upstream: &UpstreamResponse,
+) -> Result<MessagesEntryResult, NativeMessagesFailure> {
     let mut logging = super::host::logging_state(&host.anthropic.redactor)
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     let record = config
@@ -144,13 +165,13 @@ async fn host_execute(
             state: &mut logging,
         })
         .map_err(host_failure)?;
-    let body = serde_json::to_value(&record)
+    let answer = serde_json::to_value(&record)
         .and_then(serde_json::from_value)
         .map_err(|error| {
             MessagesFailure::plain(format!("the messages response is not JSON: {error}"))
                 .into_native()
         })?;
-    Ok(MessagesEntryResult::Response(body))
+    Ok(MessagesEntryResult::Response(answer))
 }
 async fn answer_stream(
     config: &MessagesHostConfig,

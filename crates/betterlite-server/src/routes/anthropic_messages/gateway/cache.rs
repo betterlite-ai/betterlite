@@ -17,6 +17,8 @@ use betterlite_prompts::cache_placement::system::SystemPrompt as CacheSystemProm
 use betterlite_prompts::message_content::Message;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 const BREAKPOINT_FLAG: &str = "supports_prompt_cache_breakpoint";
 const PROMPT_CACHING_FLAG: &str = "supports_prompt_caching";
@@ -62,18 +64,10 @@ impl CacheControlHook for GatewayCache {
             .as_ref()
             .map_err(|error| raised(error.to_string()))?;
         let facts = GatewayCacheFacts { map };
-        let messages: Vec<Message> = serde_json::to_value(request.messages)
-            .and_then(serde_json::from_value)
-            .map_err(|error| raised(error.to_string()))?;
-        let system: Option<CacheSystemPrompt> = serde_json::to_value(request.system)
-            .and_then(serde_json::from_value)
-            .map_err(|error| raised(error.to_string()))?;
-        let tools: Option<Vec<PromptJson>> = serde_json::to_value(request.tools)
-            .and_then(serde_json::from_value)
-            .map_err(|error| raised(error.to_string()))?;
-        let mut params: PromptObject = serde_json::to_value(&*request.kwargs)
-            .and_then(serde_json::from_value)
-            .map_err(|error| raised(error.to_string()))?;
+        let messages: Vec<Message> = as_json(request.messages)?;
+        let system: Option<CacheSystemPrompt> = as_json(request.system)?;
+        let tools: Option<Vec<PromptJson>> = as_json(request.tools)?;
+        let mut params: PromptObject = as_json(&*request.kwargs)?;
         let placed = maybe_inject_cache_control(
             MessagesInjection {
                 messages: &messages,
@@ -93,51 +87,46 @@ impl CacheControlHook for GatewayCache {
             &facts,
         )
         .map_err(|error| raised(error.to_string()))?;
-        let messages = serde_json::to_value(&placed.messages)
-            .and_then(serde_json::from_value)
-            .map_err(|error| raised(error.to_string()))?;
-        let system: Option<Json> = serde_json::to_value(placed.system.as_ref())
-            .and_then(serde_json::from_value)
-            .map_err(|error| raised(error.to_string()))?;
-        let params: IndexMap<String, Json> = serde_json::to_value(&params)
-            .and_then(serde_json::from_value)
-            .map_err(|error| raised(error.to_string()))?;
-        *request.kwargs = params;
-        Ok(CacheControlOutcome { messages, system })
+        let injected_messages = as_json(&placed.messages)?;
+        let injected_system: Option<Json> = as_json(placed.system.as_ref())?;
+        let injected_params: IndexMap<String, Json> = as_json(&params)?;
+        *request.kwargs = injected_params;
+        Ok(CacheControlOutcome {
+            messages: injected_messages,
+            system: injected_system,
+        })
     }
+}
+
+fn as_json<T, U>(value: T) -> Result<U, MessagesExecuteError>
+where
+    T: Serialize,
+    U: DeserializeOwned,
+{
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|error| raised(error.to_string()))
 }
 
 struct GatewayCacheFacts<'map> {
     map: &'map ModelCostMap,
 }
 impl GatewayCacheFacts<'_> {
-    fn field(&self, model: &str, name: &str) -> Option<PromptJson> {
+    fn value<T: DeserializeOwned>(&self, model: &str, name: &str) -> Option<T> {
         let raw = self.map.entries.get(model)?;
         let parsed: PromptJson = serde_json::from_str(raw.get()).ok()?;
-        match parsed {
-            PromptJson::Object(fields) => fields.get(name).cloned(),
-            PromptJson::Null
-            | PromptJson::Bool(_)
-            | PromptJson::Number(_)
-            | PromptJson::Text(_)
-            | PromptJson::List(_) => None,
-        }
-    }
-    fn flag(&self, model: &str, name: &str) -> Option<bool> {
-        match self.field(model, name)? {
-            PromptJson::Bool(flag) => Some(flag),
-            PromptJson::Null
-            | PromptJson::Number(_)
-            | PromptJson::Text(_)
-            | PromptJson::List(_)
-            | PromptJson::Object(_) => None,
-        }
+        let PromptJson::Object(fields) = parsed else {
+            return None;
+        };
+        serde_json::to_value(fields.get(name)?)
+            .ok()
+            .and_then(|value| serde_json::from_value(value).ok())
     }
 }
 
 impl ModelFacts for GatewayCacheFacts<'_> {
     fn cache_breakpoint_flag(&self, model: &str) -> Option<bool> {
-        self.flag(model, BREAKPOINT_FLAG)
+        self.value(model, BREAKPOINT_FLAG)
     }
     fn provider(&self, model: &str) -> Option<String> {
         if let Some((prefix, _rest)) = model.split_once('/')
@@ -145,14 +134,7 @@ impl ModelFacts for GatewayCacheFacts<'_> {
         {
             return Some(prefix.to_owned());
         }
-        match self.field(model, PROVIDER_KEY)? {
-            PromptJson::Text(text) => Some(text),
-            PromptJson::Null
-            | PromptJson::Bool(_)
-            | PromptJson::Number(_)
-            | PromptJson::List(_)
-            | PromptJson::Object(_) => None,
-        }
+        self.value(model, PROVIDER_KEY)
     }
 }
 impl CacheFacts for GatewayCacheFacts<'_> {
@@ -160,7 +142,7 @@ impl CacheFacts for GatewayCacheFacts<'_> {
         let suffix = model.rsplit('/').next().unwrap_or(model);
         [model, suffix]
             .into_iter()
-            .find_map(|key| self.flag(key, PROMPT_CACHING_FLAG))
+            .find_map(|key| self.value(key, PROMPT_CACHING_FLAG))
             .unwrap_or(false)
     }
 }

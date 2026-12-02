@@ -91,13 +91,7 @@ impl GatewayMessagesDispatch {
                 executor: Arc::clone(&executor),
                 host,
                 selector: GatewaySelector::new(),
-                chat: GatewayChatCompletion::new(
-                    config,
-                    executor,
-                    &state.anthropic_runtime,
-                    &state.azure_runtime,
-                    &state.regional_runtime,
-                ),
+                chat: GatewayChatCompletion::new(config, executor, state),
                 polyfill: context::GatewayPolyfill::new(config, &state.executor),
                 cache: cache::GatewayCache::new(config),
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)

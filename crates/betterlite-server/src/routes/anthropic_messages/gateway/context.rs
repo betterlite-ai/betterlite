@@ -74,7 +74,7 @@ impl GatewayPolyfill {
         let outcome = blocking
             .spawn_blocking(move || {
                 let spec: ClearToolUsesEditSpec = parse_spec(&call.edit_spec)?;
-                let counter = TokenizerCounter {
+                let state = TokenizerCounter {
                     counter,
                     runtime: counting,
                 };
@@ -86,7 +86,7 @@ impl GatewayPolyfill {
                         system: call.system.as_ref(),
                         edit_spec: &spec,
                     },
-                    &counter,
+                    &state,
                 )
                 .map_err(GatewayEditorFailure::Clear)
             })

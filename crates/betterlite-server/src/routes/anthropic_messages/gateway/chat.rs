@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use super::GatewaySetupError;
 use crate::routes::chat::streaming::ChatCalls;
-use crate::state::anthropic_runtime::Slot;
-use crate::state::azure_runtime;
-use crate::state::regional_runtime;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_chat_call::records::CompletionArguments;
@@ -14,7 +12,6 @@ use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
 use betterlite_http::error::HttpError;
-use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
@@ -48,6 +45,8 @@ pub(crate) enum GatewayChatError {
     Request(#[from] RequestError),
     #[error("no model_list entry serves {model}")]
     NotFound { model: String },
+    #[error("the chat call returned an answer of the other kind")]
+    Mode,
     #[error(transparent)]
     Failure(#[from] ChatFailure),
     #[error("the provider answer is not a chat completion: {0}")]
@@ -57,28 +56,44 @@ pub(crate) struct GatewayChatCompletion {
     calls: Arc<ChatCalls>,
 }
 
+enum CallMode {
+    Complete,
+    Stream,
+}
+enum Exchange {
+    Complete(Vec<u8>),
+    Stream(BoxStream<'static, Result<Vec<u8>, HttpError>>),
+}
 impl GatewayChatCompletion {
     pub(super) fn new(
         config: &Config,
         executor: Arc<ChatExecutor>,
-        anthropic: &Slot,
-        azure: &azure_runtime::Slot,
-        regional: &regional_runtime::Slot,
+        state: &ServerState,
     ) -> Result<Self, GatewaySetupError> {
-        let calls = ChatCalls::new(config, executor, anthropic, azure, regional)
-            .map_err(GatewaySetupError::Chat)?;
+        let calls = ChatCalls::new(config, executor, state).map_err(GatewaySetupError::Chat)?;
         Ok(Self {
             calls: Arc::new(calls),
         })
     }
-    fn prepare(
+    async fn exchange(
         &self,
         arguments: &CompletionArguments,
-    ) -> Result<(ChatRequest, ChatDeployment, ControlOptions), GatewayChatError> {
+        mode: CallMode,
+    ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
         let request = chat_request(&arguments.fields)?;
         let deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
         let control = self.calls.prepare(&request)?;
-        Ok((request, deployment, control))
+        let input = ChatCallInput {
+            deployment,
+            request: &request,
+        };
+        let exchange = match mode {
+            CallMode::Complete => {
+                Exchange::Complete(self.calls.complete(input, control).await?.body)
+            }
+            CallMode::Stream => Exchange::Stream(self.calls.stream(input, control).await?.body),
+        };
+        Ok((request, exchange))
     }
 }
 #[async_trait]
@@ -89,36 +104,18 @@ impl ChatCompletion for GatewayChatCompletion {
         &self,
         arguments: &CompletionArguments,
     ) -> Result<ResponseRecord, Self::Error> {
-        let (request, deployment, control) = self.prepare(arguments)?;
-        let answer = self
-            .calls
-            .complete(
-                ChatCallInput {
-                    deployment,
-                    request: &request,
-                },
-                control,
-            )
-            .await?;
-        serde_json::from_slice(&answer.body).map_err(GatewayChatError::Decode)
+        let (_, exchange) = self.exchange(arguments, CallMode::Complete).await?;
+        let Exchange::Complete(body) = exchange else {
+            return Err(GatewayChatError::Mode);
+        };
+        serde_json::from_slice(&body).map_err(GatewayChatError::Decode)
     }
     async fn stream(&self, arguments: &CompletionArguments) -> Result<Self::Source, Self::Error> {
-        let (request, deployment, control) = self.prepare(arguments)?;
-        let answer = self
-            .calls
-            .stream(
-                ChatCallInput {
-                    deployment,
-                    request: &request,
-                },
-                control,
-            )
-            .await?;
-        Ok(GatewayChunkSource::new(
-            &arguments.fields,
-            &request,
-            answer.body,
-        ))
+        let (request, exchange) = self.exchange(arguments, CallMode::Stream).await?;
+        let Exchange::Stream(body) = exchange else {
+            return Err(GatewayChatError::Mode);
+        };
+        Ok(GatewayChunkSource::new(&arguments.fields, &request, body))
     }
 }
 
@@ -189,7 +186,7 @@ impl GatewayChunkSource {
             .stream_options
             .as_ref()
             .map(|options| WrapperStreamOptions {
-                include_usage: options.include_usage,
+                include_usage: options.include_usage.unwrap_or(false),
             });
         // the pump reads the OpenAI SDK's error type, so the call's own read failure enters it as its text
         let bytes: ByteStream = Box::pin(body.map(|read| {

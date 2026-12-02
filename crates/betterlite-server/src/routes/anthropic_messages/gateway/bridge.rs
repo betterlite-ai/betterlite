@@ -10,6 +10,7 @@ use betterlite_core::api::messages_chat_call::records::{
     MessagesChatPolicies, ReasoningPolicies,
 };
 use betterlite_core::api::messages_chat_call::seams::OutputTranslation;
+use betterlite_core::api::messages_chat_output::output::MessageResponse;
 use betterlite_core::api::messages_chat_prepare::prepare::PrepareError;
 use betterlite_core::api::messages_chat_stream::view::AnthropicSseStream;
 use betterlite_core::api::messages_chat_transform::settings::AdapterSettings;
@@ -26,10 +27,12 @@ use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_openai::chat::execution::ChatError;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
-use super::chat::{GatewayChatError, GatewayChunkSource};
+use super::chat::{GatewayChatCompletion, GatewayChatError, GatewayChunkSource};
+use super::context::GatewayPolyfill;
 use super::host::{self, GatewayHost};
 use super::policies::{GatewayBridge, GatewayMetadata, GatewayParameters};
 use super::{GatewayParts, render};
@@ -39,90 +42,19 @@ pub(super) async fn chat_entry(
     host: &GatewayHost,
     call: MessagesForwardCall,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
-    let chat = parts
-        .chat
-        .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
-    let polyfill = parts
-        .polyfill
-        .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
-    let redactor = parts
-        .redactor
-        .as_ref()
-        .map_err(|error| render::plain(error.to_string()))?;
-    let context = FailureContext {
-        model: &call.model,
-        provider: Some(&call.custom_llm_provider),
-        redactor: redactor.as_ref(),
-    };
+    let (chat, polyfill) = ports(parts)?;
+    let context = failure_context(parts, &call)?;
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
-    let arguments = MessagesChatArguments {
-        max_tokens: call.max_tokens,
-        messages: &call.messages,
-        model: &call.model,
-        metadata: metadata.as_ref(),
-        stop_sequences: call.stop_sequences.as_deref(),
-        stream: Some(call.stream),
-        system: call.system.as_ref(),
-        temperature: call.temperature,
-        thinking: call.thinking.as_ref(),
-        tool_choice: call.tool_choice.as_ref(),
-        tools: call.tools.as_deref(),
-        top_k: call.top_k,
-        top_p: call.top_p,
-        output_format: None,
-    };
-    let context_management = call.kwargs.get("context_management").cloned();
-    let mut extras = call.kwargs.clone();
-    extras.insert(
-        "custom_llm_provider".to_owned(),
-        Json::Text(call.custom_llm_provider.clone()),
-    );
-    let mut message_call = MessagesChatCall {
-        arguments,
-        extras,
-        context_management: context_management.as_ref(),
-        is_async: true,
-        router: None,
-        principal: None,
-        logging: None,
-        output: OutputTranslation::Adapter,
-    };
+    let mut message_call = message_call(&call, &metadata);
     let parameters = GatewayParameters;
-    let mut settings = AdapterSettings::new(&parameters);
-    settings.auto_summary = parts.settings.behavior.reasoning_auto_summary;
-    let summary = AutoSummary {
-        global: parts.settings.behavior.reasoning_auto_summary,
-        environment: parts
-            .cache
-            .environment
-            .get("LITELLM_REASONING_AUTO_SUMMARY")
-            .map(String::as_str),
-    };
     let model_metadata = GatewayMetadata {
         cost: &host.anthropic.map,
     };
     let bridge = GatewayBridge::new(&model_metadata);
-    let reasoning = ReasoningPolicies {
-        provider: &host.anthropic,
-        metadata: &model_metadata,
-        bridge: &bridge,
-    };
-    let policies = MessagesChatPolicies {
-        settings,
-        summary,
-        reasoning,
-    };
-    let executor = parts.executor.as_ref();
-    let summary_deployment = parts.summary_model.as_deref().and_then(|group| {
-        executor
-            .deployments
-            .iter()
-            .find(|deployment| deployment.model_group == group || deployment.litellm_model == group)
-    });
+    let policies = policies(parts, host, &parameters, &model_metadata, &bridge);
+    let summary_deployment = summary_deployment(parts, parts.executor.as_ref());
     let executor_completion = summary_deployment.map(|deployment| ExecutorCompletion {
-        executor,
+        executor: parts.executor.as_ref(),
         deployment,
     });
     let proxy_router = executor_completion
@@ -146,27 +78,138 @@ pub(super) async fn chat_entry(
     )
     .await
     .map_err(|error| chat_failure(&context, error))?;
-    match outcome {
-        ChatCallOutcome::Response(message) => {
-            let value = serde_json::to_value(&message)
-                .and_then(serde_json::from_value)
-                .map_err(|error| {
-                    render::plain(format!(
-                        "the anthropic messages answer is not JSON: {error}"
-                    ))
-                })?;
-            Ok(MessagesEntryResult::Response(value))
-        }
-        ChatCallOutcome::Stream(output) => match output {
-            StreamOutput::Async(inner) => {
-                Ok(MessagesEntryResult::Stream(Box::new(ChatSseStream {
-                    inner,
-                })))
-            }
-            StreamOutput::Sync(_) => Err(render::plain(
-                "the chat bridge stream is only read asynchronously".to_owned(),
-            )),
+    outcome_entry(outcome)
+}
+
+fn ports(
+    parts: &GatewayParts,
+) -> Result<(&GatewayChatCompletion, &GatewayPolyfill), MessagesCallError> {
+    let chat = parts
+        .chat
+        .as_ref()
+        .map_err(|error| render::plain(error.to_string()))?;
+    let polyfill = parts
+        .polyfill
+        .as_ref()
+        .map_err(|error| render::plain(error.to_string()))?;
+    Ok((chat, polyfill))
+}
+
+fn failure_context<'call>(
+    parts: &'call GatewayParts,
+    call: &'call MessagesForwardCall,
+) -> Result<FailureContext<'call>, MessagesCallError> {
+    let redactor = parts
+        .redactor
+        .as_ref()
+        .map_err(|error| render::plain(error.to_string()))?;
+    Ok(FailureContext {
+        model: &call.model,
+        provider: Some(&call.custom_llm_provider),
+        redactor,
+    })
+}
+
+fn message_call<'call>(
+    call: &'call MessagesForwardCall,
+    metadata: &'call Option<Json>,
+) -> MessagesChatCall<'call> {
+    let arguments = MessagesChatArguments {
+        max_tokens: call.max_tokens,
+        messages: &call.messages,
+        model: &call.model,
+        metadata: metadata.as_ref(),
+        stop_sequences: call.stop_sequences.as_deref(),
+        stream: Some(call.stream),
+        system: call.system.as_ref(),
+        temperature: call.temperature,
+        thinking: call.thinking.as_ref(),
+        tool_choice: call.tool_choice.as_ref(),
+        tools: call.tools.as_deref(),
+        top_k: call.top_k,
+        top_p: call.top_p,
+        output_format: None,
+    };
+    let mut extras = call.kwargs.clone();
+    extras.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text(call.custom_llm_provider.clone()),
+    );
+    MessagesChatCall {
+        arguments,
+        extras,
+        context_management: call.kwargs.get("context_management"),
+        is_async: true,
+        router: None,
+        principal: None,
+        logging: None,
+        output: OutputTranslation::Adapter,
+    }
+}
+
+fn policies<'seams>(
+    parts: &'seams GatewayParts,
+    host: &'seams GatewayHost,
+    parameters: &'seams GatewayParameters,
+    metadata: &'seams GatewayMetadata<'seams>,
+    bridge: &'seams GatewayBridge<'seams>,
+) -> MessagesChatPolicies<'seams> {
+    let mut settings = AdapterSettings::new(parameters);
+    settings.auto_summary = parts.settings.behavior.reasoning_auto_summary;
+    let summary = AutoSummary {
+        global: parts.settings.behavior.reasoning_auto_summary,
+        environment: parts
+            .cache
+            .environment
+            .get("LITELLM_REASONING_AUTO_SUMMARY")
+            .map(String::as_str),
+    };
+    MessagesChatPolicies {
+        settings,
+        summary,
+        reasoning: ReasoningPolicies {
+            provider: &host.anthropic,
+            metadata,
+            bridge,
         },
+    }
+}
+
+fn summary_deployment<'parts>(
+    parts: &'parts GatewayParts,
+    executor: &'parts ChatExecutor,
+) -> Option<&'parts ChatDeployment> {
+    let group = parts.summary_model.as_deref()?;
+    executor
+        .deployments
+        .iter()
+        .find(|deployment| deployment.model_group == group || deployment.litellm_model == group)
+}
+
+fn message_entry(message: &MessageResponse) -> Result<MessagesEntryResult, MessagesCallError> {
+    let value = serde_json::to_value(message)
+        .and_then(serde_json::from_value)
+        .map_err(|error| {
+            render::plain(format!(
+                "the anthropic messages answer is not JSON: {error}"
+            ))
+        })?;
+    Ok(MessagesEntryResult::Response(value))
+}
+
+fn outcome_entry(
+    outcome: ChatCallOutcome<GatewayChunkSource, UuidV4>,
+) -> Result<MessagesEntryResult, MessagesCallError> {
+    match outcome {
+        ChatCallOutcome::Response(message) => message_entry(&message),
+        ChatCallOutcome::Stream(StreamOutput::Async(inner)) => {
+            Ok(MessagesEntryResult::Stream(Box::new(ChatSseStream {
+                inner,
+            })))
+        }
+        ChatCallOutcome::Stream(StreamOutput::Sync(_)) => Err(render::plain(
+            "the chat bridge stream is only read asynchronously".to_owned(),
+        )),
     }
 }
 

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::host::GatewayHost;
 use super::policies::{GatewayBridge, GatewayMetadata};
 use super::port::GatewayNativePort;
 use super::{GatewayMessagesConfig, GatewayParts, bridge, render};
@@ -27,6 +28,7 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
+use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Serialize;
@@ -44,20 +46,11 @@ pub(super) async fn dispatch_with(
         .redactor
         .as_ref()
         .map_err(|error| render::plain(error.to_string()))?;
+    let (context, errors) = tracking(redactor, &model, provider.as_deref());
     let host = parts
         .host
         .as_ref()
         .map_err(|error| render::plain(error.to_string()))?;
-    let context = FailureContext {
-        model: &model,
-        provider: provider.as_deref(),
-        redactor,
-    };
-    let errors = render::StreamErrors {
-        model: model.clone(),
-        provider: provider.clone(),
-        redactor: Arc::clone(redactor),
-    };
     let request = entry_request(data, parts.settings.default_max_tokens)?;
     let seams = MessagesEntrySeams {
         cache: &parts.cache,
@@ -74,7 +67,38 @@ pub(super) async fn dispatch_with(
         MessagesEntryOutcome::Returned(result) => return render::entry(result, errors),
         MessagesEntryOutcome::Dispatch(continuation) => continuation,
     };
-    let input = dispatch_input(&continuation.dispatch, parts)?;
+    let result = native_entry(parts, host, mcp, &context, &continuation.dispatch).await?;
+    let resumed = continuation
+        .resume(MessagesDispatchOutcome::Returned(result))
+        .map_err(|error| render::failure(context.execute(&error)))?;
+    render::entry(resumed, errors)
+}
+
+fn tracking<'tracking>(
+    redactor: &'tracking Arc<Redactor>,
+    model: &'tracking str,
+    provider: Option<&'tracking str>,
+) -> (FailureContext<'tracking>, render::StreamErrors) {
+    let context = FailureContext {
+        model,
+        provider,
+        redactor,
+    };
+    let errors = render::StreamErrors {
+        model: model.to_owned(),
+        provider: provider.map(str::to_owned),
+        redactor: Arc::clone(redactor),
+    };
+    (context, errors)
+}
+async fn native_entry(
+    parts: &GatewayParts,
+    host: &GatewayHost,
+    mcp: &(dyn McpExpansion + Send + Sync),
+    context: &FailureContext<'_>,
+    dispatch: &MessagesDispatchRequest,
+) -> Result<MessagesEntryResult, MessagesCallError> {
+    let input = dispatch_input(dispatch, parts)?;
     let port = GatewayNativePort {
         host: parts.host.clone(),
     };
@@ -101,29 +125,33 @@ pub(super) async fn dispatch_with(
     .dispatch::<GatewayMessagesConfig, GatewayNativePort>(&input, &port)
     .await
     .map_err(|error| render::failure(context.dispatch(&error)))?;
-    let result = match answered.outcome {
+    outcome_entry(parts, host, answered.outcome).await
+}
+
+async fn outcome_entry(
+    parts: &GatewayParts,
+    host: &GatewayHost,
+    outcome: MessagesNativeCallResult,
+) -> Result<MessagesEntryResult, MessagesCallError> {
+    match outcome {
         MessagesNativeCallResult::Mock(message) => {
-            MessagesEntryResult::Response(json_of(&message)?)
+            Ok(MessagesEntryResult::Response(json_of(&message)?))
         }
-        MessagesNativeCallResult::Native(result) => *result,
-        MessagesNativeCallResult::Chat(call) => bridge::chat_entry(parts, host, *call).await?,
+        MessagesNativeCallResult::Native(result) => Ok(*result),
+        MessagesNativeCallResult::Chat(call) => bridge::chat_entry(parts, host, *call).await,
         MessagesNativeCallResult::Responses(_) => {
-            let entry = DispatchError::NotBuilt {
+            let error = DispatchError::NotBuilt {
                 entry: "anthropic_messages_responses",
             };
-            return Err(render::plain(entry.to_string()));
+            Err(render::plain(error.to_string()))
         }
         MessagesNativeCallResult::Mcp(_) => {
-            let entry = DispatchError::NotBuilt {
+            let error = DispatchError::NotBuilt {
                 entry: "anthropic_messages_mcp",
             };
-            return Err(render::plain(entry.to_string()));
+            Err(render::plain(error.to_string()))
         }
-    };
-    let resumed = continuation
-        .resume(MessagesDispatchOutcome::Returned(result))
-        .map_err(|error| render::failure(context.execute(&error)))?;
-    render::entry(resumed, errors)
+    }
 }
 fn dispatch_input(
     dispatch: &MessagesDispatchRequest,
@@ -135,7 +163,19 @@ fn dispatch_input(
     let container = forwarded
         .shift_remove("container")
         .filter(|value| !matches!(value, Json::Null));
-    let request = MessagesNativeRequest {
+    let request = native_request(dispatch, container)?;
+    Ok(MessagesDispatchInput {
+        request: Some(request),
+        settings: parts.settings,
+        forwarded,
+    })
+}
+
+fn native_request(
+    dispatch: &MessagesDispatchRequest,
+    container: Option<Json>,
+) -> Result<MessagesNativeRequest, MessagesCallError> {
+    Ok(MessagesNativeRequest {
         model: dispatch.model.clone(),
         messages: dispatch.messages.clone(),
         max_tokens: Some(dispatch.max_tokens),
@@ -167,11 +207,6 @@ fn dispatch_input(
         presanitized: dispatch.presanitized,
         api_key: dispatch.api_key.clone(),
         client: dispatch.client.clone(),
-    };
-    Ok(MessagesDispatchInput {
-        request: Some(request),
-        settings: parts.settings,
-        forwarded,
     })
 }
 
@@ -208,9 +243,9 @@ fn entry_request(
 fn fields_of(data: JsonMap) -> Result<IndexMap<String, Json>, MessagesCallError> {
     let mut fields = IndexMap::with_capacity(data.len());
     for (name, value) in data {
-        let value: Json = serde_json::from_value(value)
+        let converted: Json = serde_json::from_value(value)
             .map_err(|error| render::plain(format!("the field {name} is not JSON: {error}")))?;
-        fields.insert(name, value);
+        fields.insert(name, converted);
     }
     Ok(fields)
 }
@@ -244,8 +279,8 @@ fn number<T: DeserializeOwned>(
     name: &'static str,
 ) -> Result<Option<T>, MessagesCallError> {
     value
-        .filter(|value| !matches!(value, Json::Null))
-        .map_or(Ok(None), |value| typed(value, name).map(Some))
+        .filter(|candidate| !matches!(candidate, Json::Null))
+        .map_or(Ok(None), |candidate| typed(candidate, name).map(Some))
 }
 
 fn field_error(name: &'static str, what: &'static str) -> MessagesCallError {

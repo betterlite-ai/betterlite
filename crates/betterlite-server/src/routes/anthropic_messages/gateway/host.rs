@@ -6,7 +6,6 @@ use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_config::types::Config;
-use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
@@ -54,7 +53,6 @@ pub(super) fn build(
     let source = serde_json::from_slice(&bytes).map_err(GatewaySetupError::CatalogJson)?;
     let patterns = CandidatePatterns::new().map_err(GatewaySetupError::Patterns)?;
     let environment = environment(config);
-    let credentials = &config.sections.anthropic_credentials;
     let hosts = config.sections.native_messages_hosts_settings.clone();
     let eden = EdenAiEnv {
         api_key: environment
@@ -65,13 +63,7 @@ pub(super) fn build(
     };
     Ok(GatewayHost {
         anthropic: AnthropicMessagesHost {
-            settings: AnthropicSettings {
-                api_key: credentials.api_key.clone(),
-                auth_token: credentials.auth_token.clone(),
-                api_base: credentials.api_base.clone(),
-                use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-                anthropic_version: AnthropicSettings::default().anthropic_version,
-            },
+            settings: anthropic_settings(config),
             client,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                 .map_err(GatewaySetupError::Redactor)?,
@@ -93,6 +85,16 @@ pub(super) fn build(
         hosts,
         eden,
     })
+}
+fn anthropic_settings(config: &Config) -> AnthropicSettings {
+    let credentials = &config.sections.anthropic_credentials;
+    AnthropicSettings {
+        api_key: credentials.api_key.clone(),
+        auth_token: credentials.auth_token.clone(),
+        api_base: credentials.api_base.clone(),
+        use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
+        anthropic_version: AnthropicSettings::default().anthropic_version,
+    }
 }
 pub(super) fn environment(config: &Config) -> BTreeMap<String, String> {
     config
