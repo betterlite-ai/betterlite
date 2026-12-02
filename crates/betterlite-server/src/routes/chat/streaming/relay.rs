@@ -127,7 +127,7 @@ pub(super) fn relay_bytes(
         include_usage: request
             .stream_options
             .as_ref()
-            .is_some_and(|chosen| chosen.include_usage),
+            .is_some_and(|chosen| chosen.include_usage == Some(true)),
     };
     stream::unfold(Pump::new(source), next_frame)
 }
@@ -147,7 +147,7 @@ pub(super) fn answered_result(
             let include_usage = request
                 .stream_options
                 .as_ref()
-                .is_some_and(|chosen| chosen.include_usage);
+                .is_some_and(|chosen| chosen.include_usage == Some(true));
             let model = request.model.clone().unwrap_or_default();
             Ok(streamed_result(answer, model, include_usage))
         }

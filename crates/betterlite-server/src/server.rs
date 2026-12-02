@@ -35,6 +35,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
+use chat_setup::provider_call::Runtimes;
 use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
 use error::ChatCallsError;
 use logging_start::{SuccessInputsError, start_logging};
@@ -188,14 +189,7 @@ pub(crate) fn application(
         .map_err(|source| ServerError::AwsCredentials { source })?;
     let vertex = vertex_embedding_calls(config, &executor, tasks, &shared.aws_credentials)?;
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
-    let azure = &state.azure_runtime;
-    let calls = Arc::new(ChatCalls::new(
-        config,
-        Arc::clone(&executor),
-        &state.anthropic_runtime,
-        azure,
-        &state.regional_runtime,
-    )?);
+    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     let counter = Arc::clone(&calls.counter);
     let read_through = state.model_read_through.read_through.clone();
     let include_call_id = config
@@ -203,8 +197,13 @@ pub(crate) fn application(
         .error_body_call_id
         .include_call_id_in_error_body;
     let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
-    let regional = &state.regional_runtime;
-    let embeddings = embedding_routes(executor, vertex, read_through, &azure.composition, regional);
+    let runtimes = Runtimes {
+        anthropic: None,
+        regional: state.regional_runtime.runtime.as_ref().ok(),
+        self_hosted: state.self_hosted_runtime.runtime.as_ref().ok(),
+        azure: &state.azure_runtime.composition,
+    };
+    let embeddings = embedding_routes(executor, vertex, read_through, runtimes);
     // the completion route recovers an output-limit 400 with the counter the chat route counts prompts with
     let routed = router(state, shutting_down, endpoints, embeddings)
         .layer(Extension(counter))
