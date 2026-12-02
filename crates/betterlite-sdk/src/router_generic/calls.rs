@@ -15,67 +15,63 @@ use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome};
 use crate::router_completion::ORIGINAL_FUNCTION;
 
-impl RouterGeneric {
-    // _ageneric_api_call_with_fallbacks: the keys every hop reads, the optional attempt, then B310's walk.
-    pub async fn generic_call_with_fallbacks(
-        &self,
-        call_type: &str,
-        executor: Arc<dyn GenericCallExecutor>,
-        attempt: Option<Arc<dyn MessagesAttempt>>,
-        mut request: RequestMap,
-    ) -> Result<GenericOutcome, GenericError> {
-        let model = text_argument(&request, MODEL)?;
-        request.insert(String::from(MODEL), Json::Text(model.clone()));
+// _ageneric_api_call_with_fallbacks: the keys every hop reads, the optional attempt, then B310's walk.
+pub(super) async fn generic_call_with_fallbacks(
+    router: &RouterGeneric,
+    call_type: &str,
+    executor: Arc<dyn GenericCallExecutor>,
+    attempt: Option<Arc<dyn MessagesAttempt>>,
+    mut request: RequestMap,
+) -> Result<GenericOutcome, GenericError> {
+    let model = text_argument(&request, MODEL)?;
+    request.insert(String::from(MODEL), Json::Text(model.clone()));
+    request.insert(
+        String::from(ORIGINAL_GENERIC_FUNCTION),
+        Json::Text(call_type.to_owned()),
+    );
+    let (attempt_name, walker) = attempt_for(router, call_type, executor, attempt);
+    request.insert(
+        String::from(ORIGINAL_FUNCTION),
+        Json::Text(attempt_name.to_owned()),
+    );
+    if attempt_name == MESSAGES_ATTEMPT {
+        let controls = router.parts.controls.controls(&request);
         request.insert(
-            String::from(ORIGINAL_GENERIC_FUNCTION),
-            Json::Text(call_type.to_owned()),
+            String::from(MID_STREAM_CONTROLS_KEY),
+            Json::Object(controls),
         );
-        let (attempt_name, walker) = self.attempt_for(call_type, executor, attempt);
-        request.insert(
-            String::from(ORIGINAL_FUNCTION),
-            Json::Text(attempt_name.to_owned()),
-        );
-        if attempt_name == MESSAGES_ATTEMPT {
-            let controls = self.parts.controls.controls(&request);
-            request.insert(
-                String::from(MID_STREAM_CONTROLS_KEY),
-                Json::Object(controls),
-            );
-        }
-        self.parts
-            .fallbacks
-            .update(&model, &mut request, METADATA_KEY)
-            .map_err(|error| GenericError::from(error.class))?;
-        let run = self.parts.completion.fallback_run(request);
-        self.parts.fallbacks.run(Box::new(run), walker).await
     }
+    router
+        .parts
+        .fallbacks
+        .update(&model, &mut request, METADATA_KEY)
+        .map_err(|error| GenericError::from(error.class))?;
+    let run = router.parts.completion.fallback_run(request);
+    router.parts.fallbacks.run(Box::new(run), walker).await
+}
 
-    // attempt_function or the plain helper, as LiteLLM binds original_function for every hop.
-    fn attempt_for(
-        &self,
-        call_type: &str,
-        executor: Arc<dyn GenericCallExecutor>,
-        attempt: Option<Arc<dyn MessagesAttempt>>,
-    ) -> (&'static str, Arc<dyn GenericAttempt>) {
-        match attempt {
-            Some(attempt_function) => {
-                let wrapped: Arc<dyn GenericAttempt> = Arc::new(WrappedAttempt {
-                    parts: self.parts.clone(),
-                    executor,
-                    call_type: call_type.to_owned(),
-                    attempt: attempt_function,
-                });
-                (MESSAGES_ATTEMPT, wrapped)
-            }
-            None => {
-                let plain: Arc<dyn GenericAttempt> = Arc::new(PlainAttempt {
-                    parts: self.parts.clone(),
-                    executor,
-                    call_type: call_type.to_owned(),
-                });
-                (PLAIN_ATTEMPT, plain)
-            }
-        }
+// attempt_function or the plain helper, as LiteLLM binds original_function for every hop.
+fn attempt_for(
+    router: &RouterGeneric,
+    call_type: &str,
+    executor: Arc<dyn GenericCallExecutor>,
+    attempt: Option<Arc<dyn MessagesAttempt>>,
+) -> (&'static str, Arc<dyn GenericAttempt>) {
+    if let Some(attempt_function) = attempt {
+        let wrapped: Arc<dyn GenericAttempt> = Arc::new(WrappedAttempt {
+            parts: router.parts.clone(),
+            executor,
+            call_type: call_type.to_owned(),
+            attempt: attempt_function,
+        });
+        (MESSAGES_ATTEMPT, wrapped)
+    } else {
+        let plain: Arc<dyn GenericAttempt> = Arc::new(PlainAttempt {
+            parts: router.parts.clone(),
+            executor,
+            call_type: call_type.to_owned(),
+        });
+        (PLAIN_ATTEMPT, plain)
     }
 }
 

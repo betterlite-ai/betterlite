@@ -27,10 +27,13 @@ pub(super) trait Argument: Sized {
     fn read(value: Option<Json>) -> Option<Self>;
 }
 
-pub(super) fn take_argument<T: Argument>(
+pub(super) fn take_argument<T>(
     request: &mut RequestMap,
     key: &'static str,
-) -> Result<T, GenericError> {
+) -> Result<T, GenericError>
+where
+    T: Argument,
+{
     let Some(value) = T::read(request.shift_remove(key)) else {
         return Err(argument_error(key, T::EXPECTED));
     };
@@ -172,7 +175,7 @@ impl Argument for Option<Json> {
     fn read(value: Option<Json>) -> Option<Self> {
         match value {
             None | Some(Json::Null) => Some(None),
-            Some(value) => Some(Some(value)),
+            Some(json) => Some(Some(json)),
         }
     }
 }

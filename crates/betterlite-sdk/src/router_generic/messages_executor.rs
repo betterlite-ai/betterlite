@@ -108,7 +108,7 @@ fn stream_error(error: MessagesExecuteError) -> GenericError {
         MessagesExecuteError::Classified(class) => GenericError::from(*class),
         MessagesExecuteError::Raised(raised) => GenericError::from(raised_class(*raised)),
         MessagesExecuteError::Transform(transform) => {
-            GenericError::from(transform_class(transform))
+            GenericError::from(transform_class(&transform))
         }
         other @ (MessagesExecuteError::FakeStream(_)
         | MessagesExecuteError::MissingAttribute { .. }
@@ -121,7 +121,7 @@ fn stream_error(error: MessagesExecuteError) -> GenericError {
 }
 
 // B982 reports a transform failure as BadRequestError for its 400s and InternalServerError for the rest.
-fn transform_class(error: TransformError) -> ErrorClass {
+fn transform_class(error: &TransformError) -> ErrorClass {
     let context = ErrorContext {
         message: error.to_string(),
         model: None,

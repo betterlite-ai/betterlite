@@ -11,24 +11,25 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::types::Selection;
+use crate::router_completion::types::{Deployment, Selection};
 
-impl RouterGeneric {
-    // _generic_api_call_with_fallbacks for call types with no async form: one pass, no retries and no compaction.
-    pub async fn generic_call_blocking(
-        &self,
-        call_type: &str,
-        executor: Arc<dyn GenericCallExecutor>,
-        mut request: RequestMap,
-    ) -> Result<GenericOutcome, GenericError> {
-        let group = text_argument(&request, MODEL)?;
-        let outcome = blocking_call(&self.parts, call_type, &executor, &group, &mut request).await;
-        match outcome {
-            Ok(outcome) => Ok(outcome),
-            Err(error) => {
-                self.parts.completion.record_count(&group, CountKind::Fail);
-                Err(error)
-            }
+// _generic_api_call_with_fallbacks for call types with no async form: one pass, no retries and no compaction.
+pub(super) async fn generic_call_blocking(
+    router: &RouterGeneric,
+    call_type: &str,
+    executor: Arc<dyn GenericCallExecutor>,
+    mut request: RequestMap,
+) -> Result<GenericOutcome, GenericError> {
+    let group = text_argument(&request, MODEL)?;
+    let result = blocking_call(&router.parts, call_type, &executor, &group, &mut request).await;
+    match result {
+        Ok(answer) => Ok(answer),
+        Err(error) => {
+            router
+                .parts
+                .completion
+                .record_count(&group, CountKind::Fail);
+            Err(error)
         }
     }
 }
@@ -60,6 +61,17 @@ async fn blocking_call(
         .select_sync(&selection)
         .await
         .map_err(|error| GenericError::from(error.class))?;
+    blocking_selected(parts, call_type, executor, group, request, deployment).await
+}
+
+async fn blocking_selected(
+    parts: &RouterGenericParts,
+    call_type: &str,
+    executor: &Arc<dyn GenericCallExecutor>,
+    group: &str,
+    request: &mut RequestMap,
+    deployment: Deployment,
+) -> Result<GenericOutcome, GenericError> {
     parts
         .deployments
         .update(&deployment, request, BLOCKING_FUNCTION)
@@ -69,6 +81,21 @@ async fn blocking_call(
     parts.completion.record_count(&model_name, CountKind::Total);
     replace_endpoint(group, &model_name, request)?;
     request.insert(String::from(MODEL), Json::Text(model_name.clone()));
+    blocking_execute(
+        parts, call_type, executor, request, deployment, data, model_name,
+    )
+    .await
+}
+
+async fn blocking_execute(
+    parts: &RouterGenericParts,
+    call_type: &str,
+    executor: &Arc<dyn GenericCallExecutor>,
+    request: &RequestMap,
+    deployment: Deployment,
+    data: RequestMap,
+    model_name: String,
+) -> Result<GenericOutcome, GenericError> {
     parts
         .completion
         .parts

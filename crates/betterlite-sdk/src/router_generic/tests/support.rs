@@ -602,25 +602,25 @@ impl MessagesCall for FakeMessages {
             MessagesAnswer::StreamError(class) => {
                 let items =
                     VecDeque::from([Err(MessagesExecuteError::Classified(Box::new(class)))]);
-                MessagesEntryResult::Stream(Box::new(EntryStream::plain(items)))
+                MessagesEntryResult::Stream(Box::new(EntryStream::from_items(items)))
             }
             MessagesAnswer::StreamRaised(raised) => {
                 let items = VecDeque::from([Err(MessagesExecuteError::Raised(Box::new(raised)))]);
-                MessagesEntryResult::Stream(Box::new(EntryStream::plain(items)))
+                MessagesEntryResult::Stream(Box::new(EntryStream::from_items(items)))
             }
             MessagesAnswer::StreamFailure => {
                 let error = lock(&self.stream_error)
                     .take()
                     .expect("the stream failure is set");
                 let items = VecDeque::from([Err(error)]);
-                MessagesEntryResult::Stream(Box::new(EntryStream::plain(items)))
+                MessagesEntryResult::Stream(Box::new(EntryStream::from_items(items)))
             }
             MessagesAnswer::None => MessagesEntryResult::None,
             MessagesAnswer::Error(class) => return Err(class),
         };
         Ok(MessagesCallAnswer {
             answer: result,
-            source: Arc::clone(&self.source),
+            source: self.source.clone(),
         })
     }
 }
@@ -635,6 +635,14 @@ impl EntryStream {
     fn plain(chunks: Vec<Vec<u8>>) -> Self {
         Self {
             items: chunks.into_iter().map(Ok).collect(),
+            source: None,
+            updates: VecDeque::new(),
+        }
+    }
+
+    fn from_items(items: VecDeque<Result<Vec<u8>, MessagesExecuteError>>) -> Self {
+        Self {
+            items,
             source: None,
             updates: VecDeque::new(),
         }
@@ -684,7 +692,7 @@ impl MessagesEntry for FakeEntry {
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
         lock(&self.calls).push((call.call_type.to_owned(), call.request.clone()));
-        let attempt: Arc<dyn MessagesAttempt> = Arc::clone(&self.attempt);
+        let attempt: Arc<dyn MessagesAttempt> = self.attempt.clone();
         call.router
             .generic_call_with_fallbacks(call.call_type, call.executor, Some(attempt), call.request)
             .await
@@ -795,14 +803,14 @@ pub(super) fn harness() -> Harness {
     let completion = completion(&fakes);
     let parts = RouterGenericParts {
         completion: completion.clone(),
-        fallbacks: Arc::clone(&fakes.fallbacks),
-        deployments: Arc::clone(&fakes.deployments),
-        providers: Arc::clone(&fakes.providers),
-        endpoints: Arc::clone(&fakes.endpoints),
-        controls: Arc::clone(&fakes.controls),
-        refusal: Arc::clone(&fakes.refusal),
-        messages: Arc::clone(&fakes.messages),
-        entry: Arc::clone(&fakes.entry),
+        fallbacks: fakes.fallbacks.clone(),
+        deployments: fakes.deployments.clone(),
+        providers: fakes.providers.clone(),
+        endpoints: fakes.endpoints.clone(),
+        controls: fakes.controls.clone(),
+        refusal: fakes.refusal.clone(),
+        messages: fakes.messages.clone(),
+        entry: fakes.entry.clone(),
     };
     let router = RouterGeneric::new(parts.clone(), executors(&fakes))
         .expect("the executor names are unique");
@@ -895,16 +903,16 @@ fn completion(fakes: &Fakes) -> RouterCompletion {
 
 fn completion_parts(fakes: &Fakes) -> RouterCompletionParts {
     RouterCompletionParts {
-        routing: Arc::clone(&fakes.routing),
-        stamps: Arc::clone(&fakes.stamps),
+        routing: fakes.routing.clone(),
+        stamps: fakes.stamps.clone(),
         fallbacks: Arc::new(Unused),
         helpers: Arc::new(Unused),
         streams: Arc::new(Unused),
         reasoning: Arc::new(Unused),
-        compaction: Arc::clone(&fakes.compaction),
+        compaction: fakes.compaction.clone(),
         scheduler: Arc::new(Unused),
         metrics: Arc::new(Unused),
-        clients: Arc::clone(&fakes.clients),
+        clients: fakes.clients.clone(),
         prompts: Arc::new(Unused),
         silent: SilentExperiments {
             runtime: Handle::current(),
@@ -917,6 +925,6 @@ fn completion_parts(fakes: &Fakes) -> RouterCompletionParts {
 }
 
 fn executors(fakes: &Fakes) -> Vec<(String, Arc<dyn GenericCallExecutor>)> {
-    let executor: Arc<dyn GenericCallExecutor> = Arc::clone(&fakes.executor);
+    let executor: Arc<dyn GenericCallExecutor> = fakes.executor.clone();
     vec![(String::from(VIDEO), executor)]
 }

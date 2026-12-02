@@ -166,8 +166,8 @@ async fn build_arguments(
     args.extend(request.clone());
     args.insert(String::from(MODEL), Json::Text(model_name.clone()));
     args.extend(resolved_session_model(request.get(SESSION), &model_name));
-    if let Some(provider) = provider {
-        args.insert(String::from(CUSTOM_LLM_PROVIDER), Json::Text(provider));
+    if let Some(provider_name) = provider {
+        args.insert(String::from(CUSTOM_LLM_PROVIDER), Json::Text(provider_name));
     }
     let compacted = call
         .parts
@@ -249,8 +249,8 @@ fn fail_selection(parts: &RouterGenericParts, group: &str, error: GenericError) 
     error
 }
 
-fn release_slot(slot: Option<Box<dyn DeploymentSlot>>) {
-    if let Some(slot) = slot {
-        slot.release();
+fn release_slot(deployment_slot: Option<Box<dyn DeploymentSlot>>) {
+    if let Some(slot_to_release) = deployment_slot {
+        slot_to_release.release();
     }
 }

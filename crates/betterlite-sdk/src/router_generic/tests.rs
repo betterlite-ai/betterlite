@@ -68,7 +68,7 @@ fn cause_message(error: GenericError) -> String {
 }
 
 fn executor(h: &Harness) -> Arc<dyn GenericCallExecutor> {
-    Arc::clone(&h.fakes.executor)
+    h.fakes.executor.clone()
 }
 
 fn executor_args(h: &Harness) -> RequestMap {
@@ -164,7 +164,7 @@ async fn dispatch_an_unknown_call_type_is_unknown() {
 #[tokio::test]
 async fn dispatch_a_duplicate_call_type_is_rejected() {
     let h = harness();
-    let duplicate: Arc<dyn GenericCallExecutor> = Arc::clone(&h.fakes.executor);
+    let duplicate: Arc<dyn GenericCallExecutor> = h.fakes.executor.clone();
     let error = RouterGeneric::new(
         h.parts.clone(),
         vec![(String::from(ANTHROPIC_MESSAGES), duplicate)],
@@ -196,7 +196,7 @@ async fn generic_fallbacks_sets_the_chain_keys_and_metadata() {
 #[tokio::test]
 async fn generic_fallbacks_with_an_attempt_stores_the_controls() {
     let h = harness();
-    let attempt: Arc<dyn MessagesAttempt> = Arc::clone(&h.fakes.attempt);
+    let attempt: Arc<dyn MessagesAttempt> = h.fakes.attempt.clone();
     let outcome = h
         .router
         .generic_call_with_fallbacks(VIDEO, executor(&h), Some(attempt), video_request())
@@ -320,7 +320,7 @@ async fn generic_attempt_counts_total_and_success_by_deployment() {
     assert_eq!(used.fail, 0);
     assert_eq!(counts(&h.completion, GROUP).total, 0);
     assert_eq!(lock(&h.fakes.routing.selections).len(), 1);
-    assert_eq!(lock(&h.fakes.routing.checks), vec![String::from(GROUP)]);
+    assert_eq!(*lock(&h.fakes.routing.checks), vec![String::from(GROUP)]);
 }
 
 #[tokio::test]

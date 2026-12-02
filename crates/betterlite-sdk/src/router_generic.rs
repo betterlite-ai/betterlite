@@ -13,6 +13,7 @@ mod tests;
 
 use std::sync::Arc;
 
+use self::ports::MessagesAttempt;
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
@@ -117,5 +118,24 @@ impl RouterGeneric {
             request,
         };
         self.parts.entry.with_streaming_fallbacks(call).await
+    }
+
+    pub async fn generic_call_with_fallbacks(
+        &self,
+        call_type: &str,
+        executor: Arc<dyn GenericCallExecutor>,
+        attempt: Option<Arc<dyn MessagesAttempt>>,
+        request: RequestMap,
+    ) -> Result<GenericOutcome, GenericError> {
+        calls::generic_call_with_fallbacks(self, call_type, executor, attempt, request).await
+    }
+
+    pub async fn generic_call_blocking(
+        &self,
+        call_type: &str,
+        executor: Arc<dyn GenericCallExecutor>,
+        request: RequestMap,
+    ) -> Result<GenericOutcome, GenericError> {
+        blocking::generic_call_blocking(self, call_type, executor, request).await
     }
 }
