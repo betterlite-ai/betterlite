@@ -19,7 +19,7 @@ pub struct IntakeFlag(pub bool);
 // the resolved request-intake settings, read once and handed to every request
 #[derive(Debug, Clone, Default)]
 pub struct IntakeSettings {
-    pub forward_llm_provider_auth_headers: IntakeFlag,
+    pub forward_provider_auth: IntakeFlag,
     pub overwrite_user_with_key_hash: IntakeFlag,
     pub turn_off_message_logging: IntakeFlag,
     pub use_x_forwarded_for: IntakeFlag,
@@ -51,7 +51,7 @@ impl IntakeSettings {
     ) -> Self {
         Self {
             // general_settings is tested for truthiness first and the module attribute is the fallback
-            forward_llm_provider_auth_headers: IntakeFlag(
+            forward_provider_auth: IntakeFlag(
                 section.forwarding.general || section.forwarding.module,
             ),
             overwrite_user_with_key_hash: IntakeFlag(section.logging.overwrite_user_with_key_hash),

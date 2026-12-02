@@ -2,7 +2,8 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
 use crate::api::request_destination::RequestData;
-use crate::api::request_headers::{ForwardedHeaders, HeaderValue};
+use crate::api::request_headers::ForwardedHeaders;
+// ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
 use crate::api::request_metadata_safety::strip::strip_untrusted_request_header_controls;
 
 use super::json_ext::as_object_mut;
@@ -55,7 +56,7 @@ pub(super) const UNTRUSTED_ROOT_CONTROL_FIELDS: [&str; 34] = [
 pub(super) const CLIENT_MOCK_CONTROL_FIELDS: [&str; 2] = ["mock_response", "mock_tool_calls"];
 
 // the metadata members stripped after the string-to-object parse, on both metadata slots
-pub(super) const UNTRUSTED_METADATA_CONTROL_FIELDS: [&str; 29] = [
+pub(super) const METADATA_CONTROL_FIELDS: [&str; 29] = [
     "disable_global_guardrails",
     "disable_global_guardrail",
     "opted_out_global_guardrails",
@@ -112,11 +113,12 @@ pub(super) fn strip_late_metadata_controls(data: &mut RequestData, allow_opt_out
     for field in [METADATA_FIELD, LITELLM_METADATA_FIELD] {
         if let Some(bucket) = data.get_mut(field).and_then(as_object_mut) {
             if let Some(headers) = bucket.get_mut(HEADERS_KEY).and_then(as_object_mut) {
+                // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
                 strip_untrusted_request_header_controls(headers, allow_opt_out);
             }
             bucket.retain(|key, _value| {
                 !key.starts_with(USER_API_KEY_PREFIX)
-                    && !UNTRUSTED_METADATA_CONTROL_FIELDS.contains(&key.as_str())
+                    && !METADATA_CONTROL_FIELDS.contains(&key.as_str())
             });
         }
     }
@@ -131,28 +133,13 @@ pub(super) fn strip_mcp_credential_headers(headers: &mut ForwardedHeaders) {
     });
 }
 
-pub(super) fn request_header<'headers>(
-    headers: &'headers IndexMap<String, String>,
-    name: &str,
-) -> Option<&'headers str> {
+pub(super) fn find_header<'headers, I, V>(headers: I, name: &str) -> Option<&'headers V>
+where
+    I: Iterator<Item = (&'headers String, &'headers V)>,
+{
     headers
-        .iter()
-        .find(|(header, _value)| header.eq_ignore_ascii_case(name))
-        .map(|(_header, value)| value.as_str())
-}
-
-pub(super) fn forwarded_header<'headers>(
-    headers: &'headers ForwardedHeaders,
-    name: &str,
-) -> Option<&'headers HeaderValue> {
-    headers
-        .iter()
         .find(|(header, _value)| header.eq_ignore_ascii_case(name))
         .map(|(_header, value)| value)
-}
-
-pub(super) fn header_present(headers: &IndexMap<String, String>, name: &str) -> bool {
-    request_header(headers, name).is_some()
 }
 
 pub(super) fn credential_fields(data: &RequestData) -> Json {
@@ -163,8 +150,4 @@ pub(super) fn credential_fields(data: &RequestData) -> Json {
             .map(|name| Json::Text((*name).to_owned()))
             .collect(),
     )
-}
-
-pub(super) fn timestamp_json(value: f64) -> Json {
-    serde_json::Number::from_f64(value).map_or(Json::Null, Json::Number)
 }

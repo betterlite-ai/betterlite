@@ -1,7 +1,3 @@
-//! The HTTP edge of request intake: decoded body, request facts and the key record in, one
-//! provider-facing request record out.
-
-#[cfg(test)]
 mod tests;
 
 use std::convert::Infallible;
@@ -105,19 +101,13 @@ impl IntakeFailure {
         }
     }
 
-    fn client_request(error: impl Display) -> Self {
+    fn error<E>(status: StatusCode, error_type: &'static str, error: &E) -> Self
+    where
+        E: Display + ?Sized,
+    {
         Self {
-            status: StatusCode::BAD_REQUEST,
-            error_type: "invalid_request_error",
-            param: None,
-            message: error.to_string(),
-        }
-    }
-
-    fn internal(error: impl Display) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            error_type: "internal_server_error",
+            status,
+            error_type,
             param: None,
             message: error.to_string(),
         }
@@ -157,7 +147,9 @@ fn decode_body(body: &[u8]) -> Result<RequestData, IntakeFailure> {
     if body.is_empty() {
         return Ok(RequestData::new());
     }
-    serde_json::from_slice::<RequestData>(body).map_err(IntakeFailure::client_request)
+    serde_json::from_slice::<RequestData>(body).map_err(|error| {
+        IntakeFailure::error(StatusCode::BAD_REQUEST, "invalid_request_error", &error)
+    })
 }
 
 fn request_facts(caller: &IntakeCaller) -> RequestFacts {
@@ -209,9 +201,20 @@ fn intake_principal(key: Option<&UserAPIKeyAuth>) -> Result<IntakePrincipal, Int
     let Some(key) = key else {
         return Ok(IntakePrincipal::default());
     };
-    let encoded = serde_json::to_vec(key).map_err(IntakeFailure::internal)?;
-    let mut principal =
-        serde_json::from_slice::<IntakePrincipal>(&encoded).map_err(IntakeFailure::internal)?;
+    let encoded = serde_json::to_vec(key).map_err(|error| {
+        IntakeFailure::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            &error,
+        )
+    })?;
+    let mut principal = serde_json::from_slice::<IntakePrincipal>(&encoded).map_err(|error| {
+        IntakeFailure::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            &error,
+        )
+    })?;
     // the authentication path already proved this key through the virtual-key record
     principal.via_virtual_key = true;
     Ok(principal)
@@ -222,8 +225,21 @@ fn carried_budget(key: Option<&UserAPIKeyAuth>) -> Result<IndexMap<String, Json>
         return Ok(IndexMap::new());
     };
     let mut budget = IndexMap::new();
-    for (name, raw) in carried_metadata(key).map_err(IntakeFailure::internal)? {
-        let value = serde_json::from_str::<Json>(raw.get()).map_err(IntakeFailure::internal)?;
+    let carried = carried_metadata(key).map_err(|error| {
+        IntakeFailure::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            &error,
+        )
+    })?;
+    for (name, raw) in carried {
+        let value = serde_json::from_str::<Json>(raw.get()).map_err(|error| {
+            IntakeFailure::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_server_error",
+                &error,
+            )
+        })?;
         budget.insert(name, value);
     }
     Ok(budget)
@@ -233,8 +249,20 @@ fn replay(
     result: &RequestIntakeResult,
     original: &ChatRequest,
 ) -> Result<ChatRequest, IntakeFailure> {
-    let encoded = Bytes::from(serde_json::to_vec(&result.data).map_err(IntakeFailure::internal)?);
-    let mut request = ChatRequest::parse(&encoded).map_err(IntakeFailure::internal)?;
+    let encoded = Bytes::from(serde_json::to_vec(&result.data).map_err(|error| {
+        IntakeFailure::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            &error,
+        )
+    })?);
+    let mut request = ChatRequest::parse(&encoded).map_err(|error| {
+        IntakeFailure::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            &error,
+        )
+    })?;
     // the client's own unmodelled parameters stay; intake-added call controls do not become body fields
     request.passthrough.retain(|name, _| {
         original.passthrough.contains_key(name) || PROVIDER_FACING_KEYS.contains(&name.as_str())

@@ -16,15 +16,17 @@ use crate::api::request_metadata_safety::error::RequestMetadataSafetyError;
 use crate::api::request_metadata_safety::metadata::{
     MetadataField, normalized_metadata_object, promoted_trace_control_fields,
 };
-use crate::api::request_metadata_safety::snapshot::refresh_proxy_server_request_body_snapshot;
+// ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
+use crate::api::request_metadata_safety::strip::strip_client_callback_credentials;
+// ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
+use crate::api::request_metadata_safety::strip::strip_client_message_redaction_opt_out;
 use crate::api::request_metadata_safety::strip::{
-    strip_client_callback_credentials, strip_client_message_redaction_opt_out,
     strip_client_pricing_overrides, strip_router_reserved_metadata,
 };
 use crate::api::request_principal_metadata::Metadata;
 use crate::api::request_principal_metadata::tags::merge_tags;
 
-use super::controls::{request_header, strip_late_metadata_controls, timestamp_json};
+use super::controls::{find_header, strip_late_metadata_controls};
 use super::json_ext::{as_list, as_object, as_object_mut};
 use super::settings::IntakeFlag;
 
@@ -99,12 +101,15 @@ pub(super) fn apply_backend_arguments(data: &mut RequestData, backend: &BackendC
         );
     }
     if let Some(timeout) = backend.timeout {
-        data.insert(TIMEOUT_KEY.to_owned(), timestamp_json(timeout));
+        data.insert(
+            TIMEOUT_KEY.to_owned(),
+            serde_json::Number::from_f64(timeout).map_or(Json::Null, Json::Number),
+        );
     }
     if let Some(stream_timeout) = backend.stream_timeout {
         data.insert(
             STREAM_TIMEOUT_KEY.to_owned(),
-            timestamp_json(stream_timeout),
+            serde_json::Number::from_f64(stream_timeout).map_or(Json::Null, Json::Number),
         );
     }
     if backend.client_side_timeout {
@@ -117,16 +122,11 @@ pub(super) fn apply_backend_arguments(data: &mut RequestData, backend: &BackendC
         );
     }
     if let Some(keepalive) = backend.keepalive_seconds {
-        data.insert(KEEPALIVE_SECONDS_KEY.to_owned(), timestamp_json(keepalive));
+        data.insert(
+            KEEPALIVE_SECONDS_KEY.to_owned(),
+            serde_json::Number::from_f64(keepalive).map_or(Json::Null, Json::Number),
+        );
     }
-}
-
-pub(super) fn write_safe_headers(
-    data: &mut RequestData,
-    slot: MetadataField,
-    safe: &IndexMap<String, String>,
-) {
-    write_slot(data, slot, HEADERS_KEY, headers_object(safe));
 }
 
 pub(super) fn headers_object(headers: &IndexMap<String, String>) -> Json {
@@ -139,7 +139,7 @@ pub(super) fn headers_object(headers: &IndexMap<String, String>) -> Json {
 }
 
 // data[_metadata_variable_name]["used_client_oauth_token"] = add_provider_specific_headers_to_request(...)
-pub(super) fn apply_provider_specific_headers(
+pub(super) fn add_provider_headers(
     data: &mut RequestData,
     slot: MetadataField,
     headers: &ForwardedHeaders,
@@ -182,7 +182,7 @@ pub(super) fn apply_cache_control(
     data: &mut RequestData,
     headers: &IndexMap<String, String>,
 ) -> Result<(), RequestHeadersError> {
-    let Some(cache_control) = request_header(headers, CACHE_CONTROL) else {
+    let Some(cache_control) = find_header(headers.iter(), CACHE_CONTROL) else {
         return Ok(());
     };
     if cache_control.is_empty() {
@@ -209,18 +209,16 @@ pub(super) fn late_strips(
         strip_client_pricing_overrides(data);
     }
     strip_router_reserved_metadata(data);
+    // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
     strip_client_callback_credentials(data);
     if !allow_opt_out.0 && turn_off_message_logging.0 {
+        // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
         strip_client_message_redaction_opt_out(data);
     }
 }
 
-pub(super) fn refresh_body_snapshot(data: &mut RequestData) {
-    refresh_proxy_server_request_body_snapshot(data, None, false);
-}
-
 // requester_metadata, the litellm_metadata merge, and the chat slot's removal of litellm_metadata
-pub(super) fn snapshot_requester_metadata_and_merge(data: &mut RequestData, slot: MetadataField) {
+pub(super) fn merge_request_metadata(data: &mut RequestData, slot: MetadataField) {
     snapshot_requester_metadata(data, slot);
     merge_secondary_metadata(data, slot);
 }
@@ -269,7 +267,7 @@ fn merge_secondary_metadata(data: &mut RequestData, slot: MetadataField) {
         bucket.insert(TAGS_KEY.to_owned(), Json::List(merged));
         data.shift_remove(LITELLM_METADATA_FIELD);
     }
-    put_bucket(data, slot, bucket);
+    data.insert(slot.as_str().to_owned(), Json::Object(bucket));
 }
 
 pub(super) fn take_bucket(data: &mut RequestData, slot: MetadataField) -> Metadata {
@@ -277,17 +275,6 @@ pub(super) fn take_bucket(data: &mut RequestData, slot: MetadataField) -> Metada
         Some(bucket) => mem::take(bucket),
         None => IndexMap::new(),
     }
-}
-
-pub(super) fn put_bucket(data: &mut RequestData, slot: MetadataField, bucket: Metadata) {
-    data.insert(slot.as_str().to_owned(), Json::Object(bucket));
-}
-
-pub(super) fn bucket<'data>(
-    data: &'data RequestData,
-    slot: MetadataField,
-) -> Option<&'data Metadata> {
-    data.get(slot.as_str()).and_then(as_object)
 }
 
 pub(super) fn write_slot(data: &mut RequestData, slot: MetadataField, key: &str, value: Json) {

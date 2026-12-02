@@ -30,13 +30,13 @@ pub(super) fn write_budget_fields(
         data,
         slot,
         TEAM_MAX_BUDGET_KEY,
-        optional_decimal_json(logged.team_max_budget),
+        logged.team_max_budget.map_or(Json::Null, decimal_json),
     );
     write_slot(
         data,
         slot,
         TEAM_SPEND_KEY,
-        optional_decimal_json(logged.team_spend),
+        logged.team_spend.map_or(Json::Null, decimal_json),
     );
     write_slot(
         data,
@@ -58,7 +58,7 @@ pub(super) fn write_budget_fields(
         data,
         slot,
         KEY_MAX_BUDGET_KEY,
-        optional_decimal_json(logged.key_max_budget),
+        logged.key_max_budget.map_or(Json::Null, decimal_json),
     );
     write_slot(
         data,
@@ -79,13 +79,13 @@ pub(super) fn write_budget_fields(
         data,
         slot,
         USER_SPEND_KEY,
-        optional_decimal_json(logged.user_spend),
+        logged.user_spend.map_or(Json::Null, decimal_json),
     );
     write_slot(
         data,
         slot,
         USER_MAX_BUDGET_KEY,
-        optional_decimal_json(logged.user_max_budget),
+        logged.user_max_budget.map_or(Json::Null, decimal_json),
     );
     write_slot(
         data,
@@ -101,9 +101,6 @@ pub(super) fn write_budget_fields(
 // UserAPIKeyAuth declares spend and budgets as floats, and a float prints a whole amount as 10.0
 fn decimal_json(value: Decimal) -> Json {
     let text = value.to_string();
-    serde_json::from_str::<Json>(&text).unwrap_or(Json::Text(text))
-}
-
-fn optional_decimal_json(value: Option<Decimal>) -> Json {
-    value.map_or(Json::Null, decimal_json)
+    let parsed = serde_json::from_str::<Json>(&text);
+    parsed.unwrap_or(Json::Text(text))
 }

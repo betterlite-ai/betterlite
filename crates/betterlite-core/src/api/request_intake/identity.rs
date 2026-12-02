@@ -4,7 +4,7 @@ use crate::api::request_destination::RequestData;
 use crate::api::request_metadata_safety::metadata::MetadataField;
 use crate::api::request_principal_metadata::tags::{merge_tags, request_tags};
 
-use super::controls::request_header;
+use super::controls::find_header;
 use super::input::RequestFacts;
 use super::metadata_flow::write_slot;
 use super::settings::IntakeSettings;
@@ -29,12 +29,12 @@ pub(super) fn apply_identity(
     request: &RequestFacts,
     settings: &IntakeSettings,
 ) {
-    let requester_ip = match request_header(&request.headers, FORWARDED_FOR_HEADER) {
+    let requester_ip = match find_header(request.headers.iter(), FORWARDED_FOR_HEADER) {
         Some(forwarded) if settings.use_x_forwarded_for.0 => forwarded.to_owned(),
         _ => request.client_host.clone().unwrap_or_default(),
     };
     write_slot(data, slot, REQUESTER_IP_KEY, Json::Text(requester_ip));
-    let user_agent = request_header(&request.headers, USER_AGENT_HEADER)
+    let user_agent = find_header(request.headers.iter(), USER_AGENT_HEADER)
         .unwrap_or_default()
         .to_owned();
     write_slot(data, slot, USER_AGENT_KEY, Json::Text(user_agent.clone()));

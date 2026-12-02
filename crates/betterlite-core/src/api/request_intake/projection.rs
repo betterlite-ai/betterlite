@@ -14,10 +14,9 @@ use crate::api::request_principal_metadata::principal::{
 };
 use crate::api::request_principal_metadata::tags::merge_tags;
 
-use super::controls::timestamp_json;
 use super::input::{IntakePrincipal, RequestFacts};
 use super::json_ext::{as_list, as_object, as_text};
-use super::metadata_flow::{bucket, headers_object, put_bucket, take_bucket, write_slot};
+use super::metadata_flow::{headers_object, take_bucket, write_slot};
 use super::settings::IntakeSettings;
 
 use budget::write_budget_fields;
@@ -28,7 +27,7 @@ const LITELLM_API_VERSION_KEY: &str = "litellm_api_version";
 const GLOBAL_MAX_PARALLEL_KEY: &str = "global_max_parallel_requests";
 const TAGS_KEY: &str = "tags";
 const DISABLE_GLOBAL_GUARDRAILS_KEY: &str = "disable_global_guardrails";
-const OPTED_OUT_GLOBAL_GUARDRAILS_KEY: &str = "opted_out_global_guardrails";
+const OPTOUT_GLOBAL_GUARDRAILS_KEY: &str = "opted_out_global_guardrails";
 const SPEND_LOGS_KEY: &str = "spend_logs_metadata";
 const INHERITED_TAGS_KEY: &str = "inherited_tags";
 const OTEL_SERVICE_NAME_KEYS: [&str; 2] = ["otel_service_name_override", "otel_service_name"];
@@ -152,7 +151,9 @@ fn project_transport(
         data,
         slot,
         RECEIVED_AT_KEY,
-        request.received_at.map_or(Json::Null, timestamp_json),
+        request.received_at.map_or(Json::Null, |stamp| {
+            serde_json::Number::from_f64(stamp).map_or(Json::Null, Json::Number)
+        }),
     );
     write_slot(data, slot, TIMING_WINDOWS_KEY, Json::List(Vec::new()));
     write_slot(
@@ -176,13 +177,8 @@ fn apply_team_controls(data: &mut RequestData, slot: MetadataField, team: &Optio
             Json::Bool(*disabled),
         );
     }
-    if let Some(opted_out @ Json::List(_)) = team.get(OPTED_OUT_GLOBAL_GUARDRAILS_KEY) {
-        write_slot(
-            data,
-            slot,
-            OPTED_OUT_GLOBAL_GUARDRAILS_KEY,
-            opted_out.clone(),
-        );
+    if let Some(opted_out @ Json::List(_)) = team.get(OPTOUT_GLOBAL_GUARDRAILS_KEY) {
+        write_slot(data, slot, OPTOUT_GLOBAL_GUARDRAILS_KEY, opted_out.clone());
     }
     if let Some(spend_logs) = team.get(SPEND_LOGS_KEY).and_then(as_object) {
         merge_spend_logs(data, slot, spend_logs);
@@ -193,7 +189,7 @@ fn merge_control_tags(data: &mut RequestData, slot: MetadataField, tags_to_add: 
     let Some(tags) = tags_to_add.and_then(as_list) else {
         return;
     };
-    if let Some(current) = bucket(data, slot) {
+    if let Some(current) = data.get(slot.as_str()).and_then(as_object) {
         let merged = merge_tags(current.get(TAGS_KEY), tags);
         write_slot(data, slot, TAGS_KEY, Json::List(merged));
     }
@@ -201,7 +197,9 @@ fn merge_control_tags(data: &mut RequestData, slot: MetadataField, tags_to_add: 
 
 // the request's own spend-log keys win; team-only keys are filled in
 fn merge_spend_logs(data: &mut RequestData, slot: MetadataField, team: &Metadata) {
-    match bucket(data, slot)
+    match data
+        .get(slot.as_str())
+        .and_then(as_object)
         .and_then(|current| current.get(SPEND_LOGS_KEY))
         .and_then(as_object)
     {
@@ -289,5 +287,5 @@ fn write_principal_bucket(
             .clone()
             .map_or(Json::Null, Json::Text),
     );
-    put_bucket(data, slot, budget);
+    data.insert(slot.as_str().to_owned(), Json::Object(budget));
 }

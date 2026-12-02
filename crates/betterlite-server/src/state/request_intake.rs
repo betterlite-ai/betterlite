@@ -102,6 +102,9 @@ impl Slot {
     }
 
     pub fn set_clock(&self, clock: Arc<dyn IntakeClock>) {
-        *self.clock.write().unwrap_or_else(PoisonError::into_inner) = clock;
+        match self.clock.write() {
+            Ok(mut guard) => *guard = clock,
+            Err(poisoned) => *poisoned.into_inner() = clock,
+        }
     }
 }

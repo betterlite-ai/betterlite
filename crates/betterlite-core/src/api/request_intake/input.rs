@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fmt;
 
 use betterlite_models::decisions::Json;
@@ -51,24 +50,7 @@ pub struct IntakePrincipal {
     pub via_virtual_key: bool,
 }
 
-impl IntakePrincipal {
-    #[must_use]
-    pub fn aliases(&self) -> IndexMap<String, String> {
-        text_map(self.aliases.as_ref())
-    }
-
-    #[must_use]
-    pub fn team_model_aliases(&self) -> IndexMap<String, String> {
-        text_map(self.team_model_aliases.as_ref())
-    }
-
-    #[must_use]
-    pub fn team_model_aliases_tree(&self) -> BTreeMap<String, String> {
-        self.team_model_aliases().into_iter().collect()
-    }
-}
-
-fn text_map(value: Option<&Json>) -> IndexMap<String, String> {
+pub(super) fn text_map(value: Option<&Json>) -> IndexMap<String, String> {
     let mut map = IndexMap::new();
     for (key, entry) in value.and_then(as_object).into_iter().flatten() {
         if let Some(text) = as_text(entry) {
@@ -86,11 +68,6 @@ pub struct SecretFields {
 
 impl SecretFields {
     #[must_use]
-    pub const fn new(raw_headers: IndexMap<String, String>) -> Self {
-        Self { raw_headers }
-    }
-
-    #[must_use]
     pub fn to_json(&self) -> Json {
         Json::Object(IndexMap::from([(
             String::from("raw_headers"),
@@ -101,12 +78,6 @@ impl SecretFields {
                     .collect(),
             ),
         )]))
-    }
-}
-
-impl fmt::Display for SecretFields {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("RedactedDict(REDACTED)")
     }
 }
 

@@ -2,9 +2,6 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::auth_model_patterns::pattern::UnresolvedProviderInference;
-use betterlite_auth::auxiliary_routes::MCP_ROUTES;
-use betterlite_auth::route_match::classifier::is_llm_api_route;
-use betterlite_auth::route_match::templates::{RouteValue, check_route_access};
 use betterlite_config::sections::request_headers::Settings as HeadersSettings;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -16,18 +13,19 @@ use crate::api::request_headers::error::RequestHeadersError;
 use crate::api::request_headers::{ForwardedHeaders, HeaderAuth, RequestHeaders, SpanContext};
 use crate::api::request_metadata_safety::MetadataPrincipal;
 use crate::api::request_metadata_safety::admin::{
-    ALLOW_CLIENT_MOCK_RESPONSE_KEY, ALLOW_PRICING_OVERRIDE_KEY, ALLOW_REDACTION_OPT_OUT_KEY,
+    ALLOW_CLIENT_MOCK_RESPONSE_KEY,
+    ALLOW_PRICING_OVERRIDE_KEY,
+    ALLOW_REDACTION_OPT_OUT_KEY,
+    // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
     key_or_team_metadata_flag_is_true,
 };
 use crate::api::request_metadata_safety::identity::stampable_key_hash;
+// ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
 use crate::api::request_metadata_safety::strip::strip_untrusted_request_header_controls;
 use crate::api::request_principal_metadata::PrincipalFacts;
 
-use super::controls::{
-    credential_fields, forwarded_header, header_present, strip_mcp_credential_headers,
-    timestamp_json,
-};
-use super::input::{IntakePrincipal, RequestFacts, SecretFields};
+use super::controls::{credential_fields, find_header, strip_mcp_credential_headers};
+use super::input::{IntakePrincipal, RequestFacts, text_map};
 use super::json_ext::as_text;
 use super::metadata_flow::headers_object;
 use super::settings::{IntakeFlag, IntakeSettings};
@@ -55,19 +53,21 @@ pub(super) fn prepare_headers(
     settings: &IntakeSettings,
     allow_opt_out: bool,
 ) -> HeaderStage {
-    let authenticated_with_header = if header_present(&request.headers, X_LITELLM_API_KEY) {
-        X_LITELLM_API_KEY
-    } else if header_present(&request.headers, AUTHORIZATION) {
-        AUTHORIZATION
-    } else {
-        X_API_KEY
-    };
+    let authenticated_with_header =
+        if find_header(request.headers.iter(), X_LITELLM_API_KEY).is_some() {
+            X_LITELLM_API_KEY
+        } else if find_header(request.headers.iter(), AUTHORIZATION).is_some() {
+            AUTHORIZATION
+        } else {
+            X_API_KEY
+        };
     let auth = HeaderAuth {
         litellm_key_header_name: settings.litellm_key_header_name.clone(),
-        forward_provider_auth: settings.forward_llm_provider_auth_headers.0,
+        forward_provider_auth: settings.forward_provider_auth.0,
         authenticated_with_header: Some(authenticated_with_header.to_owned()),
     };
     let mut forwarded = clean_headers(&request.headers, &auth);
+    // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
     strip_untrusted_request_header_controls(&mut forwarded, allow_opt_out);
     strip_mcp_credential_headers(&mut forwarded);
     let safe = forwarded
@@ -77,13 +77,8 @@ pub(super) fn prepare_headers(
     HeaderStage { forwarded, safe }
 }
 
-// the caller's root headers whose secret values the provider call may read
-pub(super) fn secret_fields(request: &RequestFacts) -> SecretFields {
-    SecretFields::new(request.headers.clone())
-}
-
 pub(super) fn forward_provider_key(data: &mut RequestData, forwarded: &ForwardedHeaders) {
-    if let Some(value) = forwarded_header(forwarded, X_API_KEY) {
+    if let Some(value) = find_header(forwarded.iter(), X_API_KEY) {
         data.insert(
             API_KEY_FIELD.to_owned(),
             Json::Text(value.expose().to_owned()),
@@ -103,7 +98,10 @@ pub(super) fn proxy_server_request(
         (HEADERS_KEY.to_owned(), headers_object(safe)),
         (BODY_KEY.to_owned(), Json::Null),
         (CREDENTIAL_FIELDS_KEY.to_owned(), credential_fields(data)),
-        (ARRIVAL_TIME_KEY.to_owned(), timestamp_json(arrival_time)),
+        (
+            ARRIVAL_TIME_KEY.to_owned(),
+            serde_json::Number::from_f64(arrival_time).map_or(Json::Null, Json::Number),
+        ),
     ]))
 }
 
@@ -129,12 +127,11 @@ pub(super) fn apply_model_group_headers(
         limits: intake.limits,
         otel_enabled: intake.otel_enabled.0,
     };
-    let Some(group_headers) = service.model_group_headers(
-        data,
-        forwarded,
-        &principal.facts,
-        &principal.team_model_aliases_tree(),
-    )?
+    let team_aliases: BTreeMap<String, String> = text_map(principal.team_model_aliases.as_ref())
+        .into_iter()
+        .collect();
+    let Some(group_headers) =
+        service.model_group_headers(data, forwarded, &principal.facts, &team_aliases)?
     else {
         return Ok(());
     };
@@ -184,10 +181,6 @@ pub(super) fn effective_query(request: &RequestFacts) -> &[(String, String)] {
     }
 }
 
-pub(super) fn is_inference_route(route: &str) -> bool {
-    is_llm_api_route(&RouteValue::Text(route)) && !check_route_access(route, MCP_ROUTES)
-}
-
 pub(super) fn span_context_from_json(value: &Json) -> Option<SpanContext> {
     let (trace_id, is_valid) = match value {
         Json::Text(text) => (text.as_str(), true),
@@ -226,14 +219,17 @@ impl PolicyFlags {
             team_metadata: facts.team_metadata.clone(),
         };
         Self {
+            // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
             allow_mock: IntakeFlag(key_or_team_metadata_flag_is_true(
                 &principal,
                 ALLOW_CLIENT_MOCK_RESPONSE_KEY,
             )),
+            // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
             allow_opt_out: IntakeFlag(key_or_team_metadata_flag_is_true(
                 &principal,
                 ALLOW_REDACTION_OPT_OUT_KEY,
             )),
+            // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
             allow_pricing: IntakeFlag(key_or_team_metadata_flag_is_true(
                 &principal,
                 ALLOW_PRICING_OVERRIDE_KEY,

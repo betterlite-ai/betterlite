@@ -19,7 +19,7 @@ use crate::api::request_principal_metadata::Metadata;
 use crate::api::request_setup_options::SetupDiagnostic;
 
 use super::error::RequestIntakeError;
-use super::input::IntakePrincipal;
+use super::input::{IntakePrincipal, text_map};
 use super::settings::{IntakeClock, IntakeEvent, IntakeSetup};
 
 const SUCCESS_CALLBACK_KEY: &str = "success_callback";
@@ -114,11 +114,25 @@ fn apply_callback_settings(
     };
     data.insert(
         SUCCESS_CALLBACK_KEY.to_owned(),
-        callback_names(&callbacks.success_callback),
+        Json::List(
+            callbacks
+                .success_callback
+                .iter()
+                .cloned()
+                .map(Json::Text)
+                .collect(),
+        ),
     );
     data.insert(
         FAILURE_CALLBACK_KEY.to_owned(),
-        callback_names(&callbacks.failure_callback),
+        Json::List(
+            callbacks
+                .failure_callback
+                .iter()
+                .cloned()
+                .map(Json::Text)
+                .collect(),
+        ),
     );
     if callbacks.callback_vars.is_empty() {
         return Ok(());
@@ -189,8 +203,8 @@ fn apply_model_overrides(
         data: data.clone(),
         principal: OverridesPrincipal {
             team_id: facts.team_id.clone(),
-            team_model_aliases: principal.team_model_aliases(),
-            aliases: principal.aliases(),
+            team_model_aliases: text_map(principal.team_model_aliases.as_ref()),
+            aliases: text_map(principal.aliases.as_ref()),
             metadata: Some(facts.metadata.clone()),
             team_metadata: facts.team_metadata.clone(),
             project_metadata: facts.project_metadata.clone(),
@@ -214,10 +228,6 @@ fn guardrail_metadata(metadata: Option<&Metadata>) -> GuardrailMetadata {
         resolved.policies = text_list(policies);
     }
     resolved
-}
-
-fn callback_names(names: &[String]) -> Json {
-    Json::List(names.iter().cloned().map(Json::Text).collect())
 }
 
 fn text_list(items: &[Json]) -> Vec<String> {

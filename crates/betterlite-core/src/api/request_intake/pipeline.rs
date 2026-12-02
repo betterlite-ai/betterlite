@@ -1,3 +1,6 @@
+use betterlite_auth::auxiliary_routes::MCP_ROUTES;
+use betterlite_auth::route_match::classifier::is_llm_api_route;
+use betterlite_auth::route_match::templates::{RouteValue, check_route_access};
 use betterlite_config::sections::request_headers::Settings as HeadersSettings;
 use betterlite_models::decisions::Json;
 use betterlite_policy::attachment::AttachmentRegistry;
@@ -11,10 +14,13 @@ use crate::api::request_headers::header_metadata::add_header_metadata;
 use crate::api::request_headers::provider_headers::ProviderHeaders;
 use crate::api::request_headers::trace_context::add_otel_trace_id;
 use crate::api::request_headers::user_mapping::{internal_user_from_mapping, user_from_headers};
-use crate::api::request_metadata_safety::metadata::{
-    MetadataField, metadata_variable_name_for_route,
-};
+use crate::api::request_metadata_safety::metadata::MetadataField;
+// ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
+use crate::api::request_metadata_safety::metadata::metadata_variable_name_for_route;
+// ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
 use crate::api::request_metadata_safety::session::apply_missing_session_id_policy;
+// ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
+use crate::api::request_metadata_safety::snapshot::refresh_proxy_server_request_body_snapshot;
 use crate::api::request_model_overrides::RequestModelOverridesService;
 use crate::api::request_setup_options::SetupDiagnostic;
 use crate::api::request_setup_options::session::missing_session_stage;
@@ -27,16 +33,15 @@ use super::input::{
     IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult, SecretFields,
 };
 use super::metadata_flow::{
-    apply_api_version, apply_backend_arguments, apply_cache_control,
-    apply_provider_specific_headers, initialize_slot, late_strips, pop_and_normalize,
-    refresh_body_snapshot, snapshot_requester_metadata_and_merge, write_safe_headers,
+    add_provider_headers, apply_api_version, apply_backend_arguments, apply_cache_control,
+    headers_object, initialize_slot, late_strips, merge_request_metadata, pop_and_normalize,
+    write_slot,
 };
 use super::projection::{Projection, project_principal};
 use super::settings::{IntakeClock, IntakeObserver, IntakeSettings, IntakeSetup};
 use super::stages::{
     HeaderStage, PolicyFlags, apply_model_group_headers, apply_user_projection, effective_query,
-    forward_provider_key, is_inference_route, prepare_headers, proxy_server_request, secret_fields,
-    span_context_from_json,
+    forward_provider_key, prepare_headers, proxy_server_request, span_context_from_json,
 };
 
 const PROXY_SERVER_REQUEST_KEY: &str = "proxy_server_request";
@@ -60,6 +65,7 @@ impl RequestIntake<'_> {
     ) -> Result<RequestIntakeResult, RequestIntakeError> {
         let flags = PolicyFlags::new(&input.principal.facts);
         let headers = prepare_headers(&input.request, self.settings, flags.allow_opt_out.0);
+        // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
         let slot = metadata_variable_name_for_route(&input.request.route);
         let mut run = IntakeRun::new(self, input, flags, headers, slot);
         let outcome = run.execute()?;
@@ -157,7 +163,7 @@ impl<'service> IntakeRun<'service> {
         strip_root_controls(&mut self.data, self.flags.allow_mock.0);
         pop_and_normalize(&mut self.data, self.settings.limits)?;
         strip_user_api_key_prefix(&mut self.data);
-        if self.settings.forward_llm_provider_auth_headers.0 {
+        if self.settings.forward_provider_auth.0 {
             forward_provider_key(&mut self.data, &self.headers.forwarded);
         }
         let arrival_time = self
@@ -186,8 +192,10 @@ impl<'service> IntakeRun<'service> {
         );
         let parent_span = span_context(&self.principal, &self.request);
         add_otel_trace_id(&mut self.data, self.slot, parent_span);
-        let inference = is_inference_route(&self.request.route);
+        let inference = is_llm_api_route(&RouteValue::Text(self.request.route.as_str()))
+            && !check_route_access(&self.request.route, MCP_ROUTES);
         let policy = self.setup.settings.missing_session_id.as_ref();
+        // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
         apply_missing_session_id_policy(&mut self.data, self.slot, policy, inference);
         if let Some(diagnostic) = missing_session_stage(
             &mut self.data,
@@ -198,7 +206,12 @@ impl<'service> IntakeRun<'service> {
         )? {
             self.diagnostics.push(diagnostic);
         }
-        write_safe_headers(&mut self.data, self.slot, &self.headers.safe);
+        write_slot(
+            &mut self.data,
+            self.slot,
+            "headers",
+            headers_object(&self.headers.safe),
+        );
         Ok(())
     }
 
@@ -227,12 +240,13 @@ impl<'service> IntakeRun<'service> {
         );
         self.user = user;
         self.internal_user_id = internal_user_id;
-        self.secret_fields = secret_fields(&self.request);
+        self.secret_fields = SecretFields {
+            raw_headers: self.request.headers.clone(),
+        };
         self.data
             .insert(SECRET_FIELDS_KEY.to_owned(), self.secret_fields.to_json());
         apply_api_version(&mut self.data, effective_query(&self.request));
-        self.provider =
-            apply_provider_specific_headers(&mut self.data, self.slot, &self.headers.forwarded);
+        self.provider = add_provider_headers(&mut self.data, self.slot, &self.headers.forwarded);
         apply_cache_control(&mut self.data, &self.request.headers)?;
         late_strips(
             &mut self.data,
@@ -240,8 +254,9 @@ impl<'service> IntakeRun<'service> {
             self.flags.allow_pricing,
             self.settings.turn_off_message_logging,
         );
-        refresh_body_snapshot(&mut self.data);
-        snapshot_requester_metadata_and_merge(&mut self.data, self.slot);
+        // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
+        refresh_proxy_server_request_body_snapshot(&mut self.data, None, false);
+        merge_request_metadata(&mut self.data, self.slot);
         Ok(())
     }
 

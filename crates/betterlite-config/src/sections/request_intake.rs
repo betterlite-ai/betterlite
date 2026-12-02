@@ -27,7 +27,8 @@ pub struct Raw {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
-    forward_llm_provider_auth_headers: Option<RawFlag>,
+    #[serde(rename = "forward_llm_provider_auth_headers")]
+    forward_provider_auth: Option<RawFlag>,
     litellm_key_header_name: Option<RawText>,
     global_max_parallel_requests: Option<RawNumber>,
     use_x_forwarded_for: Option<RawFlag>,
@@ -35,7 +36,8 @@ struct RawGeneral {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawLitellm {
-    forward_llm_provider_auth_headers: Option<RawFlag>,
+    #[serde(rename = "forward_llm_provider_auth_headers")]
+    forward_provider_auth: Option<RawFlag>,
     overwrite_user_with_key_hash: Option<RawFlag>,
     turn_off_message_logging: Option<RawFlag>,
 }
@@ -85,41 +87,47 @@ impl Section for Raw {
     {
         let general = self.general_settings;
         let litellm = self.litellm_settings;
+        let forwarding = ForwardingSettings {
+            general: flag(general.forward_provider_auth, FORWARD_PATH, lookup)?,
+            module: flag(litellm.forward_provider_auth, MODULE_FORWARD_PATH, lookup)?,
+        };
+        let logging = LoggingSettings {
+            overwrite_user_with_key_hash: flag(
+                litellm.overwrite_user_with_key_hash,
+                OVERWRITE_USER_PATH,
+                lookup,
+            )?,
+            turn_off_message_logging: flag(
+                litellm.turn_off_message_logging,
+                TURN_OFF_LOGGING_PATH,
+                lookup,
+            )?,
+        };
+        let key_header = match general.litellm_key_header_name {
+            None => None,
+            Some(RawText::Text(reference)) => {
+                Some(resolve_string(reference, KEY_HEADER_PATH, lookup)?)
+            }
+            Some(RawText::Other(_)) => {
+                return Err(ConfigError::InvalidScalar {
+                    path: KEY_HEADER_PATH.to_owned(),
+                    value: false,
+                });
+            }
+        };
+        let parallel = resolve_number(
+            general.global_max_parallel_requests,
+            MAX_PARALLEL_PATH,
+            lookup,
+            parse_whole,
+        )?;
+        let forwarded_for = flag(general.use_x_forwarded_for, FORWARDED_FOR_PATH, lookup)?;
         Ok(Settings {
-            forwarding: ForwardingSettings {
-                general: flag(
-                    general.forward_llm_provider_auth_headers,
-                    FORWARD_PATH,
-                    lookup,
-                )?,
-                module: flag(
-                    litellm.forward_llm_provider_auth_headers,
-                    MODULE_FORWARD_PATH,
-                    lookup,
-                )?,
-            },
-            logging: LoggingSettings {
-                overwrite_user_with_key_hash: flag(
-                    litellm.overwrite_user_with_key_hash,
-                    OVERWRITE_USER_PATH,
-                    lookup,
-                )?,
-                turn_off_message_logging: flag(
-                    litellm.turn_off_message_logging,
-                    TURN_OFF_LOGGING_PATH,
-                    lookup,
-                )?,
-            },
-            litellm_key_header_name: text(
-                general.litellm_key_header_name,
-                KEY_HEADER_PATH,
-                lookup,
-            )?,
-            global_max_parallel_requests: parallel_requests(
-                general.global_max_parallel_requests,
-                lookup,
-            )?,
-            use_x_forwarded_for: flag(general.use_x_forwarded_for, FORWARDED_FOR_PATH, lookup)?,
+            forwarding,
+            logging,
+            litellm_key_header_name: key_header,
+            global_max_parallel_requests: parallel,
+            use_x_forwarded_for: forwarded_for,
         })
     }
 }
@@ -148,27 +156,6 @@ where
             value: false,
         }),
     }
-}
-
-fn text<L>(value: Option<RawText>, path: &str, lookup: &L) -> Result<Option<String>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    match value {
-        None => Ok(None),
-        Some(RawText::Text(text)) => resolve_string(text, path, lookup).map(Some),
-        Some(RawText::Other(_)) => Err(ConfigError::InvalidScalar {
-            path: path.to_owned(),
-            value: false,
-        }),
-    }
-}
-
-fn parallel_requests<L>(value: Option<RawNumber>, lookup: &L) -> Result<Option<i64>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    resolve_number(value, MAX_PARALLEL_PATH, lookup, parse_whole)
 }
 
 fn parse_whole(text: &str, path: &str) -> Result<i64, ConfigError> {

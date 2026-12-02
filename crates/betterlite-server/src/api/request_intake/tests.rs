@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -160,7 +162,10 @@ fn object(value: Json) -> IndexMap<String, Json> {
     }
 }
 
-fn serialize(value: &impl serde::Serialize) -> String {
+fn json_text<T>(value: &T) -> String
+where
+    T: serde::Serialize + ?Sized,
+{
     serde_json::to_string(value).expect("the value serializes")
 }
 
@@ -452,9 +457,9 @@ async fn forged_controls() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let sent = sent.expect("the provider is called");
-    assert!(!serialize(&sent.body).contains("attacker"));
+    assert!(!json_text(&sent.body).contains("attacker"));
     let result = fixture.recorder.single();
-    assert!(!serialize(&result.data).contains("attacker"));
+    assert!(!json_text(&result.data).contains("attacker"));
     assert_eq!(
         result.data.get("mock_response"),
         Some(&json(r#"{"ok":true}"#))
@@ -491,39 +496,16 @@ fn forged_body() -> Json {
 
 #[tokio::test]
 async fn invalid_metadata() {
-    for (field, body) in [
-        (
-            "metadata",
-            json(r#"{"model":"g","messages":[],"metadata":[]}"#),
-        ),
-        (
-            "litellm_metadata",
-            json(r#"{"model":"g","messages":[],"litellm_metadata":[]}"#),
-        ),
-    ] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-        let fixture = listener_fixture(&listener, "");
-        let auth = auth_for(key(r#"{"api_key":"sk-invalid"}"#));
-        let (sent, response) = exchange(
-            &fixture,
-            listener,
-            &auth,
-            post("/v1/chat/completions", body, &[]),
-            None,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert!(sent.is_none(), "the provider is never called");
-        let reply: ErrorReply =
-            serde_json::from_value(response_json(response).await).expect("the error body");
-        assert_eq!(reply.error.error_type, "bad_request_error");
-        assert_eq!(reply.error.code, "400");
-        assert_eq!(reply.error.param.as_deref(), Some(field));
-        assert_eq!(
-            reply.error.message,
-            format!("Invalid type for '{field}': expected an object, but got an array instead.")
-        );
-    }
+    invalid_metadata_field(
+        "metadata",
+        json(r#"{"model":"g","messages":[],"metadata":[]}"#),
+    )
+    .await;
+    invalid_metadata_field(
+        "litellm_metadata",
+        json(r#"{"model":"g","messages":[],"litellm_metadata":[]}"#),
+    )
+    .await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let fixture = listener_fixture(&listener, "");
     let auth = auth_for(key(r#"{"api_key":"sk-string"}"#));
@@ -545,7 +527,32 @@ async fn invalid_metadata() {
     );
     let result = fixture.recorder.single();
     assert_eq!(text(slot_of(&result), "tenant"), Some("t"));
-    assert!(!serialize(&result.data).contains("user_api_key_forged"));
+    assert!(!json_text(&result.data).contains("user_api_key_forged"));
+}
+
+async fn invalid_metadata_field(field: &str, body: Json) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let fixture = listener_fixture(&listener, "");
+    let auth = auth_for(key(r#"{"api_key":"sk-invalid"}"#));
+    let (sent, response) = exchange(
+        &fixture,
+        listener,
+        &auth,
+        post("/v1/chat/completions", body, &[]),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(sent.is_none(), "the provider is never called");
+    let reply: ErrorReply =
+        serde_json::from_value(response_json(response).await).expect("the error body");
+    assert_eq!(reply.error.error_type, "bad_request_error");
+    assert_eq!(reply.error.code, "400");
+    assert_eq!(reply.error.param.as_deref(), Some(field));
+    assert_eq!(
+        reply.error.message,
+        format!("Invalid type for '{field}': expected an object, but got an array instead.")
+    );
 }
 
 const AUTH_HEADERS: [(&str, &str); 5] = [
@@ -589,10 +596,6 @@ async fn forwarded_by_general_setting() {
             .get("x-api-key")
             .map(String::as_str),
         Some("provider-key")
-    );
-    assert_eq!(
-        format!("{}", result.secret_fields),
-        "RedactedDict(REDACTED)"
     );
     assert_eq!(
         format!("{:?}", result.secret_fields),
@@ -679,24 +682,25 @@ async fn snapshot_and_metadata_order() {
     );
     let snapshot = object_field(&result.data, "proxy_server_request");
     let body_snapshot = object_field(snapshot, "body");
-    for excluded in [
+    let excluded = [
         "secret_fields",
         "proxy_server_request",
         "litellm_logging_obj",
         "provider_specific_header",
         "headers",
         "api_key",
-    ] {
-        assert!(
-            !body_snapshot.contains_key(excluded),
-            "the snapshot excludes {excluded}"
-        );
-    }
+    ];
+    assert!(
+        excluded
+            .iter()
+            .all(|name| !body_snapshot.contains_key(*name)),
+        "the snapshot excludes every intake-added key"
+    );
     assert_eq!(
         text(object_field(body_snapshot, "metadata"), "tenant"),
         Some("body")
     );
-    assert!(!serialize(body_snapshot).contains("user_api_key_forged"));
+    assert!(!json_text(body_snapshot).contains("user_api_key_forged"));
     let slot = slot_of(&result);
     assert_eq!(
         text(object_field(slot, "requester_metadata"), "tenant"),
