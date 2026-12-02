@@ -238,7 +238,10 @@ async fn member_counter_equality_alert_then_error() {
         message,
         "Budget has been exceeded! TeamMember=user-1:team-1 Current cost: 5, Max budget: 5"
     );
-    assert_eq!(harness.log.events(), vec!["spend", "alert"]);
+    assert_eq!(
+        harness.log.events(),
+        vec!["access", "prefetch", "user", "spend", "alert"]
+    );
     let alerts = harness.sources.alerts.as_ref().unwrap().take();
     assert_eq!(alerts.len(), 1_usize);
     assert_eq!(alerts[0].kind, BudgetAlertKind::MaxBudgetAlert);

@@ -1,6 +1,8 @@
 import asyncio
 import hashlib
 import json
+import sys
+from contextlib import redirect_stdout
 from datetime import datetime, tzinfo
 from functools import partial
 from typing import ClassVar, Final, Self, cast
@@ -270,5 +272,7 @@ async def answered(input_value: Input) -> Report:
 
 
 def run(input_value: Input) -> JsonValue:
-    answer = asyncio.run(answered(input_value))
+    # LiteLLM routes invalid-key warnings to stdout; reserve it for the oracle JSON.
+    with redirect_stdout(sys.stderr):
+        answer = asyncio.run(answered(input_value))
     return JSON.validate_python(answer)

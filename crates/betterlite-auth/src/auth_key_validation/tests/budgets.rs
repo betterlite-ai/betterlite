@@ -95,7 +95,10 @@ async fn threshold_hard_soft_budget_order() {
         message,
         "Budget has been exceeded! Key=alias Current cost: 6, Max budget: 5"
     );
-    assert_eq!(harness.log.events(), vec!["alert", "spend", "alert"]);
+    assert_eq!(
+        harness.log.events(),
+        vec!["access", "prefetch", "alert", "spend", "alert"]
+    );
     let alerts = harness.sources.alerts.as_ref().unwrap().take();
     assert_eq!(alerts.len(), 2_usize);
     assert_eq!(alerts[0].kind, BudgetAlertKind::MaxBudgetAlert);

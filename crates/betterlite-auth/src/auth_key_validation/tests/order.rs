@@ -25,6 +25,7 @@ async fn temp_increase_before_blocked_key(
     #[case] expected_error: Option<&str>,
 ) {
     let harness = Harness::new();
+    harness.budgets.spend.script(dec(0));
     let token = key(&format!(
         r#"{{"token":"sk-temp","blocked":{blocked},"max_budget":10,"metadata":{{"temp_budget_increase":5,"temp_budget_expiry":"{expiry}"}}}}"#
     ));
@@ -34,8 +35,16 @@ async fn temp_increase_before_blocked_key(
     ))
     .await;
     match expected_error {
-        Some(message) => assert_eq!(result.unwrap_err().to_string(), message),
-        None => assert_eq!(result.unwrap().token.view.token.max_budget, Some(dec(15))),
+        Some(message) => {
+            assert_eq!(result.unwrap_err().to_string(), message);
+            assert!(harness.budgets.spend.queries().is_empty());
+        }
+        None => {
+            assert_eq!(result.unwrap().token.view.token.max_budget, Some(dec(15)));
+            let queries = harness.budgets.spend.queries();
+            assert_eq!(queries.len(), 1_usize);
+            assert_eq!(queries[0].max_budget, Some(dec(15)));
+        }
     }
 }
 

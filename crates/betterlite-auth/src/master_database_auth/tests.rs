@@ -322,7 +322,10 @@ async fn supplied_token_skips_lookup_and_overlay() {
     };
     let outcome = Box::pin(harness.run(request)).await.unwrap();
     assert!(harness.resolver.hashed().is_empty());
-    assert_eq!(api_key(&outcome.token), Some("sk-supplied".to_owned()));
+    assert_eq!(
+        api_key(&outcome.token),
+        Some("1bb35c622bf308d9b8b02840ba02afc6c261289737bdaf914c5b0c592e34a462".to_owned())
+    );
     assert!(outcome.token.view.end_user_id.is_none());
     assert!(outcome.token.view.end_user_tpm_limit.is_none());
     assert_eq!(
