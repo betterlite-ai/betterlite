@@ -17,6 +17,7 @@ use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, St
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use chrono::Utc;
