@@ -136,6 +136,14 @@ fn configured_api_keys_stay_out_of_the_catalog() {
 }
 
 #[test]
+fn provider_secrets_follow_the_selected_deployment() {
+    let catalog = configured();
+    let secret = catalog.provider_secret("chat", None).unwrap();
+    assert_eq!(secret.expose_secret(), "sk-up");
+    assert!(catalog.provider_secret("missing", None).is_none());
+}
+
+#[test]
 fn deployments_carry_their_model_info() {
     let catalog = configured();
     let deployments = catalog.deployments().unwrap();

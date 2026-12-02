@@ -56,6 +56,7 @@ async fn content_route_aliases() {
     let (slashed_status, _, slashed_body) = support::read(slashed).await;
     assert_eq!(slashed_status, StatusCode::OK);
     assert_eq!(slashed_body, b"raw bytes");
+    missing_and_anonymous(&fixture).await;
     let calls = recorded(&fixture);
     assert_eq!(
         calls
@@ -68,7 +69,6 @@ async fn content_route_aliases() {
     assert!(calls[0].stream);
     assert_eq!(calls[2].provider, "azure");
     assert_eq!(fixture.pre_call.seen().len(), 4);
-    missing_and_anonymous(&fixture).await;
 }
 
 // the route that does not end in /content is FastAPI's 404, and a caller with no auth never reaches the pre-call or the provider

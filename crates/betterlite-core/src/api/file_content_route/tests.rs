@@ -9,7 +9,29 @@ use super::{
     ContentLifecycleError, ErrorEnvelope, ProviderHintError, ProviderHints, content_file_id,
     error_param_for, error_type_for, merge_stream_headers, status_error_envelope,
 };
+use crate::api::model_credentials::CredentialSource;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::files::error::StatusError;
+use std::convert::Infallible;
+
+struct NoSecrets;
+
+impl CredentialSource for NoSecrets {
+    type Error = Infallible;
+
+    fn credentials_with_provider(
+        &self,
+        _model_id: &str,
+        _team_id: Option<&str>,
+    ) -> Result<Option<JsonObject>, Infallible> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn sources_without_secrets_do_not_invent_credentials() {
+    assert!(NoSecrets.provider_secret("model", None).is_none());
+}
 
 fn status_error(status: u16, error_type: Option<&str>, param: Option<&str>) -> StatusError {
     StatusError {
