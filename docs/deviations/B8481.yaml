@@ -18,12 +18,13 @@ deviations:
       settlement from seeing another's in-flight batch values.
     link: ""
   - what: >-
-      A window spend is kept in the in-memory tier as exact decimal text and is incremented with a locked Decimal
-      read-modify-write, where LiteLLM keeps a Python float per key and adds the cost to it.
+      A window spend is kept in the in-memory tier as exact decimal text, written as a JSON string so the tier's
+      projection hands the digits back as text, and is incremented with a locked Decimal read-modify-write, where
+      LiteLLM keeps a Python float per key and adds the cost to it.
     why: >-
       rule money-is-decimal: a cost of 0.1 followed by 0.2 has to bill 0.3, and float storage rounds the value the
-      next budget check reads. The limiter already parses cached text into a Decimal, and the Redis tier still takes
-      the numeric increments from the queue.
+      next budget check reads. The tier JSON-decodes every stored text, so the decimal is written as a JSON string and
+      reads back as the text the limiter parses; the Redis tier still takes the numeric increments from the queue.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L230-L236
   - what: >-
       The batch identifier the dedup marker is keyed on is the standard logging payload's id, which the payload

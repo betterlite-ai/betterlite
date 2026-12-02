@@ -59,11 +59,11 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
 
     async fn reset_spend(&self, key: &str, cost: Decimal, ttl: Duration) -> WindowResult<()> {
         {
-            // memory takes the exact decimal text, and the guard is gone before the redis await
+            // the tier projects stored text through JSON, so the exact decimal goes in as a JSON string and reads back as text
             let _write = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
             let _stored = self.dual.in_memory_cache.set_cache(
                 key,
-                CacheValue::Text(cost.to_string()),
+                CacheValue::Text(format!("\"{cost}\"")),
                 Some(ttl.as_secs_f64()),
             );
         }
@@ -105,10 +105,10 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
             .ok_or_else(|| IncrementError::SpendOverflow {
                 key: key.to_owned(),
             })?;
-        // CacheValue::Text keeps the decimal exact: Decimal's Display is an exact JSON number
+        // a JSON string keeps the decimal exact: the tier hands stored text back as text, where bare digits decode to its number marker
         let _stored = self.dual.in_memory_cache.set_cache(
             key,
-            CacheValue::Text(next.to_string()),
+            CacheValue::Text(format!("\"{next}\"")),
             Some(ttl.as_secs_f64()),
         );
         Ok(next)

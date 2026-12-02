@@ -411,6 +411,8 @@ async fn disabled_reservations_with_a_backend_still_settle_supplied_ones() {
     assert_eq!(counter(&cache, COUNTER).await, Some(Decimal::ZERO));
     assert!(released.0.lock().unwrap().finalized);
 
+    // the second reservation adds its reserved cost to the counter before it settles
+    seed_spend(&cache, COUNTER, 5.0_f64);
     let reconciled = reserved(COUNTER, 5);
     services
         .settlement()
@@ -603,7 +605,10 @@ async fn a_redis_reset_stays_readable_to_the_next_increment() {
         .await
         .unwrap();
     // redis holds a bare number, so its INCRBYFLOAT accepts the reset value
-    assert_eq!(redis_number(&redis, COUNTER).await, Some(2.5_f64));
+    assert_eq!(
+        redis_number(&redis, COUNTER).await,
+        Some(Decimal::new(25, 1))
+    );
 
     let operations = [QueuedIncrement {
         key: COUNTER.to_owned(),
@@ -611,7 +616,10 @@ async fn a_redis_reset_stays_readable_to_the_next_increment() {
         ttl,
     }];
     assert!(windows.write_increments(&operations).await);
-    assert_eq!(redis_number(&redis, COUNTER).await, Some(2.6_f64));
+    assert_eq!(
+        redis_number(&redis, COUNTER).await,
+        Some(Decimal::new(26, 1))
+    );
 
     // the memory tier keeps the exact decimal text and charges the next cost onto it
     assert_eq!(

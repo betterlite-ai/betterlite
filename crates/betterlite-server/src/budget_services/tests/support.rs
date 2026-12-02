@@ -14,6 +14,7 @@ use betterlite_auth::model_budget_values::amount_text::amount_from_text;
 use betterlite_auth::model_budget_values::budget_scope::BudgetScope;
 use betterlite_auth::model_budget_values::candidates::BedrockCatalog;
 use betterlite_auth::model_budget_values::spend_keys::model_budget_spend_cache_key;
+use betterlite_auth::model_budget_values::spend_reads::CachedSpend;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_auth::spend_reseed::locks::LockRegistry;
@@ -35,7 +36,6 @@ use betterlite_db::spend_rows::rows::{
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::decisions::Json;
-use betterlite_redis::cache_primitives::decode::CachedValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::connect::{RedisCacheOptions, connect};
 use betterlite_redis::redis_client_reuse::breaker::{BreakerAdmission, BreakerOpen};
@@ -52,6 +52,7 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
+use crate::budget_services::cache::values::spend_from_cached_value;
 use crate::budget_services::{BudgetServices, LimiterParts, SettlementParts};
 
 pub(super) const KEY_TOKEN: &str =
@@ -107,12 +108,14 @@ pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
     Arc::new(cache)
 }
 
-pub(super) async fn redis_number(redis: &RedisCache, key: &str) -> Option<f64> {
+// redis stores the spend as a bare JSON number, which the cache decoder hands back as the arbitrary-precision marker
+pub(super) async fn redis_number(redis: &RedisCache, key: &str) -> Option<Decimal> {
     let value = redis.async_get_cache(key).await.expect("the redis read")?;
-    let CachedValue::Number(number) = value else {
-        panic!("the stored spend is not a redis number");
-    };
-    Some(number.as_f64().expect("the number as f64"))
+    match spend_from_cached_value(value)? {
+        CachedSpend::Number(amount) => Some(amount),
+        CachedSpend::Text(text) => amount_from_text(text.trim()),
+        CachedSpend::Unreadable => None,
+    }
 }
 
 struct NoHooks;
