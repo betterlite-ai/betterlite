@@ -4,6 +4,7 @@ use betterlite_policy::template_catalog::{TemplateRecord, find_local_template};
 use super::error::EnrichError;
 use super::request::EnrichTemplateRequest;
 
+#[derive(Debug)]
 pub struct ValidatedEnrichment {
     pub definitions: Vec<TemplateRecord>,
     pub discovery_prompt: String,
