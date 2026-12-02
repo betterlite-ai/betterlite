@@ -185,7 +185,7 @@ impl FailureContext {
 }
 
 #[rustfmt::skip] // the common checks arm shares its line so the function stays inside clippy's 40
-fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
+pub(crate) fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
     match failure {
         StageFailure::ResolvedKey(failed) => Some(as_proxy_exception(&failed.source).exception().clone()),
         StageFailure::AuthModelGrants(exception)

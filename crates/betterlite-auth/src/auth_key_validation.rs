@@ -1,5 +1,6 @@
 mod budget_checks;
 pub(crate) mod errors;
+pub mod request_identity;
 pub(crate) mod fields;
 mod flow;
 mod result;
@@ -9,14 +10,21 @@ pub(crate) mod tests;
 
 pub mod ports;
 
+use std::collections::BTreeMap;
+
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_model_budgets::end_user::EndUserParams;
-use crate::resolved_key::auth::{ParentOtelSpan, UserAPIKeyAuth};
+use crate::resolved_key::auth::{
+    ApiKeySecret, AuthError, AuthExtra, AuthInput, ParentOtelSpan, UserAPIKeyAuth,
+};
+use crate::resolved_key::view::VerificationTokenView;
+use crate::user_roles::UserRole;
 
 use self::flow::Stage;
 use self::ports::Dependencies;
@@ -45,6 +53,27 @@ pub struct ValidationFailure {
     pub source: Box<AuthFailure>,
     pub identity: Option<UserAPIKeyAuth>,
     pub request_data: JsonObject,
+}
+
+// The builder's direct identities: the model validator's key hashing runs, and the parent span is set after construction.
+pub fn constructed_identity(
+    api_key: Option<&SecretString>,
+    role: Option<UserRole>,
+    parent_otel_span: Option<ParentOtelSpan>,
+) -> Result<UserAPIKeyAuth, AuthError> {
+    let mut fields = BTreeMap::new();
+    if let Some(key) = api_key {
+        fields.insert(
+            "api_key".to_owned(),
+            JsonData::String(key.expose_secret().to_owned()),
+        );
+    }
+    if let Some(role) = role {
+        fields.insert("user_role".to_owned(), JsonData::String(role.to_string()));
+    }
+    let mut auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields))?;
+    auth.extra.parent_otel_span = parent_otel_span;
+    Ok(auth)
 }
 
 // Existing callers need only the verdict; the authentication boundary retains the failure state.

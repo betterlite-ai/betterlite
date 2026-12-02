@@ -15,7 +15,7 @@ use betterlite_config::sections::jwt_settings::records::RoutingOverride;
 use secrecy::{ExposeSecret as _, SecretString};
 use subtle::ConstantTimeEq as _;
 
-use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
+use crate::auth::auth_identity::{AuthContext, PipelineCredential, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
@@ -54,6 +54,10 @@ pub(crate) fn stage_input(
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
+    // the builder already chose this request's credential; re-running the selector here could only disagree with it
+    if request.extensions().get::<PipelineCredential>().is_some() {
+        return Ok(StageInput::Authenticated(Box::new(context)));
+    }
     let slot = request
         .extensions()
         .get::<Arc<ServerState>>()

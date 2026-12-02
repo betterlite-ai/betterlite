@@ -31,6 +31,8 @@ impl CarriedContext for StageInput {
             Self::KeyContext(stage) => Ok(stage.context.clone()),
             Self::AuthKeyLookup(_)
             | Self::AuthIdentity(_)
+            | Self::AuthBackendDispatch(_)
+            | Self::AuthCachedSessions(_)
             | Self::JwtKeys(_)
             | Self::JwtTeamSelection(_)
             | Self::AuthContextSources(_)

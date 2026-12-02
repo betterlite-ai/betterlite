@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use axum::body::{Body, Bytes};
@@ -57,6 +58,7 @@ pub(crate) fn stage_input(
             headers: request.headers().clone(),
             query: query_json(request.uri().query()),
             forwarded_for: forwarded(request),
+            force_virtual_key_checks: false,
         },
     )))
 }
@@ -98,10 +100,15 @@ pub(crate) async fn prefetch(stage: &mut AuthAdmissionStageInput) -> Result<(), 
     };
     let mut token = rule.auth.clone();
     let outcome = authorize_request(authorize_input(&rule, stage, &mut token), &deps).await?;
+    let recovered = match &outcome {
+        AdmissionOutcome::Proceed => false,
+        AdmissionOutcome::Recovered(_identity) => true,
+    };
     let applied = match outcome {
         AdmissionOutcome::Proceed => token,
         AdmissionOutcome::Recovered(identity) => *identity,
     };
+    rule.recovered.store(recovered, Ordering::Release);
     *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(applied);
     Ok(())
 }
@@ -123,7 +130,7 @@ fn authorize_input<'stage>(
         path_model_name: rule.path_model_name.as_deref(),
         cli_model: rule.cli_model.as_deref(),
         api_key: &rule.api_key,
-        force_virtual_key_checks: rule.force_virtual_key_checks,
+        force_virtual_key_checks: stage.force_virtual_key_checks || rule.force_virtual_key_checks,
         provenance: RequestProvenance {
             forwarded_for: stage.forwarded_for.as_deref(),
             client_host: None,

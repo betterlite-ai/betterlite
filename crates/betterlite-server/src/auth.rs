@@ -75,6 +75,7 @@ use crate::auth::auth_request_models::{CoreDecoders, resolve};
 use crate::auth::failures::request_model_failure;
 use crate::auth::route_match::PUBLIC_HEALTH_PATHS;
 use crate::error_body::AuthenticationFailure;
+use crate::state::ServerState;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{Request, header};
@@ -92,6 +93,17 @@ pub(crate) async fn authenticate(
 ) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&request.uri().path()) {
         return next.run(request).await;
+    }
+    // the production pipeline owns the OAuth, credential and stage work once the state layer is present
+    if let Some(state) = request.extensions().get::<Arc<ServerState>>().cloned() {
+        return crate::virtual_key_auth::authenticate(
+            state,
+            master_key_state,
+            request,
+            next,
+            failure_response,
+        )
+        .await;
     }
     // both OAuth2 branches run before LiteLLM reads the master key, so they run here too
     let pre_stage = oauth_tokens::pre_stage(
@@ -154,7 +166,7 @@ fn after_stages(
 }
 
 // a per-model budget fallback rewrites the buffered body, which every downstream handler parses in place of the client's
-fn rewritten_body(request: &mut Request<Body>, body: Option<Bytes>) -> Option<Bytes> {
+pub(crate) fn rewritten_body(request: &mut Request<Body>, body: Option<Bytes>) -> Option<Bytes> {
     let snapshots = request
         .extensions()
         .get::<SharedViews>()

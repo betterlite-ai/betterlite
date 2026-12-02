@@ -10,6 +10,8 @@ use secrecy::SecretString;
 use self::AuthBackend::MasterKey;
 pub(crate) use self::stage_dispatch::{dispatch, prefetch_stage};
 use crate::auth::auth_admission;
+use crate::auth::auth_backend_dispatch;
+use crate::auth::auth_cached_sessions;
 use crate::auth::auth_admission::rule::AuthAdmissionStageInput;
 use crate::auth::auth_common_checks;
 use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
@@ -57,6 +59,26 @@ use crate::auth::team_budget_admission::{self, TeamBudgetStageInput};
 use crate::auth::trusted_network::{self, TrustedNetworkStageInput};
 use crate::auth::virtual_key_routes::VirtualKeyRouteStageInput;
 use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
+use crate::error_body::AuthenticationFailure;
+
+// The builder already selected this request's credential, so the auth headers stage carries its answer instead of selecting again.
+#[derive(Clone)]
+pub(crate) struct PipelineCredential(pub(crate) Option<SecretString>);
+
+// The backend-dispatch and cached-session stages carry the identity resolved before them until B875 and B876 fill the real work.
+#[derive(Clone, Debug)]
+pub struct CarriedStageInput {
+    pub context: AuthContext,
+}
+
+pub(crate) fn carried_stage_input(
+    authenticated: Option<&AuthContext>,
+) -> Result<CarriedStageInput, StageFailure> {
+    let context = authenticated
+        .cloned()
+        .ok_or(AuthenticationFailure::Missing)?;
+    Ok(CarriedStageInput { context })
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthBackend {
@@ -66,6 +88,8 @@ pub enum AuthBackend {
     JwtTeamSelection,
     JwtDbTeams,
     MasterKey,
+    AuthBackendDispatch,
+    AuthCachedSessions,
     AuthHeaders,
     TrustedNetwork,
     AuthRequestPolicy,
@@ -104,7 +128,9 @@ pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::JwtTeamSelection,
     AuthBackend::JwtDbTeams,
     AuthBackend::AuthKeyLookup,
+    AuthBackend::AuthBackendDispatch,
     MasterKey,
+    AuthBackend::AuthCachedSessions,
     AuthBackend::TrustedNetwork,
     AuthBackend::AuthHeaders,
     AuthBackend::AuthRequestPolicy,
@@ -141,6 +167,8 @@ pub enum StageInput {
     AuthKeyLookup(Box<KeyLookupStageInput>),
     AuthIdentity(Box<IdentityStageInput>),
     Authenticated(Box<AuthContext>),
+    AuthBackendDispatch(Box<CarriedStageInput>),
+    AuthCachedSessions(Box<CarriedStageInput>),
     JwtKeys(Box<JwtKeyStageInput>),
     JwtVerification(Box<JwtVerificationStageInput>),
     JwtTeamSelection(Box<JwtTeamSelectionStageInput>),
@@ -186,6 +214,8 @@ pub(crate) fn stage_input(
 ) -> Result<StageInput, StageFailure> {
     match backend {
         AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
+        AuthBackend::AuthBackendDispatch => auth_backend_dispatch::stage_input(request, authenticated),
+        AuthBackend::AuthCachedSessions => auth_cached_sessions::stage_input(request, authenticated),
         MasterKey => Ok(authenticated.map_or_else(|| StageInput::MasterKey(extract_key(request.headers())), |context| StageInput::Authenticated(Box::new(context.clone())))),
         AuthBackend::AuthHeaders => auth_headers::stage_input(request, authenticated),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
