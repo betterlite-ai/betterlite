@@ -150,6 +150,7 @@ where
 struct FakeProvider {
     requests: Mutex<Vec<serde_json::Map<String, serde_json::Value>>>,
     answer: BatchObject,
+    refusal: Option<&'static str>,
 }
 
 impl FakeProvider {
@@ -157,6 +158,7 @@ impl FakeProvider {
         Self {
             requests: Mutex::new(Vec::new()),
             answer: batch(BatchStatus::Validating),
+            refusal: None,
         }
     }
 
@@ -179,7 +181,10 @@ impl ProviderBatchCreate for FakeProvider {
             .lock()
             .expect("the created requests are not poisoned")
             .push(request);
-        ready(Ok(self.answer.clone()))
+        match self.refusal {
+            Some(message) => ready(Err(io::Error::other(message))),
+            None => ready(Ok(self.answer.clone())),
+        }
     }
 }
 
@@ -733,4 +738,19 @@ fn a_provider_batch_keeps_the_original_id_without_a_storage_url() {
             .and_then(|value| value.as_str()),
         Some("litellm_file_lookup")
     );
+}
+
+#[test]
+fn a_provider_batch_failure_is_carried() {
+    let mut deps = Deps::new(Settings::default(), None);
+    deps.provider.refusal = Some("the router refused the batch create");
+    let input = BatchRouteSupportInput::CreateProviderBatch {
+        call: create_call(),
+    };
+    match deps.run(&input) {
+        Err(BatchRouteSupportError::Provider { source }) => {
+            assert_eq!(source.to_string(), "the router refused the batch create");
+        }
+        mutated => panic!("expected the provider failure, got {mutated:?}"),
+    }
 }
