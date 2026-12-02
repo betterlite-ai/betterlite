@@ -3,24 +3,19 @@ use std::sync::Arc;
 
 use super::host::GatewayHost;
 use super::{GatewayMessagesConfig, GatewaySetupError};
-use async_trait::async_trait;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::{
     NativeMessagesCall, NativeMessagesPort, NativeMessagesTarget,
 };
-use betterlite_core::api::messages_native_execute::entry::{
-    MessagesEntryResult, MessagesExecuteStream,
-};
-use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_transform::capabilities::AnthropicCapabilities;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::messages_host_binding::error::MessagesHostError;
 use betterlite_core::messages_host_binding::{
     MessagesHostCall, MessagesHostConfig, MessagesHostReply, MessagesHostSources,
 };
-use betterlite_http::error::HttpError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::limits::TransportLimits;
@@ -34,10 +29,11 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::host::ANT
 use betterlite_provider::api::messages_native_prepare::anthropic_send::request::{
     deadline, forwarded_headers, outbound,
 };
-use futures_util::StreamExt as _;
-use futures_util::stream::BoxStream;
 
 use super::optional_params::drop_host_params;
+
+mod stream;
+use self::stream::HostSseStream;
 
 type PortResult<T> = Result<T, Box<NativeMessagesFailure>>;
 
@@ -192,30 +188,9 @@ async fn answer_stream(
             from_utf8(&upstream.body).unwrap_or(""),
         ));
     }
-    Ok(MessagesEntryResult::Stream(Box::new(HostSseStream {
-        inner: response.body_stream(),
-    })))
-}
-
-struct HostSseStream {
-    inner: BoxStream<'static, Result<Vec<u8>, HttpError>>,
-}
-#[async_trait]
-impl MessagesExecuteStream for HostSseStream {
-    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
-        match self.inner.next().await {
-            None => Ok(None),
-            Some(Ok(bytes)) => Ok(Some(bytes)),
-            Some(Err(error)) => Err(MessagesExecuteError::Raised(Box::new(RaisedException {
-                class: "InternalServerError".to_owned(),
-                message: error.to_string(),
-                status: Some(500_u16),
-                kind: None,
-                param: None,
-                code: None,
-            }))),
-        }
-    }
+    Ok(MessagesEntryResult::Stream(Box::new(HostSseStream::new(
+        response.body_stream(),
+    ))))
 }
 
 fn prompt_request(
