@@ -144,7 +144,10 @@ fn stream_error(error: MessagesExecuteError) -> GenericError {
         | MessagesExecuteError::AdvisorNotBuilt
         | MessagesExecuteError::FieldType { .. } => plain_error(&error.to_string()),
     };
-    GenericError::from(crate::router_call_contract::error::FailureCause::Messages { class, error })
+    GenericError::from(crate::router_call_contract::error::FailureCause::Messages {
+        class,
+        error: Arc::new(error),
+    })
 }
 
 // B982 reports a transform failure as BadRequestError for its 400s and InternalServerError for the rest.

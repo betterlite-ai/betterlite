@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::{ErrorClass, class_message};
@@ -33,7 +35,7 @@ pub enum FailureCause {
     Messages {
         class: ErrorClass,
         #[source]
-        error: MessagesExecuteError,
+        error: Arc<MessagesExecuteError>,
     },
 }
 

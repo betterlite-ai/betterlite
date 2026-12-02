@@ -568,7 +568,6 @@ pub(super) enum MessagesAnswer {
         updates: Vec<LiveFacts>,
     },
     LiveError {
-        error: MessagesExecuteError,
         updates: Vec<LiveFacts>,
     },
     LivePending {
@@ -607,9 +606,9 @@ impl MessagesCall for FakeMessages {
                     pending_after_update: false,
                 }))
             }
-            MessagesAnswer::LiveError { error, updates } => {
+            MessagesAnswer::LiveError { updates } => {
                 MessagesEntryResult::Stream(Box::new(EntryStream {
-                    items: VecDeque::from([Err(error)]),
+                    items: VecDeque::from([Err(MessagesExecuteError::AdvisorNotBuilt)]),
                     source: Some(Arc::clone(&self.source)),
                     updates: VecDeque::from(updates),
                     pending_after_update: false,

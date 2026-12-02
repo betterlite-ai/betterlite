@@ -243,7 +243,7 @@ async fn generic_attempt_keeps_a_raised_stream_error_typed() {
     let FailureCause::Messages { class, error } = &failure.cause else {
         panic!("a raised stream error keeps its class");
     };
-    assert!(matches!(error, MessagesExecuteError::Raised(_)));
+    assert!(matches!(error.as_ref(), MessagesExecuteError::Raised(_)));
     let metadata = class.metadata();
     assert_eq!(metadata.status_code, 400);
     assert_eq!(
@@ -287,7 +287,7 @@ async fn generic_attempt_keeps_a_transform_stream_error_status(
         panic!("a transform stream error keeps its class");
     };
     assert_eq!(class.metadata().status_code, status);
-    assert!(matches!(error, MessagesExecuteError::Transform(_)));
+    assert!(matches!(error.as_ref(), MessagesExecuteError::Transform(_)));
     assert!(std::error::Error::source(error).is_some());
 }
 
@@ -295,7 +295,6 @@ async fn generic_attempt_keeps_a_transform_stream_error_status(
 async fn generic_attempt_refreshes_stream_facts_before_returning_an_error() {
     let h = harness();
     *lock(&h.fakes.messages.answer) = MessagesAnswer::LiveError {
-        error: MessagesExecuteError::AdvisorNotBuilt,
         updates: vec![LiveFacts {
             chunks: Some(vec![json(r#"{"delta":"buffered"}"#)]),
             messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
