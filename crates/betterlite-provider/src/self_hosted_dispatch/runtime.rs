@@ -14,6 +14,8 @@ pub struct SelfHostedRuntime {
     pub(crate) globals: compatible_embedding_settings::Globals,
     pub(crate) environment: BTreeMap<String, String>,
     pub(crate) redactor: Redactor,
+    // general_settings.always_include_stream_usage, which the chat route's stream usage policy and its text cleanup read
+    pub always_include_stream_usage: Option<bool>,
 }
 
 // The redactor stays out of the Debug text, as RegionalRuntime's does.
@@ -41,6 +43,7 @@ impl SelfHostedRuntime {
             globals,
             environment,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+            always_include_stream_usage: config.sections.pre_call.always_include_stream_usage,
         })
     }
 }

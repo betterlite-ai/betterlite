@@ -27,6 +27,9 @@ mod params;
 mod reply;
 mod tests;
 
+// The text route's bridge names this passthrough key, so the stream usage policy can tell /v1/completions from the chat route.
+pub const TEXT_COMPLETION_ROUTE: &str = "text_completion_route";
+
 // The shared embedding's ready values: execute runs the arm's dispatch over them and sends the result.
 #[derive(Debug, Clone)]
 pub struct SharedCall {

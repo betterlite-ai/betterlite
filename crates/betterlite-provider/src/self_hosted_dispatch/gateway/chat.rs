@@ -66,6 +66,7 @@ pub(super) fn prepare(
         operation,
         prepare.deployment,
         prepare.catalog,
+        prepare.runtime.always_include_stream_usage,
         prepare.stream,
     )?;
     let messages: Vec<Message> =
