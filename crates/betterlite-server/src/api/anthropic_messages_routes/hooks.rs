@@ -26,25 +26,27 @@ pub(crate) enum HookError {
     Other { message: String },
 }
 
+pub(crate) struct DuringCall<'call> {
+    pub(crate) key: &'call MessagesKey,
+    pub(crate) data: &'call JsonMap,
+    pub(crate) route_type: &'call str,
+}
+
+pub(crate) struct SuccessfulCall<'call> {
+    pub(crate) key: &'call MessagesKey,
+    pub(crate) data: &'call JsonMap,
+    pub(crate) route_type: &'call str,
+    pub(crate) body: JsonMap,
+}
+
 // The slice of LiteLLM's ProxyLogging this route calls; B8399 swaps its ProxyLogging in later
 #[async_trait]
 pub(crate) trait MessagesHooks: Send + Sync {
-    async fn during_call_hook(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
-        route_type: &str,
-    ) -> Result<(), HookError>;
+    async fn during_call_hook(&self, call: DuringCall<'_>) -> Result<(), HookError>;
 
     fn update_request_status(&self, call_id: &str, status: &str);
 
-    async fn post_call_success_hook(
-        &self,
-        key: &MessagesKey,
-        data: &JsonMap,
-        route_type: &str,
-        body: JsonMap,
-    ) -> Result<JsonMap, HookError>;
+    async fn post_call_success_hook(&self, call: SuccessfulCall<'_>) -> Result<JsonMap, HookError>;
 
     // ast-grep-ignore: no-long-names - LiteLLM's hook name
     async fn post_call_response_headers_hook(
@@ -68,25 +70,14 @@ pub(crate) struct PassThroughHooks;
 
 #[async_trait]
 impl MessagesHooks for PassThroughHooks {
-    async fn during_call_hook(
-        &self,
-        _key: &MessagesKey,
-        _data: &JsonMap,
-        _route_type: &str,
-    ) -> Result<(), HookError> {
+    async fn during_call_hook(&self, _call: DuringCall<'_>) -> Result<(), HookError> {
         Ok(())
     }
 
     fn update_request_status(&self, _call_id: &str, _status: &str) {}
 
-    async fn post_call_success_hook(
-        &self,
-        _key: &MessagesKey,
-        _data: &JsonMap,
-        _route_type: &str,
-        body: JsonMap,
-    ) -> Result<JsonMap, HookError> {
-        Ok(body)
+    async fn post_call_success_hook(&self, call: SuccessfulCall<'_>) -> Result<JsonMap, HookError> {
+        Ok(call.body)
     }
 
     // ast-grep-ignore: no-long-names - LiteLLM's hook name

@@ -50,25 +50,7 @@ fn blocked_usage(failure: &ModifyResponseFailure) -> JsonObject {
 }
 
 fn guardrail_json(value: &GuardrailValue) -> JsonValue {
-    match value {
-        GuardrailValue::Null => JsonValue::Null,
-        GuardrailValue::Boolean(flag) => JsonValue::Bool(*flag),
-        GuardrailValue::SignedInteger(number) => JsonValue::from(*number),
-        GuardrailValue::UnsignedInteger(number) => JsonValue::from(*number),
-        GuardrailValue::Decimal(number) => {
-            Number::from_f64(*number).map_or(JsonValue::Null, JsonValue::Number)
-        }
-        GuardrailValue::Text(text) => JsonValue::String(text.clone()),
-        GuardrailValue::Array(items) => {
-            JsonValue::Array(items.iter().map(guardrail_json).collect())
-        }
-        GuardrailValue::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(name, value)| (name.clone(), guardrail_json(value)))
-                .collect(),
-        ),
-    }
+    serde_json::to_value(value).unwrap_or(JsonValue::Null)
 }
 
 pub(crate) fn guardrail_map(fields: &BTreeMap<String, GuardrailValue>) -> JsonMap {

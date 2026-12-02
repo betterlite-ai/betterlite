@@ -22,7 +22,7 @@ impl MessagesDiagnostics for TracingDiagnostics {
         }
         tracing::error!(
             litellm_call_id = identifier,
-            "litellm.proxy.proxy_server._handle_llm_api_exception(): Exception occured - litellm_call_id={identifier} - {message}"
+            "litellm.proxy.proxy_server._handle_llm_api_exception(): Exception occurred - litellm_call_id={identifier} - {message}"
         );
     }
 

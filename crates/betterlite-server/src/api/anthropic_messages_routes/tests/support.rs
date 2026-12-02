@@ -29,7 +29,9 @@ use tower::ServiceExt as _;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::MessagesDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
-use crate::api::anthropic_messages_routes::hooks::{FailureException, HookError, MessagesHooks};
+use crate::api::anthropic_messages_routes::hooks::{
+    DuringCall, FailureException, HookError, MessagesHooks, SuccessfulCall,
+};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
@@ -529,12 +531,7 @@ impl FakeHooks {
 
 #[async_trait]
 impl MessagesHooks for FakeHooks {
-    async fn during_call_hook(
-        &self,
-        _key: &MessagesKey,
-        _data: &JsonMap,
-        _route_type: &str,
-    ) -> Result<(), HookError> {
+    async fn during_call_hook(&self, _call: DuringCall<'_>) -> Result<(), HookError> {
         record(&self.events, "during".to_owned());
         match &self.during {
             DuringReply::Ok => Ok(()),
@@ -553,20 +550,14 @@ impl MessagesHooks for FakeHooks {
         record(&self.events, format!("status:{status}"));
     }
 
-    async fn post_call_success_hook(
-        &self,
-        _key: &MessagesKey,
-        _data: &JsonMap,
-        _route_type: &str,
-        body: JsonMap,
-    ) -> Result<JsonMap, HookError> {
+    async fn post_call_success_hook(&self, call: SuccessfulCall<'_>) -> Result<JsonMap, HookError> {
         record(&self.events, "success".to_owned());
         let replacement = self
             .override_body
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        Ok(replacement.unwrap_or(body))
+        Ok(replacement.unwrap_or(call.body))
     }
 
     async fn post_call_response_headers_hook(

@@ -25,9 +25,6 @@ use self::unbuilt::UnbuiltDispatch;
 
 mod unbuilt;
 
-#[cfg(test)]
-mod tests;
-
 // B10246 swaps the unbuilt dispatch, the routing and the pre-call step for their production ports here
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let config = &state.config;

@@ -7,7 +7,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::api::anthropic_messages_routes::errors::MessagesFailure;
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
-use crate::api::anthropic_messages_routes::hooks::MessagesHooks;
+use crate::api::anthropic_messages_routes::hooks::{DuringCall, MessagesHooks};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::MessagesSettings;
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
@@ -140,7 +140,11 @@ impl MessagesPipeline {
         key: &MessagesKey,
         data: &JsonMap,
     ) -> Result<MessagesOutcome, MessagesFailure> {
-        let mut during = Box::pin(self.hooks.during_call_hook(key, data, ROUTE_TYPE));
+        let mut during = Box::pin(self.hooks.during_call_hook(DuringCall {
+            key,
+            data,
+            route_type: ROUTE_TYPE,
+        }));
         let mut call = Box::pin(self.calls.call(data.clone(), key.is_proxy_admin));
         let mut during_done = false;
         let mut call_done: Option<MessagesOutcome> = None;

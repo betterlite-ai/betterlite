@@ -83,18 +83,24 @@ impl MessagesFailure {
     }
 
     pub(crate) fn from_hook(error: HookError, data: JsonMap) -> Self {
-        let kind = match error {
-            HookError::ModifyResponse(failure) => FailureKind::Blocked(failure),
-            HookError::Http { status, detail } => FailureKind::Http { status, detail },
-            HookError::Other { message } => FailureKind::Ordinary(Box::new(OrdinaryFailure {
+        let kind = FailureKind::from(error);
+        Self { kind, data }
+    }
+}
+
+impl From<HookError> for FailureKind {
+    fn from(error: HookError) -> Self {
+        match error {
+            HookError::ModifyResponse(failure) => Self::Blocked(failure),
+            HookError::Http { status, detail } => Self::Http { status, detail },
+            HookError::Other { message } => Self::Ordinary(Box::new(OrdinaryFailure {
                 status: 500,
                 message,
                 error_type: None,
                 param: None,
                 timeout: None,
             })),
-        };
-        Self { kind, data }
+        }
     }
 }
 
