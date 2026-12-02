@@ -21,7 +21,9 @@ fn object(text: &str) -> JsonObject {
 fn input(data: &str) -> BatchListRouteInput {
     BatchListRouteInput {
         data: object(data),
-        ..BatchListRouteInput::default()
+        query: BatchListQuery::default(),
+        headers: BatchListHeaders::default(),
+        provider: None,
     }
 }
 
