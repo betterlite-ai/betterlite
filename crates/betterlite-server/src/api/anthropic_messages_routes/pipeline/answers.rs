@@ -3,15 +3,13 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::AnswerInputs;
 use super::CLIENT_MODEL_KEY;
 use super::MessagesPipeline;
 use super::ROUTE_TYPE;
-use crate::api::anthropic_messages_routes::errors::blocked::strip_total_tokens;
+use crate::api::anthropic_messages_routes::errors::blocked::{decision_object, strip_total_tokens};
 use crate::api::anthropic_messages_routes::errors::{FailureKind, MessagesFailure};
 use crate::api::anthropic_messages_routes::hooks::SuccessfulCall;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
@@ -65,7 +63,7 @@ impl MessagesPipeline {
         let call = SharedCall {
             source,
             key,
-            request_data: shared_json_object(data),
+            request_data: decision_object(&data),
             request: Some(parts),
         };
         let body = self
@@ -160,22 +158,5 @@ impl MessagesPipeline {
             response_tail::header_input(key.headers.clone(), Some(call_id), hidden, data, cost);
         input.version = Some(self.settings.version.clone());
         custom_headers(&input, self.settings.detailed_timing)
-    }
-}
-
-fn shared_json_object(data: JsonMap) -> JsonObject {
-    data.into_iter()
-        .map(|(key, value)| (key, shared_json(value)))
-        .collect()
-}
-
-fn shared_json(value: JsonValue) -> Json {
-    match value {
-        JsonValue::Null => Json::Null,
-        JsonValue::Bool(flag) => Json::Bool(flag),
-        JsonValue::Number(number) => Json::Number(number),
-        JsonValue::String(text) => Json::Text(text),
-        JsonValue::Array(items) => Json::List(items.into_iter().map(shared_json).collect()),
-        JsonValue::Object(fields) => Json::Object(shared_json_object(fields)),
     }
 }

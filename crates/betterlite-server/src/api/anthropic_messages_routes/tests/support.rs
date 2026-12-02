@@ -622,21 +622,19 @@ pub(crate) fn harness_with(
     let calls = MessagesCallSteps::new(
         ROUTE_TYPE,
         MessagesCallParts {
-            dispatch: dispatch.clone(),
+            dispatch: Arc::clone(&dispatch),
             routing: routing.clone(),
             read_through: None,
             mock: MockTestingParams::default(),
             user_model: user_model.clone(),
         },
     );
-    let pre_call_port: Arc<dyn PreCall<MessagesKey>> = pre_call.clone();
-    let hooks_port: Arc<dyn MessagesHooks> = hooks.clone();
     let parts = MessagesRouteParts {
-        pre_call: pre_call_port,
+        pre_call: Arc::clone(&pre_call),
         generator: SharedStreamGenerator::<MessagesKey, StreamPassThroughHooks>::standalone(None),
         calls,
         routing,
-        hooks: hooks_port,
+        hooks: Arc::clone(&hooks),
     };
     let services = Arc::new(MessagesRouteServices::new(parts, route_settings));
     Harness {
