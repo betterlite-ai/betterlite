@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from contextlib import redirect_stdout
 from typing import cast
 
+import litellm
+
 from fastapi import HTTPException
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.proxy import proxy_server
@@ -150,8 +152,6 @@ async def websocket(scenario: Scenario) -> Observed:
 
 
 async def observe(scenario: Scenario) -> Observed:
-    import litellm
-
     proxy_server.master_key = scenario["master_key"]
     proxy_server.general_settings = GeneralSettings(
         allow_user_auth=scenario["allow_user_auth"]
