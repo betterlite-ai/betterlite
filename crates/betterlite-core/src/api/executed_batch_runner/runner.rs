@@ -65,37 +65,35 @@ where
                 let created = self.create(create).await?;
                 Ok(ExecutedBatchRunnerResult::Created(Box::new(created)))
             }
-            ExecutedBatchRunnerInput::Cancel(cancel) => Ok(ExecutedBatchRunnerResult::Cancelled(
-                self.cancel(cancel).await?,
-            )),
+            ExecutedBatchRunnerInput::Cancel(cancel) => {
+                let batch_id = cancel.batch_id.as_str();
+                loop {
+                    let Some(current) = self.load_stored(batch_id).await? else {
+                        let message = format!("Batch {batch_id} not found");
+                        return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                            Box::new(batch_error(404, &message)),
+                        ));
+                    };
+                    if let Some(cancelled) = self.try_cancel(cancel, current).await? {
+                        return Ok(ExecutedBatchRunnerResult::Cancelled(cancelled));
+                    }
+                }
+            }
             ExecutedBatchRunnerInput::FailAbandoned(abandoned) => Ok(
                 ExecutedBatchRunnerResult::Failed(self.fail_abandoned(abandoned).await?),
             ),
         }
     }
 
-    async fn cancel(
+    async fn load_stored(
         &self,
-        input: &CancelExecutedBatch,
-    ) -> Result<BatchObject, RunnerError<Store, Files, Storage, Uploader>> {
-        let batch_id = input.batch_id.as_str();
-        loop {
-            let Some(current) = self
-                .deps
-                .store
-                .load_batch(batch_id)
-                .await
-                .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
-            else {
-                let message = format!("Batch {batch_id} not found");
-                return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
-                    Box::new(batch_error(404, &message)),
-                ));
-            };
-            if let Some(cancelled) = self.try_cancel(input, current).await? {
-                return Ok(cancelled);
-            }
-        }
+        batch_id: &str,
+    ) -> Result<Option<BatchObject>, RunnerError<Store, Files, Storage, Uploader>> {
+        self.deps
+            .store
+            .load_batch(batch_id)
+            .await
+            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)
     }
 
     async fn try_cancel(
@@ -163,11 +161,8 @@ where
             return Ok(failed);
         }
         Ok(self
-            .deps
-            .store
-            .load_batch(&batch.id)
-            .await
-            .map_err(RunnerError::<Store, Files, Storage, Uploader>::Store)?
+            .load_stored(&batch.id)
+            .await?
             .unwrap_or_else(|| batch.clone()))
     }
 }

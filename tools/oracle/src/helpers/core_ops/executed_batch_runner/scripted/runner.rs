@@ -10,7 +10,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchStatus;
 use chrono::{DateTime, Utc};
-use serde_json;
 
 use super::super::events::{Event, UploadedLine, UploadedResponse};
 use super::Scripted;
