@@ -156,7 +156,10 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
         }
     }
 
-    pub(super) fn finish<Payload: Serialize>(&self, body: &Payload) -> Result<Response, Failure> {
+    pub(super) fn finish<Payload>(&self, body: &Payload) -> Result<Response, Failure>
+    where
+        Payload: Serialize,
+    {
         let encoded = serde_json::to_vec(body)
             .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
         let mut response = Response::new(Body::from(encoded));

@@ -36,7 +36,10 @@ pub const PROVIDER_FILE_PATH: &str = "/{provider}/v1/files/{*file_id}";
 pub fn routes<Catalog, Grants>(state: Arc<FileReadState<Catalog, Grants>>) -> Router
 where
     Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog> + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
+        + Send
+        + Sync
+        + 'static,
 {
     Router::new()
         .route(FILES_PATH, get(serve::<Catalog, Grants>))
@@ -55,7 +58,10 @@ async fn serve<Catalog, Grants>(
 ) -> Response
 where
     Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog> + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
+        + Send
+        + Sync
+        + 'static,
 {
     let Some((principal, auth)) = authorize(&request) else {
         return fine_tuning_reply::unauthenticated();

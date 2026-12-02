@@ -28,7 +28,7 @@ pub(super) async fn run<Catalog, Grants>(
 ) -> Response
 where
     Catalog: CredentialCatalog + Sync,
-    Grants: ModelGrant<Catalog> + Sync,
+    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException> + Sync,
 {
     let mut flow = Flow {
         state: start.state,
@@ -55,7 +55,7 @@ async fn list<Catalog, Grants>(
 ) -> Result<Response, Failure>
 where
     Catalog: CredentialCatalog + Sync,
-    Grants: ModelGrant<Catalog> + Sync,
+    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException> + Sync,
 {
     validate_file_list_limit(query.limit)
         .map_err(|error| Failure::Refused(errors::invalid_limit(error)))?;
