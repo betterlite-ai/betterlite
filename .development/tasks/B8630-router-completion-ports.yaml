@@ -11,7 +11,13 @@ description: >-
   Assembly. `router_completion(state: &ServerState) -> Result<RouterCompletion, RouterPortError>` builds `RouterCompletionParts` once. Implement RouterSource for the server's RouterHandle in this module (the handle's router, or NoRouter while it is empty) and give every adapter `state.shared.router` (an `Arc<RouterHandle>` over the ProxyRouter B8611 builds from config.yaml at startup, which B8610 puts in Shared) as its source. Build the constructor inputs from the loaded config with the server's routing modules in crates/betterlite-server/src/routing (routing_state.rs, router_core.rs's RouterServices, retry_policy.rs's resolve, strategy_dispatch.rs's strategy_from_config, request_scheduler.rs, cooldown_state.rs, fallback_attempts.rs's access and budget checks), calling them as they are. Then add B5656's `AsyncCompletionTarget` and `CompletionTarget` built with `state.shared.http` (the outbound ProxiedClient); B8440's `SilentExperiments`; B8466's prompt management entry with the compile step the server has today (B117 later binds the prompt runtime's); the system clock; and the router settings B6020 lists, read from config.yaml `router_settings` with LiteLLM's defaults: `cache_responses` false, `default_priority` none, `default_litellm_params` an empty map, `fallbacks`, `context_window_fallbacks` and `content_policy_fallbacks` none, `expose_router_debug_in_errors` false. Read them from the config sections B016, B302 and B310 already load; this task loads no key of its own. `RouterPortError` is this module's error enum, one variant per assembly step that can fail.
 
 
-  Response metadata. A non-stream router answer has no `model_id` or `api_base` in its `_hidden_params` today. In LiteLLM the router puts the deployment's `model_info` into the call's kwargs (_update_kwargs_with_deployment), and after the call the client wrapper's update_response_metadata copies `model_info.id` and get_api_base's answer into `_hidden_params` (litellm/litellm_core_utils/llm_response_utils/response_metadata.py L118-L137). RouterCompletion calls its targets directly, and the sdk port for that wrapper step (ResponseMetadataUpdater) has no implementation yet, so B6022's branch added the two keys in a target of its own. Fix it once in the sdk's router attempt, where the deployment is known: in crates/betterlite-sdk/src/router_completion/acompletion.rs (finish_outcome) and completion.rs (the blocking attempt), a `CallOutcome::Response` and the body of a `CallOutcome::ResponsesStream` get `model_id` and `api_base` from `initial_hidden_params(&context.deployment)`, the seed the ChatStream arm already hands the stream wrapper, written with `set_hidden_param` (router_completion/support.rs). A deployment without an id gives a null model_id, as LiteLLM does. Streams keep the seed they get today. Write no second reader of model_info or api_base, and leave the completion_call targets alone: they never see the deployment. Tests go in router_completion/tests/hidden_params.rs, declared in router_completion/tests.rs.
+  Response metadata. A non-stream router answer has no `model_id` or `api_base` in its `_hidden_params` today, and the stream seed copies `api_base` raw from litellm_params. In LiteLLM the router puts the deployment's `model_info` into the call's kwargs (_update_kwargs_with_deployment), and after the call the client wrapper's update_response_metadata writes `model_info.id` and get_api_base's answer into `_hidden_params`, for stream and non-stream answers alike (litellm/litellm_core_utils/llm_response_utils/response_metadata.py, set_hidden_params, L118-L137). RouterCompletion calls its targets directly, and the sdk port for that wrapper step (ResponseMetadataUpdater) has no implementation yet, so B6022's branch added the two keys in a target of its own. Fix it once in the sdk's router attempt, where the deployment is known, and leave the completion_call targets alone: they never see the deployment.
+
+
+  The api_base lookup. Declare `ApiBaseLookup` in crates/betterlite-sdk/src/router_completion/ports.rs with one method, `fn api_base(&self, model: &str, litellm_params: &JsonObject) -> Option<String>`: LiteLLM's get_api_base over the deployment's litellm_params.model and its litellm_params, where every lookup failure answers None. Add it to `RouterCompletionParts` in crates/betterlite-sdk/src/router_completion.rs as `api_base: Arc<dyn ApiBaseLookup>`, and give the three sdk test supports that build RouterCompletionParts today (router_completion/tests/support.rs, router_single_calls/tests/support.rs and router_generic/tests/support/setup.rs) a fake. Its adapter is the lookup the alerting runtime already has: move crates/betterlite-server/src/alerting/runtime/api_base.rs (RuntimeApiBase with its ResolutionContext over the bundled catalog and provider registry, VertexHooks and api_base_params) to crates/betterlite-router-ports/src/completion_ports/api_base.rs. It keeps its betterlite-logging ApiBaseResolver implementation and adds the ApiBaseLookup one, which maps an error to None. Drop `mod api_base;` from alerting/runtime.rs, let alerting/runtime/assemble.rs take RuntimeApiBase from betterlite_router_ports, and move alerting/runtime/tests/api_base.rs to completion_ports/api_base/tests.rs, dropping its `mod api_base;` line from alerting/runtime/tests.rs, so no copy stays in the server. Add betterlite-sdk, betterlite-logging, betterlite-vertex, indexmap and secrecy to crates/betterlite-router-ports/Cargo.toml. The server assembly passes RuntimeApiBase::bundled() as the parts' api_base.
+
+
+  The attempt. In router_completion/support.rs, `initial_hidden_params` takes the lookup next to the deployment: model_id stays the deployment's `model_info.id`, null without one as in LiteLLM, and api_base becomes the lookup's answer instead of the raw litellm_params value, so the ChatStream seed in acompletion.rs and completion.rs changes with it. In acompletion.rs (finish_outcome) and completion.rs (the blocking attempt), a `CallOutcome::Response` and the body of a `CallOutcome::ResponsesStream` get the same `model_id` and `api_base` from `initial_hidden_params`, written with `set_hidden_param` (router_completion/support.rs). Write no second reader of model_info or api_base. Tests: router_completion/tests/hidden_params.rs, declared in router_completion/tests.rs, drives both attempts with a fake lookup that records what it is asked, and checks that a non-stream answer and a stream seed carry the deployment's model_id and the lookup's api_base, that the lookup gets the deployment's model and litellm_params, and that a deployment without an id gives a null model_id. completion_ports/api_base/tests.rs keeps the three moved cases and adds three over the bundled catalog: a deployment with its own api_base answers it, `openai/gpt-4o` with none answers LiteLLM's openai default `https://api.openai.com`, and a vertex claude deployment whose vertex_location get_vertex_base_url refuses answers None.
 
 
   Tests. completion_ports/tests.rs builds a ProxyRouter from B10248's RouterParts with two deployments of one model group and hands it to the adapters as an `Arc<ProxyRouter>` source. It checks that each selection adapter returns the same deployment id the router's own selection returns, that a source answering NoRouter makes selection fail with "No models configured on proxy", that the stamp adapter sets num_retries and the failed deployment id on the error, that the fallback adapter moves a failing attempt to the second deployment, and that the compaction adapter hands the request back unchanged. router_completion/tests.rs builds a real Router from a small config.yaml with the same two deployments against a local mock upstream (a tokio TcpListener that answers one chat completion), assembles RouterCompletion with router_completion, and checks that acompletion returns the upstream answer, that a 500 from the first deployment moves the call to the second (the retry and fallback adapters reach the router), that a stream request returns B311's wrapper, and that an empty RouterHandle makes acompletion fail with NoRouter's text. No route calls RouterCompletion in this task, so there are no HTTP oracle cases; the routes that use it prove it.
@@ -22,10 +28,17 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
-  - crates/betterlite-sdk/src/router_completion/acompletion.rs
-  - crates/betterlite-sdk/src/router_completion/completion.rs
-  - crates/betterlite-sdk/src/router_completion/tests.rs
-  - crates/betterlite-sdk/src/router_completion/tests/hidden_params.rs
+  - crates/betterlite-sdk/src/router_completion.rs
+  - crates/betterlite-sdk/src/router_completion/**
+  - crates/betterlite-sdk/src/router_single_calls/tests/support.rs
+  - crates/betterlite-sdk/src/router_generic/tests/support/setup.rs
+  - crates/betterlite-router-ports/Cargo.toml
+  - Cargo.lock
+  - crates/betterlite-server/src/alerting/runtime.rs
+  - crates/betterlite-server/src/alerting/runtime/api_base.rs
+  - crates/betterlite-server/src/alerting/runtime/assemble.rs
+  - crates/betterlite-server/src/alerting/runtime/tests.rs
+  - crates/betterlite-server/src/alerting/runtime/tests/api_base.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2779-L2830
@@ -47,14 +60,16 @@ dod:
   proof: [completion-assembly-tests]
 - text: A failing first deployment is retried on the second through the retry and fallback adapters, and a stream request comes back wrapped by B311.
   proof: [completion-port-tests, completion-assembly-tests]
-- text: A non-stream router answer, blocking or async, carries the deployment's model_id and api_base in `_hidden_params`, the same values the stream seed gives, with a null model_id when the deployment has no id.
+- text: A router answer, blocking or async, non-stream body and stream seed alike, carries the deployment's model_id and the api_base ApiBaseLookup gives in `_hidden_params`, with a null model_id when the deployment has no id.
   proof: [router-hidden-params]
+- text: The get_api_base lookup lives once, in betterlite-router-ports' completion_ports, the alerting runtime calls it there, and it answers a deployment's own api_base, LiteLLM's openai default for an openai deployment without one, and None for a lookup that fails.
+  proof: [api-base-moved, completion-port-tests]
 checks:
   optional: []
   commands:
   - id: completion-port-home
     why: an adapter was written in the server or the Python crate instead of the shared crate
-    run: test -n "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl(<[^>]*>)? Routing for' crates/betterlite-router-ports/src)" && test -z "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl(<[^>]*>)? (Routing|ErrorStamps|FallbackRuns|FallbackStreamHelpers|StreamWrappers|ReasoningSteps|Compaction|Schedulers|RouterMetrics|DeploymentClients) for' crates/betterlite-server/src crates/betterlite-python/src)"
+    run: test -n "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl(<[^>]*>)? Routing for' crates/betterlite-router-ports/src)" && test -z "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl(<[^>]*>)? (Routing|ErrorStamps|FallbackRuns|FallbackStreamHelpers|StreamWrappers|ReasoningSteps|Compaction|Schedulers|RouterMetrics|DeploymentClients|ApiBaseLookup) for' crates/betterlite-server/src crates/betterlite-python/src)"
   - id: completion-port-tests
     why: an adapter is missing, forwards to the wrong router call, or ignores a missing router
     run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/)'
@@ -64,11 +79,11 @@ checks:
   - id: router-hidden-params
     why: a non-stream router answer lacks the deployment's model_id or api_base, or the two answer shapes disagree
     run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::hidden_params::/)'
+  - id: api-base-moved
+    why: the get_api_base lookup is still in the server or was copied there, or the shared crate has no ApiBaseLookup adapter
+    run: test ! -e crates/betterlite-server/src/alerting/runtime/api_base.rs && test -z "$(grep -rlE 'impl ApiBaseHooks for' crates/betterlite-server/src)" && grep -rqE 'impl ApiBaseLookup for' crates/betterlite-router-ports/src/completion_ports
 oracle_cases: []
-deviations:
-- what: A router answer's `_hidden_params.api_base` is the deployment's own litellm_params.api_base, null when the deployment names none, for stream and non-stream answers alike.
-  why: LiteLLM computes it with get_api_base, which falls back to the provider base from get_llm_provider, the vertex URL and the openai and gemini defaults. The sdk's router attempt holds no resolution context for that lookup, and B6020's stream seed (initial_hidden_params) already answers this way, so both answer shapes agree.
-  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/get_api_base.py#L30-L113
+deviations: []
 out_of_scope:
 - "The completion logic itself (acompletion, _acompletion, completion, the batch helpers): B6020. Every router service behind a port: the router task named next to it in the description."
 - "ProxyRouter, RouterParts, RouterSource and NoRouter: B10248."
