@@ -16,7 +16,7 @@ use betterlite_core::api::responses_read_routes::polling::{
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use crate::api::responses_read_routes::error::{internal, missing_key_response, poll_denial};
+use crate::api::responses_read_routes::error::{denial_response, internal, missing_key_response};
 use crate::api::responses_read_routes::processor::ProviderOperation;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::vector_file_routes::failure::detail_response;
@@ -138,7 +138,7 @@ fn deleted_body(response_id: &str) -> JsonMap {
 // an uncaught polling HTTPException is a FastAPI detail body, except the owner denial, which is the shared 403 envelope
 fn polling_failure(error: PollingRouteError) -> Response {
     match error {
-        PollingRouteError::Forbidden(denial) => poll_denial(denial, None),
+        PollingRouteError::Forbidden(denial) => denial_response(denial.to_string(), 403, None),
         other => {
             let status = other.status_code();
             detail_response(status, &other.detail())

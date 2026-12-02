@@ -13,7 +13,7 @@ use super::{responses_call, route_type};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::responses_read_routes::error::{
-    failure_response, id_denial, internal, pre_call_failure,
+    denial_response, failure_response, internal, pre_call_failure,
 };
 use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome, ProviderRequest,
@@ -105,7 +105,9 @@ async fn finish_provider(
     let call_id = output.logging.litellm_call_id.clone();
     let routed = match authorize(state, context, output.data, operation) {
         Ok(routed) => routed,
-        Err(error) => return id_denial(&error, Some(&call_id)),
+        Err(error) => {
+            return denial_response(error.to_string(), error.status_code(), Some(&call_id));
+        }
     };
     let header_data = routed.clone();
     let provider_request = ProviderRequest {
@@ -197,7 +199,7 @@ fn body_response(input: BodyResponse<'_>) -> Response {
             let mut answer = (**response).clone();
             if operation == ProviderOperation::Get || operation == ProviderOperation::Cancel {
                 if let Err(error) = state.policy.encrypt(&mut answer, &context.principal) {
-                    return id_denial(&error, Some(call_id));
+                    return denial_response(error.to_string(), error.status_code(), Some(call_id));
                 }
             }
             Json(answer).into_response()

@@ -2,8 +2,6 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
-use betterlite_core::api::responses_poll_state::access::PollDenial;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::rate_limit::ProxyRateLimitError;
 
@@ -49,40 +47,20 @@ pub(crate) fn failure_response(failure: &ProviderFailure, call_id: Option<&str>)
     )
 }
 
-// B929's denial and the polling owner deviation share the 403 permission_error envelope
-pub(crate) fn id_denial(error: &ResponsesIdSecurityError, call_id: Option<&str>) -> Response {
-    let status = error.status_code();
-    let (error_type, code) = if status == 403 {
-        (
-            WireField::Text(String::from("permission_error")),
-            WireField::Text(String::from("403")),
-        )
+// B929 and polling owner denials share this status-specific error envelope.
+pub(crate) fn denial_response(message: String, status: u16, call_id: Option<&str>) -> Response {
+    let error_type = if status == 403 {
+        String::from("permission_error")
     } else {
-        (
-            WireField::Text(String::from("internal_server_error")),
-            WireField::Text(status.to_string()),
-        )
+        String::from("internal_server_error")
     };
     envelope(
         status,
-        error.to_string(),
+        message,
         ErrorFields {
-            error_type,
+            error_type: WireField::Text(error_type),
             param: WireField::Null,
-            code,
-        },
-        call_id,
-    )
-}
-
-pub(crate) fn poll_denial(denial: PollDenial, call_id: Option<&str>) -> Response {
-    envelope(
-        403,
-        denial.to_string(),
-        ErrorFields {
-            error_type: WireField::Text(String::from("permission_error")),
-            param: WireField::Null,
-            code: WireField::Text(String::from("403")),
+            code: WireField::Text(status.to_string()),
         },
         call_id,
     )
