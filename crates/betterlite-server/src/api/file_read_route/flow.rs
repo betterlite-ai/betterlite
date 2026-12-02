@@ -64,7 +64,11 @@ pub(super) struct Flow<'flow, Catalog, Grants> {
     pub(super) body: Body,
 }
 
-impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
+impl<Catalog, Grants> Flow<'_, Catalog, Grants>
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
     pub(super) async fn pre_call(&mut self, route_type: RouteType) -> Result<(), Failure> {
         let input = PreCallInput {
             data: mem::take(&mut self.data),
@@ -96,7 +100,7 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
             self.principal,
         )
         .await
-        .map_err(|error| Failure::Refused(errors::managed(error)))
+        .map_err(|error| Failure::Refused(errors::managed(&error)))
     }
 
     pub(super) async fn absorb(&mut self) -> Result<(), Failure> {
@@ -216,7 +220,11 @@ pub(super) async fn read<Catalog, Grants>(
     purpose: Option<String>,
     provider: &str,
     trusted: Option<TrustedCredentials>,
-) -> Result<Option<FileReply>, FileReadFailure> {
+) -> Result<Option<FileReply>, FileReadFailure>
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
     let call = ReadCall {
         operation,
         file_id,
@@ -256,7 +264,11 @@ pub(super) fn routed_debug(operation: Operation, model: &str, original_file_id: 
 pub(super) async fn fail<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     error: FileReadFailure,
-) -> Response {
+) -> Response
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
     flow.state.hooks.failure(&flow.data, &error).await;
     let message = match &error {
         FileReadFailure::Status(status) => status.message.clone(),
@@ -277,7 +289,11 @@ pub(super) async fn fail<Catalog, Grants>(
 pub(super) async fn refuse<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     failure: Failure,
-) -> Response {
+) -> Response
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
     match failure {
         Failure::Response(response) => *response,
         Failure::Refused(error) => fail(flow, error).await,

@@ -34,7 +34,7 @@ pub const FILE_PATH: &str = "/files/{*file_id}";
 pub const V1_FILE_PATH: &str = "/v1/files/{*file_id}";
 pub const PROVIDER_FILE_PATH: &str = "/{provider}/v1/files/{*file_id}";
 
-pub fn routes(state: Arc<production::ProductionState>) -> Router {
+pub(crate) fn routes(state: Arc<production::ProductionState>) -> Router {
     Router::new()
         .route(
             FILES_PATH,

@@ -42,7 +42,7 @@ pub(super) fn http(status: u16, message: &str) -> FileReadFailure {
     }
 }
 
-pub(super) fn managed(error: FileUploadOptionsError) -> FileReadFailure {
+pub(super) fn managed(error: &FileUploadOptionsError) -> FileReadFailure {
     FileReadFailure::Http {
         status: error.status(),
         detail: error.to_string(),
