@@ -59,6 +59,7 @@ workspace = true
 [dev-dependencies]
 betterlite-cache = { path = "../betterlite-cache" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
+betterlite-router-ports = { path = "../betterlite-router-ports" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server = { path = "../betterlite-server", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }

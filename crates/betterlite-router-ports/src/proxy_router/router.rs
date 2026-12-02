@@ -14,7 +14,6 @@ use betterlite_models::model_registration::ModelRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
@@ -29,7 +28,7 @@ use super::build::{
     seed_catalog, seeded_registry,
 };
 use super::error::ProxyRouterError;
-use super::parts::{RouterParts, model_entry};
+use super::parts::RouterParts;
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -66,9 +65,8 @@ pub struct ProxyRouter {
 impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
-        log_initialized_models(&parts.deployments);
-        let entries: Vec<ModelEntry> = parts.deployments.iter().map(model_entry).collect();
-        let catalog = seed_catalog(&entries);
+        log_initialized_models(&parts.entries);
+        let catalog = seed_catalog(&parts.entries);
         let aliases = alias::from_config(&parts.model_group_alias);
         // LiteLLM's known_model_names holds the deployments it created, not every config entry
         let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
@@ -130,7 +128,7 @@ impl ProxyRouter {
 
     // The deployments of one consistent moment; a writer swaps in the next catalog and keeps this one readable.
     #[must_use]
-    pub(crate) fn catalog_snapshot(&self) -> Arc<DeploymentCatalog> {
+    pub fn catalog_snapshot(&self) -> Arc<DeploymentCatalog> {
         let held = self.catalog.read().unwrap_or_else(PoisonError::into_inner);
         let snapshot = Arc::clone(&held);
         drop(held);
@@ -139,7 +137,7 @@ impl ProxyRouter {
 
     // CatalogQueries over the snapshot and the router's live lookup handles.
     #[must_use]
-    pub(crate) fn catalog_queries<'router>(
+    pub fn catalog_queries<'router>(
         &'router self,
         snapshot: &'router DeploymentCatalog,
     ) -> CatalogQueries<'router> {
@@ -157,7 +155,7 @@ impl ProxyRouter {
 
     // Router.model_group_alias as the policy engine reads it: each alias with the group it resolves to.
     #[must_use]
-    pub(crate) fn model_group_aliases(&self) -> Vec<(String, String)> {
+    pub fn model_group_aliases(&self) -> Vec<(String, String)> {
         self.aliases
             .iter()
             .filter_map(|(alias, target)| {

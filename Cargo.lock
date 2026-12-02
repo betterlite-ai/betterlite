@@ -996,6 +996,7 @@ dependencies = [
  "betterlite-pyhost",
  "betterlite-redis",
  "betterlite-router",
+ "betterlite-router-ports",
  "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-server",
@@ -4688,6 +4689,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "betterlite-router-ports"
+version = "0.1.0"
+dependencies = [
+ "betterlite-bedrock",
+ "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-models",
+ "betterlite-redis",
+ "betterlite-router",
+ "indexmap 2.14.2",
+ "secrecy",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "betterlite-routes"
 version = "0.1.0"
 dependencies = [
@@ -4863,6 +4885,7 @@ dependencies = [
  "betterlite-reporting",
  "betterlite-roi",
  "betterlite-router",
+ "betterlite-router-ports",
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
