@@ -1,9 +1,11 @@
+import litellm
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
 
-from .adapter import PROCESSED, PROXY, SCRIPT, FakeCounter
+from .adapter import JSON, PROCESSED, PROXY, SCRIPT, Answer, Call, FakeCounter, Input
 from .app import App
-from .wire import JSON, Answer, Call, Input
+
+litellm.suppress_debug_info = True
 
 
 def install(call: Call) -> FakeCounter:

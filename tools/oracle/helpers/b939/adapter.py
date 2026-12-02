@@ -1,24 +1,65 @@
 import sys
 import types
 from collections.abc import Awaitable, Callable
-from typing import Final
+from typing import Final, Literal, Required, TypedDict
 
 from fastapi import Request
 from litellm.proxy._types import ProxyException, TokenCountRequest
 from litellm.proxy.common_request_processing import create_response
 from litellm.types.utils import TokenCountResponse
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
-from .wire import (
-    COUNTER_REQUEST,
-    OBJECT,
-    OPTIONAL_TEXT,
-    PROCESSING_MODULE,
-    PROXY_MODULE,
-    TEXT,
-    Counted,
-    Processed,
-)
+JSON: Final = TypeAdapter(JsonValue)
+OBJECT: Final = TypeAdapter(dict[str, JsonValue])
+TEXT: Final = TypeAdapter(str)
+OPTIONAL_TEXT: Final = TypeAdapter(str | None)
+PROXY_MODULE: Final = "litellm.proxy.proxy_server"
+PROCESSING_MODULE: Final = "litellm.proxy.common_request_processing"
+
+
+class CounterRequest(TypedDict):
+    model: str
+    prompt: str | None
+    messages: list[dict[str, JsonValue]] | None
+    contents: list[dict[str, JsonValue]] | None
+    tools: list[dict[str, JsonValue]] | None
+    system: JsonValue | None
+
+
+COUNTER_REQUEST: Final = TypeAdapter(CounterRequest)
+
+
+class Call(TypedDict):
+    operation: Required[Literal["input_tokens", "compact"]]
+    path: Required[str]
+    body: Required[JsonValue]
+    authorized: Required[bool]
+    counter_tokens: Required[int]
+    compact_reply: Required[JsonValue]
+    compact_failure: Required[bool]
+
+
+class Input(TypedDict):
+    calls: list[Call]
+
+
+class Counted(TypedDict):
+    request: CounterRequest
+    call_endpoint: bool
+
+
+class Processed(TypedDict):
+    data: dict[str, JsonValue]
+    route_type: str
+    model: str | None
+
+
+class Answer(TypedDict):
+    status: int
+    body: JsonValue
+    counted: list[Counted]
+    processed: list[Processed]
+    handled: int
 
 
 # the body read compact_response asks proxy_server for at call time
@@ -58,12 +99,11 @@ class FakeCounter:
     async def __call__(
         self, *, request: TokenCountRequest, call_endpoint: bool
     ) -> TokenCountResponse:
-        self.counted.append(
-            {
-                "request": COUNTER_REQUEST.validate_json(request.model_dump_json()),
-                "call_endpoint": call_endpoint,
-            }
-        )
+        recorded: Counted = {
+            "request": COUNTER_REQUEST.validate_json(request.model_dump_json()),
+            "call_endpoint": call_endpoint,
+        }
+        self.counted.append(recorded)
         return TokenCountResponse(
             total_tokens=self.total_tokens,
             request_model=request.model,
@@ -148,12 +188,13 @@ class FakeProcessor:
     async def _handle_llm_api_exception(self, **kwargs: JsonValue) -> ProxyException:
         del kwargs
         SCRIPT.handled += 1
-        return ProxyException(
+        failure: ProxyException = ProxyException(
             message="handled by the exception port",
             type="internal_server_error",
             param=None,
             code=502,
         )
+        return failure
 
 
 class ProcessingModule(types.ModuleType):
