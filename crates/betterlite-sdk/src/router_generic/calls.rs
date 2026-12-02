@@ -1,7 +1,11 @@
 use std::sync::Arc;
 
+use super::attempt::generic_attempt;
 use super::ports::{GenericAttempt, MessagesAttempt};
-use super::{MESSAGES_ATTEMPT, PLAIN_ATTEMPT, RouterGeneric, RouterGenericParts};
+use super::{
+    GenericError, GenericOutcome, MESSAGES_ATTEMPT, PLAIN_ATTEMPT, RequestMap, RouterGeneric,
+    RouterGenericParts,
+};
 use crate::router_call_contract::GenericCallExecutor;
 use async_trait::async_trait;
 
