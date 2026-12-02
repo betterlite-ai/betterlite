@@ -6,7 +6,6 @@ use betterlite_core::operation::text_completion::{
     TextCompletionResult,
 };
 use betterlite_core::operation::text_stream::TextStreamAnswer;
-use betterlite_http::error::HttpError;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::response::ChatResponse;
@@ -25,7 +24,6 @@ use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use betterlite_provider::regional_host_dispatch::gateway::{Regional, RegionalResult};
-use futures_util::stream::BoxStream;
 use futures_util::stream::StreamExt as _;
 
 use super::CompletionCalls;
@@ -106,22 +104,18 @@ pub(super) async fn chat_bridge(
         .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
     // a self-hosted runtime the server could not build leaves the adapter unavailable, never the route broken
     let self_hosted = calls.state.self_hosted_runtime.runtime.as_ref().ok();
-    if matches!(
-        Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition),
-        Ok(Provider::HostedPlatform(
-            HostedPlatform::FireworksAi | HostedPlatform::TogetherAi
-        ))
-    ) {
-        let provider = call
-            .deployment
-            .model
-            .split('/')
-            .next()
-            .unwrap_or("hosted_platform");
+    if let Ok(Provider::HostedPlatform(HostedPlatform::FireworksAi | HostedPlatform::TogetherAi)) =
+        Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition)
+    {
         return Err(TextCompletionFailure::new(
             501,
             Some("UnavailableAdapter"),
-            provider.to_owned(),
+            call.deployment
+                .model
+                .split('/')
+                .next()
+                .unwrap_or("hosted_platform")
+                .to_owned(),
         ));
     }
     let mut chat = chat_request(call.request).map_err(bridge_failure)?;
@@ -187,7 +181,9 @@ async fn streamed_answer(
             started.elapsed(),
         ));
     }
-    let Some(frames) = provider_frames(result) else {
+    let (OperationResult::Anthropic(AnthropicResult::Stream(frames))
+    | OperationResult::Regional(RegionalResult::Stream(frames))) = result
+    else {
         return Err(TextCompletionFailure::internal(MISMATCHED));
     };
     let chunks = ChatChunks {
@@ -197,19 +193,6 @@ async fn streamed_answer(
         usage: ChunkUsage::Anthropic,
     };
     Ok(frames_answer(chunks, headers, started.elapsed()))
-}
-
-// Both adapters rebuild their provider's chunks as the same LiteLLM frames, and each result shape is read as it came.
-fn provider_frames(
-    result: OperationResult,
-) -> Option<BoxStream<'static, Result<Vec<u8>, HttpError>>> {
-    if let OperationResult::Anthropic(AnthropicResult::Stream(frames)) = result {
-        return Some(frames);
-    }
-    if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
-        return Some(frames);
-    }
-    None
 }
 
 // The Messages reply read back as the chat response LiteLLM's text conversion takes; its tool calls and thinking drop out.

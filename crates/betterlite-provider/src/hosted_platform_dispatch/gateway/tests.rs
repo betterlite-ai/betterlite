@@ -181,80 +181,36 @@ fn chat(model: &str, stream: bool, extra: &str) -> OperationRequest {
     }
 }
 
-fn prepare_chat(stream: bool) {
-    for (platform, model) in [
-        (
-            HostedPlatform::FireworksAi,
-            "accounts/fireworks/models/llama-v3p1-8b-instruct",
-        ),
-        (
-            HostedPlatform::TogetherAi,
-            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-        ),
-        (HostedPlatform::Groq, "llama-3.1-8b-instant"),
-        (HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct"),
-        (HostedPlatform::Perplexity, "sonar"),
-        (HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct"),
-    ] {
-        let prepared = Provider::HostedPlatform(platform)
-            .prepare(
-                &chat(model, stream, ""),
-                &deployment(model, true),
-                &catalog(),
-            )
-            .unwrap();
-        let PreparedRequest::HostedPlatform(sent) = prepared else {
-            panic!("hosted request");
-        };
-        assert_eq!(sent.stream, stream);
-        assert!(sent.chat.http.url.path().ends_with("/chat/completions"));
-        assert_eq!(
-            sent.chat
-                .http
-                .headers
-                .get(http::header::AUTHORIZATION)
-                .unwrap(),
-            "Bearer key"
-        );
-        let body: serde_json::Value = serde_json::from_slice(&sent.chat.http.body).unwrap();
-        assert_eq!(body.get("model").unwrap(), model);
-    }
-}
-
-async fn upstream_chat(listener: TcpListener) -> String {
-    let (mut socket, _) = listener.accept().await.unwrap();
-    let mut request = Vec::new();
-    while !request.ends_with(b"\r\n\r\n") {
-        request.push(socket.read_u8().await.unwrap());
-    }
-    let header = String::from_utf8(request.clone()).unwrap();
-    let content_length = header
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().unwrap())
-        })
-        .unwrap();
-    let mut body = vec![0_u8; content_length];
-    socket.read_exact(&mut body).await.unwrap();
-    request.extend(body);
-    let response = br#"{"id":"reply","object":"chat.completion","created":1,"model":"upstream","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
-    socket
-        .write_all(
-            format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                response.len()
-            )
-            .as_bytes(),
+fn prepare_chat(platform: HostedPlatform, model: &str, stream: bool) {
+    let prepared = Provider::HostedPlatform(platform)
+        .prepare(
+            &chat(model, stream, ""),
+            &deployment(model, true),
+            &catalog(),
         )
-        .await
         .unwrap();
-    socket.write_all(response).await.unwrap();
-    String::from_utf8(request).unwrap()
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("hosted request");
+    };
+    assert_eq!(sent.stream, stream);
+    assert!(sent.chat.http.url.path().ends_with("/chat/completions"));
+    assert_eq!(
+        sent.chat
+            .http
+            .headers
+            .get(http::header::AUTHORIZATION)
+            .unwrap(),
+        "Bearer key"
+    );
+    let body: serde_json::Value = serde_json::from_slice(&sent.chat.http.body).unwrap();
+    assert_eq!(body.get("model").unwrap(), model);
 }
 
-async fn upstream_stream(listener: TcpListener) -> String {
+async fn upstream_reply(
+    listener: TcpListener,
+    response: &'static [u8],
+    content_type: &'static str,
+) -> String {
     let (mut socket, _) = listener.accept().await.unwrap();
     let mut request = Vec::new();
     while !request.ends_with(b"\r\n\r\n") {
@@ -272,11 +228,10 @@ async fn upstream_stream(listener: TcpListener) -> String {
     let mut body = vec![0_u8; content_length];
     socket.read_exact(&mut body).await.unwrap();
     request.extend(body);
-    let response = b"data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     socket
         .write_all(
             format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                 response.len()
             )
             .as_bytes(),
@@ -295,7 +250,7 @@ fn outbound_client() -> ProxiedClient {
 async fn live_chat(platform: HostedPlatform, model: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(upstream_chat(listener));
+    let server = tokio::spawn(upstream_reply(listener, br#"{"id":"reply","object":"chat.completion","created":1,"model":"upstream","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#, "application/json"));
     let (provider, entry) = routed_deployment(model, &format!("http://{address}/v1"));
     assert_eq!(provider, Provider::HostedPlatform(platform));
     let operation = chat(model, false, "");
@@ -327,7 +282,7 @@ async fn live_chat(platform: HostedPlatform, model: &str) {
 async fn live_stream(platform: HostedPlatform, model: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(upstream_stream(listener));
+    let server = tokio::spawn(upstream_reply(listener, b"data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream"));
     let (provider, entry) = routed_deployment(model, &format!("http://{address}/v1"));
     assert_eq!(provider, Provider::HostedPlatform(platform));
     let operation = chat(model, true, "");
@@ -359,19 +314,35 @@ async fn live_stream(platform: HostedPlatform, model: &str) {
     assert!(String::from_utf8(bytes).unwrap().contains("answer"));
 }
 
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct"
+)]
+#[case::together_ai(HostedPlatform::TogetherAi, "meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+#[case::cloudflare(HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct")]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
 #[tokio::test]
-async fn routed_chat() {
-    prepare_chat(false);
-    for (platform, model) in platform_models() {
-        live_chat(platform, model).await;
-    }
+async fn routed_chat(#[case] platform: HostedPlatform, #[case] model: &str) {
+    prepare_chat(platform, model, false);
+    live_chat(platform, model).await;
 }
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct"
+)]
+#[case::together_ai(HostedPlatform::TogetherAi, "meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+#[case::cloudflare(HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct")]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
 #[tokio::test]
-async fn streamed_chat() {
-    prepare_chat(true);
-    for (platform, model) in platform_models() {
-        live_stream(platform, model).await;
-    }
+async fn streamed_chat(#[case] platform: HostedPlatform, #[case] model: &str) {
+    prepare_chat(platform, model, true);
+    live_stream(platform, model).await;
 }
 
 #[test]
@@ -435,89 +406,92 @@ fn chat_parameter_policy() {
     assert_eq!(body.get("provider_option").unwrap(), "kept");
 }
 
-#[test]
-fn routed_embeddings() {
-    for (platform, model, input) in [
-        (
-            HostedPlatform::FireworksAi,
-            "nomic-ai/nomic-embed-text-v1.5",
-            r#"{"model":"client","input":"hi","dimensions":256}"#,
-        ),
-        (
-            HostedPlatform::TogetherAi,
-            "BAAI/bge-base-en-v1.5",
-            r#"{"model":"client","input":"hi"}"#,
-        ),
-        (
-            HostedPlatform::NvidiaNim,
-            "nvidia/nv-embedqa-e5-v5",
-            r#"{"model":"client","input":"hi","input_type":"query","truncate":"END"}"#,
-        ),
-        (
-            HostedPlatform::Perplexity,
-            "pplx-embed-v1-0.6b",
-            r#"{"model":"client","input":"hi"}"#,
-        ),
-    ] {
-        let request = OperationRequest::Embedding(Box::new(EmbeddingOperation {
-            model: String::from(model),
-            request: serde_json::from_str::<EmbeddingRequest>(input).unwrap(),
-        }));
-        let prepared = Provider::HostedPlatform(platform)
-            .prepare(&request, &deployment(model, true), &catalog())
-            .unwrap();
-        match prepared {
-            PreparedRequest::HostedPlatform(sent) => {
-                assert!(sent.chat.http.url.path().ends_with("/embeddings"));
-                if platform == HostedPlatform::NvidiaNim {
-                    let body: serde_json::Value =
-                        serde_json::from_slice(&sent.chat.http.body).unwrap();
-                    assert_eq!(body.get("input_type").unwrap(), "query");
-                    assert_eq!(body.get("truncate").unwrap(), "END");
-                }
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "nomic-ai/nomic-embed-text-v1.5",
+    r#"{"model":"client","input":"hi","dimensions":256}"#
+)]
+#[case::together_ai(
+    HostedPlatform::TogetherAi,
+    "BAAI/bge-base-en-v1.5",
+    r#"{"model":"client","input":"hi"}"#
+)]
+#[case::nvidia_nim_options(
+    HostedPlatform::NvidiaNim,
+    "nvidia/nv-embedqa-e5-v5",
+    r#"{"model":"client","input":"hi","input_type":"query","truncate":"END"}"#
+)]
+#[case::perplexity(
+    HostedPlatform::Perplexity,
+    "pplx-embed-v1-0.6b",
+    r#"{"model":"client","input":"hi"}"#
+)]
+fn routed_embeddings(#[case] platform: HostedPlatform, #[case] model: &str, #[case] input: &str) {
+    let request = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from(model),
+        request: serde_json::from_str::<EmbeddingRequest>(input).unwrap(),
+    }));
+    let prepared = Provider::HostedPlatform(platform)
+        .prepare(&request, &deployment(model, true), &catalog())
+        .unwrap();
+    match prepared {
+        PreparedRequest::HostedPlatform(sent) => {
+            assert!(sent.chat.http.url.path().ends_with("/embeddings"));
+            if platform == HostedPlatform::NvidiaNim {
+                let body: serde_json::Value = serde_json::from_slice(&sent.chat.http.body).unwrap();
+                assert_eq!(body.get("input_type").unwrap(), "query");
+                assert_eq!(body.get("truncate").unwrap(), "END");
             }
-            PreparedRequest::Embedding(_) if platform == HostedPlatform::Perplexity => {}
-            _other => panic!("the hosted platform prepares an embedding"),
         }
+        PreparedRequest::Embedding(_) if platform == HostedPlatform::Perplexity => {}
+        _other => panic!("the hosted platform prepares an embedding"),
     }
 }
 
-#[test]
-fn answer_extras() {
-    for (platform, model) in platform_models() {
-        let provider = Provider::HostedPlatform(platform);
-        let prepared = provider
-            .prepare(
-                &chat(model, false, ""),
-                &deployment(model, true),
-                &catalog(),
-            )
-            .unwrap();
-        let body = format!(
-            r#"{{"id":"x","object":"chat.completion","created":1,"model":"{model}","choices":[{{"index":0,"message":{{"role":"assistant","content":"answer"}},"finish_reason":"stop"}}],"extra_field":true,"usage":{{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"citation_tokens":1}}}}"#
-        );
-        let response = UpstreamResponse {
-            status: 200,
-            headers: http::HeaderMap::new(),
-            body: body.into_bytes(),
-        };
-        let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
-            .decode(&prepared, Upstream::Buffered(response))
-            .unwrap()
-        else {
-            panic!("chat reply")
-        };
-        assert_eq!(
-            reply.extra.get("extra_field"),
-            Some(&serde_json::json!(true)),
-            "{platform:?}"
-        );
-        assert_eq!(
-            reply.usage.passthrough.get("citation_tokens"),
-            Some(&serde_json::json!(1)),
-            "{platform:?}"
-        );
-    }
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct"
+)]
+#[case::together_ai(HostedPlatform::TogetherAi, "meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+#[case::cloudflare(HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct")]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
+fn answer_extras(#[case] platform: HostedPlatform, #[case] model: &str) {
+    let provider = Provider::HostedPlatform(platform);
+    let prepared = provider
+        .prepare(
+            &chat(model, false, ""),
+            &deployment(model, true),
+            &catalog(),
+        )
+        .unwrap();
+    let body = format!(
+        r#"{{"id":"x","object":"chat.completion","created":1,"model":"{model}","choices":[{{"index":0,"message":{{"role":"assistant","content":"answer"}},"finish_reason":"stop"}}],"extra_field":true,"usage":{{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"citation_tokens":1}}}}"#
+    );
+    let response = UpstreamResponse {
+        status: 200,
+        headers: http::HeaderMap::new(),
+        body: body.into_bytes(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("chat reply")
+    };
+    assert_eq!(
+        reply.extra.get("extra_field"),
+        Some(&serde_json::json!(true)),
+        "{platform:?}"
+    );
+    assert_eq!(
+        reply.usage.passthrough.get("citation_tokens"),
+        Some(&serde_json::json!(1)),
+        "{platform:?}"
+    );
 }
 
 #[test]
@@ -558,21 +532,31 @@ fn experimental_perplexity_annotations() {
     );
 }
 
-#[test]
-fn a_deployment_without_the_gateway_runtime_stays_unavailable() {
-    for (platform, model) in platform_models() {
-        assert!(
-            matches!(
-                Provider::HostedPlatform(platform).prepare(
-                    &chat(model, false, ""),
-                    &deployment(model, false),
-                    &catalog()
-                ),
-                Err(OperationError::UnavailableAdapter { .. })
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct"
+)]
+#[case::together_ai(HostedPlatform::TogetherAi, "meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+#[case::cloudflare(HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct")]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
+fn a_deployment_without_the_gateway_runtime_stays_unavailable(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+) {
+    assert!(
+        matches!(
+            Provider::HostedPlatform(platform).prepare(
+                &chat(model, false, ""),
+                &deployment(model, false),
+                &catalog()
             ),
-            "{platform:?}"
-        );
-    }
+            Err(OperationError::UnavailableAdapter { .. })
+        ),
+        "{platform:?}"
+    );
     let request = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: String::from("sonar"),
         request: serde_json::from_str::<EmbeddingRequest>(r#"{"model":"client","input":"hi"}"#)
@@ -588,73 +572,69 @@ fn a_deployment_without_the_gateway_runtime_stays_unavailable() {
     ));
 }
 
-#[test]
-fn no_openai_value_reaches_a_platform() {
-    for (platform, model) in platform_models() {
-        let environment = BTreeMap::from([
-            (
-                String::from("OPENAI_API_KEY"),
-                String::from("openai-secret"),
-            ),
-            (
-                String::from("OPENAI_ORGANIZATION"),
-                String::from("openai-org"),
-            ),
-            (
-                String::from("OPENAI_API_BASE"),
-                String::from("https://openai.example/v1"),
-            ),
-            (String::from("CLOUDFLARE_ACCOUNT_ID"), String::from("acct")),
-        ]);
-        let (resolved, entry) = routed_deployment_with_lookup(model, "", None, environment);
-        assert_eq!(resolved, Provider::HostedPlatform(platform));
-        assert!(
-            matches!(
-                resolved.prepare(&chat(model, false, ""), &entry, &catalog()),
-                Err(OperationError::MissingApiKey)
-            ),
-            "{platform:?}"
-        );
-    }
-}
-
-#[test]
-fn deployments_without_a_base_reach_the_default_host() {
-    for (platform, model) in platform_models()
-        .into_iter()
-        .filter(|(platform, _)| *platform != HostedPlatform::Cloudflare)
-    {
-        let mut entry = deployment(model, true);
-        entry.api_base.clear();
-        let PreparedRequest::HostedPlatform(sent) = Provider::HostedPlatform(platform)
-            .prepare(&chat(model, false, ""), &entry, &catalog())
-            .unwrap()
-        else {
-            panic!("hosted request")
-        };
-        assert!(
-            sent.chat
-                .http
-                .url
-                .as_str()
-                .starts_with(platform.endpoint().base.unwrap())
-        );
-    }
-}
-
-fn platform_models() -> [(HostedPlatform, &'static str); 6] {
-    [
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct"
+)]
+#[case::together_ai(HostedPlatform::TogetherAi, "meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+#[case::cloudflare(HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct")]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
+fn no_openai_value_reaches_a_platform(#[case] platform: HostedPlatform, #[case] model: &str) {
+    let environment = BTreeMap::from([
         (
-            HostedPlatform::FireworksAi,
-            "accounts/fireworks/models/llama-v3p1-8b-instruct",
+            String::from("OPENAI_API_KEY"),
+            String::from("openai-secret"),
         ),
         (
-            HostedPlatform::TogetherAi,
-            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            String::from("OPENAI_ORGANIZATION"),
+            String::from("openai-org"),
         ),
-        (HostedPlatform::Groq, "llama-3.1-8b-instant"),
-        (HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct"),
-        (HostedPlatform::Perplexity, "sonar"),
-        (HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct"),
-    ]
+        (
+            String::from("OPENAI_API_BASE"),
+            String::from("https://openai.example/v1"),
+        ),
+        (String::from("CLOUDFLARE_ACCOUNT_ID"), String::from("acct")),
+    ]);
+    let (resolved, entry) = routed_deployment_with_lookup(model, "", None, environment);
+    assert_eq!(resolved, Provider::HostedPlatform(platform));
+    assert!(
+        matches!(
+            resolved.prepare(&chat(model, false, ""), &entry, &catalog()),
+            Err(OperationError::MissingApiKey)
+        ),
+        "{platform:?}"
+    );
+}
+
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct"
+)]
+#[case::together_ai(HostedPlatform::TogetherAi, "meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
+fn deployments_without_a_base_reach_the_default_host(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+) {
+    let mut entry = deployment(model, true);
+    entry.api_base.clear();
+    let PreparedRequest::HostedPlatform(sent) = Provider::HostedPlatform(platform)
+        .prepare(&chat(model, false, ""), &entry, &catalog())
+        .unwrap()
+    else {
+        panic!("hosted request")
+    };
+    assert!(
+        sent.chat
+            .http
+            .url
+            .as_str()
+            .starts_with(platform.endpoint().base.unwrap())
+    );
 }
