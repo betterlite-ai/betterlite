@@ -1,22 +1,26 @@
-use std::str::FromStr as _;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::types::Config;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::file_provider_read::ReadKwargs;
-use betterlite_core::api::file_provider_read::target::{FileListing, ReadAnswer};
+use betterlite_core::api::file_provider_read::FileProviderRead;
+use betterlite_core::api::file_provider_read::error::FileReadError;
+use betterlite_core::api::file_provider_read::target::{
+    FileListing, FileReadDispatch, ReadAnswer, ReadOperation, ReadTarget,
+};
+use betterlite_core::api::file_provider_read::{ReadContext, ReadEntry};
 use betterlite_core::api::file_read_route::ListedResponse;
-use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::FileQuery;
-use betterlite_openai::files::{
-    ClientArgs, FilesApi, FilesClient, get_openai_client, select_client,
-};
+use betterlite_openai::files::{ClientArgs, FilesApi, get_openai_client, select_client};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_provider::api::file_provider_selection::{
+    FileProviderConfig, file_config_selection,
+};
+use chrono::Utc;
+use thiserror::Error;
 use uuid::Uuid;
 
 use self::catalog::{ConfigCatalog, ConfigGrants};
@@ -29,19 +33,6 @@ use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::Shared;
 
 pub(crate) mod catalog;
-
-const COMPATIBLE_PROVIDERS: [&str; 3] = ["openai", "hosted_vllm", "litellm_proxy"];
-// LiteLLM's get_provider_files_config covers these; B1029 implements only the openai-compatible reads
-const PROVIDER_CONFIG_PROVIDERS: [&str; 8] = [
-    "azure",
-    "bedrock",
-    "gemini",
-    "manus",
-    "anthropic",
-    "mistral",
-    "vertex_ai",
-    "xai",
-];
 
 pub(crate) type ProductionState = FileReadState<ConfigCatalog, ConfigGrants>;
 
@@ -58,11 +49,17 @@ pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
             PreCallSettings::default(),
         )),
         sdk: Arc::new(ServerSdk {
-            files: FilesApi {
-                transport: shared.client.clone(),
-                boundaries: Uuid::new_v4,
+            reads: FileProviderRead {
+                dispatch: ServerReadDispatch {
+                    files: FilesApi {
+                        transport: shared.client.clone(),
+                        boundaries: Uuid::new_v4,
+                    },
+                },
+                settings: config.sections.resource_sdk_settings.clone(),
+                clock: || Utc::now().fixed_offset(),
+                call_ids: Uuid::new_v4,
             },
-            client: shared.client.clone(),
         }),
         catalog,
         grants: Arc::new(ConfigGrants),
@@ -77,97 +74,138 @@ pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
 }
 
 pub(super) struct ServerSdk {
-    files: FilesApi<ProxiedClient>,
-    client: ProxiedClient,
+    reads: FileProviderRead<ServerReadDispatch>,
+}
+
+#[derive(Debug, Error)]
+enum ServerReadError {
+    #[error(transparent)]
+    Files(#[from] FilesError),
+    #[error("the {config} file call is not implemented in this build")]
+    Unbuilt { config: &'static str },
+}
+
+struct ServerReadDispatch {
+    files: FilesApi<betterlite_http::proxy::ProxiedClient>,
+}
+
+impl FileReadDispatch for ServerReadDispatch {
+    type Config = FileProviderConfig;
+    type Client = ();
+    type Error = ServerReadError;
+
+    fn files_config(&self, provider: ProviderId) -> Option<Self::Config> {
+        file_config_selection("", provider)
+    }
+
+    async fn read(
+        &self,
+        target: ReadTarget<'_, Self::Config, Self::Client>,
+        operation: ReadOperation<'_>,
+    ) -> Result<ReadAnswer, Self::Error> {
+        match target {
+            ReadTarget::Compatible(read) => {
+                let client = select_client(
+                    get_openai_client(
+                        ClientArgs {
+                            api_key: read.api_key.clone(),
+                            api_base: Some(read.api_base),
+                            timeout: match read.mode.timeout {
+                                FineTuningTimeout::Seconds(seconds) => {
+                                    std::time::Duration::try_from_secs_f64(seconds).ok()
+                                }
+                                FineTuningTimeout::Structured(phases) => phases
+                                    .read
+                                    .or(phases.connect)
+                                    .or(phases.write)
+                                    .or(phases.pool)
+                                    .and_then(|seconds| {
+                                        std::time::Duration::try_from_secs_f64(seconds).ok()
+                                    }),
+                            },
+                            max_retries: read
+                                .max_retries
+                                .and_then(|count| u32::try_from(count).ok()),
+                            organization: read.organization,
+                        },
+                        None,
+                        read.mode.is_async,
+                    )?,
+                    read.mode.is_async,
+                )?;
+                match operation {
+                    ReadOperation::Retrieve { file_id } => Ok(ReadAnswer::File(Box::new(
+                        self.files.retrieve_file(&client, file_id).await?,
+                    ))),
+                    ReadOperation::List { purpose } => {
+                        Ok(ReadAnswer::Listing(FileListing::Page(Box::new(
+                            self.files
+                                .list_files(
+                                    &client,
+                                    &FileQuery {
+                                        purpose: purpose.map(str::to_owned),
+                                    },
+                                )
+                                .await?,
+                        ))))
+                    }
+                }
+            }
+            ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
+            ReadTarget::Generic(read) => Err(ServerReadError::Unbuilt {
+                config: read.config.class_name(),
+            }),
+        }
+    }
 }
 
 #[async_trait]
 impl FileReadSdk for ServerSdk {
     #[cfg_attr(test, mutants::skip)]
     async fn read(&self, call: &ReadCall) -> Result<Option<FileReply>, FileReadFailure> {
-        let provider = call.kwargs.custom_llm_provider.0.as_str();
-        if !COMPATIBLE_PROVIDERS.contains(&provider) {
-            if PROVIDER_CONFIG_PROVIDERS.contains(&provider) {
-                return Err(FileReadFailure::Raised(format!(
-                    "{provider} file reads are not implemented in this build"
-                )));
-            }
-            if ProviderId::from_str(provider).is_err() {
-                return Err(FileReadFailure::Raised(format!(
-                    "'{provider}' is not a valid LlmProviders"
-                )));
-            }
-            let function = match call.operation {
-                Operation::Retrieve => "file_retrieve",
-                Operation::List => "file_list",
-            };
-            return Err(errors::http(
-                400,
-                &format!(
-                    "LiteLLM doesn't support {provider} for '{function}'. Only 'openai', 'azure', 'manus', and 'anthropic' are supported."
-                ),
-            ));
-        }
-        let client = openai_client(call).map_err(|error| errors::files_error(&error))?;
-        let answer = match call.operation {
-            Operation::Retrieve => {
-                let file = self
-                    .files
-                    .retrieve_file(&client, &call.file_id)
-                    .await
-                    .map_err(|error| errors::files_error(&error))?;
-                ReadAnswer::File(Box::new(file))
-            }
-            Operation::List => {
-                let query = FileQuery {
-                    purpose: call.purpose.clone(),
-                };
-                let page = self
-                    .files
-                    .list_files(&client, &query)
-                    .await
-                    .map_err(|error| errors::files_error(&error))?;
-                ReadAnswer::Listing(FileListing::Page(Box::new(page)))
-            }
+        let operation = match call.operation {
+            Operation::Retrieve => ReadOperation::Retrieve {
+                file_id: &call.file_id,
+            },
+            Operation::List => ReadOperation::List {
+                purpose: call.purpose.as_deref(),
+            },
         };
+        let context = ReadContext {
+            trusted: call.trusted.as_ref(),
+            client: None,
+            logger: None,
+        };
+        let answer = self
+            .reads
+            .run(ReadEntry::Async, operation, &call.kwargs, context)
+            .await
+            .map_err(|error| match error {
+                FileReadError::Timeout(timeout) => FileReadFailure::Raised(timeout.to_string()),
+                FileReadError::UnknownProvider { name, .. } => FileReadFailure::Raised(format!(
+                    "'{name}' is not a valid LlmProviders"
+                )),
+                FileReadError::Unsupported { provider, function } => errors::http(
+                    400,
+                    &format!(
+                        "LiteLLM doesn't support {provider} for '{}'. Only 'openai', 'azure', 'manus', and 'anthropic' are supported.",
+                        function.name()
+                    ),
+                ),
+                FileReadError::Dispatch(ServerReadError::Files(error)) => {
+                    errors::files_error(&error)
+                }
+                FileReadError::Dispatch(ServerReadError::Unbuilt { config }) => {
+                    FileReadFailure::Raised(format!(
+                        "the {config} file call is not implemented in this build"
+                    ))
+                }
+            })?;
         Ok(Some(FileReply {
             answer,
             hidden: JsonMap::new(),
         }))
     }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn openai_client(call: &ReadCall) -> Result<FilesClient, FilesError> {
-    let args = ClientArgs {
-        api_key: call.kwargs.api_key.clone(),
-        api_base: call.kwargs.api_base.clone(),
-        timeout: deadline(&call.kwargs),
-        max_retries: call
-            .kwargs
-            .max_retries
-            .and_then(|count| u32::try_from(count).ok()),
-        organization: call.kwargs.organization.clone(),
-    };
-    select_client(get_openai_client(args, None, false)?, false)
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn deadline(kwargs: &ReadKwargs) -> Option<Duration> {
-    match kwargs.timeout.as_ref() {
-        Some(ReadTimeout::Plain(value)) => plain_seconds(value),
-        Some(ReadTimeout::Structured(_phases)) => None,
-        None => kwargs.request_timeout.as_ref().and_then(plain_seconds),
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn plain_seconds(value: &ReadTimeoutValue) -> Option<Duration> {
-    let amount = match value {
-        ReadTimeoutValue::Number(number) => number.as_f64()?,
-        ReadTimeoutValue::Text(text) => text.parse::<f64>().ok()?,
-    };
-    Duration::try_from_secs_f64(amount).ok()
 }
 
 pub(super) struct NoHooks;

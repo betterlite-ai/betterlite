@@ -64,25 +64,6 @@ pub(super) struct Flow<'flow, Catalog, Grants> {
 }
 
 impl<'flow, Catalog, Grants> Flow<'flow, Catalog, Grants> {
-    pub(super) fn new(
-        start: Start<'flow, Catalog, Grants>,
-        operation: Operation,
-        data: JsonMap,
-    ) -> Self {
-        Self {
-            state: start.state,
-            principal: start.principal,
-            auth: start.auth,
-            key: start.key,
-            parts: start.parts,
-            operation,
-            data,
-            body_data: JsonMap::new(),
-            hidden: JsonMap::new(),
-            body: start.body,
-        }
-    }
-
     pub(super) async fn pre_call(&mut self, route_type: RouteType) -> Result<(), Failure> {
         let input = PreCallInput {
             data: mem::take(&mut self.data),

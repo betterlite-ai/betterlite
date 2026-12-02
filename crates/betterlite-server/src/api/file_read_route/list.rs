@@ -1,4 +1,5 @@
 use axum::response::Response;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
     ModelGrant, RoutingRequest, authorized_credentials, handle_model_based_routing,
@@ -29,7 +30,18 @@ where
     Catalog: CredentialCatalog + Sync,
     Grants: ModelGrant<Catalog> + Sync,
 {
-    let mut flow = Flow::new(start, Operation::List, JsonMap::new());
+    let mut flow = Flow {
+        state: start.state,
+        principal: start.principal,
+        auth: start.auth,
+        key: start.key,
+        parts: start.parts,
+        operation: Operation::List,
+        data: JsonMap::new(),
+        body_data: JsonMap::new(),
+        hidden: JsonMap::new(),
+        body: start.body,
+    };
     match list(&mut flow, provider_path, &query).await {
         Ok(response) => response,
         Err(failure) => flow::refuse(&flow, failure).await,
@@ -95,7 +107,9 @@ where
                 let selected = flow.provider(provider_path, query, None)?;
                 let provider = selected.unwrap_or_else(|| String::from("openai"));
                 let mut data = request::typed(&flow.data);
-                let team = TeamContext::new();
+                let team = TeamContext {
+                    credentials: CredentialSnapshot::new(Vec::new()),
+                };
                 apply_team_credentials(
                     &mut data,
                     flow.state.catalog.as_deref(),

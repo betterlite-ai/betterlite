@@ -17,6 +17,7 @@ use super::ports::{FileReadFailure, FileReply, Operation};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 
 const MANAGED_FILE_ID_PREFIX: &str = "litellm_proxy";
 
@@ -32,7 +33,18 @@ where
 {
     let mut data = JsonMap::new();
     data.insert(String::from("file_id"), JsonValue::String(file_id.clone()));
-    let mut flow = Flow::new(start, Operation::Retrieve, data);
+    let mut flow = Flow {
+        state: start.state,
+        principal: start.principal,
+        auth: start.auth,
+        key: start.key,
+        parts: start.parts,
+        operation: Operation::Retrieve,
+        data,
+        body_data: JsonMap::new(),
+        hidden: JsonMap::new(),
+        body: start.body,
+    };
     match retrieve(&mut flow, &file_id, provider_path, &query).await {
         Ok(response) => response,
         Err(failure) => flow::refuse(&flow, failure).await,
@@ -108,7 +120,9 @@ where
 
     flow.data.remove("file_id");
     let mut data = request::typed(&flow.data);
-    let team = TeamContext::new();
+    let team = TeamContext {
+        credentials: CredentialSnapshot::new(Vec::new()),
+    };
     apply_team_credentials(
         &mut data,
         flow.state.catalog.as_deref(),

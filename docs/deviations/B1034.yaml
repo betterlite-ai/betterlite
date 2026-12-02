@@ -1,7 +1,7 @@
 task: B1034
 deviations:
-  - what: A file read for a provider that LiteLLM gives a provider files config (azure, bedrock, gemini, vertex_ai, mistral, xai, anthropic, manus) answers 500 with "file reads are not implemented in this build"; only openai, hosted_vllm and litellm_proxy reach a files API.
-    why: The server dispatch this task wires implements the OpenAI-compatible reads only; B1029's generic handler and the Azure files API are not reachable from betterlite-server yet, so those providers cannot make their provider-specific call.
+  - what: A file read for Azure or a generic provider files config answers 500 with B1029's "the {config} file call is not implemented in this build" error; only openai, hosted_vllm and litellm_proxy reach the Files API.
+    why: The server implements the OpenAI-compatible branch of B1029's FileProviderRead dispatch; Azure and generic provider targets remain unbuilt in this server adapter.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9411-L9445
   - what: A deployment with no api_key and no team credential is called without an OpenAI key; OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_API_BASE, OPENAI_ORGANIZATION and the proxy's global api_key/api_base are not read as fallbacks.
     why: betterlite reads credentials only from the request, the routed deployment row and the team snapshot; the environment and proxy-global fallbacks are not built for file reads.
