@@ -41,7 +41,7 @@ where
     {
         Ok(outcome) => Ok(outcome),
         Err(error) => Err(Refusal {
-            data: data.clone(),
+            data: Box::new(data.clone()),
             envelope: routing_envelope(&error),
         }),
     }
@@ -69,7 +69,7 @@ where
     ) {
         Ok(()) => Ok(()),
         Err(error) => Err(Refusal {
-            data: data.clone(),
+            data: Box::new(data.clone()),
             envelope: ErrorEnvelope::new(
                 500,
                 error.to_string(),
@@ -95,7 +95,7 @@ pub(super) fn stream_params(
     match resolve_streaming_params(&call) {
         Ok(resolved) => Ok(resolved),
         Err(error) => Err(Refusal {
-            data: data.clone(),
+            data: Box::new(data.clone()),
             envelope: ErrorEnvelope::new(
                 500,
                 error.to_string(),

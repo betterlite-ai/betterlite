@@ -40,7 +40,7 @@ where
     .await
     {
         return Err(Refusal {
-            data: decision_map(&data),
+            data: Box::new(decision_map(&data)),
             envelope: ErrorEnvelope::new(
                 error.status(),
                 error.to_string(),
@@ -61,7 +61,7 @@ where
     match state.pre_call.pre_call(input).await {
         Ok(output) => Ok(decision_map(&output.data)),
         Err(error) => Err(Refusal {
-            data: decision_map(&error.data),
+            data: Box::new(decision_map(&error.data)),
             envelope: pre_call_envelope(&error.failure),
         }),
     }

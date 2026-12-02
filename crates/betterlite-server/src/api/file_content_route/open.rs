@@ -151,7 +151,7 @@ fn opened(data: &JsonObject, answer: ContentAnswer) -> Result<OpenedContent, Ope
             headers: content.headers,
             body: content.body,
         })),
-        ContentAnswer::Streamed(streamed) => Ok(OpenedContent::Streamed(StreamedReply {
+        ContentAnswer::Streamed(streamed) => Ok(OpenedContent::Streamed(Box::new(StreamedReply {
             headers: streamed.headers,
             response: streamed.response,
             hidden: StreamHidden {
@@ -159,7 +159,7 @@ fn opened(data: &JsonObject, answer: ContentAnswer) -> Result<OpenedContent, Ope
                 cache_key: String::new(),
                 api_base: text(data, "api_base").map_or_else(String::new, str::to_owned),
             },
-        })),
+        }))),
     }
 }
 

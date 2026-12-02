@@ -101,7 +101,7 @@ pub(super) async fn open_answered<Catalog, Grants>(
             buffered_answered(state, caller, &failure_data, reply)
         }
         Ok(OpenedContent::Streamed(reply)) => {
-            stream::streamed_response(state, caller, failure_data, reply)
+            stream::streamed_response(state, caller, failure_data, *reply)
         }
         Ok(OpenedContent::MissingResponse(display)) => {
             state.hooks.success_status(call_id(&failure_data));

@@ -35,9 +35,9 @@ pub(super) struct Chosen<'chosen> {
     pub(super) outcome: &'chosen RoutingOutcome,
 }
 
-// a step that gave up: the data its failure hook sees and the envelope the handler renders
+// a step that gave up: the data its failure hook sees, boxed under result_large_err's limit, and the envelope it renders
 struct Refusal {
-    data: JsonObject,
+    data: Box<JsonObject>,
     envelope: ErrorEnvelope,
 }
 

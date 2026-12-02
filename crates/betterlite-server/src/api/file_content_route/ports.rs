@@ -29,7 +29,7 @@ pub(crate) struct StreamedReply {
 
 pub(crate) enum OpenedContent {
     Buffered(BufferedReply),
-    Streamed(StreamedReply),
+    Streamed(Box<StreamedReply>),
     // the SDK answered without response.response, which only reachable after the success status was enqueued
     MissingResponse(String),
 }

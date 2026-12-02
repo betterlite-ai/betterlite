@@ -28,11 +28,11 @@ fn failing_reply() -> Result<OpenedContent, OpenFailure> {
         },
         Arc::new(support::FixedClock),
     );
-    Ok(OpenedContent::Streamed(StreamedReply {
+    Ok(OpenedContent::Streamed(Box::new(StreamedReply {
         headers: IndexMap::new(),
         response,
         hidden: StreamHidden::default(),
-    }))
+    })))
 }
 
 // the streaming reply is a 200 body of the chunks: provider headers first, then the route's custom headers
@@ -50,7 +50,7 @@ async fn streaming_content_response() {
     );
     fixture
         .opener
-        .replies(vec![Ok(OpenedContent::Streamed(reply))]);
+        .replies(vec![Ok(OpenedContent::Streamed(Box::new(reply)))]);
     let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
     let (status, headers, body) = support::read(response).await;
     assert_eq!(status, StatusCode::OK);
@@ -98,7 +98,7 @@ async fn octet_stream_fallback() {
         support::streamed_reply(&["x"], &[("content-disposition", "attachment")]);
     fixture
         .opener
-        .replies(vec![Ok(OpenedContent::Streamed(reply))]);
+        .replies(vec![Ok(OpenedContent::Streamed(Box::new(reply)))]);
     let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
     let (status, headers, body) = support::read(response).await;
     assert_eq!(status, StatusCode::OK);
@@ -123,7 +123,7 @@ async fn hidden_params_headers() {
     );
     fixture
         .opener
-        .replies(vec![Ok(OpenedContent::Streamed(reply))]);
+        .replies(vec![Ok(OpenedContent::Streamed(Box::new(reply)))]);
     let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
     let (status, headers, _body) = support::read(response).await;
     assert_eq!(status, StatusCode::OK);
@@ -154,7 +154,7 @@ async fn content_stream_completion() {
     let (reply, closed) = support::streamed_reply(&["ab"], &[]);
     fixture
         .opener
-        .replies(vec![Ok(OpenedContent::Streamed(reply))]);
+        .replies(vec![Ok(OpenedContent::Streamed(Box::new(reply)))]);
     let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
     // the status is enqueued only once the iterator ends, which has not happened yet
     assert!(fixture.hooks.events().is_empty());
