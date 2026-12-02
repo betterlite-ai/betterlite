@@ -1,12 +1,11 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::host::GatewayHost;
 use super::policies::{GatewayBridge, GatewayMetadata};
 use super::port::GatewayNativePort;
-use super::{GatewayMessagesConfig, GatewayParts, bridge, render};
+use super::{GatewayMessagesConfig, GatewayParts, bridge, projection, render};
+use crate::messages_call::MessagesCallError;
 use crate::messages_call::outcome::MessagesOutcome;
-use crate::messages_call::{CallFailure, MessagesCallError};
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
@@ -17,9 +16,7 @@ use betterlite_core::api::messages_native_call::seams::{McpExpansion, MessagesNa
 use betterlite_core::api::messages_native_execute::dispatch::{
     MessagesDispatchOutcome, MessagesDispatchRequest,
 };
-use betterlite_core::api::messages_native_execute::entry::{
-    MessagesEntryRequest, MessagesEntryResult,
-};
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::pipeline::{self, MessagesEntryOutcome};
 use betterlite_core::api::messages_native_execute::seams::{
     MessagesEntrySeams, MessagesInterceptor,
@@ -29,10 +26,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use betterlite_redact::secret::Redactor;
-use indexmap::IndexMap;
-use secrecy::SecretString;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 pub(super) async fn dispatch_with(
     parts: &GatewayParts,
@@ -51,7 +45,7 @@ pub(super) async fn dispatch_with(
         .host
         .as_ref()
         .map_err(|error| render::plain(error.to_string()))?;
-    let request = entry_request(data, parts.settings.default_max_tokens)?;
+    let request = projection::entry_request(data, parts.settings.default_max_tokens)?;
     let seams = MessagesEntrySeams {
         cache: &parts.cache,
         provider_resolution: &host.anthropic,
@@ -210,83 +204,6 @@ fn native_request(
     })
 }
 
-fn entry_request(
-    data: JsonMap,
-    default_max_tokens: i64,
-) -> Result<MessagesEntryRequest, MessagesCallError> {
-    let mut fields = fields_of(data)?;
-    let max_tokens = match fields.shift_remove("max_tokens") {
-        None | Some(Json::Null) => default_max_tokens,
-        Some(value) => typed(value, "max_tokens")?,
-    };
-    Ok(MessagesEntryRequest {
-        max_tokens,
-        messages: optional(&mut fields, "messages")?
-            .ok_or_else(|| field_error("messages", "is required"))?,
-        model: optional(&mut fields, "model")?
-            .ok_or_else(|| field_error("model", "is required"))?,
-        metadata: optional(&mut fields, "metadata")?,
-        stop_sequences: optional(&mut fields, "stop_sequences")?,
-        stream: optional(&mut fields, "stream")?,
-        system: optional(&mut fields, "system")?,
-        temperature: optional(&mut fields, "temperature")?,
-        thinking: optional(&mut fields, "thinking")?,
-        tool_choice: optional(&mut fields, "tool_choice")?,
-        tools: optional(&mut fields, "tools")?,
-        top_k: optional(&mut fields, "top_k")?,
-        top_p: optional(&mut fields, "top_p")?,
-        api_key: optional::<String>(&mut fields, "api_key")?.map(SecretString::from),
-        api_base: optional(&mut fields, "api_base")?,
-        client: None,
-        custom_llm_provider: optional(&mut fields, "custom_llm_provider")?,
-        kwargs: fields,
-    })
-}
-fn fields_of(data: JsonMap) -> Result<IndexMap<String, Json>, MessagesCallError> {
-    let mut fields = IndexMap::with_capacity(data.len());
-    for (name, value) in data {
-        let converted: Json = serde_json::from_value(value)
-            .map_err(|error| render::plain(format!("the field {name} is not JSON: {error}")))?;
-        fields.insert(name, converted);
-    }
-    Ok(fields)
-}
-
-fn optional<T: DeserializeOwned>(
-    fields: &mut IndexMap<String, Json>,
-    name: &'static str,
-) -> Result<Option<T>, MessagesCallError> {
-    match fields.shift_remove(name) {
-        None | Some(Json::Null) => Ok(None),
-        Some(value) => typed(value, name).map(Some),
-    }
-}
-fn typed<T: DeserializeOwned>(value: Json, name: &'static str) -> Result<T, MessagesCallError> {
-    serde_json::to_value(value)
-        .and_then(serde_json::from_value)
-        .map_err(|_error| field_error(name, "has the wrong type"))
-}
-fn number<T: DeserializeOwned>(
-    value: Option<Json>,
-    name: &'static str,
-) -> Result<Option<T>, MessagesCallError> {
-    let Some(candidate) = value.filter(|candidate| !matches!(candidate, Json::Null)) else {
-        return Ok(None);
-    };
-    typed(candidate, name).map(Some)
-}
-
-fn field_error(name: &'static str, what: &'static str) -> MessagesCallError {
-    MessagesCallError::Call(Box::new(CallFailure {
-        status: Some(400_u16),
-        message: format!("the field {name} {what}"),
-        error_type: None,
-        param: Some(name.to_owned()),
-        headers: BTreeMap::new(),
-        timeout: None,
-        cooldown: None,
-    }))
-}
 fn json_of<T: Serialize>(value: &T) -> Result<Json, MessagesCallError> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)

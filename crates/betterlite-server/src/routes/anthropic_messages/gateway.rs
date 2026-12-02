@@ -27,6 +27,7 @@ mod context;
 mod host;
 mod policies;
 mod port;
+mod projection;
 mod render;
 mod selector;
 mod service;
