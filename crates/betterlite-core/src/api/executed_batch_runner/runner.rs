@@ -65,20 +65,18 @@ where
                 let created = self.create(create).await?;
                 Ok(ExecutedBatchRunnerResult::Created(Box::new(created)))
             }
-            ExecutedBatchRunnerInput::Cancel(cancel) => {
+            ExecutedBatchRunnerInput::Cancel(cancel) => loop {
                 let batch_id = cancel.batch_id.as_str();
-                loop {
-                    let Some(current) = self.load_stored(batch_id).await? else {
-                        let message = format!("Batch {batch_id} not found");
-                        return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
-                            Box::new(batch_error(404, &message)),
-                        ));
-                    };
-                    if let Some(cancelled) = self.try_cancel(cancel, current).await? {
-                        return Ok(ExecutedBatchRunnerResult::Cancelled(cancelled));
-                    }
+                let Some(current) = self.load_stored(batch_id).await? else {
+                    let message = format!("Batch {batch_id} not found");
+                    return Err(RunnerError::<Store, Files, Storage, Uploader>::Proxy(
+                        Box::new(batch_error(404, &message)),
+                    ));
+                };
+                if let Some(cancelled) = self.try_cancel(cancel, current).await? {
+                    return Ok(ExecutedBatchRunnerResult::Cancelled(cancelled));
                 }
-            }
+            },
             ExecutedBatchRunnerInput::FailAbandoned(abandoned) => Ok(
                 ExecutedBatchRunnerResult::Failed(self.fail_abandoned(abandoned).await?),
             ),

@@ -32,33 +32,29 @@ where
     pub async fn run(&self, run: &BatchRun) {
         let execution = pin!(self.execute_run(run));
         let heartbeat = pin!(self.heartbeat(run));
-        if let Either::Left((result, _heartbeat)) = select(execution, heartbeat).await {
-            if let Err(error) = result {
+        if let Either::Left((Err(error), _heartbeat)) = select(execution, heartbeat).await {
+            tracing::error!(
+                "LiteLLM-executed batch {} failed: {}",
+                run.unified_batch_id,
+                error
+            );
+            let update = BatchUpdate {
+                errors: Some(failure_errors("internal_error", &error.to_string())),
+                output_file_id: OptionalFileUpdate::Keep,
+                error_file_id: OptionalFileUpdate::Keep,
+                request_counts: None,
+            };
+            if let Err(advance_error) = self.advance(run, TransitionStatus::Failed, &update).await {
                 tracing::error!(
-                    "LiteLLM-executed batch {} failed: {}",
+                    "LiteLLM-executed batch {} could not be marked failed: {}",
                     run.unified_batch_id,
-                    error
+                    advance_error
                 );
-                let update = BatchUpdate {
-                    errors: Some(failure_errors("internal_error", &error.to_string())),
-                    output_file_id: OptionalFileUpdate::Keep,
-                    error_file_id: OptionalFileUpdate::Keep,
-                    request_counts: None,
-                };
-                if let Err(advance_error) =
-                    self.advance(run, TransitionStatus::Failed, &update).await
-                {
-                    tracing::error!(
-                        "LiteLLM-executed batch {} could not be marked failed: {}",
-                        run.unified_batch_id,
-                        advance_error
-                    );
-                }
             }
         }
     }
 
-    async fn heartbeat(&self, run: &BatchRun) {
+    async fn heartbeat(&self, run: &BatchRun) -> ! {
         loop {
             sleep(self.settings.heartbeat).await;
             if let Err(error) = self.touch(run).await {
