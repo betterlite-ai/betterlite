@@ -59,7 +59,10 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
 
     async fn reset_spend(&self, key: &str, cost: Decimal, ttl: Duration) -> WindowResult<()> {
         let _write = self.lock.lock().await;
-        self.store_spend(key, cost, window_options(ttl)).await;
+        let value = Json::Text(cost.to_string());
+        self.dual
+            .async_set_cache(key, &value, window_options(ttl))
+            .await;
         Ok(())
     }
 
@@ -95,7 +98,11 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
             .ok_or_else(|| IncrementError::SpendOverflow {
                 key: key.to_owned(),
             })?;
-        self.store_spend(key, next, memory_options(ttl)).await;
+        // Json::Text keeps the decimal exact: Decimal's Display is an exact JSON number
+        let value = Json::Text(next.to_string());
+        self.dual
+            .async_set_cache(key, &value, memory_options(ttl))
+            .await;
         Ok(next)
     }
 
@@ -110,12 +117,6 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
 }
 
 impl<Memory: MemoryCacheOps> SpendWindows<Memory> {
-    // Decimal's Display is an exact JSON number, so the text tier holds the spend without a float round trip
-    async fn store_spend(&self, key: &str, cost: Decimal, options: CacheOptions) {
-        let value = Json::Text(cost.to_string());
-        self.dual.async_set_cache(key, &value, options).await;
-    }
-
     async fn store_number(&self, key: &str, number: Number, ttl: Duration) {
         self.dual
             .async_set_cache(key, &Json::Number(number), window_options(ttl))
