@@ -258,6 +258,7 @@ fn build_rule(
         end_users,
         state,
         applied: Mutex::new(None),
+        recovered: AtomicBool::new(false),
     })
 }
 

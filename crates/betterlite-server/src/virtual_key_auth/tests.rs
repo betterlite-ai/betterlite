@@ -1,5 +1,9 @@
 #![cfg(test)]
 
+mod http;
+mod internal;
+mod websocket;
+
 use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::auth_errors::AuthFailureHook;
