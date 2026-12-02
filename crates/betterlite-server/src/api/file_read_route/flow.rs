@@ -87,7 +87,7 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
         }
     }
 
-    pub(super) async fn validate_managed(&self, file_id: &str) -> Result<(), Failure> {
+    pub(super) async fn validate_managed(&mut self, file_id: &str) -> Result<(), Failure> {
         validate_managed_id(
             self.state.require_managed_files,
             Some(file_id),
@@ -210,7 +210,7 @@ pub(super) fn credentials_provider(credentials: &JsonObject) -> Result<String, F
 }
 
 pub(super) async fn read<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
+    flow: &mut Flow<'_, Catalog, Grants>,
     operation: Operation,
     file_id: String,
     purpose: Option<String>,
