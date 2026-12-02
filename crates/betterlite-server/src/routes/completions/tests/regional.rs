@@ -29,6 +29,14 @@ const GIGACHAT_STREAM: &str = concat!(
     "\n\n",
     "data: [DONE]\n\n",
 );
+const STREAMED_WITH_USAGE: &str = r#"{"model":"chat-model","prompt":"Once upon a time","stream":true,"stream_options":{"include_usage":true}}"#;
+const MINIMAX_STREAM: &str = concat!(
+    r#"data: {"id":"chat-minimax","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}"#,
+    "\n\n",
+    r#"data: {"id":"chat-minimax","object":"chat.completion.chunk","created":1700000000,"model":"MiniMax-M2","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
+    "\n\n",
+    "data: [DONE]\n\n",
+);
 
 #[derive(Deserialize)]
 struct TextReply {
@@ -182,6 +190,36 @@ async fn gigachat_stream() {
         &answered.sent,
         "POST /api/v1/chat/completions",
         &["authorization: Bearer route-token"],
+    );
+}
+
+// A MiniMax stream answers the client's usage choice, keeping the compatible arm's closing usage chunk.
+#[tokio::test]
+async fn minimax_stream_keeps_the_usage_chunk_the_client_asks_for() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - {{model_name: chat-model, litellm_params: {{model: minimax/MiniMax-M2, api_base: 'http://{address}/v1', api_key: oracle-key, timeout: 30}}}}\n"
+    );
+    let state = regional_state(&source, &BTreeMap::new());
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED_WITH_USAGE,
+        (200, MINIMAX_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status, StatusCode::OK);
+    assert!(
+        answered.raw.contains(r#""total_tokens":5"#),
+        "{}",
+        answered.raw
+    );
+    assert!(
+        answered.raw.ends_with("data: [DONE]\n\n"),
+        "{:?}",
+        answered.raw
     );
 }
 

@@ -1,4 +1,3 @@
-use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -13,16 +12,14 @@ use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::CallResult;
 use betterlite_core::operation::Operation;
 use betterlite_core::operation::embedding::{
-    EmbeddingCall, EmbeddingCallInput, EmbeddingFailure,
-    EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult, EmbeddingRoute, route_error,
+    EmbeddingCall, EmbeddingFailure, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingRoute,
+    route_error,
 };
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
-use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
@@ -30,9 +27,8 @@ use uuid::Uuid;
 
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
-use crate::server::chat_setup::provider_call::CallError;
+use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
-use crate::state::regional_runtime;
 
 use super::chat::headers::{failure_headers, success_headers};
 
@@ -45,15 +41,9 @@ pub(crate) fn embedding_routes(
     executor: Arc<ChatExecutor>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
-    azure: &Arc<Composition>,
-    regional: &regional_runtime::Slot,
+    runtimes: Runtimes<'_>,
 ) -> Router {
-    let calls = vertex::calls(
-        Arc::clone(&executor),
-        vertex,
-        azure,
-        regional.runtime.as_ref().ok().cloned(),
-    );
+    let calls = vertex::calls(Arc::clone(&executor), vertex, runtimes);
     let log = Arc::new(TracingCallLog);
     let dispatch = Arc::new(Dispatch::new(
         executor.deployments.clone(),
@@ -81,13 +71,6 @@ struct EmbeddingState {
     read_through: Option<Arc<dyn ModelReadThrough>>,
 }
 
-// the existing embedding implementation, reached through the dispatch pipeline's port
-struct EmbeddingCalls {
-    executor: Arc<ChatExecutor>,
-    azure: Arc<Composition>,
-    regional: Option<Arc<RegionalRuntime>>,
-}
-
 fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
     match error {
         CallError::Route(route) => EmbeddingFailure::Route(route),
@@ -95,29 +78,6 @@ fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure 
             message: source.to_string(),
         },
         CallError::Mismatched => EmbeddingFailure::Mismatched,
-    }
-}
-
-#[async_trait]
-impl EmbeddingCall for EmbeddingCalls {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let (response, upstream_headers, upstream_time) = provider_route::embed(
-            &self.executor,
-            &call.deployment,
-            call.request,
-            &self.azure,
-            self.regional.as_ref(),
-        )
-        .await
-        .map_err(embedding_port_failure)?;
-        Ok(EmbeddingResult {
-            response,
-            upstream_headers,
-            upstream_time,
-        })
     }
 }
 

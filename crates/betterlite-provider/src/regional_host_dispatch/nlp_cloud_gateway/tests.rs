@@ -86,6 +86,7 @@ fn entry(model: &str, api_base: &str) -> Deployment {
         provider_affinity_header: None,
         anthropic: None,
         regional: Some(runtime()),
+        self_hosted: None,
         model_id: Some(String::from("dep-nlp-cloud")),
     }
 }
