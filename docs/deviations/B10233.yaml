@@ -22,4 +22,13 @@ deviations:
       buffered hosted-vllm oracle cases ignore that pointer, and chat_replies pins the holder betterlite
       writes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1384-L1387
+  - what: >-
+      Under general_settings.always_include_stream_usage true, a streamed chat call or text completion asks its
+      member for usage, but a client that named no stream_options receives no usage chunk.
+    why: >-
+      LiteLLM writes _litellm_strip_stream_usage only in its general chat branch, so a usage request it added
+      under always_include reaches the client. betterlite's relay and the completion chunk conversion read the
+      client's own stream_options instead, so they drop the chunk; the relay belongs to B10230/B10234/B9990 and
+      the chat pre-call step that owns the strip flag to B8803. The body sent to the member matches LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L514-L530
 kept_bugs: []
