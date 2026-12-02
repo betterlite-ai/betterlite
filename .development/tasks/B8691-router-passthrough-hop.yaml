@@ -13,8 +13,12 @@ description: >-
   Tests in router_passthrough/tests.rs (`router_passthrough::tests`), rstest, with fakes for B8690's call (a recording function injected into the executor's constructor), for the generic engine where the merged types allow it. Prefixes: `executor_` (map reading, upload decoding, extra keys, wrong types, the logging state), `trait_` (map building, reply and error mapping) and `roundtrip_` (args to map and back give the same args).
 scope:
   paths:
+    - "crates/betterlite-sdk/src/router_single_calls/support.rs"
+    - "crates/betterlite-sdk/src/router_generic/tests.rs"
+    - "crates/betterlite-sdk/src/router_generic/support.rs"
     - crates/betterlite-sdk/src/router_passthrough.rs
     - crates/betterlite-sdk/src/router_passthrough/**
+    - crates/betterlite-sdk/src/router_call_contract/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1953-L1955

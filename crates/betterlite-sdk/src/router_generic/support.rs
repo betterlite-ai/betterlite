@@ -209,7 +209,9 @@ pub(super) fn stamp_failure(
 
 fn class_of(cause: &FailureCause) -> ErrorClass {
     match cause {
-        FailureCause::Class(class) | FailureCause::Messages { class, .. } => class.clone(),
+        FailureCause::Class(class)
+        | FailureCause::Messages { class, .. }
+        | FailureCause::Hop { class, .. } => class.clone(),
         FailureCause::Passthrough(error) => plain_error(&error.to_string()),
         FailureCause::Argument { key, expected } => {
             plain_error(&format!("the {key} argument is not {expected}"))
