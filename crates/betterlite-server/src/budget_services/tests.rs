@@ -360,8 +360,21 @@ async fn disabled_reservations_without_a_backend_refuse_a_supplied_reservation()
         unbound,
         SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
     ));
+    // a finalized handle still holds counter keys, and invalidate drops them regardless of finalization
+    let settled = reserved(COUNTER, 5);
+    settled.0.lock().unwrap().finalized = true;
+    let invalidated_settled = services
+        .settlement()
+        .invalidate(&settled)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        invalidated_settled,
+        SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
     assert!(!handle.0.lock().unwrap().finalized);
     assert!(!unpriced.0.lock().unwrap().finalized);
+    assert!(settled.0.lock().unwrap().finalized);
     assert_eq!(counter(&cache, COUNTER).await, None);
 
     let auth = zero_auth();
@@ -376,7 +389,7 @@ async fn disabled_reservations_without_a_backend_refuse_a_supplied_reservation()
 }
 
 #[tokio::test]
-async fn disabled_reservations_without_a_backend_pass_an_empty_or_settled_reservation() {
+async fn disabled_reservations_without_a_backend_pass_an_empty_reservation() {
     let cache = cache();
     let services = disabled_services(&cache);
     let empty = ReservationHandle::new(Decimal::ZERO, Vec::new(), Decimal::ZERO);
@@ -393,21 +406,6 @@ async fn disabled_reservations_without_a_backend_pass_an_empty_or_settled_reserv
         .await
         .unwrap();
     services.releaser().release(&empty).await.unwrap();
-
-    let settled = reserved(COUNTER, 5);
-    settled.0.lock().unwrap().finalized = true;
-    services.settlement().release(&settled).await.unwrap();
-    services
-        .settlement()
-        .reconcile(
-            &settled,
-            Decimal::from(2_i32),
-            ReservationFinality::Finalize,
-            AdjustmentMode::Apply,
-        )
-        .await
-        .unwrap();
-    services.releaser().release(&settled).await.unwrap();
 }
 
 #[tokio::test]

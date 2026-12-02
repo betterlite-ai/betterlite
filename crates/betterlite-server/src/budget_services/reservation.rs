@@ -212,10 +212,10 @@ fn spend_read_error(error: CurrentSpendError<ReseedCacheError>) -> SpendReadErro
 // no settlement backend was supplied: a reservation that still carries spend cannot be settled, so it is refused
 pub(crate) struct NoSettlement;
 
-// only an empty or already settled reservation has nothing to release, so only that one may pass
+// a finalized reservation is not absent: invalidate still drops its counter keys, so only an empty handle may pass
 fn reject_unsettled(handle: &ReservationHandle) -> Result<(), SettlementError> {
     let state = lock(&handle.0);
-    if state.finalized || (state.entries.is_empty() && state.reserved_cost == Decimal::ZERO) {
+    if state.entries.is_empty() && state.reserved_cost == Decimal::ZERO {
         return Ok(());
     }
     Err(SettlementError::Write(SpendWriteError::from(

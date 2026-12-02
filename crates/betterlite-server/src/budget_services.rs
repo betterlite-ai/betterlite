@@ -111,16 +111,16 @@ impl BudgetServices {
             clock: parts.clock,
             budget_exceeded_status: parts.budget_exceeded_status,
         });
-        let ports = Arc::new(ModelBudgetPorts { limiter });
+        let shared = Arc::new(ModelBudgetPorts { limiter });
         let key_limiter: Arc<dyn KeyModelBudgetLimiter> =
-            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&ports);
+            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&shared);
         let user_limiter: Arc<dyn UserModelBudgetLimiter> =
-            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&ports);
+            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&shared);
         let team_limiter: Arc<dyn TeamModelBudgetLimiter> =
-            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&ports);
+            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&shared);
         let end_user_limiter: Arc<dyn EndUserModelBudgetLimiter> =
-            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&ports);
-        let callback: Arc<dyn CallbackLogger> = ports;
+            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&shared);
+        let callback: Arc<dyn CallbackLogger> = shared;
         let settled = match settlement {
             Some(settlement_parts) => {
                 let engine = Arc::new(SpendCounterEngine {

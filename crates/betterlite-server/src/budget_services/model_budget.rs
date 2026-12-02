@@ -70,11 +70,14 @@ impl<C: ModelBudgetCache + 'static> KeyModelBudgetLimiter for ModelBudgetPorts<C
     }
 }
 
-async fn key_fallback<C: ModelBudgetCache>(
+async fn key_fallback<C>(
     limiter: &ModelBudgetLimiter<C>,
     token: &UserAPIKeyAuth,
     model: &str,
-) -> Result<Option<String>, ErrorClass> {
+) -> Result<Option<String>, ErrorClass>
+where
+    C: ModelBudgetCache,
+{
     let fields = key_budget_fields(token)?;
     let Some(key_token) = fields.limits.token.as_ref() else {
         return Ok(None);
@@ -162,12 +165,15 @@ fn unreadable(source: &serde_json::Error) -> ErrorClass {
     }))
 }
 
-async fn admit<C: ModelBudgetCache>(
+async fn admit<C>(
     limiter: &ModelBudgetLimiter<C>,
     subject: &BudgetSubject<'_>,
     model_max_budget: Option<&BTreeMap<String, JsonData>>,
     model: &str,
-) -> Result<bool, ErrorClass> {
+) -> Result<bool, ErrorClass>
+where
+    C: ModelBudgetCache,
+{
     subject_within_model_budget(limiter, subject, model_max_budget, model)
         .await
         .map(|()| true)

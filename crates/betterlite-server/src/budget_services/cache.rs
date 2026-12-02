@@ -112,9 +112,10 @@ impl<Memory: MemoryCacheOps + 'static> ModelBudgetCache for BudgetCache<Memory> 
     }
 }
 
-pub(crate) fn redis_tier<Memory: MemoryCacheOps>(
-    cache: &DualCache<Memory>,
-) -> Option<Arc<RedisCache>> {
+pub(crate) fn redis_tier<Memory>(cache: &DualCache<Memory>) -> Option<Arc<RedisCache>>
+where
+    Memory: MemoryCacheOps,
+{
     match cache.redis_cache.read() {
         Ok(guard) => guard.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
