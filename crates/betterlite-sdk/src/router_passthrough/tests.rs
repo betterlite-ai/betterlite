@@ -261,6 +261,47 @@ async fn executor_keeps_unknown_keys_in_extra() {
     ])),
     "timeout_seconds"
 )]
+#[case::client_negative(
+    "client",
+    Json::Object(IndexMap::from([
+        (
+            String::from("timeout_seconds"),
+            Json::Number(Number::from(-1_i8))
+        ),
+        (
+            String::from("connect_timeout_seconds"),
+            Json::Number(Number::from(1_u8))
+        )
+    ])),
+    "timeout_seconds"
+)]
+#[case::content_base64(
+    "content",
+    Json::Object(IndexMap::from([(
+        String::from("data_base64"),
+        Json::Text(String::from("!!"))
+    )])),
+    "data_base64"
+)]
+#[case::query_value(
+    "request_query_params",
+    Json::Object(IndexMap::from([(
+        String::from("page"),
+        Json::Number(Number::from(1_u8))
+    )])),
+    "request_query_params"
+)]
+#[case::pair_shape(
+    "request_headers",
+    Json::List(vec![Json::List(vec![Json::Text(String::from("one"))])]),
+    "request_headers"
+)]
+#[case::session_id(
+    "litellm_session_id",
+    Json::Number(Number::from(1_u8)),
+    "litellm_session_id"
+)]
+#[case::metadata_shape("litellm_metadata", Json::Text(String::from("x")), "litellm_metadata")]
 #[tokio::test]
 async fn executor_rejects_a_wrong_type(
     #[case] key: &str,
