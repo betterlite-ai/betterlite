@@ -387,7 +387,6 @@ async fn during_hook_failures_use_error_pipeline(
 #[case::client_error(400_u16, None, None, "invalid_request_error", None)]
 #[case::server_error(500_u16, None, None, "internal_server_error", None)]
 #[case::above_server_error(503_u16, None, None, "internal_server_error", None)]
-#[test]
 fn ordinary_failures_convert_with_openai_error_fields(
     #[case] status: u16,
     #[case] error_type: Option<&str>,
