@@ -16,6 +16,7 @@ pub trait ManagedFileStorageLookup: Send + Sync {
 }
 
 // _resolve_managed_input_file_storage_url: no database, a failed lookup or no usable url all fall back to the original id
+#[must_use]
 pub async fn resolve_managed_input_file_storage_url(
     files: Option<&dyn ManagedFileStorageLookup>,
     input_file_id: &str,
