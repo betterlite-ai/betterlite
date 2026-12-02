@@ -42,10 +42,10 @@ async fn bridged_text_completions(#[case] name: &str, #[case] model: &str) {
 
 #[rstest]
 #[case::fireworks(
-    "fireworks",
+    "fireworks_ai",
     "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct"
 )]
-#[case::together("together", "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::together("together_ai", "together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo")]
 #[tokio::test]
 async fn text_endpoint_platforms_stay_unavailable(#[case] name: &str, #[case] slug: &str) {
     let source = format!(
@@ -71,6 +71,11 @@ async fn text_endpoint_platforms_stay_unavailable(#[case] name: &str, #[case] sl
         .and_then(|error| error.get("type"))
         .expect("error type");
     assert_eq!(error_type, "UnavailableAdapter", "{name}");
+    let message = value
+        .get("error")
+        .and_then(|error| error.get("message"))
+        .expect("error message");
+    assert_eq!(message, name);
 }
 
 #[rstest]
@@ -104,19 +109,11 @@ async fn hosted_text_completion_streams_use_the_gateway_runtime(
     .await;
     assert_eq!(answered.status, StatusCode::OK, "{name}: {}", answered.raw);
     assert!(answered.raw.contains("answer"), "{name}: {}", answered.raw);
-    if name == "cloudflare" {
-        assert!(
-            answered.sent.contains("/openai/deployments/"),
-            "{name}: {}",
-            answered.sent
-        );
-    } else {
-        assert!(
-            answered.sent.contains("/chat/completions"),
-            "{name}: {}",
-            answered.sent
-        );
-    }
+    assert!(
+        answered.sent.contains("/chat/completions"),
+        "{name}: {}",
+        answered.sent
+    );
     assert!(
         answered.sent.contains("\"stream\":true"),
         "{name}: {}",

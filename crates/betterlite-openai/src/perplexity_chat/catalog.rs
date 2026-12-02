@@ -1,19 +1,12 @@
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::lookup::capabilities::CapabilityFlag;
-use betterlite_models::lookup::info::{ModelInfoError, ModelQuery};
+use betterlite_models::lookup::info::ModelQuery;
 use betterlite_models::lookup::resolve::find_info;
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
-use thiserror::Error;
 
-use super::CapabilityLookup;
+use super::{CapabilityLookup, LookupError};
 
 const PROVIDER: &str = "perplexity";
-
-#[derive(Debug, Error)]
-pub enum LookupError {
-    #[error(transparent)]
-    Catalog(#[from] ModelInfoError),
-}
 
 fn flag(catalog: &ModelCatalog, model: &str, wanted: CapabilityFlag) -> Result<bool, LookupError> {
     let query = ModelQuery {

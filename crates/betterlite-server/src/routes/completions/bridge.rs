@@ -111,7 +111,7 @@ pub(super) async fn chat_bridge(
             501,
             Some("UnavailableAdapter"),
             call.deployment
-                .model
+                .litellm_model
                 .split('/')
                 .next()
                 .unwrap_or("hosted_platform")

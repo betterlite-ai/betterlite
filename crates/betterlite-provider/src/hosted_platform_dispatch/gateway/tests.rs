@@ -33,6 +33,8 @@ use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::HostedPlatform;
 
+mod reply;
+
 fn composition() -> Arc<Composition> {
     Arc::new(Composition::default())
 }

@@ -8,11 +8,6 @@ config: |
         api_key: oracle-nim-key
   router_settings: {num_retries: 0}
 env: {}
-request:
-  method: POST
-  path: /chat/completions
-  headers: {content-type: application/json, authorization: Bearer oracle-master}
-  body: {model: nim, messages: [{role: user, content: hi}], max_completion_tokens: 64}
 upstream:
   - status: 200
     headers: {content-type: application/json}
