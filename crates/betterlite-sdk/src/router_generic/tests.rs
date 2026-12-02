@@ -199,8 +199,8 @@ async fn generic_fallbacks_sets_the_chain_keys_and_metadata() {
     assert_eq!(run.get(ORIGINAL_FUNCTION), Some(&text(PLAIN_ATTEMPT)));
     let updates = lock(&test_harness.fakes.fallbacks.updates);
     assert_eq!(updates.len(), 1);
-    assert_eq!(updates[0].0, GROUP);
-    assert_eq!(updates[0].1, "litellm_metadata");
+    assert_eq!(updates[0].model, GROUP);
+    assert_eq!(updates[0].metadata_key, "litellm_metadata");
 }
 
 #[tokio::test]
@@ -845,7 +845,8 @@ fn assert_blocking_side_effects(test_harness: &Harness, args: &RequestMap) {
     );
     assert!(caching_at < endpoint_at, "the request merges after caching");
     let updates = lock(&test_harness.fakes.fallbacks.updates);
-    assert_eq!(updates[0].1, "litellm_metadata");
+    assert_eq!(updates[0].model, GROUP);
+    assert_eq!(updates[0].metadata_key, "litellm_metadata");
     let deployments = lock(&test_harness.fakes.deployments.updates);
     assert_eq!(deployments.len(), 1);
     assert_eq!(deployments[0].1, BLOCKING_FUNCTION);
