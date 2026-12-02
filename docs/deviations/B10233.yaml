@@ -13,4 +13,13 @@ deviations:
       openai-fill decision keeps off these eight providers; the adapter reads only the Deployment's
       own key and base plus the section's litellm.api_base and litellm.api_key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2617-L2629
+  - what: >-
+      A buffered hosted_vllm chat answer writes provider_specific_fields {"refusal": null} on its message,
+      where LiteLLM leaves the key out when the provider's reply carries no refusal.
+    why: >-
+      betterlite's shared chat answer type always writes the refusal holder, while LiteLLM sets the map
+      only when the message has extra fields, so a reply without a refusal key has none. The three
+      buffered hosted-vllm oracle cases ignore that pointer, and chat_replies pins the holder betterlite
+      writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1384-L1387
 kept_bugs: []
