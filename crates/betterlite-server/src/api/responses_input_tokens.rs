@@ -8,8 +8,6 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 
 use self::ports::ResponsesInputTokensState;
@@ -39,9 +37,4 @@ pub fn routes(state: Arc<ResponsesInputTokensState>) -> Router {
     }
     // B1087's ApiLimits owns the JSON limit; axum's 2 MB extractor default would answer first
     router.layer(DefaultBodyLimit::disable()).with_state(state)
-}
-
-// the cache and the key view are built once when the router is mounted, so a failure to build them is a construction bug
-pub(super) fn internal_failure() -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
 }

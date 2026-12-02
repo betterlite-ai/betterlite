@@ -9,7 +9,6 @@ use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use serde::Serialize;
 
 use super::body::json_body;
-use super::internal_failure;
 use super::ports::{Authentication, ResponsesInputTokensState};
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::auth::auth_identity::AuthContext;
@@ -36,7 +35,7 @@ pub(super) async fn responses_input_tokens(
         Err(error) => return read_failure(&error),
     };
     let Some(cache) = state.cache.as_deref() else {
-        return internal_failure();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let call = match project(&body, state.limits, cache) {
         Ok(call) => call,

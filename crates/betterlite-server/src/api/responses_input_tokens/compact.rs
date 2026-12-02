@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use axum::extract::{Extension, Request, State};
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::body::json_body;
-use super::internal_failure;
 use super::ports::{Authentication, CompactCall, ResponsesInputTokensState};
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
@@ -29,19 +29,19 @@ pub(super) async fn responses_compact(
         .as_ref()
         .and_then(|context| context.principal.source_key.0.as_ref());
     let Ok(auth) = default_management_auth(source_key) else {
-        return internal_failure();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let Ok(key) = MessagesKey::new(&auth) else {
-        return internal_failure();
+        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
     };
     let body = match json_body(&state, &mut request).await {
         Ok(body) => body,
         Err(error) => return read_failure(&error),
     };
-    let data: JsonMap = body.into_iter().collect();
+    let payload: JsonMap = body.into_iter().collect();
     let (parts, _body) = request.into_parts();
     let input = PreCallInput {
-        data,
+        data: payload,
         request: &parts,
         key: &key,
         route_type: RouteType::CompactResponses,
