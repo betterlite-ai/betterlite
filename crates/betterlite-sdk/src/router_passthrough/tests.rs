@@ -3,6 +3,7 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +14,8 @@ use betterlite_core::api::passthrough_call::{
     PassthroughBody, PassthroughCallError, PassthroughRouterCalls,
 };
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_logging::dynamic_callbacks::error::DynamicCallbackError;
+use betterlite_logging::logging_privacy::CallbackMetadataError;
 use betterlite_logging::logging_state::correlation::{CorrelationSettings, SecretRedaction};
 use betterlite_models::decisions::Json;
 use bytes::Bytes;
@@ -26,13 +29,13 @@ use self::support::{
     RecordingExecutor, bad_request_class, cause_of, client_map, content_map, execute,
     executor_with, executor_with_runtime, fixed_now, full_args, full_map, generic_request,
     http_reply, json_text, message, minimal_args, minimal_map, number_of, pair, ports,
-    proxy_client, rate_limited_class, recorded_logging, recording_executor, request_map,
-    route_answer, router_with, runtime, runtime_with, success_handler, text, text_object,
-    upstream_failure,
+    proxy_client, rate_limited_class, recorded_logging, recording_executor,
+    rejected_before_the_call, request_map, route_answer, router_with, runtime, runtime_with,
+    success_handler, text, text_object, upstream_failure,
 };
 use super::args::read_args;
 use super::executor::{PassthroughCall, PassthroughCallRequest, SdkPassthroughCall};
-use super::logging::hop_log;
+use super::logging::{HopError, hop_log};
 use super::wire::passthrough_request;
 use super::{
     ALLM_PASSTHROUGH_ROUTE, RouterPassthroughCalls, passthrough_executors, route_passthrough_call,
@@ -104,11 +107,7 @@ async fn executor_reads_the_body_arguments() {
 
 #[tokio::test]
 async fn executor_leaves_absent_arguments_unset() {
-    let call = RecordingCall::replying(CallAnswer::Reply(http_reply(200, b"ok")));
-    let executor = recording_executor(Arc::clone(&call));
-    GenericCallExecutor::call(&executor, generic_request(minimal_map()))
-        .await
-        .expect("the executor answers");
+    let call = execute(minimal_map()).await;
     let calls = call
         .calls
         .lock()
@@ -138,11 +137,7 @@ async fn executor_leaves_absent_arguments_unset() {
 
 #[tokio::test]
 async fn executor_decodes_the_base64_content_and_uploads() {
-    let call = RecordingCall::replying(CallAnswer::Reply(http_reply(200, b"ok")));
-    let executor = recording_executor(Arc::clone(&call));
-    GenericCallExecutor::call(&executor, generic_request(content_map()))
-        .await
-        .expect("the executor answers");
+    let call = execute(content_map()).await;
     let calls = call
         .calls
         .lock()
@@ -167,11 +162,7 @@ async fn executor_decodes_the_base64_content_and_uploads() {
 
 #[tokio::test]
 async fn executor_reads_the_client_timeouts() {
-    let call = RecordingCall::replying(CallAnswer::Reply(http_reply(200, b"ok")));
-    let executor = recording_executor(Arc::clone(&call));
-    GenericCallExecutor::call(&executor, generic_request(client_map()))
-        .await
-        .expect("the executor answers");
+    let call = execute(client_map()).await;
     let calls = call
         .calls
         .lock()
@@ -357,21 +348,45 @@ async fn executor_rejects_a_wrong_type(
 ) {
     let mut map = minimal_map();
     map.insert(key.to_owned(), value);
-    let call = RecordingCall::replying(CallAnswer::Reply(http_reply(200, b"ok")));
-    let executor = recording_executor(Arc::clone(&call));
-    let Err(error) = GenericCallExecutor::call(&executor, generic_request(map)).await else {
-        panic!("the wrong type is rejected before the call");
-    };
-    match cause_of(error) {
+    match rejected_before_the_call(map).await {
         FailureCause::Argument { key: named, .. } => assert_eq!(named, rejected),
         other => panic!("expected an argument error, got {other:?}"),
     }
-    assert!(
-        call.calls
-            .lock()
-            .expect("the call log lock is not poisoned")
-            .is_empty()
-    );
+}
+
+#[tokio::test]
+async fn executor_keeps_the_callback_error_typed() {
+    let mut map = minimal_map();
+    map.insert(String::from("internal_call_metadata"), Json::Bool(true));
+    let FailureCause::Hop { error: hop, .. } = rejected_before_the_call(map).await else {
+        panic!("the hop failure keeps its cause");
+    };
+    let HopError::Callback(DynamicCallbackError::Params(CallbackMetadataError::TrustedField {
+        field,
+    })) = hop.as_ref()
+    else {
+        panic!("the hop failure keeps the callback error");
+    };
+    assert_eq!(field.as_str(), "internal_call_metadata");
+    assert!(hop.as_ref().source().is_some());
+}
+
+#[tokio::test]
+async fn executor_keeps_the_json_error_typed() {
+    let mut map = minimal_map();
+    map.insert(String::from("metadata"), Json::Number(Number::from(1_u8)));
+    let FailureCause::Hop { error: hop, .. } = rejected_before_the_call(map).await else {
+        panic!("the hop failure keeps its cause");
+    };
+    let HopError::Json { source } = hop.as_ref() else {
+        panic!("the hop failure keeps the json error");
+    };
+    assert!(source.is_data());
+    let cause = hop
+        .as_ref()
+        .source()
+        .expect("the hop error keeps its source");
+    assert!(cause.downcast_ref::<serde_json::Error>().is_some());
 }
 
 #[tokio::test]
@@ -545,11 +560,7 @@ async fn executor_copies_the_explicit_metadata() {
 
 #[tokio::test]
 async fn executor_generates_a_call_id_when_none_is_given() {
-    let call = RecordingCall::replying(CallAnswer::Reply(http_reply(200, b"ok")));
-    let executor = recording_executor(Arc::clone(&call));
-    GenericCallExecutor::call(&executor, generic_request(minimal_map()))
-        .await
-        .expect("the executor answers");
+    let call = execute(minimal_map()).await;
     let call_id = {
         let shared_log = recorded_logging(&call);
         let logging = shared_log.lock().await;

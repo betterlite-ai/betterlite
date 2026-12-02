@@ -182,6 +182,22 @@ pub(crate) async fn execute(map: RequestMap) -> Arc<RecordingCall> {
     call
 }
 
+// A map the hop setup rejects fails before the SDK call runs, so the recorded call log stays empty
+pub(crate) async fn rejected_before_the_call(map: RequestMap) -> FailureCause {
+    let call = RecordingCall::replying(CallAnswer::Reply(http_reply(200, b"ok")));
+    let executor = recording_executor(Arc::clone(&call));
+    let Err(error) = GenericCallExecutor::call(&executor, generic_request(map)).await else {
+        panic!("the executor rejects the map before the call");
+    };
+    assert!(
+        call.calls
+            .lock()
+            .expect("the call log lock is not poisoned")
+            .is_empty()
+    );
+    cause_of(error)
+}
+
 pub(crate) async fn route_answer(
     executor: Arc<RecordingExecutor>,
     run_error: Option<GenericError>,
