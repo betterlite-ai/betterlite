@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::future::Future;
+use std::future::{Future, pending};
+use std::hint::black_box;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -158,7 +159,7 @@ impl FallbackStreamHelpers for Unused {
 
 impl StreamWrappers for Unused {
     fn wrap(&self, _takeover: Box<StreamTakeover>) -> Box<dyn RouterStream> {
-        Box::new(Unused)
+        Box::new(Self)
     }
 }
 
@@ -252,7 +253,7 @@ impl SyncBridge for Unused {
 
 #[async_trait]
 impl CallTarget for Unused {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "_unused"
     }
 
@@ -292,6 +293,15 @@ impl FakeRouting {
         }
         Ok(self.deployment.clone())
     }
+
+    fn record_check(&self, deployment: &Deployment, request: &RequestMap, synchronous: bool) {
+        black_box(request);
+        if synchronous {
+            lock(&self.sync_checks).push(deployment.model_name.clone());
+        } else {
+            lock(&self.checks).push(deployment.model_name.clone());
+        }
+    }
 }
 
 #[async_trait]
@@ -316,13 +326,21 @@ impl Routing for FakeRouting {
         false
     }
 
-    async fn check(&self, dep: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
-        lock(&self.checks).push(dep.model_name.clone());
+    async fn check(
+        &self,
+        deployment: &Deployment,
+        request: &RequestMap,
+    ) -> Result<(), RouterError> {
+        self.record_check(deployment, request, false);
         lock(&self.check_error).clone().map_or(Ok(()), Err)
     }
 
-    async fn check_sync(&self, dep: &Deployment, _: &RequestMap) -> Result<(), RouterError> {
-        lock(&self.sync_checks).push(dep.model_name.clone());
+    async fn check_sync(
+        &self,
+        deployment: &Deployment,
+        request: &RequestMap,
+    ) -> Result<(), RouterError> {
+        self.record_check(deployment, request, true);
         Ok(())
     }
 
@@ -428,8 +446,14 @@ pub(super) struct FakeGenericFallbacks {
 
 #[async_trait]
 impl GenericFallbacks for FakeGenericFallbacks {
-    fn update(&self, model: &str, _: &mut RequestMap, key: &str) -> Result<(), RouterError> {
-        lock(&self.updates).push((model.to_owned(), key.to_owned()));
+    fn update(
+        &self,
+        model: &str,
+        request: &mut RequestMap,
+        metadata_key: &str,
+    ) -> Result<(), RouterError> {
+        black_box(request);
+        self.record_update(model, metadata_key);
         Ok(())
     }
 
@@ -444,6 +468,12 @@ impl GenericFallbacks for FakeGenericFallbacks {
             return Err(error);
         }
         attempt.call(run.request).await
+    }
+}
+
+impl FakeGenericFallbacks {
+    fn record_update(&self, model: &str, metadata_key: &str) {
+        lock(&self.updates).push((model.to_owned(), metadata_key.to_owned()));
     }
 }
 
@@ -587,64 +617,87 @@ pub(super) struct FakeMessages {
     pub(super) inputs: Mutex<Vec<MessagesNativeCallInput>>,
 }
 
+impl Default for FakeMessages {
+    fn default() -> Self {
+        Self {
+            answer: Mutex::new(MessagesAnswer::Response(json(
+                r#"{"id":"msg_1","type":"message"}"#,
+            ))),
+            source: Arc::new(FakeStreamSource {
+                facts: Mutex::new(LiveFacts::default()),
+            }),
+            stream_error: Mutex::new(None),
+            inputs: Mutex::new(Vec::new()),
+        }
+    }
+}
+
 #[async_trait]
 impl MessagesCall for FakeMessages {
     async fn call(&self, input: MessagesNativeCallInput) -> Result<MessagesCallAnswer, ErrorClass> {
         lock(&self.inputs).push(input);
         let answer = lock(&self.answer).clone();
-        let result = match answer {
+        let result = self.answer_result(answer)?;
+        let source = Arc::clone(&self.source);
+        Ok(MessagesCallAnswer {
+            answer: result,
+            source,
+        })
+    }
+}
+
+impl FakeMessages {
+    fn answer_result(&self, answer: MessagesAnswer) -> Result<MessagesEntryResult, ErrorClass> {
+        Ok(match answer {
             MessagesAnswer::Response(body) => MessagesEntryResult::Response(body),
             MessagesAnswer::Stream(chunks) => {
                 MessagesEntryResult::Stream(Box::new(EntryStream::plain(chunks)))
             }
+            MessagesAnswer::None => MessagesEntryResult::None,
+            MessagesAnswer::Error(class) => return Err(class),
             MessagesAnswer::LiveStream { chunks, updates } => {
-                let items = chunks.into_iter().map(Ok).collect();
-                MessagesEntryResult::Stream(Box::new(EntryStream {
-                    items,
-                    source: Some(Arc::clone(&self.source)),
-                    updates: VecDeque::from(updates),
-                    pending_after_update: false,
-                }))
+                self.live_stream(chunks.into_iter().map(Ok).collect(), updates, false)
             }
-            MessagesAnswer::LiveError { updates } => {
-                MessagesEntryResult::Stream(Box::new(EntryStream {
-                    items: VecDeque::from([Err(MessagesExecuteError::AdvisorNotBuilt)]),
-                    source: Some(Arc::clone(&self.source)),
-                    updates: VecDeque::from(updates),
-                    pending_after_update: false,
-                }))
-            }
+            MessagesAnswer::LiveError { updates } => self.live_stream(
+                VecDeque::from([Err(MessagesExecuteError::AdvisorNotBuilt)]),
+                updates,
+                false,
+            ),
             MessagesAnswer::LivePending { updates } => {
-                MessagesEntryResult::Stream(Box::new(EntryStream {
-                    items: VecDeque::new(),
-                    source: Some(Arc::clone(&self.source)),
-                    updates: VecDeque::from(updates),
-                    pending_after_update: true,
-                }))
+                self.live_stream(VecDeque::new(), updates, true)
             }
             MessagesAnswer::StreamError(class) => {
-                let items =
-                    VecDeque::from([Err(MessagesExecuteError::Classified(Box::new(class)))]);
-                MessagesEntryResult::Stream(Box::new(EntryStream::from_items(items)))
+                Self::error_stream(MessagesExecuteError::Classified(Box::new(class)))
             }
             MessagesAnswer::StreamRaised(raised) => {
-                let items = VecDeque::from([Err(MessagesExecuteError::Raised(Box::new(raised)))]);
-                MessagesEntryResult::Stream(Box::new(EntryStream::from_items(items)))
+                Self::error_stream(MessagesExecuteError::Raised(Box::new(raised)))
             }
             MessagesAnswer::StreamFailure => {
                 let error = lock(&self.stream_error)
                     .take()
                     .expect("the stream failure is set");
-                let items = VecDeque::from([Err(error)]);
-                MessagesEntryResult::Stream(Box::new(EntryStream::from_items(items)))
+                Self::error_stream(error)
             }
-            MessagesAnswer::None => MessagesEntryResult::None,
-            MessagesAnswer::Error(class) => return Err(class),
-        };
-        Ok(MessagesCallAnswer {
-            answer: result,
-            source: self.source.clone(),
         })
+    }
+
+    fn live_stream(
+        &self,
+        items: VecDeque<Result<Vec<u8>, MessagesExecuteError>>,
+        updates: Vec<LiveFacts>,
+        pending_after_update: bool,
+    ) -> MessagesEntryResult {
+        MessagesEntryResult::Stream(Box::new(EntryStream {
+            items,
+            source: Some(Arc::clone(&self.source)),
+            updates: VecDeque::from(updates),
+            pending_after_update,
+        }))
+    }
+
+    fn error_stream(error: MessagesExecuteError) -> MessagesEntryResult {
+        let items = VecDeque::from([Err(error)]);
+        MessagesEntryResult::Stream(Box::new(EntryStream::from_items(items)))
     }
 }
 
@@ -683,7 +736,7 @@ impl MessagesExecuteStream for EntryStream {
             *lock(&source.facts) = facts;
         }
         if self.pending_after_update {
-            std::future::pending::<()>().await;
+            pending::<()>().await;
         }
         match self.items.pop_front() {
             None => Ok(None),
@@ -721,7 +774,8 @@ impl MessagesEntry for FakeEntry {
         call: MessagesEntryCall<'_>,
     ) -> Result<GenericOutcome, GenericError> {
         lock(&self.calls).push((call.call_type.to_owned(), call.request.clone()));
-        let attempt: Arc<dyn MessagesAttempt> = self.attempt.clone();
+        let attempt_source = Arc::clone(&self.attempt);
+        let attempt: Arc<dyn MessagesAttempt> = attempt_source;
         call.router
             .generic_call_with_fallbacks(call.call_type, call.executor, Some(attempt), call.request)
             .await
@@ -827,133 +881,5 @@ pub(super) struct Harness {
     pub(super) parts: RouterGenericParts,
 }
 
-pub(super) fn harness() -> Harness {
-    let fakes = fakes();
-    let completion = completion(&fakes);
-    let parts = RouterGenericParts {
-        completion: completion.clone(),
-        fallbacks: fakes.fallbacks.clone(),
-        deployments: fakes.deployments.clone(),
-        providers: fakes.providers.clone(),
-        endpoints: fakes.endpoints.clone(),
-        controls: fakes.controls.clone(),
-        refusal: fakes.refusal.clone(),
-        messages: fakes.messages.clone(),
-        entry: fakes.entry.clone(),
-    };
-    let router = RouterGeneric::new(parts.clone(), executors(&fakes))
-        .expect("the executor names are unique");
-    Harness {
-        fakes,
-        completion,
-        router,
-        parts,
-    }
-}
-
-fn fakes() -> Fakes {
-    let attempt = Arc::new(FakeMessagesAttempt {
-        requests: Mutex::new(Vec::new()),
-    });
-    Fakes {
-        routing: Arc::new(FakeRouting {
-            deployment: deployment(),
-            selection_error: Mutex::new(None),
-            check_error: Mutex::new(None),
-            selections: Mutex::new(Vec::new()),
-            specifics: Mutex::new(Vec::new()),
-            sync_selections: Mutex::new(Vec::new()),
-            checks: Mutex::new(Vec::new()),
-            sync_checks: Mutex::new(Vec::new()),
-        }),
-        stamps: Arc::new(FakeStamps {
-            stamped: Mutex::new(Vec::new()),
-            requests: Mutex::new(Vec::new()),
-        }),
-        clients: Arc::new(FakeClients {
-            give_slot: AtomicBool::new(false),
-            released: Arc::new(AtomicBool::new(false)),
-            slot_requests: Mutex::new(Vec::new()),
-        }),
-        compaction: Arc::new(FakeCompaction {
-            calls: Mutex::new(Vec::new()),
-            fail_with: Mutex::new(None),
-        }),
-        fallbacks: Arc::new(FakeGenericFallbacks {
-            updates: Mutex::new(Vec::new()),
-            runs: Mutex::new(Vec::new()),
-            run_error: Mutex::new(None),
-        }),
-        deployments: Arc::new(FakeGenericDeployments {
-            updates: Mutex::new(Vec::new()),
-        }),
-        providers: Arc::new(FakeProviders {
-            provider: Mutex::new(Some(String::from("openai"))),
-        }),
-        endpoints: Arc::new(FakeEndpoints {
-            rewrites: Mutex::new(Vec::new()),
-        }),
-        controls: Arc::new(FakeControls {
-            calls: Mutex::new(Vec::new()),
-        }),
-        refusal: Arc::new(FakeRefusal {
-            raises: Mutex::new(false),
-            calls: Mutex::new(Vec::new()),
-        }),
-        messages: Arc::new(FakeMessages {
-            answer: Mutex::new(MessagesAnswer::Response(json(
-                r#"{"id":"msg_1","type":"message"}"#,
-            ))),
-            source: Arc::new(FakeStreamSource {
-                facts: Mutex::new(LiveFacts::default()),
-            }),
-            stream_error: Mutex::new(None),
-            inputs: Mutex::new(Vec::new()),
-        }),
-        entry: Arc::new(FakeEntry {
-            attempt: Arc::clone(&attempt),
-            calls: Mutex::new(Vec::new()),
-        }),
-        attempt,
-        executor: Arc::new(FakeExecutor {
-            answer: Mutex::new(ExecutorAnswer::Json(json(r#"{"id":"video-1"}"#))),
-            calls: Mutex::new(Vec::new()),
-        }),
-    }
-}
-
-fn completion(fakes: &Fakes) -> RouterCompletion {
-    RouterCompletion {
-        parts: Arc::new(completion_parts(fakes)),
-        settings: Arc::new(settings()),
-        counters: Arc::new(Mutex::new(BTreeMap::new())),
-    }
-}
-
-fn completion_parts(fakes: &Fakes) -> RouterCompletionParts {
-    RouterCompletionParts {
-        routing: fakes.routing.clone(),
-        stamps: fakes.stamps.clone(),
-        fallbacks: Arc::new(Unused),
-        helpers: Arc::new(Unused),
-        streams: Arc::new(Unused),
-        reasoning: Arc::new(Unused),
-        compaction: fakes.compaction.clone(),
-        scheduler: Arc::new(Unused),
-        metrics: Arc::new(Unused),
-        clients: fakes.clients.clone(),
-        prompts: Arc::new(Unused),
-        silent: SilentExperiments {
-            runtime: Handle::current(),
-        },
-        clock: Arc::new(FixedClock),
-        bridge: Arc::new(Unused),
-        async_target: Arc::new(Unused),
-        sync_target: Arc::new(Unused),
-    }
-}
-
-fn executors(fakes: &Fakes) -> Vec<(String, Arc<dyn GenericCallExecutor>)> {
-    let executor: Arc<dyn GenericCallExecutor> = fakes.executor.clone();
-    vec![(String::from(VIDEO), executor)]
-}
+mod setup;
+pub(super) use setup::harness;

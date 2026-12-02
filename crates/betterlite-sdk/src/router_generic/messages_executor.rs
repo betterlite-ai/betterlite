@@ -13,7 +13,7 @@ use betterlite_models::decisions::{HiddenParams, Json};
 use super::messages_input::messages_input;
 use super::ports::{MessagesCall, MessagesStreamSource};
 use crate::call_wrapper::error::plain_error;
-use crate::router_call_contract::error::GenericError;
+use crate::router_call_contract::error::{FailureCause, GenericError};
 use crate::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
@@ -95,7 +95,7 @@ fn stream_error(error: MessagesExecuteError) -> GenericError {
         | MessagesExecuteError::AdvisorNotBuilt
         | MessagesExecuteError::FieldType { .. } => plain_error(&error.to_string()),
     };
-    GenericError::from(crate::router_call_contract::error::FailureCause::Messages {
+    GenericError::from(FailureCause::Messages {
         class,
         error: Arc::new(error),
     })

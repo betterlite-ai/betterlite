@@ -21,16 +21,16 @@ async fn generic_attempt_rejects_wrongly_typed_messages_fields(
     #[case] value: Json,
     #[case] message: &str,
 ) {
-    let h = harness();
+    let test_harness = harness();
     let mut request = anthropic_request();
     request.insert(String::from(field), value);
-    let error = call_error(h.router.anthropic_messages(request).await);
+    let error = call_error(test_harness.router.anthropic_messages(request).await);
     assert_eq!(cause_message(error), message);
 }
 
 #[tokio::test]
 async fn generic_attempt_projects_the_messages_declared_fields() {
-    let h = harness();
+    let test_harness = harness();
     let request = request(&[
         ("model", text(GROUP)),
         ("messages", json(r#"[{"role":"user","content":"hi"}]"#)),
@@ -53,10 +53,20 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
         (IS_ASYNC_KEY, Json::Bool(false)),
         ("hud", Json::Bool(true)),
     ]);
-    let outcome = h.router.anthropic_messages(request).await.unwrap();
+    let outcome = test_harness
+        .router
+        .anthropic_messages(request)
+        .await
+        .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"msg_1","type":"message"}"#));
-    let inputs = lock(&h.fakes.messages.inputs);
+    let inputs = lock(&test_harness.fakes.messages.inputs);
     let input = &inputs[0];
+    assert_projected_messages_fields(input);
+    assert_forwarded_messages_fields(input);
+    drop(inputs);
+}
+
+fn assert_projected_messages_fields(input: &MessagesNativeCallInput) {
     assert_eq!(input.request.model, DEPLOYMENT_MODEL);
     assert_eq!(
         input.request.messages,
@@ -64,6 +74,11 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
     );
     assert_eq!(input.request.max_tokens, Some(64));
     assert!(input.request.stream);
+    assert_declared_message_options(input);
+    assert_message_credentials(input);
+}
+
+fn assert_declared_message_options(input: &MessagesNativeCallInput) {
     assert_eq!(
         input.request.temperature.map(f64::to_bits),
         Some(0.5_f64.to_bits())
@@ -91,11 +106,17 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
         Some("https://api.example")
     );
     assert_eq!(input.request.custom_llm_provider.as_deref(), Some("openai"));
+}
+
+fn assert_message_credentials(input: &MessagesNativeCallInput) {
     let key = input.request.api_key.as_ref().expect("the api key is read");
     assert_eq!(key.expose_secret(), "sk-test");
     assert!(input.request.client.is_none());
     assert!(!input.request.presanitized);
     assert_eq!(input.settings, CallSettings::default());
+}
+
+fn assert_forwarded_messages_fields(input: &MessagesNativeCallInput) {
     let marker = Json::Bool(true);
     assert_eq!(
         input.forwarded.get("_litellm_messages_presanitized"),
@@ -110,11 +131,15 @@ async fn generic_attempt_projects_the_messages_declared_fields() {
 
 #[tokio::test]
 async fn generic_attempt_marks_the_messages_handler_async() {
-    let h = harness();
+    let test_harness = harness();
     let mut request = anthropic_request();
     request.insert(String::from(IS_ASYNC_KEY), Json::Bool(false));
-    h.router.anthropic_messages(request).await.unwrap();
-    let inputs = lock(&h.fakes.messages.inputs);
+    test_harness
+        .router
+        .anthropic_messages(request)
+        .await
+        .unwrap();
+    let inputs = lock(&test_harness.fakes.messages.inputs);
     assert_eq!(
         inputs[0].forwarded.get(IS_ASYNC_KEY),
         Some(&Json::Bool(true))
@@ -123,7 +148,7 @@ async fn generic_attempt_marks_the_messages_handler_async() {
 
 #[tokio::test]
 async fn generic_attempt_defaults_absent_and_null_messages_fields() {
-    let h = harness();
+    let test_harness = harness();
     let request = request(&[
         ("model", text(GROUP)),
         ("messages", json(r#"[{"role":"user","content":"hi"}]"#)),
@@ -142,10 +167,19 @@ async fn generic_attempt_defaults_absent_and_null_messages_fields() {
         ("api_base", Json::Null),
         ("api_key", Json::Null),
     ]);
-    let outcome = h.router.anthropic_messages(request).await.unwrap();
+    let outcome = test_harness
+        .router
+        .anthropic_messages(request)
+        .await
+        .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"msg_1","type":"message"}"#));
-    let inputs = lock(&h.fakes.messages.inputs);
+    let inputs = lock(&test_harness.fakes.messages.inputs);
     let input = &inputs[0];
+    assert_null_messages_fields(input);
+    drop(inputs);
+}
+
+fn assert_null_messages_fields(input: &MessagesNativeCallInput) {
     assert!(!input.request.stream);
     assert_eq!(input.request.max_tokens, None);
     assert_eq!(input.request.metadata, None);
@@ -158,15 +192,20 @@ async fn generic_attempt_defaults_absent_and_null_messages_fields() {
     assert_eq!(input.request.top_k, None);
     assert_eq!(input.request.top_p, None);
     assert_eq!(input.request.container, None);
+    assert_absent_credentials(input);
+}
+
+fn assert_absent_credentials(input: &MessagesNativeCallInput) {
     assert_eq!(input.request.api_base, None);
     assert!(input.request.api_key.is_none());
 }
 
 #[tokio::test]
 async fn generic_attempt_bridges_the_messages_stream() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec(), b"bb".to_vec()]);
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) =
+        MessagesAnswer::Stream(vec![b"aa".to_vec(), b"bb".to_vec()]);
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -188,9 +227,10 @@ async fn generic_attempt_bridges_the_messages_stream() {
 
 #[tokio::test]
 async fn generic_attempt_closes_the_messages_stream() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec(), b"bb".to_vec()]);
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) =
+        MessagesAnswer::Stream(vec![b"aa".to_vec(), b"bb".to_vec()]);
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -205,9 +245,10 @@ async fn generic_attempt_closes_the_messages_stream() {
 
 #[tokio::test]
 async fn generic_attempt_maps_a_classified_stream_error() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::StreamError(plain_error("the stream broke"));
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) =
+        MessagesAnswer::StreamError(plain_error("the stream broke"));
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -221,8 +262,8 @@ async fn generic_attempt_maps_a_classified_stream_error() {
 
 #[tokio::test]
 async fn generic_attempt_keeps_a_raised_stream_error_typed() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::StreamRaised(RaisedException {
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::StreamRaised(RaisedException {
         class: String::from("BadRequestError"),
         message: String::from("the messages are invalid"),
         status: Some(400_u16),
@@ -230,7 +271,7 @@ async fn generic_attempt_keeps_a_raised_stream_error_typed() {
         param: Some(String::from("messages")),
         code: Some(String::from("invalid_messages")),
     });
-    let outcome = h
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -238,12 +279,19 @@ async fn generic_attempt_keeps_a_raised_stream_error_typed() {
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("the messages answer is a stream");
     };
-    let error = stream.next_chunk().await.err().unwrap();
-    let failure = failed(error);
-    let FailureCause::Messages { class, error } = &failure.cause else {
+    let stream_error = stream.next_chunk().await.err().unwrap();
+    let failure = failed(stream_error);
+    let FailureCause::Messages {
+        class,
+        error: original_error,
+    } = &failure.cause
+    else {
         panic!("a raised stream error keeps its class");
     };
-    assert!(matches!(error.as_ref(), MessagesExecuteError::Raised(_)));
+    assert!(matches!(
+        original_error.as_ref(),
+        MessagesExecuteError::Raised(_)
+    ));
     let metadata = class.metadata();
     assert_eq!(metadata.status_code, 400);
     assert_eq!(
@@ -271,10 +319,11 @@ async fn generic_attempt_keeps_a_transform_stream_error_status(
     #[case] transform: TransformError,
     #[case] status: u16,
 ) {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::StreamFailure;
-    *lock(&h.fakes.messages.stream_error) = Some(MessagesExecuteError::Transform(transform));
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::StreamFailure;
+    *lock(&test_harness.fakes.messages.stream_error) =
+        Some(MessagesExecuteError::Transform(transform));
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -292,8 +341,8 @@ async fn generic_attempt_keeps_a_transform_stream_error_status(
 
 #[tokio::test]
 async fn generic_attempt_refreshes_stream_facts_before_returning_an_error() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::LiveError {
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::LiveError {
         updates: vec![LiveFacts {
             chunks: Some(vec![json(r#"{"delta":"buffered"}"#)]),
             messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
@@ -301,7 +350,7 @@ async fn generic_attempt_refreshes_stream_facts_before_returning_an_error() {
             ..LiveFacts::default()
         }],
     };
-    let outcome = h
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -309,15 +358,15 @@ async fn generic_attempt_refreshes_stream_facts_before_returning_an_error() {
     let GenericOutcome::Stream(mut stream) = outcome else {
         panic!("the messages answer is a stream");
     };
-    assert!(stream.next_chunk().await.is_err());
+    stream.next_chunk().await.unwrap_err();
     assert_eq!(stream.chunks(), Some(vec![json(r#"{"delta":"buffered"}"#)]));
     assert_eq!(stream.model(), Some(String::from("buffered-model")));
 }
 
 #[tokio::test]
 async fn generic_attempt_refreshes_stream_facts_when_read_is_cancelled() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::LivePending {
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::LivePending {
         updates: vec![LiveFacts {
             chunks: Some(vec![json(r#"{"delta":"buffered"}"#)]),
             messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
@@ -325,7 +374,7 @@ async fn generic_attempt_refreshes_stream_facts_when_read_is_cancelled() {
             ..LiveFacts::default()
         }],
     };
-    let outcome = h
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -334,14 +383,13 @@ async fn generic_attempt_refreshes_stream_facts_when_read_is_cancelled() {
         panic!("the messages answer is a stream");
     };
     {
-        let read = stream.next_chunk();
-        tokio::pin!(read);
-        tokio::select! {
-            biased;
-            result = &mut read => panic!("the provider read unexpectedly completed: {result:?}"),
-            () = tokio::task::yield_now() => {}
-        }
-    }
+        use std::future::Future as _;
+        use std::task::{Context, Poll};
+        let waker = noop_waker();
+        let mut context = Context::from_waker(&waker);
+        let mut read = pin!(stream.next_chunk());
+        assert!(matches!(read.as_mut().poll(&mut context), Poll::Pending));
+    };
     assert_eq!(stream.chunks(), Some(vec![json(r#"{"delta":"buffered"}"#)]));
     assert_eq!(
         stream.messages(),
@@ -352,20 +400,20 @@ async fn generic_attempt_refreshes_stream_facts_when_read_is_cancelled() {
 
 #[tokio::test]
 async fn generic_attempt_carries_the_messages_stream_source() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
     let hidden = object(&[(
         "additional_headers",
         Json::Object(object(&[("x-amzn-requestid", text("req-1"))])),
     )]);
-    *lock(&h.fakes.messages.source.facts) = LiveFacts {
+    *lock(&test_harness.fakes.messages.source.facts) = LiveFacts {
         hidden_params: hidden.clone(),
         has_buffered_provider_output: true,
         chunks: Some(vec![json(r#"{"delta":"a"}"#)]),
         messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
         model: Some(String::from("bedrock-claude")),
     };
-    let outcome = h
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -385,8 +433,8 @@ async fn generic_attempt_carries_the_messages_stream_source() {
 
 #[tokio::test]
 async fn generic_attempt_reads_the_messages_stream_live() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::LiveStream {
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::LiveStream {
         chunks: vec![b"aa".to_vec(), b"bb".to_vec()],
         updates: vec![LiveFacts {
             hidden_params: object(&[("model_id", text("dep-deepseek"))]),
@@ -396,7 +444,7 @@ async fn generic_attempt_reads_the_messages_stream_live() {
             model: Some(String::from("bedrock-claude")),
         }],
     };
-    let outcome = h
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -422,9 +470,9 @@ async fn generic_attempt_reads_the_messages_stream_live() {
 
 #[tokio::test]
 async fn generic_attempt_reads_source_updates_between_facts_without_polling() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -432,7 +480,7 @@ async fn generic_attempt_reads_source_updates_between_facts_without_polling() {
     let GenericOutcome::Stream(stream) = outcome else {
         panic!("the messages answer is a stream");
     };
-    *lock(&h.fakes.messages.source.facts) = LiveFacts {
+    *lock(&test_harness.fakes.messages.source.facts) = LiveFacts {
         hidden_params: HiddenParams::new(),
         has_buffered_provider_output: false,
         chunks: Some(vec![json(r#"{"delta":"new"}"#)]),
@@ -449,18 +497,23 @@ async fn generic_attempt_reads_source_updates_between_facts_without_polling() {
 
 #[tokio::test]
 async fn generic_attempt_returns_a_messages_handler_error() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::Error(plain_error("bad messages"));
-    let error = call_error(h.router.anthropic_messages(anthropic_request()).await);
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::Error(plain_error("bad messages"));
+    let error = call_error(
+        test_harness
+            .router
+            .anthropic_messages(anthropic_request())
+            .await,
+    );
     assert!(cause_message(error).contains("bad messages"));
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
 }
 
 #[tokio::test]
 async fn generic_attempt_maps_a_messages_none_answer_to_null() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::None;
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::None;
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -470,8 +523,10 @@ async fn generic_attempt_maps_a_messages_none_answer_to_null() {
 
 #[test]
 fn messages_stream_copies_the_hidden_params() {
-    let mut source = FakeStream::default();
-    source.hidden = object(&[("model_id", text("primary-dep"))]);
+    let source = FakeStream {
+        hidden: object(&[("model_id", text("primary-dep"))]),
+        ..FakeStream::default()
+    };
     let stream = MessagesStream::new(Box::new(source));
     assert_eq!(
         stream.hidden_params(),
@@ -482,11 +537,15 @@ fn messages_stream_copies_the_hidden_params() {
 
 #[test]
 fn messages_stream_keeps_the_copied_hidden_params_after_adoption() {
-    let mut source = FakeStream::default();
-    source.hidden = object(&[("model_id", text("primary-dep"))]);
+    let source = FakeStream {
+        hidden: object(&[("model_id", text("primary-dep"))]),
+        ..FakeStream::default()
+    };
     let mut stream = MessagesStream::new(Box::new(source));
-    let mut fallback = FakeStream::default();
-    fallback.hidden = object(&[("model_id", text("fallback-dep"))]);
+    let fallback = FakeStream {
+        hidden: object(&[("model_id", text("fallback-dep"))]),
+        ..FakeStream::default()
+    };
     stream.source = Box::new(fallback);
     stream.fallback_headers_adopted = true;
     assert_eq!(
@@ -498,11 +557,13 @@ fn messages_stream_keeps_the_copied_hidden_params_after_adoption() {
 
 #[test]
 fn messages_stream_reads_the_four_source_fields() {
-    let mut source = FakeStream::default();
-    source.buffered = true;
-    source.chunks = Some(vec![json(r#"{"delta":"a"}"#)]);
-    source.messages = Some(vec![json(r#"{"role":"assistant"}"#)]);
-    source.model = Some(String::from("dep-deepseek"));
+    let source = FakeStream {
+        buffered: true,
+        chunks: Some(vec![json(r#"{"delta":"a"}"#)]),
+        messages: Some(vec![json(r#"{"role":"assistant"}"#)]),
+        model: Some(String::from("dep-deepseek")),
+        ..FakeStream::default()
+    };
     let stream = MessagesStream::new(Box::new(source));
     assert!(stream.has_buffered_provider_output());
     let chunks = vec![json(r#"{"delta":"a"}"#)];

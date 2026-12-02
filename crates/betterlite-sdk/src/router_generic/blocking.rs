@@ -49,11 +49,11 @@ pub(super) async fn blocking_call(
     blocking_selected(call, request, deployment).await
 }
 
-struct BlockingCall<'a> {
-    parts: &'a RouterGenericParts,
-    call_type: &'a str,
-    executor: &'a Arc<dyn GenericCallExecutor>,
-    group: &'a str,
+struct BlockingCall<'call> {
+    parts: &'call RouterGenericParts,
+    call_type: &'call str,
+    executor: &'call Arc<dyn GenericCallExecutor>,
+    group: &'call str,
 }
 
 async fn blocking_selected(

@@ -5,7 +5,9 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use betterlite_core::api::messages_native_call::records::{CallSettings, IS_ASYNC_KEY};
+use betterlite_core::api::messages_native_call::records::{
+    CallSettings, IS_ASYNC_KEY, MessagesNativeCallInput,
+};
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_transform::error::TransformError;
 use betterlite_core::api::passthrough_call::PassthroughBody;
@@ -13,12 +15,14 @@ use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
+use futures_util::task::noop_waker;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use std::pin::pin;
 
 use self::support::{
-    DEPLOYMENT_MODEL, ExecutorAnswer, FakeStream, GROUP, Harness, LiveFacts, MessagesAnswer, VIDEO,
-    counts, deployment, harness, json, lock, object, request, text,
+    DEPLOYMENT_MODEL, ExecutorAnswer, FakeExecutor, FakeStream, GROUP, Harness, LiveFacts,
+    MessagesAnswer, VIDEO, counts, deployment, harness, json, lock, object, request, text,
 };
 use super::messages_stream::MessagesStream;
 use super::ports::MessagesAttempt;
@@ -32,7 +36,7 @@ use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_call_contract::{
-    GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
+    GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream as _,
 };
 use crate::router_completion::ORIGINAL_FUNCTION;
 use crate::router_completion::types::RouterError;
@@ -53,9 +57,9 @@ fn call_error(result: Result<GenericOutcome, GenericError>) -> GenericError {
     }
 }
 
-fn failed(error: GenericError) -> Box<GenericFailure> {
+fn failed(error: GenericError) -> GenericFailure {
     match error {
-        GenericError::Failed(failure) => failure,
+        GenericError::Failed(failure) => *failure,
         GenericError::UnknownCallType(call_type) => {
             panic!("the call failed on the unknown type {call_type}")
         }
@@ -67,17 +71,17 @@ fn cause_message(error: GenericError) -> String {
     failure.cause.to_string()
 }
 
-fn executor(h: &Harness) -> Arc<dyn GenericCallExecutor> {
-    h.fakes.executor.clone()
+fn executor(test_harness: &Harness) -> Arc<FakeExecutor> {
+    Arc::clone(&test_harness.fakes.executor)
 }
 
-fn executor_args(h: &Harness) -> RequestMap {
-    let calls = lock(&h.fakes.executor.calls);
+fn executor_args(test_harness: &Harness) -> RequestMap {
+    let calls = lock(&test_harness.fakes.executor.calls);
     calls[0].args.clone()
 }
 
-fn run_request(h: &Harness) -> RequestMap {
-    let runs = lock(&h.fakes.fallbacks.runs);
+fn run_request(test_harness: &Harness) -> RequestMap {
+    let runs = lock(&test_harness.fakes.fallbacks.runs);
     runs[0].request.clone()
 }
 
@@ -101,8 +105,8 @@ fn refusal_body() -> Json {
 
 #[tokio::test]
 async fn dispatch_anthropic_messages_reaches_the_b312_entry() {
-    let h = harness();
-    let outcome = h
+    let test_harness = harness();
+    let outcome = test_harness
         .router
         .generic_call(GenericRequest {
             call_type: String::from(ANTHROPIC_MESSAGES),
@@ -111,10 +115,13 @@ async fn dispatch_anthropic_messages_reaches_the_b312_entry() {
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"msg_1","type":"message"}"#));
-    assert_eq!(lock(&h.fakes.entry.calls).len(), 1);
-    assert_eq!(lock(&h.fakes.entry.calls)[0].0, ANTHROPIC_MESSAGES);
-    assert_eq!(lock(&h.fakes.messages.inputs).len(), 1);
-    let run = run_request(&h);
+    assert_eq!(lock(&test_harness.fakes.entry.calls).len(), 1);
+    assert_eq!(
+        lock(&test_harness.fakes.entry.calls)[0].0,
+        ANTHROPIC_MESSAGES
+    );
+    assert_eq!(lock(&test_harness.fakes.messages.inputs).len(), 1);
+    let run = run_request(&test_harness);
     assert_eq!(run.get(ORIGINAL_FUNCTION), Some(&text(MESSAGES_ATTEMPT)));
     assert_eq!(
         run.get(MID_STREAM_CONTROLS_KEY).cloned(),
@@ -124,8 +131,8 @@ async fn dispatch_anthropic_messages_reaches_the_b312_entry() {
 
 #[tokio::test]
 async fn dispatch_other_call_types_take_the_plain_generic_call() {
-    let h = harness();
-    let outcome = h
+    let test_harness = harness();
+    let outcome = test_harness
         .router
         .generic_call(GenericRequest {
             call_type: String::from(VIDEO),
@@ -134,20 +141,21 @@ async fn dispatch_other_call_types_take_the_plain_generic_call() {
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
-    let run = run_request(&h);
+    let run = run_request(&test_harness);
     assert_eq!(run.get(MODEL), Some(&text(GROUP)));
     assert_eq!(run.get(ORIGINAL_GENERIC_FUNCTION), Some(&text(VIDEO)));
     assert_eq!(run.get(ORIGINAL_FUNCTION), Some(&text(PLAIN_ATTEMPT)));
     assert_eq!(run.get(MID_STREAM_CONTROLS_KEY), None);
-    assert!(lock(&h.fakes.entry.calls).is_empty());
-    assert!(lock(&h.fakes.controls.calls).is_empty());
+    assert!(lock(&test_harness.fakes.entry.calls).is_empty());
+    assert!(lock(&test_harness.fakes.controls.calls).is_empty());
 }
 
 #[tokio::test]
 async fn dispatch_an_unknown_call_type_is_unknown() {
-    let h = harness();
+    let test_harness = harness();
     let error = call_error(
-        h.router
+        test_harness
+            .router
             .generic_call(GenericRequest {
                 call_type: String::from("realtime"),
                 args: video_request(),
@@ -158,15 +166,16 @@ async fn dispatch_an_unknown_call_type_is_unknown() {
         GenericError::UnknownCallType(call_type) => assert_eq!(call_type, "realtime"),
         GenericError::Failed(_) => panic!("an unknown type is not a provider failure"),
     }
-    assert!(lock(&h.fakes.fallbacks.runs).is_empty());
+    assert!(lock(&test_harness.fakes.fallbacks.runs).is_empty());
 }
 
 #[tokio::test]
 async fn dispatch_a_duplicate_call_type_is_rejected() {
-    let h = harness();
-    let duplicate: Arc<dyn GenericCallExecutor> = h.fakes.executor.clone();
+    let test_harness = harness();
+    let duplicate_source = Arc::clone(&test_harness.fakes.executor);
+    let duplicate: Arc<dyn GenericCallExecutor> = duplicate_source;
     let error = RouterGeneric::new(
-        h.parts.clone(),
+        test_harness.parts,
         vec![(String::from(ANTHROPIC_MESSAGES), duplicate)],
     )
     .err()
@@ -176,18 +185,18 @@ async fn dispatch_a_duplicate_call_type_is_rejected() {
 
 #[tokio::test]
 async fn generic_fallbacks_sets_the_chain_keys_and_metadata() {
-    let h = harness();
-    let outcome = h
+    let test_harness = harness();
+    let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
-    let run = run_request(&h);
+    let run = run_request(&test_harness);
     assert_eq!(run.get(MODEL), Some(&text(GROUP)));
     assert_eq!(run.get(ORIGINAL_GENERIC_FUNCTION), Some(&text(VIDEO)));
     assert_eq!(run.get(ORIGINAL_FUNCTION), Some(&text(PLAIN_ATTEMPT)));
-    let updates = lock(&h.fakes.fallbacks.updates);
+    let updates = lock(&test_harness.fakes.fallbacks.updates);
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].0, GROUP);
     assert_eq!(updates[0].1, "litellm_metadata");
@@ -195,59 +204,66 @@ async fn generic_fallbacks_sets_the_chain_keys_and_metadata() {
 
 #[tokio::test]
 async fn generic_fallbacks_with_an_attempt_stores_the_controls() {
-    let h = harness();
-    let attempt: Arc<dyn MessagesAttempt> = h.fakes.attempt.clone();
-    let outcome = h
+    let test_harness = harness();
+    let attempt_source = Arc::clone(&test_harness.fakes.attempt);
+    let attempt: Arc<dyn MessagesAttempt> = attempt_source;
+    let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), Some(attempt), video_request())
+        .generic_call_with_fallbacks(
+            VIDEO,
+            executor(&test_harness),
+            Some(attempt),
+            video_request(),
+        )
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
-    let run = run_request(&h);
+    let run = run_request(&test_harness);
     assert_eq!(run.get(ORIGINAL_FUNCTION), Some(&text(MESSAGES_ATTEMPT)));
     assert_eq!(
         run.get(MID_STREAM_CONTROLS_KEY).cloned(),
         Some(Json::Object(object(&[("num_retries", json("2"))])))
     );
-    let calls = lock(&h.fakes.controls.calls);
+    let calls = lock(&test_harness.fakes.controls.calls);
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].get(ORIGINAL_FUNCTION),
         Some(&text(MESSAGES_ATTEMPT))
     );
-    assert_eq!(lock(&h.fakes.attempt.requests).len(), 1);
+    assert_eq!(lock(&test_harness.fakes.attempt.requests).len(), 1);
 }
 
 #[tokio::test]
 async fn generic_fallbacks_returns_the_walk_error_unchanged() {
-    let h = harness();
-    *lock(&h.fakes.fallbacks.run_error) =
+    let test_harness = harness();
+    *lock(&test_harness.fakes.fallbacks.run_error) =
         Some(GenericError::from(plain_error("the chain is down")));
     let error = call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
             .await,
     );
     assert!(cause_message(error).contains("the chain is down"));
-    assert!(lock(&h.fakes.executor.calls).is_empty());
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
 }
 
 #[tokio::test]
 async fn generic_attempt_builds_the_arguments_in_litellm_order() {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     request.insert(String::from(ENDPOINT), text("/model/my-group/invoke"));
     request.insert(
         String::from(SESSION),
         json(r#"{"model":"my-group","voice":"alloy"}"#),
     );
-    let outcome = h
+    let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
-    let args = executor_args(&h);
+    let args = executor_args(&test_harness);
     assert_eq!(args.get(MODEL), Some(&text(DEPLOYMENT_MODEL)));
     assert_eq!(args.get(CACHING), Some(&Json::Bool(true)));
     assert_eq!(args.get(CUSTOM_LLM_PROVIDER), Some(&text("openai")));
@@ -257,6 +273,10 @@ async fn generic_attempt_builds_the_arguments_in_litellm_order() {
     assert_eq!(args.get(SESSION), Some(&expected_session));
     let expected_info = Json::Object(deployment().model_info);
     assert_eq!(args.get("model_info"), Some(&expected_info));
+    assert_generic_argument_order(&test_harness, &args);
+}
+
+fn assert_generic_argument_order(test_harness: &Harness, args: &RequestMap) {
     let model_at = args.get_index_of(MODEL).expect("the model is set");
     let caching_at = args.get_index_of(CACHING).expect("caching is set");
     let session_at = args.get_index_of(SESSION).expect("the session is set");
@@ -274,62 +294,68 @@ async fn generic_attempt_builds_the_arguments_in_litellm_order() {
         "the provider is set after the session"
     );
     assert!(provider_at < compacted_at, "compaction runs last");
-    let rewrites = lock(&h.fakes.endpoints.rewrites);
+    let rewrites = lock(&test_harness.fakes.endpoints.rewrites);
     assert_eq!(rewrites.len(), 1);
     assert_eq!(rewrites[0].0, "/model/my-group/invoke");
     assert_eq!(rewrites[0].1, GROUP);
     assert_eq!(rewrites[0].2, DEPLOYMENT_MODEL);
-    let updates = lock(&h.fakes.deployments.updates);
+    let updates = lock(&test_harness.fakes.deployments.updates);
     assert_eq!(updates[0].1, GENERIC_FUNCTION);
 }
 
 #[tokio::test]
 async fn generic_attempt_drops_the_helper_function_key_from_the_arguments() {
-    let h = harness();
-    h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+    let test_harness = harness();
+    test_harness
+        .router
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
         .await
         .unwrap();
-    let args = executor_args(&h);
+    let args = executor_args(&test_harness);
     assert_eq!(args.get(ORIGINAL_GENERIC_FUNCTION), None);
     assert_eq!(args.get(ORIGINAL_FUNCTION), Some(&text(PLAIN_ATTEMPT)));
 }
 
 #[tokio::test]
 async fn generic_attempt_omits_the_provider_when_none_is_known() {
-    let h = harness();
-    *lock(&h.fakes.providers.provider) = None;
-    h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+    let test_harness = harness();
+    *lock(&test_harness.fakes.providers.provider) = None;
+    test_harness
+        .router
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
         .await
         .unwrap();
-    let args = executor_args(&h);
+    let args = executor_args(&test_harness);
     assert_eq!(args.get(CUSTOM_LLM_PROVIDER), None);
 }
 
 #[tokio::test]
 async fn generic_attempt_counts_total_and_success_by_deployment() {
-    let h = harness();
-    h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+    let test_harness = harness();
+    test_harness
+        .router
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
         .await
         .unwrap();
-    let used = counts(&h.completion, DEPLOYMENT_MODEL);
+    let used = counts(&test_harness.completion, DEPLOYMENT_MODEL);
     assert_eq!(used.total, 1);
     assert_eq!(used.success, 1);
     assert_eq!(used.fail, 0);
-    assert_eq!(counts(&h.completion, GROUP).total, 0);
-    assert_eq!(lock(&h.fakes.routing.selections).len(), 1);
-    assert_eq!(*lock(&h.fakes.routing.checks), vec![String::from(GROUP)]);
+    assert_eq!(counts(&test_harness.completion, GROUP).total, 0);
+    assert_eq!(lock(&test_harness.fakes.routing.selections).len(), 1);
+    assert_eq!(
+        *lock(&test_harness.fakes.routing.checks),
+        vec![String::from(GROUP)]
+    );
 }
 
 #[tokio::test]
 async fn generic_attempt_keeps_an_http_outcome() {
-    let h = harness();
-    *lock(&h.fakes.executor.answer) = ExecutorAnswer::Http(204);
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.executor.answer) = ExecutorAnswer::Http(204);
+    let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
         .await
         .unwrap();
     let GenericOutcome::Http(reply) = outcome else {
@@ -340,121 +366,145 @@ async fn generic_attempt_keeps_an_http_outcome() {
         panic!("the fake answers a full body");
     };
     assert_eq!(&body[..], b"relay");
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 1);
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        1
+    );
 }
 
 #[tokio::test]
 async fn generic_attempt_stamps_and_counts_an_executor_error() {
-    let h = harness();
-    *lock(&h.fakes.executor.answer) = ExecutorAnswer::Error(plain_error("upstream broke"));
+    let test_harness = harness();
+    *lock(&test_harness.fakes.executor.answer) =
+        ExecutorAnswer::Error(plain_error("upstream broke"));
     let failure = failed(call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
             .await,
     ));
     assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
-    assert!(cause_message(GenericError::Failed(failure)).contains("upstream broke"));
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 0);
-    assert_eq!(lock(&h.fakes.stamps.stamped).len(), 1);
-    assert_eq!(lock(&h.fakes.stamps.stamped)[0], GROUP);
+    assert!(cause_message(GenericError::Failed(Box::new(failure))).contains("upstream broke"));
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        0
+    );
+    assert_eq!(lock(&test_harness.fakes.stamps.stamped).len(), 1);
+    assert_eq!(lock(&test_harness.fakes.stamps.stamped)[0], GROUP);
 }
 
 #[tokio::test]
 async fn generic_attempt_returns_a_selection_error_without_a_stamp() {
-    let h = harness();
-    *lock(&h.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
+    let test_harness = harness();
+    *lock(&test_harness.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
     let error = call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
             .await,
     );
     assert!(failed(error).failed_deployment_id.is_none());
-    assert!(lock(&h.fakes.stamps.stamped).is_empty());
-    assert!(lock(&h.fakes.executor.calls).is_empty());
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
+    assert!(lock(&test_harness.fakes.stamps.stamped).is_empty());
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
 }
 
 #[tokio::test]
 async fn generic_attempt_rejects_a_failed_pre_call_check() {
-    let h = harness();
-    h.fakes.clients.give_slot.store(true, Ordering::SeqCst);
-    *lock(&h.fakes.routing.check_error) =
+    let test_harness = harness();
+    test_harness
+        .fakes
+        .clients
+        .give_slot
+        .store(true, Ordering::SeqCst);
+    *lock(&test_harness.fakes.routing.check_error) =
         Some(RouterError::from("the deployment is over its rpm limit"));
     let failure = failed(call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
             .await,
     ));
     assert!(failure.cause.to_string().contains("rpm limit"));
     assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
-    assert!(lock(&h.fakes.executor.calls).is_empty());
-    assert_eq!(lock(&h.fakes.clients.slot_requests).len(), 1);
-    assert!(h.fakes.clients.released.load(Ordering::SeqCst));
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).total, 1);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 0);
-    assert_eq!(lock(&h.fakes.stamps.stamped).len(), 1);
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
+    assert_eq!(lock(&test_harness.fakes.clients.slot_requests).len(), 1);
+    assert!(test_harness.fakes.clients.released.load(Ordering::SeqCst));
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
+    assert_eq!(counts(&test_harness.completion, DEPLOYMENT_MODEL).total, 1);
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        0
+    );
+    assert_eq!(lock(&test_harness.fakes.stamps.stamped).len(), 1);
 }
 
 #[tokio::test]
 async fn generic_attempt_counts_and_stamps_a_compaction_failure() {
-    let h = harness();
-    *lock(&h.fakes.compaction.fail_with) = Some(RouterError::from("too long"));
+    let test_harness = harness();
+    *lock(&test_harness.fakes.compaction.fail_with) = Some(RouterError::from("too long"));
     let failure = failed(call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
             .await,
     ));
     assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).total, 1);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 0);
-    assert!(lock(&h.fakes.executor.calls).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
+    assert_eq!(counts(&test_harness.completion, DEPLOYMENT_MODEL).total, 1);
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        0
+    );
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
 }
 
 #[tokio::test]
 async fn generic_attempt_passes_the_call_type_to_compaction() {
-    let h = harness();
-    h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+    let test_harness = harness();
+    test_harness
+        .router
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
         .await
         .unwrap();
-    let calls = lock(&h.fakes.compaction.calls);
+    let calls = lock(&test_harness.fakes.compaction.calls);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].0, VIDEO);
 }
 
 #[tokio::test]
 async fn generic_attempt_rejects_a_non_text_model_as_an_argument() {
-    let h = harness();
+    let test_harness = harness();
     let request = request(&[("model", json("7")), ("prompt", text("a cat"))]);
     let error = call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
             .await,
     );
     assert_eq!(cause_message(error), "the model argument is not a string");
-    assert_eq!(counts(&h.completion, GROUP).fail, 0);
-    assert!(lock(&h.fakes.executor.calls).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 0);
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
 }
 
 #[tokio::test]
 async fn generic_attempt_rejects_a_non_text_endpoint() {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     request.insert(String::from(ENDPOINT), json("7"));
     let error = call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
             .await,
     );
     assert_eq!(
         cause_message(error),
         "the endpoint argument is not a string"
     );
-    assert!(lock(&h.fakes.executor.calls).is_empty());
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
 }
 
 #[rstest]
@@ -462,16 +512,17 @@ async fn generic_attempt_rejects_a_non_text_endpoint() {
 #[case::null(Json::Null)]
 #[tokio::test]
 async fn generic_attempt_leaves_an_empty_or_null_endpoint_alone(#[case] endpoint: Json) {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     request.insert(String::from(ENDPOINT), endpoint.clone());
-    h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+    test_harness
+        .router
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
         .await
         .unwrap();
-    let args = executor_args(&h);
+    let args = executor_args(&test_harness);
     assert_eq!(args.get(ENDPOINT), Some(&endpoint));
-    assert!(lock(&h.fakes.endpoints.rewrites).is_empty());
+    assert!(lock(&test_harness.fakes.endpoints.rewrites).is_empty());
 }
 
 #[rstest]
@@ -484,40 +535,42 @@ async fn generic_attempt_reads_the_specific_deployment_flag(
     #[case] given: Option<Json>,
     #[case] expected: Option<&str>,
 ) {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     if let Some(value) = given {
         request.insert(String::from(SPECIFIC_DEPLOYMENT), value);
     }
-    h.router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+    test_harness
+        .router
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
         .await
         .unwrap();
-    let specifics = lock(&h.fakes.routing.specifics);
+    let specifics = lock(&test_harness.fakes.routing.specifics);
     assert_eq!(specifics[0].as_deref(), expected);
 }
 
 #[tokio::test]
 async fn generic_attempt_rejects_a_non_boolean_specific_deployment() {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     request.insert(String::from(SPECIFIC_DEPLOYMENT), text("dep-1"));
     let error = call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
             .await,
     );
     assert_eq!(
         cause_message(error),
         "the specific_deployment argument is not a boolean"
     );
-    assert!(lock(&h.fakes.routing.selections).is_empty());
+    assert!(lock(&test_harness.fakes.routing.selections).is_empty());
 }
 
 #[tokio::test]
 async fn generic_passthrough_calls_the_executor_after_a_failed_selection() {
-    let h = harness();
-    *lock(&h.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
+    let test_harness = harness();
+    *lock(&test_harness.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
     let mut request = video_request();
     request.insert(
         String::from("passthrough_on_no_deployment"),
@@ -525,84 +578,110 @@ async fn generic_passthrough_calls_the_executor_after_a_failed_selection() {
     );
     request.insert(String::from(SPECIFIC_DEPLOYMENT), Json::Bool(true));
     request.insert(String::from(ENDPOINT), text("/model/my-group/invoke"));
-    let outcome = h
+    let outcome = test_harness
         .router
-        .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
-    let args = executor_args(&h);
+    let args = executor_args(&test_harness);
     assert_eq!(args.get("passthrough_on_no_deployment"), None);
     assert_eq!(args.get("specific_deployment"), None);
     assert_eq!(args.get(MODEL), Some(&text(GROUP)));
     assert_eq!(args.get(ENDPOINT), Some(&text("/model/my-group/invoke")));
-    assert!(lock(&h.fakes.stamps.stamped).is_empty());
-    assert_eq!(counts(&h.completion, GROUP).fail, 0);
+    assert!(lock(&test_harness.fakes.stamps.stamped).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 0);
 }
 
 #[tokio::test]
 async fn generic_passthrough_counts_an_executor_error_without_a_stamp() {
-    let h = harness();
-    *lock(&h.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
-    *lock(&h.fakes.executor.answer) = ExecutorAnswer::Error(plain_error("upstream broke"));
+    let test_harness = harness();
+    *lock(&test_harness.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
+    *lock(&test_harness.fakes.executor.answer) =
+        ExecutorAnswer::Error(plain_error("upstream broke"));
     let mut request = video_request();
     request.insert(
         String::from("passthrough_on_no_deployment"),
         Json::Bool(true),
     );
     let error = call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
             .await,
     );
     assert!(failed(error).failed_deployment_id.is_none());
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
-    assert!(lock(&h.fakes.stamps.stamped).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
+    assert!(lock(&test_harness.fakes.stamps.stamped).is_empty());
 }
 
 #[tokio::test]
 async fn generic_passthrough_without_the_flag_returns_the_selection_error() {
-    let h = harness();
-    *lock(&h.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
+    let test_harness = harness();
+    *lock(&test_harness.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
     let error = call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, video_request())
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, video_request())
             .await,
     );
     assert!(cause_message(error).contains("no deployment"));
-    assert!(lock(&h.fakes.executor.calls).is_empty());
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
 }
 
 #[tokio::test]
 async fn generic_passthrough_rejects_a_non_boolean_flag() {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     request.insert(String::from("passthrough_on_no_deployment"), text("yes"));
     let error = call_error(
-        h.router
-            .generic_call_with_fallbacks(VIDEO, executor(&h), None, request)
+        test_harness
+            .router
+            .generic_call_with_fallbacks(VIDEO, executor(&test_harness), None, request)
             .await,
     );
     assert_eq!(
         cause_message(error),
         "the passthrough_on_no_deployment argument is not a boolean"
     );
-    assert!(lock(&h.fakes.routing.selections).is_empty());
-    assert!(lock(&h.fakes.executor.calls).is_empty());
+    assert!(lock(&test_harness.fakes.routing.selections).is_empty());
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
 }
 
 #[tokio::test]
 async fn generic_refusal_raises_the_safeguard_error() {
-    let h = harness();
-    h.fakes.clients.give_slot.store(true, Ordering::SeqCst);
-    *lock(&h.fakes.refusal.raises) = true;
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::Response(refusal_body());
+    let test_harness = harness();
+    test_harness
+        .fakes
+        .clients
+        .give_slot
+        .store(true, Ordering::SeqCst);
+    *lock(&test_harness.fakes.refusal.raises) = true;
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::Response(refusal_body());
     let failure = failed(call_error(
-        h.router.anthropic_messages(anthropic_request()).await,
+        test_harness
+            .router
+            .anthropic_messages(anthropic_request())
+            .await,
     ));
     assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-1"));
-    match failure.cause {
+    assert_refusal_class(failure.cause);
+    let calls = lock(&test_harness.fakes.refusal.calls);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, ANTHROPIC_MESSAGES);
+    assert_eq!(calls[0].1, GROUP);
+    assert!(test_harness.fakes.clients.released.load(Ordering::SeqCst));
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        0
+    );
+    assert_eq!(counts(&test_harness.completion, DEPLOYMENT_MODEL).total, 1);
+}
+
+fn assert_refusal_class(cause: FailureCause) {
+    match cause {
         FailureCause::Class(ErrorClass::ContentPolicyViolation(details)) => {
             assert_eq!(
                 details.message,
@@ -618,49 +697,48 @@ async fn generic_refusal_raises_the_safeguard_error() {
             panic!("a refused answer raises the content policy error")
         }
     }
-    let calls = lock(&h.fakes.refusal.calls);
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, ANTHROPIC_MESSAGES);
-    assert_eq!(calls[0].1, GROUP);
-    assert!(h.fakes.clients.released.load(Ordering::SeqCst));
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 0);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).total, 1);
 }
 
 #[tokio::test]
 async fn generic_refusal_without_a_fallback_is_a_success() {
-    let h = harness();
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::Response(refusal_body());
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::Response(refusal_body());
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
         .unwrap();
     assert_eq!(body(outcome), refusal_body());
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 1);
-    assert_eq!(lock(&h.fakes.refusal.calls).len(), 1);
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        1
+    );
+    assert_eq!(lock(&test_harness.fakes.refusal.calls).len(), 1);
 }
 
 #[tokio::test]
 async fn generic_refusal_requires_the_stop_details_shape() {
-    let h = harness();
-    *lock(&h.fakes.refusal.raises) = true;
-    *lock(&h.fakes.messages.answer) =
+    let test_harness = harness();
+    *lock(&test_harness.fakes.refusal.raises) = true;
+    *lock(&test_harness.fakes.messages.answer) =
         MessagesAnswer::Response(json(r#"{"stop_reason":"refusal","stop_details":"none"}"#));
-    h.router
+    test_harness
+        .router
         .anthropic_messages(anthropic_request())
         .await
         .unwrap();
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 1);
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        1
+    );
 }
 
 #[tokio::test]
 async fn generic_refusal_skips_a_non_json_outcome() {
-    let h = harness();
-    *lock(&h.fakes.refusal.raises) = true;
-    *lock(&h.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
-    let outcome = h
+    let test_harness = harness();
+    *lock(&test_harness.fakes.refusal.raises) = true;
+    *lock(&test_harness.fakes.messages.answer) = MessagesAnswer::Stream(vec![b"aa".to_vec()]);
+    let outcome = test_harness
         .router
         .anthropic_messages(anthropic_request())
         .await
@@ -668,8 +746,11 @@ async fn generic_refusal_skips_a_non_json_outcome() {
     let GenericOutcome::Stream(_) = outcome else {
         panic!("the messages answer is a stream");
     };
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 1);
-    assert!(lock(&h.fakes.refusal.calls).is_empty());
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        1
+    );
+    assert!(lock(&test_harness.fakes.refusal.calls).is_empty());
 }
 
 #[test]
@@ -723,18 +804,22 @@ fn session_reads_a_null_model_as_present() {
 
 #[tokio::test]
 async fn blocking_follows_the_single_pass_order() {
-    let h = harness();
-    h.fakes.clients.give_slot.store(true, Ordering::SeqCst);
+    let test_harness = harness();
+    test_harness
+        .fakes
+        .clients
+        .give_slot
+        .store(true, Ordering::SeqCst);
     let mut request = video_request();
     request.insert(String::from(ENDPOINT), text("/model/my-group/invoke"));
     request.insert(String::from(SPECIFIC_DEPLOYMENT), Json::Bool(true));
-    let outcome = h
+    let outcome = test_harness
         .router
-        .generic_call_blocking(VIDEO, executor(&h), request)
+        .generic_call_blocking(VIDEO, executor(&test_harness), request)
         .await
         .unwrap();
     assert_eq!(body(outcome), json(r#"{"id":"video-1"}"#));
-    let args = executor_args(&h);
+    let args = executor_args(&test_harness);
     assert_eq!(args.get(MODEL), Some(&text(DEPLOYMENT_MODEL)));
     assert_eq!(
         args.get(ENDPOINT),
@@ -744,6 +829,10 @@ async fn blocking_follows_the_single_pass_order() {
     assert_eq!(args.get(CACHING), Some(&Json::Bool(true)));
     assert_eq!(args.get("specific_deployment"), None);
     assert!(args.get("compacted").is_none());
+    assert_blocking_side_effects(&test_harness, &args);
+}
+
+fn assert_blocking_side_effects(test_harness: &Harness, args: &RequestMap) {
     let provider_at = args
         .get_index_of(CUSTOM_LLM_PROVIDER)
         .expect("the provider is set");
@@ -754,60 +843,67 @@ async fn blocking_follows_the_single_pass_order() {
         "the provider is bound before caching"
     );
     assert!(caching_at < endpoint_at, "the request merges after caching");
-    let updates = lock(&h.fakes.fallbacks.updates);
+    let updates = lock(&test_harness.fakes.fallbacks.updates);
     assert_eq!(updates[0].1, "litellm_metadata");
-    let deployments = lock(&h.fakes.deployments.updates);
+    let deployments = lock(&test_harness.fakes.deployments.updates);
     assert_eq!(deployments.len(), 1);
     assert_eq!(deployments[0].1, BLOCKING_FUNCTION);
-    let used = counts(&h.completion, DEPLOYMENT_MODEL);
+    let used = counts(&test_harness.completion, DEPLOYMENT_MODEL);
     assert_eq!(used.total, 1);
     assert_eq!(used.success, 1);
-    assert!(lock(&h.fakes.compaction.calls).is_empty());
-    assert!(lock(&h.fakes.clients.slot_requests).is_empty());
-    assert!(lock(&h.fakes.routing.selections).is_empty());
-    assert_eq!(lock(&h.fakes.routing.sync_selections).len(), 1);
-    assert_eq!(lock(&h.fakes.routing.sync_checks).len(), 1);
+    assert!(lock(&test_harness.fakes.compaction.calls).is_empty());
+    assert!(lock(&test_harness.fakes.clients.slot_requests).is_empty());
+    assert!(lock(&test_harness.fakes.routing.selections).is_empty());
+    assert_eq!(lock(&test_harness.fakes.routing.sync_selections).len(), 1);
+    assert_eq!(lock(&test_harness.fakes.routing.sync_checks).len(), 1);
 }
 
 #[tokio::test]
 async fn blocking_sends_a_null_provider_when_none_is_known() {
-    let h = harness();
-    *lock(&h.fakes.providers.provider) = None;
-    h.router
-        .generic_call_blocking(VIDEO, executor(&h), video_request())
+    let test_harness = harness();
+    *lock(&test_harness.fakes.providers.provider) = None;
+    test_harness
+        .router
+        .generic_call_blocking(VIDEO, executor(&test_harness), video_request())
         .await
         .unwrap();
-    let args = executor_args(&h);
+    let args = executor_args(&test_harness);
     assert_eq!(args.get(CUSTOM_LLM_PROVIDER), Some(&Json::Null));
 }
 
 #[tokio::test]
 async fn blocking_counts_the_group_and_stamps_nothing() {
-    let h = harness();
-    *lock(&h.fakes.executor.answer) = ExecutorAnswer::Error(plain_error("upstream broke"));
+    let test_harness = harness();
+    *lock(&test_harness.fakes.executor.answer) =
+        ExecutorAnswer::Error(plain_error("upstream broke"));
     let error = call_error(
-        h.router
-            .generic_call_blocking(VIDEO, executor(&h), video_request())
+        test_harness
+            .router
+            .generic_call_blocking(VIDEO, executor(&test_harness), video_request())
             .await,
     );
     assert!(failed(error).failed_deployment_id.is_none());
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).success, 0);
-    assert!(lock(&h.fakes.stamps.stamped).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
+    assert_eq!(
+        counts(&test_harness.completion, DEPLOYMENT_MODEL).success,
+        0
+    );
+    assert!(lock(&test_harness.fakes.stamps.stamped).is_empty());
 }
 
 #[tokio::test]
 async fn blocking_counts_a_selection_failure() {
-    let h = harness();
-    *lock(&h.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
+    let test_harness = harness();
+    *lock(&test_harness.fakes.routing.selection_error) = Some(RouterError::from("no deployment"));
     let error = call_error(
-        h.router
-            .generic_call_blocking(VIDEO, executor(&h), video_request())
+        test_harness
+            .router
+            .generic_call_blocking(VIDEO, executor(&test_harness), video_request())
             .await,
     );
     assert!(cause_message(error).contains("no deployment"));
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
-    assert!(lock(&h.fakes.executor.calls).is_empty());
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
+    assert!(lock(&test_harness.fakes.executor.calls).is_empty());
 }
 
 #[rstest]
@@ -820,64 +916,68 @@ async fn blocking_reads_the_specific_deployment_flag(
     #[case] given: Option<Json>,
     #[case] expected: Option<&str>,
 ) {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     if let Some(value) = given {
         request.insert(String::from(SPECIFIC_DEPLOYMENT), value);
     }
-    h.router
-        .generic_call_blocking(VIDEO, executor(&h), request)
+    test_harness
+        .router
+        .generic_call_blocking(VIDEO, executor(&test_harness), request)
         .await
         .unwrap();
-    let specifics = lock(&h.fakes.routing.specifics);
+    let specifics = lock(&test_harness.fakes.routing.specifics);
     assert_eq!(specifics[0].as_deref(), expected);
 }
 
 #[tokio::test]
 async fn blocking_rejects_a_non_boolean_specific_deployment() {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     request.insert(String::from(SPECIFIC_DEPLOYMENT), text("dep-1"));
     let error = call_error(
-        h.router
-            .generic_call_blocking(VIDEO, executor(&h), request)
+        test_harness
+            .router
+            .generic_call_blocking(VIDEO, executor(&test_harness), request)
             .await,
     );
     assert_eq!(
         cause_message(error),
         "the specific_deployment argument is not a boolean"
     );
-    assert!(lock(&h.fakes.routing.sync_selections).is_empty());
+    assert!(lock(&test_harness.fakes.routing.sync_selections).is_empty());
 }
 
 #[tokio::test]
 async fn blocking_rejects_a_non_text_endpoint() {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     request.insert(String::from(ENDPOINT), json("7"));
     let error = call_error(
-        h.router
-            .generic_call_blocking(VIDEO, executor(&h), request)
+        test_harness
+            .router
+            .generic_call_blocking(VIDEO, executor(&test_harness), request)
             .await,
     );
     assert_eq!(
         cause_message(error),
         "the endpoint argument is not a string"
     );
-    assert_eq!(counts(&h.completion, GROUP).fail, 1);
-    assert_eq!(counts(&h.completion, DEPLOYMENT_MODEL).total, 1);
+    assert_eq!(counts(&test_harness.completion, GROUP).fail, 1);
+    assert_eq!(counts(&test_harness.completion, DEPLOYMENT_MODEL).total, 1);
 }
 
 #[tokio::test]
 async fn blocking_leaves_an_empty_endpoint_alone() {
-    let h = harness();
+    let test_harness = harness();
     let mut request = video_request();
     request.insert(String::from(ENDPOINT), text(""));
-    h.router
-        .generic_call_blocking(VIDEO, executor(&h), request)
+    test_harness
+        .router
+        .generic_call_blocking(VIDEO, executor(&test_harness), request)
         .await
         .unwrap();
-    let args = executor_args(&h);
+    let args = executor_args(&test_harness);
     assert_eq!(args.get(ENDPOINT), Some(&text("")));
 }
 
