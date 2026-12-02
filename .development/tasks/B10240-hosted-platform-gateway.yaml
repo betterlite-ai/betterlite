@@ -208,6 +208,7 @@ description: >-
   together_ai and fireworks_ai.
 scope:
   paths:
+  - "crates/betterlite-provider/src/self_hosted_dispatch/gateway/reply.rs"
   - "crates/betterlite-provider/src/embedding_rerank_providers/answer.rs"
   - crates/betterlite-provider/src/hosted_platform_dispatch.rs
   - crates/betterlite-router/src/chat_stream_fallback/usage.rs
