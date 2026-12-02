@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::extract::{Extension, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::body::json_body;
@@ -19,31 +20,51 @@ use crate::pre_call_step::{PreCallInput, PreCallOutput};
 pub(super) async fn responses_compact(
     State(state): State<Arc<ResponsesInputTokensState>>,
     caller: Option<Extension<AuthContext>>,
-    mut request: Request,
+    request: Request,
 ) -> Response {
+    let (auth, key) = match verified_caller(&state, caller) {
+        Ok(pair) => pair,
+        Err(response) => return response,
+    };
+    process_compact(&state, &auth, &key, request).await
+}
+
+// the route dependency's two answers: the shared 401 envelope, or a key built from the caller's key record
+fn verified_caller(
+    state: &ResponsesInputTokensState,
+    caller: Option<Extension<AuthContext>>,
+) -> Result<(UserAPIKeyAuth, MessagesKey), Response> {
     let identity = caller.map(|Extension(context)| context);
     if state.authentication == Authentication::Required && identity.is_none() {
-        return missing_key_response();
+        return Err(missing_key_response());
     }
     let source_key = identity
         .as_ref()
         .and_then(|context| context.principal.source_key.0.as_ref());
     let Ok(auth) = default_management_auth(source_key) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response());
     };
     let Ok(key) = MessagesKey::new(&auth) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response();
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response());
     };
-    let body = match json_body(&state, &mut request).await {
+    Ok((auth, key))
+}
+
+async fn process_compact(
+    state: &Arc<ResponsesInputTokensState>,
+    auth: &UserAPIKeyAuth,
+    key: &MessagesKey,
+    mut request: Request,
+) -> Response {
+    let body = match json_body(state, &mut request).await {
         Ok(body) => body,
         Err(error) => return read_failure(&error),
     };
-    let payload: JsonMap = body.into_iter().collect();
     let (parts, _body) = request.into_parts();
     let input = PreCallInput {
-        data: payload,
+        data: body.into_iter().collect(),
         request: &parts,
-        key: &key,
+        key,
         route_type: RouteType::CompactResponses,
         version: Some(state.version.as_str()),
         model: None,
@@ -54,7 +75,7 @@ pub(super) async fn responses_compact(
         Err(error) => {
             return state
                 .compact
-                .handle_exception(error.failure, &error.data, &auth)
+                .handle_exception(error.failure, &error.data, auth)
                 .await;
         }
     };
@@ -63,13 +84,13 @@ pub(super) async fn responses_compact(
         data: &data,
         logging,
         request: &parts,
-        key: &auth,
+        key: auth,
         route_type: RouteType::CompactResponses,
         version: state.version.as_str(),
         model: None,
     };
     match state.compact.process(call).await {
         Ok(response) => response,
-        Err(failure) => state.compact.handle_exception(failure, &data, &auth).await,
+        Err(failure) => state.compact.handle_exception(failure, &data, auth).await,
     }
 }
