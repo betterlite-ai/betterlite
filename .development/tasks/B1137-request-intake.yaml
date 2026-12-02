@@ -122,6 +122,8 @@ description: >-
   B1100 registers state/request_intake.rs as a stub slot, so fill only crates/betterlite-server/src/state/request_intake.rs, install the stage in crates/betterlite-server/src/routes/chat.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+  - "crates/betterlite-server/src/server.rs"
+  - "crates/betterlite-core/src/api/request_setup_options.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/request_intake.rs
   - crates/betterlite-server/src/api/request_intake/**
