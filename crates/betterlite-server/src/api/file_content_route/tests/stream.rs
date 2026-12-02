@@ -268,6 +268,7 @@ async fn a_pump_dropped_during_the_failure_hook_still_closes() {
         _ = &mut body => panic!("the failure hook did not block"),
     }
     drop(body);
+    tasks.close();
     timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
     assert!(closed.load(Ordering::SeqCst));
 }
@@ -299,6 +300,7 @@ async fn dropped_stream_closes() {
         tasks.clone(),
     );
     drop(pump.body());
+    tasks.close();
     timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
     assert!(closed.load(Ordering::SeqCst));
     assert!(hooks.events().is_empty());
