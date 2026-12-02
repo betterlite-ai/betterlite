@@ -1,4 +1,3 @@
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -22,11 +21,12 @@ use betterlite_auth::spend_reseed::cache::dual::ReseedCacheError;
 use betterlite_auth::spend_reseed::reseed::CoalescedError;
 use betterlite_auth::spend_reseed::rows::SpendCounterRows;
 use betterlite_auth::spend_writes::SpendCounterWrites;
-use betterlite_auth::spend_writes::error::SpendWriteError;
+use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
 use betterlite_auth::spend_writes::increment::increment_spend_counter;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::spend_rows::rows::SpendCounterRows as DbSpendCounterRows;
+use betterlite_redis::request_batch::lock;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser;
 use rust_decimal::Decimal;
 
@@ -124,12 +124,10 @@ where
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
     type Reservation = ReservationHandle;
-    type Error = Infallible;
+    type Error = SettlementError;
 
-    async fn release(&self, reservation: &ReservationHandle) -> Result<(), Infallible> {
-        // release_unbound_budget_reservation cannot fail, so the result settles the port's Infallible answer
-        let _settled = settle(self, reservation, SettlementCall::Unbound).await;
-        Ok(())
+    async fn release(&self, reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        settle(self, reservation, SettlementCall::Unbound).await
     }
 }
 
@@ -211,36 +209,47 @@ fn spend_read_error(error: CurrentSpendError<ReseedCacheError>) -> SpendReadErro
     }
 }
 
-// no settlement backend was supplied, so the ports settle nothing and no spend counters exist
+// no settlement backend was supplied: a reservation that still carries spend cannot be settled, so it is refused
 pub(crate) struct NoSettlement;
+
+// only an empty or already settled reservation has nothing to release, so only that one may pass
+fn reject_unsettled(handle: &ReservationHandle) -> Result<(), SettlementError> {
+    let state = lock(&handle.0);
+    if state.finalized || (state.entries.is_empty() && state.reserved_cost == Decimal::ZERO) {
+        return Ok(());
+    }
+    Err(SettlementError::Write(SpendWriteError::from(
+        LayersError::Unavailable,
+    )))
+}
 
 #[async_trait]
 impl ReservationSettlement for NoSettlement {
     async fn reconcile(
         &self,
-        _reservation: &ReservationHandle,
+        reservation: &ReservationHandle,
         _actual_cost: Decimal,
         _finality: ReservationFinality,
         _mode: AdjustmentMode,
     ) -> Result<(), SettlementError> {
-        Ok(())
+        reject_unsettled(reservation)
     }
 
-    async fn release(&self, _reservation: &ReservationHandle) -> Result<(), SettlementError> {
-        Ok(())
+    async fn release(&self, reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        reject_unsettled(reservation)
     }
 
-    async fn invalidate(&self, _reservation: &ReservationHandle) -> Result<(), SettlementError> {
-        Ok(())
+    async fn invalidate(&self, reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        reject_unsettled(reservation)
     }
 }
 
 #[async_trait]
 impl ReservationReleaser for NoSettlement {
     type Reservation = ReservationHandle;
-    type Error = Infallible;
+    type Error = SettlementError;
 
-    async fn release(&self, _reservation: &ReservationHandle) -> Result<(), Infallible> {
-        Ok(())
+    async fn release(&self, reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        reject_unsettled(reservation)
     }
 }

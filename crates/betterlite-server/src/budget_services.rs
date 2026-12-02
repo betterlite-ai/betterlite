@@ -4,7 +4,6 @@ mod model_budget;
 mod reservation;
 mod tests;
 
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use betterlite_auth::auth_key_validation::ports::EndUserModelBudgetLimiter;
@@ -15,6 +14,7 @@ use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_limiter::ModelBudgetLimiter;
 use betterlite_auth::model_budget_limiter::clock::BudgetClock;
 use betterlite_auth::model_budget_values::candidates::BedrockCatalog;
+use betterlite_auth::reservation_settlement::error::SettlementError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::spend_reseed::reseed::SpendCounterReseed;
 use betterlite_auth::spend_reseed::rows::SpendCounterRows;
@@ -46,7 +46,7 @@ use crate::shadow_evaluation::pipeline::JobSpendReader;
 use crate::spend::settlement::ports::ReservationSettlement;
 
 pub type BudgetReleaser =
-    dyn ReservationReleaser<Reservation = ReservationHandle, Error = Infallible>;
+    dyn ReservationReleaser<Reservation = ReservationHandle, Error = SettlementError>;
 
 pub struct LimiterParts {
     pub durations: Box<dyn DurationParser + Send + Sync>,
@@ -112,10 +112,14 @@ impl BudgetServices {
             budget_exceeded_status: parts.budget_exceeded_status,
         });
         let ports = Arc::new(ModelBudgetPorts { limiter });
-        let key_limiter: Arc<dyn KeyModelBudgetLimiter> = Arc::clone(&ports);
-        let user_limiter: Arc<dyn UserModelBudgetLimiter> = Arc::clone(&ports);
-        let team_limiter: Arc<dyn TeamModelBudgetLimiter> = Arc::clone(&ports);
-        let end_user_limiter: Arc<dyn EndUserModelBudgetLimiter> = Arc::clone(&ports);
+        let key_limiter: Arc<dyn KeyModelBudgetLimiter> =
+            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&ports);
+        let user_limiter: Arc<dyn UserModelBudgetLimiter> =
+            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&ports);
+        let team_limiter: Arc<dyn TeamModelBudgetLimiter> =
+            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&ports);
+        let end_user_limiter: Arc<dyn EndUserModelBudgetLimiter> =
+            Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&ports);
         let callback: Arc<dyn CallbackLogger> = ports;
         let settled = match settlement {
             Some(settlement_parts) => {
@@ -128,12 +132,12 @@ impl BudgetServices {
                     }),
                 });
                 let spend = SpendCounters {
-                    reader: Arc::clone(&engine),
-                    writer: Arc::clone(&engine),
+                    reader: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
+                    writer: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
                 };
                 SettlementPorts {
-                    settlement: Arc::clone(&engine),
-                    releaser: Arc::clone(&engine),
+                    settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
+                    releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
                     spend: Some(spend),
                 }
             }

@@ -45,7 +45,7 @@ impl<Memory: MemoryCacheOps + 'static> BudgetCache<Memory> {
         let windows = BudgetIncrement {
             cache: Arc::new(SpendWindows {
                 dual: Arc::clone(&dual),
-                lock: AsyncMutex::new(()),
+                lock: Mutex::new(()),
             }),
             clock: spend_clock,
             queue: Arc::new(Mutex::new(IncrementQueue::default())),

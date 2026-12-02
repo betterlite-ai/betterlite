@@ -3,6 +3,7 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_auth::auth_key_validation::ports::EndUserModelBudgetLimiter as _;
@@ -13,8 +14,10 @@ use betterlite_auth::budget_counter::CounterEntityType;
 use betterlite_auth::model_budget_values::spend_reads::CachedSpend;
 use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
 use betterlite_auth::reservation_settlement::entry::ReservationEntry;
+use betterlite_auth::reservation_settlement::error::SettlementError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
+use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::BudgetExceededDetails;
 use betterlite_logging::callback_logger::CallbackLogger as _;
@@ -23,18 +26,18 @@ use betterlite_logging::registry::Registration;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_models::decisions::Json;
 use betterlite_redis::cache_primitives::decode::CachedValue;
+use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router::budget_increment::queue::QueuedIncrement;
 use betterlite_router::budget_increment::window::WindowCache as _;
 use betterlite_server_base::middleware::budget_release::ReservationReleaser as _;
 use rust_decimal::Decimal;
 use serde_json::Number;
-use tokio::sync::Mutex;
 
 use self::support::{
     CAP_THREE, CAP_TWO, END_USER_ID, FALLBACK_CAPS, FALLBACK_MODEL, FakeRows, KEY_TOKEN, MODEL,
     OTHER_MODEL, TEAM_ID, USER_ID, ZERO_CAP, batch_event, budget_map, budget_metadata, cache,
     capped_auth, counter, disabled_services, event, fallback_auth, key_spend_key, limiter_parts,
-    logged_response, seed_spend, services, zero_auth,
+    logged_response, redis_cache, seed_spend, services, zero_auth,
 };
 use super::BudgetServices;
 use super::cache::values::{spend_from_cached_value, spend_from_json};
@@ -316,14 +319,51 @@ fn registration_adds_the_limiter_once_to_the_callback_list() {
 }
 
 #[tokio::test]
-async fn disabled_reservations_without_a_backend_settle_nothing() {
+async fn disabled_reservations_without_a_backend_refuse_a_supplied_reservation() {
     let cache = cache();
     let services = disabled_services(&cache);
     assert!(services.spend_counters().is_none());
     let handle = reserved(COUNTER, 5);
-    services.settlement().release(&handle).await.unwrap();
-    services.releaser().release(&handle).await.unwrap();
+
+    let released = services.settlement().release(&handle).await.unwrap_err();
+    assert!(matches!(
+        released,
+        SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
+    // a reservation with an entry but no reserved cost still pins a counter
+    let unpriced = reserved(COUNTER, 0);
+    let invalidated = services
+        .settlement()
+        .invalidate(&unpriced)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        invalidated,
+        SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
+    let reconciled = services
+        .settlement()
+        .reconcile(
+            &unpriced,
+            Decimal::from(2_i32),
+            ReservationFinality::Finalize,
+            AdjustmentMode::Apply,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        reconciled,
+        SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
+    let unbound = services.releaser().release(&unpriced).await.unwrap_err();
+    assert!(matches!(
+        unbound,
+        SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
+    assert!(!handle.0.lock().unwrap().finalized);
+    assert!(!unpriced.0.lock().unwrap().finalized);
     assert_eq!(counter(&cache, COUNTER).await, None);
+
     let auth = zero_auth();
     let key = exceeded(
         services
@@ -333,6 +373,41 @@ async fn disabled_reservations_without_a_backend_settle_nothing() {
             .unwrap_err(),
     );
     assert_eq!(key.max_budget, Decimal::ZERO);
+}
+
+#[tokio::test]
+async fn disabled_reservations_without_a_backend_pass_an_empty_or_settled_reservation() {
+    let cache = cache();
+    let services = disabled_services(&cache);
+    let empty = ReservationHandle::new(Decimal::ZERO, Vec::new(), Decimal::ZERO);
+    services.settlement().release(&empty).await.unwrap();
+    services.settlement().invalidate(&empty).await.unwrap();
+    services
+        .settlement()
+        .reconcile(
+            &empty,
+            Decimal::ZERO,
+            ReservationFinality::Finalize,
+            AdjustmentMode::Apply,
+        )
+        .await
+        .unwrap();
+    services.releaser().release(&empty).await.unwrap();
+
+    let settled = reserved(COUNTER, 5);
+    settled.0.lock().unwrap().finalized = true;
+    services.settlement().release(&settled).await.unwrap();
+    services
+        .settlement()
+        .reconcile(
+            &settled,
+            Decimal::from(2_i32),
+            ReservationFinality::Finalize,
+            AdjustmentMode::Apply,
+        )
+        .await
+        .unwrap();
+    services.releaser().release(&settled).await.unwrap();
 }
 
 #[tokio::test]
@@ -519,6 +594,62 @@ async fn the_window_start_and_the_reset_spend_reach_the_shared_cache() {
     assert_eq!(
         windows.dual.async_get_cache("window_spend", true).await,
         Some(Json::Text("2.5".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_redis_reset_stays_readable_to_the_next_increment() {
+    let fixture = RedisFixture::start().await.expect("the redis fixture");
+    let redis = redis_cache(&fixture).await;
+    let cache = cache();
+    cache.attach_redis_cache(Some(Arc::clone(&redis)), None);
+    let windows = SpendWindows {
+        dual: Arc::clone(&cache),
+        lock: Mutex::new(()),
+    };
+    let ttl = Duration::from_secs(60);
+    windows
+        .reset_spend(COUNTER, Decimal::new(25, 1), ttl)
+        .await
+        .unwrap();
+    // redis holds a bare number, so its INCRBYFLOAT accepts the reset value
+    let stored = redis
+        .async_get_cache(COUNTER)
+        .await
+        .expect("the redis read")
+        .expect("the reset spend");
+    let CachedValue::Number(number) = stored else {
+        panic!("the reset spend is not a redis number");
+    };
+    assert_eq!(number.as_f64(), Some(2.5_f64));
+
+    let operations = [QueuedIncrement {
+        key: COUNTER.to_owned(),
+        increment_value: Decimal::new(1, 1),
+        ttl,
+    }];
+    assert!(windows.write_increments(&operations).await);
+    let stored = redis
+        .async_get_cache(COUNTER)
+        .await
+        .expect("the redis read")
+        .expect("the incremented spend");
+    let CachedValue::Number(number) = stored else {
+        panic!("the incremented spend is not a redis number");
+    };
+    assert_eq!(number.as_f64(), Some(2.6_f64));
+
+    // the memory tier keeps the exact decimal text and charges the next cost onto it
+    assert_eq!(
+        windows
+            .increment_spend(COUNTER, Decimal::new(1, 1), ttl)
+            .await
+            .unwrap(),
+        Decimal::new(26, 1)
+    );
+    assert_eq!(
+        windows.dual.async_get_cache(COUNTER, true).await,
+        Some(Json::Text("2.6".to_owned()))
     );
 }
 

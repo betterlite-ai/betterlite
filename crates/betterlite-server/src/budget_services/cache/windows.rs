@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::model_budget_values::amount_text::amount_from_text;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache};
+use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::budget_increment::error::{IncrementError, WindowResult};
 use betterlite_router::budget_increment::queue::QueuedIncrement;
@@ -12,14 +13,13 @@ use betterlite_router::budget_increment::redis_cache_window::RedisCacheWindow;
 use betterlite_router::budget_increment::window::{WindowCache, WindowRedis as _};
 use rust_decimal::Decimal;
 use serde_json::Number;
-use tokio::sync::Mutex;
 
 use super::redis_tier;
 
 // B3016's window arithmetic over the one spend_counter_cache, so a model budget window shares its keys with B3006 and B3015
 pub(crate) struct SpendWindows<Memory: MemoryCacheOps> {
     pub(crate) dual: Arc<DualCache<Memory>>,
-    // the read and the write of one increment share this lock, so a concurrent charge cannot lose one
+    // one charge's memory read and write share this lock, and the redis write happens after the guard drops
     pub(crate) lock: Mutex<()>,
 }
 
@@ -53,15 +53,36 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         let number = Number::from_f64(start_time).ok_or(IncrementError::InvalidSeconds {
             seconds: start_time,
         })?;
-        self.store_number(key, number, ttl).await;
+        self.dual
+            .async_set_cache(
+                key,
+                &Json::Number(number),
+                CacheOptions {
+                    ttl: Some(ttl.as_secs_f64()),
+                    local_only: false,
+                    refresh_ttl: false,
+                },
+            )
+            .await;
         Ok(())
     }
 
     async fn reset_spend(&self, key: &str, cost: Decimal, ttl: Duration) -> WindowResult<()> {
-        let _write = self.lock.lock().await;
-        let value = Json::Text(cost.to_string());
-        self.dual
-            .async_set_cache(key, &value, window_options(ttl))
+        {
+            // memory takes the exact decimal text, and the guard is gone before the redis await
+            let _write = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let _stored = self.dual.in_memory_cache.set_cache(
+                key,
+                CacheValue::Text(cost.to_string()),
+                Some(ttl.as_secs_f64()),
+            );
+        }
+        let Some(redis) = redis_tier(self.dual.as_ref()) else {
+            return Ok(());
+        };
+        // redis takes the bare number its INCRBYFLOAT reads, as LiteLLM's reset does
+        RedisCacheWindow { cache: redis }
+            .write_spend(key, cost, ttl)
             .await;
         Ok(())
     }
@@ -72,37 +93,34 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         cost: Decimal,
         ttl: Duration,
     ) -> WindowResult<Decimal> {
-        let _write = self.lock.lock().await;
-        let current = match self.dual.async_get_cache(key, true).await {
-            None | Some(Json::Null) => Decimal::ZERO,
-            Some(Json::Number(number)) => {
-                amount_from_text(&number.to_string()).ok_or_else(|| {
-                    IncrementError::InvalidCacheValue {
-                        key: key.to_owned(),
-                    }
-                })?
-            }
-            Some(Json::Text(text)) => {
-                amount_from_text(text.trim()).ok_or_else(|| IncrementError::InvalidCacheValue {
-                    key: key.to_owned(),
-                })?
-            }
-            Some(Json::Bool(_) | Json::List(_) | Json::Object(_)) => {
-                return Err(IncrementError::InvalidCacheValue {
-                    key: key.to_owned(),
-                });
-            }
-        };
+        let _write = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = match self.dual.in_memory_cache.get_cache(key).ok().flatten() {
+            None | Some(CacheValue::Null) => Some(Decimal::ZERO),
+            Some(CacheValue::Integer(whole)) => amount_from_text(&whole.to_string()),
+            Some(CacheValue::Float(float)) => amount_from_text(&float.to_string()),
+            Some(CacheValue::Text(text)) => amount_from_text(text.trim()),
+            Some(
+                CacheValue::Credential(_)
+                | CacheValue::Bytes(_)
+                | CacheValue::Boolean(_)
+                | CacheValue::Array(_)
+                | CacheValue::Object(_),
+            ) => None,
+        }
+        .ok_or_else(|| IncrementError::InvalidCacheValue {
+            key: key.to_owned(),
+        })?;
         let next = current
             .checked_add(cost)
             .ok_or_else(|| IncrementError::SpendOverflow {
                 key: key.to_owned(),
             })?;
-        // Json::Text keeps the decimal exact: Decimal's Display is an exact JSON number
-        let value = Json::Text(next.to_string());
-        self.dual
-            .async_set_cache(key, &value, memory_options(ttl))
-            .await;
+        // CacheValue::Text keeps the decimal exact: Decimal's Display is an exact JSON number
+        let _stored = self.dual.in_memory_cache.set_cache(
+            key,
+            CacheValue::Text(next.to_string()),
+            Some(ttl.as_secs_f64()),
+        );
         Ok(next)
     }
 
@@ -113,29 +131,5 @@ impl<Memory: MemoryCacheOps> WindowCache for SpendWindows<Memory> {
         RedisCacheWindow { cache: redis }
             .write_increments(operations)
             .await
-    }
-}
-
-impl<Memory: MemoryCacheOps> SpendWindows<Memory> {
-    async fn store_number(&self, key: &str, number: Number, ttl: Duration) {
-        self.dual
-            .async_set_cache(key, &Json::Number(number), window_options(ttl))
-            .await;
-    }
-}
-
-fn memory_options(ttl: Duration) -> CacheOptions {
-    CacheOptions {
-        ttl: Some(ttl.as_secs_f64()),
-        local_only: true,
-        refresh_ttl: false,
-    }
-}
-
-fn window_options(ttl: Duration) -> CacheOptions {
-    CacheOptions {
-        ttl: Some(ttl.as_secs_f64()),
-        local_only: false,
-        refresh_ttl: false,
     }
 }

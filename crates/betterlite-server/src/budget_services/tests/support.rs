@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,17 @@ use betterlite_logging::fields::payload::records::{
 };
 use betterlite_logging::fields::status::{GuardrailStatus, LoggingStatus, StatusFields};
 use betterlite_models::decisions::Json;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_cache::connect::{RedisCacheOptions, connect};
+use betterlite_redis::redis_client_reuse::breaker::{BreakerAdmission, BreakerOpen};
+use betterlite_redis::redis_client_reuse::breaker_gate::BreakerGate;
+use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
+use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
+use betterlite_redis::redis_client_reuse::store::RedisClientStore;
+use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_redis_fixture::server::RedisFixture;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -72,6 +84,50 @@ pub(super) fn cache() -> Arc<DualCache<LocalMemoryOps>> {
             redis_delete_chunk_size: 1_000,
         },
     ))
+}
+
+pub(super) async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
+    let url = serde_json::to_string(fixture.as_ref()).expect("the fixture url");
+    let overrides: RedisOverrides =
+        serde_json::from_str(&format!(r#"{{"url":{url}}}"#)).expect("the redis overrides");
+    let options = RedisCacheOptions {
+        overrides,
+        family: RedisCacheFamily::Standalone,
+        namespace: None,
+        default_ttl: 60,
+        redis_flush_size: None,
+        default_major_version: 7,
+        factory: Arc::new(LiveClientFactory::new(None)),
+        store: Arc::new(RedisClientStore::new()),
+        hooks: Arc::new(NoHooks),
+        gate: Arc::new(OpenGate),
+    };
+    let cache = connect(options, &BTreeMap::new())
+        .await
+        .expect("a connected cache");
+    Arc::new(cache)
+}
+
+struct NoHooks;
+
+impl ServiceHooks for NoHooks {
+    fn success(&self, _event: &ServiceEvent) {}
+
+    fn failure(&self, _event: &ServiceEvent, _error: &(dyn Error + Send + Sync)) {}
+}
+
+struct OpenGate;
+
+impl BreakerGate for OpenGate {
+    fn enter(&self, _name: &'static str) -> Result<BreakerAdmission, BreakerOpen> {
+        Ok(BreakerAdmission::from(0_u64))
+    }
+
+    fn exit(&self, _admission: BreakerAdmission) {}
+
+    fn record_failure(&self, _error: &(dyn Error + Send + Sync)) {}
+
+    fn swallowed(&self, _admission: &BreakerAdmission, _error: &(dyn Error + Send + Sync)) {}
 }
 
 pub(super) fn limiter_parts() -> LimiterParts {
