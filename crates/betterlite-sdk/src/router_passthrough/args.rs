@@ -161,8 +161,10 @@ fn take_client(map: &mut RequestMap) -> Result<Option<PassthroughClient>, Generi
     let Some(wire) = take_wire::<ClientWire>(map, CLIENT, "an object of timeouts")? else {
         return Ok(None);
     };
-    let timeout = timeout_of(TIMEOUT_SECONDS, wire.timeout_seconds)?;
-    let connect_timeout = timeout_of(CONNECT_TIMEOUT_SECONDS, wire.connect_timeout_seconds)?;
+    let timeout = Duration::try_from_secs_f64(wire.timeout_seconds)
+        .map_err(|_error| argument_error(TIMEOUT_SECONDS, SECONDS))?;
+    let connect_timeout = Duration::try_from_secs_f64(wire.connect_timeout_seconds)
+        .map_err(|_error| argument_error(CONNECT_TIMEOUT_SECONDS, SECONDS))?;
     Ok(Some(PassthroughClient {
         timeout,
         connect_timeout,
@@ -177,10 +179,6 @@ fn upload_of(wire: UploadWire) -> Result<PassthroughUpload, GenericError> {
         content_type: wire.content_type,
         bytes,
     })
-}
-
-fn timeout_of(key: &'static str, seconds: f64) -> Result<Duration, GenericError> {
-    Duration::try_from_secs_f64(seconds).map_err(|_error| argument_error(key, SECONDS))
 }
 
 fn decode_base64(key: &'static str, text: &str) -> Result<Vec<u8>, GenericError> {

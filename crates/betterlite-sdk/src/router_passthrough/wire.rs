@@ -53,7 +53,9 @@ pub(super) fn passthrough_request(
     insert_field(&mut map, REQUEST_HEADERS, args.request_headers, pairs_json);
     insert_field(&mut map, CONTENT, args.content, content_json);
     insert_field(&mut map, DATA, args.data, data_json);
-    insert_field(&mut map, FILES, args.files, files_json);
+    insert_field(&mut map, FILES, args.files, |files| {
+        Json::List(files.into_iter().map(upload_json).collect())
+    });
     insert_field(&mut map, JSON, args.json, json_of);
     insert_field(&mut map, PARAMS, args.params, pairs_json);
     insert_field(&mut map, COOKIES, args.cookies, pairs_json);
@@ -115,10 +117,6 @@ fn data_json(data: Object) -> Json {
             .map(|(name, value)| (name, json_of(value)))
             .collect(),
     )
-}
-
-fn files_json(files: Vec<PassthroughUpload>) -> Json {
-    Json::List(files.into_iter().map(upload_json).collect())
 }
 
 fn upload_json(upload: PassthroughUpload) -> Json {
