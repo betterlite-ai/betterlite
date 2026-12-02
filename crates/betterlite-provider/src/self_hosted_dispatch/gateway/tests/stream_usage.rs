@@ -117,6 +117,63 @@ fn always_include_stream_usage_on_asks_every_stream() {
     assert_eq!(options.get("include_usage"), Some(&Json::Bool(false)));
 }
 
+// an empty options object carries no include_usage, so the proxy fills it in on the chat and the text route.
+#[test]
+fn an_empty_stream_options_object_takes_usage_under_always_include() {
+    let runtime = server_runtime(
+        "general_settings:\n  always_include_stream_usage: true\n",
+        &[],
+    );
+    let built = deployment("http://host:8000/v1", Some("sk-own"), Some(&runtime));
+    let provider = Provider::SelfHosted(SelfHosted::HostedVllm);
+    let empty = streamed_chat(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}"#,
+    );
+    let prepared = provider
+        .prepare(&empty, &built, &catalog())
+        .expect("the prepared empty-options stream");
+    let body = body_of(&prepared);
+    let Some(Json::Object(options)) = body.get("stream_options") else {
+        panic!("an empty options object asks for usage: {body:?}");
+    };
+    assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
+    let mut empty_text = streamed_chat(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{}}"#,
+    );
+    mark_text_route(&mut empty_text);
+    let prepared = provider
+        .prepare(&empty_text, &built, &catalog())
+        .expect("the prepared empty-options text stream");
+    let body = body_of(&prepared);
+    let Some(Json::Object(options)) = body.get("stream_options") else {
+        panic!("the text route fills the empty object too: {body:?}");
+    };
+    assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
+}
+
+// an explicit false is the caller's own choice, so always_include_stream_usage leaves it alone on the text route.
+#[test]
+fn an_explicit_false_survives_always_include_on_the_text_route() {
+    let runtime = server_runtime(
+        "general_settings:\n  always_include_stream_usage: true\n",
+        &[],
+    );
+    let built = deployment("http://host:8000/v1", Some("sk-own"), Some(&runtime));
+    let provider = Provider::SelfHosted(SelfHosted::HostedVllm);
+    let mut chosen = streamed_chat(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
+    );
+    mark_text_route(&mut chosen);
+    let prepared = provider
+        .prepare(&chosen, &built, &catalog())
+        .expect("the prepared chosen text stream");
+    let body = body_of(&prepared);
+    let Some(Json::Object(options)) = body.get("stream_options") else {
+        panic!("the text caller's options stay: {body:?}");
+    };
+    assert_eq!(options.get("include_usage"), Some(&Json::Bool(false)));
+}
+
 // get_optional_params applies the deployment's additional_drop_params to the options the proxy added.
 #[test]
 fn a_deployment_drop_removes_the_injected_stream_options() {

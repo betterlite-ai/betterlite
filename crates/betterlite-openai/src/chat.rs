@@ -117,8 +117,9 @@ pub struct ChatRequest {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct StreamOptions {
-    #[serde(default)]
-    pub include_usage: bool,
+    // absent stays absent, so the proxy's usage policy can tell an omitted choice from an explicit false
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_usage: Option<bool>,
 }
 
 // LiteLLM strips a client mock field before it reads it, so a denied field is never decoded

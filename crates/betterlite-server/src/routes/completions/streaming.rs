@@ -287,7 +287,7 @@ fn include_usage(request: &CompletionRequest) -> bool {
     request
         .stream_options
         .as_ref()
-        .is_some_and(|chosen| chosen.include_usage)
+        .is_some_and(|chosen| chosen.include_usage == Some(true))
 }
 
 pub(crate) mod chunks;

@@ -173,7 +173,7 @@ fn set_stream(params: &mut Map<String, Value>, request: &ChatRequest) {
     }
     params.insert(String::from("stream"), Value::Bool(true));
     let chosen = request.stream_options.as_ref();
-    let include_usage = chosen.is_none_or(|options| options.include_usage);
+    let include_usage = chosen.is_none_or(|options| options.include_usage != Some(false));
     let mut options = Map::new();
     options.insert(String::from("include_usage"), Value::Bool(include_usage));
     params.insert(String::from("stream_options"), Value::Object(options));

@@ -156,7 +156,7 @@ async fn streamed_answer(
     // a MiniMax or compatible arm answers the provider's own OpenAI stream, read by the route's shared path
     if let OperationResult::Stream(stream) = result {
         let options = call.request.stream_options.as_ref();
-        let usage = options.is_some_and(|flag| flag.include_usage);
+        let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
         return Ok(chat_stream_answer(
             *stream,
             call.request.model.as_deref(),

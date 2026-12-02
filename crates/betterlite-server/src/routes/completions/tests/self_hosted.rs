@@ -14,6 +14,8 @@ use super::{CHAT_STREAM, answered};
 const BUFFERED: &str = r#"{"model":"text-model","prompt":"Once upon a time"}"#;
 const STREAMED: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":true}"#;
 const STREAMED_WITH_CHOSEN_USAGE: &str = r#"{"model":"text-model","prompt":"Once upon a time","stream":true,"stream_options":{"include_usage":false}}"#;
+const STREAMED_WITH_EMPTY_OPTIONS: &str =
+    r#"{"model":"text-model","prompt":"Once upon a time","stream":true,"stream_options":{}}"#;
 const REPLY: &str = r#"{"id":"chatcmpl-route","object":"chat.completion","created":7,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"hello over the local server"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 
 fn config(source: &str) -> Config {
@@ -128,11 +130,64 @@ async fn hosted_vllm_text_stream_includes_usage_when_configured() {
     );
 }
 
+// An empty options object names no include_usage, so with always_include_stream_usage on the route fills it in.
+async fn hosted_vllm_text_stream_empty_options_take_usage() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = included_state(&format!("http://{address}/v1"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED_WITH_EMPTY_OPTIONS,
+        (200, CHAT_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered
+            .sent
+            .contains(r#""stream_options":{"include_usage":true}"#),
+        "{}",
+        answered.sent
+    );
+}
+
+// The setting asks for usage only where the caller named none, so an explicit false keeps the text stream quiet.
+async fn hosted_vllm_text_stream_always_includes_usage_keeps_an_explicit_false() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let state = included_state(&format!("http://{address}/v1"));
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        STREAMED_WITH_CHOSEN_USAGE,
+        (200, CHAT_STREAM),
+    )
+    .await;
+    assert_eq!(answered.status.as_u16(), 200);
+    assert!(
+        answered
+            .sent
+            .contains(r#""stream_options":{"include_usage":false}"#),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        !answered.sent.contains(r#""include_usage":true"#),
+        "{}",
+        answered.sent
+    );
+}
+
 #[derive(Clone, Copy)]
 enum Scenario {
     HostedVllmBuffered,
     HostedVllmTextStreamKeepsUsage,
     HostedVllmTextStreamAlwaysIncludesUsage,
+    HostedVllmTextStreamEmptyOptions,
+    HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse,
 }
 
 #[rstest]
@@ -140,6 +195,10 @@ enum Scenario {
 #[case::hosted_vllm_text_stream_keeps_usage(Scenario::HostedVllmTextStreamKeepsUsage)]
 #[case::hosted_vllm_text_stream_always_includes_usage(
     Scenario::HostedVllmTextStreamAlwaysIncludesUsage
+)]
+#[case::hosted_vllm_text_stream_empty_options(Scenario::HostedVllmTextStreamEmptyOptions)]
+#[case::hosted_vllm_text_stream_always_includes_usage_keeps_an_explicit_false(
+    Scenario::HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse
 )]
 #[tokio::test]
 async fn self_hosted_text_cases(#[case] scenario: Scenario) {
@@ -150,6 +209,12 @@ async fn self_hosted_text_cases(#[case] scenario: Scenario) {
         }
         Scenario::HostedVllmTextStreamAlwaysIncludesUsage => {
             hosted_vllm_text_stream_includes_usage_when_configured().await;
+        }
+        Scenario::HostedVllmTextStreamEmptyOptions => {
+            hosted_vllm_text_stream_empty_options_take_usage().await;
+        }
+        Scenario::HostedVllmTextStreamAlwaysIncludesUsageKeepsFalse => {
+            hosted_vllm_text_stream_always_includes_usage_keeps_an_explicit_false().await;
         }
     }
 }
