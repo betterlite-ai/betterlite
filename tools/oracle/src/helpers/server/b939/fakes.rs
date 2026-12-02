@@ -49,7 +49,7 @@ pub(crate) struct FakeCompact {
 }
 
 impl FakeCompact {
-    pub(crate) fn new(reply: Value, failure: bool) -> Self {
+    pub(crate) const fn new(reply: Value, failure: bool) -> Self {
         Self {
             reply,
             failure,
