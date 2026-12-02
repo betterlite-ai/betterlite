@@ -831,6 +831,36 @@ async fn principal_budget_projection() {
         format!(r#"{{"api_key":"{key_hash}","via_virtual_key":true,"user_id":"user-1"}}"#);
     let result = run_core(&hashed, body, facts_with(&[], None, None), &principal);
     assert_eq!(text(&result.data, "user"), Some(key_hash.as_str()));
+
+    let parent = fixture("http://127.0.0.1:9/v1", "");
+    let result = run_core(
+        &parent,
+        json(CHAT),
+        facts_with(&[], None, None),
+        r#"{"api_key":"sk-parent","parent_otel_span":"000000000000000000000000000000ff"}"#,
+    );
+    assert_eq!(
+        text(&result.data, "litellm_trace_id"),
+        Some("000000000000000000000000000000ff")
+    );
+}
+
+#[test]
+fn model_group_headers() {
+    let configured = fixture(
+        "http://127.0.0.1:9/v1",
+        "litellm_settings:\n  model_group_settings:\n    forward_client_headers_to_llm_api: [g]\n",
+    );
+    let result = run_core(
+        &configured,
+        json(CHAT),
+        facts_with(&[("x-model-group", "group-value")], None, None),
+        "{}",
+    );
+    assert_eq!(
+        text(object_field(&result.data, "headers"), "x-model-group"),
+        Some("group-value")
+    );
 }
 
 fn logging_body() -> Json {
