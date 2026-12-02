@@ -27,14 +27,10 @@ pub(crate) fn spend_from_json(value: &Json) -> Option<CachedSpend> {
 
 // redis_cache.async_get_cache: a JSON float arrives as the marker object and float() would still read it
 pub(crate) fn spend_from_cached_value(value: CachedValue) -> Option<CachedSpend> {
-    match value {
-        CachedValue::Array(_) => Some(CachedSpend::Unreadable),
-        CachedValue::Object(fields) => Some(marker_spend(&fields)),
-        scalar @ (CachedValue::Null
-        | CachedValue::Boolean(_)
-        | CachedValue::Number(_)
-        | CachedValue::Text(_)) => spend_from_json(&json_from_cached(scalar)),
-    }
+    let CachedValue::Object(fields) = value else {
+        return spend_from_json(&json_from_cached(value));
+    };
+    Some(marker_spend(&fields))
 }
 
 fn marker_spend(fields: &BTreeMap<String, CachedValue>) -> CachedSpend {
