@@ -20,8 +20,10 @@ use betterlite_router::catalog_updates::entries::deployment_inputs;
 use betterlite_router::deployment_credentials::error::CredentialError;
 use betterlite_router::deployment_credentials::resolve::credentials_with_provider;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
+use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::deployment_identity::params::litellm_params;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::wildcard_catalog::error::PatternCatalogError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -34,6 +36,15 @@ use crate::auth::key_context::errors::model_exception;
 const ENTRY_KEY: &str = "__betterlite_config_entry";
 // with no credential_list wired into this route, the named overlay is empty and the name is dropped
 static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
+
+// A config deployment the router refused while loading; LiteLLM logs it and goes on with the rest.
+#[derive(Debug, thiserror::Error)]
+enum RegistrationError {
+    #[error(transparent)]
+    Invalid(#[from] InvalidDeployment),
+    #[error(transparent)]
+    Patterns(#[from] PatternCatalogError),
+}
 
 // The router's model list, built from the loaded config with every api_key kept out of the catalog itself.
 pub(crate) struct ConfigCatalog {
@@ -59,12 +70,12 @@ impl ConfigCatalog {
                         Uuid::new_v4().to_string()
                     })
                 })
-                .map_err(|error| error.to_string())
+                .map_err(RegistrationError::Invalid)
                 .and_then(|spec| {
                     catalog
                         .index_patterns(&spec)
                         .map(|()| spec)
-                        .map_err(|error| error.to_string())
+                        .map_err(RegistrationError::Patterns)
                 });
             match registered {
                 Ok(spec) => catalog.push(spec),
