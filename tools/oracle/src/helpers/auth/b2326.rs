@@ -246,10 +246,13 @@ fn end_user_params(candidate: Option<&EndUserSpec>) -> EndUserParams {
     }
 }
 
-fn table<Spec, Row: DeserializeOwned>(
+fn table<Spec, Row>(
     candidate: Option<&Spec>,
     fields: fn(&Spec) -> Value,
-) -> Result<Option<Row>, Box<HelperError>> {
+) -> Result<Option<Row>, Box<HelperError>>
+where
+    Row: DeserializeOwned,
+{
     let Some(spec) = candidate else {
         return Ok(None);
     };

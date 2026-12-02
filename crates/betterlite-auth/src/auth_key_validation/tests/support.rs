@@ -512,10 +512,9 @@ pub(crate) struct GlobalSpendFake {
 #[async_trait]
 impl GlobalSpend for GlobalSpendFake {
     async fn current_spend(&self) -> Result<Option<Decimal>, AuthFailure> {
-        {
-            let mut calls = self.calls.lock().unwrap();
-            *calls = calls.saturating_add(1)
-        };
+        let mut calls = self.calls.lock().unwrap();
+        *calls = calls.saturating_add(1);
+        drop(calls);
         Ok(*self.spend.lock().unwrap())
     }
 }
@@ -583,10 +582,9 @@ impl UserStore for FakeStore {
     }
 
     async fn create(&self, _data: UserCreateData) -> Result<JsonData, UserStoreError> {
-        {
-            let mut calls = self.create_calls.lock().unwrap();
-            *calls = calls.saturating_add(1)
-        };
+        let mut calls = self.create_calls.lock().unwrap();
+        *calls = calls.saturating_add(1);
+        drop(calls);
         Err(UserStoreError::Other(Box::new(NamedFailure(
             "create must not run for a resolving lookup".to_owned(),
         ))))

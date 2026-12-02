@@ -71,7 +71,7 @@ async fn stage_registered_in_real_server() {
         .master_database_auth
         .cache
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(cache.clone());
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::<ScheduledCache>::clone(&cache));
     let reached = Arc::new(AtomicBool::new(false));
     let mut request = Request::builder()
         .method("GET")

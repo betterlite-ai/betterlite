@@ -126,7 +126,7 @@ async fn stage_is_registered() {
         .master_database_auth
         .resolver
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(resolver.clone());
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::<ScriptedResolver>::clone(&resolver));
     let master = SecretString::from(MASTER_KEY.to_owned());
     let mut request = signed_request();
     request.extensions_mut().insert(Arc::clone(&state));
@@ -157,7 +157,7 @@ async fn failure_stops_downstream() {
         .master_database_auth
         .resolver
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(resolver.clone());
+        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::<ScriptedResolver>::clone(&resolver));
     let reached = Arc::new(AtomicBool::new(false));
     let mut request = signed_request();
     request.extensions_mut().insert(Arc::clone(&reached));

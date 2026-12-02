@@ -1,8 +1,10 @@
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::end_user::{LiteLLMEndUserTable, Region};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use crate::auth_errors::conversion::AuthFailure;
+use crate::auth_key_validation::result::result_fields;
 use crate::auth_key_validation::validate_resolved_virtual_key;
 use crate::auth_model_budgets::end_user::EndUserParams;
 use crate::auth_request_models::RequestedModels;
@@ -192,21 +194,32 @@ async fn result_excludes_null_and_token_carries_throttle() {
         outcome.token.extra.budget_throttle_pct,
         Some(dec_text("0.5"))
     );
-    assert_eq!(
-        outcome
-            .token
-            .extra
-            .api_key
-            .0
-            .as_ref()
-            .map(|secret| secret.expose_secret().to_owned()),
-        Some("sk-result".to_owned())
-    );
-    assert!(outcome.token.view.token.token.is_none());
+    let api_key = outcome.token.extra.api_key.0.as_ref().unwrap();
+    let normalized = outcome.token.view.token.token.as_ref().unwrap();
+    let expected_hash = "8a7f137b447b867c75c7b152793f6d943b5904a417e300eb96a1b841580b2deb";
+    assert_eq!(api_key.expose_secret(), expected_hash);
+    assert_eq!(normalized.expose_secret(), expected_hash);
     assert_eq!(outcome.token.view.token.spend, dec(6));
     assert_eq!(outcome.token.view.token.key_alias.as_deref(), Some("alias"));
     assert_eq!(outcome.token.extra.user_email, None);
     assert_eq!(harness.service.events.lock().unwrap().len(), 1_usize);
+}
+
+#[test]
+fn result_fields_omit_token_and_null_before_construction() {
+    let token = key(r#"{"token":"sk-result","key_alias":"alias","user_email":null}"#);
+    let fields = result_fields(&token, None, &EndUserParams::default()).unwrap();
+    assert!(!fields.contains_key("token"));
+    assert!(!fields.contains_key("user_email"));
+    assert!(
+        fields
+            .values()
+            .all(|value| !matches!(value, JsonData::Null))
+    );
+    assert_eq!(
+        fields.get("key_alias"),
+        Some(&JsonData::String("alias".to_owned()))
+    );
 }
 
 #[tokio::test]

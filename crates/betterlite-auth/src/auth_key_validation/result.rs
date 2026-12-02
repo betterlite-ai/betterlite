@@ -86,7 +86,7 @@ fn resolved_token(
 }
 
 // the dict the result object is built from: the token's nonnull fields, the request's throttle, and the end-user overlay
-fn result_fields(
+pub(super) fn result_fields(
     token: &UserAPIKeyAuth,
     end_user_object: Option<&LiteLLMEndUserTable>,
     end_user_params: &EndUserParams,
