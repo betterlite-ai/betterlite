@@ -5,6 +5,8 @@ use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::{ErrorClass, class_message};
 use thiserror::Error;
 
+use crate::router_passthrough::logging::HopError;
+
 #[derive(Debug, Error)]
 pub enum GenericError {
     #[error("no executor is registered for the call type {0}")]
@@ -36,6 +38,12 @@ pub enum FailureCause {
         class: ErrorClass,
         #[source]
         error: Arc<MessagesExecuteError>,
+    },
+    #[error("{}", class_message(.class))]
+    Hop {
+        class: ErrorClass,
+        #[source]
+        error: Arc<HopError>,
     },
 }
 
