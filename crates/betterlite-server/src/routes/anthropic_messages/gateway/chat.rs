@@ -90,9 +90,9 @@ impl GatewayChatCompletion {
         arguments: &CompletionArguments,
         mode: CallMode,
     ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
-        let (request, timeout) = chat_request(&arguments.fields)?;
+        let (request, timeout_override) = chat_request(&arguments.fields)?;
         let mut deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
-        if let Some(timeout) = timeout {
+        if let Some(timeout) = timeout_override {
             deployment.timeout = timeout;
             deployment.timeout_seconds = timeout.as_secs_f64();
         }
@@ -171,7 +171,7 @@ fn take_timeout(fields: &mut Object) -> Result<Option<Duration>, GatewayChatErro
     };
     let timeout = number
         .as_f64()
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0_f64)
         .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
         .ok_or(GatewayChatError::Request(RequestError::FieldType {
             name: "timeout",

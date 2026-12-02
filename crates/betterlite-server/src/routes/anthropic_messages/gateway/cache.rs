@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::GatewaySetupError;
+use betterlite_config::sections::prompt_cache_accounting::CacheTtl;
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_execute::seams::{
@@ -46,7 +47,7 @@ impl GatewayCache {
                 .sections
                 .prompt_cache_accounting
                 .ttl
-                .map(|ttl| ttl.as_str()),
+                .map(CacheTtl::as_str),
             environment: environment.clone(),
         }
     }
@@ -118,9 +119,8 @@ impl GatewayCacheFacts<'_> {
         let PromptJson::Object(fields) = parsed else {
             return None;
         };
-        serde_json::to_value(fields.get(name)?)
-            .ok()
-            .and_then(|value| serde_json::from_value(value).ok())
+        let value = serde_json::to_value(fields.get(name)?).ok()?;
+        serde_json::from_value(value).ok()
     }
 }
 

@@ -153,7 +153,7 @@ impl SummaryRateLimiter for GatewayStandins {
 }
 
 impl ProxyHooks for GatewayStandins {
-    type Limiter = GatewayStandins;
+    type Limiter = Self;
     type Error = Infallible;
 
     fn get_proxy_hook(&self, _hook: &str) -> Result<Option<&Self::Limiter>, Infallible> {

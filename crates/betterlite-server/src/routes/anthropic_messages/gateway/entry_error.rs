@@ -9,7 +9,7 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub(super) enum GatewayEntryError {
     #[error("native provider failure: {}", .0.message)]
-    Native(NativeMessagesFailure),
+    Native(Box<NativeMessagesFailure>),
     #[error(transparent)]
     Classified(#[from] MessagesCallError),
 }
@@ -34,9 +34,9 @@ pub(super) fn failure_outcome(
                 code: failure.code,
             }))
         }
-        GatewayEntryError::Classified(error) => {
-            let MessagesCallError::Call(failure) = error else {
-                return Err(error);
+        GatewayEntryError::Classified(classified) => {
+            let MessagesCallError::Call(failure) = classified else {
+                return Err(classified);
             };
             Ok(MessagesDispatchOutcome::Raised(RaisedException {
                 class: failure

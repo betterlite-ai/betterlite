@@ -48,7 +48,7 @@ pub(super) async fn chat_entry(
     let (chat, polyfill) = ports(parts)?;
     let context = failure_context(parts, &call)?;
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
-    let mut message_call = message_call(&call, &metadata);
+    let mut message_call = message_call(&call, metadata.as_ref());
     let parameters = GatewayParameters { host };
     let model_metadata = GatewayMetadata {
         cost: &host.anthropic.map,
@@ -115,13 +115,13 @@ fn failure_context<'call>(
 
 fn message_call<'call>(
     call: &'call MessagesForwardCall,
-    metadata: &'call Option<Json>,
+    metadata: Option<&'call Json>,
 ) -> MessagesChatCall<'call> {
     let arguments = MessagesChatArguments {
         max_tokens: call.max_tokens,
         messages: &call.messages,
         model: &call.model,
-        metadata: metadata.as_ref(),
+        metadata,
         stop_sequences: call.stop_sequences.as_deref(),
         stream: Some(call.stream),
         system: call.system.as_ref(),
@@ -269,7 +269,12 @@ fn chat_failure(
         MessagesChatCallError::Completion(GatewayChatError::Request(source)) => {
             request_failure(&source)
         }
-        other => render::plain(other.to_string()),
+        other @ MessagesChatCallError::Arguments(_)
+        | other @ MessagesChatCallError::Preparation(_)
+        | other @ MessagesChatCallError::Completion(_)
+        | other @ MessagesChatCallError::Output(_)
+        | other @ MessagesChatCallError::StreamTranslation
+        | other @ MessagesChatCallError::ResponseTranslation => render::plain(other.to_string()),
     }
 }
 

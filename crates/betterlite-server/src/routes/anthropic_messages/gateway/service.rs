@@ -57,16 +57,17 @@ pub(super) async fn dispatch_with(
         interceptors,
         redactor: Arc::clone(redactor),
     };
-    let outcome = pipeline::execute(request, &seams)
+    let entry_outcome = pipeline::execute(request, &seams)
         .await
         .map_err(|error| render::failure(context.execute(&error)))?;
-    let continuation = match outcome {
+    let continuation = match entry_outcome {
         MessagesEntryOutcome::Returned(result) => return render::entry(result, errors),
         MessagesEntryOutcome::Dispatch(continuation) => continuation,
     };
-    let outcome = dispatch_outcome(parts, host, mcp, &context, &continuation.dispatch).await?;
+    let dispatch_result =
+        dispatch_outcome(parts, host, mcp, &context, &continuation.dispatch).await?;
     let resumed = continuation
-        .resume(outcome)
+        .resume(dispatch_result)
         .map_err(|error| render::failure(context.execute(&error)))?;
     render::entry(resumed, errors)
 }
@@ -138,15 +139,32 @@ async fn native_entry(
     }
     .dispatch::<GatewayMessagesConfig, GatewayNativePort>(&input, &port)
     .await
-    .map_err(|error| match error {
-        MessagesDispatchError::Native(MessagesNativeCallError::Native(failure)) => {
-            GatewayEntryError::Native(*failure)
-        }
-        other => GatewayEntryError::Classified(render::failure(context.dispatch(&other))),
-    })?;
+    .map_err(|error| dispatch_failure(context, error))?;
     outcome_entry(parts, host, answered.outcome)
         .await
         .map_err(GatewayEntryError::Classified)
+}
+
+fn dispatch_failure(
+    context: &FailureContext<'_>,
+    error: MessagesDispatchError,
+) -> GatewayEntryError {
+    match error {
+        MessagesDispatchError::Native(MessagesNativeCallError::Native(failure)) => {
+            GatewayEntryError::Native(failure)
+        }
+        MessagesDispatchError::NotProjected
+        | MessagesDispatchError::Bypassed
+        | MessagesDispatchError::Native(
+            MessagesNativeCallError::Metadata(_)
+            | MessagesNativeCallError::Cache(_)
+            | MessagesNativeCallError::Options(_)
+            | MessagesNativeCallError::Transform(_)
+            | MessagesNativeCallError::Resolution(_)
+            | MessagesNativeCallError::Bridge(_)
+            | MessagesNativeCallError::Unrepresentable { .. },
+        ) => GatewayEntryError::Classified(render::failure(context.dispatch(&error))),
+    }
 }
 
 async fn outcome_entry(

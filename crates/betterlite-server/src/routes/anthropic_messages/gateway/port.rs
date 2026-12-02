@@ -39,6 +39,8 @@ use futures_util::stream::BoxStream;
 
 use super::optional_params::drop_host_params;
 
+type PortResult<T> = Result<T, Box<NativeMessagesFailure>>;
+
 pub(crate) struct GatewayNativePort {
     pub(super) host: Result<Arc<GatewayHost>, Arc<GatewaySetupError>>,
 }
@@ -72,7 +74,9 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
                     .host
                     .as_ref()
                     .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-                host_execute(host, &host_config, call).await
+                host_execute(host, &host_config, call)
+                    .await
+                    .map_err(|failure| *failure)
             }
         }
     }
@@ -82,12 +86,8 @@ async fn host_execute(
     host: &GatewayHost,
     config: &MessagesHostConfig,
     call: NativeMessagesCall<GatewayMessagesConfig>,
-) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-    let context = FailureContext {
-        model: &call.model,
-        provider: Some(&call.custom_llm_provider),
-        redactor: &host.anthropic.redactor,
-    };
+) -> PortResult<MessagesEntryResult> {
+    let context = failure_context(host, &call);
     let response = send(host, config, &call).await?;
     let limits = &host.anthropic.client.limits;
     if call.stream {
@@ -96,7 +96,7 @@ async fn host_execute(
     let upstream = response
         .buffered(limits.body_bytes)
         .await
-        .map_err(|error| context.transport(&error).into_native())?;
+        .map_err(|error| Box::new(context.transport(&error).into_native()))?;
     if upstream.status >= 400_u16 {
         return Err(host_status(
             config,
@@ -111,11 +111,11 @@ async fn send(
     host: &GatewayHost,
     config: &MessagesHostConfig,
     call: &NativeMessagesCall<GatewayMessagesConfig>,
-) -> Result<StreamResponse, NativeMessagesFailure> {
-    let (messages, params) = prompt_request(call)?;
-    let params = drop_host_params(params, &call.kwargs)?;
+) -> PortResult<StreamResponse> {
+    let (messages, optional_params) = prompt_request(call)?;
+    let optional_params = drop_host_params(optional_params, &call.kwargs)?;
     let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+        .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
     let sources = MessagesHostSources {
         hosts: &host.hosts,
         anthropic: &host.anthropic.settings,
@@ -125,41 +125,37 @@ async fn send(
     let host_call = MessagesHostCall {
         model: &call.model,
         messages: &messages,
-        optional_params: &params,
+        optional_params: &optional_params,
         api_base: call.resolved_api_base(false),
         api_key: call.api_key.as_ref(),
         sources,
     };
     let prepared = config
         .validate_environment(&host_call, headers)
-        .map_err(host_failure)?;
+        .map_err(|error| host_failure(&error))?;
     let url = config
         .complete_url(&host_call, prepared.api_base.as_deref())
-        .map_err(host_failure)?;
+        .map_err(|error| host_failure(&error))?;
     let body = transformed(host, config, &host_call).await?;
     let mut request = outbound(&url, &prepared.headers, &body)
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+        .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
     request.deadline = deadline(&call.kwargs, call.stream)
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-    let context = FailureContext {
-        model: &call.model,
-        provider: Some(&call.custom_llm_provider),
-        redactor: &host.anthropic.redactor,
-    };
+        .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
+    let context = failure_context(host, call);
     host.anthropic
         .client
         .send_following(request)
         .await
-        .map_err(|error| context.transport(&error).into_native())
+        .map_err(|error| Box::new(context.transport(&error).into_native()))
 }
 
 fn answered(
     host: &GatewayHost,
     config: &MessagesHostConfig,
     upstream: &UpstreamResponse,
-) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+) -> PortResult<MessagesEntryResult> {
     let mut logging = super::host::logging_state(&host.anthropic.redactor, (host.clock)())
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
+        .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
     let record = config
         .transform_response(MessagesHostReply {
             body: &upstream.body,
@@ -167,12 +163,14 @@ fn answered(
             limits: &ApiLimits::default(),
             state: &mut logging,
         })
-        .map_err(host_failure)?;
+        .map_err(|error| host_failure(&error))?;
     let answer = serde_json::to_value(&record)
         .and_then(serde_json::from_value)
         .map_err(|error| {
-            MessagesFailure::plain(format!("the messages response is not JSON: {error}"))
-                .into_native()
+            Box::new(
+                MessagesFailure::plain(format!("the messages response is not JSON: {error}"))
+                    .into_native(),
+            )
         })?;
     Ok(MessagesEntryResult::Response(answer))
 }
@@ -181,13 +179,13 @@ async fn answer_stream(
     response: StreamResponse,
     limits: &TransportLimits,
     context: &FailureContext<'_>,
-) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+) -> PortResult<MessagesEntryResult> {
     let status = response.response.status().as_u16();
     if status >= 400_u16 {
         let upstream = response
             .buffered(limits.body_bytes)
             .await
-            .map_err(|error| context.transport(&error).into_native())?;
+            .map_err(|error| Box::new(context.transport(&error).into_native()))?;
         return Err(host_status(
             config,
             status,
@@ -222,19 +220,21 @@ impl MessagesExecuteStream for HostSseStream {
 
 fn prompt_request(
     call: &NativeMessagesCall<GatewayMessagesConfig>,
-) -> Result<(Vec<PromptJson>, PromptObject), NativeMessagesFailure> {
+) -> PortResult<(Vec<PromptJson>, PromptObject)> {
     serde_json::to_value((&call.messages, &call.optional_request_params))
         .and_then(serde_json::from_value)
         .map_err(|error| {
-            MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
-                .into_native()
+            Box::new(
+                MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
+                    .into_native(),
+            )
         })
 }
 async fn transformed(
     host: &GatewayHost,
     config: &MessagesHostConfig,
     call: &MessagesHostCall<'_>,
-) -> Result<Json, NativeMessagesFailure> {
+) -> PortResult<Json> {
     let mut keys = ModelCostKeys::default();
     let resolution = super::host::resolution(&host.anthropic);
     let catalogs = CatalogSources {
@@ -252,12 +252,14 @@ async fn transformed(
     let body = config
         .transform_request(&mut capabilities, call)
         .await
-        .map_err(host_failure)?;
+        .map_err(|error| host_failure(&error))?;
     serde_json::to_value(&body)
         .and_then(serde_json::from_value)
         .map_err(|error| {
-            MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
-                .into_native()
+            Box::new(
+                MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
+                    .into_native(),
+            )
         })
 }
 
@@ -269,25 +271,36 @@ fn not_built(entry: &'static str) -> NativeMessagesFailure {
     )
     .into_native()
 }
-fn host_failure(error: MessagesHostError) -> NativeMessagesFailure {
-    NativeMessagesFailure {
+fn host_failure(error: &MessagesHostError) -> Box<NativeMessagesFailure> {
+    Box::new(NativeMessagesFailure {
         class: error.class_name().to_owned(),
         message: error.to_string(),
         status: Some(error.status_code().unwrap_or(500_u16)),
         kind: None,
         param: None,
         code: None,
-    }
+    })
 }
 
-fn host_status(config: &MessagesHostConfig, status: u16, text: &str) -> NativeMessagesFailure {
+fn host_status(config: &MessagesHostConfig, status: u16, text: &str) -> Box<NativeMessagesFailure> {
     let exception = config.error_class(text, status);
-    NativeMessagesFailure {
+    Box::new(NativeMessagesFailure {
         class: exception.class_name.to_owned(),
         message: exception.message,
         status: Some(exception.status_code),
         kind: None,
         param: None,
         code: None,
+    })
+}
+
+fn failure_context<'call>(
+    host: &'call GatewayHost,
+    call: &'call NativeMessagesCall<GatewayMessagesConfig>,
+) -> FailureContext<'call> {
+    FailureContext {
+        model: &call.model,
+        provider: Some(&call.custom_llm_provider),
+        redactor: &host.anthropic.redactor,
     }
 }

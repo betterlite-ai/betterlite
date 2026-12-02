@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 pub(super) fn drop_host_params(
     mut params: PromptObject,
     kwargs: &IndexMap<String, Json>,
-) -> Result<PromptObject, NativeMessagesFailure> {
+) -> Result<PromptObject, Box<NativeMessagesFailure>> {
     let drops = additional_drops(kwargs)?;
     for name in drops
         .iter()
@@ -29,27 +29,38 @@ pub(super) fn drop_host_params(
     let plain: Params = serde_json::to_value(&params)
         .and_then(serde_json::from_value)
         .map_err(|error| {
-            MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
-                .into_native()
+            Box::new(
+                MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
+                    .into_native(),
+            )
         })?;
-    let dropped =
-        apply_nested_drop_params(plain, &nested).map_err(|error| NativeMessagesFailure {
+    let dropped = apply_nested_drop_params(plain, &nested).map_err(|error| {
+        Box::new(NativeMessagesFailure {
             class: String::from("BadRequestError"),
             message: error.to_string(),
             status: Some(400_u16),
             kind: None,
             param: Some(String::from("additional_drop_params")),
             code: None,
-        })?;
+        })
+    })?;
     let value = serde_json::to_value(dropped).map_err(|error| {
-        MessagesFailure::plain(format!("the messages request is not JSON: {error}")).into_native()
+        Box::new(
+            MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
+                .into_native(),
+        )
     })?;
     serde_json::from_value(value).map_err(|error| {
-        MessagesFailure::plain(format!("the messages request is not JSON: {error}")).into_native()
+        Box::new(
+            MessagesFailure::plain(format!("the messages request is not JSON: {error}"))
+                .into_native(),
+        )
     })
 }
 
-fn additional_drops(kwargs: &IndexMap<String, Json>) -> Result<Vec<String>, NativeMessagesFailure> {
+fn additional_drops(
+    kwargs: &IndexMap<String, Json>,
+) -> Result<Vec<String>, Box<NativeMessagesFailure>> {
     match kwargs.get("additional_drop_params") {
         None | Some(Json::Null) => Ok(Vec::new()),
         Some(Json::List(items)) => items
@@ -57,26 +68,26 @@ fn additional_drops(kwargs: &IndexMap<String, Json>) -> Result<Vec<String>, Nati
             .map(|item| match item {
                 Json::Text(name) => Ok(name.clone()),
                 Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                    Err(NativeMessagesFailure {
+                    Err(Box::new(NativeMessagesFailure {
                         class: String::from("BadRequestError"),
                         message: String::from("the field additional_drop_params must hold strings"),
                         status: Some(400_u16),
                         kind: None,
                         param: Some(String::from("additional_drop_params")),
                         code: None,
-                    })
+                    }))
                 }
             })
             .collect(),
         Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
-            Err(NativeMessagesFailure {
+            Err(Box::new(NativeMessagesFailure {
                 class: String::from("BadRequestError"),
                 message: String::from("the field additional_drop_params must be a list"),
                 status: Some(400_u16),
                 kind: None,
                 param: Some(String::from("additional_drop_params")),
                 code: None,
-            })
+            }))
         }
     }
 }

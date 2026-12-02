@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use super::GatewaySetupError;
@@ -37,6 +37,7 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
+use serde::de::DeserializeOwned;
 use thiserror::Error;
 use tokio::runtime::Handle;
 use tokio::task::JoinError;
@@ -121,16 +122,28 @@ impl GatewayPolyfill {
         apply_compact_20260112(request, &services)
             .await
             .map(EditorOutcome::Polyfilled)
-            .map_err(|error| match error {
-                SummaryExecutionError::Trigger(trigger) => GatewayEditorFailure::Context(trigger),
-                other => GatewayEditorFailure::Compact(other.to_string()),
-            })
+            .map_err(summary_failure)
+    }
+}
+
+fn summary_failure(error: SummaryExecutionError<Infallible>) -> GatewayEditorFailure {
+    match error {
+        SummaryExecutionError::Trigger(trigger) => GatewayEditorFailure::Context(trigger),
+        other @ SummaryExecutionError::Access(_)
+        | other @ SummaryExecutionError::Budget(_)
+        | other @ SummaryExecutionError::Rate(_)
+        | other @ SummaryExecutionError::History(_)
+        | other @ SummaryExecutionError::Extraction(_)
+        | other @ SummaryExecutionError::Principal(_)
+        | other @ SummaryExecutionError::Encode(_) => {
+            GatewayEditorFailure::Compact(other.to_string())
+        }
     }
 }
 
 fn parse_spec<T>(spec: &DecisionJson) -> Result<T, GatewayEditorFailure>
 where
-    T: serde::de::DeserializeOwned,
+    T: DeserializeOwned,
 {
     serde_json::to_value(spec)
         .and_then(serde_json::from_value)
@@ -145,24 +158,19 @@ fn legacy(outcome: ClearToolUsesOutcome) -> EditorOutcome {
 }
 impl ContextEditor for GatewayPolyfill {
     type Failure = GatewayEditorFailure;
-    fn edit(
-        &self,
-        call: EditCall<'_>,
-    ) -> impl Future<Output = Result<EditorOutcome, Self::Failure>> + Send {
-        async move {
-            match call {
-                EditCall::Clear(call) => {
-                    let counter = Arc::clone(&self.counter);
-                    let blocking = Handle::current();
-                    let counting = blocking.clone();
-                    let outcome = blocking
-                        .spawn_blocking(move || clear_call(counter, counting, call))
-                        .await
-                        .map_err(GatewayEditorFailure::Task)??;
-                    Ok(legacy(outcome))
-                }
-                EditCall::Compact(call) => self.compact(call).await,
+    async fn edit(&self, edit_call: EditCall<'_>) -> Result<EditorOutcome, Self::Failure> {
+        match edit_call {
+            EditCall::Clear(clear_request) => {
+                let counter = Arc::clone(&self.counter);
+                let blocking = Handle::current();
+                let counting = blocking.clone();
+                let outcome = blocking
+                    .spawn_blocking(move || clear_call(counter, counting, clear_request))
+                    .await
+                    .map_err(GatewayEditorFailure::Task)??;
+                Ok(legacy(outcome))
             }
+            EditCall::Compact(compact_call) => self.compact(compact_call).await,
         }
     }
 }

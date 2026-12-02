@@ -116,7 +116,7 @@ fn a_classified_native_failure_retains_all_exception_fields() {
         param: Some(String::from("messages")),
         code: Some(String::from("too_long")),
     };
-    let outcome = failure_outcome(GatewayEntryError::Native(failure)).unwrap();
+    let outcome = failure_outcome(GatewayEntryError::Native(Box::new(failure))).unwrap();
     let MessagesDispatchOutcome::Raised(raised) = outcome else {
         panic!("the native failure was reclassified");
     };
@@ -138,7 +138,7 @@ fn a_plain_native_exception_stays_on_the_base_llm_path() {
         param: None,
         code: None,
     };
-    let outcome = failure_outcome(GatewayEntryError::Native(failure)).unwrap();
+    let outcome = failure_outcome(GatewayEntryError::Native(Box::new(failure))).unwrap();
     let MessagesDispatchOutcome::BaseLlmException(exception) = outcome else {
         panic!("the plain native exception was not classified on resume");
     };
@@ -271,7 +271,7 @@ async fn the_native_request_projects_optional_parameters_to_the_provider() {
         &api_base,
         r#", "temperature":0.25,"top_p":0.8,"top_k":7,"stop_sequences":["stop"]"#,
     );
-    data.shift_remove("max_tokens");
+    data.remove("max_tokens");
     dispatch.dispatch(data).await.unwrap();
     let request = upstream.finish().unwrap();
     assert!(request.body.contains("\"max_tokens\":99"));

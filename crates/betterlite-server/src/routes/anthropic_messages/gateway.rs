@@ -67,7 +67,7 @@ pub(super) struct GatewayParts {
     pub(super) settings: CallSettings,
     pub(super) summary_model: Option<String>,
     pub(super) executor: Arc<ChatExecutor>,
-    pub(super) host: Result<Arc<host::GatewayHost>, Arc<GatewaySetupError>>,
+    host: Result<Arc<host::GatewayHost>, Arc<GatewaySetupError>>,
     pub(super) selector: GatewaySelector,
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
