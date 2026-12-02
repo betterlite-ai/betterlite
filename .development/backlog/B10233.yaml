@@ -1,13 +1,13 @@
 id: B10233
 milestone: R2 bug fixes
 title: The self-hosted servers through the gateway, chat, text completions and embeddings on the OpenAI and Oobabooga wires
-status: todo
+status: done
 depends_on: [B8157, B10168, B10230, B10232, B1402, B1434]
 file: tasks/B10233-self-hosted-gateway.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3663
