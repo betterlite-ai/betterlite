@@ -81,6 +81,7 @@ description: >-
   B1100 registers state/virtual_key_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/virtual_key_auth.rs and leave state.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes.rs"
     - crates/betterlite-server/src/virtual_key_auth.rs
     - crates/betterlite-server/src/virtual_key_auth/**
     - crates/betterlite-server/Cargo.toml
