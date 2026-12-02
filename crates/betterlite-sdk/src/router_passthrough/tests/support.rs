@@ -21,6 +21,7 @@ use betterlite_models::model_registration::JsonObject;
 use bytes::Bytes;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
+use secrecy::ExposeSecret;
 use serde_json::Number;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
@@ -554,7 +555,9 @@ impl ErrorStamps for Unused {
 #[async_trait]
 impl FallbackRuns for Unused {
     fn update(&self, _model: &str, _request: &mut RequestMap) -> Result<(), RouterError> {
-        panic!("the passthrough route takes B6021's generic fallback walk")
+        Err(RouterError::from(
+            "the passthrough route takes B6021's generic fallback walk",
+        ))
     }
 
     async fn run(
@@ -590,7 +593,9 @@ impl FallbackStreamHelpers for Unused {
         _fallback: &JsonObject,
         _partial: &JsonObject,
     ) -> Result<JsonObject, RouterError> {
-        panic!("a passthrough answer is an http reply, never a chat stream")
+        Err(RouterError::from(
+            "a passthrough answer is an http reply, never a chat stream",
+        ))
     }
 
     fn has_generated_content(&self, _chunks: &[Json]) -> bool {
@@ -665,7 +670,9 @@ impl DeploymentClients for Unused {
         _deployment: &Deployment,
         _request: &mut RequestMap,
     ) -> Result<(), RouterError> {
-        panic!("the passthrough route selects no deployment")
+        Err(RouterError::from(
+            "the passthrough route selects no deployment",
+        ))
     }
 
     fn sync_client(&self, _deployment: &Deployment, _request: &RequestMap) -> Json {
@@ -711,7 +718,7 @@ impl SyncBridge for Unused {
         &self,
         _future: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + '_>>,
     ) -> Result<SyncAnswer, RouterError> {
-        panic!("the passthrough route is asynchronous")
+        Err(RouterError::from("the passthrough route is asynchronous"))
     }
 }
 
@@ -745,7 +752,9 @@ impl GenericDeployments for Unused {
         _request: &mut RequestMap,
         _function_name: &str,
     ) -> Result<(), RouterError> {
-        panic!("the passthrough route selects no deployment")
+        Err(RouterError::from(
+            "the passthrough route selects no deployment",
+        ))
     }
 }
 
@@ -803,4 +812,33 @@ impl MessagesEntry for Unused {
     ) -> Result<GenericOutcome, GenericError> {
         panic!("the passthrough route is not anthropic_messages")
     }
+}
+
+pub(crate) fn assert_same_arguments(read: &PassthroughCallArgs, expected: &PassthroughCallArgs) {
+    assert_eq!(
+        (&read.method, &read.endpoint),
+        (&expected.method, &expected.endpoint)
+    );
+    assert_eq!(
+        (&read.model, &read.api_base),
+        (&expected.model, &expected.api_base)
+    );
+    assert_eq!(
+        (&read.custom_llm_provider, &read.content),
+        (&expected.custom_llm_provider, &expected.content)
+    );
+    assert_eq!(
+        read.api_key.as_ref().map(ExposeSecret::expose_secret),
+        expected.api_key.as_ref().map(ExposeSecret::expose_secret)
+    );
+    assert_eq!(
+        (&read.request_query_params, &read.request_headers),
+        (&expected.request_query_params, &expected.request_headers)
+    );
+    assert_eq!((&read.data, &read.json), (&expected.data, &expected.json));
+    assert_eq!(
+        (&read.params, &read.cookies),
+        (&expected.params, &expected.cookies)
+    );
+    assert_eq!(read.extra, expected.extra);
 }

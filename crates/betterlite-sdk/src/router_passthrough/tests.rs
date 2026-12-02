@@ -21,14 +21,14 @@ use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::ExposeSecret;
+use secrecy::ExposeSecret as _;
 use serde_json::Number;
 use tokio::sync::Mutex;
 
 use self::support::{
     CallAnswer, ExecutorAnswer, MODEL_VALUE, PLAIN_ATTEMPT_VALUE, PROVIDER_VALUE, RecordingCall,
-    RecordingExecutor, bad_request_class, cause_of, client_map, content_map, execute,
-    executor_with, executor_with_runtime, fixed_now, full_args, full_map, generic_request,
+    RecordingExecutor, assert_same_arguments, bad_request_class, cause_of, client_map, content_map,
+    execute, executor_with, executor_with_runtime, fixed_now, full_args, full_map, generic_request,
     http_reply, json_text, message, minimal_args, minimal_map, number_of, pair, ports,
     proxy_client, rate_limited_class, recorded_logging, recording_executor,
     rejected_before_the_call, request_map, route_answer, router_with, runtime, runtime_with,
@@ -366,17 +366,14 @@ async fn executor_reads_the_litellm_params_metadata() {
         ])),
     );
     let call = execute(map).await;
-    {
-        let shared_log = recorded_logging(&call);
-        let logging = shared_log.lock().await;
-        assert_eq!(
-            logging
-                .state
-                .callback_dynamic_params
-                .get("turn_off_message_logging"),
-            Some(&Json::Bool(true))
-        );
-    };
+    let shared_log = recorded_logging(&call);
+    let logging = shared_log.lock().await;
+    let dynamic = &logging.state.callback_dynamic_params;
+    assert_eq!(
+        dynamic.get("turn_off_message_logging"),
+        Some(&Json::Bool(true))
+    );
+    drop(logging);
     let calls = call
         .calls
         .lock()
@@ -841,34 +838,9 @@ fn roundtrip_minimal_arguments_and_back() {
     assert_eq!(request.call_type, ALLM_PASSTHROUGH_ROUTE);
     let read = read_args(request.args).expect("the arguments read");
     let expected = minimal_args();
-    assert_eq!(
-        (read.method, read.endpoint),
-        (expected.method, expected.endpoint)
-    );
-    assert_eq!(
-        (read.model, read.api_base),
-        (expected.model, expected.api_base)
-    );
-    assert_eq!(
-        (read.custom_llm_provider, read.content),
-        (expected.custom_llm_provider, expected.content)
-    );
-    assert_eq!(
-        read.api_key.as_ref().map(ExposeSecret::expose_secret),
-        expected.api_key.as_ref().map(ExposeSecret::expose_secret)
-    );
-    assert_eq!(
-        (read.request_query_params, read.request_headers),
-        (expected.request_query_params, expected.request_headers)
-    );
-    assert_eq!((read.data, read.json), (expected.data, expected.json));
-    assert_eq!(
-        (read.params, read.cookies),
-        (expected.params, expected.cookies)
-    );
+    assert_same_arguments(&read, &expected);
     assert!(read.files.is_none());
     assert!(read.client.is_none());
-    assert_eq!(read.extra, expected.extra);
 }
 
 #[test]
@@ -876,31 +848,7 @@ fn roundtrip_every_argument_and_back() {
     let request = passthrough_request(full_args()).expect("the arguments write");
     let read = read_args(request.args).expect("the arguments read");
     let expected = full_args();
-    assert_eq!(
-        (read.method, read.endpoint),
-        (expected.method, expected.endpoint)
-    );
-    assert_eq!(
-        (read.model, read.api_base),
-        (expected.model, expected.api_base)
-    );
-    assert_eq!(
-        (read.custom_llm_provider, read.content),
-        (expected.custom_llm_provider, expected.content)
-    );
-    assert_eq!(
-        read.api_key.as_ref().map(ExposeSecret::expose_secret),
-        expected.api_key.as_ref().map(ExposeSecret::expose_secret)
-    );
-    assert_eq!(
-        (read.request_query_params, read.request_headers),
-        (expected.request_query_params, expected.request_headers)
-    );
-    assert_eq!((read.data, read.json), (expected.data, expected.json));
-    assert_eq!(
-        (read.params, read.cookies),
-        (expected.params, expected.cookies)
-    );
+    assert_same_arguments(&read, &expected);
     let client = read.client.expect("the client is read back");
     let expected_client = expected.client.expect("the expected client is set");
     assert_eq!(
@@ -926,5 +874,4 @@ fn roundtrip_every_argument_and_back() {
             expected_upload.bytes.as_ref()
         )
     );
-    assert_eq!(read.extra, expected.extra);
 }
