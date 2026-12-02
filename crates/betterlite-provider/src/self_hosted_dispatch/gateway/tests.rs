@@ -425,6 +425,15 @@ fn chat_requests(#[case] case: ChatCase<'_>) {
     );
     assert_message(&body);
     assert_temperature(&body);
+    if case.streamed {
+        let Some(Json::Object(options)) = body.get("stream_options") else {
+            panic!("the chat stream asks the member for usage: {body:?}");
+        };
+        assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
+        assert_eq!(options.len(), 1);
+    } else {
+        assert!(body.get("stream_options").is_none(), "{body:?}");
+    }
 }
 
 #[rstest]
@@ -504,6 +513,11 @@ fn buffered_reply(member: SelfHosted, runtime: &Arc<SelfHostedRuntime>) {
         panic!("the self-hosted members answer the OpenAI completion");
     };
     assert_eq!(response.choices[0].message.content.as_deref(), Some("hi"));
+    assert_eq!(
+        serde_json::to_string(&response.choices[0].message.provider_specific_fields)
+            .expect("the provider fields write as JSON"),
+        r#"{"refusal":null}"#
+    );
     let expected = match member {
         SelfHosted::Lemonade => String::from("lemonade/up-model"),
         SelfHosted::HostedVllm => String::from("vllm-up"),

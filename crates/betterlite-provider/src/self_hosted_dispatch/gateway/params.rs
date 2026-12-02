@@ -76,6 +76,10 @@ pub(super) fn chat_options(
         &policy.allowed_openai_params,
     );
     let mut ordered: IndexMap<String, JsonValue> = body::convert(optional_params)?;
+    // the proxy asks a chat stream's member for usage, and the relay drops the chunk when the caller didn't ask
+    if stream && supported.contains(&"stream_options") {
+        ask_for_stream_usage(&mut ordered);
+    }
     body::drop_nested_paths(&mut ordered, &policy.additional_drop_params)?;
     logging::convert(&ordered).map_err(dispatch_error)
 }
@@ -157,6 +161,17 @@ fn encoding_text(format: EncodingFormat) -> String {
         EncodingFormat::Float => String::from("float"),
         EncodingFormat::Base64 => String::from("base64"),
     }
+}
+
+// The proxy merges include_usage true into a chat stream's stream_options, and the relay drops the chunk when the caller didn't ask
+fn ask_for_stream_usage(optional: &mut IndexMap<String, JsonValue>) {
+    optional.insert(
+        String::from("stream_options"),
+        JsonValue::Object(IndexMap::from([(
+            String::from("include_usage"),
+            JsonValue::Bool(true),
+        )])),
+    );
 }
 
 fn supported_names(
