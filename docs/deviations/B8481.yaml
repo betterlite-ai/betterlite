@@ -1,0 +1,20 @@
+task: B8481
+deviations:
+  - what: >-
+      A reconcile called with the Defer adjustment mode returns the pending spend increments inside B3003, and the
+      settlement port drops them: the port answers only Ok or a settlement error, so the request coordinator applies
+      those increments itself. Apply mode writes every increment here as LiteLLM does.
+    why: >-
+      B1719 owns the request-scoped spend batch and applies deferred increments once the request settles. LiteLLM has
+      no deferred mode, so the eventual counter value is what LiteLLM's reconcile_budget_reservation produces; only the
+      moment of the write differs, and no caller outside the coordinator uses Defer.
+    link: ""
+  - what: >-
+      Each settlement call reads and writes through a fresh, empty spend counter batch scope instead of the request's
+      batch. A request batch that has already answered a counter key does not stand in front of the settlement read.
+    why: >-
+      The port hands B3003 one ScopeHold per call, and the settlement values still come from the Redis or in-memory
+      counter tiers; the request batch only coalesces reads within one request. A fresh scope keeps one reservation's
+      settlement from seeing another's in-flight batch values.
+    link: ""
+kept_bugs: []
