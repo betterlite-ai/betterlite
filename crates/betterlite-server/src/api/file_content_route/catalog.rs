@@ -233,8 +233,7 @@ where
 static EMPTY_ALIASES: BTreeMap<String, String> = BTreeMap::new();
 static UNRESOLVED_PROVIDER: UnresolvedProviderInference = UnresolvedProviderInference;
 
-// can_key_call_resolved_model over the routed model: the key, its team's grant, the member scope
-// and the project when the auth stage left a rule behind, the key's own grants only without one
+// can_key_call_resolved_model over the routed model: key, team, member scope and project with a rule, key grants without one
 async fn key_grant(
     rule: Option<&EntityModelRule>,
     key: Option<&UserAPIKeyAuth>,
