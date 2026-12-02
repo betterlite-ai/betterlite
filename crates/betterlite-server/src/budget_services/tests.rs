@@ -319,6 +319,7 @@ async fn disabled_reservations_without_a_backend_refuse_a_supplied_reservation()
         released,
         SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
     ));
+    assert!(!handle.0.lock().unwrap().finalized);
     // a reservation with an entry but no reserved cost still pins a counter
     let unpriced = reserved(COUNTER, 0);
     let invalidated = services
