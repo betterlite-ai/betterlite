@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -120,6 +121,65 @@ async fn batch_list_provider_page() {
     assert!(query.contains("after=batch_previous"));
     assert!(query.contains("limit=7"));
     assert_eq!(authorization, "Bearer sk-batch-list");
+    server.abort();
+}
+
+#[tokio::test]
+async fn target_model_names_merge_all_deployments_without_encoding_ids() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the upstream listener binds");
+    let address = listener.local_addr().expect("the listener has an address");
+    let requests = Arc::new(AtomicUsize::new(0));
+    let upstream_requests = Arc::clone(&requests);
+    let upstream = Router::new().route(
+        "/v1/batches",
+        any(move |_request: Request<Body>| {
+            let requests = Arc::clone(&upstream_requests);
+            async move {
+                let page = if requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    r#"{"object":"list","data":[{"id":"batch_abc","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000000}],"first_id":"batch_abc","last_id":"batch_abc","has_more":false}"#
+                } else {
+                    r#"{"object":"list","data":[{"id":"batch_xyz","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000001}],"first_id":"batch_xyz","last_id":"batch_xyz","has_more":true}"#
+                };
+                (StatusCode::OK, [(CONTENT_TYPE, "application/json")], page).into_response()
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await });
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  master_key: batch-list-test-key\nmodel_list:\n  - model_name: list-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: sk-batch-one\n  - model_name: list-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{address}/v1\n      api_key: sk-batch-two\n"
+    ))
+    .expect("the provider config loads");
+    let response = routes::router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    )
+    .oneshot(
+        Request::get("/v1/batches")
+            .header("authorization", "Bearer batch-list-test-key")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"target_model_names":"list-model,ignored-model"}"#,
+            ))
+            .expect("the request builds"),
+    )
+    .await
+    .expect("the route answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 4096)
+        .await
+        .expect("the response body is bounded");
+    let page: PageResponse = serde_json::from_slice(&body).expect("the page decodes");
+    let ids: Vec<&str> = page.data.iter().map(|batch| batch.id.as_str()).collect();
+    assert_eq!(ids, ["batch_abc", "batch_xyz"]);
+    assert!(page.has_more);
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
     server.abort();
 }
 
