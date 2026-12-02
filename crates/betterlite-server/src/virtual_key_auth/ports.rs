@@ -10,7 +10,7 @@ use secrecy::SecretString;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_identity::{AuthContext, StageFailure};
 
 // The request facts a user-defined auth function reads; the body is the parsed request_data LiteLLM hands it.
 pub struct CustomRequest<'request> {
@@ -60,6 +60,18 @@ impl PrincipalProjection for RequestPrincipal {
     ) -> Result<AuthContext, ProjectionError> {
         Ok(resolve_request_principal(request, auth))
     }
+}
+
+// B855 installs the central admission the internal-job adapter runs with force_virtual_key_checks=true.
+#[async_trait]
+pub trait InternalAdmission: Send + Sync {
+    // the recovered object replaces the job's identity when the exception handler answered for it
+    async fn admit(
+        &self,
+        auth: &UserAPIKeyAuth,
+        route: &str,
+        request_data: &JsonObject,
+    ) -> Result<Option<UserAPIKeyAuth>, StageFailure>;
 }
 
 // B110 owns the identity baggage; until it installs a port the seam is present and silent.

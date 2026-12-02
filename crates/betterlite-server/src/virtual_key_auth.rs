@@ -2,38 +2,40 @@ mod builder;
 pub(crate) mod intake;
 pub(crate) mod internal_job;
 mod lifecycle;
+mod pipeline;
 pub(crate) mod ports;
+#[cfg(any(test, feature = "testing"))]
+#[path = "virtual_key_auth/tests/support.rs"]
+pub mod test_support;
 mod tests;
 pub(crate) mod websocket;
 
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
-use axum::http::{Request, request::Parts};
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use betterlite_auth::auth_admission::destinations::seed_request_destinations;
 use betterlite_auth::auth_errors::request_state::{
-    DeferredBody, SpanRequest, ensure_parent_span, read_body_deferred,
-    record_unparsable_body_failure,
+    RequestTelemetry, SpanRequest, ensure_parent_span, read_body_deferred,
 };
+use betterlite_auth::auth_request_policy::ip::RequestProvenance;
+use betterlite_auth::auth_request_policy::policy::{PreDbRequest, pre_db_read_auth_checks};
 use betterlite_auth::auth_route_patterns::canonical::{
     RequestRouteSource, ScopeFields, get_request_route,
 };
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::request_body_safety::RequestBodySafety;
+use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 
 use self::builder::Builder;
 use self::intake::{Received, Source, headers};
-use crate::auth::auth_context_sources::PreAuthenticated;
-use crate::auth::auth_context_sources::rewrite;
-use crate::auth::auth_errors::{FailureContext, ServerPorts};
-use crate::auth::auth_identity::{AuthContext, StageFailure};
-use crate::auth::auth_resource_grants::denial_response;
-use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
-use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use self::pipeline::{Finish, buffer_denied, deny, finish};
+use crate::auth::auth_identity::StageFailure;
+use crate::auth::body_buffering::{max_body_bytes, read_body};
+use crate::auth::failures::unreadable_body_response;
+use crate::auth::request_body_safety::{CoreMetadata, request_model};
 use crate::auth::route_match::decoded_route_path;
-use crate::auth::{auth_stage_loop, budget_admission_handoff, rewritten_body};
 use crate::state::ServerState;
 
 // A synthetic WebSocket request carries the ASGI scope's own path, which wins over a Host-derived URL.
@@ -71,17 +73,21 @@ pub(crate) async fn authorize(
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Denied> {
     let limit = max_body_bytes(&request);
-    let (mut parts, stream) = request.into_parts();
+    let (parts, stream) = request.into_parts();
     let values = headers(&parts);
     let mut received = parts
         .extensions
         .get::<Received>()
         .cloned()
         .unwrap_or_default();
+    let telemetry: Option<&dyn RequestTelemetry> = match &state.virtual_key_auth.telemetry {
+        Some(telemetry) => Some(&**telemetry),
+        None => None,
+    };
     ensure_parent_span(
         &mut received,
         &*state.virtual_key_auth.clock,
-        state.virtual_key_auth.telemetry.as_deref(),
+        telemetry,
         &SpanRequest {
             headers: &values,
             url_path: parts.uri.path(),
@@ -91,30 +97,19 @@ pub(crate) async fn authorize(
     );
     let bytes = match read_body(stream, limit) {
         Ok(bytes) => bytes,
-        Err(BufferError::TooLarge { observed }) => {
-            return Err(Denied {
-                response: body_too_large_response(observed, limit),
-                failure: None,
-            });
-        }
-        Err(BufferError::Unreadable(_reason)) => {
-            return Err(Denied {
-                response: unreadable_body_response(),
-                failure: None,
-            });
-        }
+        Err(error) => return Err(buffer_denied(error, limit)),
     };
     let mut source = Source {
         parts: &parts,
         bytes: &bytes,
         state: &state,
     };
-    let mut parsed = read_body_deferred(&mut source)
-        .await
-        .map_err(|_error| Denied {
+    let Ok(mut parsed) = read_body_deferred(&mut source).await else {
+        return Err(Denied {
             response: unreadable_body_response(),
             failure: None,
-        })?;
+        });
+    };
     let decoded = decoded_route_path(parts.uri.path());
     let url_path = decoded.as_deref().unwrap_or_else(|| parts.uri.path());
     let scope = parts
@@ -129,17 +124,30 @@ pub(crate) async fn authorize(
         scope: Ok(scope),
         url_path,
     });
-    let token =
-        match builder::resolve(&state, &parts, &route, &mut parsed.body, master.as_ref()).await {
-            Ok(token) => token,
-            Err(failure) => return Err(deny(parts, &bytes, parsed, failure, failure_response)),
+    let outcome = {
+        let builder = Builder {
+            state: &state,
+            route: &route,
+            parts: &parts,
+            bytes: &bytes,
+            body: &mut parsed.body,
+            received: &received,
+            master: master.as_ref(),
         };
+        builder.run().await
+    };
+    let resolved = match outcome {
+        Ok(resolved) => resolved,
+        Err(failure) => return Err(deny(parts, &bytes, parsed, failure, failure_response).await),
+    };
     finish(Finish {
         state,
         parts,
         bytes,
         parsed,
-        token,
+        token: resolved.token,
+        context: resolved.context,
+        presented: resolved.presented,
         route,
         received,
         master,
@@ -148,137 +156,46 @@ pub(crate) async fn authorize(
     .await
 }
 
-fn deny(
-    parts: Parts,
-    bytes: &Bytes,
-    parsed: DeferredBody,
-    failure: StageFailure,
-    failure_response: fn(&StageFailure) -> Response,
-) -> Denied {
-    let request = Request::from_parts(parts, Body::empty());
-    let context = FailureContext::of(&request, Some(bytes));
-    let response = context.respond(&failure, failure_response);
-    // a caller who sent both a bad key and a bad body gets the body's 400, after the auth diagnostics ran
-    let response = parsed
-        .parse_failure
-        .as_ref()
-        .map_or(response, denial_response);
-    Denied {
-        response,
-        failure: Some(failure),
-    }
+// The request facts B744's pre-db checks read before any credential is selected.
+#[derive(Clone, Copy)]
+pub(super) struct Preflight<'request> {
+    pub(super) state: &'request ServerState,
+    pub(super) route: &'request str,
+    pub(super) headers: &'request HeaderMap,
+    pub(super) body: &'request JsonObject,
+    pub(super) bytes: &'request [u8],
 }
 
-struct Finish<'request> {
-    state: Arc<ServerState>,
-    parts: Parts,
-    bytes: Bytes,
-    parsed: DeferredBody,
-    token: UserAPIKeyAuth,
-    route: String,
-    received: Received,
-    master: Option<SecretString>,
-    failure_response: fn(&StageFailure) -> Response,
-}
-
-async fn finish(finish: Finish<'_>) -> Result<Request<Body>, Denied> {
-    let Finish {
-        state,
-        parts,
-        bytes,
-        parsed,
-        mut token,
-        route,
-        received,
-        master,
-        failure_response,
-    } = finish;
-    let scope = state.virtual_key_auth.scopes.enter();
-    lifecycle::prepare(&mut token, &parts.headers);
-    seed_request_destinations(
-        state.auth_admission.destinations.as_deref(),
-        &token,
-        Some(&parts.headers),
-    );
-    if let Some(exception) = parsed.parse_failure.as_ref() {
-        drop(scope);
-        lifecycle::seal_and_route(&state, &mut token, &route, &parsed.body);
-        record_unparsable_body_failure(
-            &ServerPorts {
-                hook: state.auth_errors.hook(),
-            },
-            &token,
-            exception,
-            &route,
-        )
-        .await;
-        return Err(Denied {
-            response: denial_response(exception),
-            failure: None,
-        });
-    }
-    let context = lifecycle::context(&state, &parts, &token);
-    let mut request = Request::from_parts(parts, Body::from(bytes));
-    request.extensions_mut().insert(PreAuthenticated(context));
-    let (mut staged, _authenticated, body) =
-        staged(&state, request, master.as_deref(), failure_response).await?;
-    let rewritten = rewritten_body(&mut staged, body);
-    if let Some(applied) = lifecycle::recovered(&staged) {
-        staged.extensions_mut().insert(applied);
-        lifecycle::restore(&mut staged, rewritten);
-        return Ok(staged);
-    }
-    drop(scope);
-    if let Some(handoff) = budget_admission_handoff::run(&staged, rewritten.as_ref())
-        && let Err(failure) = handoff.execute().await
-    {
-        let context = FailureContext::of(&staged, rewritten.as_ref());
-        let response = context.respond(&failure, failure_response).await;
-        return Err(Denied {
-            response,
-            failure: Some(failure),
-        });
-    }
-    let mut token = lifecycle::final_token(&staged, token);
-    lifecycle::seal_and_route(&state, &mut token, &route, &parsed.body);
-    let principal = lifecycle::project_or_warn(&state, &staged, &token);
-    staged.extensions_mut().insert(token);
-    if let Some(principal) = principal {
-        staged.extensions_mut().insert(principal);
-    }
-    staged.extensions_mut().insert(received);
-    lifecycle::restore(&mut staged, rewritten);
-    Ok(staged)
-}
-
-async fn staged(
-    state: &Arc<ServerState>,
-    request: Request<Body>,
-    master: Option<&SecretString>,
-    failure_response: fn(&StageFailure) -> Response,
-) -> Result<(Request<Body>, Option<AuthContext>, Option<Bytes>), Denied> {
-    let placeholder = SecretString::from(String::new());
-    let master = master.unwrap_or(&placeholder);
-    let prepared = match rewrite::prepare(request, master, failure_response).await {
-        Ok(prepared) => prepared,
-        Err(response) => {
-            return Err(Denied {
-                response: *response,
-                failure: None,
-            });
-        }
+pub(super) fn preflight(preflight: Preflight<'_>) -> Result<(), StageFailure> {
+    let slot = &preflight.state.auth_request_policy;
+    let content_length = header_text(preflight.headers, header::CONTENT_LENGTH.as_str());
+    let forwarded_for = header_text(preflight.headers, "x-forwarded-for");
+    let safety = RequestBodySafety {
+        body: preflight.body,
+        model: request_model(preflight.body),
+        allow_client_side_credentials: slot.body_safety.settings.allow_client_side_credentials,
+        allowed_hosts: &slot.body_safety.settings.allowed_hosts,
+        grants: slot,
+        metadata: &CoreMetadata,
+        max_fallbacks: slot.body_safety.settings.max_fallbacks,
     };
-    match Box::pin(auth_stage_loop::run_stages(
-        prepared,
-        master,
-        failure_response,
-    ))
-    .await
-    {
-        Ok(output) => Ok(output),
-        Err(response) => Err(Denied {
-            response: *response,
-            failure: None,
-        }),
-    }
+    let request = PreDbRequest {
+        content_length: content_length.as_deref(),
+        body: preflight.bytes,
+        route: preflight.route,
+        provenance: RequestProvenance {
+            forwarded_for: forwarded_for.as_deref(),
+            client_host: None,
+        },
+        body_safety: Some(safety),
+    };
+    pre_db_read_auth_checks(&request, &slot.settings)
+        .map_err(|error| StageFailure::AuthRequestPolicy(Box::new(error.into_proxy_exception())))
+}
+
+pub(super) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
 }

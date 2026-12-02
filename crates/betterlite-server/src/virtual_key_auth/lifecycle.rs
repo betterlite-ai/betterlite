@@ -18,6 +18,8 @@ use crate::auth::auth_common_checks::rule::CommonChecksRule;
 use crate::auth::auth_identity::AuthContext;
 use crate::state::ServerState;
 
+use super::ports::ProjectionError;
+
 // budget_reservation starts null on every request, and the caller headers only narrow an agent key's access.
 pub(crate) fn prepare(auth: &mut UserAPIKeyAuth, headers: &HeaderMap) {
     let fields = request_identity(auth);
@@ -58,14 +60,24 @@ pub(crate) fn project_or_warn(
     request: &Request<Body>,
     auth: &UserAPIKeyAuth,
 ) -> Option<AuthContext> {
-    let principal = principal_request(state, request.uri(), request.headers());
-    match state.virtual_key_auth.principal.project(&principal, auth) {
+    match principal(state, request.uri(), request.headers(), auth) {
         Ok(context) => Some(context),
         Err(error) => {
             tracing::warn!(error = %error, "Principal projection at auth seam failed (non-fatal)");
             None
         }
     }
+}
+
+// The internal-job adapter propagates a projection failure instead of warning.
+pub(crate) fn principal(
+    state: &ServerState,
+    uri: &Uri,
+    headers: &HeaderMap,
+    auth: &UserAPIKeyAuth,
+) -> Result<AuthContext, ProjectionError> {
+    let request = principal_request(state, uri, headers);
+    state.virtual_key_auth.principal.project(&request, auth)
 }
 
 // The connection layer keeps the peer address to itself, so the request headers are the only client source.
@@ -129,5 +141,5 @@ pub(crate) fn seal_and_route(
         || route.to_owned(),
         |routes| routes.normalize_request_route(route),
     );
-    request_identity(token).route = Some(normalized);
+    *request_identity(token).route = Some(normalized);
 }

@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 
 use crate::state::shared::Shared;
 use crate::virtual_key_auth::ports::{
-    AuthScopes, Clock, CustomAuth, IdentitySeal, NoIdentitySeal, PostCustomAuth,
+    AuthScopes, Clock, CustomAuth, IdentitySeal, InternalAdmission, NoIdentitySeal, PostCustomAuth,
     PrincipalProjection, RequestPrincipal, SpendScopes, Telemetry,
 };
 use betterlite_config::types::Config;
@@ -27,6 +27,7 @@ pub struct Slot {
     pub principal: Arc<dyn PrincipalProjection>,
     pub identity_seal: Arc<dyn IdentitySeal>,
     pub scopes: Arc<dyn AuthScopes>,
+    pub internal_admission: Option<Arc<dyn InternalAdmission>>,
 }
 
 impl Slot {
@@ -40,6 +41,7 @@ impl Slot {
             principal: Arc::new(RequestPrincipal),
             identity_seal: Arc::new(NoIdentitySeal),
             scopes: Arc::new(SpendScopes::default()),
+            internal_admission: None,
         }
     }
 }

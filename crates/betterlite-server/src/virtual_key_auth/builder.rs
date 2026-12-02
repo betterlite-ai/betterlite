@@ -1,3 +1,7 @@
+use std::fmt::Display;
+use std::sync::Arc;
+
+use axum::http::request::Parts;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_headers::credential::{
     CheckedCredential, CredentialInput, HeaderContainer, check_pass_through, custom_key_header,
@@ -34,9 +38,9 @@ pub(super) struct Resolved {
 
 // _user_api_key_auth_builder's preflight, credential selection and credential gate over one parsed request.
 pub(super) struct Builder<'request> {
-    pub(super) state: &'request ServerState,
+    pub(super) state: &'request Arc<ServerState>,
     pub(super) route: &'request str,
-    pub(super) parts: &'request axum::http::request::Parts,
+    pub(super) parts: &'request Parts,
     pub(super) bytes: &'request [u8],
     pub(super) body: &'request mut JsonObject,
     pub(super) received: &'request Received,
@@ -46,7 +50,7 @@ pub(super) struct Builder<'request> {
 impl Builder<'_> {
     pub(super) async fn run(mut self) -> Result<Resolved, StageFailure> {
         super::preflight(super::Preflight {
-            state: self.state,
+            state: self.state.as_ref(),
             route: self.route,
             headers: &self.parts.headers,
             body: &*self.body,
@@ -98,7 +102,7 @@ impl Builder<'_> {
             return Err(self.failure(message));
         };
         let mut token = UserAPIKeyAuth::construct(AuthInput::Dict(fields))
-            .map_err(|error| self.failure(error.to_string()))?;
+            .map_err(|error| self.failure(error))?;
         if self.state.config.sections.virtual_key_auth.post_checks {
             let Some(post) = self.state.virtual_key_auth.post.as_ref() else {
                 let message =
@@ -131,7 +135,7 @@ impl Builder<'_> {
             return Ok(None);
         }
         let token = constructed_identity(None, Some(UserRole::InternalUserViewer), None)
-            .map_err(|error| self.failure(error.to_string()))?;
+            .map_err(|error| self.failure(error))?;
         Ok(Some(Resolved {
             token,
             context: None,
@@ -146,8 +150,7 @@ impl Builder<'_> {
     ) -> Result<Resolved, StageFailure> {
         let token = match context.principal.source_key.0.clone() {
             Some(token) => token,
-            None => constructed_identity(None, None, None)
-                .map_err(|error| self.failure(error.to_string()))?,
+            None => constructed_identity(None, None, None).map_err(|error| self.failure(error))?,
         };
         Ok(Resolved {
             token,
@@ -165,11 +168,11 @@ impl Builder<'_> {
         let input = self.credential_input(values, query);
         let checked =
             check_pass_through(&input, selected.clone(), &HeaderContainer::Headers(values))
-                .map_err(|error| self.failure(error.to_string()))?;
+                .map_err(|error| self.failure(error))?;
         match checked {
             CheckedCredential::Disabled => {
-                let token = constructed_identity(None, None, None)
-                    .map_err(|error| self.failure(error.to_string()))?;
+                let token =
+                    constructed_identity(None, None, None).map_err(|error| self.failure(error))?;
                 Ok(Some(Resolved {
                     token,
                     context: None,
@@ -193,7 +196,7 @@ impl Builder<'_> {
                 Some(UserRole::InternalUser),
                 self.received.span.clone(),
             )
-            .map_err(|error| self.failure(error.to_string()))?;
+            .map_err(|error| self.failure(error))?;
             return Ok(Resolved {
                 token,
                 context: None,
@@ -238,8 +241,8 @@ impl Builder<'_> {
 
     fn user_auth(&self, presented: SecretString) -> Result<Resolved, StageFailure> {
         if self.state.config.sections.virtual_key_auth.allow_user_auth {
-            let token = constructed_identity(None, None, None)
-                .map_err(|error| self.failure(error.to_string()))?;
+            let token =
+                constructed_identity(None, None, None).map_err(|error| self.failure(error))?;
             return Ok(Resolved {
                 token,
                 context: None,
@@ -279,9 +282,9 @@ impl Builder<'_> {
         }
     }
 
-    fn failure(&self, message: String) -> StageFailure {
+    fn failure<M: Display>(&self, message: M) -> StageFailure {
         self.failed(AuthFailure::Other {
-            message,
+            message: message.to_string(),
             param: None,
         })
     }
