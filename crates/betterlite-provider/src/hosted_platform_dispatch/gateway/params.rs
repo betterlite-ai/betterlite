@@ -15,7 +15,7 @@ use betterlite_openai::perplexity_chat::supported_openai_params as perplexity_su
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_openai::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
 use betterlite_prompts::arguments::json::{Json, Object};
-use futures_util::executor::block_on;
+use futures_executor::block_on;
 use http::HeaderMap;
 use thiserror::Error;
 

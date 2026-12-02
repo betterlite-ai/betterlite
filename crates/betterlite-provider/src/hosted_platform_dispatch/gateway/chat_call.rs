@@ -5,7 +5,7 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_prompts::message_content::Message;
 use chrono::Utc;
-use futures_util::executor::block_on;
+use futures_executor::block_on;
 use serde_json::Error as JsonError;
 use uuid::Uuid;
 
