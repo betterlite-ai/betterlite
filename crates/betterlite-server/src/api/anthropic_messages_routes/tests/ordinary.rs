@@ -423,8 +423,8 @@ async fn sse_wrap_failure_answers_the_payload_at_its_status() {
     };
     let response = sse_wrap_failure(&failure);
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body: JsonValue = serde_json::from_slice(&body).unwrap();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["error"]["message"], "limited");
     assert_eq!(body["error"]["type"], "rate_limit_error");
 }
