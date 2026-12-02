@@ -60,6 +60,10 @@ where
     Expansion(#[from] WildcardError),
 }
 
+type ProviderCredential = (JsonObject, Option<SecretString>);
+type ProviderCredentialResult<SourceError> =
+    Result<Option<ProviderCredential>, TeamCredentialError<SourceError>>;
+
 fn key_grants(principal: &Principal) -> Result<KeyGrants, serde_json::Error> {
     let Some(key) = principal.source_key.0.as_ref() else {
         return Ok(KeyGrants::default());
@@ -138,7 +142,7 @@ fn first_provider_credentials<Catalog>(
     candidates: Vec<String>,
     team_id: Option<&str>,
     provider: &str,
-) -> Result<Option<(JsonObject, Option<SecretString>)>, TeamCredentialError<Catalog::Error>>
+) -> ProviderCredentialResult<Catalog::Error>
 where
     Catalog: CredentialSource,
 {
@@ -239,7 +243,7 @@ pub(crate) fn selected_provider_credentials<Catalog>(
     principal: &Principal,
     provider: &str,
     expansion: &ExpansionContext<'_>,
-) -> Result<Option<(JsonObject, Option<SecretString>)>, TeamCredentialError<Catalog::Error>>
+) -> ProviderCredentialResult<Catalog::Error>
 where
     Catalog: CredentialCatalog,
 {
@@ -278,9 +282,9 @@ pub fn apply_team_credentials<Catalog>(
 where
     Catalog: CredentialCatalog,
 {
-    let credentials = get_team_provider_credentials(catalog, principal, provider, expansion)?;
-    if let Some(credentials) = credentials {
-        for (name, value) in credentials {
+    let found = get_team_provider_credentials(catalog, principal, provider, expansion)?;
+    if let Some(fields) = found {
+        for (name, value) in fields {
             data.insert(name, value);
         }
         data.shift_remove("custom_llm_provider");

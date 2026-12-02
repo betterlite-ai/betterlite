@@ -166,8 +166,8 @@ where
     credentials.shift_remove(TRUSTED_CREDENTIALS_KEY);
     let _snapshot = prepare_data_with_credentials(data, &credentials, None, false);
     let mut trusted = trusted_snapshot(&credentials);
-    if let Some(api_key) = api_key {
-        trusted.values.insert(String::from("api_key"), api_key);
+    if let Some(trusted_key) = api_key {
+        trusted.values.insert(String::from("api_key"), trusted_key);
     }
     Ok(Some(trusted))
 }
