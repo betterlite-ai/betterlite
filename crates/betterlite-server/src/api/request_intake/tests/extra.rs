@@ -4,6 +4,48 @@ use indexmap::IndexMap;
 
 use super::*;
 
+pub(super) fn assert_secret_field(result: &RequestIntakeResult) {
+    let secret_fields = object_field(&result.data, "secret_fields");
+    assert_eq!(
+        text(object_field(secret_fields, "raw_headers"), "x-api-key"),
+        Some("provider-key")
+    );
+}
+
+pub(super) fn assert_credential_fields(snapshot: &IndexMap<String, Json>) {
+    assert_eq!(
+        text_list(snapshot, "credential_fields"),
+        vec![
+            String::from("api_key"),
+            String::from("headers"),
+            String::from("provider_specific_header")
+        ]
+    );
+}
+
+pub(super) fn logging_body() -> Json {
+    json(
+        r#"{"model":"g","messages":[],"turn_off_message_logging":"off","metadata":{"turn_off_message_logging":"false"}}"#,
+    )
+}
+
+pub(super) fn slot_key(result: &RequestIntakeResult) -> Option<&Json> {
+    slot_of(result).get("turn_off_message_logging")
+}
+
+pub(super) async fn auth_case(
+    extra: &str,
+    headers: &[(&str, &str)],
+) -> (Option<Upstream>, RequestIntakeResult) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let fixture = listener_fixture(&listener, extra);
+    let auth = auth_for(key(r#"{"api_key":"sk-proxy"}"#));
+    let request = post("/v1/chat/completions", json(CHAT), headers);
+    let (sent, response) = exchange(&fixture, listener, &auth, request, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    (sent, fixture.recorder.single())
+}
+
 #[tokio::test]
 async fn query_unavailable_is_empty() {
     let fixture = fixture("http://127.0.0.1:9/v1", "");
@@ -154,4 +196,46 @@ async fn identity_defaults_and_forwarded_for() {
         text(slot_of(&plain_peer), "requester_ip_address"),
         Some("203.0.113.9")
     );
+}
+
+#[test]
+fn model_group_headers() {
+    let configured = fixture(
+        "http://127.0.0.1:9/v1",
+        "litellm_settings:\n  model_group_settings:\n    forward_client_headers_to_llm_api: [g]\n",
+    );
+    let result = run_core(
+        &configured,
+        json(CHAT),
+        facts_with(&[("x-model-group", "group-value")], None, None),
+        "{}",
+    );
+    assert_eq!(
+        text(object_field(&result.data, "headers"), "x-model-group"),
+        Some("group-value")
+    );
+}
+
+#[test]
+fn litellm_metadata_route_keeps_request_tags() {
+    let configured = fixture("http://127.0.0.1:9/v1", "");
+    let body = json(
+        r#"{"model":"g","messages":[],"metadata":{"tags":["requester"]},"litellm_metadata":{"tags":["selected"]}}"#,
+    );
+    let mut request = facts_with(&[("x-litellm-tags", "header")], None, None);
+    request.route = "/v1/threads".to_owned();
+    let result = run_core(&configured, body, request, "{}");
+    assert_eq!(
+        text_list(slot_of(&result), "caller_tags"),
+        vec![String::from("header"), String::from("requester")]
+    );
+}
+
+#[test]
+fn system_clock_returns_epoch_seconds() {
+    use betterlite_core::api::request_intake::settings::{IntakeClock, SystemClock};
+
+    let seconds = SystemClock.now_seconds();
+    assert!(seconds > 1_600_000_000.0_f64);
+    assert!(seconds < 2_500_000_000.0_f64);
 }

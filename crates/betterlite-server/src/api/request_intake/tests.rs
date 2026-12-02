@@ -570,21 +570,8 @@ const AUTH_HEADERS: [(&str, &str); 8] = [
     ("x-mcp-authorization", "mcp-secret"),
 ];
 
-async fn auth_case(
-    extra: &str,
-    headers: &[(&str, &str)],
-) -> (Option<Upstream>, RequestIntakeResult) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-    let fixture = listener_fixture(&listener, extra);
-    let auth = auth_for(key(r#"{"api_key":"sk-proxy"}"#));
-    let request = post("/v1/chat/completions", json(CHAT), headers);
-    let (sent, response) = exchange(&fixture, listener, &auth, request, None).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    (sent, fixture.recorder.single())
-}
-
 async fn forwarded_by_general_setting() {
-    let (sent, result) = auth_case(
+    let (sent, result) = extra::auth_case(
         "general_settings:\n  forward_llm_provider_auth_headers: true\n",
         &AUTH_HEADERS,
     )
@@ -605,11 +592,7 @@ async fn forwarded_by_general_setting() {
             .map(String::as_str),
         Some("provider-key")
     );
-    let secret_fields = object_field(&result.data, "secret_fields");
-    assert_eq!(
-        text(object_field(secret_fields, "raw_headers"), "x-api-key"),
-        Some("provider-key")
-    );
+    extra::assert_secret_field(&result);
     assert_eq!(
         format!("{:?}", result.secret_fields),
         "RedactedDict(REDACTED)"
@@ -628,7 +611,7 @@ async fn forwarded_by_general_setting() {
 }
 
 async fn x_api_key_auth_is_not_forwarded() {
-    let (sent, result) = auth_case(
+    let (sent, result) = extra::auth_case(
         "general_settings:\n  forward_llm_provider_auth_headers: true\n",
         &[("x-api-key", "proxy-key")],
     )
@@ -652,7 +635,7 @@ async fn x_api_key_auth_is_not_forwarded() {
 }
 
 async fn forwarded_by_module_setting() {
-    let (sent, result) = auth_case(
+    let (sent, result) = extra::auth_case(
         "general_settings:\n  forward_llm_provider_auth_headers: false\nlitellm_settings:\n  forward_llm_provider_auth_headers: true\n",
         &AUTH_HEADERS,
     )
@@ -662,7 +645,7 @@ async fn forwarded_by_module_setting() {
 }
 
 async fn not_forwarded_by_default() {
-    let (sent, result) = auth_case("", &AUTH_HEADERS).await;
+    let (sent, result) = extra::auth_case("", &AUTH_HEADERS).await;
     let sent = sent.expect("the provider is called");
     assert!(
         sent.head
@@ -695,14 +678,7 @@ async fn snapshot_and_metadata_order() {
         "{}",
     );
     let snapshot = object_field(&result.data, "proxy_server_request");
-    assert_eq!(
-        text_list(snapshot, "credential_fields"),
-        vec![
-            String::from("api_key"),
-            String::from("headers"),
-            String::from("provider_specific_header")
-        ]
-    );
+    extra::assert_credential_fields(snapshot);
     let body_snapshot = object_field(snapshot, "body");
     let excluded = [
         "secret_fields",
@@ -867,58 +843,6 @@ async fn principal_budget_projection() {
     );
 }
 
-#[test]
-fn model_group_headers() {
-    let configured = fixture(
-        "http://127.0.0.1:9/v1",
-        "litellm_settings:\n  model_group_settings:\n    forward_client_headers_to_llm_api: [g]\n",
-    );
-    let result = run_core(
-        &configured,
-        json(CHAT),
-        facts_with(&[("x-model-group", "group-value")], None, None),
-        "{}",
-    );
-    assert_eq!(
-        text(object_field(&result.data, "headers"), "x-model-group"),
-        Some("group-value")
-    );
-}
-
-#[test]
-fn litellm_metadata_route_keeps_request_tags() {
-    let configured = fixture("http://127.0.0.1:9/v1", "");
-    let body = json(
-        r#"{"model":"g","messages":[],"metadata":{"tags":["requester"]},"litellm_metadata":{"tags":["selected"]}}"#,
-    );
-    let mut request = facts_with(&[("x-litellm-tags", "header")], None, None);
-    request.route = "/v1/threads".to_owned();
-    let result = run_core(&configured, body, request, "{}");
-    assert_eq!(
-        text_list(slot_of(&result), "caller_tags"),
-        vec![String::from("header"), String::from("requester")]
-    );
-}
-
-#[test]
-fn system_clock_returns_epoch_seconds() {
-    use betterlite_core::api::request_intake::settings::{IntakeClock, SystemClock};
-
-    let seconds = SystemClock.now_seconds();
-    assert!(seconds > 1_600_000_000.0_f64);
-    assert!(seconds < 2_500_000_000.0_f64);
-}
-
-fn logging_body() -> Json {
-    json(
-        r#"{"model":"g","messages":[],"turn_off_message_logging":"off","metadata":{"turn_off_message_logging":"false"}}"#,
-    )
-}
-
-fn slot_key(result: &RequestIntakeResult) -> Option<&Json> {
-    slot_of(result).get("turn_off_message_logging")
-}
-
 #[tokio::test]
 async fn turn_off_logging_and_agentic_drop() {
     let configured = fixture(
@@ -927,19 +851,19 @@ async fn turn_off_logging_and_agentic_drop() {
     );
     let result = run_core(
         &configured,
-        logging_body(),
+        extra::logging_body(),
         facts_with(&[], None, None),
         "{}",
     );
     assert!(!result.data.contains_key("turn_off_message_logging"));
     assert_eq!(
-        slot_key(&result),
+        extra::slot_key(&result),
         None,
         "the metadata value is stripped too"
     );
     let opted_out = run_core(
         &configured,
-        logging_body(),
+        extra::logging_body(),
         facts_with(&[], None, None),
         r#"{"metadata":{"allow_client_message_redaction_opt_out":true}}"#,
     );
@@ -952,7 +876,12 @@ async fn turn_off_logging_and_agentic_drop() {
         Some("false")
     );
     let plain = fixture("http://127.0.0.1:9/v1", "");
-    let kept = run_core(&plain, logging_body(), facts_with(&[], None, None), "{}");
+    let kept = run_core(
+        &plain,
+        extra::logging_body(),
+        facts_with(&[], None, None),
+        "{}",
+    );
     assert_eq!(text(&kept.data, "turn_off_message_logging"), Some("off"));
     agentic_drop_cases();
 }
