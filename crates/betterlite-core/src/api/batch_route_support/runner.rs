@@ -8,7 +8,7 @@ use crate::api::executed_batch_input::transition::runner_lost;
 use super::input::StoredBatchCall;
 use super::result::BatchFromDatabaseAnswer;
 
-pub const DATABASE_REQUIRED_MESSAGE: &str = "LiteLLM-executed batches need a database: set DATABASE_URL so LiteLLM can keep the batch and its files";
+pub const DATABASE_REQUIRED_MESSAGE: &str = "betterlite-executed batches need a database: set DATABASE_URL so betterlite can keep the batch and its files";
 
 // _batch_from_database: only a live executed batch whose row went stale reaches the runner, which this build never has
 pub fn batch_from_database(

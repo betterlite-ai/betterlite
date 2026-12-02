@@ -1,9 +1,10 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::{Future, ready};
+use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
@@ -23,6 +24,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::Builder;
 
+use crate::api::api_boundaries::{ApiLimitError, ApiLimits};
 use crate::api::batch_managed_records::error::ManagedFileLookupError;
 use crate::api::executed_batch_input::provider::FilesApiProbe;
 use crate::api::executed_batch_input::row::proxy_exception_status;
@@ -32,16 +34,24 @@ use crate::api::request_model_overrides::diagnostics::DiagnosticLevel;
 
 use super::error::BatchRouteSupportError;
 use super::input::{
-    BatchRouteSupportInput, CreateProviderBatchCall, FallbackCall, StoredBatchCall, StoredBatchRow,
+    BatchCredentials, BatchRouteSupportInput, CreateProviderBatchCall, FallbackCall,
+    StoredBatchCall, StoredBatchRow,
 };
 use super::lookup::ManagedFileStorageLookup;
 use super::provider::ProviderBatchCreate;
-use super::result::{BatchRouteSupportResult, RouteDiagnostic};
+use super::result::{BatchFromDatabaseAnswer, BatchRouteSupportResult, RouteDiagnostic};
 use super::runner::DATABASE_REQUIRED_MESSAGE;
-use super::service::BatchRouteSupport;
+use super::service::{BatchRouteSupport, PORT_DEADLINE};
+use super::tags::MetadataError;
+
+mod provider_batches;
 
 fn request(source: &str) -> JsonObject {
     serde_json::from_str(source).expect("the request fixture is valid JSON")
+}
+
+fn credentials(source: &str) -> BatchCredentials {
+    serde_json::from_str(source).expect("the credentials fixture is valid")
 }
 
 fn batch(status: BatchStatus) -> BatchObject {
@@ -158,6 +168,7 @@ where
     Fut: Future,
 {
     Builder::new_current_thread()
+        .enable_time()
         .build()
         .expect("the test runtime builds")
         .block_on(future)
@@ -167,6 +178,7 @@ struct FakeProvider {
     requests: Mutex<Vec<serde_json::Map<String, serde_json::Value>>>,
     answer: BatchObject,
     refusal: Option<&'static str>,
+    stranded: bool,
 }
 
 impl FakeProvider {
@@ -175,6 +187,7 @@ impl FakeProvider {
             requests: Mutex::new(Vec::new()),
             answer: batch(BatchStatus::Validating),
             refusal: None,
+            stranded: false,
         }
     }
 
@@ -197,20 +210,42 @@ impl ProviderBatchCreate for FakeProvider {
             .lock()
             .expect("the created requests are not poisoned")
             .push(request);
-        match self.refusal {
-            Some(message) => ready(Err(io::Error::other(message))),
-            None => ready(Ok(self.answer.clone())),
+        let stranded = self.stranded;
+        let refusal = self.refusal;
+        let answer = self.answer.clone();
+        async move {
+            if stranded {
+                return std::future::pending().await;
+            }
+            match refusal {
+                Some(message) => Err(io::Error::other(message)),
+                None => Ok(answer),
+            }
         }
     }
 }
 
 struct FixedProbe {
     lacks: bool,
+    keys: Mutex<Vec<Option<String>>>,
+}
+
+impl FixedProbe {
+    fn seen_keys(&self) -> Vec<Option<String>> {
+        self.keys
+            .lock()
+            .expect("the probe keys are not poisoned")
+            .clone()
+    }
 }
 
 #[async_trait]
 impl FilesApiProbe for FixedProbe {
-    async fn lacks_files_api(&self, _api_base: &str, _api_key: Option<&str>) -> bool {
+    async fn lacks_files_api(&self, _api_base: &str, api_key: Option<&str>) -> bool {
+        self.keys
+            .lock()
+            .expect("the probe keys are not poisoned")
+            .push(api_key.map(str::to_owned));
         self.lacks
     }
 }
@@ -240,6 +275,7 @@ impl RunnerClock for FixedClock {
 struct FakeFiles {
     found: Option<ManagedFileTable>,
     failing: bool,
+    stranded: bool,
     asked: Mutex<Vec<String>>,
 }
 
@@ -248,6 +284,7 @@ impl FakeFiles {
         Self {
             found,
             failing: false,
+            stranded: false,
             asked: Mutex::new(Vec::new()),
         }
     }
@@ -256,6 +293,16 @@ impl FakeFiles {
         Self {
             found: None,
             failing: true,
+            stranded: false,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn stranded() -> Self {
+        Self {
+            found: None,
+            failing: false,
+            stranded: true,
             asked: Mutex::new(Vec::new()),
         }
     }
@@ -278,10 +325,17 @@ impl ManagedFileStorageLookup for FakeFiles {
             .lock()
             .expect("the asked ids are not poisoned")
             .push(unified_file_id.to_owned());
+        if self.stranded {
+            return std::future::pending().await;
+        }
         if self.failing {
             return Err(ManagedFileLookupError::Lookup(TableError::MissingRow));
         }
-        Ok(self.found.clone())
+        let matching = self
+            .found
+            .as_ref()
+            .filter(|row| row.unified_file_id == unified_file_id);
+        Ok(matching.cloned())
     }
 }
 
@@ -294,6 +348,8 @@ struct Deps {
     catalog: Arc<ModelCatalog>,
     known: BTreeSet<String>,
     custom: BTreeSet<String>,
+    limits: ApiLimits,
+    deadline: Duration,
 }
 
 impl Deps {
@@ -316,11 +372,16 @@ impl Deps {
             settings,
             provider: FakeProvider::new(),
             files,
-            probe: FixedProbe { lacks: false },
+            probe: FixedProbe {
+                lacks: false,
+                keys: Mutex::new(Vec::new()),
+            },
             environment: BTreeMap::new(),
             catalog,
             known: BTreeSet::new(),
             custom: BTreeSet::new(),
+            limits: ApiLimits::default(),
+            deadline: PORT_DEADLINE,
         }
     }
 
@@ -351,6 +412,8 @@ impl Deps {
             probe: &self.probe,
             resolution: &context,
             clock: &clock,
+            limits: self.limits,
+            deadline: self.deadline,
         };
         block_on(service.run(input))
     }
@@ -539,9 +602,9 @@ fn hook_input(case: HookCase) -> BatchRouteSupportInput {
 #[case::finalizing_batch_is_lost(HookCase::Finalizing, true)]
 #[case::cancelling_batch_is_lost(HookCase::Cancelling, true)]
 fn batch_managed_hook_unavailable(#[case] case: HookCase, #[case] refused: bool) {
-    let result = Deps::new(Settings::default(), None).run(&hook_input(case));
+    let input = hook_input(case);
     if refused {
-        match result {
+        match Deps::new(Settings::default(), None).run(&input) {
             Err(BatchRouteSupportError::Proxy(exception)) => {
                 assert_eq!(proxy_exception_status(&exception), 400);
                 assert_eq!(exception.error_type, "invalid_request_error");
@@ -553,11 +616,15 @@ fn batch_managed_hook_unavailable(#[case] case: HookCase, #[case] refused: bool)
         }
         return;
     }
-    match result {
-        Ok(BatchRouteSupportResult::BatchFromDatabase(answer)) => {
-            assert_eq!(answer.row.is_some(), !matches!(case, HookCase::NoRow));
-            assert_eq!(answer.batch.is_some(), !matches!(case, HookCase::NoBatch));
-        }
+    let BatchRouteSupportInput::BatchFromDatabase { call } = &input else {
+        panic!("{case:?} is not a stored batch case");
+    };
+    let expected = BatchFromDatabaseAnswer {
+        row: call.row.clone(),
+        batch: call.batch.clone(),
+    };
+    match Deps::new(Settings::default(), None).run(&input) {
+        Ok(BatchRouteSupportResult::BatchFromDatabase(answer)) => assert_eq!(answer, expected),
         mutated => panic!("{case:?}: expected the stored pair kept, got {mutated:?}"),
     }
 }
@@ -642,25 +709,25 @@ fn a_metadata_value_that_is_not_an_object_is_refused() {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ManagedFileSetup {
-    credentials: &'static str,
+    credentials: BatchCredentials,
     lacks_files_api: bool,
     refused: bool,
 }
 
 #[rustfmt::skip]
 #[rstest]
-#[case::executed_provider_without_files_api(ManagedFileSetup { credentials: r#"{"model": "llama", "custom_llm_provider": "hosted_vllm", "api_base": "https://vllm.example"}"#, lacks_files_api: true, refused: true })]
-#[case::executed_provider_with_files_api(ManagedFileSetup { credentials: r#"{"model": "llama", "custom_llm_provider": "hosted_vllm", "api_base": "https://vllm.example"}"#, lacks_files_api: false, refused: false })]
-#[case::provider_that_is_not_executed(ManagedFileSetup { credentials: r#"{"model": "gpt-4o", "custom_llm_provider": "openai", "api_base": "https://api.openai.com/v1"}"#, lacks_files_api: true, refused: false })]
-#[case::executed_provider_without_an_upstream(ManagedFileSetup { credentials: r#"{"model": "llama", "custom_llm_provider": "hosted_vllm"}"#, lacks_files_api: true, refused: false })]
+#[case::executed_provider_without_files_api(ManagedFileSetup { credentials: credentials(r#"{"model": "llama", "custom_llm_provider": "hosted_vllm", "api_base": "https://vllm.example"}"#), lacks_files_api: true, refused: true })]
+#[case::executed_provider_with_files_api(ManagedFileSetup { credentials: credentials(r#"{"model": "llama", "custom_llm_provider": "hosted_vllm", "api_base": "https://vllm.example"}"#), lacks_files_api: false, refused: false })]
+#[case::provider_that_is_not_executed(ManagedFileSetup { credentials: credentials(r#"{"model": "gpt-4o", "custom_llm_provider": "openai", "api_base": "https://api.openai.com/v1"}"#), lacks_files_api: true, refused: false })]
+#[case::executed_provider_without_an_upstream(ManagedFileSetup { credentials: credentials(r#"{"model": "llama", "custom_llm_provider": "hosted_vllm"}"#), lacks_files_api: true, refused: false })]
 fn input_file_management_depends_on_the_executed_provider(#[case] setup: ManagedFileSetup) {
     let mut deps = Deps::with_bundled_catalog(Settings::default(), None);
     deps.probe.lacks = setup.lacks_files_api;
     let input = BatchRouteSupportInput::InputFileMustBeManaged {
         model: "llama".to_owned(),
-        credentials: request(setup.credentials),
+        credentials: setup.credentials.clone(),
     };
     match (deps.run(&input), setup.refused) {
         (Err(BatchRouteSupportError::Proxy(exception)), true) => {
@@ -670,7 +737,7 @@ fn input_file_management_depends_on_the_executed_provider(#[case] setup: Managed
             assert_eq!(
                 exception.message,
                 format!(
-                    "Batches for llama run inside LiteLLM, so the input file must be a LiteLLM managed file: {UPLOAD_GUIDANCE}"
+                    "Batches for llama run inside betterlite, so the input file must be a betterlite managed file: {UPLOAD_GUIDANCE}"
                 )
             );
         }
@@ -729,6 +796,8 @@ fn a_provider_batch_uses_the_managed_storage_url() {
         }
         mutated => panic!("expected the provider batch, got {mutated:?}"),
     }
+    let files = deps.files.as_ref().expect("the fake files are present");
+    assert_eq!(files.asked_ids(), vec!["litellm_file_lookup".to_owned()]);
     let requests = deps.provider.requests();
     assert_eq!(requests.len(), 1);
     let sent = &requests[0];
@@ -782,9 +851,124 @@ fn a_provider_batch_failure_is_carried() {
         call: create_call(),
     };
     match deps.run(&input) {
-        Err(BatchRouteSupportError::Provider { source }) => {
+        Err(BatchRouteSupportError::Provider {
+            diagnostics,
+            source,
+        }) => {
             assert_eq!(source.to_string(), "the router refused the batch create");
+            assert!(diagnostics.is_empty());
         }
         mutated => panic!("expected the provider failure, got {mutated:?}"),
+    }
+}
+
+#[test]
+fn the_credentials_debug_hides_the_api_key() {
+    let input: BatchRouteSupportInput = serde_json::from_str(
+        r#"{"op": "input_file_must_be_managed", "model": "llama", "credentials": {"model": "llama", "api_base": "https://vllm.example", "api_key": "sk-secret"}}"#,
+    )
+    .expect("the input fixture is valid");
+    let debug = format!("{input:?}");
+    assert!(!debug.contains("sk-secret"), "{debug}");
+    assert!(debug.contains("REDACTED"), "{debug}");
+}
+
+#[test]
+fn the_api_key_reaches_the_files_probe() {
+    let deps = Deps::with_bundled_catalog(Settings::default(), None);
+    let input = BatchRouteSupportInput::InputFileMustBeManaged {
+        model: "llama".to_owned(),
+        credentials: credentials(
+            r#"{"model": "llama", "custom_llm_provider": "hosted_vllm", "api_base": "https://vllm.example", "api_key": "sk-secret"}"#,
+        ),
+    };
+    let result = deps.run(&input);
+    assert!(
+        matches!(
+            &result,
+            Ok(BatchRouteSupportResult::InputFileNeedNotBeManaged)
+        ),
+        "{result:?}"
+    );
+    assert_eq!(deps.probe.seen_keys(), vec![Some("sk-secret".to_owned())]);
+}
+
+#[test]
+fn a_request_over_the_byte_limit_is_refused() {
+    let mut deps = Deps::new(Settings::default(), None);
+    deps.limits = ApiLimits {
+        max_json_bytes: 8,
+        max_event_bytes: 8,
+        max_items: 8,
+    };
+    let input = BatchRouteSupportInput::RequestTags {
+        data: request(r#"{"litellm_metadata": {"tags": ["a"]}}"#),
+    };
+    match deps.run(&input) {
+        Err(BatchRouteSupportError::Limits(ApiLimitError::JsonTooLarge { observed, limit })) => {
+            assert_eq!(limit, 8);
+            assert!(observed > limit, "{observed} is over {limit}");
+        }
+        mutated => panic!("expected the byte refusal, got {mutated:?}"),
+    }
+}
+
+#[test]
+fn metadata_over_the_byte_limit_is_not_cloned() {
+    let mut deps = Deps::new(Settings::default(), None);
+    deps.limits = ApiLimits {
+        max_json_bytes: 8,
+        max_event_bytes: 8,
+        max_items: 8,
+    };
+    let input = BatchRouteSupportInput::LitellmMetadataOf {
+        data: request(r#"{"messages": []}"#),
+    };
+    match deps.run(&input) {
+        Err(BatchRouteSupportError::Limits(ApiLimitError::JsonTooLarge { limit, .. })) => {
+            assert_eq!(limit, 8)
+        }
+        mutated => panic!("expected the byte refusal, got {mutated:?}"),
+    }
+}
+
+#[test]
+fn tags_over_the_item_limit_are_refused() {
+    let mut deps = Deps::new(Settings::default(), None);
+    deps.limits = ApiLimits {
+        max_json_bytes: 1024,
+        max_event_bytes: 1024,
+        max_items: 2,
+    };
+    let input = BatchRouteSupportInput::RequestTags {
+        data: request(r#"{"litellm_metadata": {"tags": ["a", "b", "c"]}}"#),
+    };
+    match deps.run(&input) {
+        Err(BatchRouteSupportError::Metadata(MetadataError::Limits(
+            ApiLimitError::TooManyItems { observed, limit },
+        ))) => {
+            assert_eq!(observed, 3);
+            assert_eq!(limit, 2);
+        }
+        mutated => panic!("expected the item refusal, got {mutated:?}"),
+    }
+}
+
+#[test]
+fn tags_at_the_item_limit_are_kept() {
+    let mut deps = Deps::new(Settings::default(), None);
+    deps.limits = ApiLimits {
+        max_json_bytes: 1024,
+        max_event_bytes: 1024,
+        max_items: 2,
+    };
+    let input = BatchRouteSupportInput::RequestTags {
+        data: request(r#"{"litellm_metadata": {"tags": ["a", "b"]}}"#),
+    };
+    match deps.run(&input) {
+        Ok(BatchRouteSupportResult::RequestTags { tags }) => {
+            assert_eq!(tags, Some(vec!["a".to_owned(), "b".to_owned()]));
+        }
+        mutated => panic!("expected the tags, got {mutated:?}"),
     }
 }

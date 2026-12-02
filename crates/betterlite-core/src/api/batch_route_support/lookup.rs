@@ -1,5 +1,8 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use betterlite_db::managed_resource_rows::files::ManagedFileTable;
+use tokio::time::timeout;
 
 use crate::api::batch_managed_records::error::ManagedFileLookupError;
 use crate::api::request_model_overrides::diagnostics::DiagnosticLevel;
@@ -20,15 +23,28 @@ pub trait ManagedFileStorageLookup: Send + Sync {
 pub async fn resolve_managed_storage_url(
     files: Option<&dyn ManagedFileStorageLookup>,
     input_file_id: &str,
+    deadline: Duration,
 ) -> (Option<String>, Vec<RouteDiagnostic>) {
     let Some(files) = files else {
         return (None, Vec::new());
     };
-    let found = match files.find_by_unified_file_id(input_file_id).await {
-        Ok(found) => found,
-        Err(error) => {
+    let found = match timeout(deadline, files.find_by_unified_file_id(input_file_id)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(error)) => {
             let message =
                 format!("create_batch: managed file lookup failed for {input_file_id}: {error}");
+            return (
+                None,
+                vec![RouteDiagnostic {
+                    level: DiagnosticLevel::Warning,
+                    message,
+                }],
+            );
+        }
+        Err(_elapsed) => {
+            let message = format!(
+                "create_batch: managed file lookup failed for {input_file_id}: the lookup did not finish within {deadline:?}"
+            );
             return (
                 None,
                 vec![RouteDiagnostic {

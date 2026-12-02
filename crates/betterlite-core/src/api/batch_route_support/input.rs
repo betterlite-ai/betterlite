@@ -1,8 +1,9 @@
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::batch_records::LiteLLMBatchCreateRequest;
 use betterlite_openai::batches::records::BatchObject;
 use chrono::{DateTime, Utc};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 
 // One batch-route call: the request data, the stored row pair, the managed-file credentials and the provider create data
@@ -21,7 +22,7 @@ pub enum BatchRouteSupportInput {
     },
     InputFileMustBeManaged {
         model: String,
-        credentials: JsonObject,
+        credentials: BatchCredentials,
     },
     OpenaiFallback {
         call: FallbackCall,
@@ -32,6 +33,42 @@ pub enum BatchRouteSupportInput {
     CreateProviderBatch {
         call: CreateProviderBatchCall,
     },
+}
+
+// the deployment credentials a managed-file decision reads; a deployment map's other keys are not read here
+#[derive(Debug, Clone, Deserialize)]
+pub struct BatchCredentials {
+    pub model: Option<String>,
+    pub custom_llm_provider: Option<String>,
+    pub api_base: Option<String>,
+    pub api_key: Option<SecretString>,
+}
+
+impl BatchCredentials {
+    // the mapping the resolution dependency reads; the one place the key leaves SecretString
+    #[must_use]
+    pub fn to_values(&self) -> JsonObject {
+        let mut values = JsonObject::new();
+        if let Some(model) = &self.model {
+            values.insert("model".to_owned(), Json::Text(model.clone()));
+        }
+        if let Some(provider) = &self.custom_llm_provider {
+            values.insert(
+                "custom_llm_provider".to_owned(),
+                Json::Text(provider.clone()),
+            );
+        }
+        if let Some(api_base) = &self.api_base {
+            values.insert("api_base".to_owned(), Json::Text(api_base.clone()));
+        }
+        if let Some(api_key) = &self.api_key {
+            values.insert(
+                "api_key".to_owned(),
+                Json::Text(api_key.expose_secret().to_owned()),
+            );
+        }
+        values
+    }
 }
 
 // _batch_from_database's inputs: the row get_batch_from_database returned, the batch it returned and the route's flags
