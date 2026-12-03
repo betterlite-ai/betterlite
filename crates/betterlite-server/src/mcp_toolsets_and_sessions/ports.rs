@@ -96,22 +96,6 @@ pub(crate) struct InjectedSpan {
     hooks: Arc<dyn ManagementSpanHooks>,
 }
 
-impl InjectedSpan {
-    // The transport trait forces a Result although the hooks cannot fail, so this adapter answers the single Ok
-    async fn hook(
-        &self,
-        kind: SpanHookKind,
-        payload: &ManagementPayload,
-        parent: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
-        match kind {
-            Success => self.hooks.success(payload, parent).await,
-            Failure => self.hooks.failure(payload, parent).await,
-        }
-        Ok(())
-    }
-}
-
 impl From<Arc<dyn ManagementSpanHooks>> for InjectedSpan {
     fn from(hooks: Arc<dyn ManagementSpanHooks>) -> Self {
         Self { hooks }
@@ -127,7 +111,7 @@ impl ManagementSpanTransport for InjectedSpan {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.hook(Success, payload, parent_otel_span).await
+        Ok(self.hooks.success(payload, parent_otel_span).await)
     }
 
     async fn failure_hook(
@@ -135,6 +119,6 @@ impl ManagementSpanTransport for InjectedSpan {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.hook(Failure, payload, parent_otel_span).await
+        Ok(self.hooks.failure(payload, parent_otel_span).await)
     }
 }
