@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::model::ModelDefaults;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use tokio::net::TcpListener;
 
 use super::harness::{
@@ -31,7 +32,7 @@ async fn fake_exchange(
     reply: FakeReply,
 ) -> (Answer, Vec<RecordedCall>, Vec<RecordedProviderCall>) {
     let fake = FakeProcessor::new(reply);
-    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
+    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
     let (state, recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -110,7 +111,7 @@ fn assert_reply_body(answer: &Answer, reply: FakeReply) {
 async fn check_alias(server: &Arc<ServerState>, version: &str, prefix: &str, alias: &Alias) {
     let path = format!("{prefix}/responses/{}{}", alias.id, alias.suffix);
     let fake = FakeProcessor::new(alias.reply);
-    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
+    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
     let (state, recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -242,8 +243,8 @@ async fn items_defaults(
     let (answer, call) = exchange(router, request, listener, 200, ITEMS_BODY).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(call.method, "GET");
-    let (path, params) = query_params(&call.target);
-    assert_eq!(path, "/v1/responses/resp_items/input_items");
+    let (request_path, params) = query_params(&call.target);
+    assert_eq!(request_path, "/v1/responses/resp_items/input_items");
     assert_eq!(params, default_items_params());
     let pre_calls = recorder.calls();
     let data = &pre_calls.last().expect("the pre-call ran").data;
@@ -275,54 +276,62 @@ enum ItemBodyCase {
     Nulls,
 }
 
+struct ItemBodyFixture {
+    body: &'static str,
+    expected_params: BTreeMap<String, String>,
+    case: ItemBodyCase,
+}
+
 async fn assert_items_body_case(
     listener: &TcpListener,
     router: &Router,
     recorder: &Arc<RecordingPreCall>,
     caller: &AuthContext,
-    body: &str,
-    expected_params: BTreeMap<String, String>,
-    case: ItemBodyCase,
+    fixture: ItemBodyFixture,
 ) {
     let request = provider_request(
         Method::GET,
         "/v1/responses/resp_items_body/input_items",
-        body,
+        fixture.body,
         caller,
         "items-call",
     );
     let (answer, call) = exchange(router, request, listener, 200, ITEMS_BODY).await;
     assert_eq!(answer.status, StatusCode::OK);
-    let (path, params) = query_params(&call.target);
-    assert_eq!(path, "/v1/responses/resp_items_body/input_items");
-    assert_eq!(params, expected_params);
+    let (request_path, params) = query_params(&call.target);
+    assert_eq!(request_path, "/v1/responses/resp_items_body/input_items");
+    assert_eq!(params, fixture.expected_params);
     let pre_calls = recorder.calls();
     let data = &pre_calls.last().expect("the pre-call ran").data;
-    match case {
-        ItemBodyCase::Values => {
-            assert_eq!(text_at(data, "after").as_deref(), Some("item_body"));
-            assert_eq!(text_at(data, "before").as_deref(), Some("before_body"));
-            assert_eq!(data.get("limit").and_then(JsonValue::as_i64), Some(2));
-            assert_eq!(
-                data.get("include")
-                    .and_then(JsonValue::as_array)
-                    .map(Vec::len),
-                Some(1)
-            );
-        }
-        ItemBodyCase::Nulls => {
-            assert_eq!(data.get("after"), Some(&JsonValue::Null));
-            assert_eq!(data.get("before"), Some(&JsonValue::Null));
-            assert_eq!(data.get("limit"), Some(&JsonValue::Null));
-            assert_eq!(data.get("order"), Some(&JsonValue::Null));
-            assert_eq!(
-                data.get("include")
-                    .and_then(JsonValue::as_array)
-                    .map(Vec::len),
-                Some(0)
-            );
-        }
+    match fixture.case {
+        ItemBodyCase::Values => assert_item_values(data),
+        ItemBodyCase::Nulls => assert_item_nulls(data),
     }
+}
+
+fn assert_item_values(data: &JsonMap) {
+    assert_eq!(text_at(data, "after").as_deref(), Some("item_body"));
+    assert_eq!(text_at(data, "before").as_deref(), Some("before_body"));
+    assert_eq!(data.get("limit").and_then(JsonValue::as_i64), Some(2));
+    assert_eq!(
+        data.get("include")
+            .and_then(JsonValue::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
+fn assert_item_nulls(data: &JsonMap) {
+    assert_eq!(data.get("after"), Some(&JsonValue::Null));
+    assert_eq!(data.get("before"), Some(&JsonValue::Null));
+    assert_eq!(data.get("limit"), Some(&JsonValue::Null));
+    assert_eq!(data.get("order"), Some(&JsonValue::Null));
+    assert_eq!(
+        data.get("include")
+            .and_then(JsonValue::as_array)
+            .map(Vec::len),
+        Some(0)
+    );
 }
 
 async fn items_polling_id_stays_provider(
@@ -341,14 +350,14 @@ async fn items_polling_id_stays_provider(
     let (answer, call) = exchange(router, request, listener, 200, ITEMS_BODY).await;
     assert_eq!(answer.status, StatusCode::OK);
     assert!(answer.json().get("detail").is_none());
-    let (path, params) = query_params(&call.target);
-    assert_eq!(path, "/v1/responses/litellm_poll_x/input_items");
+    let (request_path, params) = query_params(&call.target);
+    assert_eq!(request_path, "/v1/responses/litellm_poll_x/input_items");
     assert_eq!(params, default_items_params());
     let pre_calls = recorder.calls();
-    let call = pre_calls.last().expect("the pre-call ran");
-    assert_eq!(<&str>::from(call.route_type), "alist_input_items");
+    let recorded_call = pre_calls.last().expect("the pre-call ran");
+    assert_eq!(<&str>::from(recorded_call.route_type), "alist_input_items");
     assert_eq!(
-        text_at(&call.data, "response_id").as_deref(),
+        text_at(&recorded_call.data, "response_id").as_deref(),
         Some("litellm_poll_x")
     );
 }
@@ -362,9 +371,11 @@ pub(super) async fn input_items_query_and_body() {
         &router,
         &recorder,
         &caller,
-        r#"{"model":"mock-model","after":"item_body","before":"before_body","include":["message.input_image.image_url"],"limit":2,"order":"asc"}"#,
-        items_body_params(),
-        ItemBodyCase::Values,
+        ItemBodyFixture {
+            body: r#"{"model":"mock-model","after":"item_body","before":"before_body","include":["message.input_image.image_url"],"limit":2,"order":"asc"}"#,
+            expected_params: items_body_params(),
+            case: ItemBodyCase::Values,
+        },
     )
     .await;
     assert_items_body_case(
@@ -372,9 +383,11 @@ pub(super) async fn input_items_query_and_body() {
         &router,
         &recorder,
         &caller,
-        r#"{"model":"mock-model","after":null,"before":null,"include":[],"limit":null,"order":null}"#,
-        BTreeMap::new(),
-        ItemBodyCase::Nulls,
+        ItemBodyFixture {
+            body: r#"{"model":"mock-model","after":null,"before":null,"include":[],"limit":null,"order":null}"#,
+            expected_params: BTreeMap::new(),
+            case: ItemBodyCase::Nulls,
+        },
     )
     .await;
     items_polling_id_stays_provider(&listener, &router, &recorder, &caller).await;
@@ -388,14 +401,19 @@ enum SuccessRoute {
     Items,
 }
 
+struct SuccessCase<'a> {
+    managed: &'a str,
+    route: SuccessRoute,
+}
+
 async fn assert_success_case(
     listener: &TcpListener,
     router: &Router,
     server: &Arc<ServerState>,
     caller: &AuthContext,
-    managed: &str,
-    route: SuccessRoute,
+    case: SuccessCase<'_>,
 ) {
+    let SuccessCase { managed, route } = case;
     let (method, suffix, reply, upstream, request_body) = match route {
         SuccessRoute::Get => (Method::GET, "", GET_BODY, "/v1/responses/resp_ok", ""),
         SuccessRoute::Delete => (
@@ -431,6 +449,10 @@ async fn assert_success_case(
     assert_eq!(call.method, method.as_str());
     assert_eq!(query_params(&call.target).0, upstream);
     assert_eq!(call.body, request_body);
+    assert_success_result(&answer, server, route);
+}
+
+fn assert_success_result(answer: &Answer, server: &Arc<ServerState>, route: SuccessRoute) {
     match route {
         SuccessRoute::Get => {
             assert_eq!(
@@ -467,21 +489,33 @@ async fn assert_success_case(
     }
 }
 
+struct ProviderErrorCase<'a> {
+    managed: &'a str,
+    method: Method,
+    status: u16,
+    reply: &'a str,
+    error_type: JsonValue,
+    error_code: JsonValue,
+}
+
 async fn assert_provider_error(
     listener: &TcpListener,
     router: &Router,
     caller: &AuthContext,
-    managed: &str,
-    method: Method,
-    upstream_status: u16,
-    reply: &str,
-    error_type: JsonValue,
-    error_code: JsonValue,
+    case: ProviderErrorCase<'_>,
 ) {
+    let ProviderErrorCase {
+        managed,
+        method,
+        status,
+        reply,
+        error_type,
+        error_code,
+    } = case;
     let path = format!("/v1/responses/{managed}");
     let request = provider_request(method.clone(), &path, MODEL_BODY, caller, "live-call");
-    let (answer, call) = exchange(router, request, listener, upstream_status, reply).await;
-    assert_eq!(answer.status.as_u16(), upstream_status);
+    let (answer, call) = exchange(router, request, listener, status, reply).await;
+    assert_eq!(answer.status.as_u16(), status);
     assert_eq!(error_member(&answer.json(), "type"), error_type);
     assert_eq!(error_member(&answer.json(), "param"), JsonValue::Null);
     assert_eq!(error_member(&answer.json(), "code"), error_code);
@@ -495,73 +529,8 @@ async fn assert_provider_error(
 pub(super) async fn provider_flow_headers_and_errors() {
     let (listener, server, router, recorder) = live_rig().await;
     let caller = master_caller();
-    let principal = &caller.principal;
-    let get_id = managed_response_id(&server, principal, "resp_ok");
-    let delete_id = managed_response_id(&server, principal, "resp_del");
-    let cancel_id = managed_response_id(&server, principal, "resp_cancel");
-    let items_id = managed_response_id(&server, principal, "resp_items");
-    let rate_id = managed_response_id(&server, principal, "resp_rate");
-    let bad_id = managed_response_id(&server, principal, "resp_bad");
-    assert_success_case(
-        &listener,
-        &router,
-        &server,
-        &caller,
-        &get_id,
-        SuccessRoute::Get,
-    )
-    .await;
-    assert_success_case(
-        &listener,
-        &router,
-        &server,
-        &caller,
-        &delete_id,
-        SuccessRoute::Delete,
-    )
-    .await;
-    assert_success_case(
-        &listener,
-        &router,
-        &server,
-        &caller,
-        &cancel_id,
-        SuccessRoute::Cancel,
-    )
-    .await;
-    assert_success_case(
-        &listener,
-        &router,
-        &server,
-        &caller,
-        &items_id,
-        SuccessRoute::Items,
-    )
-    .await;
-    assert_provider_error(
-        &listener,
-        &router,
-        &caller,
-        &rate_id,
-        Method::GET,
-        429,
-        PROVIDER_BUSY,
-        JsonValue::String(String::from("throttling_error")),
-        JsonValue::String(String::from("429")),
-    )
-    .await;
-    assert_provider_error(
-        &listener,
-        &router,
-        &caller,
-        &bad_id,
-        Method::DELETE,
-        400,
-        DELETE_REJECTED,
-        JsonValue::Null,
-        JsonValue::Null,
-    )
-    .await;
+    run_success_routes(&listener, &server, &router, &caller).await;
+    run_provider_error_routes(&listener, &server, &router, &caller).await;
     let route_names: Vec<&str> = recorder
         .calls()
         .iter()
@@ -580,9 +549,74 @@ pub(super) async fn provider_flow_headers_and_errors() {
     );
 }
 
+async fn run_success_routes(
+    listener: &TcpListener,
+    server: &Arc<ServerState>,
+    router: &Router,
+    caller: &AuthContext,
+) {
+    for (response_id, route) in [
+        ("resp_ok", SuccessRoute::Get),
+        ("resp_del", SuccessRoute::Delete),
+        ("resp_cancel", SuccessRoute::Cancel),
+        ("resp_items", SuccessRoute::Items),
+    ] {
+        let managed = managed_response_id(server, &caller.principal, response_id);
+        assert_success_case(
+            listener,
+            router,
+            server,
+            caller,
+            SuccessCase {
+                managed: &managed,
+                route,
+            },
+        )
+        .await;
+    }
+}
+
+async fn run_provider_error_routes(
+    listener: &TcpListener,
+    server: &Arc<ServerState>,
+    router: &Router,
+    caller: &AuthContext,
+) {
+    let rate_id = managed_response_id(server, &caller.principal, "resp_rate");
+    let bad_id = managed_response_id(server, &caller.principal, "resp_bad");
+    assert_provider_error(
+        listener,
+        router,
+        caller,
+        ProviderErrorCase {
+            managed: &rate_id,
+            method: Method::GET,
+            status: 429,
+            reply: PROVIDER_BUSY,
+            error_type: JsonValue::String(String::from("throttling_error")),
+            error_code: JsonValue::String(String::from("429")),
+        },
+    )
+    .await;
+    assert_provider_error(
+        listener,
+        router,
+        caller,
+        ProviderErrorCase {
+            managed: &bad_id,
+            method: Method::DELETE,
+            status: 400,
+            reply: DELETE_REJECTED,
+            error_type: JsonValue::Null,
+            error_code: JsonValue::Null,
+        },
+    )
+    .await;
+}
+
 pub(super) async fn provider_options_reach_all_operations() {
     let (listener, server, router, _recorder) = live_rig().await;
-    let listener = Arc::new(listener);
+    let shared_listener = Arc::new(listener);
     let caller = master_caller();
     let operations = [
         (Method::GET, "", "resp_get"),
@@ -603,7 +637,7 @@ pub(super) async fn provider_options_reach_all_operations() {
         let (answer, call, elapsed) = timed_provider_exchange(
             &router,
             request,
-            Arc::clone(&listener),
+            Arc::clone(&shared_listener),
             Duration::from_millis(200),
         )
         .await;

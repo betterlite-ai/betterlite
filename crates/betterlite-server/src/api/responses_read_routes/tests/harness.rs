@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt as _;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
@@ -101,7 +102,7 @@ pub(super) fn read_state(
 ) -> (ResponsesReadState, Arc<RecordingPreCall>) {
     let mut state = ResponsesReadState::from_server(server);
     let recorder = RecordingPreCall::new(pre_call_settings(&server.config, defaults));
-    let pre_call: Arc<dyn PreCall<MessagesKey>> = recorder.clone();
+    let pre_call: Arc<dyn PreCall<MessagesKey>> = Arc::clone(&recorder);
     state.pre_call = pre_call;
     state.processor = processor;
     state.polling = polling;
@@ -303,18 +304,15 @@ impl MemoryCache {
     }
 
     pub(super) fn stored(&self, polling_id: &str) -> Option<StoredPollState> {
-        self.entries
-            .lock()
-            .expect("the cache entries")
-            .get(&get_cache_key(polling_id))
-            .and_then(|text| serde_json::from_str(text).ok())
+        let entries = self.entries.lock().expect("the cache entries");
+        let text = entries.get(&get_cache_key(polling_id))?;
+        serde_json::from_str(text).ok()
     }
 
     pub(super) fn last_write(&self) -> Option<StoredPollState> {
         let writes = self.writes.lock().expect("the write log");
-        writes
-            .last()
-            .and_then(|text| serde_json::from_str(text).ok())
+        let text = writes.last()?;
+        serde_json::from_str(text).ok()
     }
 
     pub(super) fn ops(&self) -> Vec<String> {
@@ -386,8 +384,8 @@ pub(super) fn op_kinds(cache: &MemoryCache) -> Vec<String> {
 }
 
 pub(super) fn memory_store(cache: Arc<MemoryCache>) -> Arc<dyn PollingRouteStore> {
-    let cache: Arc<dyn PollingCache> = cache;
-    polling_store(Some(cache))
+    let cache_trait: Arc<dyn PollingCache> = cache;
+    polling_store(Some(cache_trait))
 }
 
 pub(super) fn no_cache_store() -> Arc<dyn PollingRouteStore> {
@@ -408,7 +406,7 @@ pub(super) fn polling_router(
     polling: Arc<dyn PollingRouteStore>,
 ) -> (Router, Arc<FakeProcessor>) {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = fake.clone();
+    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
     let (state, _recorder) = read_state(server, ModelDefaults::default(), processor, polling);
     (router_for(state), fake)
 }
@@ -548,7 +546,7 @@ fn header_end(bytes: &[u8]) -> Option<usize> {
 }
 
 fn content_length(head: &[u8]) -> usize {
-    let text = std::str::from_utf8(head)
+    let text = from_utf8(head)
         .expect("the provider request head is UTF-8")
         .to_ascii_lowercase();
     text.lines()
@@ -575,7 +573,7 @@ async fn read_request(stream: &mut TcpStream) -> Vec<u8> {
 }
 
 fn parse_provider_call(received: &[u8]) -> Option<ProviderCall> {
-    let text = std::str::from_utf8(received).ok()?;
+    let text = from_utf8(received).ok()?;
     let (head, body) = text.split_once("\r\n\r\n")?;
     let mut fields = head.split("\r\n").next()?.split_whitespace();
     let method = fields.next()?.to_owned();
@@ -617,7 +615,7 @@ async fn answer_provider_after(
         return None;
     };
     let received = read_request(&mut stream).await;
-    tokio::time::sleep(delay).await;
+    sleep(delay).await;
     let head = format!(
         "HTTP/1.1 {status} X\r\ncontent-length: {}\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n",
         reply.len()
@@ -632,15 +630,16 @@ pub(super) async fn timed_provider_exchange(
     listener: Arc<TcpListener>,
     delay: Duration,
 ) -> (Answer, ProviderCall, Duration) {
-    let provider =
-        tokio::spawn(async move { answer_provider_after(&listener, 200, GET_BODY, delay).await });
-    let started = Instant::now();
-    let answer = send(router, request).await;
-    let elapsed = started.elapsed();
-    let call = provider
-        .await
-        .expect("the provider task joins")
-        .expect("the provider received the request");
+    let (answer_and_time, call) = tokio::join!(
+        async {
+            let started = Instant::now();
+            let answer = send(router, request).await;
+            (answer, started.elapsed())
+        },
+        answer_provider_after(&listener, 200, GET_BODY, delay)
+    );
+    let (answer, elapsed) = answer_and_time;
+    let call = call.expect("the provider received the request");
     (answer, call, elapsed)
 }
 

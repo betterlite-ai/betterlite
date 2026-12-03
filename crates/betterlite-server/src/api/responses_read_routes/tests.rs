@@ -53,7 +53,7 @@ async fn provider_options_reach_all_operations() {
 
 #[tokio::test]
 async fn compatibility_deviations() {
-    deviation_cases::compatibility_deviations().await;
+    Box::pin(deviation_cases::compatibility_deviations()).await;
 }
 
 #[tokio::test]
