@@ -32,7 +32,7 @@ pub struct VirtualToolDefinition {
     pub input_schema: BTreeMap<String, JsonValue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolsBody<T> {
     pub tools: Vec<T>,
     pub error: Option<String>,

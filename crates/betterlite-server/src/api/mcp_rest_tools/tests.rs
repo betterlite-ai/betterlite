@@ -34,7 +34,8 @@ use crate::mcp::catalog_guard::types::MCPTool;
 use super::error::{ToolFetchError, ToolFilterError};
 use super::flow::ToolListRequest;
 use super::ports::{
-    FaultTag, ListFault, OutcomeWire, ServerOutcome, ServerToolsRequest, ToolListPorts,
+    FaultTag, ListFault, OutcomeWire, ServerOutcome, ServerToolsRequest, ToolListDeps,
+    ToolListPorts,
 };
 use super::reply::ToolListReply;
 use super::types::VirtualToolDefinition;
@@ -121,14 +122,13 @@ impl ToolListPorts for FakeDeps {
         _auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<MCPTool>, ToolFilterError>> + Send {
         self.filter_calls.fetch_add(1, Ordering::SeqCst);
-        let result = match &self.permission_failure {
-            Some(message) => Err(ToolFilterError::Permission(message.clone())),
-            None => Ok(tools
-                .into_iter()
-                .filter(|tool| tool.name != "denied")
-                .collect()),
-        };
-        ready(result)
+        if let Some(message) = &self.permission_failure {
+            return ready(Err(ToolFilterError::Permission(message.clone())));
+        }
+        ready(Ok(tools
+            .into_iter()
+            .filter(|tool| tool.name != "denied")
+            .collect()))
     }
 
     fn classify_list_failure(&self, error: &ToolFetchError) -> ListFault {
@@ -184,10 +184,10 @@ impl ToolListPorts for FakeDeps {
         _headers: &RawHeaders,
         _auth: &UserAPIKeyAuth,
     ) -> Result<(), RestAccessError> {
-        match &self.reject {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
+        if let Some(error) = &self.reject {
+            return Err(error.clone());
         }
+        Ok(())
     }
 
     fn virtual_tool_definitions(&self) -> Vec<VirtualToolDefinition> {
@@ -200,11 +200,10 @@ impl ActingPorts for FakeDeps {
         &self,
         auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<UserAPIKeyAuth, RestAccessError>> + Send {
-        let outcome = match &self.acting_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(auth.clone()),
-        };
-        ready(outcome)
+        if let Some(error) = &self.acting_error {
+            return ready(Err(error.clone()));
+        }
+        ready(Ok(auth.clone()))
     }
 
     fn toolset_by_name(
@@ -297,14 +296,14 @@ impl GuardrailHook for Blocks {
         context: GuardrailCallContext<'_>,
     ) -> impl Future<Output = Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure>> + Send
     {
-        let by_name = match &self.name {
-            Some(name) => context.tool_name == name.as_str(),
-            None => false,
-        };
-        let by_description = match &self.description {
-            Some(text) => context.description == text.as_str(),
-            None => false,
-        };
+        let by_name = self
+            .name
+            .as_deref()
+            .is_some_and(|name| context.tool_name == name);
+        let by_description = self
+            .description
+            .as_deref()
+            .is_some_and(|text| context.description == text);
         let outcome = if by_name || by_description {
             Err(blocked())
         } else {
@@ -497,8 +496,6 @@ struct ToolView {
     name: String,
     title: Option<String>,
     description: Option<String>,
-    #[serde(rename = "inputSchema")]
-    input_schema: BTreeMap<String, JsonValue>,
     execution: Option<JsonData>,
     #[serde(rename = "outputSchema")]
     output_schema: Option<JsonData>,
@@ -573,6 +570,18 @@ where
     T: DeserializeOwned,
 {
     serde_json::from_str(&reply.body).expect("response body")
+}
+
+async fn respond<P, H>(
+    state: &ToolListState<P, H>,
+    auth: &UserAPIKeyAuth,
+    request: ToolListRequest<'_>,
+) -> ToolListReply
+where
+    P: ToolListDeps,
+    H: GuardrailHook + Send + Sync,
+{
+    Box::pin(super::flow::respond(state, auth, request)).await
 }
 
 fn pinned_view(pinned: &PinnedMCPTool) -> PinnedView {

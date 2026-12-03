@@ -11,7 +11,8 @@ use crate::error_body::ModelError;
 
 use super::types::{ToolResponseObject, ToolsBody};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
 pub struct ToolListReply {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
@@ -19,7 +20,6 @@ pub struct ToolListReply {
 }
 
 impl ToolListReply {
-    #[must_use]
     pub fn json<T>(status: u16, body: &T) -> Self
     where
         T: Serialize + ?Sized,
@@ -38,7 +38,6 @@ impl ToolListReply {
         }
     }
 
-    #[must_use]
     pub fn success<T>(tools: Vec<T>) -> Self
     where
         T: Serialize,
@@ -51,7 +50,6 @@ impl ToolListReply {
         Self::json(200, &body)
     }
 
-    #[must_use]
     pub fn exception(exception: HttpException) -> Self {
         let mut reply = Self::json(
             exception.status_code,
@@ -64,7 +62,6 @@ impl ToolListReply {
     }
 
     // The 200 error-dict shape the multi-server aggregate keeps for internal failures.
-    #[must_use]
     pub fn unexpected(message: String) -> Self {
         Self::json(
             200,
@@ -76,7 +73,6 @@ impl ToolListReply {
         )
     }
 
-    #[must_use]
     pub fn model_error(error: ModelError) -> Self {
         match error {
             ModelError::InvalidFlags(names) => {
@@ -128,7 +124,7 @@ impl ToolListReply {
 }
 
 #[derive(Serialize)]
-pub struct DetailBody<'body, T: Serialize + ?Sized> {
+pub struct DetailBody<'body, T: ?Sized> {
     pub detail: &'body T,
 }
 

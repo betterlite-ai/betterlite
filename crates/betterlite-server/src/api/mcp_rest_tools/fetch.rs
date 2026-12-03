@@ -3,7 +3,6 @@ use betterlite_db::oauth_token_resolution::ports::PrefetchedCredentials;
 use betterlite_mcp::rest_access::headers::server_auth_header;
 use betterlite_mcp::rest_access::user_tokens::user_oauth_extra_headers;
 use betterlite_mcp::server_record::MCPServer;
-use secrecy::ExposeSecret as _;
 
 use crate::mcp::catalog_guard::types::MCPTool;
 
@@ -35,7 +34,7 @@ where
         .mcp
         .mcp_auth_header
         .as_ref()
-        .map(|secret| secret.expose_secret());
+        .map(secrecy::ExposeSecret::expose_secret);
     let server_auth = server_auth_header(
         server,
         Some(&context.facts.mcp.server_auth_headers),

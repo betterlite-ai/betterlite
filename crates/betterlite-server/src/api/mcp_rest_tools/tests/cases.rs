@@ -10,8 +10,8 @@ use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
 use rstest::rstest;
 use tower::ServiceExt as _;
 
+use super::respond;
 use crate::api::mcp_rest_tools::catalog::fetch_pinnable_tool_catalog;
-use crate::api::mcp_rest_tools::flow::respond;
 use crate::api::mcp_rest_tools::ports::{FaultTag, ListFault};
 use crate::api::mcp_rest_tools::{TOOLS_LIST_PATH, mount};
 use crate::auth::auth_key_lookup::tests::master_caller;

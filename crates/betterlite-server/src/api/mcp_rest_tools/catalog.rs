@@ -18,7 +18,6 @@ use super::flow::ToolListRequest;
 use super::ports::ToolListDeps;
 
 // fetch_pinnable_tool_catalog: the live catalog is fetched with pins and overrides cleared, then scanned
-#[must_use]
 pub async fn fetch_pinnable_tool_catalog<P, H>(
     state: &ToolListState<P, H>,
     server: &MCPServer,

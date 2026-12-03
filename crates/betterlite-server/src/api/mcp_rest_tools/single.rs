@@ -66,7 +66,7 @@ fn resolve_target(
             .as_ref()
             .filter(|server| allowed.iter().any(|id| id == &server.fields.server_id));
         match allowed_by_name {
-            Some(server) => canonical = server.fields.server_id.clone(),
+            Some(server) => canonical.clone_from(&server.fields.server_id),
             None => {
                 return Err(refusal(
                     registry,

@@ -65,7 +65,6 @@ impl Default for ScanSettings {
     }
 }
 
-#[must_use]
 pub fn mount<P, H>(state: ToolListState<P, H>) -> Router
 where
     P: ToolListDeps + 'static,
@@ -97,7 +96,7 @@ where
         .iter()
         .map(|(name, value)| (name.as_str().as_bytes(), value.as_bytes()))
         .collect();
-    let Some(key) = context.and_then(|Extension(context)| context.principal.source_key.0) else {
+    let Some(key) = context.and_then(|Extension(identity)| identity.principal.source_key.0) else {
         return unauthenticated();
     };
     let list_request = ToolListRequest {

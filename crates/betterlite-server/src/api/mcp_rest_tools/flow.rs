@@ -29,7 +29,6 @@ pub struct ToolListRequest<'request> {
     pub original_path: Option<&'request str>,
 }
 
-#[must_use]
 pub async fn respond<P, H>(
     state: &ToolListState<P, H>,
     auth: &UserAPIKeyAuth,
@@ -135,7 +134,7 @@ where
                 .await
                 .map_err(|error| (error, server_present))
         }
-        None => list_aggregate(state, &allowed, context)
+        None => list_aggregate(state, allowed, context)
             .await
             .map_err(|error| (error, false)),
     }
@@ -170,8 +169,8 @@ fn failure_reply(
 ) -> ToolListReply {
     match error {
         ToolListError::Fetch(ToolFetchError::UpstreamAuth(upstream)) => {
-            let base_url = facts.and_then(|facts| facts.base_url.as_deref());
-            let request_path = facts.map(|facts| facts.request_path.as_str());
+            let base_url = facts.and_then(|record| record.base_url.as_deref());
+            let request_path = facts.map(|record| record.request_path.as_str());
             ToolListReply::exception(upstream.to_http_exception(base_url, request_path))
         }
         ToolListError::Access(RestAccessError::Http { status, detail }) => {
@@ -213,9 +212,8 @@ impl QueryParams {
     }
 
     fn merged(&self) -> Option<&str> {
-        match self.server_id.as_deref() {
-            Some(value) => Some(value),
-            None => self.mcp_server_name.as_deref(),
-        }
+        self.server_id
+            .as_deref()
+            .or_else(|| self.mcp_server_name.as_deref())
     }
 }
