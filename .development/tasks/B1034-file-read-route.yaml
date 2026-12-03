@@ -24,7 +24,7 @@ description: >-
   245 cases and 35 wiring lines, totaling 750. Decoding remains B1100/B1019/provider owned.
   B1100 registers routes/file_read.rs as a stub, so fill crates/betterlite-server/src/routes/file_read.rs and leave state.rs as it is.
 
-  B1033 (merged in 260e574ee3a) mounts GET /files/{*rest}, /v1/files/{*rest} and /{provider}/v1/files/{*rest} in api/file_content_route/state.rs, and axum panics when two merged routers both register GET on one path, so betterlite stopped at startup in CI run 47055357835. Axum allows a catch-all only at the end of a path, so the content path and the file-id path cannot be two patterns. B1034 owns the three GET catch-alls: one handler per alias checks betterlite-core content_file_id(rest) and hands the request to B1033's content handler when it matches, else to B1034's retrieve, the order FastAPI gives because get_file_content is registered before get_file in files_endpoints.py. Use axum's Handler::call so each handler extracts from the request with its own state. FileContentState::router() goes, routes/file_content.rs builds the content state that routes/file_read.rs passes in, and routes.rs drops its file_content merge. B1033's tests keep passing on the new mount.
+  B1033 (merged in 260e574ee3a) mounts GET /files/{*rest}, /v1/files/{*rest} and /{provider}/v1/files/{*rest} in api/file_content_route/state.rs, and axum panics when two merged routers both register GET on one path, so betterlite stopped at startup in CI run 47055357835. Axum allows a catch-all only at the end of a path, so the content path and the file-id path cannot be two patterns. B1034 owns the three GET catch-alls: one handler per alias checks betterlite-core content_file_id(rest) and hands the request to B1033's content handler when it matches, else to B1034's retrieve, the order FastAPI gives because get_file_content is registered before get_file in files_endpoints.py. Use axum's Handler::call so each handler extracts from the request with its own state. FileContentState::router() goes, routes/file_content.rs builds the content state that routes/file_read.rs passes in, and routes.rs drops its file_content merge. B1033's tests keep passing on the new mount. The auth route table in crates/betterlite-server/src/auth/route_match.rs admits only the three content patterns of the file-id catch-alls, so a metadata path such as /files/nested/slash-id stops there with 404 while LiteLLM answers 200 (CI run 47095474661); replace those three entries of RESOURCE_ROUTE_PATTERNS with /files/{file_id:path}, /v1/files/{file_id:path} and /{provider}/v1/files/{file_id:path}, which cover the content paths too.
 scope:
   paths:
   - crates/betterlite-server/src/routes/file_read.rs
@@ -35,6 +35,8 @@ scope:
   - crates/betterlite-server/src/api/file_content_route/state.rs
   - crates/betterlite-server/src/api/file_content_route/handler.rs
   - crates/betterlite-server/src/api/file_content_route/tests/**
+  - crates/betterlite-server/src/auth/route_match.rs
+  - crates/betterlite-server/src/auth/route_match/tests.rs
   - crates/betterlite-server/src/api/file_read_route.rs
   - crates/betterlite-server/src/api/file_read_route/**
   - crates/betterlite-core/src/api/file_read_route.rs
