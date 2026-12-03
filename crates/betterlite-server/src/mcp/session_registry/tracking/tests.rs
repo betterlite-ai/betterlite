@@ -10,7 +10,23 @@ use super::{RequestGuard, Tracking as _};
 use crate::mcp::auth_user::McpAuthFields;
 use crate::mcp::session_auth::SessionAuth;
 use crate::mcp::session_registry::tests::{live, registration, registry};
-use crate::mcp::session_registry::{ClientInfo, IDLE_TIMEOUT, MAX_SESSIONS_PER_OWNER};
+use crate::mcp::session_registry::{
+    ClientInfo, IDLE_TIMEOUT, MAX_SESSIONS_PER_OWNER, SessionRegistry,
+};
+
+async fn populate(registry: &SessionRegistry, count: usize) -> Vec<String> {
+    let mut ids = Vec::with_capacity(count);
+    for _ in 0..count {
+        ids.push(live(registry, "test-owner").await);
+    }
+    ids
+}
+
+fn finish_requests(registry: &SessionRegistry, requests: Vec<RequestGuard>) {
+    for request in requests {
+        registry.finish(request, false);
+    }
+}
 
 #[tokio::test(start_paused = true)]
 async fn registration_counts_once_and_retains_client_info() {
@@ -180,11 +196,8 @@ async fn cap_evicts_oldest_idle_only_and_refuses_busy() {
     let old_busy = registry.begin_request(&oldest);
     let victim = live(&registry, "test-owner").await;
     advance(Duration::from_secs(1)).await;
-    let mut requests = Vec::new();
-    for _ in 2_u32..100 {
-        let id = live(&registry, "test-owner").await;
-        requests.push(registry.begin_request(&id));
-    }
+    let newer = populate(&registry, 98).await;
+    let requests = newer.iter().map(|id| registry.begin_request(id)).collect();
     assert!(registry.enforce_owner_cap("test-owner"));
     assert!(!registry.transport.has_session(&victim));
     assert!(registry.transport.has_session(&other));
@@ -195,9 +208,7 @@ async fn cap_evicts_oldest_idle_only_and_refuses_busy() {
     assert!(registry.enforce_owner_cap("test-other"));
     registry.finish(old_busy, false);
     registry.finish(new_busy, false);
-    for request in requests {
-        registry.finish(request, false);
-    }
+    finish_requests(&registry, requests);
 }
 
 #[tokio::test(start_paused = true)]
@@ -212,9 +223,7 @@ async fn cap_ignores_dead_and_sorts_missing_stamp_first() {
         .unwrap()
         .last_seen
         .shift_remove(&unstamped);
-    for _ in 2_u32..100 {
-        let _id = live(&registry, "test-owner").await;
-    }
+    let _newer = populate(&registry, 98).await;
     let mut guard = RequestGuard::default();
     registry.register("test-dead", registration("test-owner"), &mut guard);
     registry.finish(guard, false);
@@ -255,9 +264,7 @@ async fn cap_above_limit_evicts_until_room_exists() {
     advance(Duration::from_secs(1)).await;
     let second = live(&registry, "test-owner").await;
     advance(Duration::from_secs(1)).await;
-    for _ in 2_u32..101 {
-        let _id = live(&registry, "test-owner").await;
-    }
+    let _newer = populate(&registry, 99).await;
     assert!(registry.enforce_owner_cap("test-owner"));
     assert_eq!(registry.transport.live_session_ids().len(), 99);
     assert!(!registry.transport.has_session(&oldest));
