@@ -192,16 +192,13 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
 }
 
 fn take_text(fields: &mut Object, name: &'static str) -> Result<Option<String>, GatewayChatError> {
-    let Some(value) = fields
-        .shift_remove(name)
-        .filter(|value| !matches!(value, Json::Null))
-    else {
-        return Ok(None);
-    };
-    let Json::Text(text) = value else {
-        return Err(GatewayChatError::Request(RequestError::FieldType { name }));
-    };
-    Ok(Some(text))
+    match fields.shift_remove(name) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Text(text)) => Ok(Some(text)),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            Err(GatewayChatError::Request(RequestError::FieldType { name }))
+        }
+    }
 }
 
 // LiteLLM's acompletion reads timeout in seconds; the chat call applies it to the deployment it picked

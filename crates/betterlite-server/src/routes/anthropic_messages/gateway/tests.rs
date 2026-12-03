@@ -15,7 +15,7 @@ use betterlite_core::api::messages_native_execute::dispatch::MessagesDispatchOut
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_native_execute::seams::{
-    CacheControlHook as _, CacheControlRequest, InterceptorRequest, MessagesInterceptor,
+    InterceptorRequest, MessagesInterceptor,
 };
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
@@ -38,12 +38,13 @@ use crate::server::shared_state::shared;
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
 
-use super::cache::GatewayCache;
 use super::context::{GatewayEditorFailure, clear_call};
 use super::entry_error::{GatewayEntryError, failure_outcome};
 use super::optional_params::drop_host_params;
 use super::service;
 use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
+
+mod cache_tests;
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 
@@ -940,36 +941,6 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
     assert_eq!(host.anthropic.environment, environment);
     assert!(host.eden.api_key.is_some());
     assert_eq!((host.clock)(), pinned);
-}
-
-#[test]
-fn the_prompt_caching_flag_comes_from_the_environment_the_gateway_reads() {
-    let enabled = BTreeMap::from([(
-        "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING".to_owned(),
-        "true".to_owned(),
-    )]);
-    assert!(cache_control_marks(&enabled).contains("cache_control"));
-    assert!(!cache_control_marks(&BTreeMap::new()).contains("cache_control"));
-}
-
-fn cache_control_marks(environment: &BTreeMap<String, String>) -> String {
-    let config = load("");
-    let messages: Vec<Json> =
-        serde_json::from_str(r#"[{"role":"user","content":"hello"}]"#).unwrap();
-    let cache = GatewayCache::new(&config, environment);
-    let mut kwargs = IndexMap::new();
-    let outcome = cache
-        .maybe_inject_cache_control(CacheControlRequest {
-            messages: &messages,
-            system: None,
-            kwargs: &mut kwargs,
-            model: "anthropic/claude-sonnet-4-5",
-            custom_llm_provider: None,
-            tools: None,
-            api_base: None,
-        })
-        .unwrap();
-    serde_json::to_string(&outcome.messages).unwrap()
 }
 
 struct ExpandingMcp;

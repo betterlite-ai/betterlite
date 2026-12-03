@@ -1,9 +1,6 @@
-use std::str::from_utf8;
-
 use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_core::api::messages_chat_call::ANTHROPIC_ADAPTER;
-use betterlite_core::api::messages_chat_call::error::MessagesChatCallError;
 use betterlite_core::api::messages_chat_call::handler::messages_handler;
 use betterlite_core::api::messages_chat_call::records::{
     ChatCallOutcome, MessagesChatArguments, MessagesChatCall, MessagesChatDeps,
@@ -11,7 +8,6 @@ use betterlite_core::api::messages_chat_call::records::{
 };
 use betterlite_core::api::messages_chat_call::seams::OutputTranslation;
 use betterlite_core::api::messages_chat_output::output::MessageResponse;
-use betterlite_core::api::messages_chat_prepare::prepare::PrepareError;
 use betterlite_core::api::messages_chat_stream::view::AnthropicSseStream;
 use betterlite_core::api::messages_chat_transform::settings::AdapterSettings;
 use betterlite_core::api::messages_chat_transform::stream::StreamOutput;
@@ -23,16 +19,13 @@ use betterlite_core::api::messages_native_execute::entry::{
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_reasoning_route::AutoSummary;
 use betterlite_core::api::summary_execution::completion::{ExecutorCompletion, SummaryCompletion};
-use betterlite_core::operation::chat::ChatFailure;
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_openai::chat::RequestError;
-use betterlite_openai::chat::execution::ChatError;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use secrecy::ExposeSecret as _;
 
-use super::chat::{GatewayChatCompletion, GatewayChatError};
+use self::failure::chat_failure;
+use super::chat::GatewayChatCompletion;
 use super::chunk_source::GatewayChunkSource;
 use super::context::GatewayPolyfill;
 use super::host::{self, GatewayHost};
@@ -41,6 +34,8 @@ use super::policies::{
 };
 use super::{GatewayParts, render};
 use crate::messages_call::MessagesCallError;
+
+mod failure;
 pub(super) async fn chat_entry(
     parts: &GatewayParts,
     host: &GatewayHost,
@@ -237,73 +232,5 @@ struct ChatSseStream {
 impl MessagesExecuteStream for ChatSseStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
         Ok(self.inner.next_frame().await)
-    }
-}
-
-fn chat_failure(
-    context: &FailureContext<'_>,
-    error: MessagesChatCallError<GatewayChatError>,
-) -> MessagesCallError {
-    match error {
-        MessagesChatCallError::Completion(GatewayChatError::NotFound { model }) => {
-            MessagesCallError::NotFound(ProxyModelNotFoundError::new(
-                route_endpoint("anthropic_messages").unwrap_or("anthropic_messages"),
-                &model,
-                true,
-            ))
-        }
-        MessagesChatCallError::Completion(GatewayChatError::Failure(ChatFailure::Route(route))) => {
-            route_failure(context, &route)
-        }
-        MessagesChatCallError::Completion(GatewayChatError::Failure(
-            ChatFailure::InvalidControl { source },
-        )) => render::called(
-            400_u16,
-            "invalid_request_error".to_owned(),
-            Some(source.param().to_owned()),
-            source.to_string(),
-        ),
-        MessagesChatCallError::Preparation(PrepareError::Context(inner)) => render::context(&inner),
-        MessagesChatCallError::Completion(GatewayChatError::Request(source)) => {
-            request_failure(&source)
-        }
-        other @ (MessagesChatCallError::Arguments(_)
-        | MessagesChatCallError::Preparation(_)
-        | MessagesChatCallError::Completion(_)
-        | MessagesChatCallError::Output(_)
-        | MessagesChatCallError::StreamTranslation
-        | MessagesChatCallError::ResponseTranslation) => render::plain(other.to_string()),
-    }
-}
-
-fn route_failure(context: &FailureContext<'_>, error: &ChatError) -> MessagesCallError {
-    if let ChatError::Provider { response } = error {
-        let text = from_utf8(&response.body).unwrap_or("");
-        return render::failure(context.status(response.status, text));
-    }
-    let facts = error.failure(context.redactor);
-    render::called(
-        facts.status,
-        facts.error_type,
-        facts.param,
-        error.to_string(),
-    )
-}
-
-fn request_failure(source: &RequestError) -> MessagesCallError {
-    match source {
-        RequestError::Unsupported { name } => render::called(
-            400_u16,
-            "invalid_request_error".to_owned(),
-            Some(name.clone()),
-            source.to_string(),
-        ),
-        RequestError::FieldType { name } => render::called(
-            400_u16,
-            "invalid_request_error".to_owned(),
-            Some((*name).to_owned()),
-            source.to_string(),
-        ),
-        RequestError::Body { .. } => render::plain(source.to_string()),
     }
 }
