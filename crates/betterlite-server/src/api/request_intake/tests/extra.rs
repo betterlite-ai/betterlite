@@ -614,11 +614,12 @@ fn model_group_headers() {
 fn litellm_metadata_route_keeps_request_tags() {
     let configured = request_fixture("http://127.0.0.1:9/v1", "");
     let body = json(
-        r#"{"model":"g","messages":[],"metadata":{"tags":["requester"]},"litellm_metadata":{"tags":["selected"]}}"#,
+        r#"{"model":"g","messages":[],"metadata":{"tags":["requester"],"trace_name":"request-trace"},"litellm_metadata":{"tags":["selected"]}}"#,
     );
     let mut request = facts_with(&[("x-litellm-tags", "header")], None, None);
     request.route = "/v1/threads".to_owned();
     let result = run_core(&configured, body, request, "{}");
+    assert_eq!(text(slot_of(&result), "trace_name"), Some("request-trace"));
     assert_eq!(
         text_list(slot_of(&result), "caller_tags"),
         vec![String::from("header"), String::from("requester")]

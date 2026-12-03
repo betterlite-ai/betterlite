@@ -20,6 +20,7 @@ mod extra;
 mod forwarding;
 mod harness;
 mod principal;
+mod startup;
 
 const FIXED_TIME: f64 = 1_000.0;
 const RECEIVED_AT: f64 = 1_700_000_000.0;
