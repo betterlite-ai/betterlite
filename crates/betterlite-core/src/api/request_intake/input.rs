@@ -25,8 +25,9 @@ pub struct RequestFacts {
     // a query_params conversion that raises in LiteLLM is an empty query, never a request error
     pub query_unavailable: bool,
     pub headers: IndexMap<String, String>,
-    // the server adapter builds LiteLLM's MCP-aware logging view before the core intake runs
     pub safe_headers: Option<IndexMap<String, String>>,
+    // configured MCP credentials are excluded after the forward-aware core cleanup
+    pub excluded_header_names: Vec<String>,
     pub client_host: Option<String>,
     pub received_at: Option<f64>,
     pub parent_span: Option<SpanContext>,

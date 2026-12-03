@@ -24,8 +24,19 @@ pub(super) fn write_budget_fields(
     slot: MetadataField,
     principal: &IntakePrincipal,
 ) {
+    let logged = UserKeyLogMetadata::from(&principal.facts);
+    write_team_budget_fields(data, slot, principal, &logged);
+    write_key_budget_fields(data, slot, principal, &logged);
+    write_user_budget_fields(data, slot, principal, &logged);
+}
+
+fn write_team_budget_fields(
+    data: &mut RequestData,
+    slot: MetadataField,
+    principal: &IntakePrincipal,
+    logged: &UserKeyLogMetadata,
+) {
     let facts = &principal.facts;
-    let logged = UserKeyLogMetadata::from(facts);
     write_slot(
         data,
         slot,
@@ -53,6 +64,14 @@ pub(super) fn write_budget_fields(
         REQUEST_ROUTE_KEY,
         facts.request_route.clone().map_or(Json::Null, Json::Text),
     );
+}
+
+fn write_key_budget_fields(
+    data: &mut RequestData,
+    slot: MetadataField,
+    principal: &IntakePrincipal,
+    logged: &UserKeyLogMetadata,
+) {
     write_slot(data, slot, KEY_SPEND_KEY, decimal_json(logged.key_spend));
     write_slot(
         data,
@@ -75,6 +94,14 @@ pub(super) fn write_budget_fields(
             .clone()
             .unwrap_or(Json::Null),
     );
+}
+
+fn write_user_budget_fields(
+    data: &mut RequestData,
+    slot: MetadataField,
+    principal: &IntakePrincipal,
+    logged: &UserKeyLogMetadata,
+) {
     write_slot(
         data,
         slot,

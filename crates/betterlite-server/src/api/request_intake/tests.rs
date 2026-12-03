@@ -378,6 +378,7 @@ fn facts() -> RequestFacts {
         query_unavailable: false,
         headers: IndexMap::new(),
         safe_headers: None,
+        excluded_header_names: Vec::new(),
         client_host: None,
         received_at: None,
         parent_span: None,
@@ -560,7 +561,7 @@ async fn invalid_metadata_field(field: &str, body: Json) {
     );
 }
 
-const AUTH_HEADERS: [(&str, &str); 8] = [
+const AUTH_HEADERS: [(&str, &str); 9] = [
     ("x-litellm-api-key", "proxy-key"),
     ("authorization", "Bearer proxy-key"),
     ("x-api-key", "provider-key"),
@@ -569,6 +570,7 @@ const AUTH_HEADERS: [(&str, &str); 8] = [
     ("x-request-id", "req_1"),
     ("cache-control", "s-maxage=60, public"),
     ("x-mcp-authorization", "mcp-secret"),
+    ("host", "proxy.local"),
 ];
 
 async fn forwarded_by_general_setting() {
@@ -605,6 +607,7 @@ async fn forwarded_by_general_setting() {
     let snapshot = object_field(&result.data, "proxy_server_request");
     let safe = object_field(snapshot, "headers");
     assert_eq!(text(safe, "x-api-key"), Some("***REDACTED***"));
+    assert_eq!(text(safe, "host"), Some("proxy.local"));
     assert!(!safe.contains_key("x-litellm-api-key"));
     assert!(!safe.contains_key("x-mcp-authorization"));
     assert_eq!(text(safe, "x-request-id"), Some("req_1"));

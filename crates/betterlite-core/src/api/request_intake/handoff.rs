@@ -51,6 +51,7 @@ pub(super) struct HandoffOutcome {
     pub event: IntakeEvent,
 }
 
+#[derive(Clone, Copy)]
 struct GuardrailServices<'registry> {
     policies: &'registry PolicyRegistry,
     attachments: &'registry AttachmentRegistry,
@@ -91,16 +92,20 @@ pub(super) fn finish_handoff(input: Handoff<'_>) -> Result<HandoffOutcome, Reque
     let end_time = clock.now_seconds();
     Ok(HandoffOutcome {
         excluded_policies,
-        event: IntakeEvent {
-            service: PROXY_PRE_CALL_SERVICE,
-            call_type: ADD_DATA_CALL_TYPE,
-            // float operators are denied; mul_add computes the same bits as end_time - start_time
-            duration_seconds: start_time.mul_add(-1.0, end_time),
-            start_time,
-            end_time,
-            parent_otel_span: principal.parent_otel_span.clone(),
-        },
+        event: intake_event(start_time, end_time, principal.parent_otel_span.clone()),
     })
+}
+
+fn intake_event(start_time: f64, end_time: f64, parent_otel_span: Option<Json>) -> IntakeEvent {
+    IntakeEvent {
+        service: PROXY_PRE_CALL_SERVICE,
+        call_type: ADD_DATA_CALL_TYPE,
+        // float operators are denied; mul_add computes the same bits as end_time - start_time
+        duration_seconds: start_time.mul_add(-1.0, end_time),
+        start_time,
+        end_time,
+        parent_otel_span,
+    }
 }
 
 fn apply_callback_settings(
@@ -215,13 +220,13 @@ fn apply_model_overrides(
 
 fn guardrail_metadata(metadata: Option<&Metadata>) -> GuardrailMetadata {
     let mut resolved = GuardrailMetadata::default();
-    let Some(metadata) = metadata else {
+    let Some(metadata_value) = metadata else {
         return resolved;
     };
-    if let Some(Json::List(guardrails)) = metadata.get(GUARDRAILS_KEY) {
+    if let Some(Json::List(guardrails)) = metadata_value.get(GUARDRAILS_KEY) {
         resolved.guardrails = text_list(guardrails);
     }
-    if let Some(Json::List(policies)) = metadata.get(POLICIES_KEY) {
+    if let Some(Json::List(policies)) = metadata_value.get(POLICIES_KEY) {
         resolved.policies = text_list(policies);
     }
     resolved

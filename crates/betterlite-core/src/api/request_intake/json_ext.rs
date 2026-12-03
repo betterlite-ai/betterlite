@@ -3,21 +3,21 @@ use indexmap::IndexMap;
 
 pub(super) type JsonObject = IndexMap<String, Json>;
 
-pub(super) fn as_object(value: &Json) -> Option<&JsonObject> {
+pub(super) const fn as_object(value: &Json) -> Option<&JsonObject> {
     match value {
         Json::Object(map) => Some(map),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
     }
 }
 
-pub(super) fn as_object_mut(value: &mut Json) -> Option<&mut JsonObject> {
+pub(super) const fn as_object_mut(value: &mut Json) -> Option<&mut JsonObject> {
     match value {
         Json::Object(map) => Some(map),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
     }
 }
 
-pub(super) fn as_list(value: &Json) -> Option<&Vec<Json>> {
+pub(super) const fn as_list(value: &Json) -> Option<&Vec<Json>> {
     match value {
         Json::List(items) => Some(items),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => None,

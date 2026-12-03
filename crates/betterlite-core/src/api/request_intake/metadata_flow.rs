@@ -146,12 +146,12 @@ pub(super) fn add_provider_headers(
 ) -> ProviderHeaders {
     let provider = provider_specific_headers(headers);
     let scoped: Vec<Json> = provider.scoped.iter().map(scoped_header_json).collect();
-    let value = match scoped.len() {
+    let header_value = match scoped.len() {
         0 => None,
         1 => scoped.into_iter().next(),
         _ => Some(Json::List(scoped)),
     };
-    if let Some(value) = value {
+    if let Some(value) = header_value {
         data.insert(PROVIDER_SPECIFIC_HEADER_KEY.to_owned(), value);
     }
     write_slot(
@@ -228,10 +228,11 @@ fn snapshot_requester_metadata(data: &mut RequestData, slot: MetadataField) {
         return;
     };
     let promoted = if slot == MetadataField::LitellmMetadata {
-        match data.get(slot.as_str()).and_then(as_object) {
-            Some(secondary) => promoted_trace_control_fields(&requester, secondary),
-            None => Vec::new(),
-        }
+        data.get(slot.as_str())
+            .and_then(as_object)
+            .map_or_else(Vec::new, |secondary| {
+                promoted_trace_control_fields(&requester, secondary)
+            })
     } else {
         Vec::new()
     };
@@ -271,10 +272,9 @@ fn merge_secondary_metadata(data: &mut RequestData, slot: MetadataField) {
 }
 
 pub(super) fn take_bucket(data: &mut RequestData, slot: MetadataField) -> Metadata {
-    match data.get_mut(slot.as_str()).and_then(as_object_mut) {
-        Some(bucket) => mem::take(bucket),
-        None => IndexMap::new(),
-    }
+    data.get_mut(slot.as_str())
+        .and_then(as_object_mut)
+        .map_or_else(IndexMap::new, mem::take)
 }
 
 pub(super) fn write_slot(data: &mut RequestData, slot: MetadataField, key: &str, value: Json) {

@@ -45,10 +45,10 @@ pub(super) fn apply_identity(
 
 fn apply_request_tags(data: &mut RequestData, slot: MetadataField, request: &RequestFacts) {
     let tags = request_tags(&request.headers, data);
-    if let Some(tags) = &tags
+    if let Some(request_tag_values) = &tags
         && let Some(Json::Object(current)) = data.get(slot.as_str())
     {
-        let merged = merge_tags(current.get(TAGS_KEY), tags);
+        let merged = merge_tags(current.get(TAGS_KEY), request_tag_values);
         write_slot(data, slot, TAGS_KEY, Json::List(merged));
     }
     let caller_body_tags = caller_body_tags(data, slot);

@@ -31,7 +31,6 @@ use super::metadata_flow::headers_object;
 use super::settings::{IntakeFlag, IntakeSettings};
 
 const API_KEY_FIELD: &str = "api_key";
-const PROXY_SERVER_REQUEST_KEY: &str = "proxy_server_request";
 const URL_KEY: &str = "url";
 const METHOD_KEY: &str = "method";
 const HEADERS_KEY: &str = "headers";
@@ -72,6 +71,12 @@ pub(super) fn prepare_headers(
     let safe = request.safe_headers.clone().unwrap_or_else(|| {
         forwarded
             .iter()
+            .filter(|(name, _)| {
+                !request
+                    .excluded_header_names
+                    .iter()
+                    .any(|excluded| excluded.eq_ignore_ascii_case(name))
+            })
             .map(|(name, value)| (name.clone(), value.logged().to_owned()))
             .collect()
     });
@@ -150,12 +155,12 @@ pub(super) fn apply_user_projection(
     user: Option<&str>,
     overwrite_user_with_key_hash: bool,
 ) {
-    if let Some(user) = user {
+    if let Some(user_value) = user {
         if principal.facts.end_user_id.is_none() {
-            principal.facts.end_user_id = Some(user.to_owned());
+            principal.facts.end_user_id = Some(user_value.to_owned());
         }
         if !data.contains_key(USER_FIELD) {
-            data.insert(USER_FIELD.to_owned(), Json::Text(user.to_owned()));
+            data.insert(USER_FIELD.to_owned(), Json::Text(user_value.to_owned()));
         }
     }
     if overwrite_user_with_key_hash
@@ -206,9 +211,9 @@ pub(super) fn span_context_from_json(value: &Json) -> Option<SpanContext> {
 }
 
 pub(super) struct PolicyFlags {
-    pub allow_mock: IntakeFlag,
-    pub allow_opt_out: IntakeFlag,
-    pub allow_pricing: IntakeFlag,
+    pub mock: IntakeFlag,
+    pub opt_out: IntakeFlag,
+    pub pricing: IntakeFlag,
 }
 
 impl PolicyFlags {
@@ -221,17 +226,17 @@ impl PolicyFlags {
         };
         Self {
             // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
-            allow_mock: IntakeFlag(key_or_team_metadata_flag_is_true(
+            mock: IntakeFlag(key_or_team_metadata_flag_is_true(
                 &principal,
                 ALLOW_CLIENT_MOCK_RESPONSE_KEY,
             )),
             // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
-            allow_opt_out: IntakeFlag(key_or_team_metadata_flag_is_true(
+            opt_out: IntakeFlag(key_or_team_metadata_flag_is_true(
                 &principal,
                 ALLOW_REDACTION_OPT_OUT_KEY,
             )),
             // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
-            allow_pricing: IntakeFlag(key_or_team_metadata_flag_is_true(
+            pricing: IntakeFlag(key_or_team_metadata_flag_is_true(
                 &principal,
                 ALLOW_PRICING_OVERRIDE_KEY,
             )),

@@ -112,7 +112,7 @@ fn project_controls(
         );
     }
     add_key_level_controls(data, slot, &facts.metadata);
-    apply_team_controls(data, slot, &facts.team_metadata);
+    apply_team_controls(data, slot, facts.team_metadata.as_ref());
     let project_tags = facts
         .project_metadata
         .as_ref()
@@ -168,12 +168,12 @@ fn project_transport(
     );
 }
 
-fn apply_team_controls(data: &mut RequestData, slot: MetadataField, team: &Option<Metadata>) {
-    let Some(team) = team else {
+fn apply_team_controls(data: &mut RequestData, slot: MetadataField, team: Option<&Metadata>) {
+    let Some(team_metadata) = team else {
         return;
     };
-    merge_control_tags(data, slot, team.get(TAGS_KEY));
-    if let Some(Json::Bool(disabled)) = team.get(DISABLE_GLOBAL_GUARDRAILS_KEY) {
+    merge_control_tags(data, slot, team_metadata.get(TAGS_KEY));
+    if let Some(Json::Bool(disabled)) = team_metadata.get(DISABLE_GLOBAL_GUARDRAILS_KEY) {
         write_slot(
             data,
             slot,
@@ -181,10 +181,10 @@ fn apply_team_controls(data: &mut RequestData, slot: MetadataField, team: &Optio
             Json::Bool(*disabled),
         );
     }
-    if let Some(opted_out @ Json::List(_)) = team.get(OPTOUT_GLOBAL_GUARDRAILS_KEY) {
+    if let Some(opted_out @ Json::List(_)) = team_metadata.get(OPTOUT_GLOBAL_GUARDRAILS_KEY) {
         write_slot(data, slot, OPTOUT_GLOBAL_GUARDRAILS_KEY, opted_out.clone());
     }
-    if let Some(spend_logs) = team.get(SPEND_LOGS_KEY).and_then(as_object) {
+    if let Some(spend_logs) = team_metadata.get(SPEND_LOGS_KEY).and_then(as_object) {
         merge_spend_logs(data, slot, spend_logs);
     }
 }
@@ -233,9 +233,9 @@ fn write_inherited_tags(data: &mut RequestData, slot: MetadataField, principal: 
     write_slot(data, slot, INHERITED_TAGS_KEY, Json::List(inherited));
 }
 
-fn list_of(metadata: Option<&Metadata>, key: &str) -> Vec<Json> {
-    metadata
-        .and_then(|metadata| metadata.get(key))
+fn list_of(source: Option<&Metadata>, key: &str) -> Vec<Json> {
+    source
+        .and_then(|fields| fields.get(key))
         .and_then(as_list)
         .cloned()
         .unwrap_or_default()

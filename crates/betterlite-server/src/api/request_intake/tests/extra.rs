@@ -152,8 +152,17 @@ fn replay_keeps_provider_controls_out_of_chat_validation() {
 }
 
 #[test]
-fn logging_safe_headers_remove_mcp_and_configured_credentials() {
-    let fixture = fixture("http://127.0.0.1:9/v1", "");
+fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
+    let fixture = fixture(
+        "http://127.0.0.1:9/v1",
+        concat!(
+            "general_settings:\n",
+            "  user_header_name: x-user-name\n",
+            "  user_header_mappings:\n",
+            "    - header_name: x-user-role\n",
+            "      litellm_user_role: internal_user\n"
+        ),
+    );
     let caller = IntakeCaller {
         server: Some(Arc::clone(&fixture.server)),
         auth: None,
@@ -166,10 +175,24 @@ fn logging_safe_headers_remove_mcp_and_configured_credentials() {
     };
     let data = IndexMap::from([(
         String::from("extra_headers"),
-        Json::Object(IndexMap::from([(
-            String::from("x-provider-token"),
-            Json::Text(String::from("configured")),
-        )])),
+        Json::Object(IndexMap::from([
+            (
+                String::from("x-provider-token"),
+                Json::Text(String::from("configured")),
+            ),
+            (
+                String::from("x-user-name"),
+                Json::Text(String::from("identity")),
+            ),
+            (
+                String::from("x-user-role"),
+                Json::Text(String::from("identity")),
+            ),
+            (
+                String::from("authorization"),
+                Json::Text(String::from("auth")),
+            ),
+        ])),
     )]);
     let raw = IndexMap::from([
         (
@@ -180,12 +203,62 @@ fn logging_safe_headers_remove_mcp_and_configured_credentials() {
             String::from("x-provider-token"),
             String::from("provider-secret"),
         ),
+        (String::from("x-api-key"), String::from("provider-key")),
+        (String::from("host"), String::from("proxy.local")),
         (String::from("x-request-id"), String::from("req_1")),
+        (String::from("x-user-name"), String::from("identity")),
+        (String::from("x-user-role"), String::from("identity")),
+        (String::from("x-mcp-servers"), String::from("[]")),
+        (String::from("x-mcp-access-groups"), String::from("[]")),
     ]);
-    let safe = safe_request_headers(&caller, &data, &raw);
-    assert!(!safe.contains_key("x-mcp-authorization"));
-    assert!(!safe.contains_key("x-provider-token"));
-    assert_eq!(safe.get("x-request-id").map(String::as_str), Some("req_1"));
+    let excluded = mcp_credential_header_names(&caller, &data, &raw);
+    assert!(excluded.iter().any(|name| name == "x-mcp-authorization"));
+    assert!(excluded.iter().any(|name| name == "x-provider-token"));
+    assert!(!excluded.iter().any(|name| name == "x-user-name"));
+    assert!(!excluded.iter().any(|name| name == "x-user-role"));
+    assert!(!excluded.iter().any(|name| name == "x-mcp-servers"));
+    assert!(!excluded.iter().any(|name| name == "x-mcp-access-groups"));
+    assert!(!excluded.iter().any(|name| name == "x-api-key"));
+    assert!(!excluded.iter().any(|name| name == "host"));
+}
+
+#[test]
+fn chat_intake_applies_missing_session_rejection() {
+    let fixture = fixture(
+        "http://127.0.0.1:9/v1",
+        "general_settings:\n  missing_session_id: reject\n",
+    );
+    let input = RequestIntakeInput {
+        data: object(json(CHAT)),
+        request: facts_with(&[], None, None),
+        principal: serde_json::from_str(r#"{"api_key":"sk-session","metadata":{}}"#)
+            .expect("the principal"),
+        version: None,
+        carried_budget: IndexMap::new(),
+    };
+    let error = fixture
+        .server
+        .request_intake
+        .run(input)
+        .expect_err("the configured session policy rejects an absent id");
+    assert_eq!(error.facts().status, 400);
+    assert_eq!(error.facts().param.as_deref(), Some("session_id"));
+
+    let mut request = facts_with(&[], None, None);
+    request.route = String::from("/not-an-llm-route");
+    let input = RequestIntakeInput {
+        data: object(json(CHAT)),
+        request,
+        principal: serde_json::from_str(r#"{"api_key":"sk-session","metadata":{}}"#)
+            .expect("the principal"),
+        version: None,
+        carried_budget: IndexMap::new(),
+    };
+    fixture
+        .server
+        .request_intake
+        .run(input)
+        .expect("non-LLM routes do not enforce the session policy");
 }
 
 pub(super) fn assert_provenance(slot: &IndexMap<String, Json>) {

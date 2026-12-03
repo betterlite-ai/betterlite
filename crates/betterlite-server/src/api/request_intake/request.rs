@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use axum::http::{HeaderMap, StatusCode, Uri};
 use betterlite_core::api::request_destination::RequestData;
@@ -24,7 +24,7 @@ pub(super) fn request_facts(caller: &IntakeCaller, data: &RequestData) -> Reques
     for (name, value) in caller_headers(&caller.headers) {
         headers.insert(name, value);
     }
-    let safe_headers = safe_request_headers(caller, data, &headers);
+    let excluded_header_names = mcp_credential_header_names(caller, data, &headers);
     RequestFacts {
         method: METHOD.to_owned(),
         url: request_url(caller),
@@ -32,7 +32,8 @@ pub(super) fn request_facts(caller: &IntakeCaller, data: &RequestData) -> Reques
         query: query_pairs(&caller.uri),
         query_unavailable: false,
         headers,
-        safe_headers: Some(safe_headers),
+        safe_headers: None,
+        excluded_header_names,
         client_host: caller.client_host.clone(),
         // intake keeps the arrival time on the result for the record; no state stamp exists on this edge
         received_at: None,
@@ -40,55 +41,69 @@ pub(super) fn request_facts(caller: &IntakeCaller, data: &RequestData) -> Reques
     }
 }
 
-pub(crate) fn safe_request_headers(
+pub(crate) fn mcp_credential_header_names(
     caller: &IntakeCaller,
     data: &RequestData,
     headers: &IndexMap<String, String>,
-) -> IndexMap<String, String> {
-    let Some(server) = &caller.server else {
-        return headers.clone();
-    };
-    let raw: BTreeMap<String, String> = headers
-        .iter()
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
-    let upstream_credential_names: Vec<String> = data
-        .get("extra_headers")
-        .and_then(|value| match value {
-            Json::Object(values) => Some(values.keys().cloned().collect()),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-        })
-        .unwrap_or_default();
-    let request_headers = &server.config.sections.request_headers;
-    let mut identity_header_names: Vec<String> = request_headers
-        .user_header_mappings
-        .iter()
-        .map(|mapping| mapping.header_name.clone())
-        .collect();
-    if let Some(name) = &request_headers.user_header_name {
-        identity_header_names.push(name.clone());
+) -> Vec<String> {
+    if caller.server.is_none() {
+        return Vec::new();
     }
-    let auth_header = if headers.contains_key("x-litellm-api-key") {
-        "x-litellm-api-key"
-    } else if headers.contains_key("authorization") {
-        "authorization"
-    } else {
-        "x-api-key"
-    };
-    let header_context = crate::mcp::catalog_guard::headers::HeaderSanitizeContext {
-        upstream_credential_names: &upstream_credential_names,
-        identity_header_names: &identity_header_names,
-        custom_key_header_name: server
-            .config
-            .sections
-            .request_intake
-            .litellm_key_header_name
-            .as_deref(),
-        client_side_auth_header_name: auth_header,
-    };
-    crate::mcp::catalog_guard::headers::logging_safe_mcp_headers(&raw, &header_context)
-        .into_iter()
+    let excluded_upstream_names = configured_upstream_names(data, caller);
+    headers
+        .keys()
+        .map(|name| name.to_lowercase())
+        .filter(|name| should_exclude_mcp_credential(name, &excluded_upstream_names))
         .collect()
+}
+
+fn configured_upstream_names(data: &RequestData, caller: &IntakeCaller) -> BTreeSet<String> {
+    let identity_names = identity_header_names(caller);
+    let identity_header = caller
+        .server
+        .as_ref()
+        .and_then(|server| {
+            server
+                .config
+                .sections
+                .request_headers
+                .user_header_name
+                .as_ref()
+        })
+        .map(|name| name.to_lowercase());
+    upstream_header_names(data)
+        .into_iter()
+        .map(|name| name.to_lowercase())
+        .filter(|name| {
+            name != "authorization"
+                && !identity_names.contains(name)
+                && identity_header.as_deref() != Some(name.as_str())
+        })
+        .collect()
+}
+
+fn upstream_header_names(data: &RequestData) -> Vec<String> {
+    match data.get("extra_headers") {
+        Some(Json::Object(values)) => values.keys().cloned().collect(),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+        | None => Vec::new(),
+    }
+}
+
+fn identity_header_names(caller: &IntakeCaller) -> BTreeSet<String> {
+    caller
+        .server
+        .as_ref()
+        .into_iter()
+        .flat_map(|server| &server.config.sections.request_headers.user_header_mappings)
+        .map(|mapping| mapping.header_name.to_lowercase())
+        .collect()
+}
+
+fn should_exclude_mcp_credential(name: &str, upstream_names: &BTreeSet<String>) -> bool {
+    let is_mcp_credential =
+        name.starts_with("x-mcp-") && name != "x-mcp-servers" && name != "x-mcp-access-groups";
+    upstream_names.contains(name) || is_mcp_credential
 }
 
 fn caller_headers(headers: &HeaderMap) -> impl Iterator<Item = (String, String)> + '_ {

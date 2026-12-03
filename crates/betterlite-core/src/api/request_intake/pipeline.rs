@@ -1,6 +1,3 @@
-use betterlite_auth::auxiliary_routes::MCP_ROUTES;
-use betterlite_auth::route_match::classifier::is_llm_api_route;
-use betterlite_auth::route_match::templates::{RouteValue, check_route_access};
 use betterlite_config::sections::request_headers::Settings as HeadersSettings;
 use betterlite_models::decisions::Json;
 use betterlite_policy::attachment::AttachmentRegistry;
@@ -9,23 +6,17 @@ use indexmap::IndexMap;
 
 use crate::api::request_destination::RequestData;
 use crate::api::request_headers::SpanContext;
-use crate::api::request_headers::backend_call::{BackendCallArguments, backend_call_arguments};
-use crate::api::request_headers::header_metadata::add_header_metadata;
+use crate::api::request_headers::backend_call::BackendCallArguments;
 use crate::api::request_headers::provider_headers::ProviderHeaders;
-use crate::api::request_headers::trace_context::add_otel_trace_id;
 use crate::api::request_headers::user_mapping::{internal_user_from_mapping, user_from_headers};
 use crate::api::request_metadata_safety::metadata::MetadataField;
 // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
 use crate::api::request_metadata_safety::metadata::metadata_variable_name_for_route;
 // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
-use crate::api::request_metadata_safety::session::apply_missing_session_id_policy;
-// ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
 use crate::api::request_metadata_safety::snapshot::refresh_proxy_server_request_body_snapshot;
 use crate::api::request_model_overrides::RequestModelOverridesService;
 use crate::api::request_setup_options::SetupDiagnostic;
-use crate::api::request_setup_options::session::missing_session_stage;
 
-use super::controls::{strip_root_controls, strip_user_api_key_prefix};
 use super::error::RequestIntakeError;
 use super::handoff::{Handoff, HandoffOutcome, finish_handoff};
 use super::identity::apply_identity;
@@ -33,18 +24,17 @@ use super::input::{
     IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult, SecretFields,
 };
 use super::metadata_flow::{
-    add_provider_headers, apply_api_version, apply_backend_arguments, apply_cache_control,
-    headers_object, initialize_slot, late_strips, merge_request_metadata, pop_and_normalize,
-    write_slot,
+    add_provider_headers, apply_cache_control, late_strips, merge_request_metadata,
 };
 use super::projection::{Projection, project_principal};
 use super::settings::{IntakeClock, IntakeObserver, IntakeSettings, IntakeSetup};
 use super::stages::{
-    HeaderStage, PolicyFlags, apply_model_group_headers, apply_user_projection, effective_query,
-    forward_provider_key, prepare_headers, proxy_server_request, span_context_from_json,
+    HeaderStage, PolicyFlags, apply_model_group_headers, apply_user_projection, prepare_headers,
+    span_context_from_json,
 };
 
-const PROXY_SERVER_REQUEST_KEY: &str = "proxy_server_request";
+mod prepare;
+
 const SECRET_FIELDS_KEY: &str = "secret_fields";
 
 pub struct RequestIntake<'service> {
@@ -64,7 +54,7 @@ impl RequestIntake<'_> {
         input: RequestIntakeInput,
     ) -> Result<RequestIntakeResult, RequestIntakeError> {
         let flags = PolicyFlags::new(&input.principal.facts);
-        let headers = prepare_headers(&input.request, self.settings, flags.allow_opt_out.0);
+        let headers = prepare_headers(&input.request, self.settings, flags.opt_out.0);
         // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
         let slot = metadata_variable_name_for_route(&input.request.route);
         let mut run = IntakeRun::new(self, input, flags, headers, slot);
@@ -141,7 +131,7 @@ impl<'service> IntakeRun<'service> {
     }
 
     fn execute(&mut self) -> Result<HandoffOutcome, RequestIntakeError> {
-        self.prepare()?;
+        prepare::run(self)?;
         self.transport()?;
         let start_time = self.project()?;
         finish_handoff(Handoff {
@@ -157,62 +147,6 @@ impl<'service> IntakeRun<'service> {
             diagnostics: &mut self.diagnostics,
             start_time,
         })
-    }
-
-    fn prepare(&mut self) -> Result<(), RequestIntakeError> {
-        strip_root_controls(&mut self.data, self.flags.allow_mock.0);
-        pop_and_normalize(&mut self.data, self.settings.limits)?;
-        strip_user_api_key_prefix(&mut self.data);
-        if self.settings.forward_provider_auth.0 {
-            forward_provider_key(&mut self.data, &self.headers.forwarded);
-        }
-        let arrival_time = self
-            .request
-            .received_at
-            .unwrap_or_else(|| self.clock.now_seconds());
-        let snapshot =
-            proxy_server_request(&self.request, &self.headers.safe, &self.data, arrival_time);
-        self.data
-            .insert(PROXY_SERVER_REQUEST_KEY.to_owned(), snapshot);
-        apply_api_version(&mut self.data, effective_query(&self.request));
-        initialize_slot(&mut self.data, self.slot);
-        let backend = backend_call_arguments(
-            &self.headers.forwarded,
-            &self.data,
-            &self.principal.facts,
-            self.request_headers,
-        )?;
-        apply_backend_arguments(&mut self.data, &backend);
-        self.backend = backend;
-        add_header_metadata(
-            &self.headers.forwarded,
-            &mut self.data,
-            self.slot,
-            self.settings.limits,
-        );
-        let parent_span = span_context(&self.principal, &self.request);
-        add_otel_trace_id(&mut self.data, self.slot, parent_span);
-        let inference = is_llm_api_route(&RouteValue::Text(self.request.route.as_str()))
-            && !check_route_access(&self.request.route, MCP_ROUTES);
-        let policy = self.setup.settings.missing_session_id.as_ref();
-        // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
-        apply_missing_session_id_policy(&mut self.data, self.slot, policy, inference);
-        if let Some(diagnostic) = missing_session_stage(
-            &mut self.data,
-            self.slot,
-            policy,
-            inference,
-            &self.setup.session_ids,
-        )? {
-            self.diagnostics.push(diagnostic);
-        }
-        write_slot(
-            &mut self.data,
-            self.slot,
-            "headers",
-            headers_object(&self.headers.safe),
-        );
-        Ok(())
     }
 
     fn transport(&mut self) -> Result<(), RequestIntakeError> {
@@ -250,8 +184,8 @@ impl<'service> IntakeRun<'service> {
         apply_cache_control(&mut self.data, &self.request.headers)?;
         late_strips(
             &mut self.data,
-            self.flags.allow_opt_out,
-            self.flags.allow_pricing,
+            self.flags.opt_out,
+            self.flags.pricing,
             self.settings.turn_off_message_logging,
         );
         // ast-grep-ignore: no-long-names - the B1105 helper keeps its published name
@@ -293,8 +227,8 @@ impl<'service> IntakeRun<'service> {
 }
 
 fn span_context(principal: &IntakePrincipal, request: &RequestFacts) -> Option<SpanContext> {
-    match &principal.parent_otel_span {
-        Some(value) => span_context_from_json(value),
-        None => request.parent_span,
-    }
+    principal
+        .parent_otel_span
+        .as_ref()
+        .map_or(request.parent_span, span_context_from_json)
 }

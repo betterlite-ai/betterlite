@@ -3,7 +3,6 @@ mod request;
 mod tests;
 
 pub(crate) use replay::{apply_edge_overrides, replay};
-pub(crate) use request::safe_request_headers;
 use request::{decode_body, request_facts};
 
 use std::convert::Infallible;
