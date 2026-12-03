@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::super::open::environment::resource_settings;
 
@@ -44,7 +44,7 @@ fn yaml_environment_overrides_startup(
         settings
             .openai_api_key
             .as_ref()
-            .map(|secret| secret.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         key
     );
     assert_eq!(settings.openai_base_url.as_deref(), base);

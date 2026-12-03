@@ -22,6 +22,14 @@ mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
+const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
+    "/models/{model_id}",
+    "/v1/models/{model_id}",
+    "/files/{file_id:path}/content",
+    "/v1/files/{file_id:path}/content",
+    "/{provider}/v1/files/{file_id:path}/content",
+];
+
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/liveliness",
@@ -75,15 +83,9 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || classifier::is_mcp_discovery_route(route, Some(method))
-        || [
-            "/models/{model_id}",
-            "/v1/models/{model_id}",
-            "/files/{file_id:path}/content",
-            "/v1/files/{file_id:path}/content",
-            "/{provider}/v1/files/{file_id:path}/content",
-        ]
-        .iter()
-        .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
+        || RESOURCE_ROUTE_PATTERNS
+            .iter()
+            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
     if recognized {
         Ok(())
     } else {
