@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_core::api::responses_mcp_selection::records::{
     McpPermissionContext, ParentRequest, ResponsesMcpSelectionInput, SelectionSettings,
@@ -55,17 +56,21 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         let service = ResponsesMcpSelection {
-            registry: FakeRegistry::new(input.servers.clone()),
-            toolsets: FakeCatalog::new(
-                input.database,
-                input.toolset_found.clone(),
-                input.toolset_errors.clone(),
-            ),
-            permissions: FakePermissions::new(
-                input.permissions.clone(),
-                input.permission_error.clone(),
-                input.database,
-            ),
+            registry: FakeRegistry {
+                servers: input.servers.clone(),
+                reads: Mutex::new(0),
+            },
+            toolsets: FakeCatalog {
+                database: input.database,
+                found: input.toolset_found.clone(),
+                errors: input.toolset_errors.clone(),
+                lookups: Mutex::new(Vec::new()),
+            },
+            permissions: FakePermissions {
+                permissions: input.permissions.clone(),
+                error: input.permission_error.clone(),
+                database: input.database,
+            },
             settings: input.settings.clone(),
         };
         let selection = ResponsesMcpSelectionInput {
@@ -85,7 +90,7 @@ impl Helper for Op {
         let value: Value = serde_json::to_value(&result).or_value_error()?;
         Ok(json!({
             "result": value,
-            "registry_reads": service.registry.reads(),
+            "registry_reads": *service.registry.reads.lock().unwrap_or_else(PoisonError::into_inner),
             "toolset_lookups": service.toolsets.lookups(),
         }))
     }

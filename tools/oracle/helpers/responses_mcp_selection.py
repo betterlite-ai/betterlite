@@ -4,7 +4,7 @@ import os
 import sys
 from collections.abc import Collection
 from types import ModuleType
-from typing import Final, NotRequired, TypedDict, cast
+from typing import Final, TypedDict, cast
 
 import litellm
 from litellm.proxy._experimental.mcp_server import utils as mcp_utils
@@ -15,6 +15,7 @@ from litellm.responses.mcp.litellm_proxy_mcp_handler import LiteLLM_Proxy_MCP_Ha
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from mcp.types import Tool as MCPTool
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 litellm.suppress_debug_info = True
 
@@ -40,6 +41,35 @@ class ContextInput(TypedDict):
     explicit_grants_only: bool
 
 
+class PermissionLists(TypedDict):
+    mcp_servers: list[str] | None
+    mcp_tool_permissions: dict[str, list[str]] | None
+
+
+class AuthView(TypedDict):
+    object_permission: dict[str, JsonValue] | None
+
+
+class ResultView(TypedDict):
+    served: list[str]
+    should_use_gateway: bool
+    routes: list[bool]
+    split: dict[str, JsonValue]
+    request_tags: list[str]
+    permission_context: JsonValue
+    permissions_applied: bool
+    filtered_tools: list[dict[str, JsonValue]]
+    deduplicated_tools: list[dict[str, JsonValue]]
+    tool_server_map: dict[str, str]
+    diagnostics: list[dict[str, str]]
+
+
+class AnswerView(TypedDict):
+    result: ResultView
+    registry_reads: int
+    toolset_lookups: list[str]
+
+
 class SelectionInput(TypedDict):
     settings: Settings
     servers: list[dict[str, JsonValue]]
@@ -57,75 +87,67 @@ class SelectionInput(TypedDict):
     parent_request: dict[str, JsonValue] | None
 
 
+AUTH: Final = TypeAdapter(AuthView)
+LISTS: Final = TypeAdapter(PermissionLists)
+
+
 class Recorder(logging.Handler):
     def __init__(self) -> None:
         super().__init__(level=logging.DEBUG)
         self.messages: list[dict[str, str]] = []
 
+    @override
     def emit(self, record: logging.LogRecord) -> None:
         self.messages.append({"level": record.levelname.lower(), "message": record.getMessage()})
 
 
 class ScriptedCache:
     def __init__(self, input_value: SelectionInput) -> None:
-        self._found = input_value["toolset_found"]
-        self._errors = input_value["toolset_errors"]
-        self._permissions = input_value["permissions"]
-        self._permission_error = input_value["permission_error"]
+        self._input = input_value
 
     async def async_get_cache(self, key: str) -> JsonValue:
         if key.startswith(TOOLSET_NAME_KEY):
             name = key.removeprefix(TOOLSET_NAME_KEY)
-            message = self._errors.get(name)
+            message = self._input["toolset_errors"].get(name)
             if message is not None:
                 raise ValueError(message)
-            if name in self._found:
-                return JSON.validate_python({"toolset_id": f"id-{name}", "toolset_name": name})
+            if name in self._input["toolset_found"]:
+                record: dict[str, JsonValue] = {"toolset_id": f"id-{name}", "toolset_name": name}
+                return JSON.validate_python(record)
             return "__not_found__"
         if not key.startswith(TOOLSET_PERMS_KEY):
             raise ValueError(f"unexpected cache key {key}")
-        if self._permission_error is not None:
-            raise ValueError(self._permission_error)
-        return JSON.validate_python(self._permissions)
+        error = self._input["permission_error"]
+        if error is not None:
+            raise ValueError(error)
+        return JSON.validate_python(self._input["permissions"])
 
 
 class ProxyModule(ModuleType):
-    def __init__(self, cache: ScriptedCache, database: bool) -> None:
+    def __init__(self, cache: ScriptedCache, *, database: bool) -> None:
         super().__init__(PROXY_MODULE)
         self.prisma_client = DATABASE_SENTINEL if database else None
         self.user_api_key_cache = cache
 
 
-class Servers:
-    def __init__(self) -> None:
+class Served:
+    def __init__(self, *, database: bool) -> None:
         self.reads = 0
+        self.lookups: list[str] = []
+        self._database = database
+        self._value: frozenset[str] | None = None
 
     def __call__(self) -> Collection[MCPServer]:
         self.reads += 1
         return handler._registered_mcp_servers()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L83-L88
 
-
-class ToolsetLookup:
-    def __init__(self, lookups: list[str], database: bool) -> None:
-        self._lookups = lookups
-        self._database = database
-
-    async def __call__(self, name: str) -> bool:
+    async def toolset_exists(self, name: str) -> bool:
         if self._database:
-            self._lookups.append(name)
+            self.lookups.append(name)
         return await handler._toolset_exists(name)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L100-L112
 
-
-class Served:
-    def __init__(self, database: bool) -> None:
-        self.servers = Servers()
-        self.lookups: list[str] = []
-        self._database = database
-        self._value: frozenset[str] | None = None
-
     async def compute(self, names: Collection[str]) -> frozenset[str]:
-        lookup = ToolsetLookup(self.lookups, self._database)
-        self._value = await handler._gateway_served_names(sorted(names), self.servers, lookup)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L115-L121
+        self._value = await handler._gateway_served_names(sorted(names), self, self.toolset_exists)  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L115-L121
         return self._value
 
     async def cached(self, _names: Collection[str]) -> frozenset[str]:
@@ -158,75 +180,25 @@ def build_auth(context: ContextInput) -> UserAPIKeyAuth:
     return auth
 
 
-def table_view(table: LiteLLM_ObjectPermissionTable) -> JsonValue:
-    servers = table.mcp_servers
-    permissions = table.mcp_tool_permissions
-    ordered = None if permissions is None else {server: sorted(names) for server, names in permissions.items()}
-    return JSON.validate_python(
-        {
-            "object_permission_id": table.object_permission_id,
-            "mcp_servers": None if servers is None else sorted(servers),
-            "mcp_access_groups": table.mcp_access_groups,
-            "mcp_tool_permissions": ordered,
-            "vector_stores": table.vector_stores,
-            "agents": table.agents,
-            "agent_access_groups": table.agent_access_groups,
-            "models": table.models,
-            "mcp_toolsets": table.mcp_toolsets,
-            "blocked_tools": table.blocked_tools,
-            "search_tools": table.search_tools,
-            "mcp_tool_search_enabled": table.mcp_tool_search_enabled,
-            "skills": table.skills,
-        }
-    )
+def table_view(table: dict[str, JsonValue]) -> JsonValue:
+    lists = LISTS.validate_python(table)
+    servers = lists["mcp_servers"]
+    table["mcp_servers"] = JSON.validate_python(None if servers is None else sorted(servers))
+    permissions = lists["mcp_tool_permissions"]
+    ordered: dict[str, list[str]] | None = None
+    if permissions is not None:
+        ordered = {server: sorted(names) for server, names in permissions.items()}
+    table["mcp_tool_permissions"] = JSON.validate_python(ordered)
+    return table
 
 
-def context_view(permission: LiteLLM_ObjectPermissionTable | None, explicit: bool) -> JsonValue:
-    if permission is None:
-        return JSON.validate_python({"object_permission": None, "explicit_grants_only": explicit})
-    return JSON.validate_python({"object_permission": table_view(permission), "explicit_grants_only": explicit})
-
-
-async def compute(input_value: SelectionInput, recorder: Recorder) -> JsonValue:
-    tools = input_value["tools"]
-    served = Served(input_value["database"])
-    served_names = await handler._served_mcp_path_names(tools, served.compute)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L124-L128
-    split = cast(tuple[list[dict[str, JsonValue]], list[dict[str, JsonValue]]], await handler._split_mcp_tools(tools, served_names=served.cached))  # noqa: SLF001  # pyright: ignore[reportAny, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L166-L179
-    gateway, other = split
-    routes = list(await Proxy.routes_through_gateway(tools, served_names=served.cached))
-    context = input_value["permission_context"]
-    auth = None if context is None else build_auth(context)
-    updated = auth
-    if gateway and input_value["resolved_toolset_ids"] and auth is not None:
-        updated = await handler._apply_toolset_permissions(input_value["resolved_toolset_ids"], input_value["resolved_mcp_servers"], auth)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L191-L232
-    filtered: list[MCPTool] = []
-    deduplicated: list[MCPTool] = []
-    tool_server_map: dict[str, str] = {}
-    if gateway:
-        fetched = cast(list[MCPTool], input_value["fetched_tools"])  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L389-L414
-        filtered = handler._filter_mcp_tools_by_allowed_tools(mcp_tools=fetched, mcp_tools_with_litellm_proxy=gateway)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L389-L414
-        deduplicated, tool_server_map = handler._deduplicate_mcp_tools(filtered, input_value["allowed_servers"])  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L355-L386
-    permission = None if updated is None else context_view(updated.object_permission, updated.mcp_explicit_grants_only)
-    should_use = Proxy._should_use_litellm_mcp_gateway(tools)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L153-L156
-    return JSON.validate_python(
-        {
-            "result": {
-                "served": sorted(served_names),
-                "should_use_gateway": should_use,
-                "routes": routes,
-                "split": {"gateway_tools": gateway, "other_tools": other},
-                "request_tags": request_tags(input_value["parent_request"]),
-                "permission_context": permission,
-                "permissions_applied": updated is not auth,
-                "filtered_tools": filtered,
-                "deduplicated_tools": deduplicated,
-                "tool_server_map": tool_server_map,
-                "diagnostics": recorder.messages,
-            },
-            "registry_reads": served.servers.reads,
-            "toolset_lookups": served.lookups,
-        }
-    )
+def context_view(auth: UserAPIKeyAuth, *, explicit: bool) -> JsonValue:
+    table = AUTH.validate_json(auth.model_dump_json())["object_permission"]
+    context: dict[str, JsonValue] = {
+        "object_permission": None if table is None else table_view(table),
+        "explicit_grants_only": explicit,
+    }
+    return JSON.validate_python(context)
 
 
 def request_tags(parent: dict[str, JsonValue] | None) -> list[str]:
@@ -235,11 +207,58 @@ def request_tags(parent: dict[str, JsonValue] | None) -> list[str]:
     return Proxy._get_parent_request_tags(parent)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L139-L150
 
 
-async def select_case(input_value: SelectionInput) -> JsonValue:
+async def compute(input_value: SelectionInput, recorder: Recorder) -> JsonValue:
+    tools = input_value["tools"]
+    served = Served(database=input_value["database"])
+    served_names: frozenset[str] = await handler._served_mcp_path_names(tools, served.compute)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L124-L128
+    split = cast(tuple[list[dict[str, JsonValue]], list[dict[str, JsonValue]]], await Proxy._split_mcp_tools(tools, served_names=served.cached))  # type: ignore[misc]  # noqa: E501, SLF001  # pyright: ignore[reportAny, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L166-L179
+    gateway, other = split
+    routes = list(await Proxy.routes_through_gateway(tools, served_names=served.cached))
+    context = input_value["permission_context"]
+    auth: UserAPIKeyAuth | None = None if context is None else build_auth(context)
+    updated: UserAPIKeyAuth | None = auth
+    if gateway and input_value["resolved_toolset_ids"] and auth is not None:
+        updated = await Proxy._apply_toolset_permissions(input_value["resolved_toolset_ids"], input_value["resolved_mcp_servers"], auth)  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L191-L232
+    applied = updated is not auth
+    explicit = False if context is None else context["explicit_grants_only"] or applied
+    filtered: list[MCPTool] = []
+    deduplicated: list[MCPTool] = []
+    tool_server_map: dict[str, str] = {}
+    if gateway:
+        fetched = cast(list[MCPTool], input_value["fetched_tools"])  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L389-L414
+        filtered = Proxy._filter_mcp_tools_by_allowed_tools(mcp_tools=fetched, mcp_tools_with_litellm_proxy=gateway)  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L389-L414
+        deduplicated, tool_server_map = Proxy._deduplicate_mcp_tools(filtered, input_value["allowed_servers"])  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L355-L386
+    permission = None if updated is None else context_view(updated, explicit=explicit)
+    answer = AnswerView(
+        result=ResultView(
+            served=sorted(served_names),
+            should_use_gateway=Proxy._should_use_litellm_mcp_gateway(tools),  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L153-L156
+            routes=routes,
+            split={
+                "gateway_tools": JSON.validate_python(gateway),
+                "other_tools": JSON.validate_python(other),
+            },
+            request_tags=request_tags(input_value["parent_request"]),
+            permission_context=permission,
+            permissions_applied=applied,
+            filtered_tools=cast(list[dict[str, JsonValue]], filtered),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L389-L414
+            deduplicated_tools=cast(list[dict[str, JsonValue]], deduplicated),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L355-L386
+            tool_server_map=tool_server_map,
+            diagnostics=recorder.messages,
+        ),
+        registry_reads=served.reads,
+        toolset_lookups=served.lookups,
+    )
+    return JSON.validate_python(answer)
+
+
+def run(input_value: SelectionInput) -> JsonValue:
     apply_settings(input_value["settings"])
-    install_servers([MCPServer.model_validate(server) for server in input_value["servers"]])
+    install_servers([MCPServer.model_validate(server) for server in input_value["servers"]])  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L88
     saved_module = sys.modules.get(PROXY_MODULE)
-    sys.modules[PROXY_MODULE] = ProxyModule(ScriptedCache(input_value), input_value["database"])
+    sys.modules[PROXY_MODULE] = ProxyModule(
+        ScriptedCache(input_value), database=input_value["database"]
+    )
     recorder = Recorder()
     logger = logging.getLogger(LOGGER_NAME)
     saved_handlers = logger.handlers
@@ -247,7 +266,7 @@ async def select_case(input_value: SelectionInput) -> JsonValue:
     logger.handlers = [recorder]
     logger.setLevel(logging.DEBUG)
     try:
-        return await compute(input_value, recorder)
+        return asyncio.run(compute(input_value, recorder))
     finally:
         logger.handlers = saved_handlers
         logger.setLevel(saved_level)
@@ -255,7 +274,3 @@ async def select_case(input_value: SelectionInput) -> JsonValue:
             sys.modules.pop(PROXY_MODULE, None)
         else:
             sys.modules[PROXY_MODULE] = saved_module
-
-
-def run(input_value: SelectionInput) -> JsonValue:
-    return asyncio.run(select_case(input_value))

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_mcp::tools::schemas::McpTool;
-use serde::ser::{SerializeStruct as _, Serializer};
 use serde::{Deserialize, Serialize};
 
 use crate::api::request_model_overrides::diagnostics::DiagnosticLevel;
@@ -77,9 +76,9 @@ pub struct ParentRequest {
     pub proxy_server_request: Option<ProxyServerRequest>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SelectionDiagnostic {
-    pub level: DiagnosticLevel,
+    pub level: &'static str,
     pub message: String,
 }
 
@@ -87,18 +86,9 @@ impl SelectionDiagnostic {
     #[must_use]
     pub fn debug(message: String) -> Self {
         Self {
-            level: DiagnosticLevel::Debug,
+            level: DiagnosticLevel::Debug.as_str(),
             message,
         }
-    }
-}
-
-impl Serialize for SelectionDiagnostic {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut record = serializer.serialize_struct("SelectionDiagnostic", 2)?;
-        record.serialize_field("level", self.level.as_str())?;
-        record.serialize_field("message", &self.message)?;
-        record.end()
     }
 }
 

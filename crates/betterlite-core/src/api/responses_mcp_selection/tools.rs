@@ -37,7 +37,10 @@ pub fn mcp_server_url(tool: &McpToolConfig) -> Option<&str> {
 
 #[must_use]
 pub fn names_gateway_explicitly(tool: &McpToolConfig) -> bool {
-    mcp_server_url(tool).is_some_and(|url| url.starts_with(LITELLM_PROXY_MCP_SERVER_URL))
+    match mcp_server_url(tool) {
+        Some(url) => url.starts_with(LITELLM_PROXY_MCP_SERVER_URL),
+        None => false,
+    }
 }
 
 #[must_use]
@@ -51,6 +54,14 @@ pub fn proxy_path_mcp_name(tool: &McpToolConfig) -> Option<&str> {
         return None;
     }
     Some(name)
+}
+
+fn proxy_route_name<'tool>(
+    tool: &'tool McpToolConfig,
+    served: &BTreeSet<String>,
+) -> Option<&'tool str> {
+    let name = proxy_path_mcp_name(tool)?;
+    served.contains(name).then_some(name)
 }
 
 #[must_use]
@@ -84,25 +95,29 @@ pub fn parse_mcp_tools(tools: &[McpToolConfig]) -> SplitMcpTools {
 pub fn split_mcp_tools(tools: &[McpToolConfig], served: &BTreeSet<String>) -> SplitMcpTools {
     let rewritten: Vec<McpToolConfig> = tools
         .iter()
-        .map(|tool| match proxy_path_mcp_name(tool) {
-            Some(name) if served.contains(name) => McpToolConfig {
+        .map(|tool| match proxy_route_name(tool, served) {
+            Some(name) => McpToolConfig {
                 server_url: Some(format!("{LITELLM_PROXY_PREFIX}{name}")),
                 ..tool.clone()
             },
-            Some(_) | None => tool.clone(),
+            None => tool.clone(),
         })
         .collect();
     parse_mcp_tools(&rewritten)
+}
+
+fn routes_through_gateway_for(tool: &McpToolConfig, served: &BTreeSet<String>) -> bool {
+    if names_gateway_explicitly(tool) {
+        return true;
+    }
+    proxy_route_name(tool, served).is_some()
 }
 
 #[must_use]
 pub fn routes_through_gateway(tools: &[McpToolConfig], served: &BTreeSet<String>) -> Vec<bool> {
     tools
         .iter()
-        .map(|tool| {
-            names_gateway_explicitly(tool)
-                || proxy_path_mcp_name(tool).is_some_and(|name| served.contains(name))
-        })
+        .map(|tool| routes_through_gateway_for(tool, served))
         .collect()
 }
 

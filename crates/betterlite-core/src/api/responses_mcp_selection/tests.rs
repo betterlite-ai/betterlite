@@ -13,7 +13,6 @@ use betterlite_openai::api::responses_objects::sdk::tools::McpToolFilter;
 use betterlite_openai::api::responses_objects::sdk::unions::McpAllowedToolsValue;
 use betterlite_prompts::arguments::json::Object;
 use rstest::rstest;
-use serde_json::json;
 
 use super::ports::{McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource};
 use super::records::{
@@ -67,27 +66,22 @@ fn function_tool() -> McpToolConfig {
     }
 }
 
-fn weather_server() -> MCPServer {
-    serde_json::from_value(json!({
-        "server_id": "id-weather",
-        "name": "Weather",
-        "server_name": "weather-srv",
-        "transport": "http"
-    }))
-    .unwrap()
+#[derive(Clone, Copy)]
+enum ServerKind {
+    Weather,
+    Zapier,
 }
 
-fn zapier_server() -> MCPServer {
-    serde_json::from_value(json!({
-        "server_id": "id-zapier",
-        "name": "Zapier",
-        "alias": "zapier",
-        "server_name": "zapier-srv",
-        "transport": "http",
-        "access_groups": ["team-a"],
-        "short_prefix": "Wx9"
-    }))
-    .unwrap()
+fn server(kind: ServerKind) -> MCPServer {
+    let source = match kind {
+        ServerKind::Weather => {
+            r#"{"server_id":"id-weather","name":"Weather","server_name":"weather-srv","transport":"http"}"#
+        }
+        ServerKind::Zapier => {
+            r#"{"server_id":"id-zapier","name":"Zapier","alias":"zapier","server_name":"zapier-srv","transport":"http","access_groups":["team-a"],"short_prefix":"Wx9"}"#
+        }
+    };
+    serde_json::from_str(source).unwrap()
 }
 
 fn policy() -> PrefixPolicy {
@@ -290,13 +284,18 @@ fn tool_names(tools: &[McpTool]) -> Vec<String> {
 #[tokio::test]
 async fn registered_gateway_url(#[case] server_url: &str) {
     let service = selection(
-        FakeRegistry::new(vec![zapier_server()]),
+        FakeRegistry::new(vec![server(ServerKind::Zapier)]),
         FakeCatalog::new(true),
         FakePermissions::allowing(BTreeMap::new()),
     );
     let input = ResponsesMcpSelectionInput {
         tools: vec![mcp_tool(server_url), mcp_tool("litellm_proxy")],
-        ..ResponsesMcpSelectionInput::default()
+        fetched_tools: Vec::new(),
+        allowed_servers: Vec::new(),
+        resolved_toolset_ids: Vec::new(),
+        resolved_mcp_servers: Vec::new(),
+        permission_context: None,
+        parent_request: None,
     };
     let result = service.select(&input).await;
     let name = server_url.rsplit_once("/mcp/").unwrap().1;
@@ -327,7 +326,7 @@ async fn registered_gateway_url(#[case] server_url: &str) {
 #[case::unknown("zapier-extra", false)]
 #[test]
 fn registry_serves_names(#[case] name: &str, #[case] expected: bool) {
-    let servers = vec![zapier_server(), weather_server()];
+    let servers = vec![server(ServerKind::Zapier), server(ServerKind::Weather)];
     assert_eq!(serves(name, &servers, &policy()), expected);
 }
 
@@ -378,8 +377,10 @@ fn proxy_path_mcp_name_table(#[case] server_url: &str, #[case] expected: Option<
 fn parent_request_tags(#[case] source: Option<&str>, #[case] expected: &[&str]) {
     let request = source.map(|text| serde_json::from_str::<ParentRequest>(text).unwrap());
     let settings = SelectionSettings {
+        separator: "-".to_owned(),
+        short_prefix_enabled: false,
+        disable_user_agent_tags: false,
         extra_spend_tag_headers: strings(&["x-team"]),
-        ..SelectionSettings::default()
     };
     assert_eq!(compute_tags(request.as_ref(), &settings), strings(expected));
 }
@@ -390,8 +391,10 @@ fn user_agent_tags_can_be_disabled() {
         serde_json::from_str(r#"{"proxy_server_request":{"headers":{"user-agent":"sdk/1.2"}}}"#)
             .unwrap();
     let settings = SelectionSettings {
+        separator: "-".to_owned(),
+        short_prefix_enabled: false,
         disable_user_agent_tags: true,
-        ..SelectionSettings::default()
+        extra_spend_tag_headers: Vec::new(),
     };
     assert_eq!(
         compute_tags(Some(&request), &settings),
@@ -404,8 +407,10 @@ fn empty_extra_header_value_is_used_as_given() {
     let request: ParentRequest =
         serde_json::from_str(r#"{"proxy_server_request":{"headers":{"x-team":""}}}"#).unwrap();
     let settings = SelectionSettings {
+        separator: "-".to_owned(),
+        short_prefix_enabled: false,
+        disable_user_agent_tags: false,
         extra_spend_tag_headers: strings(&["x-team"]),
-        ..SelectionSettings::default()
     };
     assert_eq!(
         compute_tags(Some(&request), &settings),
@@ -435,16 +440,18 @@ fn unknown_catalog(case: CatalogCase) -> FakeCatalog {
 #[tokio::test]
 async fn unknown_server_no_fetch(#[case] case: CatalogCase, #[case] error: Option<&str>) {
     let service = selection(
-        FakeRegistry::new(vec![weather_server()]),
+        FakeRegistry::new(vec![server(ServerKind::Weather)]),
         unknown_catalog(case),
         FakePermissions::allowing(BTreeMap::new()),
     );
     let input = ResponsesMcpSelectionInput {
         tools: vec![mcp_tool("https://gw.example.com/mcp/unknown")],
         fetched_tools: vec![fetched("weather")],
+        allowed_servers: Vec::new(),
         resolved_toolset_ids: strings(&["t1"]),
+        resolved_mcp_servers: Vec::new(),
         permission_context: Some(McpPermissionContext::default()),
-        ..ResponsesMcpSelectionInput::default()
+        parent_request: None,
     };
     let result = service.select(&input).await;
     assert_eq!(reads(&service.registry), 1);
@@ -484,7 +491,12 @@ async fn cached_toolset_is_served() {
     );
     let input = ResponsesMcpSelectionInput {
         tools: vec![mcp_tool("https://gw.example.com/mcp/team-tools")],
-        ..ResponsesMcpSelectionInput::default()
+        fetched_tools: Vec::new(),
+        allowed_servers: Vec::new(),
+        resolved_toolset_ids: Vec::new(),
+        resolved_mcp_servers: Vec::new(),
+        permission_context: None,
+        parent_request: None,
     };
     let result = service.select(&input).await;
     assert_eq!(reads(&service.registry), 1);
@@ -509,7 +521,12 @@ async fn no_gateway_tool_keeps_the_gateway_off() {
     );
     let input = ResponsesMcpSelectionInput {
         tools: vec![mcp_tool("https://elsewhere.example/mcp"), function_tool()],
-        ..ResponsesMcpSelectionInput::default()
+        fetched_tools: Vec::new(),
+        allowed_servers: Vec::new(),
+        resolved_toolset_ids: Vec::new(),
+        resolved_mcp_servers: Vec::new(),
+        permission_context: None,
+        parent_request: None,
     };
     let result = service.select(&input).await;
     assert!(!result.should_use_gateway);
@@ -557,10 +574,12 @@ fn permission_input(case: AuthCase) -> (FakePermissions, ResponsesMcpSelectionIn
     };
     let input = ResponsesMcpSelectionInput {
         tools: vec![mcp_tool("litellm_proxy")],
+        fetched_tools: Vec::new(),
+        allowed_servers: Vec::new(),
         resolved_toolset_ids: strings(&["t1"]),
         resolved_mcp_servers: strings(&["s2"]),
         permission_context: Some(context),
-        ..ResponsesMcpSelectionInput::default()
+        parent_request: None,
     };
     (permissions, input)
 }
@@ -575,45 +594,51 @@ fn permission_row(result: &ResponsesMcpSelectionResult) -> &LiteLLMObjectPermiss
         .unwrap()
 }
 
-fn assert_existing_row(result: &ResponsesMcpSelectionResult) {
-    let context = result.permission_context.as_ref().unwrap();
-    let row = permission_row(result);
-    assert!(context.explicit_grants_only);
-    assert_eq!(row.object_permission_id, "perm-1");
-    assert_eq!(
-        row.mcp_servers,
-        PermissionList(Some(strings(&["s1", "s2", "s3"])))
-    );
-    assert_eq!(row.mcp_toolsets, Some(Vec::<String>::new()));
-    let merged = row.mcp_tool_permissions.clone().unwrap();
-    assert_eq!(merged.get("s1"), Some(&strings(&["a", "b", "c"])));
-    assert_eq!(merged.get("s3"), Some(&strings(&["d"])));
-    assert_eq!(merged.len(), 2);
+#[derive(Clone, Copy)]
+enum RowShape {
+    Existing,
+    Fresh,
 }
 
-fn assert_fresh_row(result: &ResponsesMcpSelectionResult) {
+fn assert_row(result: &ResponsesMcpSelectionResult, shape: RowShape) {
     let context = result.permission_context.as_ref().unwrap();
     let row = permission_row(result);
     assert!(context.explicit_grants_only);
-    assert_eq!(row.object_permission_id, "toolset-scope");
-    assert_eq!(
-        row.mcp_servers,
-        PermissionList(Some(strings(&["s1", "s2", "s3"])))
-    );
-    assert_eq!(row.mcp_tool_permissions, Some(resolved_permissions()));
-    assert_eq!(row.mcp_toolsets, None);
-    assert_eq!(
-        row.mcp_access_groups,
-        PermissionList(Some(Vec::<String>::new()))
-    );
-    assert_eq!(row.agents, PermissionList(Some(Vec::<String>::new())));
+    match shape {
+        RowShape::Existing => {
+            assert_eq!(row.object_permission_id, "perm-1");
+            assert_eq!(
+                row.mcp_servers,
+                PermissionList(Some(strings(&["s1", "s2", "s3"])))
+            );
+            assert_eq!(row.mcp_toolsets, Some(Vec::<String>::new()));
+            let merged = row.mcp_tool_permissions.clone().unwrap();
+            assert_eq!(merged.get("s1"), Some(&strings(&["a", "b", "c"])));
+            assert_eq!(merged.get("s3"), Some(&strings(&["d"])));
+            assert_eq!(merged.len(), 2);
+        }
+        RowShape::Fresh => {
+            assert_eq!(row.object_permission_id, "toolset-scope");
+            assert_eq!(
+                row.mcp_servers,
+                PermissionList(Some(strings(&["s1", "s2", "s3"])))
+            );
+            assert_eq!(row.mcp_tool_permissions, Some(resolved_permissions()));
+            assert_eq!(row.mcp_toolsets, None);
+            assert_eq!(
+                row.mcp_access_groups,
+                PermissionList(Some(Vec::<String>::new()))
+            );
+            assert_eq!(row.agents, PermissionList(Some(Vec::<String>::new())));
+        }
+    }
 }
 
 fn assert_unchanged(result: &ResponsesMcpSelectionResult) {
     assert!(!result.permissions_applied);
     assert_eq!(result.permission_context, Some(existing_context()));
     assert_eq!(result.diagnostics.len(), 1);
-    assert_eq!(result.diagnostics[0].level, DiagnosticLevel::Debug);
+    assert_eq!(result.diagnostics[0].level, DiagnosticLevel::Debug.as_str());
     assert_eq!(
         result.diagnostics[0].message,
         "Could not apply toolset permissions: resolver exploded"
@@ -638,8 +663,8 @@ async fn toolset_permissions(#[case] case: AuthCase) {
         vec![strings(&["t1"])]
     );
     match case {
-        AuthCase::Existing => assert_existing_row(&result),
-        AuthCase::Fresh => assert_fresh_row(&result),
+        AuthCase::Existing => assert_row(&result, RowShape::Existing),
+        AuthCase::Fresh => assert_row(&result, RowShape::Fresh),
         AuthCase::Failing => assert_unchanged(&result),
     }
 }
@@ -679,7 +704,11 @@ fn allowed_input(case: AllowedCase) -> ResponsesMcpSelectionInput {
             fetched("weather"),
             fetched(""),
         ],
-        ..ResponsesMcpSelectionInput::default()
+        allowed_servers: Vec::new(),
+        resolved_toolset_ids: Vec::new(),
+        resolved_mcp_servers: Vec::new(),
+        permission_context: None,
+        parent_request: None,
     }
 }
 
@@ -760,7 +789,10 @@ async fn duplicate_tool_names(#[case] case: ServersCase) {
         tools: vec![mcp_tool("litellm_proxy")],
         fetched_tools: duplicated_tools(),
         allowed_servers: allowed_servers(case),
-        ..ResponsesMcpSelectionInput::default()
+        resolved_toolset_ids: Vec::new(),
+        resolved_mcp_servers: Vec::new(),
+        permission_context: None,
+        parent_request: None,
     };
     let result = service.select(&input).await;
     assert_eq!(
@@ -781,7 +813,7 @@ async fn duplicate_tool_names(#[case] case: ServersCase) {
 #[tokio::test]
 async fn diagnostics_follow_the_stage_order() {
     let service = selection(
-        FakeRegistry::new(vec![weather_server()]),
+        FakeRegistry::new(vec![server(ServerKind::Weather)]),
         FakeCatalog::new(true).failing("broken", "lookup failed"),
         FakePermissions::failing("resolver exploded"),
     );
@@ -790,9 +822,12 @@ async fn diagnostics_follow_the_stage_order() {
             mcp_tool("https://gw.example.com/mcp/weather"),
             mcp_tool("https://gw.example.com/mcp/broken"),
         ],
+        fetched_tools: Vec::new(),
+        allowed_servers: Vec::new(),
         resolved_toolset_ids: strings(&["t1"]),
+        resolved_mcp_servers: Vec::new(),
         permission_context: Some(McpPermissionContext::default()),
-        ..ResponsesMcpSelectionInput::default()
+        parent_request: None,
     };
     let result = service.select(&input).await;
     let messages: Vec<&str> = result
@@ -812,13 +847,18 @@ async fn diagnostics_follow_the_stage_order() {
 #[tokio::test]
 async fn served_names_skip_the_registry_without_proxy_paths() {
     let service = selection(
-        FakeRegistry::new(vec![weather_server()]),
+        FakeRegistry::new(vec![server(ServerKind::Weather)]),
         FakeCatalog::new(true),
         FakePermissions::allowing(BTreeMap::new()),
     );
     let input = ResponsesMcpSelectionInput {
         tools: vec![mcp_tool("litellm_proxy"), function_tool()],
-        ..ResponsesMcpSelectionInput::default()
+        fetched_tools: Vec::new(),
+        allowed_servers: Vec::new(),
+        resolved_toolset_ids: Vec::new(),
+        resolved_mcp_servers: Vec::new(),
+        permission_context: None,
+        parent_request: None,
     };
     let result = service.select(&input).await;
     assert_eq!(reads(&service.registry), 0);

@@ -17,15 +17,18 @@ pub fn parent_request_tags(
         return Vec::new();
     };
     let params = params_view(request);
-    let mut tags = metadata_tags(params.metadata)
-        .or_else(|| metadata_tags(params.litellm_metadata))
+    let mut tags = params
+        .metadata
+        .and_then(|metadata| metadata.tags.clone())
+        .or_else(|| {
+            params
+                .litellm_metadata
+                .and_then(|metadata| metadata.tags.clone())
+        })
         .unwrap_or_default();
     let proxy = params.proxy.or(request.proxy_server_request.as_ref());
     let headers = proxy.and_then(|proxy| proxy.headers.as_ref());
-    if !settings.disable_user_agent_tags {
-        append_user_agent_tags(&mut tags, headers);
-    }
-    append_extra_header_tags(&mut tags, headers, &settings.extra_spend_tag_headers);
+    append_header_tags(&mut tags, headers, settings);
     tags
 }
 
@@ -44,30 +47,27 @@ fn params_view(request: &ParentRequest) -> ParamsView<'_> {
     }
 }
 
-// an explicit tags list is used as given; only an absent or null one falls through
-fn metadata_tags(metadata: Option<&TagsMetadata>) -> Option<Vec<String>> {
-    metadata.and_then(|metadata| metadata.tags.clone())
-}
-
-fn append_user_agent_tags(tags: &mut Vec<String>, headers: Option<&BTreeMap<String, String>>) {
-    let Some(user_agent) = headers.and_then(|headers| headers.get("user-agent")) else {
-        return;
-    };
-    if let Some((product, _rest)) = user_agent.split_once('/') {
-        tags.push(format!("User-Agent: {product}"));
-    }
-    tags.push(format!("User-Agent: {user_agent}"));
-}
-
-fn append_extra_header_tags(
+// the user-agent product tags come before the configured extra header tags
+fn append_header_tags(
     tags: &mut Vec<String>,
     headers: Option<&BTreeMap<String, String>>,
-    configured: &[String],
+    settings: &SelectionSettings,
 ) {
     let Some(headers) = headers else {
         return;
     };
-    for header_name in configured {
+    let user_agent = if settings.disable_user_agent_tags {
+        None
+    } else {
+        headers.get("user-agent")
+    };
+    if let Some(user_agent) = user_agent {
+        if let Some((product, _rest)) = user_agent.split_once('/') {
+            tags.push(format!("User-Agent: {product}"));
+        }
+        tags.push(format!("User-Agent: {user_agent}"));
+    }
+    for header_name in &settings.extra_spend_tag_headers {
         if let Some(value) = headers.get(header_name) {
             tags.push(format!("{header_name}: {value}"));
         }

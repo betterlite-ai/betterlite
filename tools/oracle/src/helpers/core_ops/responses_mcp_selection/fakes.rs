@@ -15,21 +15,8 @@ pub(super) struct ScriptError {
 }
 
 pub(super) struct FakeRegistry {
-    servers: Vec<MCPServer>,
-    reads: Mutex<usize>,
-}
-
-impl FakeRegistry {
-    pub(super) fn new(servers: Vec<MCPServer>) -> Self {
-        Self {
-            servers,
-            reads: Mutex::new(0),
-        }
-    }
-
-    pub(super) fn reads(&self) -> usize {
-        *self.reads.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+    pub(super) servers: Vec<MCPServer>,
+    pub(super) reads: Mutex<usize>,
 }
 
 impl McpServerRegistry for FakeRegistry {
@@ -42,26 +29,13 @@ impl McpServerRegistry for FakeRegistry {
 }
 
 pub(super) struct FakeCatalog {
-    database: bool,
-    found: Vec<String>,
-    errors: BTreeMap<String, String>,
-    lookups: Mutex<Vec<String>>,
+    pub(super) database: bool,
+    pub(super) found: Vec<String>,
+    pub(super) errors: BTreeMap<String, String>,
+    pub(super) lookups: Mutex<Vec<String>>,
 }
 
 impl FakeCatalog {
-    pub(super) fn new(
-        database: bool,
-        found: Vec<String>,
-        errors: BTreeMap<String, String>,
-    ) -> Self {
-        Self {
-            database,
-            found,
-            errors,
-            lookups: Mutex::new(Vec::new()),
-        }
-    }
-
     pub(super) fn lookups(&self) -> Vec<String> {
         self.lookups
             .lock()
@@ -107,23 +81,9 @@ impl ToolsetCatalog for FakeCatalog {
 }
 
 pub(super) struct FakePermissions {
-    permissions: BTreeMap<String, Vec<String>>,
-    error: Option<String>,
-    database: bool,
-}
-
-impl FakePermissions {
-    pub(super) fn new(
-        permissions: BTreeMap<String, Vec<String>>,
-        error: Option<String>,
-        database: bool,
-    ) -> Self {
-        Self {
-            permissions,
-            error,
-            database,
-        }
-    }
+    pub(super) permissions: BTreeMap<String, Vec<String>>,
+    pub(super) error: Option<String>,
+    pub(super) database: bool,
 }
 
 #[async_trait]
