@@ -10,6 +10,7 @@ use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_core::api::messages_native_call::records::{BehaviorSettings, CallSettings};
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 use betterlite_core::api::summary_model_access::settings::read_summary_settings;
+use betterlite_core::vertex_embedding_dispatch::VertexEmbeddingDispatchError;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::catalog::CatalogError;
 use betterlite_models::model_metadata_resolution::names::ModelCostMapError;
@@ -57,6 +58,8 @@ pub(crate) enum GatewaySetupError {
     Chat(#[source] ChatCallsError),
     #[error("the logging state is invalid")]
     Logging(#[source] LoggingStateError),
+    #[error("the Vertex deployment settings are invalid")]
+    VertexDispatch(#[source] VertexEmbeddingDispatchError),
 }
 pub(crate) struct GatewayMessagesDispatch {
     parts: Arc<GatewayParts>,
@@ -87,6 +90,7 @@ impl GatewayMessagesDispatch {
             executor.client.clone(),
             Arc::clone(&state.shared.bundled_catalog),
             &state.shared.environment,
+            state.shared.aws_credentials.clone(),
             clock,
         )
         .map(Arc::new)

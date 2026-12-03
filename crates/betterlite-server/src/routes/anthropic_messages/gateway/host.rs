@@ -3,12 +3,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_anthropic::credentials::AnthropicSettings;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_config::sections::vertex_embedding_dispatch::Settings as VertexEmbeddingSettings;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
+use betterlite_core::vertex_embedding_dispatch::{Pinned, pin};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
@@ -44,6 +48,11 @@ pub(super) struct GatewayHost {
     pub(super) hosts: HostSettings,
     pub(super) eden: EdenAiEnv,
     pub(super) clock: Clock,
+    pub(super) vertex: VertexSettings,
+    pub(super) vertex_embedding: VertexEmbeddingSettings,
+    pub(super) vertex_pinned: BTreeMap<String, Pinned>,
+    pub(super) vertex_models: BTreeMap<String, String>,
+    pub(super) aws: Arc<AwsCredentialChain>,
 }
 
 pub(super) fn build(
@@ -51,6 +60,7 @@ pub(super) fn build(
     client: ProxiedClient,
     catalog: Arc<ModelCatalog>,
     environment: &BTreeMap<String, String>,
+    aws: AwsCredentialChain,
     clock: Clock,
 ) -> Result<GatewayHost, GatewaySetupError> {
     let bytes = (BundledCatalog::default().asset)().map_err(GatewaySetupError::Asset)?;
@@ -58,6 +68,21 @@ pub(super) fn build(
     let source = serde_json::from_slice(&bytes).map_err(GatewaySetupError::CatalogJson)?;
     let patterns = CandidatePatterns::new().map_err(GatewaySetupError::Patterns)?;
     let hosts = config.sections.native_messages_hosts_settings.clone();
+    let vertex = config.sections.vertex_credential_sources.clone();
+    let vertex_embedding = config.sections.vertex_embedding_dispatch.clone();
+    let mut vertex_pinned = BTreeMap::new();
+    let mut vertex_models = BTreeMap::new();
+    for (deployment, settings) in config.model_list.iter().zip(&vertex_embedding.deployments) {
+        let pinned = pin(&settings.0).map_err(GatewaySetupError::VertexDispatch)?;
+        vertex_pinned.insert(deployment.model_name.clone(), pinned.clone());
+        if let Some(model) = deployment.litellm_params.model.as_deref() {
+            vertex_pinned.insert(model.to_owned(), pinned.clone());
+            if let Some(model) = model.strip_prefix("vertex_ai/") {
+                vertex_pinned.insert(model.to_owned(), pinned);
+                vertex_models.insert(deployment.model_name.clone(), model.to_owned());
+            }
+        }
+    }
     let eden = EdenAiEnv {
         api_key: environment
             .get("EDENAI_API_KEY")
@@ -93,6 +118,11 @@ pub(super) fn build(
         hosts,
         eden,
         clock,
+        vertex,
+        vertex_embedding,
+        vertex_pinned,
+        vertex_models,
+        aws: Arc::new(aws),
     })
 }
 fn anthropic_settings(config: &Config) -> AnthropicSettings {

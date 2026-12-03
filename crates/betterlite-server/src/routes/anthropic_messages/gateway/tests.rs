@@ -416,15 +416,10 @@ fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
 }
 
 #[test]
-fn the_selector_answers_unbuilt_for_claude_only_native_arms() {
+fn the_selector_routes_vertex_claude_to_the_native_adapter() {
     let selector = GatewaySelector::new();
     let vertex = selector.select("vertex_ai", "claude-3-5-sonnet@20240620");
-    assert!(matches!(
-        vertex,
-        Some(GatewayMessagesConfig::Unbuilt(
-            "anthropic_messages_vertex_ai"
-        ))
-    ));
+    assert!(matches!(vertex, Some(GatewayMessagesConfig::VertexAi)));
     let bedrock = selector.select("bedrock", "anthropic.claude-3-haiku-20240307-v1:0");
     assert!(matches!(
         bedrock,
@@ -449,14 +444,16 @@ fn the_selector_names_each_registered_json_messages_provider(
 }
 
 #[tokio::test]
-async fn a_vertex_claude_deployment_answers_the_not_built_failure() {
+async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
     let state = state_for(&load(""));
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = object(
         r#"{"model":"vertex_ai/claude-3-5-sonnet@20240620","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
     );
-    let message = entry_of(error_of(dispatch.dispatch(data).await));
-    assert!(message.contains("anthropic_messages_vertex_ai"));
+    let failure = failure_of(dispatch.dispatch(data).await);
+    assert_eq!(failure.status, Some(400_u16));
+    assert_eq!(failure.error_type.as_deref(), Some("VertexAIError"));
+    assert!(!failure.message.contains("anthropic_messages_vertex_ai"));
 }
 
 #[tokio::test]
@@ -948,7 +945,7 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
 #[test]
 fn the_gateway_host_knows_configured_model_group_names() {
     let config = load(
-        "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n",
+        "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n      api_base: http://127.0.0.1:8080\n      vertex_project: vertex-project\n      vertex_location: us-central1\n      vertex_credentials: {type: authorized_user, client_id: client-id, client_secret: client-secret, refresh_token: refresh-token, token_uri: http://127.0.0.1:8080/token}\n",
     );
     let state = state_for(&config);
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
@@ -958,6 +955,19 @@ fn the_gateway_host_knows_configured_model_group_names() {
         .as_ref()
         .expect("the Vertex Messages host builds");
     assert!(host.anthropic.known_model_names.contains("vertex-messages"));
+    assert_eq!(
+        host.vertex_models
+            .get("vertex-messages")
+            .map(String::as_str),
+        Some("claude-sonnet-4-6")
+    );
+    let pinned = host.vertex_pinned.get("vertex-messages").unwrap();
+    assert_eq!(pinned.api_base.as_deref(), Some("http://127.0.0.1:8080"));
+    assert_eq!(pinned.credentials.len(), 1);
+    assert_eq!(
+        pinned.options.get("vertex_project"),
+        Some(&Json::Text("vertex-project".to_owned()))
+    );
 }
 
 struct ExpandingMcp;
