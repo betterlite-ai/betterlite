@@ -96,7 +96,7 @@ async def evaluate(scenario: Scenario) -> dict[str, JsonValue]:
     if arguments is None:
         arguments = {}
     try:
-        response: JsonValue = await manager.pre_call_tool_check(
+        response: JsonValue = await manager.pre_call_tool_check(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5793-L5804
             name=scenario["tool_name"],
             arguments=arguments,
             server_name=server.name,
