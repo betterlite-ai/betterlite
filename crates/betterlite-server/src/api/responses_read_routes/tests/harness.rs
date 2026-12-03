@@ -304,15 +304,19 @@ impl MemoryCache {
     }
 
     pub(super) fn stored(&self, polling_id: &str) -> Option<StoredPollState> {
-        let entries = self.entries.lock().expect("the cache entries");
-        let text = entries.get(&get_cache_key(polling_id))?;
-        serde_json::from_str(text).ok()
+        let text = {
+            let entries = self.entries.lock().expect("the cache entries");
+            entries.get(&get_cache_key(polling_id)).cloned()?
+        };
+        serde_json::from_str(&text).ok()
     }
 
     pub(super) fn last_write(&self) -> Option<StoredPollState> {
-        let writes = self.writes.lock().expect("the write log");
-        let text = writes.last()?;
-        serde_json::from_str(text).ok()
+        let text = {
+            let writes = self.writes.lock().expect("the write log");
+            writes.last().cloned()?
+        };
+        serde_json::from_str(&text).ok()
     }
 
     pub(super) fn ops(&self) -> Vec<String> {

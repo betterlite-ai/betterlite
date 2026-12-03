@@ -633,25 +633,33 @@ pub(super) async fn provider_options_reach_all_operations() {
             &caller,
             "options-call",
         );
-        let (answer, call, elapsed) = timed_provider_exchange(
-            &router,
-            request,
-            &listener,
-            ProviderResponse {
-                status: 200,
-                body: GET_BODY,
-                delay: Duration::from_millis(200),
-            },
-        )
-        .await;
-        assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(
-            elapsed < Duration::from_millis(150),
-            "timeout was not applied: {elapsed:?}"
-        );
-        assert_eq!(
-            call.headers.get("x-caller-option").map(String::as_str),
-            Some("forwarded")
-        );
+        assert_provider_option_call(&router, request, &listener).await;
     }
+}
+
+async fn assert_provider_option_call(
+    router: &Router,
+    request: Request<Body>,
+    listener: &TcpListener,
+) {
+    let (answer, call, elapsed) = timed_provider_exchange(
+        router,
+        request,
+        listener,
+        ProviderResponse {
+            status: 200,
+            body: GET_BODY,
+            delay: Duration::from_millis(200),
+        },
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        elapsed < Duration::from_millis(150),
+        "timeout was not applied: {elapsed:?}"
+    );
+    assert_eq!(
+        call.headers.get("x-caller-option").map(String::as_str),
+        Some("forwarded")
+    );
 }

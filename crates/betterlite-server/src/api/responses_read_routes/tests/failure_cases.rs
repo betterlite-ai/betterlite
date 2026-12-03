@@ -212,7 +212,7 @@ async fn assert_managed_echo(server: &Arc<ServerState>, caller: &AuthContext, ca
 
 async fn pre_call_failure_cases(plain: &Arc<ServerState>) {
     assert_pre_call_failure(
-        &plain,
+        plain,
         PreCallFailure::Http {
             status: 418,
             detail: JsonValue::String(String::from("expired")),

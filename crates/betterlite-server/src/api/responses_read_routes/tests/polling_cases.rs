@@ -251,7 +251,10 @@ async fn polling_cache_cases(server: &Arc<ServerState>, caller: &AuthContext, ca
         PollCacheCase::Get | PollCacheCase::Delete => {
             assert_poll_cache_result(&context, case).await;
         }
-        other => assert_poll_cache_paths(&context, other).await,
+        PollCacheCase::Aliases
+        | PollCacheCase::DeniedOwner
+        | PollCacheCase::OwnerSuccess
+        | PollCacheCase::Missing => assert_poll_cache_paths(&context, case).await,
     }
 }
 
