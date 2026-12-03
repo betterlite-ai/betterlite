@@ -562,7 +562,7 @@ impl ToolLister for FakeTools {
             .lock()
             .expect("the tools calls lock")
             .push(auth.request_quota_view().user_id.map(str::to_owned));
-        match self.answer.lock().expect("the tools answer lock").take() {
+        match take(&self.answer, "the tools answer lock") {
             Some(Ok(tools)) => Ok(tools),
             Some(Err(message)) => Err(FakePortFailure { message }),
             None => Ok(Vec::new()),
