@@ -13,6 +13,7 @@ upstream: []
 request:
   method: GET
   path: /v1/batches?model=list-model
+  headers: {}
   body: null
 compare:
   headers: []
