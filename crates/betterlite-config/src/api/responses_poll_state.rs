@@ -82,11 +82,11 @@ pub fn loads_polling_settings(
 impl Section for Raw {
     type Settings = Settings;
 
-    fn convert<L>(self, environment: &L) -> Result<Self::Settings, ConfigError>
+    fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
         L: EnvironmentLookup,
     {
-        self.settings(environment)
+        self.settings(lookup)
     }
 }
 
