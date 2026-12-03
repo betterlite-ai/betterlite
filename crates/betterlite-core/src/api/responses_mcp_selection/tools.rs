@@ -43,11 +43,6 @@ pub fn mcp_server_url(tool: &McpToolConfig) -> Option<&str> {
 }
 
 #[must_use]
-pub fn names_gateway_explicitly(tool: &McpToolConfig) -> bool {
-    mcp_server_url(tool).is_some_and(|url| url.starts_with(LITELLM_PROXY_MCP_SERVER_URL))
-}
-
-#[must_use]
 pub fn proxy_path_mcp_name(tool: &McpToolConfig) -> Option<&str> {
     let url = mcp_server_url(tool)?;
     let rest = url
@@ -70,17 +65,18 @@ pub fn proxy_path_names(tools: &[McpToolConfig]) -> BTreeSet<String> {
 
 #[must_use]
 pub fn should_use_mcp_gateway(tools: &[McpToolConfig]) -> bool {
-    tools
-        .iter()
-        .any(|tool| names_gateway_explicitly(tool) || proxy_path_mcp_name(tool).is_some())
+    tools.iter().any(|tool| {
+        mcp_server_url(tool).is_some_and(|url| url.starts_with(LITELLM_PROXY_MCP_SERVER_URL))
+            || proxy_path_mcp_name(tool).is_some()
+    })
 }
 
 #[must_use]
 pub fn parse_mcp_tools(tools: &[McpToolConfig]) -> SplitMcpTools {
-    let (gateway_tools, other_tools): (Vec<McpToolConfig>, Vec<McpToolConfig>) = tools
-        .iter()
-        .cloned()
-        .partition(|tool| names_gateway_explicitly(tool));
+    let (gateway_tools, other_tools): (Vec<McpToolConfig>, Vec<McpToolConfig>) =
+        tools.iter().cloned().partition(|tool| {
+            mcp_server_url(tool).is_some_and(|url| url.starts_with(LITELLM_PROXY_MCP_SERVER_URL))
+        });
     SplitMcpTools {
         gateway_tools,
         other_tools,
@@ -103,7 +99,7 @@ pub fn split_mcp_tools(tools: &[McpToolConfig], served: &BTreeSet<String>) -> Sp
 }
 
 fn routes_through_gateway_for(tool: &McpToolConfig, served: &BTreeSet<String>) -> bool {
-    if names_gateway_explicitly(tool) {
+    if mcp_server_url(tool).is_some_and(|url| url.starts_with(LITELLM_PROXY_MCP_SERVER_URL)) {
         return true;
     }
     proxy_path_mcp_name(tool).is_some_and(|name| served.contains(name))
