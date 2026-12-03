@@ -57,7 +57,9 @@ impl Reads {
     {
         let mut state = self.0.lock().unwrap();
         state.calls.push(event);
-        ready(read(&state))
+        let result = read(&state);
+        drop(state);
+        ready(result)
     }
 
     pub(crate) fn record(&self, event: String) -> MutexGuard<'_, State> {
