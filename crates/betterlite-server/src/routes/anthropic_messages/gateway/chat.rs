@@ -165,6 +165,7 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
     let timeout = take_timeout(&mut kept)?;
     let api_base = take_text(&mut kept, "api_base")?;
     kept.shift_remove("api_key");
+    kept.shift_remove("metadata");
     if let Some(value) = kept.shift_remove("model_info") {
         match value {
             Json::Null => {}

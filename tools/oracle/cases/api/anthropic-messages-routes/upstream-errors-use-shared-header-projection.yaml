@@ -2,6 +2,7 @@ name: anthropic-messages-upstream-errors-use-shared-header-projection
 config: |
   general_settings:
     master_key: sk-route-test
+  router_settings: {num_retries: 0}
   model_list:
     - model_name: messages-test
       litellm_params:

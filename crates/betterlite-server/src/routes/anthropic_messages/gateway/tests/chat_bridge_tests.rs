@@ -35,3 +35,27 @@ async fn routed_chat_bridge_preserves_url_userinfo_authentication() {
     );
     assert!(!request.body.contains("sk-routed"));
 }
+
+#[tokio::test]
+async fn routed_chat_bridge_sends_only_the_provider_completion_fields() {
+    let upstream = answering(COMPLETION);
+    let api_base = format!("http://{}/v1", upstream.address);
+    let state = state_for(&chat_config(&api_base));
+    let model_id = state.executor.deployments[0].model_id.clone();
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = openai_request(&format!(
+        r#", "api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
+    ));
+
+    let body = answer_of(dispatch.dispatch(data).await.unwrap());
+    assert_eq!(text_of(&body), Some("bridged"));
+    let request = upstream.finish().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(request.body.as_bytes()).unwrap(),
+        serde_json::json!({
+            "messages": [{"role": "user", "content": "hello"}],
+            "model": "gpt-4o-mini",
+            "max_tokens": 16
+        })
+    );
+}
