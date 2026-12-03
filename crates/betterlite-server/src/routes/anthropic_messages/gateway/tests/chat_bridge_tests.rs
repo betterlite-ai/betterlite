@@ -59,7 +59,7 @@ async fn routed_chat_bridge_sends_only_the_provider_completion_fields() {
     let model_id = state.executor.deployments[0].model_id.clone();
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request(&format!(
-        r#", "api_base":"{api_base}","api_key":"sk-upstream","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
+        r#", "api_base":"{api_base}","api_key":"sk-upstream","litellm_call_id":"call-id-123","litellm_metadata":{{"model_info":{{"id":"{model_id}"}}}}"#
     ));
 
     let body = answer_of(dispatch.dispatch(data).await.unwrap());

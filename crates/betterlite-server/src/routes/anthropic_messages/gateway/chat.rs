@@ -21,8 +21,9 @@ use secrecy::SecretString;
 use thiserror::Error;
 
 // acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects
-const CALL_KEYS: [&str; 13] = [
+const CALL_KEYS: [&str; 14] = [
     "custom_llm_provider",
+    "litellm_call_id",
     "litellm_metadata",
     "context_management",
     "litellm_logging_obj",
