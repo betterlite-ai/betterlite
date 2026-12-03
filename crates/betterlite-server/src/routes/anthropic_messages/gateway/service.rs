@@ -43,12 +43,7 @@ pub(super) async fn dispatch_with(
         .redactor
         .as_ref()
         .map_err(|error| render::plain(error.to_string()))?;
-    let deployment_id = data
-        .get("litellm_metadata")
-        .and_then(|metadata| metadata.get("model_info"))
-        .and_then(|model_info| model_info.get("id"))
-        .and_then(|value| value.as_str());
-    let (context, errors) = tracking(parts, redactor, &model, provider.as_deref(), deployment_id);
+    let (context, errors) = tracking(redactor, &model, provider.as_deref());
     let host = parts
         .host
         .as_ref()
@@ -90,11 +85,9 @@ async fn dispatch_outcome(
     }
 }
 fn tracking<'tracking>(
-    parts: &GatewayParts,
     redactor: &'tracking Arc<Redactor>,
     model: &'tracking str,
     provider: Option<&'tracking str>,
-    deployment_id: Option<&str>,
 ) -> (FailureContext<'tracking>, render::StreamErrors) {
     let context = FailureContext {
         model,
@@ -104,7 +97,6 @@ fn tracking<'tracking>(
     let errors = render::StreamErrors {
         model: model.to_owned(),
         provider: provider.map(str::to_owned),
-        response_cost: parts.stream_costs.for_call(deployment_id, model),
         redactor: Arc::clone(redactor),
     };
     (context, errors)

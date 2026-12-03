@@ -1,5 +1,5 @@
 name: anthropic-messages-stream-answers-with-sse-headers
-# Use a model with token prices in both pinned catalogs for the cost header assertion.
+# Even a priced model has no response cost when the stream headers are sent.
 config: |
   general_settings:
     master_key: sk-route-test
@@ -35,7 +35,7 @@ request:
         content: hello
     stream: true
 compare:
-  headers: [content-type, cache-control, x-accel-buffering]
-  headers_present: [x-litellm-call-id, x-litellm-response-cost]
+  headers: [content-type, cache-control, x-accel-buffering, x-litellm-response-cost]
+  headers_present: [x-litellm-call-id]
   upstream_headers: []
   ignore: []

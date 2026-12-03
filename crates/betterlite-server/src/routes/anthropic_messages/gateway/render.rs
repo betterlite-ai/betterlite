@@ -20,14 +20,12 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use betterlite_redact::secret::Redactor;
 use bytes::Bytes;
 use futures_util::stream;
-use rust_decimal::Decimal;
 use serde::Serialize;
 
 const INTERNAL_SERVER_ERROR: &str = "InternalServerError";
 pub(super) struct StreamErrors {
     pub(super) model: String,
     pub(super) provider: Option<String>,
-    pub(super) response_cost: Option<Decimal>,
     pub(super) redactor: Arc<Redactor>,
 }
 
@@ -82,20 +80,15 @@ pub(super) fn entry(
             body: body_object(&value)?,
             hidden: JsonMap::new(),
         }),
-        MessagesEntryResult::Stream(stream) => {
-            let mut hidden = JsonMap::new();
-            if let Some(response_cost) = errors.response_cost {
-                hidden.insert("response_cost".to_owned(), serde_json::json!(response_cost));
-            }
-            Ok(MessagesOutcome::Stream {
-                source: SharedSource {
-                    items: item_stream(stream, errors),
-                    snapshot: None,
-                    buffered: None,
-                },
-                hidden,
-            })
-        }
+        // A stream has no completed response cost to project into the HTTP headers.
+        MessagesEntryResult::Stream(stream) => Ok(MessagesOutcome::Stream {
+            source: SharedSource {
+                items: item_stream(stream, errors),
+                snapshot: None,
+                buffered: None,
+            },
+            hidden: JsonMap::new(),
+        }),
         MessagesEntryResult::None => Err(plain(
             "the anthropic messages call answered with no response".to_owned(),
         )),
