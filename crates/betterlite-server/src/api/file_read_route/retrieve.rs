@@ -1,4 +1,6 @@
 use axum::response::Response;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
@@ -14,14 +16,14 @@ use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use http::HeaderMap;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
-use super::ports::{FileReadFailure, FileReply, Operation};
+use super::ports::{FileReadFailure, FileReadState, FileReply, Operation};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
-use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 
 const MANAGED_FILE_ID_PREFIX: &str = "litellm_proxy";
 
@@ -65,13 +67,20 @@ where
     Catalog: CredentialCatalog + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
-    validate_managed_file(flow, file_id).await?;
+    validate_managed_file(flow.state, flow.principal, file_id).await?;
     flow.absorb().await?;
     let selected = flow.provider(provider_path, query, Some("openai"))?;
     let custom_llm_provider = selected.unwrap_or_else(|| String::from("openai"));
     flow.pre_call(RouteType::FileRetrieve).await?;
 
-    let routing = model_routing(flow, file_id, query).await?;
+    let routing = model_routing(
+        flow.state,
+        flow.principal,
+        &flow.parts.headers,
+        file_id,
+        query,
+    )
+    .await?;
 
     if routing.use_model_routing && routing.credentials.is_some() {
         return model_read(
@@ -92,7 +101,8 @@ where
 }
 
 async fn validate_managed_file<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
+    state: &FileReadState<Catalog, Grants>,
+    principal: &Principal,
     file_id: &str,
 ) -> Result<(), Failure>
 where
@@ -100,11 +110,11 @@ where
     Grants: Send + Sync,
 {
     validate_managed_id(
-        flow.state.require_managed_files,
+        state.require_managed_files,
         Some(file_id),
         ResourceKind::File,
-        flow.state.managed_files.as_deref(),
-        flow.principal,
+        state.managed_files.as_deref(),
+        principal,
     )
     .await
     .map_err(|error| Failure::Refused(errors::managed(&error)))
@@ -118,7 +128,9 @@ struct ModelRouting {
 }
 
 async fn model_routing<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
+    state: &FileReadState<Catalog, Grants>,
+    principal: &Principal,
+    headers: &HeaderMap,
     file_id: &str,
     query: &Query,
 ) -> Result<ModelRouting, Failure>
@@ -126,16 +138,16 @@ where
     Catalog: CredentialCatalog + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
-    let hints = request::model_hints(query, &flow.parts.headers);
+    let hints = request::model_hints(query, headers);
     let routing = handle_model_based_routing(
-        flow.state.catalog.as_deref(),
-        flow.state.grants.as_ref(),
+        state.catalog.as_deref(),
+        state.grants.as_ref(),
         &RoutingRequest {
             file_id,
             hints: &hints,
             check_file_id_encoding: true,
         },
-        flow.principal,
+        principal,
     )
     .await
     .map_err(|error| Failure::Refused(errors::routing(error)))?;

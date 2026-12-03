@@ -1,5 +1,4 @@
 use axum::response::Response;
-use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{

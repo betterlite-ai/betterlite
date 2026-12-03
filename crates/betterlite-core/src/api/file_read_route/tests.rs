@@ -154,7 +154,7 @@ fn a_passed_page_keeps_its_own_fields() {
     let text = to_string(&body).unwrap();
     assert_eq!(
         text,
-        r#"{"object":"list","data":[{"id":"f","bytes":3,"created_at":1,"filename":"a.txt","object":"file","purpose":"assistants","status":"uploaded","expires_at":null,"status_details":null}],"has_more":true,"first_id":"f"}"#
+        r#"{"object":"list","data":[{"id":"f","bytes":3,"created_at":1,"filename":"a.txt","object":"file","purpose":"assistants","status":"uploaded"}],"has_more":true,"first_id":"f"}"#
     );
 }
 

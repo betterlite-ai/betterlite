@@ -5,9 +5,10 @@ use axum::response::Response;
 use super::Failure;
 use super::Flow;
 use crate::api::file_read_route::errors;
-use crate::api::file_read_route::ports::FileReadFailure;
+use crate::api::file_read_route::ports::{FileReadFailure, FileReadHooks, Operation};
 use crate::api::fine_tuning_reply;
 use crate::pre_call::failure::PreCallFailure;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 
 pub(in crate::api::file_read_route) fn refused_pre_call(
     failure: PreCallFailure,
@@ -26,17 +27,12 @@ pub(in crate::api::file_read_route) fn refused_pre_call(
     }
 }
 
-pub(in crate::api::file_read_route) async fn fail<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
+pub(in crate::api::file_read_route) async fn fail(
+    hooks: Arc<dyn FileReadHooks>,
+    data: JsonMap,
+    operation: Operation,
     error: FileReadFailure,
-) -> Response
-where
-    Catalog: Send + Sync,
-    Grants: Send + Sync,
-{
-    let hooks = Arc::clone(&flow.state.hooks);
-    let data = flow.data.clone();
-    let operation = flow.operation;
+) -> Response {
     hooks.failure(&data, &error).await;
     let message = match &error {
         FileReadFailure::Status(status) => status.message.clone(),
@@ -64,6 +60,11 @@ where
 {
     match failure {
         Failure::Response(response) => *response,
-        Failure::Refused(error) => fail(flow, error).await,
+        Failure::Refused(error) => {
+            let hooks = Arc::clone(&flow.state.hooks);
+            let data = flow.data.clone();
+            let operation = flow.operation;
+            fail(hooks, data, operation, error).await
+        }
     }
 }

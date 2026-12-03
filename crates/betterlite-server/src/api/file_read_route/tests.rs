@@ -76,10 +76,15 @@ async fn verify_list_aliases() {
     for uri in ["/files", "/v1/files", "/openai/v1/files"] {
         let reply = call(&state, Some(&caller()), uri).await;
         assert_eq!(reply.status, StatusCode::OK, "{uri}");
-        assert_eq!(text(&reply.body, "/object"), "list");
-        assert_eq!(text(&reply.body, "/data/0/id"), "f");
-        assert_eq!(text(&reply.body, "/first_id"), "f");
-        assert_eq!(text(&reply.body, "/last_id"), "f");
+        assert_text_fields(
+            &reply.body,
+            &[
+                ("/object", "list"),
+                ("/data/0/id", "f"),
+                ("/first_id", "f"),
+                ("/last_id", "f"),
+            ],
+        );
         assert_eq!(
             reply.body.pointer("/has_more").and_then(JsonValue::as_bool),
             Some(false)
@@ -90,6 +95,12 @@ async fn verify_list_aliases() {
             .iter()
             .all(|call| call.operation == Operation::List)
     );
+}
+
+fn assert_text_fields(body: &JsonValue, fields: &[(&str, &str)]) {
+    for (pointer, expected) in fields {
+        assert_eq!(text(body, pointer), *expected, "field {pointer}");
+    }
 }
 
 async fn verify_alias_authentication() {
@@ -519,14 +530,15 @@ async fn assert_out_of_range_limit(
 async fn assert_unparsable_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
     let reply = call(state, Some(&caller()), "/files?limit=abc").await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_unparsable_limit_details(&reply);
-}
-
-fn assert_unparsable_limit_details(reply: &support::Reply) {
-    assert_eq!(text(&reply.body, "/detail/0/loc/0"), "query");
-    assert_eq!(text(&reply.body, "/detail/0/loc/1"), "limit");
-    assert_eq!(text(&reply.body, "/detail/0/type"), "int_parsing");
-    assert_eq!(text(&reply.body, "/detail/0/input"), "abc");
+    assert_text_fields(
+        &reply.body,
+        &[
+            ("/detail/0/loc/0", "query"),
+            ("/detail/0/loc/1", "limit"),
+            ("/detail/0/type", "int_parsing"),
+            ("/detail/0/input", "abc"),
+        ],
+    );
     assert!(reply.body.pointer("/error").is_none());
 }
 
@@ -913,6 +925,15 @@ async fn assert_raised_proxy_and_normalized_errors() {
     let proxy_failure_reply = call(&proxy_failure_state, Some(&caller()), "/files").await;
     assert_envelope(
         &proxy_failure_reply,
+        StatusCode::FORBIDDEN,
+        "permission_error",
+        Some("None"),
+        "403",
+    );
+
+    let proxy_retrieval_reply = call(&proxy_failure_state, Some(&caller()), "/files/f").await;
+    assert_envelope(
+        &proxy_retrieval_reply,
         StatusCode::FORBIDDEN,
         "permission_error",
         None,

@@ -97,9 +97,9 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect::<BTreeMap<_, _>>();
         let hints = ProviderHints {
-            path: provider_path.or(query.provider.as_deref()),
+            path: provider_path,
             header: header.as_deref(),
-            query: query_provider.as_deref(),
+            query: query.provider.as_deref().or(query_provider.as_deref()),
             body: provider_from_body(&body),
         };
         match select_provider(hints, fallback) {
