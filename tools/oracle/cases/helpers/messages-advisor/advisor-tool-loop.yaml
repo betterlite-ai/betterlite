@@ -1,0 +1,22 @@
+kind: helper
+name: messages-advisor-tool-loop
+call:
+  messages_advisor:
+    settings: {allow_client_side_credentials: false, user_url_validation: true, tls_verification_disabled: false}
+    call:
+      model: executor-model
+      messages: [{role: user, content: Explain the plan.}]
+      tools:
+        - {type: advisor_20260301, model: advisor-model}
+        - {name: lookup, description: Look something up., input_schema: {type: object}}
+      max_tokens: 1024
+      custom_llm_provider: openai
+      metadata: {team: t1}
+      kwargs: {litellm_call_id: call-1, user: alice}
+    executor:
+      - {id: msg-1, type: message, role: assistant, content: [{type: text, text: Let me ask.}, {type: tool_use, name: advisor, id: tu-1, input: {question: How do I proceed?}}]}
+      - {id: msg-2, type: message, role: assistant, content: [{type: text, text: Done.}]}
+    advisor:
+      - {id: msg-3, type: message, role: assistant, content: [{type: text, text: Do X.}, {type: text, text: Then Y.}]}
+env: {}
+compare: {ignore: []}
