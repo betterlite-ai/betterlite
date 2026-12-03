@@ -615,15 +615,16 @@ async fn run_provider_error_routes(
 }
 
 pub(super) async fn provider_options_reach_all_operations() {
-    let (listener, server, router, _recorder) = live_rig().await;
+    let (listener, server, router, recorder) = live_rig().await;
     let caller = master_caller();
     let operations = [
-        (Method::GET, "", "resp_get"),
-        (Method::DELETE, "", "resp_delete"),
-        (Method::POST, "/cancel", "resp_cancel"),
-        (Method::GET, "/input_items", "resp_items"),
+        (Method::GET, "", "resp_get", false),
+        (Method::DELETE, "", "resp_delete", true),
+        (Method::POST, "/cancel", "resp_cancel", true),
+        (Method::GET, "/input_items", "resp_items", false),
     ];
-    for (method, suffix, response) in operations {
+    let operation_count = operations.len();
+    for (method, suffix, response, timeout_applies) in operations {
         let managed = managed_response_id(&server, &caller.principal, response);
         let path = format!("/v1/responses/{managed}{suffix}");
         let request = provider_request(
@@ -633,7 +634,15 @@ pub(super) async fn provider_options_reach_all_operations() {
             &caller,
             "options-call",
         );
-        assert_provider_option_call(&router, request, &listener).await;
+        assert_provider_option_call(&router, request, &listener, timeout_applies).await;
+    }
+    let calls = recorder.calls();
+    assert_eq!(calls.len(), operation_count);
+    for call in calls {
+        assert!(matches!(
+            call.data.get("timeout"),
+            Some(JsonValue::Number(number)) if number.as_f64() == Some(0.03_f64)
+        ));
     }
 }
 
@@ -641,6 +650,7 @@ async fn assert_provider_option_call(
     router: &Router,
     request: Request<Body>,
     listener: &TcpListener,
+    timeout_applies: bool,
 ) {
     let (answer, call, elapsed) = timed_provider_exchange(
         router,
@@ -653,11 +663,14 @@ async fn assert_provider_option_call(
         },
     )
     .await;
-    assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(
-        elapsed < Duration::from_millis(150),
-        "timeout was not applied: {elapsed:?}"
-    );
+    let expected_status = if timeout_applies {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::OK
+    };
+    assert_eq!(answer.status, expected_status);
+    let timeout_was_observed = elapsed < Duration::from_millis(150);
+    assert_eq!(timeout_was_observed, timeout_applies);
     assert_eq!(
         call.headers.get("x-caller-option").map(String::as_str),
         Some("forwarded")

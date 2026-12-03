@@ -263,7 +263,7 @@ where
 #[tokio::test]
 async fn polling_races() {
     literals();
-    polling_absent_cache();
+    assert_polling_absent_cache().await;
     missing_state().await;
     factory_order().await;
     denied_state().await;
@@ -313,6 +313,10 @@ fn literals() {
 
 #[tokio::test]
 async fn polling_absent_cache() {
+    assert_polling_absent_cache().await;
+}
+
+async fn assert_polling_absent_cache() {
     let store = FakeStore {
         cache: CacheMode::Missing,
         ..FakeStore::ready()

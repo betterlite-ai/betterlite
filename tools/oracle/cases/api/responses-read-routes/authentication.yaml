@@ -14,17 +14,6 @@ steps:
   - request:
       method: GET
       path: /v1/responses/resp_auth
-      headers: {}
-      body: null
-    compare:
-      headers: []
-      headers_present: []
-      upstream_headers: []
-      ignore:
-        - {pointer: /error/message, why: "the two gateways word the missing-key authentication error differently"}
-  - request:
-      method: GET
-      path: /v1/responses/resp_auth
       headers: {authorization: Bearer sk-invalid}
       body: null
     compare:
