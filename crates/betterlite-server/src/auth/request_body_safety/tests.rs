@@ -254,6 +254,14 @@ async fn unreadable_bodies_are_buffered_after_authentication() {
     assert!(!reached.load(Ordering::Acquire));
 }
 
+// a valid JSON object of exactly `size` bytes, so only the size bound decides what the request proves
+fn json_body_of(size: usize) -> String {
+    let padding = size.saturating_sub("{\"padding\":\"\"}".len());
+    let body = format!("{{\"padding\":\"{}\"}}", "x".repeat(padding));
+    assert_eq!(body.len(), size);
+    body
+}
+
 #[tokio::test]
 async fn oversized_bodies_are_refused_before_the_handler() {
     // with no configured size the auth read keeps the default JSON body cap, so one byte over it is a 413
@@ -271,7 +279,7 @@ async fn oversized_bodies_are_refused_before_the_handler() {
     assert!(!reached);
 
     // the configured max_request_size_mb lowers the bound, and a body exactly at it is still forwarded
-    let at_limit = "x".repeat(0x0010_0000);
+    let at_limit = json_body_of(0x0010_0000);
     let (at_status, _at_body, at_reached) = run_request_with(
         &config("  max_request_size_mb: 1\n"),
         "application/json",
@@ -281,7 +289,7 @@ async fn oversized_bodies_are_refused_before_the_handler() {
     assert_eq!(at_status, StatusCode::OK);
     assert!(at_reached);
 
-    let over = "x".repeat(0x0010_0001);
+    let over = json_body_of(0x0010_0001);
     let (over_status, over_body, over_reached) = run_request_with(
         &config("  max_request_size_mb: 1\n"),
         "application/json",

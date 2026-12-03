@@ -1,5 +1,6 @@
 use crate::api::request_body::read_request_body;
 use crate::auth::auth_headers::lowercased_headers;
+use crate::auth::request_body_safety::request_object;
 use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -47,30 +48,32 @@ impl BodySource for Source<'_> {
     }
     fn cache_parsed_body(&mut self, _body: JsonObject) {}
     async fn read_body(&mut self) -> Result<JsonObject, BodyReadError> {
-        let parsed = read_request_body(
-            &request_body_input(self.parts, self.bytes),
+        let input = RequestBodyInput {
+            method: self.parts.method.to_string(),
+            route_path: self.parts.uri.path().to_owned(),
+            headers: lowercased_headers(&self.parts.headers),
+            body: self.bytes.to_vec(),
+            ..RequestBodyInput::default()
+        };
+        let parsed = match read_request_body(
+            &input,
             &self.state.config.sections.request_body,
             &ApiLimits::default(),
-        )
-        .map_err(|error| BodyReadError::Proxy(Box::new(parse_exception(&error))))?;
+        ) {
+            Ok(parsed) => parsed,
+            // B750 hands the form's request.form() fields to the auth path, so a broken one is no body error
+            Err(RequestBodyError::UndecodedForm | RequestBodyError::InvalidFormMetadata) => {
+                let content_type = input.headers.get("content-type").map_or("", String::as_str);
+                return Ok(request_object(self.bytes, content_type).unwrap_or_default());
+            }
+            Err(error) => return Err(BodyReadError::Proxy(Box::new(parse_exception(&error)))),
+        };
         serde_json::to_vec(&parsed.body)
             .and_then(|bytes| serde_json::from_slice(&bytes))
             .map_err(|_error| BodyReadError::Unreadable)
     }
     fn populate_path_params(&self, body: JsonObject) -> Result<JsonObject, PathParamsError> {
         Ok(body)
-    }
-}
-fn request_body_input(parts: &Parts, bytes: &Bytes) -> RequestBodyInput {
-    RequestBodyInput {
-        method: parts.method.to_string(),
-        route_path: parts.uri.path().to_owned(),
-        headers: lowercased_headers(&parts.headers),
-        body: bytes.to_vec(),
-        query_params: BTreeMap::new(),
-        client_requested_model: None,
-        cached_body: None,
-        form_fields: None,
     }
 }
 fn parse_exception(error: &RequestBodyError) -> ProxyException {
@@ -80,8 +83,6 @@ fn parse_exception(error: &RequestBodyError) -> ProxyException {
         error_type: facts.error_type.to_owned(),
         param: Some(facts.param.to_owned()),
         code: ExceptionCode::Text(facts.code.to_owned()),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
+        ..ProxyExceptionInit::default()
     })
 }
