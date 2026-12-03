@@ -10,7 +10,7 @@ use secrecy::ExposeSecret as _;
 use super::records::{ParentRequest, ProxyServerRequest, SelectionSettings};
 
 // LiteLLM reads litellm_params.metadata when litellm_params is present and the top-level kwargs otherwise
-pub(super) fn metadata_view(
+pub(super) const fn metadata_view(
     request: &ParentRequest,
 ) -> (&Option<MetadataMap>, &Option<MetadataMap>) {
     match &request.litellm_params {
