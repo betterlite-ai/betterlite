@@ -1,7 +1,6 @@
 use std::error::Error as StdError;
 
 use betterlite_logging::analytics::python::FormatError;
-use betterlite_mcp::tool_access::ToolAccessError;
 use thiserror::Error;
 
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -56,15 +55,5 @@ impl KeyTeamAccessError {
         Source: StdError + Send + Sync + 'static,
     {
         Self(Box::new(source))
-    }
-}
-
-impl<Read, Ceiling> From<ToolAccessError<Read, Ceiling>> for KeyTeamAccessError
-where
-    Read: StdError + Send + Sync + 'static,
-    Ceiling: StdError + Send + Sync + 'static,
-{
-    fn from(error: ToolAccessError<Read, Ceiling>) -> Self {
-        Self::from_source(error)
     }
 }

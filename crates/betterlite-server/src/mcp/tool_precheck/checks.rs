@@ -1,17 +1,12 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use betterlite_auth::admitted_user::DelegatedHuman;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_logging::analytics::python::repr;
-use betterlite_mcp::access::{AccessReads, RegistryReads};
-use betterlite_mcp::ceilings::reads::CeilingReads;
-use betterlite_mcp::server_grants::GrantReads;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::allowlist::server_applies_tool_allowlist;
 use betterlite_mcp::server_utils::names::match_known_tool_name;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
-use betterlite_mcp::tool_access::{ToolAccess, ToolReads};
 use serde_json::json;
 
 use crate::mcp::hook_payloads::ToolArguments;
@@ -159,26 +154,4 @@ pub trait KeyTeamToolAccess: Send + Sync {
         server_id: &str,
         auth: &UserAPIKeyAuth,
     ) -> Result<bool, KeyTeamAccessError>;
-}
-
-#[async_trait]
-impl<R, V, G, C, H, T> KeyTeamToolAccess for ToolAccess<R, V, G, C, H, T>
-where
-    R: AccessReads,
-    V: RegistryReads,
-    G: GrantReads,
-    C: CeilingReads,
-    H: DelegatedHuman + Send,
-    T: ToolReads,
-{
-    async fn is_tool_allowed_for_server(
-        &self,
-        tool_name: &str,
-        server_id: &str,
-        auth: &UserAPIKeyAuth,
-    ) -> Result<bool, KeyTeamAccessError> {
-        ToolAccess::is_tool_allowed_for_server(self, tool_name, server_id, Some(auth))
-            .await
-            .map_err(KeyTeamAccessError::from)
-    }
 }
