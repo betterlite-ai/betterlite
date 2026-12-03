@@ -490,7 +490,14 @@ async fn assert_invalid_list_limits() {
     let limit_state = Setup::new(Arc::new(Sdk::default()))
         .with_pre_call(Arc::clone(&limit_pre_call))
         .state();
-    let below_minimum_reply = call(&limit_state, Some(&caller()), "/files?limit=0").await;
+    assert_below_minimum_limit(&limit_state).await;
+    assert_above_maximum_limit(&limit_state).await;
+    assert_unparsable_limit(&limit_state).await;
+    assert!(limit_pre_call.calls().is_empty());
+}
+
+async fn assert_below_minimum_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
+    let below_minimum_reply = call(state, Some(&caller()), "/files?limit=0").await;
     assert_envelope(
         &below_minimum_reply,
         StatusCode::BAD_REQUEST,
@@ -502,7 +509,10 @@ async fn assert_invalid_list_limits() {
         text(&below_minimum_reply.body, "/error/message"),
         "Invalid 'limit': integer below minimum value. Expected a value >= 1, but got 0 instead."
     );
-    let above_maximum_reply = call(&limit_state, Some(&caller()), "/files?limit=10001").await;
+}
+
+async fn assert_above_maximum_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
+    let above_maximum_reply = call(state, Some(&caller()), "/files?limit=10001").await;
     assert_envelope(
         &above_maximum_reply,
         StatusCode::BAD_REQUEST,
@@ -514,7 +524,10 @@ async fn assert_invalid_list_limits() {
         text(&above_maximum_reply.body, "/error/message"),
         "Invalid 'limit': integer above maximum value. Expected a value <= 10000, but got 10001 instead."
     );
-    let unparsable_limit_reply = call(&limit_state, Some(&caller()), "/files?limit=abc").await;
+}
+
+async fn assert_unparsable_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
+    let unparsable_limit_reply = call(state, Some(&caller()), "/files?limit=abc").await;
     assert_eq!(
         unparsable_limit_reply.status,
         StatusCode::UNPROCESSABLE_ENTITY
@@ -533,7 +546,6 @@ async fn assert_invalid_list_limits() {
     );
     assert_eq!(text(&unparsable_limit_reply.body, "/detail/0/input"), "abc");
     assert!(unparsable_limit_reply.body.pointer("/error").is_none());
-    assert!(limit_pre_call.calls().is_empty());
 }
 
 async fn assert_managed_list_is_allowed() {
