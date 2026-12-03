@@ -3,13 +3,14 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_access::checks::tool_is_granted;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use betterlite_server::mcp::hook_payloads::ToolArguments;
 use betterlite_server::mcp::tool_precheck::checks::KeyTeamToolAccess;
-use betterlite_server::mcp::tool_precheck::error::{KeyTeamAccessError, PreCheckError};
+use betterlite_server::mcp::tool_precheck::error::PreCheckError;
 use betterlite_server::mcp::tool_precheck::{PreCallCheck, PreCallHookResult, pre_call_check};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -64,12 +65,14 @@ struct KernelAccess {
 
 #[async_trait]
 impl KeyTeamToolAccess for KernelAccess {
+    type Error = std::io::Error;
+
     async fn is_tool_allowed_for_server(
         &self,
         tool_name: &str,
         _server_id: &str,
         _auth: &UserAPIKeyAuth,
-    ) -> Result<bool, KeyTeamAccessError> {
+    ) -> Result<bool, Self::Error> {
         Ok(tool_is_granted(tool_name, self.granted.as_deref()))
     }
 }
@@ -114,6 +117,7 @@ fn scenario_view(runtime: &Runtime, scenario: &Scenario) -> Result<Value, Box<He
         hooks: None,
         access: &access,
         server: &server,
+        prefix_policy: PrefixPolicy::default(),
         raw_headers: &raw_headers,
         header_context: &header_context,
         logging: None,
@@ -161,7 +165,7 @@ fn result_view(result: &PreCallHookResult) -> Result<Value, Box<HelperError>> {
     Ok(json!({"ok": true, "result": {}}))
 }
 
-fn denial_view(error: &PreCheckError) -> Result<Value, Box<HelperError>> {
+fn denial_view(error: &PreCheckError<std::io::Error>) -> Result<Value, Box<HelperError>> {
     match error.denial() {
         Some(denial) => Ok(json!({
             "ok": false,
