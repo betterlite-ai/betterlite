@@ -167,12 +167,16 @@ enum EventError {
     Security(#[from] ResponsesIdSecurityError),
 }
 
-fn event<N: NonceSource, D: SecretDiagnostics>(
+fn event<N, D>(
     bytes: &[u8],
     policy: &ResponsesIdSecurity<'_, N, D>,
     context: Option<&AuthContext>,
     rewritten: &mut BTreeMap<String, String>,
-) -> Result<IndexMap<String, Json>, EventError> {
+) -> Result<IndexMap<String, Json>, EventError>
+where
+    N: NonceSource,
+    D: SecretDiagnostics,
+{
     let mut body = match decode_response_event(bytes)? {
         DecodedStreamResponse::Known { record, .. } => transcode(&record)?,
         DecodedStreamResponse::Generic(record) => transcode(&record)?,
@@ -188,7 +192,7 @@ fn event<N: NonceSource, D: SecretDiagnostics>(
         };
         let mut record = ResponsesAPIStreamingResponse::Generic(GenericEvent {
             r#type: kind,
-            extra: body,
+            extra: body.into_iter().collect(),
         });
         policy.rewrite_stream_chunk(
             Some("/v1/responses"),

@@ -78,7 +78,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 pub struct ServerState {
-    pub(crate) responses_polling: Arc<ResponsePollingStore>,
+    pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,

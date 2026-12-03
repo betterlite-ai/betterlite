@@ -80,7 +80,7 @@ async fn unmanaged_id_policy_precedes_http(
     request.extensions_mut().insert(caller);
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status().as_u16(), status);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     if status == 403 {
         assert!(text.contains("permission_error"));
@@ -113,7 +113,7 @@ async fn managed_id_decodes_to_the_admitted_owner() {
     request.extensions_mut().insert(caller);
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert_managed_id(&bytes, &config);
     assert_eq!(
         upstream.finish().unwrap().line,
@@ -225,7 +225,7 @@ async fn stream_text(app: Router) -> String {
             .unwrap()
             .starts_with("text/event-stream")
     );
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 

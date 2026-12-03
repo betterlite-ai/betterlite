@@ -86,7 +86,7 @@ async fn interceptions_refuse_before_http(#[case] fields: &str, #[case] entry: &
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains(entry), "{text}");
     assert!(!text.contains("connect"));
@@ -151,7 +151,7 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
     let body = String::from_utf8(
-        to_bytes(response.into_body(), 65536)
+        to_bytes(response.into_body(), 0x0001_0000)
             .await
             .unwrap()
             .to_vec(),
@@ -197,7 +197,7 @@ async fn assert_chat_exchange(app: Router, streaming: bool) {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains("bridged"));
     assert!(text.contains("output_text"));

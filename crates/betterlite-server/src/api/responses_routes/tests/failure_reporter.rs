@@ -160,12 +160,14 @@ async fn failure_reporter_calls_b8399_once(#[case] reject: bool) {
     let result = reporter
         .report(&error, &default_management_auth(None).unwrap())
         .await;
-    if reject {
-        let failure = result.unwrap_err();
-        assert_eq!(failure.status, 429);
-        assert_eq!(failure.message, "callback rejected");
-    } else if let Err(failure) = result {
-        panic!("{}", failure.message);
+    match result {
+        Ok(()) if !reject => {}
+        Ok(()) => panic!("a rejected callback must fail the report"),
+        Err(failure) if reject => {
+            assert_eq!(failure.status, 429);
+            assert_eq!(failure.message, "callback rejected");
+        }
+        Err(failure) => panic!("{}", failure.message),
     }
     assert_eq!(callback.calls.load(Ordering::SeqCst), 1);
 }

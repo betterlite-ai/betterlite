@@ -15,7 +15,10 @@ struct RedisPollCache {
     connection: OnceCell<MultiplexedConnection>,
 }
 impl RedisPollCache {
-    async fn query<T: FromRedisValue>(&self, command: &Cmd) -> RedisResult<T> {
+    async fn query<T>(&self, command: &Cmd) -> RedisResult<T>
+    where
+        T: FromRedisValue,
+    {
         let mut connection = self
             .connection
             .get_or_try_init(|| async {

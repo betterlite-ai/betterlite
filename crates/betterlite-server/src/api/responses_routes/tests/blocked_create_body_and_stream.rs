@@ -119,7 +119,7 @@ async fn blocked_create_body_and_stream(#[case] stream: &str, #[case] fail: bool
         failure.data.lock().unwrap().as_ref(),
         Some(&serde_json::from_str::<Json>(r#"{"from_exception":"yes"}"#).unwrap())
     );
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     if fail {
         assert!(text.contains("failure hook refused"));

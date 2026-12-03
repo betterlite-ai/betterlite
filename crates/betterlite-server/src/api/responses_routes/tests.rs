@@ -133,7 +133,7 @@ async fn create_auth_and_required_input(
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     if status == 200 {
         assert!(
             String::from_utf8(bytes.to_vec())
@@ -181,7 +181,7 @@ async fn native_background_without_managed_hook(
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), expected);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     if expected == 500 {
         assert_enterprise_failure(&bytes);
     }
@@ -231,7 +231,7 @@ async fn assert_provider_response(response: Response) {
             .unwrap()
             .ends_with("/v1/")
     );
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body: Json = serde_json::from_slice(&bytes).unwrap();
     let expected: Json = serde_json::from_str(RESPONSE).unwrap();
     let Json::Object(fields) = body else {

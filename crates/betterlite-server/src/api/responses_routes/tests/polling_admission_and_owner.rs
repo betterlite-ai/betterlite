@@ -69,7 +69,7 @@ async fn queued_owner_ttl_and_detached_provider() {
     let (request, fingerprint) = owner_request();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status().as_u16(), 200);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let Json::Object(queued) = serde_json::from_slice::<Json>(&bytes).unwrap() else {
         panic!("expected queued response")
     };
@@ -139,7 +139,7 @@ async fn admission_failure_precedes_polling_identity_and_cache() {
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 429);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let actual: Json = serde_json::from_slice(&bytes).unwrap();
     let expected: Json = serde_json::from_str(
         r#"{"error":{"message":"slow down","type":"rate_limit_error","param":null,"code":"429"}}"#,
@@ -193,7 +193,7 @@ async fn polling_requires_input_and_tracked_worker(
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(String::from_utf8(bytes.to_vec()).unwrap().contains(message));
     assert!(cache.writes.lock().unwrap().is_empty());
 }
@@ -219,7 +219,7 @@ async fn redis_polling_round_trip_and_ttl(#[case] location: &str) {
     let queued = polling
         .create_initial_state(NewPollRequest {
             polling_id: id,
-            created_at: 1741476542,
+            created_at: 1_741_476_542,
             metadata: None,
             owner: None,
         })
