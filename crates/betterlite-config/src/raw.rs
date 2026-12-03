@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde_with::{As, DefaultOnNull};
 
 use crate::providers::bedrock::request_policy::RawMetadataField;
 use crate::tls::VerifySetting;
@@ -49,6 +50,8 @@ pub(super) struct RawParams {
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct RawInfo {
     pub(super) id: Option<String>,
+    #[serde(default, deserialize_with = "As::<DefaultOnNull>::deserialize")]
+    pub(super) access_groups: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
