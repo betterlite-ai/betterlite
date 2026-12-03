@@ -217,11 +217,7 @@ async fn observe_websocket(
         .into_bytes(),
     };
     match Box::pin(websocket::authenticate(state, master, socket)).await {
-        SocketAnswer::Authenticated(_) => Observed {
-            outcome: "allowed".to_owned(),
-            status: None,
-            close: None,
-        },
+        SocketAnswer::Authenticated(_) => observation(None, None),
         SocketAnswer::Denied(denied) => {
             let close = denied.close_code.or(match &denied.exception {
                 websocket::SocketException::WebSocket { code } => Some(*code),
@@ -231,11 +227,7 @@ async fn observe_websocket(
                 websocket::SocketException::Http { status, .. } => Some(*status),
                 websocket::SocketException::WebSocket { .. } => None,
             };
-            Observed {
-                outcome: "denied".to_owned(),
-                status,
-                close,
-            }
+            observation(status, close)
         }
     }
 }
@@ -257,22 +249,22 @@ async fn observe_http(
         input.path.as_str()
     };
     let Ok(request) = request(method, path, headers, &input.body) else {
-        return Observed {
-            outcome: "denied".to_owned(),
-            status: Some(400),
-            close: None,
-        };
+        return observation(Some(400), None);
     };
     match Box::pin(authorized(&state, master, request)).await {
-        Ok(_) => Observed {
-            outcome: "allowed".to_owned(),
-            status: None,
-            close: None,
+        Ok(_) => observation(None, None),
+        Err(denied) => observation(Some(denied.response.status().as_u16()), None),
+    }
+}
+
+fn observation(status: Option<u16>, close: Option<u16>) -> Observed {
+    Observed {
+        outcome: if status.is_some() || close.is_some() {
+            "denied".to_owned()
+        } else {
+            "allowed".to_owned()
         },
-        Err(denied) => Observed {
-            outcome: "denied".to_owned(),
-            status: Some(denied.response.status().as_u16()),
-            close: None,
-        },
+        status,
+        close,
     }
 }

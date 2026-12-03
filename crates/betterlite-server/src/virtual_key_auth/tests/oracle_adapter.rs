@@ -35,7 +35,11 @@ async fn oracle_adapter_preserves_http_and_websocket_answers() {
         path: "/v1/chat/completions".to_owned(),
         headers: BTreeMap::new(),
         body: r#"{"model":"gpt-test"}"#.to_owned(),
-        ..ObserveInput::default()
+        allow_user_auth: false,
+        metrics_required: false,
+        has_database: false,
+        litellm_key_header_name: None,
+        model: None,
     })
     .await
     .unwrap();
@@ -48,13 +52,21 @@ async fn oracle_adapter_preserves_http_and_websocket_answers() {
         path: "/v1/realtime".to_owned(),
         model: Some("gpt-test".to_owned()),
         headers: BTreeMap::from([("authorization".to_owned(), "Bearer sk-master".to_owned())]),
-        ..ObserveInput::default()
+        allow_user_auth: false,
+        metrics_required: false,
+        has_database: false,
+        litellm_key_header_name: None,
+        method: String::new(),
+        body: String::new(),
     })
     .await
     .unwrap();
     assert_eq!(allowed.outcome, "allowed");
     assert_eq!(allowed.close, None);
+}
 
+#[tokio::test]
+async fn oracle_database_lookup_rejects_unknown_key() {
     let unknown = observe(
         serde_json::from_str::<ObserveInput>(
             r#"{"mode":"http","master_key":"sk-master","has_database":true,
@@ -116,4 +128,16 @@ async fn oracle_http_keeps_first_casefolded_header() {
     let answer = observe(input).await.unwrap();
     assert_eq!(answer.outcome, "allowed");
     assert_eq!(answer.status, None);
+}
+
+#[tokio::test]
+async fn oracle_websocket_denial_records_close_code() {
+    let input = serde_json::from_str::<ObserveInput>(
+        r#"{"mode":"websocket","master_key":"sk-master","path":"/v1/realtime"}"#,
+    )
+    .unwrap();
+    let answer = observe(input).await.unwrap();
+    assert_eq!(answer.outcome, "denied");
+    assert_eq!(answer.status, Some(403));
+    assert_eq!(answer.close, Some(1008));
 }
