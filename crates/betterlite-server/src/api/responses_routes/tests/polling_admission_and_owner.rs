@@ -115,6 +115,20 @@ async fn queued_owner_ttl_and_detached_provider() {
     assert_eq!(key, &format!("litellm:polling:response:{id}"));
     let record: PollRecord = serde_json::from_str(initial).unwrap();
     assert_eq!(record.response, queued);
+    let completed: PollRecord = serde_json::from_str(&writes.last().unwrap().1).unwrap();
+    assert_eq!(
+        completed.response.get("status"),
+        Some(&Json::Text(String::from("completed")))
+    );
+    assert_eq!(
+        completed.response.get("usage"),
+        Some(
+            &serde_json::from_str::<Json>(
+                r#"{"input_tokens":2,"output_tokens":3,"total_tokens":5}"#
+            )
+            .unwrap()
+        )
+    );
     let owner = record.owner.unwrap();
     assert_ne!(owner.user_id, "forged");
     assert_ne!(owner.team_id, "forged");
@@ -245,4 +259,64 @@ async fn polling_requires_input_and_tracked_worker(
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     assert!(String::from_utf8(bytes.to_vec()).unwrap().contains(message));
     assert!(cache.writes.lock().unwrap().is_empty());
+}
+
+#[rstest::rstest]
+#[case::router("router_settings:\n  redis_url:")]
+#[case::cache("litellm_settings:\n  cache_params:\n    url:")]
+#[tokio::test]
+async fn redis_polling_round_trip_and_ttl(#[case] location: &str) {
+    use crate::api::responses_routes::polling::store;
+    use betterlite_core::api::responses_poll_state::{access::PollAccess, store::NewPollRequest};
+    use betterlite_redis_fixture::server::RedisFixture;
+    let redis = RedisFixture::start().await.unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!("{location} '{}'\n", redis.as_ref()))
+    .unwrap();
+    let mut polling = store(&config);
+    Arc::get_mut(&mut polling).unwrap().ttl = 17;
+    let id = "litellm_poll_round_trip";
+    assert!(
+        polling
+            .get_state(id, PollAccess::AuthDisabled)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let queued = polling
+        .create_initial_state(NewPollRequest {
+            polling_id: id,
+            created_at: 1741476542,
+            metadata: None,
+            owner: None,
+        })
+        .await
+        .unwrap();
+    let loaded = polling
+        .get_state(id, PollAccess::AuthDisabled)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded, queued);
+    let mut connection = redis::Client::open(redis.as_ref())
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let ttl: i64 = redis::cmd("TTL")
+        .arg(format!("litellm:polling:response:{id}"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert!((16..=17).contains(&ttl));
+    assert!(polling.delete_polling(id).await.unwrap());
+    assert!(
+        polling
+            .get_state(id, PollAccess::AuthDisabled)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

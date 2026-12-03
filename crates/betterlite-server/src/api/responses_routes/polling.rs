@@ -256,7 +256,7 @@ impl PollRequestProcessor for BackgroundProcessor {
             .headers()
             .get(http::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            != Some("text/event-stream")
+            .is_none_or(|value| !value.starts_with("text/event-stream"))
         {
             return Ok(PollProcessed::NonStreaming);
         }
