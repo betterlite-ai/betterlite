@@ -49,8 +49,10 @@ pub(super) fn decode(
         // under the experimental handler PerplexityChatConfig.transform_response runs before the read
         HostedPlatform::Perplexity if sent.experimental_handler => {
             let value = experimental_reply(&raw, &checked.body)?;
-            usage_source = value.clone();
-            serde_json::from_value(value).map_err(|source| OperationError::Decode {
+            let encoded =
+                serde_json::to_value(&value).map_err(|source| OperationError::Encode { source })?;
+            usage_source = value;
+            serde_json::from_value(encoded).map_err(|source| OperationError::Decode {
                 operation: "chat",
                 source,
             })?
