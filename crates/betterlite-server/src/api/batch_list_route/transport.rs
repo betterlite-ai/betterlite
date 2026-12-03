@@ -124,7 +124,6 @@ fn openai_connection(window: &BatchListWindow, provider: OpenAiBatchListCall) ->
         client: None,
     }
 }
-
 async fn run_xai_list(
     client: &ProxiedClient,
     settings: &XaiSettings,
@@ -138,17 +137,18 @@ async fn run_xai_list(
         api_key: provider.api_key.as_ref(),
         timeout,
     };
-    XaiBatches {
+    let response = XaiBatches {
         transport: client.clone(),
         settings: settings.clone(),
         limits,
     }
     .list_batches(context, window.after.as_deref(), window.limit)
-    .await
-    .map(BatchListRouteResult::from_xai_page)
-    .map_err(ProviderError::Xai)
+    .await;
+    match response {
+        Ok(page) => Ok(BatchListRouteResult::from_xai_page(page)),
+        Err(error) => Err(ProviderError::Xai(error)),
+    }
 }
-
 fn provider_request(input: ProviderInput) -> BatchProviderListInput {
     BatchProviderListInput {
         provider: input.provider,
