@@ -245,14 +245,17 @@ fn apply_otel_service_names(
     slot: MetadataField,
     metadata: Option<&Metadata>,
 ) {
-    for name in OTEL_SERVICE_NAME_KEYS {
-        if let Some(text) = metadata
-            .and_then(|fields| fields.get(name))
-            .and_then(as_text)
-            .filter(|text| !text.trim().is_empty())
-        {
-            write_slot(data, slot, name, Json::Text(text.to_owned()));
-        }
+    let service_names: Metadata = OTEL_SERVICE_NAME_KEYS
+        .into_iter()
+        .filter_map(|name| {
+            let text = metadata?.get(name).and_then(as_text)?;
+            (!text.trim().is_empty()).then(|| (name.to_owned(), Json::Text(text.to_owned())))
+        })
+        .collect();
+    if !service_names.is_empty() {
+        let mut bucket = take_bucket(data, slot);
+        bucket.extend(service_names);
+        data.insert(slot.as_str().to_owned(), Json::Object(bucket));
     }
 }
 
