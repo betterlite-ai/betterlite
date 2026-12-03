@@ -130,11 +130,11 @@ impl GrantReads for Reads {
             })
             .map_err(|never| match never {})
     }
-    async fn user_team_ids(
+    fn user_team_ids(
         &self,
         user_id: &str,
         requires_fresh_policy: bool,
-    ) -> GrantAnswer<Option<Vec<String>>> {
+    ) -> impl Future<Output = GrantAnswer<Option<Vec<String>>>> + Send {
         self.query(
             format!("roster:{user_id}:{requires_fresh_policy}"),
             |state| {
@@ -144,7 +144,6 @@ impl GrantReads for Reads {
                 Ok(Some(state.roster.clone()))
             },
         )
-        .await
     }
     fn access_group_server_ids(
         &self,
