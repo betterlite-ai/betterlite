@@ -38,12 +38,14 @@ pub fn session_id(headers: &[(String, String)]) -> Option<&str> {
 }
 
 // ast-grep-ignore: no-padded-one-line-functions - B8195 requires a production entry point enforcing local eviction before peer publication.
-pub async fn invalidate_byok<Transport: InvalidationTransport>(
+pub async fn invalidate_byok<Transport>(
     cache: &ByokCredentialCache,
     transport: &Transport,
     user_id: &str,
     server_id: &str,
-) {
+) where
+    Transport: InvalidationTransport,
+{
     let key = cache.invalidate_byok_credential(user_id, server_id);
     transport.publish(&key, None, None).await;
 }
