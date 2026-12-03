@@ -152,7 +152,10 @@ pub struct Observed {
 
 pub async fn observe(input: ObserveInput) -> Result<Observed, OracleError> {
     let source = generated_config(&input);
-    let state = state_yaml(&source, bool::from(input.database))?;
+    let state = state_yaml(
+        &source,
+        matches!(input.database, DatabaseFixture::UnknownKey),
+    )?;
     let header_pairs = input
         .headers
         .iter()

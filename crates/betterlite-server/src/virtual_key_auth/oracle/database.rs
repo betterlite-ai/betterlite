@@ -1,7 +1,7 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize)]
-#[serde(from = "bool", into = "bool")]
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(from = "bool")]
 pub enum DatabaseFixture {
     #[default]
     Absent,
@@ -18,11 +18,8 @@ impl From<bool> for DatabaseFixture {
     }
 }
 
-impl From<DatabaseFixture> for bool {
-    fn from(value: DatabaseFixture) -> Self {
-        match value {
-            DatabaseFixture::Absent => false,
-            DatabaseFixture::UnknownKey => true,
-        }
+impl Serialize for DatabaseFixture {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(matches!(self, Self::UnknownKey))
     }
 }

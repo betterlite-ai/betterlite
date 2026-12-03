@@ -116,7 +116,10 @@ fn oracle_boolean_fields_use_wire_defaults(#[case] source: &str, #[case] expecte
     let input = serde_json::from_str::<ObserveInput>(source).unwrap();
     assert_eq!(input.allow_user_auth, expected);
     assert_eq!(input.metrics_required, expected);
-    assert_eq!(bool::from(input.database), expected);
+    assert_eq!(
+        matches!(input.database, DatabaseFixture::UnknownKey),
+        expected
+    );
     assert_eq!(
         serde_json::to_string(&input.database).unwrap(),
         expected.to_string()
