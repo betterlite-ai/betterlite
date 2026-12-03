@@ -784,7 +784,7 @@ async fn batch_list_model_grant_denial_is_forbidden() {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(
-        "general_settings:\n  master_key: batch-list-test-key\nmodel_list:\n  - model_name: allowed-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: sk-batch-list\n",
+        "general_settings:\n  master_key: batch-list-test-key\nmodel_list:\n  - model_name: allowed-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: sk-batch-list\n  - model_name: forbidden-model\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://127.0.0.1:1/v1\n      api_key: sk-batch-list-forbidden\n",
     )
     .expect("the test config loads");
     let server = state_for(&config);
