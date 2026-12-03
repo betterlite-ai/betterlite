@@ -13,16 +13,7 @@ use std::collections::BTreeMap;
 pub(super) fn typed_input_failure(error: &BatchListRouteError) -> Response {
     match error {
         BatchListRouteError::FieldType { .. } => {
-            let mut response = Json(DetailErrors {
-                detail: vec![ValidationIssue {
-                    loc: vec![String::from("body"), error.param().to_owned()],
-                    msg: error.to_string(),
-                    kind: String::from("string_type"),
-                }],
-            })
-            .into_response();
-            *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-            response
+            validation_failure("body", error.param(), "string_type", &error.to_string())
         }
     }
 }
@@ -37,14 +28,31 @@ pub(super) fn limit_failure(error: &BatchListLimitError) -> Response {
 pub(super) fn body_failure(error: &RequestBodyError) -> Response {
     let facts = error.facts();
     let status = StatusCode::from_u16(facts.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let error = ProxyErrorBody {
+    let error_body = ProxyErrorBody {
         message: error.to_string(),
         error_type: facts.error_type.to_owned(),
         param: Some(facts.param.to_owned()),
         code: facts.code.to_owned(),
         provider_specific_fields: BTreeMap::default(),
     };
-    (status, Json(ProxyErrorEnvelope { error })).into_response()
+    (status, Json(ProxyErrorEnvelope { error: error_body })).into_response()
+}
+pub(super) fn validation_failure(
+    location: &str,
+    parameter: &str,
+    kind: &str,
+    message: &str,
+) -> Response {
+    let mut response = Json(DetailErrors {
+        detail: vec![ValidationIssue {
+            loc: vec![location.to_owned(), parameter.to_owned()],
+            msg: message.to_owned(),
+            kind: kind.to_owned(),
+        }],
+    })
+    .into_response();
+    *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    response
 }
 pub(super) fn no_router_failure() -> Response {
     proxy_failure(
