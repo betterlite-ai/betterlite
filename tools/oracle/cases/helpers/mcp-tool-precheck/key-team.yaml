@@ -1,0 +1,15 @@
+kind: helper
+name: mcp-tool-precheck-key-team
+call:
+  b8464: {"scenarios": [
+    {"server": {"server_id": "srv-1", "name": "srv"}, "tool_name": "weather", "auth": true, "granted_tools": ["weather"]},
+    {"server": {"server_id": "srv-1", "name": "srv"}, "tool_name": "time", "auth": true, "granted_tools": ["weather"]},
+    {"server": {"server_id": "srv-1", "name": "srv"}, "tool_name": "weather", "auth": true, "granted_tools": []},
+    {"server": {"server_id": "srv-1", "name": "srv"}, "tool_name": "weather", "auth": true, "granted_tools": null},
+    {"server": {"server_id": "srv-1", "name": "srv"}, "tool_name": "weather", "auth": true},
+    {"server": {"server_id": "srv-1", "name": "srv"}, "tool_name": "weather"},
+    {"server": {"server_id": "srv-1", "name": "srv"}, "tool_name": "time", "auth": true, "granted_tools": ["weather", "time"]}
+  ]}
+env: {}
+compare:
+  ignore: []

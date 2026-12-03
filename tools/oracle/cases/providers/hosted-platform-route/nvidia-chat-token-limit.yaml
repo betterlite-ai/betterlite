@@ -1,0 +1,41 @@
+name: hosted-nvidia-chat-token-limit
+config: |
+  model_list:
+    - model_name: nim
+      litellm_params:
+        model: nvidia_nim/nvidia/nemotron-4-340b-instruct
+        api_base: "{{upstream}}"
+        api_key: oracle-nim-key
+  router_settings: {num_retries: 0}
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: nim-reply, object: chat.completion, created: 1700000000, model: nvidia/nemotron-4-340b-instruct, choices: [{index: 0, message: {role: assistant, content: hello}, finish_reason: stop}], usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}}
+  - status: 429
+    headers: {content-type: application/json, x-should-retry: "false"}
+    body: {error: {message: rate limited, type: rate_limit_error, param: null, code: rate_limit_exceeded}}
+steps:
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: nim, messages: [{role: user, content: hi}], max_completion_tokens: 64}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: [{pointer: /id, why: Response ids are generated independently.}, {pointer: /created, why: Response timestamps are generated independently.}]
+  # The 429 says x-should-retry false, so the OpenAI SDK behind LiteLLM makes one upstream call as betterlite does;
+  # a request-level max_retries is not usable here, since LiteLLM reads it from the body and betterlite refuses it.
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: nim, messages: [{role: user, content: hi}], max_completion_tokens: 64}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own provider error message.}

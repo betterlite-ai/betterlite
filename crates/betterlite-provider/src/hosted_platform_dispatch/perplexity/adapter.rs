@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 use std::io::Error as IoError;
 
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::call_params::normalize_drop_params;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::embedding::EmbeddingResponse;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::perplexity_embedding;
 use betterlite_openai::perplexity_embedding::error::PerplexityEmbeddingError;
 use betterlite_openai::perplexity_embedding::reply::transform_embedding_response;
@@ -18,18 +17,11 @@ use url::Url;
 
 use super::embedding;
 use crate::hosted_platform_dispatch::call::EmbeddingCall;
-use crate::operation::{
-    EmbeddingOperation, OperationError, OperationRequest, OperationResult, RequestKind, success,
-};
+use crate::operation::{EmbeddingOperation, OperationError, OperationResult, success};
 use crate::prepared::body::authorization_value;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
-use crate::provider::Adapter;
 use crate::transform_retry::TransformRetry;
-
-// main.py sends a perplexity/ embedding through the shared HTTP handler with PerplexityEmbeddingConfig
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Perplexity;
 
 // LiteLLM's DEFAULT_EMBEDDING_PARAM_VALUES: every other request field is collected into extra_body
 const DEFAULT_EMBEDDING_PARAMS: [&str; 6] = [
@@ -55,68 +47,38 @@ enum LeafError {
     Base64(base64::DecodeError),
 }
 
-impl Adapter for Perplexity {
-    const NAME: &'static str = "perplexity";
-
-    fn prepare(
-        &self,
-        request: &OperationRequest,
-        deployment: &Deployment,
-        _catalog: &CatalogCapabilities,
-    ) -> Result<PreparedRequest, OperationError> {
-        let RequestKind::Embedding(operation) = request.kind() else {
-            return Err(unsupported());
-        };
-        prepared_embedding(operation, deployment)
+// The gateway reads a Perplexity embedding reply here, since the adapter owns no runtime of its own.
+pub(crate) fn decode_embedding(
+    prepared: &PreparedRequest,
+    upstream: Upstream,
+) -> Result<OperationResult, OperationError> {
+    let (PreparedKind::Embedding(sent), Upstream::Buffered(response)) = (prepared.kind(), upstream)
+    else {
+        return Err(OperationError::UnsupportedOperation {
+            provider: String::from("perplexity"),
+            operation: String::from("provider endpoint"),
+        });
+    };
+    let checked = success(response)?;
+    let model = sent.client_model.as_deref().unwrap_or_default();
+    let reply = match transform_embedding_response(model, checked.status, &checked.body) {
+        Ok(reply) => reply,
+        Err(error) => return Err(reply_error(error, checked)),
+    };
+    let mut decoded = serde_json::to_vec(&reply)
+        .and_then(|bytes| serde_json::from_slice::<EmbeddingResponse>(&bytes))
+        .map_err(|source| OperationError::Decode {
+            operation: "embedding",
+            source,
+        })?;
+    if let Some(reply_model) = &sent.client_model {
+        reply_model.clone_into(&mut decoded.model);
     }
-
-    async fn execute(
-        &self,
-        client: &ProxiedClient,
-        prepared: &PreparedRequest,
-        _deployment: &Deployment,
-    ) -> Result<Upstream, OperationError> {
-        prepared.send(client).await
-    }
-
-    fn decode(
-        &self,
-        prepared: &PreparedRequest,
-        upstream: Upstream,
-    ) -> Result<OperationResult, OperationError> {
-        let (PreparedKind::Embedding(sent), Upstream::Buffered(response)) =
-            (prepared.kind(), upstream)
-        else {
-            return Err(unsupported());
-        };
-        let checked = success(response)?;
-        let model = sent.client_model.as_deref().unwrap_or_default();
-        let reply = match transform_embedding_response(model, checked.status, &checked.body) {
-            Ok(reply) => reply,
-            Err(error) => return Err(reply_error(error, checked)),
-        };
-        let mut decoded = serde_json::to_vec(&reply)
-            .and_then(|bytes| serde_json::from_slice::<EmbeddingResponse>(&bytes))
-            .map_err(|source| OperationError::Decode {
-                operation: "embedding",
-                source,
-            })?;
-        if let Some(reply_model) = &sent.client_model {
-            reply_model.clone_into(&mut decoded.model);
-        }
-        Ok(OperationResult::Embedding(Box::new(decoded)))
-    }
-}
-
-fn unsupported() -> OperationError {
-    OperationError::UnsupportedOperation {
-        provider: String::from(Perplexity::NAME),
-        operation: String::from("provider endpoint"),
-    }
+    Ok(OperationResult::Embedding(Box::new(decoded)))
 }
 
 // LiteLLM's get_optional_params_embeddings: a set user is refused unless drop_params drops it, and every other request field plus a client extra_body is merged over the transformed body
-fn prepared_embedding(
+pub(crate) fn prepared_embedding(
     operation: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {

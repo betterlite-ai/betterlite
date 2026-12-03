@@ -1,0 +1,6 @@
+task: B8195
+deviations:
+  - what: Duplicate display names within one server resolve to the smallest original tool name.
+    why: Shared BTreeMap records have lost insertion order. LiteLLM's winner varies with YAML order or PostgreSQL jsonb key order. The architect approved using the existing map order rather than changing the storage pipeline.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L1605-L1623
+kept_bugs: []
