@@ -698,6 +698,35 @@ fn experimental_perplexity_usage_keeps_search_fields() {
     );
 }
 
+// Only the experimental handler adds annotations, so a plain read keeps the citations unread.
+#[test]
+fn a_non_experimental_perplexity_reply_gets_no_annotations() {
+    let provider = Provider::HostedPlatform(HostedPlatform::Perplexity);
+    let prepared = provider
+        .prepare(
+            &chat("sonar", false, ""),
+            &deployment("sonar", true),
+            &catalog(),
+        )
+        .unwrap();
+    let response = UpstreamResponse {
+        status: 200,
+        headers: http::HeaderMap::new(),
+        body: br#"{"id":"x","object":"chat.completion","created":1,"model":"sonar","choices":[{"index":0,"message":{"role":"assistant","content":"See [1]."},"finish_reason":"stop"}],"citations":["https://source.example"],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7,"citation_tokens":1}}"#.to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("Perplexity chat reply")
+    };
+    assert!(reply.choices.first().unwrap().message.annotations.is_none());
+    assert_eq!(
+        reply.usage.passthrough.get("citation_tokens"),
+        Some(&serde_json::json!(1_u64))
+    );
+}
+
 #[rstest]
 #[case::fireworks_ai(
     HostedPlatform::FireworksAi,
