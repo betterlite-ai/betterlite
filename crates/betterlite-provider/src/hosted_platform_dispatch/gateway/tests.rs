@@ -14,6 +14,7 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::params::ParameterError;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
@@ -433,7 +434,7 @@ fn chat_parameter_policy_together() {
 #[case::together_ai(
     HostedPlatform::TogetherAi,
     "BAAI/bge-base-en-v1.5",
-    r#"{"model":"client","input":"hi"}"#
+    r#"{"model":"client","input":"hi","encoding_format":"float","truncate":null,"extra_body":{"provider_option":"kept"}}"#
 )]
 #[case::nvidia_nim_options(
     HostedPlatform::NvidiaNim,
@@ -455,15 +456,99 @@ fn routed_embeddings(#[case] platform: HostedPlatform, #[case] model: &str, #[ca
         .unwrap();
     if let PreparedRequest::HostedPlatform(sent) = prepared {
         assert!(sent.chat.http.url.path().ends_with("/embeddings"));
-        if platform == HostedPlatform::NvidiaNim {
-            let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
-            assert_eq!(body.get("input_type").and_then(Json::as_str), Some("query"));
-            assert_eq!(body.get("truncate").and_then(Json::as_str), Some("END"));
+        assert_eq!(
+            sent.chat.http.headers.get(AUTHORIZATION).unwrap(),
+            "Bearer key"
+        );
+        let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
+        assert_eq!(body.get("model").and_then(Json::as_str), Some(model));
+        match platform {
+            HostedPlatform::FireworksAi => assert_eq!(
+                body.get("dimensions"),
+                Some(&Json::Number(serde_json::Number::from(256_u64)))
+            ),
+            HostedPlatform::TogetherAi => {
+                assert_eq!(
+                    body.get("encoding_format").and_then(Json::as_str),
+                    Some("float")
+                );
+                assert_eq!(
+                    body.get("provider_option").and_then(Json::as_str),
+                    Some("kept")
+                );
+                assert!(body.get("truncate").is_none());
+                assert!(body.get("extra_body").is_none());
+            }
+            HostedPlatform::NvidiaNim => {
+                assert_eq!(body.get("input_type").and_then(Json::as_str), Some("query"));
+                assert_eq!(body.get("truncate").and_then(Json::as_str), Some("END"));
+            }
+            HostedPlatform::Groq | HostedPlatform::Cloudflare | HostedPlatform::Perplexity => {}
         }
     } else {
         assert_eq!(platform, HostedPlatform::Perplexity);
         assert!(matches!(prepared, PreparedRequest::Embedding(_)));
     }
+}
+
+#[test]
+fn fireworks_embeddings_refuse_and_drop_standard_params_the_model_lacks() {
+    let request = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("nomic-ai/nomic-embed-text-v1.5"),
+        request: serde_json::from_str::<EmbeddingRequest>(
+            r#"{"model":"client","input":"hi","user":"someone"}"#,
+        )
+        .unwrap(),
+    }));
+    let error = Provider::HostedPlatform(HostedPlatform::FireworksAi)
+        .prepare(
+            &request,
+            &deployment("nomic-ai/nomic-embed-text-v1.5", true),
+            &catalog(),
+        )
+        .unwrap_err();
+    let OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    } = error
+    else {
+        panic!("an unsupported parameter error: {error}");
+    };
+    assert_eq!(names, vec![String::from("user")]);
+    let mut dropping = deployment("nomic-ai/nomic-embed-text-v1.5", true);
+    dropping.drop_params = Some(DropParams::Flag(true));
+    let prepared = Provider::HostedPlatform(HostedPlatform::FireworksAi)
+        .prepare(&request, &dropping, &catalog())
+        .unwrap();
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("the fireworks embedding request");
+    };
+    let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
+    assert!(body.get("user").is_none());
+}
+
+#[test]
+fn together_embeddings_take_the_configured_encoding_format() {
+    let request = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: String::from("BAAI/bge-base-en-v1.5"),
+        request: serde_json::from_str::<EmbeddingRequest>(r#"{"model":"client","input":"hi"}"#)
+            .unwrap(),
+    }));
+    let mut entry = deployment("BAAI/bge-base-en-v1.5", true);
+    Arc::get_mut(entry.regional.as_mut().unwrap())
+        .unwrap()
+        .hosted
+        .embedding_format = Some(String::from("base64"));
+    let prepared = Provider::HostedPlatform(HostedPlatform::TogetherAi)
+        .prepare(&request, &entry, &catalog())
+        .unwrap();
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("the together embedding request");
+    };
+    let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
+    assert_eq!(
+        body.get("encoding_format").and_then(Json::as_str),
+        Some("base64")
+    );
 }
 
 #[rstest]
