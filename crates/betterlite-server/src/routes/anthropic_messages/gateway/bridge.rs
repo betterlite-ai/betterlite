@@ -243,7 +243,7 @@ fn chat_failure(
             ))
         }
         MessagesChatCallError::Completion(GatewayChatError::Failure(ChatFailure::Route(route))) => {
-            route_failure(context, route)
+            route_failure(context, &route)
         }
         MessagesChatCallError::Completion(GatewayChatError::Failure(
             ChatFailure::InvalidControl { source },
@@ -266,8 +266,8 @@ fn chat_failure(
     }
 }
 
-fn route_failure(context: &FailureContext<'_>, error: ChatError) -> MessagesCallError {
-    if let ChatError::Provider { response } = &error {
+fn route_failure(context: &FailureContext<'_>, error: &ChatError) -> MessagesCallError {
+    if let ChatError::Provider { response } = error {
         let text = from_utf8(&response.body).unwrap_or("");
         return render::failure(context.status(response.status, text));
     }

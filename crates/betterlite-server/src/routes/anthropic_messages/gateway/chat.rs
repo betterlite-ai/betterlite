@@ -136,12 +136,22 @@ impl ChatCompletion for GatewayChatCompletion {
 fn chat_request(fields: &Object) -> Result<(ChatRequest, Option<Duration>), GatewayChatError> {
     let mut kept = fields.clone();
     let timeout = take_timeout(&mut kept)?;
-    if let Some(value) = kept.shift_remove("model_info")
-        && !matches!(value, Json::Null | Json::Object(_))
-    {
-        return Err(GatewayChatError::Request(RequestError::FieldType {
-            name: "model_info",
-        }));
+    if let Some(value) = kept.shift_remove("model_info") {
+        match value {
+            Json::Null => {}
+            Json::Object(info) => {
+                if let Some(name) = info.keys().find(|name| name.as_str() != "id") {
+                    return Err(GatewayChatError::Request(RequestError::Unsupported {
+                        name: format!("model_info.{name}"),
+                    }));
+                }
+            }
+            Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+                return Err(GatewayChatError::Request(RequestError::FieldType {
+                    name: "model_info",
+                }));
+            }
+        }
     }
     for key in CALL_KEYS {
         kept.shift_remove(key);
@@ -203,35 +213,23 @@ fn pick_deployment(
 }
 
 fn model_info_id(fields: &Object) -> Option<&str> {
-    let info = fields
-        .get("model_info")
+    let routed_id = fields
+        .get("litellm_metadata")
         .and_then(|value| match value {
-            Json::Object(info) => Some(info),
+            Json::Object(metadata) => metadata.get("model_info"),
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
         })
-        .or_else(|| {
-            fields
-                .get("litellm_metadata")
-                .and_then(|value| match value {
-                    Json::Object(metadata) => metadata.get("model_info"),
-                    Json::Null
-                    | Json::Bool(_)
-                    | Json::Number(_)
-                    | Json::Text(_)
-                    | Json::List(_) => None,
-                })
-                .and_then(|value| match value {
-                    Json::Object(info) => Some(info),
-                    Json::Null
-                    | Json::Bool(_)
-                    | Json::Number(_)
-                    | Json::Text(_)
-                    | Json::List(_) => None,
-                })
-        })?;
-    match info.get("id") {
-        Some(Json::Text(id)) => Some(id.as_str()),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => None,
+        .and_then(|value| match value {
+            Json::Object(info) => info.get("id"),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+        });
+    let direct_id = fields.get("model_info").and_then(|value| match value {
+        Json::Object(info) => info.get("id"),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+    });
+    let id = routed_id.or(direct_id)?;
+    match id {
+        Json::Text(id) => Some(id.as_str()),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
 }

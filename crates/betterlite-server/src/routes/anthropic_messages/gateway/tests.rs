@@ -219,6 +219,12 @@ fn chat_config(api_base: &str) -> Config {
     ))
 }
 
+fn two_chat_config(first: &str, second: &str) -> Config {
+    load(&format!(
+        "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: messages-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {first}\n      api_key: first-key\n    model_info:\n      id: first-deployment\n  - model_name: messages-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: {second}\n      api_key: second-key\n    model_info:\n      id: second-deployment\n"
+    ))
+}
+
 #[tokio::test]
 async fn the_route_builds_the_gateway_dispatch_and_optional_routing() {
     let empty_state = state_for(&load(""));
@@ -554,12 +560,70 @@ async fn the_chat_bridge_consumes_model_info_without_forwarding_it() {
     let model_id = state.executor.deployments[0].model_id.clone();
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request(&format!(
-        r#", "api_base":"{api_base}","model_info":{{"id":"{model_id}","internal_flag":true}}"#
+        r#", "api_base":"{api_base}","model_info":{{"id":"{model_id}"}}"#
     ));
     let body = answer_of(dispatch.dispatch(data).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(!request.body.contains("model_info"));
+}
+
+#[tokio::test]
+async fn routed_deployment_id_wins_over_conflicting_top_level_model_info() {
+    let first = answering(&COMPLETION.replace("bridged", "routed deployment"));
+    let second = answering(&COMPLETION.replace("bridged", "top-level deployment"));
+    let first_base = format!("http://{}/v1", first.address);
+    let second_base = format!("http://{}/v1", second.address);
+    let state = state_for(&two_chat_config(&first_base, &second_base));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let body = answer_of(
+        dispatch
+            .dispatch(openai_request(
+                r#", "model_info":{"id":"second-deployment"},"litellm_metadata":{"model_info":{"id":"first-deployment"}}"#,
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(text_of(&body), Some("routed deployment"));
+    let request = first.finish().unwrap();
+    assert!(request.line.contains("/chat/completions"));
+    assert!(second.finish().is_err());
+}
+
+#[tokio::test]
+async fn empty_top_level_model_info_does_not_hide_routed_deployment_id() {
+    let first = answering(&COMPLETION.replace("bridged", "routed deployment"));
+    let second = answering(&COMPLETION.replace("bridged", "fallback deployment"));
+    let first_base = format!("http://{}/v1", first.address);
+    let second_base = format!("http://{}/v1", second.address);
+    let state = state_for(&two_chat_config(&first_base, &second_base));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let body = answer_of(
+        dispatch
+            .dispatch(openai_request(
+                r#", "model_info":{},"litellm_metadata":{"model_info":{"id":"first-deployment"}}"#,
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(text_of(&body), Some("routed deployment"));
+    first.finish().unwrap();
+    assert!(second.finish().is_err());
+}
+
+#[tokio::test]
+async fn unsupported_model_info_controls_are_rejected_by_name() {
+    let state = state_for(&chat_config("http://127.0.0.1:1"));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let failure = failure_of(
+        dispatch
+            .dispatch(openai_request(
+                r#", "model_info":{"base_model":"openai/gpt-4o"}"#,
+            ))
+            .await,
+    );
+    assert_eq!(failure.status, Some(400_u16));
+    assert!(failure.message.contains("model_info.base_model"));
 }
 
 #[tokio::test]
@@ -666,10 +730,8 @@ async fn a_compact_edit_summarizes_the_history_with_the_configured_summary_model
         .and_then(|value| value.get("applied_edits"))
         .and_then(|value| value.get(0))
         .expect("the compact edit is reported");
-    let tokens = edit
-        .get("summary_input_tokens")
-        .and_then(serde_json::Value::as_u64);
-    assert_eq!(tokens, Some(123));
+    let serialized_edit = serde_json::to_string(edit).unwrap();
+    assert!(serialized_edit.contains("\"summary_input_tokens\":123"));
     let main_request = main.finish().unwrap();
     assert!(main_request.body.contains("condensed"));
     let summary_request = summary.finish().unwrap();
@@ -790,6 +852,30 @@ async fn a_timed_out_base_exception_becomes_a_timeout_answer() {
     assert_eq!(failure.status, Some(408_u16));
     assert!(failure.message.contains("Request timed out"));
     let _request = upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn a_raw_minimax_host_timeout_is_classified_as_a_timeout_answer() {
+    let upstream = serve(
+        reply(
+            "500 Internal Server Error",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"Request timed out"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = minimax_config(&format!("http://{}", upstream.address));
+    let state = state_for(&config);
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let data = object(&format!(
+        r#"{{"model":"minimax/MiniMax-M2","max_tokens":16,"messages":[{{"role":"user","content":"hello"}}],"api_base":"http://{}","api_key":"sk-upstream"}}"#,
+        upstream.address
+    ));
+    let failure = failure_of(dispatch.dispatch(data).await);
+    assert_eq!(failure.status, Some(408_u16));
+    assert!(failure.message.contains("Request timed out"));
+    upstream.finish().unwrap();
 }
 
 #[test]

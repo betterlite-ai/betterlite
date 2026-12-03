@@ -18,12 +18,19 @@ pub(super) fn failure_outcome(
     error: GatewayEntryError,
 ) -> Result<MessagesDispatchOutcome, MessagesCallError> {
     match error {
-        GatewayEntryError::Native(failure) if failure.class == "Exception" => Ok(
-            MessagesDispatchOutcome::BaseLlmException(MessagesBaseLlmException {
-                status_code: failure.status.unwrap_or(500_u16),
-                message: failure.message,
-            }),
-        ),
+        GatewayEntryError::Native(failure)
+            if matches!(
+                failure.class.as_str(),
+                "Exception" | "BaseLLMException" | "EdenAIException"
+            ) =>
+        {
+            Ok(MessagesDispatchOutcome::BaseLlmException(
+                MessagesBaseLlmException {
+                    status_code: failure.status.unwrap_or(500_u16),
+                    message: failure.message,
+                },
+            ))
+        }
         GatewayEntryError::Native(failure) => {
             Ok(MessagesDispatchOutcome::Raised(RaisedException {
                 class: failure.class,

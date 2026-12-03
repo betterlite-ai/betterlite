@@ -84,7 +84,11 @@ async fn host_execute(
     config: &MessagesHostConfig,
     call: NativeMessagesCall<GatewayMessagesConfig>,
 ) -> PortResult<MessagesEntryResult> {
-    let context = failure_context(host, &call);
+    let context = FailureContext {
+        model: &call.model,
+        provider: Some(&call.custom_llm_provider),
+        redactor: &host.anthropic.redactor,
+    };
     let response = send(host, config, &call).await?;
     let limits = &host.anthropic.client.limits;
     if call.stream {
@@ -138,7 +142,11 @@ async fn send(
         .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
     request.deadline = deadline(&call.kwargs, call.stream)
         .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
-    let context = failure_context(host, call);
+    let context = FailureContext {
+        model: &call.model,
+        provider: Some(&call.custom_llm_provider),
+        redactor: &host.anthropic.redactor,
+    };
     host.anthropic
         .client
         .send_following(request)
@@ -267,16 +275,5 @@ fn host_status(config: &MessagesHostConfig, status: u16, text: &str) -> NativeMe
         kind: None,
         param: None,
         code: None,
-    }
-}
-
-fn failure_context<'call>(
-    host: &'call GatewayHost,
-    call: &'call NativeMessagesCall<GatewayMessagesConfig>,
-) -> FailureContext<'call> {
-    FailureContext {
-        model: &call.model,
-        provider: Some(&call.custom_llm_provider),
-        redactor: &host.anthropic.redactor,
     }
 }
