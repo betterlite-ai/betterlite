@@ -62,123 +62,9 @@ where
         hidden: JsonMap::new(),
         body: start.body,
     };
-    match list(&mut flow, provider_path, &query).await {
+    match flow.list(provider_path, &query).await {
         Ok(response) => response,
         Err(failure) => flow::failure::refuse(&mut flow, failure).await,
-    }
-}
-
-async fn list<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    provider_path: Option<&str>,
-    query: &Query,
-) -> Result<Response, Failure>
-where
-    Catalog: FileListCatalog,
-    Grants: FileListGrants<Catalog>,
-{
-    validate_file_list_limit(query.limit)
-        .map_err(|error| Failure::Refused(errors::invalid_limit(error)))?;
-    flow.absorb().await?;
-    flow.pre_call(RouteType::ListFineTuningJobs).await?;
-
-    let (routed_model, read_reply) = route_read(flow, provider_path, query).await?;
-    if let Some(model) = routed_model {
-        flow::routed_debug(Operation::List, &model, None);
-    }
-    let Some(reply) = read_reply else {
-        return Err(Failure::Refused(errors::http(
-            500,
-            PROVIDER_OR_TARGET_MESSAGE,
-        )));
-    };
-    flow.hidden = reply.hidden;
-    let body = flow::dispatch::listed_response(&reply.answer);
-    finish_list(flow, body).await
-}
-
-async fn route_read<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    provider_path: Option<&str>,
-    query: &Query,
-) -> Result<(Option<String>, Option<FileReply>), Failure>
-where
-    Catalog: FileListCatalog,
-    Grants: FileListGrants<Catalog>,
-{
-    let (model, routed_credentials) = model_route(flow, query).await?;
-    let credentials = match routed_credentials {
-        Some(credentials) => CredentialInput::Model(credentials),
-        None => target_credentials(flow, provider_path, query).await?,
-    };
-    let reply = credential_read(flow, query, credentials).await?;
-    Ok((model, reply))
-}
-
-async fn model_route<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
-    query: &Query,
-) -> Result<(Option<String>, Option<JsonObject>), Failure>
-where
-    Catalog: FileListCatalog,
-    Grants: FileListGrants<Catalog>,
-{
-    let hints = request::model_hints(query, &flow.parts.headers);
-    let routing = handle_model_based_routing(
-        flow.state.catalog.as_deref(),
-        flow.state.grants.as_ref(),
-        &RoutingRequest {
-            file_id: "",
-            hints: &hints,
-            check_file_id_encoding: false,
-        },
-        flow.principal,
-    )
-    .await
-    .map_err(|error| Failure::Refused(errors::routing(error)))?;
-    let model = routing.model.clone().filter(|_| routing.use_model_routing);
-    let credentials = routing
-        .use_model_routing
-        .then_some(routing.credentials)
-        .flatten();
-    Ok((model, credentials))
-}
-
-async fn target_credentials<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    provider_path: Option<&str>,
-    query: &Query,
-) -> Result<CredentialInput, Failure>
-where
-    Catalog: FileListCatalog,
-    Grants: FileListGrants<Catalog>,
-{
-    match select_target(query.target_model_names.as_deref()) {
-        TargetSelection::One(target) => {
-            if flow.state.catalog.is_none() {
-                return Err(Failure::Refused(errors::http(
-                    500,
-                    ROUTER_NOT_INITIALIZED_MESSAGE,
-                )));
-            }
-            let credentials = authorized_credentials(
-                flow.state.catalog.as_deref(),
-                flow.state.grants.as_ref(),
-                target,
-                flow.principal,
-                "file list",
-            )
-            .await
-            .map_err(|error| Failure::Refused(errors::routing(error)))?;
-            Ok(CredentialInput::Model(credentials))
-        }
-        TargetSelection::Many => Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE))),
-        TargetSelection::Missing => {
-            let provider = flow
-                .provider(provider_path, query, None)?
-                .unwrap_or_else(|| String::from("openai"));
-            Ok(CredentialInput::Team(provider))
-        }
     }
 }
 
@@ -187,94 +73,170 @@ enum CredentialInput {
     Team(String),
 }
 
-async fn credential_read<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    query: &Query,
-    input: CredentialInput,
-) -> Result<Option<FileReply>, Failure>
+impl<Catalog, Grants> Flow<'_, Catalog, Grants>
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: Send + Sync + 'static,
+    Catalog: FileListCatalog,
+    Grants: FileListGrants<Catalog>,
 {
-    let mut data = request::typed(&flow.data);
-    let (provider, trusted) = prepare_credentials(flow, &mut data, input)?;
-    flow.data = request::untyped(&data);
-    dispatch_read(
-        flow,
-        flow::dispatch::ReadRequest {
-            operation: Operation::List,
-            file_id: String::new(),
-            purpose: query.purpose.clone(),
-            provider: &provider,
-            trusted,
-        },
-    )
-    .await
-}
+    async fn list(
+        &mut self,
+        provider_path: Option<&str>,
+        query: &Query,
+    ) -> Result<Response, Failure> {
+        validate_file_list_limit(query.limit)
+            .map_err(|error| Failure::Refused(errors::invalid_limit(error)))?;
+        self.absorb().await?;
+        self.pre_call(RouteType::ListFineTuningJobs).await?;
 
-fn prepare_credentials<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
-    data: &mut JsonObject,
-    input: CredentialInput,
-) -> Result<(String, Option<TrustedCredentials>), Failure>
-where
-    Catalog: CredentialCatalog + Sync,
-    Grants: Sync,
-{
-    match input {
-        CredentialInput::Model(credentials) => {
-            let provider =
-                flow::provider::credentials_provider(&credentials).map_err(Failure::Refused)?;
-            let trusted = prepare_data_with_credentials(data, &credentials, None, true);
-            Ok((provider, trusted))
+        let (routed_model, read_reply) = self.route_read(provider_path, query).await?;
+        if let Some(model) = routed_model {
+            flow::routed_debug(Operation::List, &model, None);
         }
-        CredentialInput::Team(provider) => {
-            let team = TeamContext {
-                credentials: CredentialSnapshot::new(Vec::new()),
-            };
-            apply_team_credentials(
-                data,
-                flow.state.catalog.as_deref(),
-                flow.principal,
-                &provider,
-                &team.get(),
-            )
-            .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
-            Ok((provider, None))
-        }
+        let Some(reply) = read_reply else {
+            return Err(Failure::Refused(errors::http(
+                500,
+                PROVIDER_OR_TARGET_MESSAGE,
+            )));
+        };
+        self.hidden = reply.hidden;
+        let body = flow::dispatch::listed_response(&reply.answer);
+        self.finish_list(body).await
     }
-}
 
-async fn finish_list<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
-    mut body: ListedResponse,
-) -> Result<Response, Failure>
-where
-    Catalog: Send + Sync,
-    Grants: Send + Sync,
-{
-    let replaced = flow
-        .state
-        .hooks
-        .success(&mut flow.data, &body)
+    async fn route_read(
+        &mut self,
+        provider_path: Option<&str>,
+        query: &Query,
+    ) -> Result<(Option<String>, Option<FileReply>), Failure> {
+        let (model, routed_credentials) = self.model_route(query).await?;
+        let credentials = match routed_credentials {
+            Some(credentials) => CredentialInput::Model(credentials),
+            None => self.target_credentials(provider_path, query).await?,
+        };
+        let reply = self.credential_read(query, credentials).await?;
+        Ok((model, reply))
+    }
+
+    async fn model_route(
+        &self,
+        query: &Query,
+    ) -> Result<(Option<String>, Option<JsonObject>), Failure> {
+        let hints = request::model_hints(query, &self.parts.headers);
+        let routing = handle_model_based_routing(
+            self.state.catalog.as_deref(),
+            self.state.grants.as_ref(),
+            &RoutingRequest {
+                file_id: "",
+                hints: &hints,
+                check_file_id_encoding: false,
+            },
+            self.principal,
+        )
         .await
-        .map_err(Failure::Refused)?;
-    if let Some(ListedResponse::File(file)) = replaced {
-        body = ListedResponse::File(file);
-        flow.hidden = JsonMap::new();
+        .map_err(|error| Failure::Refused(errors::routing(error)))?;
+        let model = routing.model.clone().filter(|_| routing.use_model_routing);
+        let credentials = routing
+            .use_model_routing
+            .then_some(routing.credentials)
+            .flatten();
+        Ok((model, credentials))
     }
-    flow.finish(&body)
-}
 
-async fn dispatch_read<Catalog, Grants>(
-    flow: &Flow<'_, Catalog, Grants>,
-    request: flow::dispatch::ReadRequest<'_>,
-) -> Result<Option<FileReply>, Failure>
-where
-    Catalog: Send + Sync,
-    Grants: Send + Sync,
-{
-    flow::dispatch::read(flow.state, &flow.data, request)
+    async fn target_credentials(
+        &mut self,
+        provider_path: Option<&str>,
+        query: &Query,
+    ) -> Result<CredentialInput, Failure> {
+        let selection = select_target(query.target_model_names.as_deref());
+        if let TargetSelection::One(target) = selection {
+            if self.state.catalog.is_none() {
+                return Err(Failure::Refused(errors::http(
+                    500,
+                    ROUTER_NOT_INITIALIZED_MESSAGE,
+                )));
+            }
+            let credentials = authorized_credentials(
+                self.state.catalog.as_deref(),
+                self.state.grants.as_ref(),
+                target,
+                self.principal,
+                "file list",
+            )
+            .await
+            .map_err(|error| Failure::Refused(errors::routing(error)))?;
+            return Ok(CredentialInput::Model(credentials));
+        }
+        if let TargetSelection::Many = selection {
+            return Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE)));
+        }
+        let provider = self
+            .provider(provider_path, query, None)?
+            .unwrap_or_else(|| String::from("openai"));
+        Ok(CredentialInput::Team(provider))
+    }
+    async fn credential_read(
+        &mut self,
+        query: &Query,
+        input: CredentialInput,
+    ) -> Result<Option<FileReply>, Failure> {
+        let mut data = request::typed(&self.data);
+        let (provider, trusted) = self.prepare_credentials(&mut data, input)?;
+        self.data = request::untyped(&data);
+        flow::dispatch::read(
+            self.state,
+            &self.data,
+            flow::dispatch::ReadRequest {
+                operation: Operation::List,
+                file_id: String::new(),
+                purpose: query.purpose.clone(),
+                provider: &provider,
+                trusted,
+            },
+        )
         .await
         .map_err(Failure::Refused)
+    }
+
+    fn prepare_credentials(
+        &self,
+        data: &mut JsonObject,
+        input: CredentialInput,
+    ) -> Result<(String, Option<TrustedCredentials>), Failure> {
+        match input {
+            CredentialInput::Model(credentials) => {
+                let provider =
+                    flow::provider::credentials_provider(&credentials).map_err(Failure::Refused)?;
+                let trusted = prepare_data_with_credentials(data, &credentials, None, true);
+                Ok((provider, trusted))
+            }
+            CredentialInput::Team(provider) => {
+                let team = TeamContext {
+                    credentials: CredentialSnapshot::new(Vec::new()),
+                };
+                apply_team_credentials(
+                    data,
+                    self.state.catalog.as_deref(),
+                    self.principal,
+                    &provider,
+                    &team.get(),
+                )
+                .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
+                Ok((provider, None))
+            }
+        }
+    }
+
+    async fn finish_list(&mut self, mut body: ListedResponse) -> Result<Response, Failure> {
+        let replaced = self
+            .state
+            .hooks
+            .success(&mut self.data, &body)
+            .await
+            .map_err(Failure::Refused)?;
+        if let Some(ListedResponse::File(file)) = replaced {
+            body = ListedResponse::File(file);
+            self.hidden = JsonMap::new();
+        }
+        self.finish(&body)
+    }
 }
