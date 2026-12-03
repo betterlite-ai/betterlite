@@ -135,8 +135,7 @@ pub(crate) trait CatalogFetcher: Send + Sync {
     ) -> Result<BTreeMap<String, PinnedMCPTool>, CatalogFetchError>;
 }
 
-// B8625's legacy management hooks plus the caller's live span, which the auth record keeps as a marker only;
-// B3858's hooks are infallible, so the hook itself has no failure to report
+// B8625's legacy management hooks plus the caller's live span; B3858's hooks are infallible
 #[async_trait]
 pub(crate) trait ManagementTracing: Send + Sync {
     fn parent_span(&self, auth: &UserAPIKeyAuth) -> Option<LiveSpan>;
