@@ -74,15 +74,7 @@ pub(super) fn proxy_failure(
     code: &str,
     message: &str,
 ) -> Response {
-    let exception = ProxyException::new(ProxyExceptionInit {
-        message: message.to_owned(),
-        error_type: error_type.to_owned(),
-        param: param.map(str::to_owned),
-        code: ExceptionCode::Text(code.to_owned()),
-        headers: BTreeMap::default(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::default(),
-    });
+    let exception = proxy_exception(error_type, param, code, message);
     let status = status_from_code(&exception.code);
     (
         status,
@@ -91,6 +83,22 @@ pub(super) fn proxy_failure(
         }),
     )
         .into_response()
+}
+fn proxy_exception(
+    error_type: &str,
+    param: Option<&str>,
+    code: &str,
+    message: &str,
+) -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message: message.to_owned(),
+        error_type: error_type.to_owned(),
+        param: param.map(str::to_owned),
+        code: ExceptionCode::Text(code.to_owned()),
+        headers: BTreeMap::default(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::default(),
+    })
 }
 pub(super) fn status_from_code(code: &str) -> StatusCode {
     code.parse::<u16>()
