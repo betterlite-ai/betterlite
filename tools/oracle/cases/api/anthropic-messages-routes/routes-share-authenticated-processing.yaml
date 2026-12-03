@@ -1,0 +1,104 @@
+name: anthropic-messages-routes-share-authenticated-processing
+config: |
+  general_settings:
+    master_key: sk-route-test
+    enable_claude_code_gateway: true
+  model_list:
+    - model_name: messages-test
+      litellm_params:
+        model: anthropic/claude-3-haiku-20240307
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_route_test
+      type: message
+      role: assistant
+      model: claude-3-haiku-20240307
+      content:
+        - {type: text, text: hello}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 2, output_tokens: 1}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_route_test
+      type: message
+      role: assistant
+      model: claude-3-haiku-20240307
+      content:
+        - {type: text, text: hello}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 2, output_tokens: 1}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_route_test
+      type: message
+      role: assistant
+      model: claude-3-haiku-20240307
+      content:
+        - {type: text, text: hello}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 2, output_tokens: 1}
+steps:
+  - request:
+      method: POST
+      path: /v1/messages
+      headers:
+        content-type: application/json
+        x-api-key: sk-route-test
+        anthropic-version: "2023-06-01"
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /claude_code_gateway/v1/messages
+      headers:
+        content-type: application/json
+        x-api-key: sk-route-test
+        anthropic-version: "2023-06-01"
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/messages?foo=bar
+      headers:
+        content-type: application/json
+        x-api-key: sk-route-test
+        anthropic-version: "2023-06-01"
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
