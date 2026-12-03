@@ -1,0 +1,15 @@
+task: B4666
+deviations:
+  - what: Pure entry points accept typed TokenResponse and LifetimeValue inputs instead of untyped JSON; tokens remain SecretString until body serialization, and sealing takes an injected nonce source. Lifetimes above i64 saturate to i64::MAX and fail envelope minting as unrepresentable.
+    why: These native interfaces preserve the wire behavior while satisfying typed-wire, secret handling and dependency injection rules.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L573-L604
+  - what: Errors and successful token bodies are returned as values; B7321 attaches the success no-store headers.
+    why: The pure MCP crate does not construct HTTP responses; OauthError supplies the error headers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L894-L933
+  - what: CredentialWrites takes ServerAccess implemented for a UiSession and ContextServers pair, and declares its local JwtIdentity port result.
+    why: The current B4672 API needs dashboard context collaborators beyond a server lister, and B760 has no JwtIdentity type. B8621 supplies this composition and the admission ports. Diagnostic logs use typed fault kinds rather than Python exception classes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L441-L539
+  - what: Unicode digits and whitespace in lifetime strings are classified as unspecified.
+    why: Token endpoints use ASCII numeric text; the task explicitly limits Python float-text compatibility to ASCII.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L551-L570
+kept_bugs: []
