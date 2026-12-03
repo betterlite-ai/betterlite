@@ -13,6 +13,7 @@ use betterlite_server::mcp::ops_scoping::tools::{apply_display_names, filter_too
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::future::ready;
+use std::io::Error;
 use tokio::runtime::Builder;
 
 pub(crate) struct Op;
@@ -135,7 +136,7 @@ async fn scoped(input: &ScopeInput) -> Vec<MCPServer> {
         input.requested.as_deref(),
         reachable,
         &PrefixPolicy::default(),
-        |group| ready(Ok::<_, std::io::Error>(group_ids(&registry, &[group]))),
+        |group| ready(Ok::<_, Error>(group_ids(&registry, &[group]))),
     )
     .await
 }
