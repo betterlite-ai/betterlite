@@ -123,10 +123,14 @@ where
     };
     match resolve_streaming_params(&call) {
         Ok(mut resolved) => {
-            let model = chosen.outcome.model.as_deref().unwrap_or_default();
-            if let Some(secret) = catalog.and_then(|source| source.secret_for(model)) {
+            let secret = chosen
+                .outcome
+                .model
+                .as_deref()
+                .and_then(|model| catalog.and_then(|source| source.secret_for(model)));
+            if let Some(key) = secret {
                 let snapshot = resolved.trusted_credentials.get_or_insert_default();
-                snapshot.values.insert(String::from("api_key"), secret);
+                snapshot.values.insert(String::from("api_key"), key);
             }
             if resolved.trusted_credentials.is_none() {
                 resolved.trusted_credentials = chosen.team_credentials.clone();
