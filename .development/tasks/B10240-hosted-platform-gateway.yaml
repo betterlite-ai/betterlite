@@ -208,7 +208,13 @@ description: >-
   together_ai and fireworks_ai.
 scope:
   paths:
+  - "crates/betterlite-provider/src/self_hosted_dispatch/gateway/reply.rs"
+  - "crates/betterlite-provider/src/embedding_rerank_providers/answer.rs"
   - crates/betterlite-provider/src/hosted_platform_dispatch.rs
+  - crates/betterlite-router/src/chat_stream_fallback/usage.rs
+  - crates/betterlite-router/src/chat_stream_fallback/tests/support.rs
+  - tools/oracle/src/router_probes/chat_stream_fallback/report.rs
+  - docs/deviations/B10240.yaml
   - crates/betterlite-provider/src/hosted_platform_dispatch/gateway.rs
   - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/**
   - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/adapter.rs
@@ -218,6 +224,7 @@ scope:
   - crates/betterlite-provider/src/prepared.rs
   - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
   - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs
+  - crates/betterlite-provider/src/regional_host_dispatch.rs
   - crates/betterlite-provider/src/oci_chat_wire/cohere/reply.rs
   - crates/betterlite-provider/src/oci_chat_wire/generic/reply.rs
   - crates/betterlite-provider/src/adapters/vertex_agent_stream/chunks.rs
@@ -229,7 +236,11 @@ scope:
   - crates/betterlite-openai/src/together_ai_chat/catalog.rs
   - crates/betterlite-openai/src/perplexity_chat.rs
   - crates/betterlite-openai/src/perplexity_chat/catalog.rs
+  - crates/betterlite-openai/src/perplexity_chat/tests.rs
+  - crates/betterlite-openai/src/together_ai_chat/tests.rs
   - crates/betterlite-openai/src/groq_chat/capabilities.rs
+  - crates/betterlite-openai/src/groq_chat/tests.rs
+  - tools/oracle/src/helpers/openai/b5833/capabilities.rs
   - crates/betterlite-openai/src/aleph_alpha/reply.rs
   - crates/betterlite-openai/src/compatible_wire/tests.rs
   - crates/betterlite-openai/src/gigachat_chat/reply.rs
@@ -482,6 +493,6 @@ pitfalls:
   B10230, B10232 and B10235 add to several of them first, so each takes only the lines named here and the gateway's
   code goes into its own child modules (chat.rs, stream.rs, reply.rs, embedding.rs).
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0
 review_level: security

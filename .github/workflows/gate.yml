@@ -27,6 +27,8 @@ env:
   TEST_SHARDS: 6
   # cargo mutants tests one mutant at a time, so a task pull request splits them over six runners; three took a median 20 and a p90 38 minutes on 11-13
   MUTANTS_SHARDS: 6
+  # the queue splits the edited crates the same way: B10240 edited eight crates, and their 64,178 tests ran 62 minutes on one runner against the queue's 60-minute limit (run 47185071097)
+  EDITED_SHARDS: 2
 
 concurrency:
   group: gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'scheduled') || github.ref }}
@@ -118,7 +120,7 @@ jobs:
             fi
           elif [[ $EVENT == merge_group && -n $task ]]; then
             # the pull request run passed the task's own checks, and edited runs every test of the crates the queued change edits (Max, 11-15)
-            parts='["lint","edited"]'
+            parts=$(jq -cn --argjson shards "$EDITED_SHARDS" '["lint"] + [range(1; $shards + 1) | "edited-\(.)"]')
           elif [[ $EVENT == push ]]; then
             parts='["lint"]'
           elif [[ ($EVENT == merge_group || $EVENT == schedule) && -z $all_tests ]]; then

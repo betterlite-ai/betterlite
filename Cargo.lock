@@ -4248,6 +4248,7 @@ dependencies = [
  "betterlite-tokenizer",
  "betterlite-vertex",
  "chrono",
+ "futures-executor",
  "futures-util",
  "google-cloud-speech-v2",
  "hex",

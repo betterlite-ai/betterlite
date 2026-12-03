@@ -1,0 +1,259 @@
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::fireworks_catalog_metadata::Catalog as FireworksCatalog;
+use betterlite_models::params::ParameterError;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::fireworks_ai_chat_params::FireworksChatParamsError;
+use betterlite_openai::fireworks_ai_chat_params::mapping::map_openai_params as fireworks_map;
+use betterlite_openai::fireworks_ai_chat_params::supported::supported_openai_params as fireworks_supported;
+use betterlite_openai::groq_chat::error::GroqChatError;
+use betterlite_openai::groq_chat::options::{
+    MapParams, SupportedParams, get_supported_openai_params, map_openai_params as groq_map,
+};
+use betterlite_openai::nvidia_nim_chat::NvidiaNimConfig;
+use betterlite_openai::openai_base_config::{
+    CatalogCapabilities, ConfigFamily, Headers as OpenAiHeaders, Object as OpenAiObject,
+    OpenAiConfig, OpenAiSettings,
+};
+use betterlite_openai::perplexity_chat::supported_openai_params as perplexity_supported;
+use betterlite_openai::reasoning_models::DropParams;
+use betterlite_openai::together_ai_chat::TogetherChatError;
+use betterlite_openai::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
+use betterlite_prompts::arguments::json::{Json, Object};
+use futures_executor::block_on;
+use http::HeaderMap;
+use thiserror::Error;
+
+use crate::operation::OperationError;
+use crate::prepared::body;
+use crate::prepared::deployment::Deployment;
+use crate::regional_host_dispatch::compatible_gateway::standard_parameters;
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as STREAM_ABSENT;
+
+use super::{HostedPlatform, HostedSettings};
+
+#[derive(Debug, Error)]
+enum MapError {
+    #[error(transparent)]
+    Groq(#[from] GroqChatError),
+    #[error(transparent)]
+    Together(#[from] TogetherChatError),
+    #[error(transparent)]
+    Fireworks(#[from] FireworksChatParamsError),
+}
+
+// The hosted runtime a deployment runs against: its cost map, the key section and the configured embedding format.
+#[derive(Clone, Copy)]
+pub(super) struct Context<'context> {
+    pub(super) catalog: &'context CatalogCapabilities,
+    pub(super) hosted: &'context HostedSettings,
+    pub(super) deployment: &'context Deployment,
+}
+
+fn config() -> OpenAiConfig {
+    OpenAiConfig {
+        family: ConfigFamily::OpenAi,
+        api_key: None,
+        headers: OpenAiHeaders::new(),
+        settings: OpenAiSettings::default(),
+    }
+}
+
+// get_optional_params: the platform's allowlist, its own mapping, then the provider fields under extra_body.
+pub(super) fn optional_params(
+    platform: HostedPlatform,
+    request: &ChatRequest,
+    context: Context<'_>,
+) -> Result<Object, OperationError> {
+    let openai = config();
+    let model = context.deployment.model.as_str();
+    let supported = supported(platform, model, &openai, &context)?;
+    let listed = standard_parameters(request, context.deployment, &supported)?;
+    let mut optional: Object = mapped(
+        platform,
+        model,
+        &listed.standard,
+        &context,
+        listed.call_drop,
+    )?;
+    let mut provider_fields = listed.provider_fields;
+    provider_fields.retain(|name, _value| name != STREAM_ABSENT);
+    merge_provider_fields(&mut optional, provider_fields)?;
+    body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
+    // the text bridge leaves this key only when its client named no stream; the httpx handler names the flag and a custom OpenAI client pops it
+    let absent = !request.stream && request.passthrough.contains_key(STREAM_ABSENT);
+    let pops_stream =
+        platform == HostedPlatform::Perplexity || platform == HostedPlatform::NvidiaNim;
+    if !absent && (request.stream || !pops_stream || context.hosted.experimental_handler) {
+        optional.insert(String::from("stream"), Json::Bool(request.stream));
+    }
+    Ok(optional)
+}
+
+fn supported(
+    platform: HostedPlatform,
+    model: &str,
+    openai: &OpenAiConfig,
+    context: &Context<'_>,
+) -> Result<Vec<&'static str>, OperationError> {
+    match platform {
+        HostedPlatform::FireworksAi => {
+            let mut capabilities = &*context.hosted.catalog;
+            let fireworks = FireworksCatalog::new();
+            Ok(block_on(fireworks_supported(
+                &mut capabilities,
+                &fireworks,
+                model,
+            )))
+        }
+        HostedPlatform::TogetherAi => Ok(TogetherAiChatConfig {
+            base: openai.clone(),
+        }
+        .supported_params(model, context.catalog, &*context.hosted.catalog)),
+        HostedPlatform::Groq => get_supported_openai_params(&SupportedParams {
+            model,
+            config: openai,
+            catalog: context.catalog,
+            capabilities: &*context.hosted.catalog,
+        })
+        .map_err(|error| map_error(&MapError::Groq(error))),
+        HostedPlatform::Cloudflare => Ok(openai.supported_params(model, context.catalog)),
+        HostedPlatform::Perplexity => Ok(perplexity_supported(&*context.hosted.catalog, model)),
+        HostedPlatform::NvidiaNim => Ok(NvidiaNimConfig::supported_params(model)),
+    }
+}
+
+fn mapped(
+    platform: HostedPlatform,
+    model: &str,
+    standard: &OpenAiObject,
+    context: &Context<'_>,
+    call_drop: bool,
+) -> Result<Object, OperationError> {
+    let openai = config();
+    let mut optional = OpenAiObject::new();
+    match platform {
+        HostedPlatform::NvidiaNim => {
+            optional = NvidiaNimConfig::map_params(model, standard, OpenAiObject::new());
+        }
+        HostedPlatform::Groq => {
+            optional = groq_map(&MapParams {
+                model,
+                non_default: standard,
+                optional_params: &optional,
+                config: &openai,
+                catalog: context.catalog,
+                capabilities: &*context.hosted.catalog,
+                drop_params: call_drop,
+            })
+            .map_err(|error| map_error(&MapError::Groq(error)))?
+            .optional_params;
+        }
+        HostedPlatform::TogetherAi => {
+            context.map_together(standard, &mut optional, call_drop)?;
+        }
+        HostedPlatform::FireworksAi => {
+            map_fireworks(model, standard, context, &mut optional)?;
+        }
+        HostedPlatform::Perplexity | HostedPlatform::Cloudflare => optional.clone_from(standard),
+    }
+    body::convert(optional)
+}
+
+// add_provider_specific_params_to_optional_params: the provider fields travel under extra_body, which the client flattens at send time.
+fn merge_provider_fields(
+    optional: &mut Object,
+    provider_fields: Object,
+) -> Result<(), OperationError> {
+    if provider_fields.is_empty() {
+        return Ok(());
+    }
+    let mut extra = match optional.shift_remove("extra_body") {
+        None => Object::new(),
+        Some(Json::Object(existing)) => existing,
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            return Err(OperationError::Parameters {
+                source: ParameterError::NotAnObject {
+                    name: String::from("extra_body"),
+                },
+            });
+        }
+    };
+    extra.extend(provider_fields);
+    optional.insert(String::from("extra_body"), Json::Object(extra));
+    Ok(())
+}
+
+// A mapped parameter the platform refuses is the 400 get_optional_params raises before any request.
+fn map_error(error: &MapError) -> OperationError {
+    let status = match error {
+        MapError::Groq(source) => source.status_code(),
+        MapError::Together(source) => source.status_code(),
+        MapError::Fireworks(source) => source.status_code().unwrap_or(400),
+    };
+    OperationError::Provider {
+        response: Box::new(UpstreamResponse {
+            status,
+            headers: HeaderMap::new(),
+            body: error.to_string().into_bytes(),
+        }),
+    }
+}
+
+// A transform failure before the request leaves is the status and text LiteLLM renders as the provider's error.
+pub(super) fn provider_error(status: u16, message: String) -> OperationError {
+    OperationError::Provider {
+        response: Box::new(UpstreamResponse {
+            status,
+            headers: HeaderMap::new(),
+            body: message.into_bytes(),
+        }),
+    }
+}
+
+fn map_fireworks(
+    model: &str,
+    standard: &OpenAiObject,
+    context: &Context<'_>,
+    optional: &mut OpenAiObject,
+) -> Result<(), OperationError> {
+    let mut capabilities = &*context.hosted.catalog;
+    let fireworks = FireworksCatalog::new();
+    let pairs = standard
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect::<Vec<_>>();
+    block_on(fireworks_map(
+        &mut capabilities,
+        &fireworks,
+        model,
+        &pairs,
+        optional,
+    ))
+    .map_err(|error| map_error(&MapError::Fireworks(error)))?;
+    Ok(())
+}
+
+impl Context<'_> {
+    fn map_together(
+        &self,
+        standard: &OpenAiObject,
+        optional: &mut OpenAiObject,
+        call_drop: bool,
+    ) -> Result<(), OperationError> {
+        TogetherAiChatConfig { base: config() }
+            .map_openai_params(
+                OptionMapping {
+                    model: self.deployment.model.as_str(),
+                    non_default_params: standard,
+                    optional_params: optional,
+                    catalog: self.catalog,
+                    drop_params: DropParams {
+                        global: self.deployment.global_drop_params,
+                        request: call_drop,
+                    },
+                },
+                &*self.hosted.catalog,
+            )
+            .map_err(|error| map_error(&MapError::Together(error)))
+    }
+}

@@ -536,6 +536,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mcp_session_selectors"
+path = "fuzz_targets/mcp_session_selectors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mcp_user_credential_body"
 path = "fuzz_targets/mcp_user_credential_body.rs"
 test = false
