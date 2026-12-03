@@ -1,7 +1,10 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::net::TcpListener;
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +21,7 @@ use betterlite_core::api::messages_native_execute::seams::{
     InterceptorRequest, MessagesInterceptor,
 };
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::{Request as FixtureRequest, read_request};
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
@@ -82,6 +86,35 @@ fn answering(answer: &str) -> Serving {
         Duration::ZERO,
     )
     .unwrap()
+}
+
+fn vertex_messages_upstream() -> (String, thread::JoinHandle<Vec<FixtureRequest>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _peer) = listener.accept().unwrap();
+            let request = read_request(&mut stream).unwrap();
+            let (status, body) = if request.line.contains("/token ") {
+                (
+                    "200 OK",
+                    r#"{"access_token":"vertex-access-token","expires_in":3600,"token_type":"Bearer"}"#,
+                )
+            } else {
+                ("200 OK", MESSAGE)
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (format!("http://{address}"), server)
 }
 
 fn anthropic_request(api_base: &str, extra: &str) -> JsonMap {
@@ -454,6 +487,44 @@ async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
     assert_eq!(failure.status, Some(400_u16));
     assert_eq!(failure.error_type.as_deref(), Some("VertexAIError"));
     assert!(!failure.message.contains("anthropic_messages_vertex_ai"));
+}
+
+#[tokio::test]
+async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
+    let (api_base, upstream) = vertex_messages_upstream();
+    let config = load(&format!(
+        "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n      api_base: {api_base}\n      vertex_project: vertex-project\n      vertex_location: us-central1\n      vertex_credentials:\n        type: authorized_user\n        client_id: client-id\n        client_secret: client-secret\n        refresh_token: refresh-token\n        token_uri: {api_base}/token\n"
+    ));
+    let state = state_for(&config);
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let body = answer_of(
+        dispatch
+            .dispatch(object(
+                r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}"#,
+            ))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(text_of(&body), Some("hello"));
+    let requests = upstream.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].line.contains("/token"));
+    let partner = &requests[1];
+    assert!(partner.line.contains(
+        "/v1/projects/vertex-project/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6:rawPredict"
+    ));
+    assert!(
+        partner
+            .head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer vertex-access-token")
+    );
+    assert!(
+        partner
+            .body
+            .contains("\"anthropic_version\":\"vertex-2023-10-16\"")
+    );
+    assert!(!partner.body.contains("\"model\""));
 }
 
 #[tokio::test]
