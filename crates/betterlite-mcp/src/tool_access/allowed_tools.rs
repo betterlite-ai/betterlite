@@ -48,7 +48,8 @@ pub(super) async fn resolve<
     auth: &UserAPIKeyAuth,
     keyless: bool,
 ) -> ToolResult<Option<Vec<String>>, T, C> {
-    let combined = key_team(handler, server, auth).await?;
+    let combined =
+        key_team::<T, V, C::Error>(&handler.tools, &handler.access.registry, server, auth).await?;
     let ceilings = &handler.access.ceilings;
     let source = if keyless {
         CeilingSource::Keyless
@@ -68,21 +69,15 @@ pub(super) async fn resolve<
         .apply_agent_and_org_tool_ceilings(caller, server, Some(auth), source)
         .await?)
 }
-async fn key_team<
-    R: AccessReads,
-    V: RegistryReads,
-    G: GrantReads,
-    C: CeilingReads,
-    H: DelegatedHuman,
-    T: ToolReads,
->(
-    handler: &ToolAccess<R, V, G, C, H, T>,
+async fn key_team<T: ToolReads, V: RegistryReads, Ceiling: StdError + 'static>(
+    tools: &T,
+    registry: &V,
     server: &str,
     auth: &UserAPIKeyAuth,
-) -> ToolResult<Option<Vec<String>>, T, C> {
-    let key = handler.tools.key_object_permission(auth);
-    let team = handler.tools.team_object_permission(auth).await?;
-    let direct = handler.tools.expand_tool_permissions(
+) -> Result<Option<Vec<String>>, ToolAccessError<T::Error, Ceiling>> {
+    let key = tools.key_object_permission(auth);
+    let team = tools.team_object_permission(auth).await?;
+    let direct = tools.expand_tool_permissions(
         key.as_ref()
             .and_then(|row| row.mcp_tool_permissions.as_ref()),
     );
@@ -94,21 +89,18 @@ async fn key_team<
     let sets = if ids.is_empty() {
         None
     } else {
-        handler
-            .access
-            .registry
+        registry
             .resolve_toolset_scope(ids, fresh)
             .await
             .map_err(AccessError::from)?
             .remove(server)
     };
     let own = union_tool_grants(direct.get(server).map(Vec::as_slice), sets.as_deref());
-    let team_direct = handler.tools.expand_tool_permissions(
+    let team_direct = tools.expand_tool_permissions(
         team.as_ref()
             .and_then(|row| row.mcp_tool_permissions.as_ref()),
     );
-    let team_sets = handler
-        .tools
+    let team_sets = tools
         .toolset_tools_for_server(team.as_ref(), server, fresh)
         .await?;
     let inherited = union_tool_grants(

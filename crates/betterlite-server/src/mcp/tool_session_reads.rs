@@ -49,11 +49,9 @@ impl<P: ObjectPermissionReads, R: RegistryTools<Error = P::Error>> ToolReads
         &self,
         auth: &UserAPIKeyAuth,
     ) -> Result<Option<ObjectPermission>, ToolReadError<Self::Error>> {
-        let record = McpAuth::from_auth(&copy_for_cache(auth))
-            .map_err(|error| ToolReadError::Failed(error.to_string()))?;
-        team_object_permission(&self.permissions, &record)
+        read_permission(&self.permissions, auth, Principal::Team)
             .await
-            .map_err(|error| ToolReadError::Failed(error.to_string()))
+            .map_err(|SessionReadError::Failed(message)| ToolReadError::Failed(message))
     }
     async fn toolset_tools_for_server(
         &self,
@@ -80,17 +78,13 @@ impl<P: ObjectPermissionReads> SessionReads for LiveSessionReads<P> {
         &self,
         auth: &UserAPIKeyAuth,
     ) -> Result<Option<ObjectPermission>, SessionReadError> {
-        let record = McpAuth::from_auth(&copy_for_cache(auth))
-            .map_err(|error| SessionReadError::Failed(error.to_string()))?;
-        session_permission(key_object_permission_hydrated(&self.permissions, &record).await)
+        read_permission(&self.permissions, auth, Principal::Key).await
     }
     async fn team_object_permission(
         &self,
         auth: &UserAPIKeyAuth,
     ) -> Result<Option<ObjectPermission>, SessionReadError> {
-        let record = McpAuth::from_auth(&copy_for_cache(auth))
-            .map_err(|error| SessionReadError::Failed(error.to_string()))?;
-        session_permission(team_object_permission(&self.permissions, &record).await)
+        read_permission(&self.permissions, auth, Principal::Team).await
     }
 }
 fn tool_fault<Source: StdError + 'static>(
@@ -108,4 +102,22 @@ fn session_permission<Source: StdError>(
         Ok(row) => Ok(row),
         Err(error) => Err(SessionReadError::Failed(error.to_string())),
     }
+}
+
+enum Principal {
+    Key,
+    Team,
+}
+async fn read_permission<Reads: ObjectPermissionReads>(
+    reads: &Reads,
+    auth: &UserAPIKeyAuth,
+    principal: Principal,
+) -> Result<Option<ObjectPermission>, SessionReadError> {
+    let record = McpAuth::from_auth(&copy_for_cache(auth))
+        .map_err(|error| SessionReadError::Failed(error.to_string()))?;
+    let result = match principal {
+        Principal::Key => key_object_permission_hydrated(reads, &record).await,
+        Principal::Team => team_object_permission(reads, &record).await,
+    };
+    session_permission(result)
 }

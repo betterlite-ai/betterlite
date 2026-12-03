@@ -165,17 +165,11 @@ impl<
         server_id: &str,
         auth: &UserAPIKeyAuth,
     ) -> ToolResult<Option<Vec<String>>, T, C> {
-        let Some(scope) = self.access.toolset_scope(auth).await? else {
-            return Ok(tools);
-        };
-        let scoped: BTreeSet<_> = scope
-            .get(server_id)
-            .into_iter()
-            .flatten()
-            .filter(|name| tools.as_ref().is_none_or(|allowed| allowed.contains(name)))
-            .cloned()
-            .collect();
-        Ok(Some(scoped.into_iter().collect()))
+        Ok(admitted_subject::narrow(
+            tools,
+            self.access.toolset_scope(auth).await?,
+            server_id,
+        ))
     }
     pub async fn is_tool_allowed_for_server(
         &self,

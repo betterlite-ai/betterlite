@@ -12,7 +12,7 @@ use betterlite_auth::ui_session_identity::{UiSessionTeams, is_ui_session_credent
 use contexts::is_keyless_mcp_subject;
 use std::collections::BTreeSet;
 use std::future::Future;
-use toolsets::restricts_mcp;
+use toolsets::{GrantSource, load_permission, restricts_mcp};
 
 pub mod contexts;
 mod tests;
@@ -109,32 +109,17 @@ impl<
         if !own.has_object_permission && own.object_permission_id.is_none() {
             return None;
         }
-        match self.reads.key_object_permission_hydrated(context).await {
-            Ok(Some(row)) if !restricts_mcp(Some(&row)) => None,
-            Ok(Some(row)) => Some(row.mcp_toolsets.unwrap_or_default()),
-            Ok(None) => Some(Vec::new()),
-            Err(error) => {
-                tracing::warn!(
-                    "MCP toolset grants: object permission {:?} unreadable, granting nothing through it: {error}",
-                    own.object_permission_id
-                );
-                Some(Vec::new())
-            }
+        match load_permission(&self.reads, context, GrantSource::Own).await {
+            Some(row) if !restricts_mcp(Some(&row)) => None,
+            Some(row) => Some(row.mcp_toolsets.unwrap_or_default()),
+            None => Some(Vec::new()),
         }
     }
     pub async fn inherited_toolset_ids(&self, context: &UserAPIKeyAuth) -> Vec<String> {
-        match self.reads.team_object_permission(context).await {
-            Ok(row) => row
-                .and_then(|permission| permission.mcp_toolsets)
-                .unwrap_or_default(),
-            Err(error) => {
-                tracing::warn!(
-                    "MCP toolset grants: team {:?} unreadable, inheriting nothing from it: {error}",
-                    source_identity(context).team_id
-                );
-                Vec::new()
-            }
-        }
+        load_permission(&self.reads, context, GrantSource::Team)
+            .await
+            .and_then(|row| row.mcp_toolsets)
+            .unwrap_or_default()
     }
     pub async fn context_toolset_ids(
         &self,

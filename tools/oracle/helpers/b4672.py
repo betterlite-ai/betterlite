@@ -38,8 +38,8 @@ class Probe:
             None if permission is None else LiteLLM_ObjectPermissionTable(**permission)
         )
         self.sentinel: str = "inherited"
-        if self.permission is not None:
-            while self.sentinel in (self.permission.mcp_toolsets or []):
+        if self.permission is not None and self.permission.mcp_toolsets is not None:
+            while self.sentinel in self.permission.mcp_toolsets:
                 self.sentinel += "_"
 
     async def team(self, _auth: UserAPIKeyAuth) -> LiteLLM_ObjectPermissionTable:
