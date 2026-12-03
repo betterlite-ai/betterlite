@@ -1,13 +1,13 @@
 id: B10240
 milestone: R2 bug fixes
 title: Fireworks, Together, Groq, Cloudflare, Perplexity and NVIDIA NIM chat and embeddings through the gateway
-status: todo
+status: done
 depends_on: [B8310, B5831, B5832, B5833, B5834, B5836, B5837, B6070, B6071, B6072, B6120, B10230, B10232, B10235, B10180]
 file: tasks/B10240-hosted-platform-gateway.yaml
 covers: []
 parent: B041
 split_from: B9210
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3679
