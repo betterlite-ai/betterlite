@@ -86,10 +86,14 @@ fn answering(answer: &str) -> Serving {
     .unwrap()
 }
 
-async fn vertex_messages_upstream() -> (
-    String,
-    tokio::task::JoinHandle<Vec<(String, String, String)>>,
-) {
+struct VertexMessagesRequest {
+    line: String,
+    head: String,
+    body: String,
+}
+
+async fn vertex_messages_upstream() -> (String, tokio::task::JoinHandle<Vec<VertexMessagesRequest>>)
+{
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -140,7 +144,11 @@ async fn vertex_messages_upstream() -> (
                 .write_all(response.as_bytes())
                 .await
                 .unwrap();
-            requests.push((line, head, request_body));
+            requests.push(VertexMessagesRequest {
+                line,
+                head,
+                body: request_body,
+            });
         }
         requests
     });
@@ -573,25 +581,25 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     assert!(stream.contains("message_start"));
     let requests = upstream.await.unwrap();
     assert_eq!(requests.len(), 4);
-    assert!(requests[0].0.contains("/token"));
+    assert!(requests[0].line.contains("/token"));
     let partner = &requests[1];
-    assert!(partner.0.contains(
+    assert!(partner.line.contains(
         "/v1/projects/vertex-project/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6:rawPredict"
     ));
     assert!(
         partner
-            .1
+            .head
             .to_ascii_lowercase()
             .contains("authorization: bearer vertex-access-token")
     );
     assert!(
         partner
-            .2
+            .body
             .contains("\"anthropic_version\":\"vertex-2023-10-16\"")
     );
-    assert!(!partner.2.contains("\"model\""));
+    assert!(!partner.body.contains("\"model\""));
     let streamed = &requests[3];
-    assert!(streamed.0.contains("streamRawPredict?alt=sse"));
+    assert!(streamed.line.contains("streamRawPredict?alt=sse"));
 }
 
 #[tokio::test]
