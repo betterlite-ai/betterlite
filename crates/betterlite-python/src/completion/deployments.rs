@@ -155,3 +155,5 @@ fn fallback_arguments(arguments: &RequestMap, entry: &Json) -> RequestMap {
     }
     attempt
 }
+
+mod tests;
