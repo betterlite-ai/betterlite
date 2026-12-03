@@ -86,7 +86,6 @@ impl KeyAuthenticator for AuthScript {
 pub(crate) enum KeyScript {
     Admitted,
     Refused,
-    Unavailable,
     Other,
 }
 
@@ -118,9 +117,6 @@ impl AdmittedKeyStore for Store {
         ready(match self.script {
             KeyScript::Admitted => Ok(self.key.clone()),
             KeyScript::Refused => Err(KeyReadFailure::Refused),
-            KeyScript::Unavailable => Err(KeyReadFailure::DatabaseUnavailable {
-                message: String::from("database down"),
-            }),
             KeyScript::Other => Err(KeyReadFailure::Other(io::Error::other("boom"))),
         })
     }
@@ -221,10 +217,11 @@ impl UserReads for UserStore {
         fresh: bool,
     ) -> impl Future<Output = Result<Option<LiteLLMUserTable>, ReadFault>> + Send {
         push(&self.calls, format!("user:{user_id}:{fresh}"));
-        ready(match &self.fault {
-            Some(fault) => Err(fault.clone()),
-            None => Ok(self.row.clone()),
-        })
+        ready(
+            self.fault
+                .as_ref()
+                .map_or_else(|| Ok(self.row.clone()), |fault| Err(fault.clone())),
+        )
     }
 
     fn object_permission(
@@ -327,28 +324,33 @@ impl Harness {
 }
 
 pub(crate) async fn admit(
-    h: &Harness,
+    harness: &Harness,
     headers: &[(&str, &str)],
     route: &str,
 ) -> Result<Admitted, Problem> {
-    let owned: Vec<(Vec<u8>, Vec<u8>)> = headers
-        .iter()
-        .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
-        .collect();
-    let pairs: Vec<(&[u8], &[u8])> = owned
-        .iter()
-        .map(|(name, value)| (name.as_slice(), value.as_slice()))
-        .collect();
-    h.admission()
-        .admit_mcp_request(McpRequest {
-            headers: &pairs,
-            route,
-            client_ip: None,
-            challenge: challenge_context(route),
-            admission: admission_request(route),
-            registry: &h.registry,
-        })
-        .await
+    // The admission future is larger than clippy's large-futures ceiling, so it is boxed here
+    Box::pin(async move {
+        let owned: Vec<(Vec<u8>, Vec<u8>)> = headers
+            .iter()
+            .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+            .collect();
+        let pairs: Vec<(&[u8], &[u8])> = owned
+            .iter()
+            .map(|(name, value)| (name.as_slice(), value.as_slice()))
+            .collect();
+        harness
+            .admission()
+            .admit_mcp_request(McpRequest {
+                headers: &pairs,
+                route,
+                client_ip: None,
+                challenge: challenge_context(route),
+                admission: admission_request(route),
+                registry: &harness.registry,
+            })
+            .await
+    })
+    .await
 }
 
 pub(crate) fn server(source: &str) -> MCPServer {
@@ -380,18 +382,22 @@ pub(crate) fn user_row(user_id: &str) -> LiteLLMUserTable {
 pub(crate) fn challenge_of(error: Problem) -> ChallengeResponse {
     match error {
         RequestAdmissionError::Challenge(challenge) => challenge,
-        other => panic!("expected a challenge, got {other:?}"),
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Reload(_)
+        | RequestAdmissionError::Http { .. }
+        | RequestAdmissionError::Anonymous(_)) => panic!("expected a challenge, got {other:?}"),
     }
 }
 
 pub(crate) fn www_authenticate(challenge: &ChallengeResponse) -> String {
-    challenge
-        .headers
-        .iter()
-        .find(|(name, _value)| name.eq_ignore_ascii_case("www-authenticate"))
-        .expect("the challenge carries a WWW-Authenticate header")
-        .1
-        .clone()
+    for (name, value) in &challenge.headers {
+        if name.eq_ignore_ascii_case("www-authenticate") {
+            return value.clone();
+        }
+    }
+    panic!("the challenge carries a WWW-Authenticate header");
 }
 
 pub(crate) fn is_anonymous(auth: &UserAPIKeyAuth) -> bool {

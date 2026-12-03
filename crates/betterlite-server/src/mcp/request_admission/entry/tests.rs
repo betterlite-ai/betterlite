@@ -16,9 +16,9 @@ const PASSTHROUGH: &str =
 
 #[tokio::test]
 async fn well_known_route_skips_authentication() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let admitted = admit(
-        &h,
+        &harness,
         &[
             ("authorization", "Bearer sk-test"),
             ("x-litellm-api-key", "sk-test"),
@@ -28,7 +28,7 @@ async fn well_known_route_skips_authentication() {
     .await
     .unwrap();
     assert!(is_anonymous(&admitted.auth));
-    assert!(recorded(&h.calls).is_empty());
+    assert!(recorded(&harness.calls).is_empty());
     assert_eq!(
         admitted
             .oauth2_headers
@@ -40,10 +40,10 @@ async fn well_known_route_skips_authentication() {
 
 #[tokio::test]
 async fn well_known_route_scrubs_a_session_bearer() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let authorization = session_bearer();
     let admitted = admit(
-        &h,
+        &harness,
         &[("authorization", &authorization)],
         "/.well-known/oauth-protected-resource/mcp",
     )
@@ -56,34 +56,34 @@ async fn well_known_route_scrubs_a_session_bearer() {
 
 #[tokio::test]
 async fn explicit_key_authenticates_with_a_bearer_prefix() {
-    let h = harness(&[]);
-    let admitted = admit(&h, &[("x-litellm-api-key", "Bearer sk-test")], "/mcp")
+    let harness = harness(&[]);
+    let admitted = admit(&harness, &[("x-litellm-api-key", "Bearer sk-test")], "/mcp")
         .await
         .unwrap();
     assert_eq!(key_identity(&admitted.auth).user_id, Some("test-user"));
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-test"]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:Bearer sk-test"]);
 }
 
 #[tokio::test]
 async fn explicit_key_empty_value_still_authenticates() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(http_failure(401));
-    let error = admit(&h, &[("x-litellm-api-key", "")], "/mcp")
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(http_failure(401));
+    let error = admit(&harness, &[("x-litellm-api-key", "")], "/mcp")
         .await
         .unwrap_err();
     assert!(matches!(
         error,
         RequestAdmissionError::Auth(AuthFailure::Http { status: 401, .. })
     ));
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer "]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:Bearer "]);
 }
 
 #[tokio::test]
 async fn explicit_key_failure_is_not_caught() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(http_failure(401));
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(http_failure(401));
     let error = admit(
-        &h,
+        &harness,
         &[
             ("x-litellm-api-key", "sk-bad"),
             ("authorization", "Bearer sk-real"),
@@ -100,11 +100,11 @@ async fn explicit_key_failure_is_not_caught() {
 
 #[tokio::test]
 async fn dual_credential_authenticates_then_injects() {
-    let h = harness(&[BRIDGE]);
+    let harness = harness(&[BRIDGE]);
     let token = envelope_for(SubjectType::KeyHash, &hash_token("sk-test"));
     let authorization = format!("Bearer {token}");
     let admitted = admit(
-        &h,
+        &harness,
         &[
             ("x-litellm-api-key", "Bearer sk-test"),
             ("authorization", &authorization),
@@ -114,7 +114,10 @@ async fn dual_credential_authenticates_then_injects() {
     .await
     .unwrap();
     assert_eq!(key_identity(&admitted.auth).user_id, Some("test-user"));
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-test", "pre_db"]);
+    assert_eq!(
+        recorded(&harness.calls),
+        vec!["auth:Bearer sk-test", "pre_db"]
+    );
     let injected = admitted
         .mcp_server_auth_headers
         .get("github")
@@ -126,13 +129,13 @@ async fn dual_credential_authenticates_then_injects() {
 
 #[tokio::test]
 async fn dual_credential_bad_key_fails_before_the_envelope() {
-    let mut h = harness(&[BRIDGE]);
-    h.master_key = None;
-    h.auth.result = Err(http_failure(401));
+    let mut harness = harness(&[BRIDGE]);
+    harness.master_key = None;
+    harness.auth.result = Err(http_failure(401));
     let token = envelope_for(SubjectType::KeyHash, &hash_token("sk-test"));
     let authorization = format!("Bearer {token}");
     let error = admit(
-        &h,
+        &harness,
         &[
             ("x-litellm-api-key", "Bearer sk-test"),
             ("authorization", &authorization),
@@ -145,22 +148,22 @@ async fn dual_credential_bad_key_fails_before_the_envelope() {
         error,
         RequestAdmissionError::Auth(AuthFailure::Http { status: 401, .. })
     ));
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-test"]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:Bearer sk-test"]);
 }
 
 #[tokio::test]
 async fn passthrough_route_admits_anonymous() {
-    let h = harness(&[PASSTHROUGH]);
-    let admitted = admit(&h, &[], "/mcp/pt").await.unwrap();
+    let harness = harness(&[PASSTHROUGH]);
+    let admitted = admit(&harness, &[], "/mcp/pt").await.unwrap();
     assert!(is_anonymous(&admitted.auth));
-    assert!(recorded(&h.calls).is_empty());
+    assert!(recorded(&harness.calls).is_empty());
 }
 
 #[tokio::test]
 async fn plain_key_returns_the_mcp_servers_and_deprecated_header() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let admitted = admit(
-        &h,
+        &harness,
         &[
             ("x-mcp-servers", "github, gitlab"),
             ("x-mcp-auth", "custom-token"),
@@ -178,18 +181,18 @@ async fn plain_key_returns_the_mcp_servers_and_deprecated_header() {
 
 #[tokio::test]
 async fn bridge_target_without_client_credentials_admits_anonymous() {
-    let h = harness(&[BRIDGE]);
-    let admitted = admit(&h, &[], "/mcp/github").await.unwrap();
+    let harness = harness(&[BRIDGE]);
+    let admitted = admit(&harness, &[], "/mcp/github").await.unwrap();
     assert!(is_anonymous(&admitted.auth));
-    assert!(recorded(&h.calls).is_empty());
+    assert!(recorded(&harness.calls).is_empty());
 }
 
 #[tokio::test]
 async fn bridge_target_with_a_client_header_falls_through() {
-    let mut h = harness(&[BRIDGE]);
-    h.auth.result = Err(http_failure(401));
+    let mut harness = harness(&[BRIDGE]);
+    harness.auth.result = Err(http_failure(401));
     let error = admit(
-        &h,
+        &harness,
         &[("x-mcp-github-authorization", "Bearer upstream")],
         "/mcp/github",
     )
@@ -199,34 +202,42 @@ async fn bridge_target_with_a_client_header_falls_through() {
         error,
         RequestAdmissionError::Auth(AuthFailure::Http { status: 401, .. })
     ));
-    assert_eq!(recorded(&h.calls), vec!["auth:"]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:"]);
 }
 
 #[tokio::test]
 async fn bridge_target_with_the_deprecated_auth_header_falls_through() {
-    let mut h = harness(&[BRIDGE]);
-    h.auth.result = Err(http_failure(401));
-    let error = admit(&h, &[("x-mcp-auth", "Bearer upstream")], "/mcp/github")
-        .await
-        .unwrap_err();
+    let mut harness = harness(&[BRIDGE]);
+    harness.auth.result = Err(http_failure(401));
+    let error = admit(
+        &harness,
+        &[("x-mcp-auth", "Bearer upstream")],
+        "/mcp/github",
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(
         error,
         RequestAdmissionError::Auth(AuthFailure::Http { status: 401, .. })
     ));
-    assert_eq!(recorded(&h.calls), vec!["auth:"]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:"]);
 }
 
 #[tokio::test]
 async fn bridge_authorization_envelope_delegates() {
-    let h = harness(&[BRIDGE]);
+    let harness = harness(&[BRIDGE]);
     let token = envelope_for(SubjectType::UserId, "test-user");
     let authorization = format!("Bearer {token}");
-    let admitted = admit(&h, &[("authorization", &authorization)], "/mcp/github")
-        .await
-        .unwrap();
+    let admitted = admit(
+        &harness,
+        &[("authorization", &authorization)],
+        "/mcp/github",
+    )
+    .await
+    .unwrap();
     assert_eq!(key_identity(&admitted.auth).user_id, Some("test-user"));
     assert_eq!(
-        recorded(&h.calls),
+        recorded(&harness.calls),
         vec!["pre_db", "user:test-user:false", "route", "common"]
     );
     let injected = admitted
@@ -241,24 +252,28 @@ async fn bridge_authorization_envelope_delegates() {
 
 #[tokio::test]
 async fn bridge_authorization_plain_key_authenticates() {
-    let h = harness(&[BRIDGE]);
-    let admitted = admit(&h, &[("authorization", "Bearer sk-test")], "/mcp/github")
-        .await
-        .unwrap();
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-test"]);
+    let harness = harness(&[BRIDGE]);
+    let admitted = admit(
+        &harness,
+        &[("authorization", "Bearer sk-test")],
+        "/mcp/github",
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorded(&harness.calls), vec!["auth:Bearer sk-test"]);
     assert!(admitted.mcp_server_auth_headers.is_empty());
 }
 
 #[tokio::test]
 async fn session_bearer_admits_the_live_user() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let authorization = session_bearer();
-    let admitted = admit(&h, &[("authorization", &authorization)], "/mcp")
+    let admitted = admit(&harness, &[("authorization", &authorization)], "/mcp")
         .await
         .unwrap();
     assert_eq!(key_identity(&admitted.auth).user_id, Some("test-user"));
     assert_eq!(
-        recorded(&h.calls),
+        recorded(&harness.calls),
         vec!["pre_db", "user:test-user:false", "route", "common"]
     );
     assert!(admitted.oauth2_headers.is_empty());
@@ -267,33 +282,33 @@ async fn session_bearer_admits_the_live_user() {
 
 #[tokio::test]
 async fn oauth2_bearer_falls_back_with_the_bearer() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(http_failure(401));
-    let error = admit(&h, &[("authorization", "Bearer sk-real")], "/mcp")
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(http_failure(401));
+    let error = admit(&harness, &[("authorization", "Bearer sk-real")], "/mcp")
         .await
         .unwrap_err();
     let challenge = challenge_of(error);
     assert_eq!(challenge.status, 401);
     assert!(www_authenticate(&challenge).contains("invalid_token"));
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-real"]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:Bearer sk-real"]);
 }
 
 #[tokio::test]
 async fn plain_key_falls_back_without_a_bearer() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(http_failure(401));
-    let error = admit(&h, &[], "/mcp").await.unwrap_err();
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(http_failure(401));
+    let error = admit(&harness, &[], "/mcp").await.unwrap_err();
     let challenge = challenge_of(error);
     assert_eq!(challenge.status, 401);
     assert!(!www_authenticate(&challenge).contains("invalid_token"));
-    assert_eq!(recorded(&h.calls), vec!["auth:"]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:"]);
 }
 
 #[tokio::test]
 async fn unclassified_failure_propagates() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(AuthFailure::Unclassified(String::from("boom")));
-    let error = admit(&h, &[], "/mcp").await.unwrap_err();
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(AuthFailure::Unclassified(String::from("boom")));
+    let error = admit(&harness, &[], "/mcp").await.unwrap_err();
     assert!(matches!(
         error,
         RequestAdmissionError::Auth(AuthFailure::Unclassified(message)) if message == "boom"
@@ -302,23 +317,23 @@ async fn unclassified_failure_propagates() {
 
 #[tokio::test]
 async fn non_401_failure_is_not_caught_by_the_fallback() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(http_failure(500));
-    let error = admit(&h, &[("authorization", "Bearer sk-real")], "/mcp")
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(http_failure(500));
+    let error = admit(&harness, &[("authorization", "Bearer sk-real")], "/mcp")
         .await
         .unwrap_err();
     assert!(matches!(
         error,
         RequestAdmissionError::Auth(AuthFailure::Http { status: 500, .. })
     ));
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-real"]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:Bearer sk-real"]);
 }
 
 #[tokio::test]
 async fn proxy_401_is_caught_by_the_fallback() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(proxy_failure("401"));
-    let error = admit(&h, &[("authorization", "Bearer sk-real")], "/mcp")
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(proxy_failure("401"));
+    let error = admit(&harness, &[("authorization", "Bearer sk-real")], "/mcp")
         .await
         .unwrap_err();
     let challenge = challenge_of(error);
@@ -328,9 +343,9 @@ async fn proxy_401_is_caught_by_the_fallback() {
 
 #[tokio::test]
 async fn duplicate_authorization_is_a_400() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let error = admit(
-        &h,
+        &harness,
         &[
             ("authorization", "Bearer one"),
             ("authorization", "Bearer two"),
@@ -344,12 +359,12 @@ async fn duplicate_authorization_is_a_400() {
 
 #[tokio::test]
 async fn session_admitted_subject_drops_every_gateway_credential() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let authorization = session_bearer();
     let envelope = envelope_for(SubjectType::UserId, "test-user");
     let server_header = envelope.as_str();
     let admitted = admit(
-        &h,
+        &harness,
         &[
             ("authorization", &authorization),
             ("x-mcp-auth", &envelope),
@@ -371,9 +386,9 @@ async fn session_admitted_subject_drops_every_gateway_credential() {
 
 #[tokio::test]
 async fn legitimate_token_survives_the_scrub() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let admitted = admit(
-        &h,
+        &harness,
         &[("authorization", "Bearer sk-real"), ("x-login", "keep")],
         "/mcp",
     )
@@ -402,9 +417,9 @@ async fn legitimate_token_survives_the_scrub() {
 
 #[tokio::test]
 async fn admitted_debug_redacts_credentials() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let admitted = admit(
-        &h,
+        &harness,
         &[
             ("x-litellm-api-key", "Bearer sk-test"),
             ("x-mcp-auth", "mcp-secret"),

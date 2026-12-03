@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::future::Future;
 
 use betterlite_auth::admitted_user::{TeamLimits, UserReads};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -10,6 +11,7 @@ use betterlite_mcp::bridge_credentials::{
 use betterlite_mcp::envelope::{EnvelopeIdentity, models::SubjectType};
 use betterlite_mcp::server_record::MCPServer;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde::Serialize;
 
 use super::{
     ArmContext, BridgeSelection, ExplicitCredential, KeyAuthenticator, NO_ROUTABLE_NAME,
@@ -30,7 +32,64 @@ pub struct AdmittedEnvelope {
     pub upstream_authorization: SecretString,
 }
 
-impl<A, K, G, U, T> RequestAdmission<A, K, G, U, T>
+// LiteLLM's _admit_dcr_bridge_dual_credential 403 detail, a typed model instead of untyped JSON
+#[derive(Serialize)]
+struct PrincipalMismatchDetail {
+    error: &'static str,
+}
+
+type ArmCredentials = (UserAPIKeyAuth, PerServerHeaders);
+
+type ArmError<K, G> =
+    RequestAdmissionError<<K as AdmittedKeyStore>::KeyFault, <G as AdmissionGates>::Rejection>;
+
+// The workspace denies multiple_inherent_impl, so the bridge arms are a trait on the admission
+pub trait BridgeArms {
+    type Store: AdmittedKeyStore;
+    type Gates: AdmissionGates;
+
+    // _open_dcr_bridge_envelope: master_key, the pre-DB gates, then the sealed envelope
+    fn open_envelope(
+        &self,
+        ctx: &ArmContext<'_>,
+        server: &MCPServer,
+        requested_name: &str,
+        authorization_value: &str,
+    ) -> impl Future<Output = Result<AdmittedEnvelope, ArmError<Self::Store, Self::Gates>>> + Send;
+
+    // _admit_dcr_bridge_delegate: reload the sealed subject, police it, then inject its upstream token
+    fn admit_delegate(
+        &self,
+        ctx: &ArmContext<'_>,
+        target: &BridgeSelection,
+        authorization_value: &str,
+    ) -> impl Future<Output = Result<ArmCredentials, ArmError<Self::Store, Self::Gates>>> + Send;
+
+    // _admit_dcr_bridge_dual_credential: the envelope must name the authenticated explicit key
+    fn admit_dual_credential(
+        &self,
+        ctx: &ArmContext<'_>,
+        target: &BridgeSelection,
+        authorization_value: &str,
+        explicit: ExplicitCredential,
+    ) -> impl Future<Output = Result<ArmCredentials, ArmError<Self::Store, Self::Gates>>> + Send;
+
+    // _admit_dcr_bridge_authorization: an envelope delegates, anything else is a LiteLLM credential
+    fn admit_authorization(
+        &self,
+        ctx: &ArmContext<'_>,
+        target: &BridgeSelection,
+        authorization_value: &str,
+    ) -> impl Future<Output = Result<ArmCredentials, ArmError<Self::Store, Self::Gates>>> + Send;
+
+    // _reload_admitted_principal: the sealed subject type picks the live record to reload
+    fn reload_principal(
+        &self,
+        identity: &EnvelopeIdentity,
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, ArmError<Self::Store, Self::Gates>>> + Send;
+}
+
+impl<A, K, G, U, T> BridgeArms for RequestAdmission<A, K, G, U, T>
 where
     A: KeyAuthenticator,
     K: AdmittedKeyStore,
@@ -38,14 +97,16 @@ where
     U: UserReads,
     T: TeamLimits,
 {
-    // _open_dcr_bridge_envelope: master_key, the pre-DB gates, then the sealed envelope
-    pub async fn open_envelope(
+    type Store = K;
+    type Gates = G;
+
+    async fn open_envelope(
         &self,
         ctx: &ArmContext<'_>,
         server: &MCPServer,
         requested_name: &str,
         authorization_value: &str,
-    ) -> Result<AdmittedEnvelope, RequestAdmissionError<K::KeyFault, G::Rejection>> {
+    ) -> Result<AdmittedEnvelope, ArmError<K, G>> {
         let master_key = required_master_key(&self.settings)?;
         self.live
             .gates
@@ -78,14 +139,12 @@ where
         }
     }
 
-    // _admit_dcr_bridge_delegate: reload the sealed subject, police it, then inject its upstream token
-    pub async fn admit_delegate(
+    async fn admit_delegate(
         &self,
         ctx: &ArmContext<'_>,
         target: &BridgeSelection,
         authorization_value: &str,
-    ) -> Result<(UserAPIKeyAuth, PerServerHeaders), RequestAdmissionError<K::KeyFault, G::Rejection>>
-    {
+    ) -> Result<ArmCredentials, ArmError<K, G>> {
         let opened = self
             .open_envelope(
                 ctx,
@@ -98,7 +157,7 @@ where
             identity,
             upstream_authorization,
         } = opened;
-        require_routable_name(&target.server)?;
+        let _routable = routable_name_or_error::<K::KeyFault, G::Rejection>(&target.server)?;
         let mut admitted = self.reload_principal(&identity).await?;
         self.live
             .enforce_live_policy(&mut admitted, &ctx.admission)
@@ -107,15 +166,13 @@ where
         Ok((admitted, injected))
     }
 
-    // _admit_dcr_bridge_dual_credential: the envelope must name the authenticated explicit key
-    pub async fn admit_dual_credential(
+    async fn admit_dual_credential(
         &self,
         ctx: &ArmContext<'_>,
         target: &BridgeSelection,
         authorization_value: &str,
         explicit: ExplicitCredential,
-    ) -> Result<(UserAPIKeyAuth, PerServerHeaders), RequestAdmissionError<K::KeyFault, G::Rejection>>
-    {
+    ) -> Result<ArmCredentials, ArmError<K, G>> {
         let opened = self
             .open_envelope(
                 ctx,
@@ -129,9 +186,12 @@ where
             upstream_authorization,
         } = opened;
         if !credential_matches_envelope(&explicit.auth, &explicit.token, &identity) {
+            let detail = PrincipalMismatchDetail {
+                error: "oauth_principal_mismatch",
+            };
             return Err(RequestAdmissionError::Http {
                 status: 403,
-                detail: serde_json::json!({"error": "oauth_principal_mismatch"}),
+                detail: serde_json::to_value(detail).unwrap_or(JsonValue::Null),
             });
         }
         Ok((
@@ -140,14 +200,12 @@ where
         ))
     }
 
-    // _admit_dcr_bridge_authorization: an envelope delegates, anything else is a LiteLLM credential
-    pub async fn admit_authorization(
+    async fn admit_authorization(
         &self,
         ctx: &ArmContext<'_>,
         target: &BridgeSelection,
         authorization_value: &str,
-    ) -> Result<(UserAPIKeyAuth, PerServerHeaders), RequestAdmissionError<K::KeyFault, G::Rejection>>
-    {
+    ) -> Result<ArmCredentials, ArmError<K, G>> {
         if is_bridge_envelope_shaped(authorization_value) {
             return self.admit_delegate(ctx, target, authorization_value).await;
         }
@@ -164,11 +222,10 @@ where
         }
     }
 
-    // _reload_admitted_principal: the sealed subject type picks the live record to reload
-    pub async fn reload_principal(
+    async fn reload_principal(
         &self,
         identity: &EnvelopeIdentity,
-    ) -> Result<UserAPIKeyAuth, RequestAdmissionError<K::KeyFault, G::Rejection>> {
+    ) -> Result<UserAPIKeyAuth, ArmError<K, G>> {
         match identity.subject_type {
             SubjectType::KeyHash => Ok(self
                 .live
@@ -192,7 +249,11 @@ where
 }
 
 // LiteLLM's server.alias or server.server_name; egress tries the alias first, so the injection does too
-fn routable_name(server: &MCPServer) -> Option<&str> {
+fn routable_name_or_error<K, G>(server: &MCPServer) -> Result<&str, RequestAdmissionError<K, G>>
+where
+    K: Error + 'static,
+    G: Error + 'static,
+{
     server
         .fields
         .alias
@@ -205,21 +266,10 @@ fn routable_name(server: &MCPServer) -> Option<&str> {
                 .as_deref()
                 .filter(|name| !name.is_empty())
         })
-}
-
-// The delegate checks the name before it reloads, and keeps LiteLLM's own 500 text
-fn require_routable_name<K, G>(server: &MCPServer) -> Result<(), RequestAdmissionError<K, G>>
-where
-    K: Error + 'static,
-    G: Error + 'static,
-{
-    let Some(_name) = routable_name(server) else {
-        return Err(RequestAdmissionError::Http {
+        .ok_or_else(|| RequestAdmissionError::Http {
             status: 500,
             detail: JsonValue::String(NO_ROUTABLE_NAME.to_owned()),
-        });
-    };
-    Ok(())
+        })
 }
 
 // The sealed upstream token laid over the caller's per-server headers under the routable name
@@ -232,12 +282,7 @@ where
     K: Error + 'static,
     G: Error + 'static,
 {
-    let Some(header) = routable_name(server) else {
-        return Err(RequestAdmissionError::Http {
-            status: 500,
-            detail: JsonValue::String(NO_ROUTABLE_NAME.to_owned()),
-        });
-    };
+    let header = routable_name_or_error(server)?;
     let mut merged = headers.clone();
     merged.insert(
         header.to_owned(),

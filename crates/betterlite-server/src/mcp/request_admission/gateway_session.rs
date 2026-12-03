@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::future::Future;
 
 use betterlite_auth::admitted_user::{TeamLimits, UserReads};
 // ast-grep-ignore: no-long-names - B10126's setter, named by the task
@@ -22,7 +23,21 @@ use crate::mcp::live_admission::{AdmissionGates, AdmissionRejection, AdmittedKey
 
 mod tests;
 
-impl<A, K, G, U, T> RequestAdmission<A, K, G, U, T>
+// The workspace denies multiple_inherent_impl, so the gateway session arm is a trait on the admission
+pub trait GatewaySessionArm {
+    type KeyFault: Error + 'static;
+    type Rejection: Error + 'static;
+
+    fn admit_gateway_session(
+        &self,
+        ctx: &ArmContext<'_>,
+        authorization_value: &str,
+    ) -> impl Future<
+        Output = Result<UserAPIKeyAuth, RequestAdmissionError<Self::KeyFault, Self::Rejection>>,
+    > + Send;
+}
+
+impl<A, K, G, U, T> GatewaySessionArm for RequestAdmission<A, K, G, U, T>
 where
     A: KeyAuthenticator,
     K: AdmittedKeyStore,
@@ -31,12 +46,15 @@ where
     U: UserReads,
     T: TeamLimits,
 {
+    type KeyFault = K::KeyFault;
+    type Rejection = G::Rejection;
+
     // _admit_gateway_session: master_key, the pre-DB gates, the session keys, then the bearer
-    pub async fn admit_gateway_session(
+    async fn admit_gateway_session(
         &self,
         ctx: &ArmContext<'_>,
         authorization_value: &str,
-    ) -> Result<UserAPIKeyAuth, RequestAdmissionError<K::KeyFault, G::Rejection>> {
+    ) -> Result<UserAPIKeyAuth, RequestAdmissionError<Self::KeyFault, Self::Rejection>> {
         let master_key = required_master_key(&self.settings)?;
         self.live
             .gates
@@ -56,41 +74,49 @@ where
             })?;
         match resolve_session_bearer(authorization_value, &keys, self.live.store.now()) {
             SessionBearerResult::SessionBearerAdmitted { principal, .. } => {
-                self.admitted_session(ctx, &principal).await
+                admitted_session(self, ctx, &principal).await
             }
             SessionBearerResult::SessionBearerInvalid { .. }
             | SessionBearerResult::NotSessionBearer => Err(session_challenge_error(ctx).await),
         }
     }
+}
 
-    // A 401 from the reload or the live policy becomes the invalid_token challenge; 503 passes
-    async fn admitted_session(
-        &self,
-        ctx: &ArmContext<'_>,
-        principal: &SessionPrincipal,
-    ) -> Result<UserAPIKeyAuth, RequestAdmissionError<K::KeyFault, G::Rejection>> {
-        let admitted = match self.users.reload(&principal.user_id, false).await {
-            Ok(admitted) => admitted,
-            Err(error) if is_auth_admission_status(error.status()) => {
-                return Err(session_challenge_error(ctx).await);
-            }
-            Err(error) => return Err(RequestAdmissionError::Reload(error)),
-        };
-        let resource_server_id = principal.resource_server_id.clone();
-        // ast-grep-ignore: no-long-names - B10126's setter, named by the task
-        let mut admitted = with_session_resource_server_id(admitted, resource_server_id);
-        if let Err(error) = self
-            .live
-            .enforce_live_policy(&mut admitted, &ctx.admission)
-            .await
-        {
-            if rejection_is_401(&error) {
-                return Err(session_challenge_error(ctx).await);
-            }
-            return Err(RequestAdmissionError::Live(error));
+// A 401 from the reload or the live policy becomes the invalid_token challenge; 503 passes
+async fn admitted_session<A, K, G, U, T>(
+    admission: &RequestAdmission<A, K, G, U, T>,
+    ctx: &ArmContext<'_>,
+    principal: &SessionPrincipal,
+) -> Result<UserAPIKeyAuth, RequestAdmissionError<K::KeyFault, G::Rejection>>
+where
+    A: KeyAuthenticator,
+    K: AdmittedKeyStore,
+    G: AdmissionGates,
+    G::Rejection: GateStatus,
+    U: UserReads,
+    T: TeamLimits,
+{
+    let reloaded = match admission.users.reload(&principal.user_id, false).await {
+        Ok(loaded) => loaded,
+        Err(error) if is_auth_admission_status(error.status()) => {
+            return Err(session_challenge_error(ctx).await);
         }
-        Ok(admitted)
+        Err(error) => return Err(RequestAdmissionError::Reload(error)),
+    };
+    let resource_server_id = principal.resource_server_id.clone();
+    // ast-grep-ignore: no-long-names - B10126's setter, named by the task
+    let mut admitted = with_session_resource_server_id(reloaded, resource_server_id);
+    if let Err(error) = admission
+        .live
+        .enforce_live_policy(&mut admitted, &ctx.admission)
+        .await
+    {
+        if rejection_is_401(&error) {
+            return Err(session_challenge_error(ctx).await);
+        }
+        return Err(RequestAdmissionError::Live(error));
     }
+    Ok(admitted)
 }
 
 // _gateway_dcr_challenge(request, route, mcp_servers, invalid_token=True) as an admission error
@@ -107,6 +133,8 @@ where
         client_ip: ctx.client_ip,
     };
     let challenge = gateway_dcr_challenge(&ctx.challenge, &query, true);
+    // significant_drop_tightening cannot see that the query borrows the guard through the challenge call
+    drop(guard);
     RequestAdmissionError::Challenge(challenge)
 }
 
@@ -125,8 +153,8 @@ impl GateStatus for GateRejection {
                     is_auth_admission_status(*status_code)
                 }
                 // ProxyException is not an HTTPException, so that catch lets it through
-                GateAuthFailure::Proxy { .. } => false,
-                GateAuthFailure::BudgetExceeded { .. }
+                GateAuthFailure::Proxy { .. }
+                | GateAuthFailure::BudgetExceeded { .. }
                 | GateAuthFailure::Database(_)
                 | GateAuthFailure::Other { .. } => false,
             },

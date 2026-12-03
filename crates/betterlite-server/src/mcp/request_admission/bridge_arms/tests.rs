@@ -14,7 +14,9 @@ use secrecy::SecretString;
 
 use crate::mcp::live_admission::AdmissionRejection;
 use crate::mcp::request_admission::ExplicitCredential;
-use crate::mcp::request_admission::bridge_arms::inject;
+use crate::mcp::request_admission::bridge_arms::{
+    BridgeArms as _, PrincipalMismatchDetail, inject,
+};
 use crate::mcp::request_admission::tests::{
     ArmFixture, GateScript, KeyScript, MASTER_KEY, bridge_selection, challenge_of, envelope_for,
     harness, http_failure, key_auth, proxy_failure, recorded, server,
@@ -31,12 +33,12 @@ const NAMELESS: &str = r#"{"server_id":"srv-bridge","name":"bridge","transport":
 #[case(Some(""))]
 #[tokio::test]
 async fn bridge_missing_master_key_is_500(#[case] master_key: Option<&str>) {
-    let mut h = harness(&[]);
-    h.master_key = master_key.map(|key| SecretString::from(key.to_owned()));
+    let mut harness = harness(&[]);
+    harness.master_key = master_key.map(|key| SecretString::from(key.to_owned()));
     let target = bridge_selection(BRIDGE, "github");
     let fixture = ArmFixture::empty();
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .open_envelope(
             &ctx,
@@ -50,17 +52,17 @@ async fn bridge_missing_master_key_is_500(#[case] master_key: Option<&str>) {
         error,
         RequestAdmissionError::Http { status: 500, .. }
     ));
-    assert!(recorded(&h.calls).is_empty());
+    assert!(recorded(&harness.calls).is_empty());
 }
 
 #[tokio::test]
 async fn bridge_pre_db_gate_runs_before_the_envelope() {
-    let mut h = harness(&[]);
-    h.gates.pre_db = GateScript::Rejected;
+    let mut harness = harness(&[]);
+    harness.gates.pre_db = GateScript::Rejected;
     let target = bridge_selection(BRIDGE, "github");
     let fixture = ArmFixture::empty();
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .open_envelope(
             &ctx,
@@ -71,7 +73,7 @@ async fn bridge_pre_db_gate_runs_before_the_envelope() {
         .await
         .unwrap_err();
     assert!(matches!(error, RequestAdmissionError::Live(_)));
-    assert_eq!(recorded(&h.calls), vec!["pre_db"]);
+    assert_eq!(recorded(&harness.calls), vec!["pre_db"]);
 }
 
 #[rstest]
@@ -79,11 +81,11 @@ async fn bridge_pre_db_gate_runs_before_the_envelope() {
 #[case("Bearer sk-test")]
 #[tokio::test]
 async fn bridge_invalid_envelope_challenges(#[case] authorization: &str) {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let target = bridge_selection(BRIDGE, "github");
     let fixture = ArmFixture::empty();
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .open_envelope(&ctx, &target.server, &target.requested_name, authorization)
         .await
@@ -98,7 +100,7 @@ async fn bridge_invalid_envelope_challenges(#[case] authorization: &str) {
 
 #[tokio::test]
 async fn bridge_delegate_reloads_and_injects() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let token = envelope_for(SubjectType::UserId, "test-user");
     let target = bridge_selection(BRIDGE, "github");
     let mut fixture = ArmFixture::empty();
@@ -106,8 +108,8 @@ async fn bridge_delegate_reloads_and_injects() {
         String::from("github"),
         BTreeMap::from([(String::from("Authorization"), String::from("Bearer caller"))]),
     )]);
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let (auth, headers) = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let (auth, headers) = harness
         .admission()
         .admit_delegate(&ctx, &target, &token)
         .await
@@ -118,54 +120,57 @@ async fn bridge_delegate_reloads_and_injects() {
         "the injected token overwrites the caller-supplied alias header"
     );
     assert_eq!(
-        recorded(&h.calls),
+        recorded(&harness.calls),
         vec!["pre_db", "user:test-user:false", "route", "common"]
     );
 }
 
 #[tokio::test]
 async fn bridge_delegate_key_hash_reloads_the_key() {
-    let mut h = harness(&[]);
-    h.store.key = key_auth(r#"{"user_id":"key-owner"}"#);
+    let mut harness = harness(&[]);
+    harness.store.key = key_auth(r#"{"user_id":"key-owner"}"#);
     let token = envelope_for(SubjectType::KeyHash, "key-hash-1");
     let target = bridge_selection(BRIDGE, "github");
     let fixture = ArmFixture::empty();
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let (auth, _headers) = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let (auth, _headers) = harness
         .admission()
         .admit_delegate(&ctx, &target, &token)
         .await
         .unwrap();
     assert_eq!(key_identity(&auth).user_id, Some("key-owner"));
-    assert!(recorded(&h.calls).contains(&String::from("key:key-hash-1:false")));
+    assert!(recorded(&harness.calls).contains(&String::from("key:key-hash-1:false")));
 }
 
 #[tokio::test]
 async fn bridge_delegate_user_reload_failure_stays_a_reload_error() {
-    let mut h = harness(&[]);
-    h.users.fault = Some(ReadFault::Refused);
+    let mut harness = harness(&[]);
+    harness.users.fault = Some(ReadFault::Refused);
     let token = envelope_for(SubjectType::UserId, "test-user");
     let target = bridge_selection(BRIDGE, "github");
     let fixture = ArmFixture::empty();
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .admit_delegate(&ctx, &target, &token)
         .await
         .unwrap_err();
     assert!(matches!(error, RequestAdmissionError::Reload(_)));
-    assert_eq!(recorded(&h.calls), vec!["pre_db", "user:test-user:false"]);
+    assert_eq!(
+        recorded(&harness.calls),
+        vec!["pre_db", "user:test-user:false"]
+    );
 }
 
 #[tokio::test]
 async fn bridge_delegate_refused_key_reload_stays_a_live_401() {
-    let mut h = harness(&[]);
-    h.store.script = KeyScript::Refused;
+    let mut harness = harness(&[]);
+    harness.store.script = KeyScript::Refused;
     let token = envelope_for(SubjectType::KeyHash, "key-hash-1");
     let target = bridge_selection(BRIDGE, "github");
     let fixture = ArmFixture::empty();
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .admit_delegate(&ctx, &target, &token)
         .await
@@ -174,19 +179,27 @@ async fn bridge_delegate_refused_key_reload_stays_a_live_401() {
         RequestAdmissionError::Live(AdmissionRejection::Http { status, .. }) => {
             assert_eq!(status, 401);
         }
-        other => panic!("expected the live 401, got {other:?}"),
+        other @ RequestAdmissionError::Headers(_)
+        | other @ RequestAdmissionError::Auth(_)
+        | other @ RequestAdmissionError::Live(_)
+        | other @ RequestAdmissionError::Reload(_)
+        | other @ RequestAdmissionError::Http { .. }
+        | other @ RequestAdmissionError::Challenge(_)
+        | other @ RequestAdmissionError::Anonymous(_) => {
+            panic!("expected the live 401, got {other:?}")
+        }
     }
 }
 
 #[tokio::test]
 async fn bridge_delegate_routable_name_check_precedes_the_reload() {
-    let mut h = harness(&[]);
-    h.store.script = KeyScript::Other;
+    let mut harness = harness(&[]);
+    harness.store.script = KeyScript::Other;
     let token = envelope_for(SubjectType::UserId, "test-user");
     let target = bridge_selection(NAMELESS, "github");
     let fixture = ArmFixture::empty();
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .admit_delegate(&ctx, &target, &token)
         .await
@@ -195,21 +208,21 @@ async fn bridge_delegate_routable_name_check_precedes_the_reload() {
         error,
         RequestAdmissionError::Http { status: 500, .. }
     ));
-    assert_eq!(recorded(&h.calls), vec!["pre_db"]);
+    assert_eq!(recorded(&harness.calls), vec!["pre_db"]);
 }
 
 #[tokio::test]
 async fn bridge_dual_credential_principal_mismatch_is_403() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let token = envelope_for(SubjectType::KeyHash, &hash_token("sk-other"));
     let target = bridge_selection(BRIDGE, "github");
     let fixture = ArmFixture::empty();
-    let ctx = fixture.context(&h.registry, "/mcp/github");
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
     let explicit = ExplicitCredential {
         auth: key_auth(r#"{"user_id":"test-user"}"#),
         token: String::from("sk-test"),
     };
-    let error = h
+    let error = harness
         .admission()
         .admit_dual_credential(&ctx, &target, &token, explicit)
         .await
@@ -217,18 +230,25 @@ async fn bridge_dual_credential_principal_mismatch_is_403() {
     match error {
         RequestAdmissionError::Http { status, detail } => {
             assert_eq!(status, 403);
-            assert_eq!(
-                detail,
-                serde_json::json!({"error": "oauth_principal_mismatch"})
-            );
+            let expected = PrincipalMismatchDetail {
+                error: "oauth_principal_mismatch",
+            };
+            assert_eq!(detail, serde_json::to_value(expected).unwrap());
         }
-        other => panic!("expected the 403, got {other:?}"),
+        other @ RequestAdmissionError::Headers(_)
+        | other @ RequestAdmissionError::Auth(_)
+        | other @ RequestAdmissionError::Live(_)
+        | other @ RequestAdmissionError::Reload(_)
+        | other @ RequestAdmissionError::Challenge(_)
+        | other @ RequestAdmissionError::Anonymous(_) => {
+            panic!("expected the 403, got {other:?}")
+        }
     }
 }
 
 #[tokio::test]
 async fn bridge_dual_credential_injects_under_the_alias() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let mut fixture = ArmFixture::empty();
     fixture.server_headers = BTreeMap::from([
         (
@@ -242,12 +262,12 @@ async fn bridge_dual_credential_injects_under_the_alias() {
     ]);
     let token = envelope_for(SubjectType::KeyHash, &hash_token("sk-test"));
     let target = bridge_selection(ALIASED, "github");
-    let ctx = fixture.context(&h.registry, "/mcp/github");
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
     let explicit = ExplicitCredential {
         auth: key_auth(r#"{"user_id":"test-user"}"#),
         token: String::from("sk-test"),
     };
-    let (_auth, headers) = h
+    let (_auth, headers) = harness
         .admission()
         .admit_dual_credential(&ctx, &target, &token, explicit)
         .await
@@ -283,13 +303,13 @@ async fn bridge_inject_without_a_routable_name_is_500() {
 
 #[tokio::test]
 async fn bridge_authorization_http_401_challenges() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(http_failure(401));
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(http_failure(401));
     let mut fixture = ArmFixture::empty();
     fixture.litellm_api_key = String::from("Bearer sk-bad");
     let target = bridge_selection(BRIDGE, "github");
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .admit_authorization(&ctx, &target, "Bearer sk-bad")
         .await
@@ -300,18 +320,18 @@ async fn bridge_authorization_http_401_challenges() {
         challenge.detail,
         JsonValue::String(String::from("Invalid or expired credential"))
     );
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-bad"]);
+    assert_eq!(recorded(&harness.calls), vec!["auth:Bearer sk-bad"]);
 }
 
 #[tokio::test]
 async fn bridge_authorization_proxy_401_challenges() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(proxy_failure("401"));
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(proxy_failure("401"));
     let mut fixture = ArmFixture::empty();
     fixture.litellm_api_key = String::from("sk-bad");
     let target = bridge_selection(BRIDGE, "github");
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .admit_authorization(&ctx, &target, "Bearer sk-bad")
         .await
@@ -322,11 +342,11 @@ async fn bridge_authorization_proxy_401_challenges() {
 
 #[tokio::test]
 async fn bridge_authorization_403_propagates() {
-    let mut h = harness(&[]);
-    h.auth.result = Err(http_failure(403));
+    let mut harness = harness(&[]);
+    harness.auth.result = Err(http_failure(403));
     let target = bridge_selection(BRIDGE, "github");
-    let ctx = ArmFixture::empty().context(&h.registry, "/mcp/github");
-    let error = h
+    let ctx = ArmFixture::empty().context(&harness.registry, "/mcp/github");
+    let error = harness
         .admission()
         .admit_authorization(&ctx, &target, "Bearer sk-bad")
         .await
@@ -339,15 +359,15 @@ async fn bridge_authorization_403_propagates() {
 
 #[tokio::test]
 async fn bridge_authorization_success_keeps_the_old_headers() {
-    let h = harness(&[]);
+    let harness = harness(&[]);
     let mut fixture = ArmFixture::empty();
     fixture.server_headers = BTreeMap::from([(
         String::from("github"),
         BTreeMap::from([(String::from("Authorization"), String::from("Bearer caller"))]),
     )]);
     let target = bridge_selection(BRIDGE, "github");
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let (auth, headers) = h
+    let ctx = fixture.context(&harness.registry, "/mcp/github");
+    let (auth, headers) = harness
         .admission()
         .admit_authorization(&ctx, &target, "Bearer sk-test")
         .await
@@ -358,8 +378,8 @@ async fn bridge_authorization_success_keeps_the_old_headers() {
 
 #[tokio::test]
 async fn bridge_envelope_keys_are_cached_per_master_key() {
-    let h = harness(&[]);
-    let admission = h.admission();
+    let harness = harness(&[]);
+    let admission = harness.admission();
     let key = SecretString::from(MASTER_KEY.to_owned());
     let first = admission.derived_keys.envelope(&key).await.unwrap();
     let second = admission.derived_keys.envelope(&key).await.unwrap();

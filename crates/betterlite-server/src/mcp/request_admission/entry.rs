@@ -11,7 +11,8 @@ use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::session_credentials::is_session_bearer_shaped;
 use secrecy::ExposeSecret as _;
 
-use super::gateway_session::GateStatus;
+use super::bridge_arms::BridgeArms as _;
+use super::gateway_session::{GateStatus, GatewaySessionArm as _};
 use super::{
     Admitted, ArmContext, AuthFailure, BridgeSelection, ExplicitCredential, KeyAuthenticator,
     McpRequest, PerServerHeaders, RequestAdmission, RequestAdmissionError, auth_failure_is_401,
@@ -110,11 +111,11 @@ where
             && let Some(value) = authorization
             && is_bridge_envelope_shaped(value)
         {
-            let (auth, server_headers) = self
+            let (dual_auth, server_headers) = self
                 .admit_dual_credential(ctx, target, value, ExplicitCredential { auth, token })
                 .await?;
             return Ok(AuthAndHeaders {
-                auth,
+                auth: dual_auth,
                 server_headers,
             });
         }
@@ -218,12 +219,15 @@ where
         error_is_401: auth_failure_is_401(&failure),
         bearer_presented,
     };
-    match admission_failure_fallback(&query, &ctx.challenge, &headers, flags, failure) {
+    let outcome = admission_failure_fallback(&query, &ctx.challenge, &headers, flags, failure);
+    // significant_drop_tightening cannot see that the query borrows the guard through the fallback call
+    drop(guard);
+    match outcome {
         Ok(auth) => Ok(auth),
         Err(FallbackError::Challenge(challenge)) => {
             Err(RequestAdmissionError::Challenge(challenge))
         }
-        Err(FallbackError::Original(failure)) => Err(RequestAdmissionError::Auth(failure)),
+        Err(FallbackError::Original(original)) => Err(RequestAdmissionError::Auth(original)),
         Err(FallbackError::DefaultKey(error)) => Err(RequestAdmissionError::Anonymous(error)),
     }
 }
@@ -245,13 +249,16 @@ async fn target_selection(ctx: &ArmContext<'_>) -> TargetSelection {
         header_servers: ctx.mcp_servers.as_deref(),
         client_ip: ctx.client_ip,
     };
-    TargetSelection {
+    let selection = TargetSelection {
         passthrough: is_true_passthrough(&query),
         bridge: single_bridge_target(&query).map(|target| BridgeSelection {
             requested_name: target.requested_name,
             server: target.server.clone(),
         }),
-    }
+    };
+    // significant_drop_tightening cannot see that the lookups borrow the guard through the query
+    drop(guard);
+    selection
 }
 
 struct AuthAndHeaders {

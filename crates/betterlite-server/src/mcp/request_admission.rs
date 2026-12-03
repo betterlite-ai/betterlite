@@ -53,7 +53,7 @@ pub trait KeyAuthenticator: Sync {
     ) -> impl Future<Output = Result<UserAPIKeyAuth, AuthFailure>> + Send;
 }
 
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AuthFailure {
     #[error("{status}: {detail}")]
     Http {
@@ -113,9 +113,8 @@ pub struct Admitted {
 
 // Every field is named, and each credential-bearing value prints redacted instead of its text
 impl fmt::Debug for Admitted {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Admitted")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Admitted")
             .field("auth", &self.auth)
             .field(
                 "mcp_auth_header",
