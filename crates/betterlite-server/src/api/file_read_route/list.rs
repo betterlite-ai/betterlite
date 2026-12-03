@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use axum::response::Response;
+use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
@@ -18,7 +21,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
-use super::ports::{FileReadFailure, FileReply, Operation};
+use super::ports::{FileReadFailure, FileReadState, FileReply, Operation};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
@@ -64,7 +67,15 @@ where
     };
     match flow.list(provider_path, &query).await {
         Ok(response) => response,
-        Err(failure) => flow::failure::refuse(&mut flow, failure).await,
+        Err(failure) => {
+            flow::failure::refuse(
+                Arc::clone(&flow.state.hooks),
+                flow.data.clone(),
+                flow.operation,
+                failure,
+            )
+            .await
+        }
     }
 }
 
@@ -140,7 +151,9 @@ where
         query: &Query,
     ) -> Result<CredentialInput, Failure> {
         match select_target(query.target_model_names.as_deref()) {
-            TargetSelection::One(target) => self.credentials_for_target(target).await,
+            TargetSelection::One(target) => {
+                Self::credentials_for_target(self.state, self.principal, target).await
+            }
             TargetSelection::Many => Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE))),
             TargetSelection::Missing => {
                 let provider = self
@@ -151,18 +164,22 @@ where
         }
     }
 
-    async fn credentials_for_target(&mut self, target: &str) -> Result<CredentialInput, Failure> {
-        if self.state.catalog.is_none() {
+    async fn credentials_for_target(
+        state: &FileReadState<Catalog, Grants>,
+        principal: &Principal,
+        target: &str,
+    ) -> Result<CredentialInput, Failure> {
+        if state.catalog.is_none() {
             return Err(Failure::Refused(errors::http(
                 500,
                 ROUTER_NOT_INITIALIZED_MESSAGE,
             )));
         }
         authorized_credentials(
-            self.state.catalog.as_deref(),
-            self.state.grants.as_ref(),
+            state.catalog.as_deref(),
+            state.grants.as_ref(),
             target,
-            self.principal,
+            principal,
             "file list",
         )
         .await

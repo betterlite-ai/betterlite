@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -53,7 +55,15 @@ where
     };
     match retrieve(&mut flow, &file_id, provider_path, &query).await {
         Ok(response) => response,
-        Err(failure) => flow::failure::refuse(&mut flow, failure).await,
+        Err(failure) => {
+            flow::failure::refuse(
+                Arc::clone(&flow.state.hooks),
+                flow.data.clone(),
+                flow.operation,
+                failure,
+            )
+            .await
+        }
     }
 }
 
@@ -82,7 +92,7 @@ where
     )
     .await?;
 
-    if routing.use_model_routing && routing.credentials.is_some() {
+    if routing.model_enabled && routing.credentials.is_some() {
         return model_read(
             flow,
             file_id,
@@ -121,7 +131,7 @@ where
 }
 
 struct ModelRouting {
-    use_model_routing: bool,
+    model_enabled: bool,
     credentials: Option<JsonObject>,
     model: Option<String>,
     original_file_id: Option<String>,
@@ -152,7 +162,7 @@ where
     .await
     .map_err(|error| Failure::Refused(errors::routing(error)))?;
     Ok(ModelRouting {
-        use_model_routing: routing.use_model_routing,
+        model_enabled: routing.use_model_routing,
         credentials: routing.credentials,
         model: routing.model,
         original_file_id: routing.original_file_id,

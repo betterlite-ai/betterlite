@@ -1,10 +1,13 @@
-use axum::Router;
 use std::sync::Arc;
 
+use axum::Router;
+
+use crate::api::file_read_route as file_read_route_api;
+use crate::api::file_read_route::production as file_read_route_production;
 use crate::state::ServerState;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    crate::api::file_read_route::routes(Arc::new(crate::api::file_read_route::production::state(
+    file_read_route_api::routes(Arc::new(file_read_route_production::state(
         &state.config,
         &state.shared,
     )))

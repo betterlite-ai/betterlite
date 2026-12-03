@@ -3,7 +3,6 @@ use std::sync::Arc;
 use axum::response::Response;
 
 use super::Failure;
-use super::Flow;
 use crate::api::file_read_route::errors;
 use crate::api::file_read_route::ports::{FileReadFailure, FileReadHooks, Operation};
 use crate::api::fine_tuning_reply;
@@ -50,21 +49,14 @@ pub(in crate::api::file_read_route) async fn fail(
     fine_tuning_reply::exception_response(&errors::exception(&error, operation))
 }
 
-pub(in crate::api::file_read_route) async fn refuse<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
+pub(in crate::api::file_read_route) async fn refuse(
+    hooks: Arc<dyn FileReadHooks>,
+    data: JsonMap,
+    operation: Operation,
     failure: Failure,
-) -> Response
-where
-    Catalog: Send + Sync,
-    Grants: Send + Sync,
-{
+) -> Response {
     match failure {
         Failure::Response(response) => *response,
-        Failure::Refused(error) => {
-            let hooks = Arc::clone(&flow.state.hooks);
-            let data = flow.data.clone();
-            let operation = flow.operation;
-            fail(hooks, data, operation, error).await
-        }
+        Failure::Refused(error) => fail(hooks, data, operation, error).await,
     }
 }

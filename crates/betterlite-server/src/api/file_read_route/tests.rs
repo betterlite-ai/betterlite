@@ -126,6 +126,11 @@ async fn retrieve_model_and_provider_order() {
 }
 
 async fn verify_provider_precedence() {
+    verify_path_and_provider_query_precedence().await;
+    verify_custom_provider_fallbacks().await;
+}
+
+async fn verify_path_and_provider_query_precedence() {
     let path = recorded_retrieve(
         "/anthropic/v1/files/f?provider=azure&custom_llm_provider=hosted_vllm",
         r#"{"custom_llm_provider":"litellm_proxy"}"#,
@@ -154,6 +159,9 @@ async fn verify_provider_precedence() {
     )
     .await;
     assert_eq!(from_query.kwargs.custom_llm_provider.0, "azure");
+}
+
+async fn verify_custom_provider_fallbacks() {
     let from_custom_query =
         recorded_retrieve("/files/f?custom_llm_provider=hosted_vllm", "", &[]).await;
     assert_eq!(
@@ -347,8 +355,8 @@ async fn assert_managed_route_error(
 ) {
     let state = setup.state();
     assert_route_error(&state, uri, expectation).await;
-    if let Some(sdk) = sdk {
-        assert!(sdk.answers().is_empty());
+    if let Some(expected_sdk) = sdk {
+        assert!(expected_sdk.answers().is_empty());
     }
 }
 
@@ -457,40 +465,28 @@ async fn assert_provider_ignores_list_parameters() {
     let listing_state = Setup::new(Arc::clone(&listing_sdk))
         .with_pre_call(Arc::clone(&pre_call))
         .state();
-    let default_list_reply = call(&listing_state, Some(&caller()), "/files").await;
-    assert_eq!(default_list_reply.status, StatusCode::OK, "/files");
-    assert_eq!(text(&default_list_reply.body, "/data/1/id"), "g");
-    assert_eq!(text(&default_list_reply.body, "/first_id"), "f");
-    assert_eq!(text(&default_list_reply.body, "/last_id"), "g");
-    let limited_list_reply = call(&listing_state, Some(&caller()), "/files?limit=1").await;
-    assert_eq!(limited_list_reply.status, StatusCode::OK, "/files?limit=1");
-    assert_eq!(text(&limited_list_reply.body, "/data/1/id"), "g");
-    assert_eq!(text(&limited_list_reply.body, "/first_id"), "f");
-    assert_eq!(text(&limited_list_reply.body, "/last_id"), "g");
-    let cursor_list_reply = call(
-        &listing_state,
-        Some(&caller()),
-        "/files?limit=10000&after=f",
-    )
-    .await;
-    assert_eq!(
-        cursor_list_reply.status,
-        StatusCode::OK,
-        "/files?limit=10000&after=f"
+    assert_list_page(&listing_state, "/files").await;
+    assert_list_page(&listing_state, "/files?limit=1").await;
+    assert_list_page(&listing_state, "/files?limit=10000&after=f").await;
+    assert_list_options_are_omitted(&listing_sdk);
+}
+
+async fn assert_list_page(state: &Arc<FileReadState<support::Catalog, Grants>>, uri: &str) {
+    let reply = call(state, Some(&caller()), uri).await;
+    assert_eq!(reply.status, StatusCode::OK, "{uri}");
+    assert_text_fields(
+        &reply.body,
+        &[("/data/1/id", "g"), ("/first_id", "f"), ("/last_id", "g")],
     );
-    assert_eq!(text(&cursor_list_reply.body, "/data/1/id"), "g");
-    assert_eq!(text(&cursor_list_reply.body, "/first_id"), "f");
-    assert_eq!(text(&cursor_list_reply.body, "/last_id"), "g");
-    let recorded = listing_sdk.answers();
-    assert_eq!(recorded[0].kwargs.limit, None);
-    assert_eq!(recorded[0].kwargs.after, None);
-    assert_eq!(recorded[0].purpose, None);
-    assert_eq!(recorded[1].kwargs.limit, None);
-    assert_eq!(recorded[1].kwargs.after, None);
-    assert_eq!(recorded[1].purpose, None);
-    assert_eq!(recorded[2].kwargs.limit, None);
-    assert_eq!(recorded[2].kwargs.after, None);
-    assert_eq!(recorded[2].purpose, None);
+}
+
+fn assert_list_options_are_omitted(sdk: &Sdk) {
+    let recorded = sdk.answers();
+    for read_call in &recorded {
+        assert_eq!(read_call.kwargs.limit, None);
+        assert_eq!(read_call.kwargs.after, None);
+        assert_eq!(read_call.purpose, None);
+    }
 }
 
 async fn assert_invalid_list_limits() {
@@ -903,6 +899,12 @@ async fn assert_upstream_status_and_http_errors() {
 }
 
 async fn assert_raised_proxy_and_normalized_errors() {
+    assert_raised_failure_maps_to_500().await;
+    assert_proxy_failures_keep_operation_semantics().await;
+    assert_literal_none_error_param_is_normalized().await;
+}
+
+async fn assert_raised_failure_maps_to_500() {
     let state = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Raised(
         String::from("boom"),
     ))))
@@ -915,7 +917,9 @@ async fn assert_raised_proxy_and_normalized_errors() {
         None,
         "500",
     );
+}
 
+async fn assert_proxy_failures_keep_operation_semantics() {
     let proxy = ProxyException::new(ProxyExceptionInit {
         message: String::from("kept"),
         error_type: String::from("permission_error"),
@@ -946,8 +950,6 @@ async fn assert_raised_proxy_and_normalized_errors() {
         None,
         "403",
     );
-
-    assert_literal_none_error_param_is_normalized().await;
 }
 
 async fn assert_literal_none_error_param_is_normalized() {
