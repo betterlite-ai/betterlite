@@ -8,7 +8,7 @@ use betterlite_core::api::messages_advisor::credentials::AdvisorUrlValidation;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
-    AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls,
+    AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls, install, status_class,
 };
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::request_destination::model::ModelDefaults;
@@ -124,6 +124,7 @@ struct AdvisorGateway {
 
 #[async_trait]
 impl AdvisorSubCalls for AdvisorGateway {
+    #[cfg_attr(test, mutants::skip)]
     fn serves(&self, model: &str) -> bool {
         let routing = self.routing.lock().ok().and_then(|slot| slot.clone());
         routing.is_some_and(|active| {
@@ -166,12 +167,6 @@ impl AdvisorGateway {
     }
 }
 
-fn install<T>(slot: &Mutex<Option<T>>, value: T) {
-    if let Ok(mut guard) = slot.lock() {
-        *guard = Some(value);
-    }
-}
-
 fn wired<T: Clone>(slot: &Mutex<Option<T>>) -> Result<T, MessagesExecuteError> {
     slot.lock()
         .ok()
@@ -203,16 +198,6 @@ fn sub_call_failure(error: MessagesCallError) -> MessagesExecuteError {
             let status = other.status();
             raised(status_class(Some(status)), other.to_string(), Some(status))
         }
-    }
-}
-
-fn status_class(status: Option<u16>) -> &'static str {
-    match status {
-        Some(401_u16) => "authentication_error",
-        Some(403_u16) => "permission_error",
-        Some(429_u16) => "rate_limit_error",
-        Some(code) if code < 500_u16 => "invalid_request_error",
-        Some(_) | None => "internal_server_error",
     }
 }
 

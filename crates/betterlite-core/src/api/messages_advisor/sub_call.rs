@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -59,4 +59,21 @@ pub trait AdvisorSubCalls: Send + Sync {
 
     // _call_messages_handler for the advisor model, with the tool's own credentials
     async fn direct(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError>;
+}
+
+pub fn install<T>(slot: &Mutex<Option<T>>, value: T) {
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(value);
+    }
+}
+
+#[must_use]
+pub const fn status_class(status: Option<u16>) -> &'static str {
+    match status {
+        Some(401_u16) => "authentication_error",
+        Some(403_u16) => "permission_error",
+        Some(429_u16) => "rate_limit_error",
+        Some(code) if code < 500_u16 => "invalid_request_error",
+        Some(_) | None => "internal_server_error",
+    }
 }

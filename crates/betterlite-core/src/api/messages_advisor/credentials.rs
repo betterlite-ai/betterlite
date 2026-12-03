@@ -48,7 +48,6 @@ where
     }
 }
 
-// The (api_key, api_base) override the advisor sub-call carries.
 #[derive(Clone, Default)]
 pub struct AdvisorCredentials {
     pub api_key: Option<SecretString>,

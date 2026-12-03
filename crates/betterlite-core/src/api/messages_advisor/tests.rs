@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::tls::Verification;
@@ -24,6 +24,7 @@ use self::support::{
 };
 use super::credentials::AdvisorUrlValidation as _;
 use super::settings::AdvisorSettings;
+use super::sub_call::{install, status_class};
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
 use crate::api::messages_native_execute::seams::{ADVISOR_TOOL_TYPE, MessagesInterceptor};
@@ -768,4 +769,21 @@ fn loads_settings(
             );
         }
     }
+}
+
+#[test]
+fn status_class_maps_a_sub_call_status() {
+    assert_eq!(status_class(Some(401_u16)), "authentication_error");
+    assert_eq!(status_class(Some(403_u16)), "permission_error");
+    assert_eq!(status_class(Some(429_u16)), "rate_limit_error");
+    assert_eq!(status_class(Some(400_u16)), "invalid_request_error");
+    assert_eq!(status_class(Some(500_u16)), "internal_server_error");
+    assert_eq!(status_class(None), "internal_server_error");
+}
+
+#[test]
+fn install_writes_the_port_slot() {
+    let slot = Mutex::new(None);
+    install(&slot, "wired".to_owned());
+    assert_eq!(slot.lock().unwrap().as_deref(), Some("wired"));
 }
