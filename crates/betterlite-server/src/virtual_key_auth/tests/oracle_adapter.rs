@@ -38,7 +38,7 @@ async fn oracle_adapter_preserves_http_and_websocket_answers() {
         body: r#"{"model":"gpt-test"}"#.to_owned(),
         allow_user_auth: false,
         metrics_required: false,
-        database: DatabaseFixture::Absent,
+        database: DatabaseFixture { enabled: false },
         litellm_key_header_name: None,
         model: None,
     })
@@ -55,7 +55,7 @@ async fn oracle_adapter_preserves_http_and_websocket_answers() {
         headers: BTreeMap::from([("authorization".to_owned(), "Bearer sk-master".to_owned())]),
         allow_user_auth: false,
         metrics_required: false,
-        database: DatabaseFixture::Absent,
+        database: DatabaseFixture { enabled: false },
         litellm_key_header_name: None,
         method: String::new(),
         body: String::new(),
@@ -116,10 +116,7 @@ fn oracle_boolean_fields_use_wire_defaults(#[case] source: &str, #[case] expecte
     let input = serde_json::from_str::<ObserveInput>(source).unwrap();
     assert_eq!(input.allow_user_auth, expected);
     assert_eq!(input.metrics_required, expected);
-    assert_eq!(
-        matches!(input.database, DatabaseFixture::UnknownKey),
-        expected
-    );
+    assert_eq!(input.database.enabled, expected);
     assert_eq!(
         serde_json::to_string(&input.database).unwrap(),
         expected.to_string()
