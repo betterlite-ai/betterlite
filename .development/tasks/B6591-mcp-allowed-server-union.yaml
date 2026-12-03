@@ -84,7 +84,8 @@ dod:
     proof: [reads-tests]
 
 checks:
-  optional: []
+  optional: [mutants]
+  mutants_tests: 'test(/^allowed_union::/) | test(/^sections::mcp_allow_all_scope::/) | test(/^mcp::union_reads::/) | test(/^source_auth::/)'
   commands:
     - id: union-tests
       why: the allowed server union, its guard fallback or the table list is missing or wrong
