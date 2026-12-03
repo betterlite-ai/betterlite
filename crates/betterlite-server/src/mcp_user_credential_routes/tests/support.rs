@@ -564,18 +564,15 @@ pub(crate) struct Harness {
 impl Harness {
     pub(crate) fn new() -> Self {
         let journal = Journal::default();
-        let store = Arc::new(FakeStore::new(journal.clone()));
-        let byok = Arc::new(FakeByok {
-            journal: journal.clone(),
-        });
-        let tokens = Arc::new(FakeTokens {
-            journal: journal.clone(),
-        });
         Self {
-            journal,
-            store,
-            byok,
-            tokens,
+            journal: journal.clone(),
+            store: Arc::new(FakeStore::new(journal.clone())),
+            byok: Arc::new(FakeByok {
+                journal: journal.clone(),
+            }),
+            tokens: Arc::new(FakeTokens {
+                journal: journal.clone(),
+            }),
             batch: Vec::new(),
             batch_fails: false,
             database: true,
