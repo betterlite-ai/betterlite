@@ -246,6 +246,7 @@ out_of_scope:
 - B3673 owns blocked-response/SSE construction, with B3663's blocked usage; B8801 owns the pre-call step of common request processing, B004 the rest, required parameters and error envelopes, B8399 failure callback dispatch.
 - B955 owns MCP and emulated file-search internals; B930 affinity is installed by its router owner B324, not by this create route.
 - Enterprise managed-file storage after the import is unreachable in this checkout; its warning-and-skip/storage-error paths are excluded with the enterprise implementation.
+- "Python package re-exports (completion_extras/__init__.py, response_polling/__init__.py) have no Rust counterpart: responses_api_bridge_check, should_use_polling_for_request, ResponsePollingStore and BackgroundStreaming stay public at their own module paths, and nothing re-exports them, since clippy::pub_use is denied workspace-wide and no crate carries an expect for it."
 - Accelerator selection in litellm/rust_bridge is excluded; the Python module binding around the retained public call signature belongs to a later wheel task, as B158 does it for completion.
 pitfalls:
 - Polling's admission exceptions do not enter the normal branch's ModifyResponseException success handler.
