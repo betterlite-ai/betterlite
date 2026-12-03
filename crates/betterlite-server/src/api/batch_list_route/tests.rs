@@ -203,7 +203,7 @@ async fn batch_list_provider_page() {
     assert_eq!(
         betterlite_core::api::model_credentials::CredentialSource::credentials_with_provider(
             &catalog,
-            &deployment_id,
+            deployment_id,
             None
         )
         .expect("deployment-id credentials resolve")
