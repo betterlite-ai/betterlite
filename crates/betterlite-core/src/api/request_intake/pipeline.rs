@@ -24,13 +24,14 @@ use super::input::{
     IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult, SecretFields,
 };
 use super::metadata_flow::{
-    add_provider_headers, apply_cache_control, late_strips, merge_request_metadata,
+    add_provider_headers, apply_api_version, apply_cache_control, late_strips,
+    merge_request_metadata,
 };
 use super::projection::{Projection, project_principal};
 use super::settings::{IntakeClock, IntakeObserver, IntakeSettings, IntakeSetup};
 use super::stages::{
-    HeaderStage, PolicyFlags, apply_model_group_headers, apply_user_projection, prepare_headers,
-    span_context_from_json,
+    HeaderStage, PolicyFlags, apply_model_group_headers, apply_user_projection, effective_query,
+    prepare_headers, span_context_from_json,
 };
 
 mod prepare;
