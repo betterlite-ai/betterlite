@@ -25,4 +25,24 @@ deviations:
       hosted request from inheriting an unrelated OpenAI endpoint. This follows
       the same credential isolation policy as hosted chat.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6504-L6524
+  - what: >-
+      A buffered cloudflare, together_ai or experimental-handler perplexity chat answer writes
+      provider_specific_fields {"refusal": null} on its message, where LiteLLM leaves the key out when the
+      provider's reply carries no refusal.
+    why: >-
+      betterlite's shared chat answer type always writes the refusal holder, while LiteLLM sets the map only
+      when the message has extra fields, so a reply without a refusal key has none. The cloudflare-chat,
+      together-chat-engines and perplexity-chat-experimental-handler oracle cases ignore that pointer, and
+      answer_message_fields_carry_the_refusal_holder pins the holder betterlite writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1384-L1387
+  - what: >-
+      A buffered groq chat answer whose provider reply carries no service_tier answers the reply with
+      service_tier auto, where LiteLLM's GroqChatConfig.transform_response reads
+      getattr(model_response, "service_tier") with no default and answers 500 APIConnectionError.
+    why: >-
+      The missing-key read is a LiteLLM defect no working setup can rely on: a groq-compatible host that omits
+      service_tier fails every buffered chat request there. betterlite maps an absent tier to auto, and
+      bridged_text_completions sends a groq reply without the key through the chat bridge and reads the text
+      completion it answers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/groq/chat/transformation.py#L307-L310
 kept_bugs: []
