@@ -363,11 +363,7 @@ pub(crate) fn fixture(
         opener: Arc::<RecordingOpener>::clone(&opener),
         hooks: Arc::<RecordingHooks>::clone(&hooks),
         pre_call: Arc::<RecordingPreCall>::clone(&pre_call),
-        managed_files: managed
-            .as_ref()
-            .map(|checker| -> Arc<dyn ManagedResourceAccessChecker> {
-                Arc::<Managed>::clone(checker)
-            }),
+        managed_files: managed.map(|checker| -> Arc<dyn ManagedResourceAccessChecker> { checker }),
         require_managed_files,
         request_body: RequestBodySettings::default(),
         limits: ApiLimits::default(),
