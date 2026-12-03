@@ -146,18 +146,16 @@ fn key_header<L>(value: Option<RawText>, lookup: &L) -> Result<Option<String>, C
 where
     L: EnvironmentLookup,
 {
-    value.map_or_else(
-        || Ok(None),
-        |raw| match raw {
-            RawText::Text(reference) => {
-                resolve_string(reference, KEY_HEADER_PATH, lookup).map(Some)
-            }
-            RawText::Other(_) => Err(ConfigError::InvalidScalar {
-                path: KEY_HEADER_PATH.to_owned(),
-                value: false,
-            }),
-        },
-    )
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let RawText::Text(reference) = raw else {
+        return Err(ConfigError::InvalidScalar {
+            path: KEY_HEADER_PATH.to_owned(),
+            value: false,
+        });
+    };
+    resolve_string(reference, KEY_HEADER_PATH, lookup).map(Some)
 }
 
 // a bool flag accepts a YAML bool or one os.environ reference, and an empty variable counts as unset
