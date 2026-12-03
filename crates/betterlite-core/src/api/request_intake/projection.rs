@@ -136,7 +136,7 @@ fn project_budget(
     principal: &IntakePrincipal,
     carried_budget: &IndexMap<String, Json>,
 ) {
-    budget::project_budget_fields!(data, slot, principal);
+    budget::project_budget_fields!(budget, data, slot, principal);
     write_principal_bucket(data, slot, principal, carried_budget);
 }
 

@@ -1,85 +1,98 @@
-use betterlite_models::decisions::Json;
+pub(super) use crate::api::request_intake::metadata_flow::write_slot;
+pub(super) use betterlite_models::decisions::Json;
 use rust_decimal::Decimal;
 
-use crate::api::request_destination::RequestData;
-use crate::api::request_intake::input::IntakePrincipal;
-use crate::api::request_intake::metadata_flow::write_slot;
-use crate::api::request_metadata_safety::metadata::MetadataField;
-use crate::api::request_principal_metadata::principal::UserKeyLogMetadata;
+pub(super) use crate::api::request_principal_metadata::principal::UserKeyLogMetadata;
 
-const TEAM_MAX_BUDGET_KEY: &str = "user_api_key_team_max_budget";
-const TEAM_SPEND_KEY: &str = "user_api_key_team_spend";
-const TEAM_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_team_model_max_budget";
-const REQUEST_ROUTE_KEY: &str = "user_api_key_request_route";
-const KEY_SPEND_KEY: &str = "user_api_key_spend";
-const KEY_MAX_BUDGET_KEY: &str = "user_api_key_max_budget";
-const KEY_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_model_max_budget";
-const END_USER_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_end_user_model_max_budget";
-const USER_SPEND_KEY: &str = "user_api_key_user_spend";
-const USER_MAX_BUDGET_KEY: &str = "user_api_key_user_max_budget";
-const USER_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_user_model_max_budget";
+pub(super) const TEAM_MAX_BUDGET_KEY: &str = "user_api_key_team_max_budget";
+pub(super) const TEAM_SPEND_KEY: &str = "user_api_key_team_spend";
+pub(super) const TEAM_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_team_model_max_budget";
+pub(super) const REQUEST_ROUTE_KEY: &str = "user_api_key_request_route";
+pub(super) const KEY_SPEND_KEY: &str = "user_api_key_spend";
+pub(super) const KEY_MAX_BUDGET_KEY: &str = "user_api_key_max_budget";
+pub(super) const KEY_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_model_max_budget";
+pub(super) const END_USER_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_end_user_model_max_budget";
+pub(super) const USER_SPEND_KEY: &str = "user_api_key_user_spend";
+pub(super) const USER_MAX_BUDGET_KEY: &str = "user_api_key_user_max_budget";
+pub(super) const USER_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_user_model_max_budget";
 
 macro_rules! project_budget_fields {
-    ($data:ident, $slot:ident, $principal:ident) => {
-        let logged = UserKeyLogMetadata::from(&$principal.facts);
+    ($budget:ident, $data:ident, $slot:ident, $principal:ident) => {
+        let logged = $budget::UserKeyLogMetadata::from(&$principal.facts);
         let fields = [
             (
-                TEAM_MAX_BUDGET_KEY,
-                logged.team_max_budget.map_or(Json::Null, decimal_json),
+                $budget::TEAM_MAX_BUDGET_KEY,
+                logged
+                    .team_max_budget
+                    .map_or($budget::Json::Null, $budget::decimal_json),
             ),
             (
-                TEAM_SPEND_KEY,
-                logged.team_spend.map_or(Json::Null, decimal_json),
+                $budget::TEAM_SPEND_KEY,
+                logged
+                    .team_spend
+                    .map_or($budget::Json::Null, $budget::decimal_json),
             ),
             (
-                TEAM_MODEL_MAX_BUDGET_KEY,
+                $budget::TEAM_MODEL_MAX_BUDGET_KEY,
                 $principal
                     .team_model_max_budget
                     .clone()
-                    .unwrap_or(Json::Null),
+                    .unwrap_or($budget::Json::Null),
             ),
             (
-                REQUEST_ROUTE_KEY,
+                $budget::REQUEST_ROUTE_KEY,
                 $principal
                     .facts
                     .request_route
                     .clone()
-                    .map_or(Json::Null, Json::Text),
-            ),
-            (KEY_SPEND_KEY, decimal_json(logged.key_spend)),
-            (
-                KEY_MAX_BUDGET_KEY,
-                logged.key_max_budget.map_or(Json::Null, decimal_json),
+                    .map_or($budget::Json::Null, $budget::Json::Text),
             ),
             (
-                KEY_MODEL_MAX_BUDGET_KEY,
-                $principal.model_max_budget.clone().unwrap_or(Json::Null),
+                $budget::KEY_SPEND_KEY,
+                $budget::decimal_json(logged.key_spend),
             ),
             (
-                END_USER_MODEL_MAX_BUDGET_KEY,
+                $budget::KEY_MAX_BUDGET_KEY,
+                logged
+                    .key_max_budget
+                    .map_or($budget::Json::Null, $budget::decimal_json),
+            ),
+            (
+                $budget::KEY_MODEL_MAX_BUDGET_KEY,
+                $principal
+                    .model_max_budget
+                    .clone()
+                    .unwrap_or($budget::Json::Null),
+            ),
+            (
+                $budget::END_USER_MODEL_MAX_BUDGET_KEY,
                 $principal
                     .end_user_model_max_budget
                     .clone()
-                    .unwrap_or(Json::Null),
+                    .unwrap_or($budget::Json::Null),
             ),
             (
-                USER_SPEND_KEY,
-                logged.user_spend.map_or(Json::Null, decimal_json),
+                $budget::USER_SPEND_KEY,
+                logged
+                    .user_spend
+                    .map_or($budget::Json::Null, $budget::decimal_json),
             ),
             (
-                USER_MAX_BUDGET_KEY,
-                logged.user_max_budget.map_or(Json::Null, decimal_json),
+                $budget::USER_MAX_BUDGET_KEY,
+                logged
+                    .user_max_budget
+                    .map_or($budget::Json::Null, $budget::decimal_json),
             ),
             (
-                USER_MODEL_MAX_BUDGET_KEY,
+                $budget::USER_MODEL_MAX_BUDGET_KEY,
                 $principal
                     .user_model_max_budget
                     .clone()
-                    .unwrap_or(Json::Null),
+                    .unwrap_or($budget::Json::Null),
             ),
         ];
         for (name, value) in fields {
-            write_slot($data, $slot, name, value);
+            $budget::write_slot($data, $slot, name, value);
         }
     };
 }
@@ -87,7 +100,7 @@ macro_rules! project_budget_fields {
 pub(super) use project_budget_fields;
 
 // UserAPIKeyAuth declares spend and budgets as floats, and a float prints a whole amount as 10.0
-fn decimal_json(value: Decimal) -> Json {
+pub(super) fn decimal_json(value: Decimal) -> Json {
     let text = value.to_string();
     let parsed = serde_json::from_str::<Json>(&text);
     parsed.unwrap_or(Json::Text(text))
