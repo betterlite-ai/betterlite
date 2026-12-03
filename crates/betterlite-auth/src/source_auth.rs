@@ -7,6 +7,12 @@ pub mod fixtures;
 mod reset;
 mod tests;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagedPolicy {
+    Absent,
+    Present,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct SourceIdentity<'auth> {
     pub user_id: Option<&'auth str>,
@@ -17,7 +23,7 @@ pub struct SourceIdentity<'auth> {
     pub requires_fresh_policy: bool,
     pub mcp_toolset_id: Option<&'auth str>,
     pub mcp_explicit_grants_only: bool,
-    pub has_managed_agent_policy: bool,
+    pub has_managed_agent_policy: ManagedPolicy,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -81,7 +87,11 @@ pub fn source_identity(auth: &UserAPIKeyAuth) -> SourceIdentity<'_> {
         requires_fresh_policy: auth.extra.requires_fresh_policy,
         mcp_toolset_id: auth.extra.mcp_toolset_id.as_deref(),
         mcp_explicit_grants_only: auth.extra.mcp_access.mcp_explicit_grants_only,
-        has_managed_agent_policy: auth.extra.managed_agent_policy.is_some(),
+        has_managed_agent_policy: if auth.extra.managed_agent_policy.is_some() {
+            ManagedPolicy::Present
+        } else {
+            ManagedPolicy::Absent
+        },
     }
 }
 

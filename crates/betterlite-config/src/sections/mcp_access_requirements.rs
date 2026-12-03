@@ -60,9 +60,7 @@ where
                 value: false,
             };
             let variable = reference.strip_prefix("os.environ/").ok_or_else(invalid)?;
-            let Some(text) = lookup.lookup(variable).filter(|text| !text.is_empty()) else {
-                return Ok(false);
-            };
+            let text = lookup.lookup(variable).unwrap_or_default();
             Ok(betterlite_env::flag(variable, &text)?.unwrap_or(false))
         }
     }

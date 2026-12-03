@@ -5,7 +5,7 @@ use betterlite_auth::identity::FailureCode;
 use betterlite_auth::managed_admission::managed_token;
 use betterlite_auth::request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::source_auth::{fixtures::admitted_subject, source_identity};
+use betterlite_auth::source_auth::{ManagedPolicy, fixtures::admitted_subject, source_identity};
 use rstest::rstest;
 
 fn managed(context: &str, team_id: Option<&str>) -> UserAPIKeyAuth {
@@ -42,6 +42,10 @@ async fn autonomous_intersects_every_ceiling_and_caller(#[case] context: &str) {
         state.grants.insert("caller".to_owned(), strings(&["b"]));
     }
     let key = managed(context, None);
+    assert_eq!(
+        source_identity(&key).has_managed_agent_policy,
+        ManagedPolicy::Present
+    );
     let result = resolver.server_access(Some(&key), false).await.unwrap();
     assert_eq!(result.scope, AccessScope::Scoped);
     assert_eq!(result.server_ids, strings(&["b"]));

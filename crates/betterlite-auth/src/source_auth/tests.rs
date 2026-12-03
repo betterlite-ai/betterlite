@@ -3,7 +3,9 @@
 use rstest::rstest;
 use std::collections::BTreeMap;
 
-use super::{billed_auth, scoped_source_auth, source_identity, with_explicit_grants_only};
+use super::{
+    ManagedPolicy, billed_auth, scoped_source_auth, source_identity, with_explicit_grants_only,
+};
 use crate::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
 
 #[rstest]
@@ -96,7 +98,7 @@ fn context_and_identity_views(
     assert_eq!(identity.end_user_id, Some("end"));
     assert_eq!(identity.team_id, Some("team"));
     assert_eq!(identity.org_id, Some("org"));
-    assert!(!identity.has_managed_agent_policy);
+    assert_eq!(identity.has_managed_agent_policy, ManagedPolicy::Absent);
     assert!(!identity.requires_fresh_policy);
     assert_eq!(
         managed_context(&auth).map(|view| (view.autonomous, view.user_id)),

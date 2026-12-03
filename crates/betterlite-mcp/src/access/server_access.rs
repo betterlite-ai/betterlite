@@ -186,13 +186,11 @@ where
         .apply_user_server_ceiling(caller.servers, auth, source)
         .await?;
     let restricted = lower.restricts || caller.restricts || user.restricts;
-    let org = ceilings
+    let mut org = ceilings
         .apply_primary_org_ceiling(user.servers, auth, restricted, source)
         .await?;
-    Ok(Capped {
-        servers: org.servers,
-        restricts: restricted || org.restricts,
-    })
+    org.restricts |= restricted;
+    Ok(org)
 }
 
 fn key_team(key: Vec<String>, team: Vec<String>, require_key: bool) -> Vec<String> {

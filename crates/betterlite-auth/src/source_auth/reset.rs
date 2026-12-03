@@ -51,11 +51,9 @@ fn clear_token(token: &mut LiteLLMVerificationToken) {
     clear_token_policy(token);
     token.key_name = None;
     token.key_alias = None;
-    token.user_id = None;
-    token.team_id = None;
+    // scoped_source_auth replaces user_id, team_id and org_id immediately after this reset.
     token.agent_id = None;
     token.project_id = None;
-    token.org_id = None;
     token.created_by = None;
     token.updated_by = None;
     token.object_permission_id = None;

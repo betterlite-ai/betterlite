@@ -10,11 +10,10 @@ use betterlite_auth::admitted_user::DelegatedHuman;
 use betterlite_auth::identity::{AgentIdentityFailure, FailureCode};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::source_auth::{
-    billed_auth, scoped_source_auth, source_identity, with_explicit_grants_only,
+    ManagedPolicy, billed_auth, scoped_source_auth, source_identity, with_explicit_grants_only,
 };
 use indexmap::IndexSet;
 use std::collections::BTreeSet;
-use std::mem::take;
 use tracing::warn;
 
 impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: DelegatedHuman>
@@ -35,7 +34,7 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         keyless_source: bool,
     ) -> Result<ServerAccess, AccessError> {
         if let Some(caller) = auth {
-            if source_identity(caller).has_managed_agent_policy {
+            if source_identity(caller).has_managed_agent_policy == ManagedPolicy::Present {
                 return Ok(ServerAccess {
                     server_ids: self.managed_agent_servers(caller).await?,
                     scope: AccessScope::Scoped,
@@ -62,7 +61,7 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         &self,
         auth: &UserAPIKeyAuth,
     ) -> Result<Vec<String>, AccessError> {
-        if !source_identity(auth).has_managed_agent_policy {
+        if source_identity(auth).has_managed_agent_policy == ManagedPolicy::Absent {
             return Ok(Vec::new());
         }
         match managed_agents::resolve(self, auth).await {
@@ -166,10 +165,7 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         auth: &UserAPIKeyAuth,
         allowed_team_ids: Option<&BTreeSet<String>>,
     ) -> Result<Vec<String>, AccessError> {
-        let mut grants = self.admitted_source_grants(auth, allowed_team_ids).await?;
-        if let [source] = grants.as_mut_slice() {
-            return Ok(take(&mut source.servers).into_iter().collect());
-        }
+        let grants = self.admitted_source_grants(auth, allowed_team_ids).await?;
         let union: IndexSet<_> = grants.into_iter().flat_map(|grant| grant.servers).collect();
         Ok(union.into_iter().collect())
     }

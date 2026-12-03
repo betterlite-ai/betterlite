@@ -6,7 +6,7 @@ use crate::ceilings::reads::{AdmissionMarks, CeilingReads};
 use crate::server_grants::ToolGrants;
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::source_auth::source_identity;
+use betterlite_auth::source_auth::{ManagedPolicy, source_identity};
 use std::convert::Infallible;
 
 type Answer = Result<Option<ObjectPermission>, CeilingReadError<Infallible>>;
@@ -104,6 +104,8 @@ impl CeilingReads for Reads {
         Ok(state.caller.clone())
     }
     fn is_managed_agent(&self, auth: Option<&UserAPIKeyAuth>) -> bool {
-        auth.is_some_and(|key| source_identity(key).has_managed_agent_policy)
+        auth.is_some_and(|key| {
+            source_identity(key).has_managed_agent_policy == ManagedPolicy::Present
+        })
     }
 }
