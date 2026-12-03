@@ -623,6 +623,7 @@ fn changed_state_detected(#[case] kind: ChangeKind, #[case] pointer: Option<&str
     "",
     ["     litellm: \"first\", body null", "     betterlite: absent, body null"]
 )]
+#[case::provider_count(ChangeKind::ProviderCount, "", ["     litellm: 1", "     betterlite: 0"])]
 fn failure_lines_show_each_side(
     #[case] kind: ChangeKind,
     #[case] secret: &str,
