@@ -13,10 +13,11 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_poll_state::{
     access::PollOwner,
     generate_polling_id,
+    record::PolledResponse,
     selection::{
         DeploymentProjection, DeploymentProvider, PollingRequest, should_use_polling_for_request,
     },
-    store::{NewPollRequest, ResponsePollingStore},
+    store::NewPollRequest,
 };
 use betterlite_core::api::responses_poll_stream::{
     clock::SystemClock,
@@ -27,9 +28,11 @@ use betterlite_core::api::responses_poll_stream::{
     worker::BackgroundStreaming,
 };
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use http::{header::CONTENT_TYPE, request::Parts};
+use indexmap::IndexMap;
 use std::sync::{Arc, Mutex};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -77,11 +80,44 @@ pub(super) async fn admit(
     let Ok(data) = transcode(&prepared.data) else {
         return internal("invalid polling data");
     };
-    let metadata = prepared.data.get("metadata").map(transcode).transpose();
-    let Ok(metadata) = metadata else {
-        return internal("invalid polling metadata");
+    let (polling_id, queued) = match queue(&state, &prepared.data, context.as_ref()).await {
+        Ok(queued) => queued,
+        Err(error) => return error,
     };
-    let owner = context.as_ref().map(|auth| {
+    let scope = PollScope {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_owned(),
+        headers: parts
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|text| (name.to_string(), text.to_owned()))
+            })
+            .collect(),
+        body: Vec::new(),
+    };
+    let processor = BackgroundProcessor {
+        state,
+        context,
+        logging: Mutex::new(Some(prepared.logging)),
+    };
+    tasks.spawn(worker(processor, polling_id, data, scope));
+    Json(queued).into_response()
+}
+
+async fn queue(
+    state: &CreateState,
+    data: &Object,
+    context: Option<&AuthContext>,
+) -> Result<(String, PolledResponse), Response> {
+    let metadata = data.get("metadata").map(transcode).transpose();
+    let Ok(metadata) = metadata else {
+        return Err(internal("invalid polling metadata"));
+    };
+    let owner = context.map(|auth| {
         PollOwner::from_principal(
             &auth.principal,
             auth.principal.credential_ref.key_id.as_deref().or(auth
@@ -103,48 +139,35 @@ pub(super) async fn admit(
         })
         .await;
     let Ok(queued) = response else {
-        return internal("could not create polling state");
+        return Err(internal("could not create polling state"));
     };
-    let scope = PollScope {
-        method: parts.method.to_string(),
-        path: parts.uri.path().to_owned(),
-        headers: parts
-            .headers
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|text| (name.to_string(), text.to_owned()))
-            })
-            .collect(),
-        body: Vec::new(),
-    };
-    tasks.spawn(async move {
-        let processor = BackgroundProcessor {
-            state: Arc::clone(&state),
-            context,
-            logging: Mutex::new(Some(prepared.logging)),
-        };
-        let result = BackgroundStreaming {
-            polling_id: &polling_id,
-            data,
-            request: PollRequest {
-                scope,
-                inbound: Box::new(Disconnected),
-            },
-            store: &state.server.responses_polling,
-            processor: &processor,
-            clock: &SystemClock::started(),
-            redactor: &state.server.executor.redactor,
-        }
-        .run()
-        .await;
-        if let Err(error) = result {
-            tracing::warn!(%error, "polling worker could not persist its result");
-        }
-    });
-    Json(queued).into_response()
+    Ok((polling_id, queued))
+}
+
+async fn worker(
+    processor: BackgroundProcessor,
+    polling_id: String,
+    data: IndexMap<String, DecisionJson>,
+    scope: PollScope,
+) {
+    let state = &processor.state;
+    let result = BackgroundStreaming {
+        polling_id: &polling_id,
+        data,
+        request: PollRequest {
+            scope,
+            inbound: Box::new(Disconnected),
+        },
+        store: &state.server.responses_polling,
+        processor: &processor,
+        clock: &SystemClock::started(),
+        redactor: &state.server.executor.redactor,
+    }
+    .run()
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(%error, "polling worker could not persist its result");
+    }
 }
 
 struct Disconnected;
@@ -184,24 +207,29 @@ impl PollRequestProcessor for BackgroundProcessor {
             self.context.clone(),
         )
         .await;
-        if !response.status().is_success() {
-            return Err(PollProcessorError {
-                message: format!("polling provider returned {}", response.status()),
-            });
-        }
-        if response
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_none_or(|value| !value.starts_with("text/event-stream"))
-        {
-            return Ok(PollProcessed::NonStreaming);
-        }
-        Ok(PollProcessed::Streaming(Box::new(Chunks(
-            response.into_body().into_data_stream().boxed(),
-        ))))
+        response_source(response)
     }
 }
+
+fn response_source(response: Response) -> Result<PollProcessed, PollProcessorError> {
+    if !response.status().is_success() {
+        return Err(PollProcessorError {
+            message: format!("polling provider returned {}", response.status()),
+        });
+    }
+    if response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(|value| !value.starts_with("text/event-stream"))
+    {
+        return Ok(PollProcessed::NonStreaming);
+    }
+    Ok(PollProcessed::Streaming(Box::new(Chunks(
+        response.into_body().into_data_stream().boxed(),
+    ))))
+}
+
 struct Chunks(BoxStream<'static, Result<bytes::Bytes, axum::Error>>);
 #[async_trait]
 impl PollChunkSource for Chunks {
