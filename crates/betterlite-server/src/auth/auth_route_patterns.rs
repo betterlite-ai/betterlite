@@ -90,7 +90,7 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
         || path == GATEWAY_PATH
         || path == BATCHES_PATH
         || path == V1_BATCHES_PATH
-        || is_provider_batch_list_path(&path)
+        || is_provider_batch_list_path(path)
     {
         dependency_failure_response
     } else {

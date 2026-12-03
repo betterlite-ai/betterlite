@@ -5,7 +5,10 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
 use betterlite_core::api::batch_list_route::page::{BatchListPageError, BatchListRouteResult};
-use betterlite_core::api::batch_provider_list::call::BatchListProviderCall;
+use betterlite_core::api::batch_provider_list::call::{
+    BatchListProviderCall, BatchListWindow, BatchProviderListCall, OpenAiBatchListCall,
+    XaiBatchListCall,
+};
 use betterlite_core::api::batch_provider_list::{
     BatchListProvider, BatchProviderList, BatchProviderListInput,
 };
@@ -19,6 +22,7 @@ use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use secrecy::SecretString;
+use std::collections::BTreeMap;
 
 pub(crate) struct ProviderInput {
     provider: BatchListProvider,
@@ -66,46 +70,22 @@ pub(crate) async fn list(
         max_event_bytes: limits.max_event_bytes,
         max_items: limits.max_items,
     };
-    match call.provider {
+    execute_call(client, xai_settings, call, decode_limits).await
+}
+
+async fn execute_call(
+    client: &ProxiedClient,
+    xai_settings: &XaiSettings,
+    call: BatchProviderListCall,
+    decode_limits: WireDecodeLimits,
+) -> Result<BatchListRouteResult, ProviderError> {
+    let BatchProviderListCall { window, provider } = call;
+    match provider {
         BatchListProviderCall::OpenAiCompatible(provider) => {
-            let connection = Connection {
-                is_async: true,
-                settings: ClientSettings {
-                    api_key: provider.api_key,
-                    api_base: Some(provider.api_base),
-                    timeout: Some(call.window.timeout),
-                    max_retries: provider.max_retries,
-                    organization: provider.organization,
-                },
-                client: None,
-            };
-            let page = batches_api(client)
-                .list_batches(connection, call.window.after.as_deref(), call.window.limit)
-                .await
-                .map_err(ProviderError::OpenAi)?;
-            BatchListRouteResult::from_openai_page(page).map_err(ProviderError::Page)
+            run_openai_list(client, window, *provider).await
         }
         BatchListProviderCall::Xai(provider) => {
-            let batches = XaiBatches {
-                transport: client.clone(),
-                settings: xai_settings.clone(),
-                limits: decode_limits,
-            };
-            let timeout = call
-                .window
-                .timeout
-                .duration()
-                .map_err(ProviderError::Timeout)?;
-            let context = CallContext {
-                api_base: provider.api_base.as_deref(),
-                api_key: provider.api_key.as_ref(),
-                timeout,
-            };
-            batches
-                .list_batches(context, call.window.after.as_deref(), call.window.limit)
-                .await
-                .map(BatchListRouteResult::from_xai_page)
-                .map_err(ProviderError::Xai)
+            run_xai_list(client, xai_settings, window, *provider, decode_limits).await
         }
         BatchListProviderCall::Azure(_) => Err(ProviderError::Unsupported {
             provider: BatchListProvider::Azure.name().to_owned(),
@@ -114,6 +94,54 @@ pub(crate) async fn list(
             provider: BatchListProvider::VertexAi.name().to_owned(),
         }),
     }
+}
+
+async fn run_openai_list(
+    client: &ProxiedClient,
+    window: BatchListWindow,
+    provider: OpenAiBatchListCall,
+) -> Result<BatchListRouteResult, ProviderError> {
+    let connection = Connection {
+        is_async: true,
+        settings: ClientSettings {
+            api_key: provider.api_key,
+            api_base: Some(provider.api_base),
+            timeout: Some(window.timeout),
+            max_retries: provider.max_retries,
+            organization: provider.organization,
+        },
+        client: None,
+    };
+    let page = batches_api(client)
+        .list_batches(connection, window.after.as_deref(), window.limit)
+        .await
+        .map_err(ProviderError::OpenAi)?;
+    BatchListRouteResult::from_openai_page(page).map_err(ProviderError::Page)
+}
+
+async fn run_xai_list(
+    client: &ProxiedClient,
+    settings: &XaiSettings,
+    window: BatchListWindow,
+    provider: XaiBatchListCall,
+    limits: WireDecodeLimits,
+) -> Result<BatchListRouteResult, ProviderError> {
+    let batches = XaiBatches {
+        transport: client.clone(),
+        settings: settings.clone(),
+        limits,
+    };
+    let timeout = window.timeout.duration().map_err(ProviderError::Timeout)?;
+    let context = CallContext {
+        api_base: provider.api_base.as_deref(),
+        api_key: provider.api_key.as_ref(),
+        timeout,
+    };
+    batches
+        .list_batches(context, window.after.as_deref(), window.limit)
+        .await
+        .map(BatchListRouteResult::from_xai_page)
+        .map_err(ProviderError::Xai)
 }
 
 fn provider_request(input: ProviderInput) -> BatchProviderListInput {
@@ -171,8 +199,8 @@ pub(crate) enum ProviderError {
     Timeout(#[source] TimeoutError),
 }
 
-pub(crate) fn failure_response(error: ProviderError) -> Response {
-    let status = match &error {
+pub(crate) fn failure_response(error: &ProviderError) -> Response {
+    let status = match error {
         ProviderError::Limit(_) => StatusCode::BAD_REQUEST,
         ProviderError::Prepare(_) => StatusCode::BAD_REQUEST,
         ProviderError::OpenAi(BatchesError::Sdk {
@@ -193,7 +221,7 @@ pub(crate) fn failure_response(error: ProviderError) -> Response {
         error_type: String::from("internal_server_error"),
         param: None,
         code: status.as_u16().to_string(),
-        provider_specific_fields: std::collections::BTreeMap::new(),
+        provider_specific_fields: BTreeMap::default(),
     };
     super::response::ProxyErrorEnvelope {
         status,

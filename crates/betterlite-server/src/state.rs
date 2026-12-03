@@ -73,14 +73,14 @@ use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 pub struct ServerState {
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,
     pub shared: Arc<Shared>,
-    pub managed_batch_store: OnceLock<Option<Arc<PostgresStore>>>,
+    pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
     pub adaptive_persistence: adaptive_persistence::Slot,
     pub anthropic_runtime: anthropic_runtime::Slot,
     pub auth_admission: auth_admission::Slot,
@@ -158,7 +158,7 @@ impl ServerState {
         Self {
             config: config.clone(),
             executor,
-            managed_batch_store: OnceLock::new(),
+            managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),

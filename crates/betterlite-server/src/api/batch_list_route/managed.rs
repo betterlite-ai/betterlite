@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::convert::TryFrom as _;
 
 use axum::http::StatusCode;
@@ -56,16 +57,51 @@ pub(super) async fn list(
     let Some(store) = state.managed_store.as_deref() else {
         return Ok(None);
     };
-    let Some(principal) = principal else {
+    let Some(caller) = principal else {
         return Ok(None);
     };
-    let user_id = principal.user.as_ref().map(|user| user.id.as_str());
-    let api_key = principal.credential_ref.token_id.as_deref();
-    let team_ids: Vec<String> = principal.teams.iter().map(|team| team.id.clone()).collect();
+    let user_id = caller.user.as_ref().map(|user| user.id.as_str());
+    let api_key = caller.credential_ref.token_id.as_deref();
+    let team_ids: Vec<String> = caller.teams.iter().map(|team| team.id.clone()).collect();
     if user_id.is_none() && api_key.is_none() && team_ids.is_empty() {
         return Ok(None);
     }
-    let mut batches = read_batches(store, user_id, api_key, &team_ids).await?;
+    let batches = read_batches(store, user_id, api_key, &team_ids).await?;
+    Ok(Some(page_for_input(batches, input)))
+}
+
+fn page_for_input(
+    mut batches: Vec<(Option<String>, BatchObject)>,
+    input: &BatchListRouteInput,
+) -> BatchListRouteResult {
+    filter_target_model(&mut batches, input);
+    drop_before_cursor(&mut batches, input);
+    let page_limit = page_limit(input);
+    let has_more = take_page(&mut batches, page_limit);
+    let mut data = Vec::with_capacity(batches.len());
+    for (model_name, mut batch) in batches {
+        if let Some(model_name) = model_name.as_deref() {
+            encode_batch_response_ids(&mut batch, model_name);
+        }
+        data.push(batch);
+    }
+    let first_id = data.first().map(|batch| batch.id.clone());
+    let last_id = data.last().map(|batch| batch.id.clone());
+    BatchListRouteResult {
+        data,
+        object: Some(BatchListObject::List),
+        first_id: Some(first_id),
+        last_id: Some(last_id),
+        has_more: Some(has_more),
+        next_page_token: Some(None),
+        extra: Default::default(),
+    }
+}
+
+fn filter_target_model(
+    batches: &mut Vec<(Option<String>, BatchObject)>,
+    input: &BatchListRouteInput,
+) {
     let target_model = input
         .query
         .target_model_names
@@ -85,39 +121,36 @@ pub(super) async fn list(
         })
         .map(|names| names.split(',').next().unwrap_or_default());
     if let Some(target) = target_model {
-        batches.retain(|(model, _batch)| model.as_deref() == Some(target));
+        batches.retain(|(model_name, _batch)| model_name.as_deref() == Some(target));
     }
-    let after = input.query.after.as_deref().map(get_original_file_id);
-    if let Some(after) = after.as_deref() {
-        if let Some(position) = batches.iter().position(|(_model, batch)| batch.id == after) {
-            batches.drain(..=position);
-        }
+}
+
+fn drop_before_cursor(
+    batches: &mut Vec<(Option<String>, BatchObject)>,
+    input: &BatchListRouteInput,
+) {
+    let cursor = input.query.after.as_deref().map(get_original_file_id);
+    if let Some(cursor) = cursor.as_deref()
+        && let Some(position) = batches
+            .iter()
+            .position(|(_model, batch)| batch.id == cursor)
+    {
+        batches.drain(..=position);
     }
-    let page_limit = input
+}
+
+fn page_limit(input: &BatchListRouteInput) -> usize {
+    input
         .query
         .limit
         .and_then(|limit| usize::try_from(limit).ok())
-        .unwrap_or(DEFAULT_PAGE_LIMIT);
+        .unwrap_or(DEFAULT_PAGE_LIMIT)
+}
+
+fn take_page(batches: &mut Vec<(Option<String>, BatchObject)>, page_limit: usize) -> bool {
     let has_more = batches.len() > page_limit;
     batches.truncate(page_limit);
-    let mut data = Vec::with_capacity(batches.len());
-    for (model, mut batch) in batches {
-        if let Some(model) = model.as_deref() {
-            encode_batch_response_ids(&mut batch, model);
-        }
-        data.push(batch);
-    }
-    let first_id = data.first().map(|batch| batch.id.clone());
-    let last_id = data.last().map(|batch| batch.id.clone());
-    Ok(Some(BatchListRouteResult {
-        data,
-        object: Some(BatchListObject::List),
-        first_id: Some(first_id),
-        last_id: Some(last_id),
-        has_more: Some(has_more),
-        next_page_token: Some(None),
-        extra: Default::default(),
-    }))
+    has_more
 }
 
 async fn read_batches(
@@ -149,13 +182,13 @@ async fn read_batches(
     Ok(batches)
 }
 
-pub(super) fn failure_response(error: ManagedListError) -> Response {
+pub(super) fn failure_response(error: &ManagedListError) -> Response {
     let body = ProxyErrorBody {
         message: error.to_string(),
         error_type: String::from("internal_server_error"),
         param: None,
         code: String::from("500"),
-        provider_specific_fields: Default::default(),
+        provider_specific_fields: BTreeMap::default(),
     };
     super::response::ProxyErrorEnvelope {
         status: StatusCode::INTERNAL_SERVER_ERROR,

@@ -68,27 +68,13 @@ pub(super) fn no_router_failure() -> Response {
     )
 }
 
-pub(super) enum ModelFailure {
-    NotFound,
-    Unsupported,
-}
-
-pub(super) fn model_failure(model: &str, failure: ModelFailure) -> Response {
-    let (status, error_type, message) = match failure {
-        ModelFailure::NotFound => {
-            let error = ProxyModelNotFoundError::new("batch listing", model, false);
-            (
-                StatusCode::BAD_REQUEST,
-                "internal_server_error",
-                error.to_string(),
-            )
-        }
-        ModelFailure::Unsupported => (
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            format!("batch listing is not supported for model '{model}'"),
-        ),
-    };
+pub(super) fn model_failure(model: &str) -> Response {
+    let error = ProxyModelNotFoundError::new("batch listing", model, false);
+    let (status, error_type, message) = (
+        StatusCode::BAD_REQUEST,
+        "internal_server_error",
+        error.to_string(),
+    );
     let code = status.as_u16().to_string();
     proxy_failure(status, error_type, None, &code, &message)
 }
@@ -107,7 +93,7 @@ pub(super) fn proxy_failure(
             error_type: error_type.to_owned(),
             param: param.map(str::to_owned),
             code: code.to_owned(),
-            provider_specific_fields: BTreeMap::new(),
+            provider_specific_fields: BTreeMap::default(),
         },
     }
     .into_response()

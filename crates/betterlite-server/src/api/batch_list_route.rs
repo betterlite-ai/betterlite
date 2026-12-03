@@ -17,12 +17,14 @@ use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
 use betterlite_core::api::batch_list_route::{
-    BatchListHeaders, BatchListPlan, BatchListRouteInput, plan,
+    BatchListHeaders, BatchListPlan, BatchListQuery, BatchListRouteInput, plan,
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 
+use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_model_patterns::ModelPatternRule;
+use crate::auth::auth_identity::records::Principal;
+use crate::auth::auth_model_patterns::{ModelPatternRule, max_recurse_depth_for_request};
 use crate::state::ServerState;
 
 pub const BATCHES_PATH: &str = "/batches";
@@ -43,7 +45,9 @@ impl BatchListRouteState {
             server: Arc::clone(server),
             managed_store: server
                 .managed_batch_store
-                .get_or_init(|| crate::app::spend::cli_writer_store(server))
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert_with(|| cli_writer_store(server))
                 .clone(),
             limits: ApiLimits::default(),
             provider_settings: ResourceSdkSettings::from(
@@ -67,7 +71,7 @@ pub(crate) async fn list(
         .map(str::to_owned);
     let query = match request::query_params(request.uri().query()) {
         Ok(query) => query,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if let Err(error) = validate_batch_list_limit(query.limit) {
         return response::limit_failure(&error);
@@ -80,6 +84,15 @@ pub(crate) async fn list(
     if state.server.executor.deployments.is_empty() {
         return response::no_router_failure();
     }
+    prepare_authenticated_request(state, request, path_provider, query).await
+}
+
+async fn prepare_authenticated_request(
+    state: Arc<BatchListRouteState>,
+    request: Request,
+    path_provider: Option<String>,
+    query: BatchListQuery,
+) -> Response {
     let headers = request.headers().clone();
     let caller = request.extensions().get::<AuthContext>().cloned();
     let model_rule = request
@@ -87,12 +100,11 @@ pub(crate) async fn list(
         .get::<Arc<ModelPatternRule>>()
         .cloned()
         .unwrap_or_else(|| Arc::new(ModelPatternRule::default()));
-    let max_recurse_depth =
-        crate::auth::auth_model_patterns::max_recurse_depth_for_request(&request);
+    let max_recurse_depth = max_recurse_depth_for_request(&request);
     let principal = caller.as_ref().map(|context| context.principal.clone());
     let body = match request::request_body(&state, request).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let input = BatchListRouteInput {
         data: body,
@@ -103,42 +115,56 @@ pub(crate) async fn list(
         },
         provider: path_provider,
     };
+    dispatch_input(state, input, principal, model_rule, max_recurse_depth).await
+}
+
+async fn dispatch_input(
+    state: Arc<BatchListRouteState>,
+    input: BatchListRouteInput,
+    principal: Option<AuthContext>,
+    model_rule: Arc<ModelPatternRule>,
+    max_recurse_depth: i64,
+) -> Response {
+    let principal = principal.as_ref().map(|caller| &caller.principal);
     if managed::listing_enabled(&state) {
         tracing::debug!("Using managed objects table for batch listing");
-        match managed::list(&state, &input, principal.as_ref()).await {
+        match managed::list(&state, &input, principal).await {
             Ok(Some(page)) => return Json(page).into_response(),
             Ok(None) => {}
-            Err(error) => return managed::failure_response(error),
+            Err(error) => return managed::failure_response(&error),
         }
     }
-    match plan(&input) {
-        Err(error) => response::typed_input_failure(&error),
-        Ok(BatchListPlan::Model { model }) => {
-            dispatch::list_model_or_target(
-                &state,
-                &input,
-                &model,
-                principal.as_ref(),
-                model_rule,
-                max_recurse_depth,
-                dispatch::ModelListKind::Model,
-            )
-            .await
+    dispatch_plan(state, input, principal, model_rule, max_recurse_depth).await
+}
+
+async fn dispatch_plan(
+    state: Arc<BatchListRouteState>,
+    input: BatchListRouteInput,
+    principal: Option<&Principal>,
+    model_rule: Arc<ModelPatternRule>,
+    max_recurse_depth: i64,
+) -> Response {
+    let plan = match plan(&input) {
+        Ok(plan) => plan,
+        Err(error) => return response::typed_input_failure(&error),
+    };
+    let (model, kind) = match plan {
+        BatchListPlan::Model { model } => (model, dispatch::ModelListKind::Model),
+        BatchListPlan::Target { model, .. } => (model, dispatch::ModelListKind::Target),
+        BatchListPlan::Provider { provider } => {
+            return dispatch::list_provider_page(&state, &input, &provider, principal).await;
         }
-        Ok(BatchListPlan::Target { model, .. }) => {
-            dispatch::list_model_or_target(
-                &state,
-                &input,
-                &model,
-                principal.as_ref(),
-                model_rule,
-                max_recurse_depth,
-                dispatch::ModelListKind::Target,
-            )
-            .await
-        }
-        Ok(BatchListPlan::Provider { provider }) => {
-            dispatch::list_provider_page(&state, &input, &provider, principal.as_ref()).await
-        }
-    }
+    };
+    dispatch::list_model_or_target(
+        &state,
+        dispatch::ModelListRequest {
+            input: &input,
+            model: &model,
+            principal,
+            rule: model_rule,
+            max_recurse_depth,
+            kind,
+        },
+    )
+    .await
 }

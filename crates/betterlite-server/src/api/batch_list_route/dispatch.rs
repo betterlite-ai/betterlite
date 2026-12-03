@@ -8,7 +8,10 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
+use betterlite_core::api::file_credentials::routing::authorized_credentials;
+use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 
 use super::BatchListRouteState;
 use super::{credentials, response, transport};
@@ -19,15 +22,27 @@ pub(super) enum ModelListKind {
     Target,
 }
 
+pub(super) struct ModelListRequest<'request> {
+    pub(super) input: &'request BatchListRouteInput,
+    pub(super) model: &'request str,
+    pub(super) principal: Option<&'request Principal>,
+    pub(super) rule: Arc<ModelPatternRule>,
+    pub(super) max_recurse_depth: i64,
+    pub(super) kind: ModelListKind,
+}
+
 pub(super) async fn list_model_or_target(
     state: &BatchListRouteState,
-    input: &BatchListRouteInput,
-    model: &str,
-    principal: Option<&Principal>,
-    rule: Arc<ModelPatternRule>,
-    max_recurse_depth: i64,
-    kind: ModelListKind,
+    request: ModelListRequest<'_>,
 ) -> Response {
+    let ModelListRequest {
+        input,
+        model,
+        principal,
+        rule,
+        max_recurse_depth,
+        kind,
+    } = request;
     if matches!(&kind, ModelListKind::Target)
         && !state
             .server
@@ -48,7 +63,7 @@ pub(super) async fn list_model_or_target(
     .await
     {
         Ok(credentials) => credentials,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     match kind {
         ModelListKind::Target => list_target_deployments(state, input, model).await,
@@ -71,8 +86,8 @@ async fn list_target_deployments(
     let mut pages = Vec::with_capacity(deployments.len());
     for deployment in deployments {
         let provider = match &deployment.provider {
-            betterlite_openai::chat::deployment::Provider::OpenAi { .. } => "openai",
-            betterlite_openai::chat::deployment::Provider::Unsupported { .. } => continue,
+            DeploymentProvider::OpenAi { .. } => "openai",
+            DeploymentProvider::Unsupported { .. } => continue,
         };
         let provider_input = transport::provider_input(
             provider,
@@ -105,7 +120,7 @@ async fn list_model_page(
     );
     match run_provider_page(state, provider_input).await {
         Ok(page) => Json(page.encode_for_model(model)).into_response(),
-        Err(error) => transport::failure_response(error),
+        Err(error) => transport::failure_response(&error),
     }
 }
 
@@ -115,12 +130,12 @@ async fn authorized_model_credentials(
     rule: Arc<ModelPatternRule>,
     max_recurse_depth: i64,
     model: &str,
-) -> Result<JsonObject, Response> {
+) -> Result<JsonObject, Box<Response>> {
     if state.server.executor.deployments.is_empty() {
-        return Err(response::no_router_failure());
+        return Err(Box::new(response::no_router_failure()));
     }
-    let Some(principal) = principal else {
-        return Err(response::no_router_failure());
+    let Some(caller) = principal else {
+        return Err(Box::new(response::no_router_failure()));
     };
     let catalog = credentials::RouteCatalog {
         server: &state.server,
@@ -129,15 +144,9 @@ async fn authorized_model_credentials(
         rule,
         max_recurse_depth,
     };
-    betterlite_core::api::file_credentials::routing::authorized_credentials(
-        Some(&catalog),
-        &grants,
-        model,
-        principal,
-        "batch listing",
-    )
-    .await
-    .map_err(|error| credentials::failure_response(error, model))
+    authorized_credentials(Some(&catalog), &grants, model, caller, "batch listing")
+        .await
+        .map_err(|error| Box::new(credentials::failure_response(error, model)))
 }
 
 pub(super) async fn list_provider_page(
@@ -149,32 +158,18 @@ pub(super) async fn list_provider_page(
     if state.server.executor.deployments.is_empty() {
         return response::no_router_failure();
     }
-    let mut data = input.data.clone();
-    if let Some(principal) = principal {
-        let catalog = credentials::RouteCatalog {
-            server: &state.server,
-        };
-        let expansion = ExpansionContext {
-            providers: &credentials::NoProviders,
-            credentials: &CredentialSnapshot::default(),
-            deployments: None,
-        };
-        if let Err(error) = betterlite_core::api::file_credentials::team::apply_team_credentials(
-            &mut data,
-            Some(&catalog),
-            principal,
-            provider,
-            &expansion,
-        ) {
+    let data = match provider_data(state, input, provider, principal) {
+        Ok(data) => data,
+        Err(message) => {
             return response::proxy_failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_server_error",
                 None,
                 "500",
-                &error.to_string(),
+                &message,
             );
         }
-    }
+    };
     let provider_input = transport::provider_input(
         provider,
         input,
@@ -184,8 +179,30 @@ pub(super) async fn list_provider_page(
     );
     match run_provider_page(state, provider_input).await {
         Ok(page) => Json(page).into_response(),
-        Err(error) => transport::failure_response(error),
+        Err(error) => transport::failure_response(&error),
     }
+}
+
+fn provider_data(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    provider: &str,
+    principal: Option<&Principal>,
+) -> Result<JsonObject, String> {
+    let mut data = input.data.clone();
+    if let Some(caller) = principal {
+        let catalog = credentials::RouteCatalog {
+            server: &state.server,
+        };
+        let expansion = ExpansionContext {
+            providers: &credentials::NoProviders,
+            credentials: &CredentialSnapshot::default(),
+            deployments: None,
+        };
+        apply_team_credentials(&mut data, Some(&catalog), caller, provider, &expansion)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(data)
 }
 
 async fn run_provider_page(

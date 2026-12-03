@@ -16,13 +16,14 @@ use betterlite_core::api::model_credentials::{CredentialLookupError, CredentialS
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
-use super::response::{self, ModelFailure};
+use super::response;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_model_patterns::{
-    ModelAccessRejection, ModelPatternRule, ModelPatternStageInput,
+    ModelAccessRejection, ModelPatternRule, ModelPatternStageInput, run_stage,
 };
 use crate::state::ServerState;
 
@@ -54,31 +55,35 @@ impl CredentialSource for RouteCatalog<'_> {
         else {
             return Ok(None);
         };
-        let mut credentials = JsonObject::new();
-        credentials.insert(
-            "model".to_owned(),
-            Json::Text(deployment.litellm_model.clone()),
-        );
-        credentials.insert(
-            "custom_llm_provider".to_owned(),
-            Json::Text(provider_name(&deployment.provider)),
-        );
-        credentials.insert(
-            "api_base".to_owned(),
-            Json::Text(deployment.api_base.clone()),
-        );
-        credentials.insert(
-            "api_key".to_owned(),
-            deployment
-                .api_key
-                .as_ref()
-                .map_or(Json::Null, |key| Json::Text(key.expose_secret().to_owned())),
-        );
-        if let Some(organization) = &deployment.organization {
-            credentials.insert("organization".to_owned(), Json::Text(organization.clone()));
-        }
-        Ok(Some(credentials))
+        Ok(Some(credentials_for_deployment(deployment)))
     }
+}
+
+fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
+    let mut credentials = JsonObject::new();
+    credentials.insert(
+        "model".to_owned(),
+        Json::Text(deployment.litellm_model.clone()),
+    );
+    credentials.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text(provider_name(&deployment.provider)),
+    );
+    credentials.insert(
+        "api_base".to_owned(),
+        Json::Text(deployment.api_base.clone()),
+    );
+    credentials.insert(
+        "api_key".to_owned(),
+        deployment
+            .api_key
+            .as_ref()
+            .map_or(Json::Null, |key| Json::Text(key.expose_secret().to_owned())),
+    );
+    if let Some(organization) = &deployment.organization {
+        credentials.insert("organization".to_owned(), Json::Text(organization.clone()));
+    }
+    credentials
 }
 
 impl CredentialCatalog for RouteCatalog<'_> {
@@ -93,7 +98,7 @@ impl CredentialCatalog for RouteCatalog<'_> {
     }
 
     fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, Infallible> {
-        Ok(IndexMap::new())
+        Ok(IndexMap::default())
     }
 
     fn deployments(&self) -> Result<Vec<DeploymentRow>, Infallible> {
@@ -139,7 +144,7 @@ impl<'state> ModelGrant<RouteCatalog<'state>> for RouteModelGrant {
             rule: Arc::clone(&self.rule),
             max_recurse_depth: self.max_recurse_depth,
         };
-        match crate::auth::auth_model_patterns::run_stage(&stage) {
+        match run_stage(&stage) {
             Ok(_authorized) => Ok(()),
             Err(ModelAccessRejection::Denied(denial)) => Err(denial.as_proxy_exception().clone()),
             Err(ModelAccessRejection::RecurseDepth { model }) => {
@@ -148,9 +153,9 @@ impl<'state> ModelGrant<RouteCatalog<'state>> for RouteModelGrant {
                     error_type: String::from("auth_error"),
                     param: None,
                     code: ExceptionCode::Status(401),
-                    headers: BTreeMap::new(),
+                    headers: BTreeMap::default(),
                     openai_code: None,
-                    provider_specific_fields: BTreeMap::new(),
+                    provider_specific_fields: BTreeMap::default(),
                 }))
             }
         }
@@ -191,7 +196,7 @@ pub(super) fn failure_response(
             response::no_router_failure()
         }
         AuthorizedCredentialsError::Credentials(CredentialLookupError::ModelNotFound(_)) => {
-            response::model_failure(model, ModelFailure::NotFound)
+            response::model_failure(model)
         }
         AuthorizedCredentialsError::Credentials(CredentialLookupError::Source {
             source, ..
