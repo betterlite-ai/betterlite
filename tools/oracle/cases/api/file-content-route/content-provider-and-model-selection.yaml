@@ -4,6 +4,9 @@ config: |-
   model_list: []
   general_settings:
     master_key: sk-test
+  # The LiteLLM CLI overwrites AZURE_API_VERSION after loading YAML.
+  litellm_settings:
+    api_version: "2024-02-01"
   environment_variables:
     AZURE_API_BASE: "{{upstream}}"
     AZURE_API_KEY: sk-azure
