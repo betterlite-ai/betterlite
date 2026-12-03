@@ -12,6 +12,8 @@ use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::state::{
     MessagesRouteParts, MessagesRouteServices, MessagesSettings,
 };
+use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
+
 use crate::messages_call::outcome::{MessagesDispatch, MessagesRouting};
 use crate::messages_call::standalone::standalone_routing;
 use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
@@ -21,10 +23,10 @@ use crate::shared_stream::generator::SharedStreamGenerator;
 use crate::shared_stream::passthrough::PassThroughHooks as StreamPassThroughHooks;
 use crate::state::ServerState;
 
-use self::unbuilt::UnbuiltDispatch;
+use self::gateway::GatewayMessagesDispatch;
 
+pub(crate) mod gateway;
 mod tests;
-mod unbuilt;
 
 // B10246 swaps the unbuilt dispatch, the routing and the pre-call step for their production ports here
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -60,7 +62,11 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 fn dispatch_and_routing(
     state: &Arc<ServerState>,
 ) -> (Arc<dyn MessagesDispatch>, Option<Arc<dyn MessagesRouting>>) {
-    let dispatch: Arc<dyn MessagesDispatch> = Arc::new(UnbuiltDispatch);
+    // B987 puts the advisor interceptor in this slice; until then the route passes none
+    let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(Vec::new());
+    let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
+    let dispatch: Arc<dyn MessagesDispatch> =
+        Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
     let routing = if state.config.model_list.is_empty() {
         None
     } else {
