@@ -14,6 +14,9 @@ use crate::api::request_intake::request::mcp_credential_header_names;
 use crate::api::request_intake::{IntakeCaller, IntakeServiceEventRecorder, replay, run};
 use crate::state::ServerState;
 
+const FORWARD_PROVIDER_AUTH: &str =
+    "general_settings:\n  forward_llm_provider_auth_headers: true\n";
+
 pub(super) fn assert_secret_field(result: &RequestIntakeResult) {
     let secret_fields = object_field(&result.data, "secret_fields");
     assert_eq!(
@@ -132,13 +135,12 @@ pub(super) fn budget_body() -> Json {
 
 #[test]
 fn replay_keeps_provider_controls_out_of_chat_validation() {
-    let configured = request_fixture(
-        "http://127.0.0.1:9/v1",
-        "general_settings:\n  forward_llm_provider_auth_headers: true\n",
-    );
+    let configured = request_fixture("http://127.0.0.1:9/v1", FORWARD_PROVIDER_AUTH);
     let data = json(r#"{"model":"g","messages":[],"extra_headers":{"x-provider":"value"}}"#);
     let request = facts_with(
         &[
+            ("x-litellm-api-key", "proxy-key"),
+            ("authorization", "Bearer proxy-key"),
             ("x-api-key", "provider-key"),
             ("cache-control", "s-maxage=60"),
             ("user-agent", "ClaudeCode/1.0"),
