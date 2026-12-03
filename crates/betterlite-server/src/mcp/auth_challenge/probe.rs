@@ -42,7 +42,7 @@ pub struct ProbeBody {
 #[serde(rename_all = "camelCase")]
 struct ProbeParams {
     protocol_version: &'static str,
-    capabilities: BTreeMap<String, ()>,
+    capabilities: BTreeMap<String, bool>,
     client_info: ProbeClient,
 }
 
@@ -82,11 +82,14 @@ pub fn probe_request(
     Ok(builder.body(body)?)
 }
 
-pub async fn check_passthrough_auth<P: ChallengePorts>(
+pub async fn check_passthrough_auth<P>(
     ports: &P,
     view: &RequestView<'_>,
     scope: &RequestScope<'_>,
-) -> Result<(), McpHttpError> {
+) -> Result<(), McpHttpError>
+where
+    P: ChallengePorts,
+{
     let Some(forwarded) = forwarded_authorization(view.headers) else {
         return Ok(());
     };

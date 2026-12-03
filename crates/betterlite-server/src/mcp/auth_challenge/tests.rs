@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::source_auth::fixtures::admitted_subject;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::server_record::MCPServer;
 use http::{HeaderMap, HeaderValue};
@@ -79,7 +81,7 @@ impl ChallengePorts for FakePorts {
         auth: Option<&UserAPIKeyAuth>,
     ) -> Result<bool, McpHttpError> {
         if let Some(key) = auth {
-            assert_eq!(key.view.token.user_id.as_deref(), Some("test-user"));
+            assert_eq!(key_identity(key).user_id, Some("test-user"));
         }
         self.record("token", &server.fields.server_id)?;
         Ok(self.stored_token)
@@ -99,7 +101,7 @@ impl ChallengePorts for FakePorts {
             );
         }
         if let Some(key) = auth {
-            assert_eq!(key.view.token.user_id.as_deref(), Some("test-user"));
+            assert_eq!(key_identity(key).user_id, Some("test-user"));
         }
         if let Some(raw) = raw_headers {
             assert_eq!(raw["x-test-raw"], "test-raw");
@@ -190,10 +192,13 @@ pub(super) fn server(name: &str, mode: &str) -> MCPServer {
     )).unwrap()
 }
 
-pub(super) fn auth() -> UserAPIKeyAuth {
-    let mut key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-    key.view.token.user_id = Some("test-user".to_owned());
-    key
+pub(super) fn auth(admitted: bool) -> UserAPIKeyAuth {
+    let fields = serde_json::from_str(r#"{"user_id":"test-user"}"#).unwrap();
+    if admitted {
+        admitted_subject(fields, None, false).unwrap()
+    } else {
+        UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+    }
 }
 
 pub(super) fn scope(names: &[String]) -> RequestScope<'_> {

@@ -74,10 +74,13 @@ pub fn passthrough_www_authenticate(
     www_authenticate(&metadata, invalid_token)
 }
 
-pub async fn preemptive_challenge<P: ChallengePorts>(
+pub async fn preemptive_challenge<P>(
     ports: &P,
     input: &PreemptiveInput<'_>,
-) -> Result<(), McpHttpError> {
+) -> Result<(), McpHttpError>
+where
+    P: ChallengePorts,
+{
     for name in input.scope.mcp_servers.unwrap_or_default() {
         let Some(found) = ports.server_by_name(name, input.scope.client_ip).await? else {
             continue;
@@ -143,11 +146,14 @@ fn auth_step(input: &PreemptiveInput<'_>, server: &MCPServer) -> AuthStep {
     }
 }
 
-async fn exchange_preflight<P: ChallengePorts>(
+async fn exchange_preflight<P>(
     ports: &P,
     input: &PreemptiveInput<'_>,
     server: &MCPServer,
-) -> Result<(), McpHttpError> {
+) -> Result<(), McpHttpError>
+where
+    P: ChallengePorts,
+{
     if server.fields.auth_type == Some(MCPAuth::Oauth2TokenExchange)
         && input.oauth2_headers.is_none()
     {
@@ -175,11 +181,14 @@ async fn exchange_preflight<P: ChallengePorts>(
         .await
 }
 
-async fn forwarded_challenge<P: ChallengePorts>(
+async fn forwarded_challenge<P>(
     ports: &P,
     input: &PreemptiveInput<'_>,
     server: &MCPServer,
-) -> Option<Challenge> {
+) -> Option<Challenge>
+where
+    P: ChallengePorts,
+{
     if server.is_oauth_passthrough()
         && !has_passthrough_auth(server, input.oauth2_headers, input.server_auth_headers)
     {
@@ -203,10 +212,10 @@ async fn forwarded_challenge<P: ChallengePorts>(
     None
 }
 
-async fn probe_true_passthrough<P: ChallengePorts>(
-    ports: &P,
-    server: &MCPServer,
-) -> Option<Challenge> {
+async fn probe_true_passthrough<P>(ports: &P, server: &MCPServer) -> Option<Challenge>
+where
+    P: ChallengePorts,
+{
     if server.is_dcr_bridge() {
         return Some(Challenge::Resource {
             invalid_token: false,

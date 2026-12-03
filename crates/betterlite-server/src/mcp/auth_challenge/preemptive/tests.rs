@@ -16,6 +16,12 @@ use crate::mcp::auth_challenge::tests::{
     view,
 };
 
+const MANAGED_CALLS: [&str; 3] = [
+    "lookup:test-one",
+    "discover:test-one-id",
+    "token:test-one-id",
+];
+
 fn input<'request>(
     headers: &'request HeaderMap,
     names: &'request [String],
@@ -134,7 +140,7 @@ async fn managed_ignores_bearer(
         "Authorization".to_owned(),
         SecretString::from("Bearer test-token"),
     )]);
-    let caller = auth();
+    let caller = auth(false);
     let included = BTreeSet::from(["test-one-id".to_owned()]);
     let mut request = input(&headers, &names);
     request.allowed_server_ids = Some(&included);
@@ -148,14 +154,7 @@ async fn managed_ignores_bearer(
             "Bearer authorization_uri=\"https://test-gateway.test/.well-known/oauth-authorization-server/test-root{suffix}\""
         ),
     );
-    assert_calls(
-        &ports,
-        &[
-            "lookup:test-one",
-            "discover:test-one-id",
-            "token:test-one-id",
-        ],
-    );
+    assert_calls(&ports, &MANAGED_CALLS);
 }
 
 #[rstest]
@@ -165,8 +164,7 @@ async fn managed_ignores_bearer(
 async fn managed_user_token(#[case] stored: bool) {
     let mut ports = FakePorts::for_servers(vec![server("test-one", "oauth2")]);
     ports.stored_token = stored;
-    let mut caller = auth();
-    caller.extra.mcp_access.mcp_admitted_user_subject = true;
+    let caller = auth(true);
     let headers = HeaderMap::new();
     let names = ["test-one".to_owned()];
     let mut request = input(&headers, &names);
@@ -180,14 +178,7 @@ async fn managed_user_token(#[case] stored: bool) {
             "Bearer resource_metadata=\"https://test-gateway.test/.well-known/oauth-protected-resource/test-root/mcp/test-one\"",
         );
     }
-    assert_calls(
-        &ports,
-        &[
-            "lookup:test-one",
-            "discover:test-one-id",
-            "token:test-one-id",
-        ],
-    );
+    assert_calls(&ports, &MANAGED_CALLS);
 }
 
 #[rstest]
@@ -261,7 +252,7 @@ async fn preflight_scope(#[case] count: usize, #[case] allowed: &[&str], #[case]
         "Authorization".to_owned(),
         SecretString::from("Bearer test-token"),
     )]);
-    let caller = auth();
+    let caller = auth(false);
     let mut request = input(&headers, &names);
     request.oauth2_headers = Some(&bearer);
     request.raw_headers = Some(&headers);
