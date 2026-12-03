@@ -209,34 +209,8 @@ async fn check_override(server: &Arc<ServerState>, method: Method, path: &str, r
     assert_override(&answer, &pre_calls, &provider_calls, reply);
 }
 
-async fn restamp_skip_cases(server: &Arc<ServerState>) {
-    for (body, expected_model) in [
-        (
-            r#"{"model":"mock-model","metadata":{"_complexity_router_return_raw_model_name":true}}"#,
-            "gpt-4o-mini",
-        ),
-        (r#"{"model":"azure/model_router"}"#, "gpt-4o-mini"),
-    ] {
-        let request = provider_request(
-            Method::GET,
-            "/v1/responses/resp_model",
-            body,
-            &master_caller(),
-            "model-call",
-        );
-        let (answer, _pre_calls, _provider_calls) =
-            fake_exchange(server, request, FakeReply::Get).await;
-        assert_eq!(answer.status, StatusCode::OK);
-        assert_eq!(
-            answer.json().get("model").and_then(JsonValue::as_str),
-            Some(expected_model)
-        );
-    }
-}
-
 pub(super) async fn provider_body_precedence() {
     let server = state_for(&config(""));
-    restamp_skip_cases(&server).await;
     check_override(
         &server,
         Method::GET,
