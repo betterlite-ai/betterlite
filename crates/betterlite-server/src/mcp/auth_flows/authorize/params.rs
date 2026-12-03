@@ -10,9 +10,10 @@ use betterlite_mcp::oauth_resource::resource_identity::{
 use betterlite_mcp::oauth_state::query::append_query_params;
 use betterlite_mcp::oauth_state::state::OauthState;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-use super::{authorization_url, enforce_mode, redirect_reply, unreadable_url};
+use super::{authorization_url, enforce_mode, redirect_reply};
 use crate::mcp::oauth_routes::ports::{AuthorizeArgs, FlowError, FlowReply};
 
 // _redirect_to_upstream_authorize (L832-L860): the client's own registration holds the binding.
@@ -190,7 +191,10 @@ pub(super) fn base_url_without_query(redirect_uri: &str) -> String {
 
 // The query pairs merge as Python's dicts do: a new key wins, keeps its first position, blank values drop.
 pub(super) fn merged_url(url: &str, params: &[(String, String)]) -> Result<String, FlowError> {
-    let parsed = urlparse(url, "").map_err(|_error| unreadable_url())?;
+    let parsed = urlparse(url, "").map_err(|_error| FlowError {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        detail: Json::Text("the gateway could not read the OAuth redirect URL".to_owned()),
+    })?;
     let path = if parsed.params.is_empty() {
         parsed.path
     } else {

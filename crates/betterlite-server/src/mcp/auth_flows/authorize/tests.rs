@@ -150,6 +150,21 @@ async fn callback_arm_merges_params_and_sets_the_state_cookie() {
 }
 
 #[tokio::test]
+async fn the_callback_location_is_percent_encoded() {
+    let mut server = stored_client_server("");
+    server.fields.authorization_url = Some("https://idp.example.test/sign in".to_owned());
+    let world = World::default();
+    let request = request();
+    let reply = callback_reply(&world, &server, &request).await;
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert!(
+        location(&reply).starts_with(
+            "https://idp.example.test/sign%20in?client_id=server-client&redirect_uri="
+        )
+    );
+}
+
+#[tokio::test]
 async fn callback_arm_seals_the_client_callback_and_original_state() {
     let mut server = stored_client_server("");
     server.fields.authorization_url = Some(format!("{AUTHORIZATION_URL}?prompt=login"));

@@ -16,6 +16,7 @@ use self::params::{
 };
 use super::subject::{Subject, SubjectCall};
 use super::{AuthFlows, Random};
+use crate::docs_routes::redirect_location;
 use crate::mcp::dcr_flows::DiscoveryJoin;
 use crate::mcp::dcr_flows::shared::{
     bridge_relays_registration, endpoint_not_configured_detail, redirect_rejection,
@@ -184,7 +185,11 @@ pub(super) fn redirect_reply(
     cookie: Option<&StateCookie>,
 ) -> Result<FlowReply, FlowError> {
     let mut headers = HeaderMap::new();
-    let value = HeaderValue::from_str(location).map_err(|_error| unreadable_url())?;
+    let quoted = redirect_location(None, location);
+    let value = HeaderValue::from_str(&quoted).map_err(|_error| FlowError {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        detail: Json::Text("the gateway could not read the OAuth redirect URL".to_owned()),
+    })?;
     headers.insert(header::LOCATION, value);
     if let Some(cookie) = cookie {
         headers.insert(header::SET_COOKIE, state_cookie_header(cookie)?);
@@ -198,7 +203,10 @@ pub(super) fn redirect_reply(
 
 // Starlette renders Set-Cookie through SimpleCookie; B7321's renderer matches its quoting and order.
 fn state_cookie_header(cookie: &StateCookie) -> Result<HeaderValue, FlowError> {
-    let max_age = i64::try_from(cookie.max_age).map_err(|_error| unreadable_url())?;
+    let max_age = i64::try_from(cookie.max_age).map_err(|_error| FlowError {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        detail: Json::Text("the gateway could not read the OAuth redirect URL".to_owned()),
+    })?;
     let flow = FlowCookie {
         name: cookie.name.clone(),
         value: cookie.value.clone(),
@@ -212,7 +220,10 @@ fn state_cookie_header(cookie: &StateCookie) -> Result<HeaderValue, FlowError> {
         .headers()
         .get(header::SET_COOKIE)
         .cloned()
-        .ok_or_else(unreadable_url)
+        .ok_or_else(|| FlowError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            detail: Json::Text("the gateway could not read the OAuth redirect URL".to_owned()),
+        })
 }
 
 // _bridge_access_denied_redirect (L863-L875): the denial reaches the already-validated client redirect_uri.
@@ -247,13 +258,6 @@ pub(super) fn bridge_access_denied_redirect(
     }
     let location = append_query_params(redirect_uri, &params);
     redirect_reply(&location, StatusCode::FOUND, None)
-}
-
-fn unreadable_url() -> FlowError {
-    FlowError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        detail: Json::Text("the gateway could not read the OAuth redirect URL".to_owned()),
-    }
 }
 
 mod tests;
