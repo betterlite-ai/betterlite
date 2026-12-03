@@ -129,9 +129,8 @@ impl AdvisorSubCalls for AdvisorGateway {
     // no in-scope test reaches this wiring; B10246 owns the route's tests
     #[cfg_attr(test, mutants::skip)]
     fn serves(&self, model: &str) -> bool {
-        let routing = self.routing.lock().ok().and_then(|slot| slot.clone());
-        let routing = routing.and_then(|slot| slot.upgrade());
-        routing.is_some_and(|active| {
+        let router = wired_port(self.routing.as_ref());
+        router.is_some_and(|active| {
             active.is_recognized_model(model) || active.has_default_or_pattern()
         })
     }
