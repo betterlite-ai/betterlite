@@ -134,6 +134,7 @@ impl TextSession {
             },
             model_info: ModelInfo {
                 id: Some(model.to_owned()),
+                access_groups: Vec::new(),
             },
         };
         let globals = GlobalCredentials::default();
@@ -208,6 +209,7 @@ pub(crate) fn declared(facts: &DeploymentFacts<'_>) -> ModelDeployment {
         // the dispatch looks a deployment up by its model id, which LiteLLM's model_info.id pins
         model_info: ModelInfo {
             id: Some(facts.model.to_owned()),
+            access_groups: Vec::new(),
         },
     }
 }
