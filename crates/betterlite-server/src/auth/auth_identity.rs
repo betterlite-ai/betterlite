@@ -115,16 +115,14 @@ pub enum AuthBackend {
     KeyContext,
 }
 
-// B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM.
+// B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM. The backend-dispatch and cached-session slots run in the builder, and B875 and B876 register their stages.
 pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::JwtKeys,
     AuthBackend::JwtVerification,
     AuthBackend::JwtTeamSelection,
     AuthBackend::JwtDbTeams,
     AuthBackend::AuthKeyLookup,
-    AuthBackend::AuthBackendDispatch,
     MasterKey,
-    AuthBackend::AuthCachedSessions,
     AuthBackend::TrustedNetwork,
     AuthBackend::AuthHeaders,
     AuthBackend::AuthRequestPolicy,
