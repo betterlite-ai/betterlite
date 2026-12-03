@@ -257,91 +257,93 @@ async fn verify_unmanaged_team_credentials() {
 #[tokio::test]
 async fn retrieve_managed_requirement() {
     let unified = managed_id("file-abc");
-    assert_unrouted_managed_behavior(&unified).await;
-    assert_managed_ownership_behavior(&unified).await;
+    assert_managed_cases(&unified).await;
     assert_managed_model_routing_behavior().await;
 }
 
-async fn assert_unrouted_managed_behavior(unified: &str) {
-    let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
-    let state = Setup::new(Arc::clone(&sdk)).state();
-    assert_route_error(
-        &state,
-        &format!("/files/{unified}"),
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal_server_error",
-        None,
-        "500",
-        MANAGED_HOOK_MISSING_MESSAGE,
-    )
-    .await;
-    assert!(sdk.answers().is_empty());
+type ManagedCase = (
+    Setup,
+    String,
+    (StatusCode, &'static str, &'static str),
+    &'static str,
+    Option<Arc<Sdk>>,
+);
+const INTERNAL_ERROR: (StatusCode, &str, &str) = (
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "internal_server_error",
+    "500",
+);
 
-    let required = Setup::new(Arc::new(Sdk::default()))
-        .requiring_managed_files()
-        .state();
-    assert_route_error(
-        &required,
-        &format!("/files/{unified}"),
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal_server_error",
-        None,
-        "500",
-        OWNERSHIP_UNAVAILABLE,
-    )
-    .await;
-
+async fn assert_managed_cases(unified: &str) {
+    for (setup, uri, (status, error_type, code), message, sdk) in managed_cases(unified) {
+        assert_managed_route_error(setup, &uri, status, error_type, code, message, sdk).await;
+    }
     assert_raw_file_requires_managed_id().await;
 }
 
+fn managed_cases(unified: &str) -> [ManagedCase; 4] {
+    let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
+    let id = format!("/files/{unified}");
+    [
+        (
+            Setup::new(Arc::clone(&sdk)),
+            id.clone(),
+            INTERNAL_ERROR,
+            MANAGED_HOOK_MISSING_MESSAGE,
+            Some(sdk),
+        ),
+        (
+            Setup::new(Arc::new(Sdk::default())).requiring_managed_files(),
+            id.clone(),
+            INTERNAL_ERROR,
+            OWNERSHIP_UNAVAILABLE,
+            None,
+        ),
+        (
+            Setup::new(Arc::new(Sdk::default())).with_checker(CheckerAccess::Denied, true),
+            id.clone(),
+            (StatusCode::FORBIDDEN, "permission_error", "403"),
+            "The caller does not have access to this managed file id.",
+            None,
+        ),
+        (
+            Setup::new(Arc::new(Sdk::default())).with_checker(CheckerAccess::Allowed, true),
+            id,
+            INTERNAL_ERROR,
+            MANAGED_HOOK_MISSING_MESSAGE,
+            None,
+        ),
+    ]
+}
+
+async fn assert_managed_route_error(
+    setup: Setup,
+    uri: &str,
+    status: StatusCode,
+    error_type: &str,
+    code: &str,
+    message: &str,
+    sdk: Option<Arc<Sdk>>,
+) {
+    let state = setup.state();
+    assert_route_error(&state, uri, status, error_type, None, code, message).await;
+    if let Some(sdk) = sdk {
+        assert!(sdk.answers().is_empty());
+    }
+}
+
 async fn assert_raw_file_requires_managed_id() {
-    let required = Setup::new(Arc::new(Sdk::default()))
-        .requiring_managed_files()
-        .state();
-    assert_route_error(
-        &required,
+    let setup = Setup::new(Arc::new(Sdk::default())).requiring_managed_files();
+    assert_managed_route_error(
+        setup,
         "/files/f",
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
-        None,
         "400",
         RAW_FILE,
-    )
-    .await;
-}
-
-async fn assert_managed_ownership_behavior(unified: &str) {
-    let sdk = Arc::new(Sdk::default());
-    let state = Setup::new(Arc::clone(&sdk))
-        .with_checker(CheckerAccess::Denied, true)
-        .state();
-    assert_route_error(
-        &state,
-        &format!("/files/{unified}"),
-        StatusCode::FORBIDDEN,
-        "permission_error",
         None,
-        "403",
-        "The caller does not have access to this managed file id.",
     )
     .await;
-    assert!(sdk.answers().is_empty());
-
-    let sdk_2 = Arc::new(Sdk::default());
-    let state_2 = Setup::new(Arc::clone(&sdk_2))
-        .with_checker(CheckerAccess::Allowed, true)
-        .state();
-    assert_route_error(
-        &state_2,
-        &format!("/files/{unified}"),
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal_server_error",
-        None,
-        "500",
-        MANAGED_HOOK_MISSING_MESSAGE,
-    )
-    .await;
-    assert!(sdk_2.answers().is_empty());
 }
 
 async fn assert_managed_model_routing_behavior() {
