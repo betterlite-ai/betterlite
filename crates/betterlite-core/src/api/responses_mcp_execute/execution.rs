@@ -14,6 +14,7 @@ use crate::api::responses_mcp_tool_selection::{McpToolCall, extract_tool_call_de
 
 use super::error::ExecuteError;
 use super::logging::{LogRequest, ToolLog};
+use super::metadata::{log_request, tool_metadata};
 use super::records::{PreparedCall, ToolRequest};
 use super::{
     ResponsesMcpExecute, ResponsesMcpExecuteInput, ResponsesMcpExecuteResult,
@@ -77,7 +78,7 @@ impl ResponsesMcpExecute<'_> {
         log: &mut LogRequest,
     ) -> Result<CallToolResult, ExecuteError> {
         let prepared = self.prepare(input, call).await?;
-        *log = self.log_request(input, &prepared)?;
+        *log = log_request(input, &prepared, self.logging)?;
         let logger = self.initialize_log(log, &prepared).await?;
         self.dispatch(input, &prepared, log, logger.as_deref())
             .await
@@ -101,13 +102,15 @@ impl ResponsesMcpExecute<'_> {
         };
         let mut result = self.port.call_tool(&request).await?;
         if input.context.proxy_logging {
-            let data = match logger {
-                Some(active) => active.model_call_details(),
-                None => IndexMap::from([(
-                    "mcp_tool_name".to_owned(),
-                    Json::Text(prepared.name.clone()),
-                )]),
-            };
+            let data = logger.map_or_else(
+                || {
+                    IndexMap::from([(
+                        "mcp_tool_name".to_owned(),
+                        Json::Text(prepared.name.clone()),
+                    )])
+                },
+                ToolLog::model_call_details,
+            );
             result = self
                 .port
                 .post_mcp_call_hook(&data, input.context, result)
@@ -144,7 +147,7 @@ impl ResponsesMcpExecute<'_> {
             tracing::error!("Failed to run pre_call for MCP tool logging");
         }
         if let Some(active) = &logger {
-            active.set_tool_metadata(Self::tool_metadata(prepared)?);
+            active.set_tool_metadata(tool_metadata(prepared)?);
         }
         Ok(logger)
     }
@@ -211,7 +214,7 @@ impl ResponsesMcpExecute<'_> {
             {
                 Ok(changed) => output = changed,
                 Err(_failure) => {
-                    tracing::error!("Failed to run post-call logging for MCP tool call")
+                    tracing::error!("Failed to run post-call logging for MCP tool call");
                 }
             }
         } else {
@@ -251,7 +254,7 @@ impl ResponsesMcpExecute<'_> {
         match failure {
             ExecuteError::Pii { .. } => tracing::error!("BlockedPiiEntityError in MCP tool call"),
             ExecuteError::Guardrail { .. } => {
-                tracing::error!("GuardrailRaisedException in MCP tool call")
+                tracing::error!("GuardrailRaisedException in MCP tool call");
             }
             ExecuteError::Http { .. } => tracing::error!("HTTPException in MCP tool call"),
             ExecuteError::Metadata { .. }

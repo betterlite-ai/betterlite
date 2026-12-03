@@ -10,10 +10,10 @@ use crate::api::request_headers::cleaning::{clean_headers, logged_headers};
 use crate::api::request_metadata_safety::metadata::MetadataField;
 use crate::api::request_principal_metadata::principal::add_principal_metadata;
 
+use super::ResponsesMcpExecuteInput;
 use super::error::ExecuteError;
-use super::logging::{LogRequest, ServerMetadata, ToolMetadata};
+use super::logging::{ExecutionLog, LogRequest, ServerMetadata, ToolMetadata};
 use super::records::PreparedCall;
-use super::{ResponsesMcpExecute, ResponsesMcpExecuteInput};
 
 #[derive(Serialize)]
 struct Body<'call> {
@@ -52,7 +52,7 @@ struct Metadata<'call> {
 }
 
 #[derive(Serialize)]
-struct Request<'call> {
+struct Envelope<'call> {
     model: String,
     metadata: Metadata<'call>,
     input: [InputMessage<'call>; 1],
@@ -65,64 +65,62 @@ struct Request<'call> {
     user: Option<&'call str>,
 }
 
-impl ResponsesMcpExecute<'_> {
-    pub(super) fn tool_metadata(call: &PreparedCall) -> Result<ToolMetadata, ExecuteError> {
-        let mut metadata = ServerMetadata::default();
-        if let Some(server) = &call.server {
-            if let Some(info) = &server.fields.mcp_info {
-                let encoded = serde_json::to_string(info)
-                    .map_err(|source| ExecuteError::Metadata { source })?;
-                metadata = serde_json::from_str(&encoded)
-                    .map_err(|source| ExecuteError::Metadata { source })?;
-            }
-            metadata.name = metadata
-                .name
-                .or_else(|| server.fields.server_name.clone())
-                .or_else(|| Some(call.server_name.clone()));
+pub(super) fn tool_metadata(call: &PreparedCall) -> Result<ToolMetadata, ExecuteError> {
+    let mut metadata = ServerMetadata::default();
+    if let Some(server) = &call.server {
+        if let Some(info) = &server.fields.mcp_info {
+            let encoded =
+                serde_json::to_string(info).map_err(|source| ExecuteError::Metadata { source })?;
+            metadata = serde_json::from_str(&encoded)
+                .map_err(|source| ExecuteError::Metadata { source })?;
         }
-        Ok(ToolMetadata {
-            name: call.sanitized_name.clone(),
-            arguments: call.arguments.clone(),
-            namespaced_tool_name: call.name.clone(),
-            server: metadata,
-        })
+        metadata.name = metadata
+            .name
+            .or_else(|| server.fields.server_name.clone())
+            .or_else(|| Some(call.server_name.clone()));
     }
+    Ok(ToolMetadata {
+        name: call.sanitized_name.clone(),
+        arguments: call.arguments.clone(),
+        namespaced_tool_name: call.name.clone(),
+        server: metadata,
+    })
+}
 
-    pub(super) fn log_request(
-        &self,
-        input: &ResponsesMcpExecuteInput<'_>,
-        call: &PreparedCall,
-    ) -> Result<LogRequest, ExecuteError> {
-        let safe = safe_headers(input);
-        let principal = &input.context.principal;
-        let user = if input.context.auth.is_some() {
-            principal
-                .end_user_id
-                .as_deref()
-                .or(principal.user_id.as_deref())
-        } else {
-            None
-        };
-        let mut data = request_data(
-            input,
-            call,
-            &safe,
-            input
-                .context
-                .call_id
-                .clone()
-                .unwrap_or_else(|| self.logging.new_call_id()),
-            user,
-        )?;
-        if input.context.auth.is_some() {
-            add_principal_metadata(&mut data, MetadataField::Metadata, &input.context.principal)?;
-        }
-        Ok(LogRequest {
-            start: Some(call.start),
-            data,
-            route: "/responses/mcp/call_tool",
-        })
+pub(super) fn log_request(
+    input: &ResponsesMcpExecuteInput<'_>,
+    call: &PreparedCall,
+    logging: &dyn ExecutionLog,
+) -> Result<LogRequest, ExecuteError> {
+    let safe = safe_headers(input);
+    let principal = &input.context.principal;
+    let user = if input.context.auth.is_some() {
+        principal
+            .end_user_id
+            .as_deref()
+            .or(principal.user_id.as_deref())
+    } else {
+        None
+    };
+    let mut data = request_data(
+        input,
+        call,
+        &safe,
+        input
+            .context
+            .call_id
+            .clone()
+            .unwrap_or_else(|| logging.new_call_id()),
+        user,
+    )?;
+    if input.context.auth.is_some() {
+        add_principal_metadata(&mut data, MetadataField::Metadata, &input.context.principal)?;
     }
+    Ok(LogRequest {
+        start: Some(call.start),
+        data,
+        route: "/responses/mcp/call_tool",
+    })
 }
 
 fn safe_headers(input: &ResponsesMcpExecuteInput<'_>) -> IndexMap<String, String> {
@@ -161,7 +159,7 @@ fn request_data<'call>(
     call_id: String,
     user: Option<&'call str>,
 ) -> Result<RequestData, ExecuteError> {
-    let request = Request {
+    let request = Envelope {
         model: format!("MCP: {}", call.name),
         metadata: Metadata {
             tool_call_id: &call.call_id,

@@ -6,6 +6,7 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use crate::api::responses_mcp_execute::ResponsesMcpExecuteInput;
+use crate::api::responses_mcp_results::McpToolResult;
 use crate::api::responses_mcp_tool_selection::McpToolCall;
 
 use super::fixtures::{Fault, context, headers, scripted};
@@ -29,24 +30,14 @@ async fn continues_after_a_denied_call_in_order() {
         })
         .await
         .unwrap();
-    let identities: Vec<Option<&str>> = output
-        .tool_results
-        .iter()
-        .map(|result| result.tool_call_id.as_deref())
-        .collect();
-    assert_eq!(identities, [Some("denied"), Some("chat"), Some("custom")]);
-    assert!(
-        output.tool_results[0]
-            .result
-            .starts_with("Error executing tool:")
-    );
-    assert_eq!(output.tool_results[1].result, "done");
-    assert_eq!(output.tool_results[2].result, "done");
-    let effects = backend.events.lock().unwrap();
-    let executions: Vec<&str> = effects
+    assert_results(&output.tool_results);
+    let executions: Vec<String> = backend
+        .events
+        .lock()
+        .unwrap()
         .iter()
         .filter(|event| event.starts_with("call:"))
-        .map(String::as_str)
+        .cloned()
         .collect();
     assert_eq!(
         executions,
@@ -55,6 +46,17 @@ async fn continues_after_a_denied_call_in_order() {
             "call:authorized:tool:{\"x\":2}"
         ]
     );
+}
+
+fn assert_results(results: &[McpToolResult]) {
+    let identities: Vec<Option<&str>> = results
+        .iter()
+        .map(|result| result.tool_call_id.as_deref())
+        .collect();
+    assert_eq!(identities, [Some("denied"), Some("chat"), Some("custom")]);
+    assert!(results[0].result.starts_with("Error executing tool:"));
+    assert_eq!(results[1].result, "done");
+    assert_eq!(results[2].result, "done");
 }
 
 #[rstest]

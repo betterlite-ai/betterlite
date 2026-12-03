@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_models::decisions::Json;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::api::responses_mcp_execute::ResponsesMcpExecuteInput;
+use crate::api::responses_mcp_execute::logging::LogRequest;
 use crate::api::responses_mcp_tool_selection::McpToolCall;
 
 use super::fixtures::{Fault, context, headers, scripted};
+use super::header_fixture::{assert_forwarded, assert_redacted, inbound_headers};
 
 fn calls() -> Vec<McpToolCall> {
     vec![McpToolCall::Fields(BTreeMap::from([
@@ -55,6 +56,7 @@ async fn logging_failures_are_nonfatal(
         fault != Fault::Initialize
     );
     assert!(effects.iter().any(|effect| effect.starts_with("call:")));
+    drop(effects);
     let successes = backend.successes.lock().unwrap();
     assert_eq!(successes.len(), usize::from(fault != Fault::Initialize));
     if let Some(logged) = successes.first() {
@@ -65,6 +67,7 @@ async fn logging_failures_are_nonfatal(
         );
         assert_eq!(logged.meta, backend.response.meta);
     }
+    drop(successes);
 }
 
 #[rstest]
@@ -197,6 +200,7 @@ async fn resolves_names_and_logs_metadata(#[case] resolved: &str, #[case] expect
     let effects = backend.events.lock().unwrap();
     assert_eq!(effects[1], "resolve:server-tool");
     assert!(!effects.iter().any(|event| event.starts_with("fallback:")));
+    drop(effects);
     let metadata = backend.metadata.lock().unwrap();
     assert_eq!(metadata[0].name, expected);
     assert_eq!(metadata[0].namespaced_tool_name, "server-tool");
@@ -206,39 +210,13 @@ async fn resolves_names_and_logs_metadata(#[case] resolved: &str, #[case] expect
         Some("https://logo.test/icon")
     );
     assert!(metadata[0].server.cost_info.is_some());
+    drop(metadata);
 }
 
 #[tokio::test]
 async fn headers_forward_unchanged_but_logs_are_redacted() {
     let backend = scripted(r#"{"content":[]}"#);
-    let mut inbound = headers();
-    inbound.auth_header = Some(SecretString::from("upstream"));
-    inbound.server_auth_headers = Some(BTreeMap::from([(
-        "server".to_owned(),
-        BTreeMap::from([(
-            "authorization".to_owned(),
-            SecretString::from("server-secret"),
-        )]),
-    )]));
-    inbound.oauth2_headers = Some(BTreeMap::from([(
-        "server".to_owned(),
-        SecretString::from("oauth-secret"),
-    )]));
-    inbound.raw_headers = Some(BTreeMap::from([
-        ("host".to_owned(), "attacker".to_owned()),
-        (
-            "x-mcp-server-authorization".to_owned(),
-            "private".to_owned(),
-        ),
-        ("x-custom".to_owned(), "custom-secret".to_owned()),
-        ("x-upstream".to_owned(), "upstream-secret".to_owned()),
-        (
-            "litellm-disable-message-redaction".to_owned(),
-            "true".to_owned(),
-        ),
-        ("cookie".to_owned(), "session".to_owned()),
-        ("x-trace".to_owned(), "visible".to_owned()),
-    ]));
+    let inbound = inbound_headers();
     let mut call_context = context();
     call_context.key_header_name = Some("x-custom".to_owned());
     call_context.upstream_header_names = vec!["X-Upstream".to_owned()];
@@ -253,41 +231,8 @@ async fn headers_forward_unchanged_but_logs_are_redacted() {
         })
         .await
         .unwrap();
-    let received = backend.received_headers.lock().unwrap();
-    assert_eq!(received[0].raw_headers, inbound.raw_headers);
-    assert_eq!(
-        received[0].auth_header.as_ref().unwrap().expose_secret(),
-        "upstream"
-    );
-    assert_eq!(
-        received[0].server_auth_headers.as_ref().unwrap()["server"]["authorization"]
-            .expose_secret(),
-        "server-secret"
-    );
-    assert_eq!(
-        received[0].oauth2_headers.as_ref().unwrap()["server"].expose_secret(),
-        "oauth-secret"
-    );
-    let logs = backend.requests.lock().unwrap();
-    let Json::Object(metadata) = &logs[0].data["metadata"] else {
-        panic!("metadata missing")
-    };
-    assert_eq!(
-        metadata["headers"],
-        serde_json::from_str(r#"{"cookie":"***REDACTED***","x-trace":"visible"}"#).unwrap()
-    );
-    assert_eq!(
-        logs[0].data["litellm_call_id"],
-        Json::Text("log-call".to_owned())
-    );
-    assert_eq!(
-        logs[0].data["call_type"],
-        Json::Text("call_mcp_tool".to_owned())
-    );
-    assert_eq!(
-        logs[0].data["model"],
-        Json::Text("MCP: server-tool".to_owned())
-    );
+    assert_forwarded(&backend.received_headers.lock().unwrap()[0], &inbound);
+    assert_redacted(&backend.requests.lock().unwrap()[0]);
 }
 
 #[rstest]
@@ -315,18 +260,25 @@ async fn hook_metadata_and_identity(#[case] fault: Fault) {
         })
         .await
         .unwrap();
-    let logs = backend.requests.lock().unwrap();
-    assert_eq!(logs[0].start.unwrap().timestamp(), 1);
-    assert_eq!(logs[0].data["user"], Json::Text("customer".to_owned()));
+    assert_identity(&backend.requests.lock().unwrap()[0]);
+    let hooked = backend.hook_data.lock().unwrap();
     assert_eq!(
-        logs[0].data["litellm_call_id"],
+        hooked[0].contains_key("mcp_tool_name"),
+        fault == Fault::Initialize
+    );
+    assert_eq!(hooked[0].contains_key("model"), fault == Fault::None);
+    drop(hooked);
+}
+
+fn assert_identity(log: &LogRequest) {
+    assert_eq!(log.start.unwrap().timestamp(), 1);
+    assert_eq!(log.data["user"], Json::Text("customer".to_owned()));
+    assert_eq!(
+        log.data["litellm_call_id"],
         Json::Text("parent-call".to_owned())
     );
-    assert_eq!(
-        logs[0].data["litellm_trace_id"],
-        Json::Text("trace".to_owned())
-    );
-    let Json::Object(metadata) = &logs[0].data["metadata"] else {
+    assert_eq!(log.data["litellm_trace_id"], Json::Text("trace".to_owned()));
+    let Json::Object(metadata) = &log.data["metadata"] else {
         panic!("missing metadata")
     };
     assert_eq!(
@@ -337,10 +289,4 @@ async fn hook_metadata_and_identity(#[case] fault: Fault) {
         metadata["tags"],
         Json::List(vec![Json::Text("tag".to_owned())])
     );
-    let hooked = backend.hook_data.lock().unwrap();
-    assert_eq!(
-        hooked[0].contains_key("mcp_tool_name"),
-        fault == Fault::Initialize
-    );
-    assert_eq!(hooked[0].contains_key("model"), fault == Fault::None);
 }

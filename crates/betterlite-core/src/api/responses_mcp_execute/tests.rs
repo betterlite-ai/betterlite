@@ -1,11 +1,14 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
+use super::error::ExecuteError;
 use super::{decode_responses_mcp_execute, normalize_result};
 use crate::api::api_boundaries::ApiLimits;
 use betterlite_config::loader::ConfigLoader;
@@ -75,7 +78,10 @@ fn arguments_enforce_bytes_and_preserve_values() {
         decode_responses_mcp_execute(b"{}", &limits).unwrap(),
         BTreeMap::new()
     );
-    assert!(decode_responses_mcp_execute(b" {}", &limits).is_err());
+    assert!(matches!(
+        decode_responses_mcp_execute(b" {}", &limits).unwrap_err(),
+        ExecuteError::Limit(_)
+    ));
     let fields = decode_responses_mcp_execute(
         br#"{"empty":"","zero":0,"list":[],"null":null}"#,
         &ApiLimits::default(),
@@ -171,16 +177,16 @@ async fn denied_tool_call(#[case] offered: bool) {
         offered
     );
     assert!(!events.iter().any(|event| event == "post"));
+    drop(events);
 }
 
 #[test]
 fn replays_corpus() {
-    let folder =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/responses_mcp_execute");
-    let results: Vec<_> = std::fs::read_dir(folder)
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/responses_mcp_execute");
+    let results: Vec<_> = fs::read_dir(folder)
         .unwrap()
         .map(|entry| {
-            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            let bytes = fs::read(entry.unwrap().path()).unwrap();
             decode_responses_mcp_execute(&bytes, &ApiLimits::default())
         })
         .collect();
@@ -246,7 +252,7 @@ async fn non_string_arguments(#[case] arguments: Option<Json>) {
 fn rejects_non_object_json(#[case] input: &str) {
     assert!(matches!(
         decode_responses_mcp_execute(input.as_bytes(), &ApiLimits::default()),
-        Err(super::error::ExecuteError::ArgumentType)
+        Err(ExecuteError::ArgumentType)
     ));
 }
 
@@ -272,7 +278,10 @@ async fn missing_names_skip_and_call_count_is_bounded() {
     );
     assert!(backend.events.lock().unwrap().is_empty());
     service.limits.max_items = 0;
-    assert!(service.execute(&input).await.is_err());
+    assert!(matches!(
+        service.execute(&input).await.unwrap_err(),
+        ExecuteError::Limit(_)
+    ));
 }
 
 #[rstest]
@@ -294,4 +303,5 @@ fn loads_settings(#[case] value: Option<&str>, #[case] expected: i64) {
 }
 
 mod diagnostics;
+mod header_fixture;
 mod ordering;

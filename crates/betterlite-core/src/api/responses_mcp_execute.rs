@@ -107,9 +107,9 @@ pub fn normalize_result(result: &CallToolResult) -> String {
     }
     let mut output = text.join(" ");
     if !kinds.is_empty() {
-        output = format!("{output} [Generated {}]", kinds.join(", "))
+        format!("{output} [Generated {}]", kinds.join(", "))
             .trim()
-            .to_owned();
+            .clone_into(&mut output);
     }
     if output.is_empty() {
         "Tool executed successfully".to_owned()

@@ -13,6 +13,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_prompts::arguments::json::Object;
 use chrono::{DateTime, Utc};
+use tokio::time::sleep;
 
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::request_principal_metadata::PrincipalFacts;
@@ -119,7 +120,7 @@ impl McpToolExecution for Script {
             .unwrap()
             .push(call.headers.clone());
         if self.fault == Fault::Slow {
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            sleep(Duration::from_secs(3)).await;
         }
         if self.fault == Fault::Pii {
             return Err(ExecuteError::Pii {
@@ -215,7 +216,10 @@ struct Logger {
 
 impl Logger {
     fn record(&self, event: &str, failure: Fault) -> Result<(), ExecuteError> {
-        self.events.lock().unwrap().push(event.to_owned());
+        self.events
+            .lock()
+            .map_err(|_poisoned| ExecuteError::Logging)?
+            .push(event.to_owned());
         if self.fault == failure {
             Err(ExecuteError::Logging)
         } else {
