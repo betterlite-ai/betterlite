@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::support::{Reads, State, permission};
+use super::support::{Reads, permission};
 use crate::auth::object_permission_hydration::reads::{
     CachedLink, EndUserEntitlement, ObjectPermission, ObjectPermissionReads, OrgPermissionLink,
 };
@@ -12,21 +12,6 @@ use std::future::ready;
 
 type PermissionAnswer = Result<Option<ObjectPermission>, Infallible>;
 type GrantAnswer<T> = Result<T, GrantReadError>;
-
-fn team_grant(state: &State, id: &str) -> TeamRecord {
-    let object_permission = match state.fault.as_deref() {
-        Some("unloadable") => Some(
-            serde_json::from_str(r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#)
-                .unwrap(),
-        ),
-        Some(_) | None => state.grants.get(id).map(|ids| permission(ids)),
-    };
-    TeamRecord {
-        blocked: false,
-        access_group_ids: Vec::new(),
-        object_permission,
-    }
-}
 
 impl ObjectPermissionReads for Reads {
     type Error = Infallible;
@@ -58,9 +43,16 @@ impl ObjectPermissionReads for Reads {
         team_id: &str,
         _fresh: bool,
     ) -> impl Future<Output = PermissionAnswer> + Send {
-        ready(Ok(
-            team_grant(&self.0.lock().unwrap(), team_id).object_permission
-        ))
+        let state = self.0.lock().unwrap();
+        ready(Ok(match state.fault.as_deref() {
+            Some("unloadable") => Some(
+                serde_json::from_str(
+                    r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#,
+                )
+                .unwrap(),
+            ),
+            Some(_) | None => state.grants.get(team_id).map(|ids| permission(ids)),
+        }))
     }
     fn org_object_permission_link(
         &self,
@@ -126,11 +118,17 @@ impl GrantReads for Reads {
         team_id: &str,
         requires_fresh_policy: bool,
     ) -> GrantAnswer<Option<TeamRecord>> {
-        self.query(
-            format!("grant:{team_id}:{requires_fresh_policy}"),
-            |state| Ok(Some(team_grant(state, team_id))),
-        )
-        .await
+        drop(self.record(format!("grant:{team_id}:{requires_fresh_policy}")));
+        ObjectPermissionReads::team_permission(self, team_id, requires_fresh_policy)
+            .await
+            .map(|object_permission| {
+                Some(TeamRecord {
+                    blocked: false,
+                    access_group_ids: Vec::new(),
+                    object_permission,
+                })
+            })
+            .map_err(|never| match never {})
     }
     async fn user_team_ids(
         &self,
