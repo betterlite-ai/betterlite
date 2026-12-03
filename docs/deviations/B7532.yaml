@@ -1,0 +1,15 @@
+task: B7532
+deviations:
+  - what: A reply from the upstream token endpoint whose 2xx body is not JSON answers through protocol_fault (502 with the string detail "the upstream token response is not valid JSON"), not a 500.
+    why: LiteLLM calls response.json(), and the parse error escapes the handler so the proxy answers 500. A typed upstream protocol fault names the upstream as the failing side. No working IdP returns a non-JSON token reply, so no setup relies on the 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1246
+  - what: A transport failure while posting the token request answers 502 with the failure's message.
+    why: LiteLLM catches only httpx.HTTPStatusError, so a connect, DNS, TLS or timeout failure escapes the handler and the proxy answers 500. betterlite reports the same failure as a 502 that names the upstream instead of turning it into an internal error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1225
+  - what: Token validation rules against a 2xx body that is not a JSON object answer 403 token_validation_failed, naming the first rule field, where LiteLLM answers 500.
+    why: LiteLLM calls token_response.get(key) on whatever response.json() returned, so a string, list, number or null body raises AttributeError and escapes as a 500. betterlite reads the body as a JSON value and reports the rule failure as the 403 the validation feature exists to give.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1250-L1255
+  - what: expires_in is read from an integer JSON number or an integer-looking string; a JSON float or boolean counts as unparsable and stores no expiry.
+    why: LiteLLM runs int(raw_expires), which truncates a float and maps true to 1. betterlite reads JSON values by their type, as docs/compatibility.md says, so 3600.5 or true does not become a duration. No working IdP sends either type for expires_in.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L640-L644
+kept_bugs: []
