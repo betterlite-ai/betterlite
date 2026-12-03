@@ -25,8 +25,6 @@ use betterlite_db::mcp_stored_contracts::PinnedMCPTool;
 use betterlite_db::postgres_store::diagnostics::PoolFailure;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_logging::otel::service::management::ManagementPayload;
-use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
@@ -40,16 +38,14 @@ use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::failure_hook::ports::Clock;
-use crate::management_effects::fixtures::harness::parent_span;
-use crate::management_effects::fixtures::journal::Journal as FixtureJournal;
-use crate::management_effects::fixtures::transports::{RecordingSpanTransport, SentManagementSpan};
-use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::mcp::server_writes::{CreatedServer, ServerWriteError};
 
 use super::super::{
-    CatalogFetchError, CatalogFetcher, DbReads, ManagementTracing, ManagementTracingError,
-    RegistryReload, RegistryView, SubmissionReview, SubmitterCache, routes,
+    CatalogFetchError, CatalogFetcher, DbReads, ManagementTracing, RegistryReload, RegistryView,
+    SubmissionReview, SubmitterCache, routes,
 };
+
+mod span_fixture;
 
 pub(crate) const BASE_ROW: &str = r#"{"server_id":"test-srv-1","server_name":"test-server","transport":"sse","url":"https://mcp.example.test/sse"}"#;
 pub(crate) const PENDING_ROW: &str = r#"{"server_id":"test-srv-1","server_name":"test-server","transport":"sse","url":"https://mcp.example.test/sse","spec_path":"/spec.json","approval_status":"pending_review","submitted_by":"submitter-1","credentials":{"client_secret":"client-secret","upstream_resource":"resource","upstream_token_header":"x-upstream"}}"#;
@@ -643,64 +639,6 @@ impl CatalogFetcher for FakeCatalog {
     }
 }
 
-// B8625's management hooks and the caller's span, recorded by the shared span transport
-pub(crate) struct FixtureTracing {
-    spans: RecordingSpanTransport,
-    parent: LiveSpan,
-    parent_enabled: AtomicBool,
-}
-
-impl FixtureTracing {
-    fn new() -> Self {
-        Self {
-            spans: RecordingSpanTransport {
-                events: FixtureJournal::default(),
-                sent: FixtureJournal::default(),
-                fails: false,
-            },
-            parent: parent_span(),
-            parent_enabled: AtomicBool::new(true),
-        }
-    }
-
-    pub(crate) fn sent(&self) -> Vec<SentManagementSpan> {
-        self.spans.sent.entries()
-    }
-
-    pub(crate) fn parent(&self) -> &LiveSpan {
-        &self.parent
-    }
-}
-
-#[async_trait]
-impl ManagementTracing for FixtureTracing {
-    fn parent_span(&self, _auth: &UserAPIKeyAuth) -> Option<LiveSpan> {
-        self.parent_enabled
-            .load(Ordering::SeqCst)
-            .then(|| self.parent.clone())
-    }
-
-    async fn emit_success(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), ManagementTracingError> {
-        ManagementSpanTransport::success_hook(&self.spans, payload, parent_otel_span)
-            .await
-            .map_err(|error| ManagementTracingError::Hook(Box::new(error)))
-    }
-
-    async fn emit_failure(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), ManagementTracingError> {
-        ManagementSpanTransport::failure_hook(&self.spans, payload, parent_otel_span)
-            .await
-            .map_err(|error| ManagementTracingError::Hook(Box::new(error)))
-    }
-}
-
 pub(crate) struct Fixture {
     journal: Journal,
     store: Arc<FakeStore>,
@@ -708,7 +646,7 @@ pub(crate) struct Fixture {
     mutator: Arc<FakeMutator>,
     cache: Arc<FakeCache>,
     catalog: Arc<FakeCatalog>,
-    tracing: Arc<FixtureTracing>,
+    tracing: Arc<span_fixture::FixtureTracing>,
     clock: Arc<FixedClock>,
     database: bool,
     otel_v2_enabled: bool,
@@ -733,7 +671,7 @@ impl Fixture {
             mutator,
             cache,
             catalog,
-            tracing: Arc::new(FixtureTracing::new()),
+            tracing: Arc::new(span_fixture::FixtureTracing::new()),
             clock: Arc::new(FixedClock::default()),
             database: true,
             otel_v2_enabled: false,
@@ -790,7 +728,7 @@ impl Fixture {
         &self.catalog
     }
 
-    pub(crate) fn tracing(&self) -> &FixtureTracing {
+    pub(crate) fn tracing(&self) -> &span_fixture::FixtureTracing {
         &self.tracing
     }
 
