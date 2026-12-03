@@ -147,6 +147,14 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
     "input",
     "/responses: Missing required parameter: 'input'."
 )]
+#[case::empty_input(
+    Some("Bearer sk-test-master"),
+    r#"{"model":"gpt-4o","input":"","mock_response":"hello"}"#,
+    200,
+    "",
+    "",
+    ""
+)]
 #[tokio::test]
 async fn create_auth_and_required_input(
     #[case] auth: Option<&str>,
@@ -157,7 +165,7 @@ async fn create_auth_and_required_input(
     #[case] message: &str,
 ) {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
-        .load("general_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n").unwrap();
+        .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n").unwrap();
     let app = router(
         state_for(&config),
         Arc::new(AtomicBool::new(false)),
@@ -174,20 +182,44 @@ async fn create_auth_and_required_input(
         .unwrap();
     assert_eq!(response.status().as_u16(), status);
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    if status == 200 {
+        assert!(
+            String::from_utf8(bytes.to_vec())
+                .unwrap()
+                .contains("output_text")
+        );
+        return;
+    }
     let actual: Json = serde_json::from_slice(&bytes).unwrap();
     let expected: Json = serde_json::from_str(&format!(r#"{{"error":{{"message":"{message}","type":"{kind}","param":"{param}","code":"{status}"}}}}"#)).unwrap();
     assert_eq!(actual, expected);
 }
 
 #[rstest]
-#[case::queued("queued", 500)]
-#[case::in_progress("in_progress", 500)]
-#[case::completed("completed", 200)]
+#[case::queued("queued", 500, false)]
+#[case::in_progress("in_progress", 500, false)]
+#[case::completed("completed", 200, false)]
+#[case::stream("completed", 200, true)]
 #[tokio::test]
-async fn native_background_without_managed_hook(#[case] status: &str, #[case] expected: u16) {
-    let body = RESPONSE.replace("completed", status);
+async fn native_background_without_managed_hook(
+    #[case] status: &str,
+    #[case] expected: u16,
+    #[case] streaming: bool,
+) {
+    let body = if streaming {
+        format!(
+            "data: {{\"type\":\"response.completed\",\"sequence_number\":0,\"response\":{RESPONSE}}}\n\ndata: [DONE]\n\n"
+        )
+    } else {
+        RESPONSE.replace("completed", status)
+    };
+    let content_type = if streaming {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
     let upstream = serve(
-        reply("200 OK", &[("content-type", "application/json")], &body),
+        reply("200 OK", &[("content-type", content_type)], &body),
         Duration::ZERO,
     )
     .unwrap();
@@ -205,9 +237,9 @@ async fn native_background_without_managed_hook(#[case] status: &str, #[case] ex
             Request::post("/v1/responses")
                 .header("authorization", "Bearer sk-test-master")
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"model":"gpt-4o","input":"hello","background":true}"#,
-                ))
+                .body(Body::from(format!(
+                    r#"{{"model":"gpt-4o","input":"hello","background":true,"stream":{streaming}}}"#
+                )))
                 .unwrap(),
         )
         .await
