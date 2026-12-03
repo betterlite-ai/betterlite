@@ -100,7 +100,7 @@ async fn own_grants_and_no_applicable_limits_meter_no_team() {
             .await
             .is_none()
     );
-    let pinned = admitted_subject(Default::default(), Some("scope".to_owned()), false).unwrap();
+    let pinned = admitted_subject(BTreeMap::new(), Some("scope".to_owned()), false).unwrap();
     resolver.reads.0.lock().unwrap().fault = Some("scope".to_owned());
     assert!(
         resolver

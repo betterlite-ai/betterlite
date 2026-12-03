@@ -2,7 +2,7 @@
 use crate::access::AccessScope;
 use crate::access::tests::support::{access, admitted, auth, strings, team};
 use betterlite_auth::source_auth::source_identity;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[tokio::test]
 async fn sources_follow_roster_order_filter_and_organization() {
@@ -148,7 +148,7 @@ async fn pinned_toolset_intersects_every_source_and_faults_deny() {
     let denied = resolver.server_access(Some(&key), false).await.unwrap();
     assert!(denied.server_ids.is_empty());
     assert_eq!(denied.scope, AccessScope::Scoped);
-    let unscoped = admitted_subject(Default::default(), Some("tools".to_owned()), false).unwrap();
+    let unscoped = admitted_subject(BTreeMap::new(), Some("tools".to_owned()), false).unwrap();
     assert_eq!(
         resolver
             .server_access(Some(&unscoped), false)

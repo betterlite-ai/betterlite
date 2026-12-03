@@ -4,7 +4,7 @@ use super::attributing_source;
 use crate::access::SourceGrant;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::source_auth::source_identity;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[test]
 fn user_wins_and_team_selection_is_lexical() {
@@ -22,7 +22,7 @@ fn user_wins_and_team_selection_is_lexical() {
     );
     assert!(attributing_source(&grants, "unknown").is_none());
     grants.push(SourceGrant {
-        source: UserAPIKeyAuth::construct(AuthInput::Dict(Default::default())).unwrap(),
+        source: UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap(),
         servers: BTreeSet::from(["server".to_owned()]),
     });
     assert!(attributing_source(&grants, "server").is_none());
@@ -147,7 +147,7 @@ async fn billing_preserves_auth_except_attributed_team_and_org() {
         None
     );
     resolver.reads.0.lock().unwrap().fault = Some("scope".to_owned());
-    let pinned = admitted_subject(Default::default(), Some("tools".to_owned()), true).unwrap();
+    let pinned = admitted_subject(BTreeMap::new(), Some("tools".to_owned()), true).unwrap();
     assert_eq!(
         source_identity(
             &resolver

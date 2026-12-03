@@ -2,6 +2,7 @@ use crate::agent_policy::ManagedAgentMode;
 use crate::resolved_key::auth::{AuthExtra, UserAPIKeyAuth};
 
 #[cfg(any(test, feature = "mcp-test-fixtures"))]
+#[path = "source_auth/fixtures/admitted.rs"]
 pub mod fixtures;
 mod reset;
 mod tests;
@@ -94,7 +95,7 @@ pub fn managed_context(auth: &UserAPIKeyAuth) -> Option<ManagedContextView<'_>> 
 }
 
 #[must_use]
-pub fn with_explicit_grants_only(mut auth: UserAPIKeyAuth) -> UserAPIKeyAuth {
+pub const fn with_explicit_grants_only(mut auth: UserAPIKeyAuth) -> UserAPIKeyAuth {
     auth.extra.mcp_access.mcp_explicit_grants_only = true;
     auth
 }

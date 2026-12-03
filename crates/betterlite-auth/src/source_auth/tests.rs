@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use rstest::rstest;
+use std::collections::BTreeMap;
 
 use super::{billed_auth, scoped_source_auth, source_identity, with_explicit_grants_only};
 use crate::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
@@ -23,7 +24,7 @@ fn source_carries_only_source_fields(#[case] carry: bool) {
     .unwrap();
     if carry {
         expected.view.token.object_permission_id = Some("own".to_owned());
-        expected.view.token.object_permission = auth.view.token.object_permission.clone();
+        expected.view.token.object_permission = auth.view.token.object_permission;
         expected.view.token.access_group_ids = Some(vec!["group".to_owned()]);
     }
     let mut serializable = scoped.clone();
@@ -107,7 +108,7 @@ fn context_and_identity_views(
 fn fixture_constructs_a_trusted_subject_without_a_setter() {
     use super::fixtures::admitted_subject;
     use crate::admitted_key::key_identity;
-    let source = admitted_subject(Default::default(), Some("tools".to_owned()), true).unwrap();
+    let source = admitted_subject(BTreeMap::new(), Some("tools".to_owned()), true).unwrap();
     assert!(key_identity(&source).mcp_admitted_user_subject);
     assert!(source_identity(&source).requires_fresh_policy);
     assert_eq!(source_identity(&source).mcp_toolset_id, Some("tools"));

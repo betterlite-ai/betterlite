@@ -1,4 +1,7 @@
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::identity_rows::{
+    AutoRotateFlag, DefaultFilledList, Payload, PydanticBool, ZeroRotationCount,
+};
 use rust_decimal::Decimal;
 
 use crate::resolved_key::view::VerificationTokenView;
@@ -46,21 +49,17 @@ fn clear_team(view: &mut VerificationTokenView) {
 
 fn clear_token(token: &mut LiteLLMVerificationToken) {
     clear_token_policy(token);
-    for id in [
-        &mut token.key_name,
-        &mut token.key_alias,
-        &mut token.user_id,
-        &mut token.team_id,
-        &mut token.agent_id,
-        &mut token.project_id,
-        &mut token.org_id,
-        &mut token.created_by,
-        &mut token.updated_by,
-        &mut token.object_permission_id,
-        &mut token.rotation_interval,
-    ] {
-        *id = None;
-    }
+    token.key_name = None;
+    token.key_alias = None;
+    token.user_id = None;
+    token.team_id = None;
+    token.agent_id = None;
+    token.project_id = None;
+    token.org_id = None;
+    token.created_by = None;
+    token.updated_by = None;
+    token.object_permission_id = None;
+    token.rotation_interval = None;
     token.token = None;
     token.created_at = None;
     token.updated_at = None;
@@ -68,8 +67,8 @@ fn clear_token(token: &mut LiteLLMVerificationToken) {
     token.last_active = None;
     token.object_permission = None;
     token.access_group_ids = None;
-    token.rotation_count = Default::default();
-    token.auto_rotate = Default::default();
+    token.rotation_count = ZeroRotationCount::default();
+    token.auto_rotate = AutoRotateFlag::default();
     token.last_rotation_at = None;
     token.key_rotation_at = None;
 }
@@ -80,23 +79,23 @@ fn clear_token_policy(token: &mut LiteLLMVerificationToken) {
     token.max_budget = None;
     token.expires = None;
     token.models.clear();
-    token.aliases = Default::default();
-    token.config = Default::default();
+    token.aliases = Payload::default();
+    token.config = Payload::default();
     token.max_parallel_requests = None;
-    token.metadata = Default::default();
+    token.metadata = Payload::default();
     token.tpm_limit = None;
     token.rpm_limit = None;
     token.tpd_limit = None;
     token.budget_duration = None;
     token.budget_reset_at = None;
-    token.allowed_cache_controls = Default::default();
-    token.allowed_routes = Default::default();
+    token.allowed_cache_controls = DefaultFilledList::default();
+    token.allowed_routes = DefaultFilledList::default();
     token.key_type = None;
-    token.permissions = Default::default();
-    token.model_spend = Default::default();
-    token.model_max_budget = Default::default();
+    token.permissions = Payload::default();
+    token.model_spend = Payload::default();
+    token.model_max_budget = Payload::default();
     token.budget_fallbacks.clear();
-    token.soft_budget_cooldown = Default::default();
+    token.soft_budget_cooldown = PydanticBool::default();
     token.blocked = None;
     token.litellm_budget_table = None;
     token.budget_id = None;
