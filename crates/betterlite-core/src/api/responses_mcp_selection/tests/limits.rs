@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::iter::once;
 
 use betterlite_logging::logging_metadata::params::MetadataMap;
 use betterlite_models::decisions::Json;
@@ -238,9 +239,7 @@ enum ParentField {
 const HEADER_REQUEST: &str = r#"{"proxy_server_request":{"headers":{"user-agent":"sdk/1.2"}}}"#;
 
 fn payment_metadata() -> MetadataMap {
-    [("team".to_owned(), Json::Text("payments".to_owned()))]
-        .into_iter()
-        .collect()
+    once(("team".to_owned(), Json::Text("payments".to_owned()))).collect()
 }
 
 fn parent_request(

@@ -126,6 +126,7 @@ impl McpServerRegistry for FakeRegistry {
         let mut reads = self.reads.lock().unwrap_or_else(PoisonError::into_inner);
         let next = reads.saturating_add(1);
         *reads = next;
+        drop(reads);
         self.servers.clone()
     }
 }

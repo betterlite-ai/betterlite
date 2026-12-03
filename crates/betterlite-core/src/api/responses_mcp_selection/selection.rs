@@ -182,8 +182,11 @@ fn check_parent(
     budget: &mut JsonBudget,
 ) -> Result<(), ResponsesMcpSelectionError> {
     let (metadata, litellm_metadata) = metadata_view(request);
-    for map in [metadata, litellm_metadata].into_iter().flatten() {
-        budget.encode(map)?;
+    if let Some(metadata_map) = metadata {
+        budget.encode(metadata_map)?;
+    }
+    if let Some(litellm_map) = litellm_metadata {
+        budget.encode(litellm_map)?;
     }
     if let Some(headers) = proxy_view(request).and_then(|proxy| proxy.headers.as_ref()) {
         budget.encode(headers)?;
@@ -235,14 +238,14 @@ impl JsonBudget {
 }
 
 impl io::Write for JsonBudget {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.written = self.written.saturating_add(buffer.len());
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
         if self.written > self.limit {
             return Err(io::Error::other(
                 "the mcp selection input is over its JSON byte cap",
             ));
         }
-        Ok(buffer.len())
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {

@@ -45,16 +45,15 @@ pub(super) fn proxy_view(request: &ParentRequest) -> Option<&ProxyServerRequest>
 }
 
 pub fn parent_request_tags(
-    request: Option<&ParentRequest>,
+    parent: Option<&ParentRequest>,
     settings: &SelectionSettings,
 ) -> Result<Vec<Json>, TagError> {
-    let Some(request) = request else {
+    let Some(request) = parent else {
         return Ok(Vec::new());
     };
     let params = params_view(request);
-    let given = proxy_view(request).and_then(|proxy| proxy.headers.as_ref());
     let mut headers = ProxyHeaders::new();
-    if let Some(given) = given {
+    if let Some(given) = proxy_view(request).and_then(|proxy| proxy.headers.as_ref()) {
         let names =
             once("user-agent").chain(settings.extra_spend_tag_headers.iter().map(String::as_str));
         for name in names {
