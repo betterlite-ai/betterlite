@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -141,17 +140,9 @@ pub(crate) trait CatalogFetcher: Send + Sync {
 pub(crate) trait ManagementTracing: Send + Sync {
     fn parent_span(&self, auth: &UserAPIKeyAuth) -> Option<LiveSpan>;
 
-    async fn emit_success(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Infallible>;
+    async fn emit_success(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>);
 
-    async fn emit_failure(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Infallible>;
+    async fn emit_failure(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>);
 }
 
 // The ports and values the six routes read; B8625 builds this once with a struct literal

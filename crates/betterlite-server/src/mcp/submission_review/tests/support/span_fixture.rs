@@ -1,4 +1,3 @@
-use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
@@ -42,12 +41,12 @@ impl FixtureTracing {
         hook: SpanHook,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
+    ) {
         let recorded = match hook {
             Success => self.spans.success_hook(payload, parent_otel_span).await,
             Failure => self.spans.failure_hook(payload, parent_otel_span).await,
         };
-        recorded.map_err(|error| panic!("the recording transport accepts every hook: {error}"))
+        recorded.expect("the recording transport accepts every hook");
     }
 
     pub(crate) fn sent(&self) -> Vec<SentManagementSpan> {
@@ -67,19 +66,11 @@ impl ManagementTracing for FixtureTracing {
             .then(|| self.parent.clone())
     }
 
-    async fn emit_success(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
+    async fn emit_success(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
         self.emit(Success, payload, parent_otel_span).await
     }
 
-    async fn emit_failure(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
+    async fn emit_failure(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
         self.emit(Failure, payload, parent_otel_span).await
     }
 }

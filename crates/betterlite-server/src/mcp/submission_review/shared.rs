@@ -28,24 +28,21 @@ use super::{ManagementTracing, ReviewError, SubmissionReview};
 // B110's hooks behind this module's port, so the wrapper sees one sized transport type
 struct SpanTransport(Arc<dyn ManagementTracing>);
 
+// the port's hooks are infallible, but the shared span transport still answers with a Result
+type HookResult = Result<(), Infallible>;
+
 #[async_trait]
 impl ManagementSpanTransport for SpanTransport {
     type Error = Infallible;
 
-    async fn success_hook(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Self::Error> {
-        self.0.emit_success(payload, parent_otel_span).await
+    async fn success_hook(&self, body: &ManagementPayload, span: Option<&LiveSpan>) -> HookResult {
+        self.0.emit_success(body, span).await;
+        Ok(())
     }
 
-    async fn failure_hook(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Self::Error> {
-        self.0.emit_failure(payload, parent_otel_span).await
+    async fn failure_hook(&self, body: &ManagementPayload, span: Option<&LiveSpan>) -> HookResult {
+        self.0.emit_failure(body, span).await;
+        Ok(())
     }
 }
 
