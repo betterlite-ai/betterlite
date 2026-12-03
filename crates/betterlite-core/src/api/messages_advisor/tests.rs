@@ -4,34 +4,31 @@
     reason = "each behavior test walks one whole advisor loop and checks every call it made"
 )]
 
-use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 
-use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::tls::Verification;
-use betterlite_config::types::Config;
 use betterlite_http::user_url::error::SsrfError;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use self::support::{
     Answer, Fixture, Harness, advisor_tool, advisor_tool_with, custom_tool, field, handler,
     json_value, object, question_input, raise_class, regular_tool, response, settings, text_block,
     tool_loop_answers, tool_use, tool_use_named,
 };
-use super::credentials::{AdvisorCredentials, AdvisorUrlValidation as _};
+use super::credentials::AdvisorUrlValidation as _;
 use super::settings::AdvisorSettings;
-use super::sub_call::{AdvisorSubCall, install, status_class, wired_port};
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
 use crate::api::messages_native_execute::error::MessagesExecuteError;
 use crate::api::messages_native_execute::seams::{ADVISOR_TOOL_TYPE, MessagesInterceptor};
 
+mod config;
 mod support;
+mod wiring;
 
 const MAX_USES_MESSAGE: &str = "Advisor orchestration loop exceeded max_uses={max_uses}. Increase \
                                  max_uses in the advisor tool definition or cap the request.";
@@ -821,234 +818,4 @@ async fn a_wrong_typed_advisor_field_names_the_field(
         }
         other => panic!("a wrong-typed advisor field raises a field error, not {other}"),
     }
-}
-
-fn load_config(environment: &[(&str, &str)], source: &str) -> Result<Config, ConfigError> {
-    let lookup: BTreeMap<String, String> = environment
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    ConfigLoader { lookup }.load(source)
-}
-
-enum Loaded {
-    Settings {
-        allow_client_side_credentials: bool,
-        tls_verification_disabled: bool,
-        user_url_validation: bool,
-        default_max_tokens: i64,
-    },
-    Rejected,
-}
-
-#[rstest]
-#[case::unset_defaults("", &[], Loaded::Settings {
-    allow_client_side_credentials: false,
-    tls_verification_disabled: false,
-    user_url_validation: true,
-    default_max_tokens: 4096,
-})]
-#[case::allow_true(
-    "general_settings: {allow_client_side_credentials: true}",
-    &[],
-    Loaded::Settings {
-        allow_client_side_credentials: true,
-        tls_verification_disabled: false,
-        user_url_validation: true,
-        default_max_tokens: 4096,
-    }
-)]
-#[case::allow_false(
-    "general_settings: {allow_client_side_credentials: false}",
-    &[],
-    Loaded::Settings {
-        allow_client_side_credentials: false,
-        tls_verification_disabled: false,
-        user_url_validation: true,
-        default_max_tokens: 4096,
-    }
-)]
-#[case::allow_string_is_not_the_literal_true(
-    "general_settings: {allow_client_side_credentials: 'true'}",
-    &[],
-    Loaded::Settings {
-        allow_client_side_credentials: false,
-        tls_verification_disabled: false,
-        user_url_validation: true,
-        default_max_tokens: 4096,
-    }
-)]
-#[case::allow_null_takes_the_default(
-    "general_settings: {allow_client_side_credentials: null}",
-    &[],
-    Loaded::Settings {
-        allow_client_side_credentials: false,
-        tls_verification_disabled: false,
-        user_url_validation: true,
-        default_max_tokens: 4096,
-    }
-)]
-#[case::default_max_tokens_environment_override(
-    "",
-    &[("DEFAULT_MAX_TOKENS", "2048")],
-    Loaded::Settings {
-        allow_client_side_credentials: false,
-        tls_verification_disabled: false,
-        user_url_validation: true,
-        default_max_tokens: 2048,
-    }
-)]
-#[case::default_max_tokens_empty_environment(
-    "",
-    &[("DEFAULT_MAX_TOKENS", "")],
-    Loaded::Settings {
-        allow_client_side_credentials: false,
-        tls_verification_disabled: false,
-        user_url_validation: true,
-        default_max_tokens: 4096,
-    }
-)]
-#[case::default_max_tokens_environment_variables_table(
-    "environment_variables:\n  DEFAULT_MAX_TOKENS: \"3072\"\n",
-    &[],
-    Loaded::Settings {
-        allow_client_side_credentials: false,
-        tls_verification_disabled: false,
-        user_url_validation: true,
-        default_max_tokens: 4096,
-    }
-)]
-#[case::ssl_verify_false_disables_tls_verification(
-    "litellm_settings: {ssl_verify: false}",
-    &[],
-    Loaded::Settings {
-        allow_client_side_credentials: false,
-        tls_verification_disabled: true,
-        user_url_validation: true,
-        default_max_tokens: 4096,
-    }
-)]
-#[case::invalid_default_max_tokens_is_rejected(
-    "",
-    &[("DEFAULT_MAX_TOKENS", "4k")],
-    Loaded::Rejected
-)]
-fn loads_settings(
-    #[case] source: &str,
-    #[case] environment: &[(&str, &str)],
-    #[case] expected: Loaded,
-) {
-    let loaded = load_config(environment, source);
-    match expected {
-        Loaded::Rejected => {
-            let Err(error) = loaded else {
-                panic!("a value that is not an integer fails the load")
-            };
-            assert!(error.to_string().contains("DEFAULT_MAX_TOKENS"), "{error}");
-        }
-        Loaded::Settings {
-            allow_client_side_credentials,
-            tls_verification_disabled,
-            user_url_validation,
-            default_max_tokens,
-        } => {
-            let config = loaded.expect("both keys are supported");
-            let settings = AdvisorSettings::from_config(&config);
-            assert_eq!(
-                settings.allow_client_side_credentials,
-                allow_client_side_credentials
-            );
-            assert_eq!(
-                settings.tls_verification_disabled,
-                tls_verification_disabled
-            );
-            assert_eq!(settings.user_url_validation, user_url_validation);
-            assert_eq!(
-                config.litellm_settings.default_max_tokens,
-                default_max_tokens
-            );
-        }
-    }
-}
-
-#[test]
-fn supplied_reads_the_key_and_base_text() {
-    let empty = AdvisorCredentials {
-        api_key: Some(SecretString::from("")),
-        api_base: Some(String::new()),
-    };
-    assert!(!empty.supplied());
-    let key_only = AdvisorCredentials {
-        api_key: Some(SecretString::from("deploy-key")),
-        api_base: Some(String::new()),
-    };
-    assert!(key_only.supplied());
-    let base_only = AdvisorCredentials {
-        api_key: Some(SecretString::from("")),
-        api_base: Some("https://advisor.example".to_owned()),
-    };
-    assert!(base_only.supplied());
-}
-
-#[test]
-fn status_class_maps_a_sub_call_status() {
-    assert_eq!(status_class(Some(401_u16)), "authentication_error");
-    assert_eq!(status_class(Some(403_u16)), "permission_error");
-    assert_eq!(status_class(Some(429_u16)), "rate_limit_error");
-    assert_eq!(status_class(Some(400_u16)), "invalid_request_error");
-    assert_eq!(status_class(Some(500_u16)), "internal_server_error");
-    assert_eq!(status_class(None), "internal_server_error");
-}
-
-#[test]
-fn install_writes_the_port_slot() {
-    let slot = Mutex::new(None);
-    install(&slot, "wired".to_owned());
-    assert_eq!(slot.lock().unwrap().as_deref(), Some("wired"));
-}
-
-#[test]
-fn dropping_the_last_strong_port_releases_the_slot() {
-    let slot: Mutex<Option<Weak<String>>> = Mutex::new(None);
-    let strong = Arc::new("wired".to_owned());
-    install(&slot, Arc::downgrade(&strong));
-    assert_eq!(
-        wired_port(&slot).as_deref().map(String::as_str),
-        Some("wired")
-    );
-    drop(strong);
-    assert!(wired_port(&slot).is_none());
-}
-
-#[test]
-fn a_sub_call_stays_out_of_the_wire_form_until_the_transport() {
-    let key = SecretString::from("caller-key");
-    let messages: &[Json] = &[];
-    let kwargs = IndexMap::new();
-    let call = AdvisorSubCall {
-        model: "advisor-1",
-        messages,
-        tools: None,
-        stream: false,
-        max_tokens: 16,
-        custom_llm_provider: None,
-        api_key: Some(&key),
-        api_base: None,
-        metadata: Json::Null,
-        stop_sequences: None,
-        system: None,
-        temperature: None,
-        thinking: None,
-        tool_choice: None,
-        top_k: None,
-        top_p: None,
-        kwargs: &kwargs,
-    };
-    let encoded = serde_json::to_string(&call).unwrap();
-    assert!(!encoded.contains("caller-key"), "{encoded}");
-    assert!(!encoded.contains("\"api_key\""), "{encoded}");
-    assert_eq!(
-        call.api_key.map(|secret| secret.expose_secret().to_owned()),
-        Some("caller-key".to_owned())
-    );
 }
