@@ -74,7 +74,13 @@ if [[ -n "${baseline}" ]]; then
   baseline=$(awk '!seen[$0]++' <<< "${baseline}")
   baseline=$(head -n 20 <<< "${baseline}")
 fi
-printf '%s\n' "${lines}${baseline:+
+# the FAIL block shows only clippy's first errors, so a fix round fixed one or two a run (B1034 used rounds 6 to 8 on 140 errors, 12-03)
+clippy=$(find "${logs}" -name clippy.log -exec awk '/^(error|warning)/ {message = $0; next} message && /^ +--> / {split($2, place, ":"); key = place[1] ": " message; if (!(key in first)) {first[key] = $2; order[++n] = key}; count[key]++; message = ""} END {for (i = 1; i <= n; i++) {key = order[i]; print count[key] " x " first[key] ": " substr(key, index(key, ": ") + 2)}}' {} + 2> /dev/null)
+clippy=$(sort -rn <<< "${clippy}")
+clippy=$(head -n 60 <<< "${clippy}")
+printf '%s\n' "${lines}${clippy:+
+Every clippy error of this run, as count x first place: lint, one line per file and lint (the FAIL lines above show only the first few), so fix them all in this round:
+${clippy}}${baseline:+
 Mutants never ran: the unmutated baseline runs every workspace test, including ones your task commands never name, and it stops at the first failure, so check the tests next to this one too:
 ${baseline}}${missed:+
 Mutants CI missed:
