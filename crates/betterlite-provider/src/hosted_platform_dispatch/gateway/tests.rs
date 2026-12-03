@@ -118,8 +118,9 @@ fn experimental_deployment(model: &str) -> Deployment {
     entry
 }
 
-fn routed_deployment(model: &str, base: &str) -> (Provider, Deployment) {
+fn routed_deployment(platform: HostedPlatform, model: &str, base: &str) -> (Provider, Deployment) {
     routed_deployment_with_lookup(
+        platform,
         model,
         base,
         Some("key"),
@@ -128,6 +129,7 @@ fn routed_deployment(model: &str, base: &str) -> (Provider, Deployment) {
 }
 
 fn routed_deployment_with_lookup(
+    platform: HostedPlatform,
     model: &str,
     base: &str,
     api_key: Option<&str>,
@@ -145,11 +147,12 @@ fn routed_deployment_with_lookup(
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
     };
+    let slug = platform.endpoint().slug;
     let listed = ModelDeployment {
         model_name: String::from("hosted-model"),
         litellm_params: LiteLlmParams {
             ssl_verify: None,
-            model: Some(String::from(model)),
+            model: Some(format!("{slug}/{model}")),
             api_base: Some(String::from(base)),
             api_key: api_key.map(secrecy::SecretString::from),
             api_version: None,
@@ -258,7 +261,7 @@ async fn live_chat(platform: HostedPlatform, model: &str) {
     let address = listener.local_addr().unwrap();
     let mut server = JoinSet::new();
     server.spawn(upstream_reply(listener, br#"{"id":"reply","object":"chat.completion","created":1,"model":"upstream","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#, "application/json"));
-    let (provider, entry) = routed_deployment(model, &format!("http://{address}/v1"));
+    let (provider, entry) = routed_deployment(platform, model, &format!("http://{address}/v1"));
     assert_eq!(provider, Provider::HostedPlatform(platform));
     let operation = chat(model, false, "");
     let prepared = provider.prepare(&operation, &entry, &catalog()).unwrap();
@@ -291,7 +294,7 @@ async fn live_stream(platform: HostedPlatform, model: &str) {
     let address = listener.local_addr().unwrap();
     let mut server = JoinSet::new();
     server.spawn(upstream_reply(listener, b"data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "text/event-stream"));
-    let (provider, entry) = routed_deployment(model, &format!("http://{address}/v1"));
+    let (provider, entry) = routed_deployment(platform, model, &format!("http://{address}/v1"));
     assert_eq!(provider, Provider::HostedPlatform(platform));
     let operation = chat(model, true, "");
     let prepared = provider.prepare(&operation, &entry, &catalog()).unwrap();
@@ -612,7 +615,7 @@ fn no_openai_value_reaches_a_platform(#[case] platform: HostedPlatform, #[case] 
         ),
         (String::from("CLOUDFLARE_ACCOUNT_ID"), String::from("acct")),
     ]);
-    let (resolved, entry) = routed_deployment_with_lookup(model, "", None, environment);
+    let (resolved, entry) = routed_deployment_with_lookup(platform, model, "", None, environment);
     assert_eq!(resolved, Provider::HostedPlatform(platform));
     assert!(
         matches!(
