@@ -98,13 +98,6 @@ impl UpstreamToken {
     }
 }
 
-impl TokenFields {
-    // The identity binding port receives this token in its secret type.
-    pub(crate) fn binding_id_token(&self) -> Option<&SecretString> {
-        self.id_token.as_ref().and_then(TokenText::secret_non_empty)
-    }
-}
-
 // The provider extension keys as bounded stored JSON; a modeled key's value is skipped unread.
 struct ProviderFields(BTreeMap<String, JsonValue>);
 

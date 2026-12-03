@@ -7,7 +7,7 @@ use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 use tracing::info;
 
-use self::json::{UpstreamToken, binding_rejection, validation_rejection};
+use self::json::{TokenText, UpstreamToken, binding_rejection, validation_rejection};
 use super::authorize::enforce_mode;
 use super::token_request::{client_auth, credential_source};
 use super::{
@@ -178,8 +178,15 @@ where
         }
         let proof = match body.fields.as_ref() {
             Some(fields) => {
-                self.bind_token(context, grant, fields.binding_id_token())
-                    .await?
+                self.bind_token(
+                    context,
+                    grant,
+                    fields
+                        .id_token
+                        .as_ref()
+                        .and_then(TokenText::secret_non_empty),
+                )
+                .await?
             }
             None => None,
         };

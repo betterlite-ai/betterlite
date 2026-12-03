@@ -144,7 +144,9 @@ fn a_modeled_key_never_reaches_the_provider_fields() {
 fn the_binding_input_carries_the_id_token_as_a_secret() {
     let token = fields(r#"{"access_token":"a","refresh_token":"r","id_token":"jwt"}"#);
     let input = token
-        .binding_id_token()
+        .id_token
+        .as_ref()
+        .and_then(TokenText::secret_non_empty)
         .expect("non-empty id_token is bound");
     assert_eq!(input.expose_secret(), "jwt");
     assert!(token.access_token.is_some());
@@ -157,7 +159,13 @@ fn the_binding_input_carries_the_id_token_as_a_secret() {
 #[case::null(r#"{"id_token":null}"#)]
 #[case::wrong_type(r#"{"id_token":42}"#)]
 fn the_binding_input_omits_absent_empty_or_non_string_id_tokens(#[case] raw: &str) {
-    assert!(fields(raw).binding_id_token().is_none());
+    assert!(
+        fields(raw)
+            .id_token
+            .as_ref()
+            .and_then(TokenText::secret_non_empty)
+            .is_none()
+    );
 }
 
 #[test]
