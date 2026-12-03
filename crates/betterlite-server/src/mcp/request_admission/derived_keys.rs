@@ -191,7 +191,7 @@ impl<K: Send + Sync + 'static> Slot<K> {
         let signal = self.completed.clone();
         let job_derive = Arc::clone(shared_derive);
         state.tasks.spawn_blocking(move || {
-            run_job(job_derive, key, &outcomes, &in_flight, &signal);
+            run_job(&job_derive, key, &outcomes, &in_flight, &signal);
         });
         None
     }
@@ -211,7 +211,7 @@ impl<K: Send + Sync + 'static> Slot<K> {
 
 // The KDF job; it publishes its outcome before it signals, so a late waiter still finds it
 fn run_job<K, D>(
-    derive: Arc<D>,
+    derive: &D,
     key: SecretString,
     outcomes: &StdMutex<Vec<Derived<K>>>,
     in_flight: &AtomicBool,
@@ -219,7 +219,7 @@ fn run_job<K, D>(
 ) where
     D: Fn(&SecretString) -> Result<K, DerivedKeyError>,
 {
-    let outcome = catch_unwind(AssertUnwindSafe(|| (*derive)(&key)))
+    let outcome = catch_unwind(AssertUnwindSafe(|| derive(&key)))
         .unwrap_or_else(|_panic| Err(DerivedKeyError::Panicked));
     outcomes
         .lock()
@@ -259,6 +259,7 @@ fn take_matching<K>(
         .iter()
         .position(|(key, _outcome)| master_keys_match(key, master_key))?;
     let found = buffer.remove(position);
+    drop(buffer);
     Some(found.1)
 }
 

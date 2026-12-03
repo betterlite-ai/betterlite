@@ -5,7 +5,7 @@ use std::future::{Future, ready};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::admitted_user::ReadFault;
@@ -356,7 +356,7 @@ async fn wrapped_session_error(
 
 #[tokio::test]
 async fn session_wrapped_gate_401_challenges() {
-    let error = wrapped_session_error(WrappedFailure::Http(401)).await;
+    let error = Box::pin(wrapped_session_error(WrappedFailure::Http(401))).await;
     match error {
         RequestAdmissionError::Challenge(challenge) => {
             assert_eq!(challenge.status, 401);
@@ -375,7 +375,7 @@ async fn session_wrapped_gate_401_challenges() {
 
 #[tokio::test]
 async fn session_wrapped_proxy_401_passes_through() {
-    let error = wrapped_session_error(WrappedFailure::Proxy("401")).await;
+    let error = Box::pin(wrapped_session_error(WrappedFailure::Proxy("401"))).await;
     match error {
         RequestAdmissionError::Live(AdmissionRejection::Gate(GateRejection::Auth(failure))) => {
             match *failure {
@@ -406,7 +406,7 @@ async fn session_wrapped_proxy_401_passes_through() {
 
 #[tokio::test]
 async fn session_wrapped_gate_403_passes_through() {
-    let error = wrapped_session_error(WrappedFailure::Http(403)).await;
+    let error = Box::pin(wrapped_session_error(WrappedFailure::Http(403))).await;
     assert!(matches!(
         error,
         RequestAdmissionError::Live(AdmissionRejection::Gate(_))
@@ -415,7 +415,7 @@ async fn session_wrapped_gate_403_passes_through() {
 
 #[tokio::test]
 async fn session_wrapped_proxy_403_passes_through() {
-    let error = wrapped_session_error(WrappedFailure::Proxy("403")).await;
+    let error = Box::pin(wrapped_session_error(WrappedFailure::Proxy("403"))).await;
     assert!(matches!(
         error,
         RequestAdmissionError::Live(AdmissionRejection::Gate(_))
@@ -466,21 +466,14 @@ impl DerivationGate {
     // Runs inside the blocking job, never on the test's runtime thread
     fn block_until_released(&self) {
         self.started.notify_one();
-        let deadline = Instant::now().checked_add(RELEASE_TIMEOUT);
-        let mut guard = self.guard.lock().unwrap_or_else(PoisonError::into_inner);
-        while !self.released.load(Ordering::SeqCst) {
-            let Some(end) = deadline else {
-                return;
-            };
-            let Some(remaining) = end.checked_duration_since(Instant::now()) else {
-                return;
-            };
-            let (next, _timeout) = self
-                .signal
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(PoisonError::into_inner);
-            guard = next;
-        }
+        let guard = self.guard.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(
+            self.signal
+                .wait_timeout_while(guard, RELEASE_TIMEOUT, |_state| {
+                    !self.released.load(Ordering::SeqCst)
+                })
+                .unwrap_or_else(PoisonError::into_inner),
+        );
     }
 
     fn release(&self) {
@@ -565,20 +558,7 @@ async fn session_cancelled_derivation_still_fills_the_cache() {
         .expect("the derivation job must start");
     drop(pending);
     gate.release();
-    let reused = slot
-        .derived(
-            &key,
-            {
-                let second_count = Arc::clone(&launched);
-                move |_key| {
-                    second_count.fetch_add(1, Ordering::SeqCst);
-                    Ok(11_u32)
-                }
-            },
-            true,
-        )
-        .await
-        .unwrap();
+    let reused = slot.derived(&key, |_key| Ok(11_u32), true).await.unwrap();
     assert_eq!(*reused, 9_u32);
     assert_eq!(launched.load(Ordering::SeqCst), 1_usize);
 }
