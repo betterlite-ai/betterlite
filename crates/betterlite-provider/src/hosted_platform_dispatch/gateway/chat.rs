@@ -41,12 +41,36 @@ pub(super) fn prepare(
     let call = resolve_call(platform, operation, deployment, catalog, stream)?;
     let headers = headers(platform, &call, &runtime.hosted)?;
     let url = url(platform, &call)?;
-    let body = request_body(
-        platform,
-        deployment,
-        &operation.request,
-        &call.optional_params,
-    )?;
+    let body = match platform {
+        // Fireworks fills stream_options inside its own transform, which reads the flag from the parameters
+        HostedPlatform::FireworksAi => {
+            let environment = BTreeMap::new();
+            let fireworks_catalog = FireworksCatalog::new();
+            let mut body = transform_request(&RequestInput {
+                model: &deployment.model,
+                messages: &operation.request.messages,
+                optional_params: &call.optional_params,
+                catalog: &fireworks_catalog,
+                environment: &environment,
+                downloads: &RefuseDownloads,
+            })
+            .map_err(|error| {
+                params::provider_error(error.status_code().unwrap_or(500), error.to_string())
+            })?;
+            flatten_extra(&mut body)?;
+            body
+        }
+        HostedPlatform::TogetherAi
+        | HostedPlatform::Groq
+        | HostedPlatform::Cloudflare
+        | HostedPlatform::Perplexity
+        | HostedPlatform::NvidiaNim => request_body(
+            platform,
+            deployment,
+            &operation.request,
+            &call.optional_params,
+        )?,
+    };
     let tools = match body.get("tools") {
         Some(Json::Null) | None => None,
         Some(tools) => Some(tools.clone()),
@@ -94,12 +118,6 @@ fn request_body(
     request: &ChatRequest,
     optional: &Object,
 ) -> Result<Object, OperationError> {
-    if platform == HostedPlatform::FireworksAi {
-        // Fireworks fills stream_options inside its own transform, which reads the flag from the parameters
-        let mut body = fireworks_body(deployment, request, optional)?;
-        flatten_extra(&mut body)?;
-        return Ok(body);
-    }
     let messages = transformed_messages(platform, deployment, request)?;
     let mut body = openai_body(
         &deployment.model,
@@ -111,25 +129,6 @@ fn request_body(
     // the OpenAI client merges extra_body into the request last, so its keys land at the top level
     flatten_extra(&mut body)?;
     Ok(body)
-}
-
-// FireworksChatConfig.transform_request, which reads the cost map and the model's catalog entry.
-fn fireworks_body(
-    deployment: &Deployment,
-    request: &ChatRequest,
-    optional: &Object,
-) -> Result<Object, OperationError> {
-    let environment = BTreeMap::new();
-    let catalog = FireworksCatalog::new();
-    transform_request(&RequestInput {
-        model: &deployment.model,
-        messages: &request.messages,
-        optional_params: optional,
-        catalog: &catalog,
-        environment: &environment,
-        downloads: &RefuseDownloads,
-    })
-    .map_err(|error| params::provider_error(error.status_code().unwrap_or(500), error.to_string()))
 }
 
 fn transformed_messages(
