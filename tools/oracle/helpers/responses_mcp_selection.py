@@ -182,8 +182,9 @@ def build_auth(context: ContextInput) -> UserAPIKeyAuth:
 
 def table_view(table: dict[str, JsonValue]) -> JsonValue:
     lists: PermissionLists = LISTS.validate_python(table)
-    servers = lists["mcp_servers"]
-    table["mcp_servers"] = JSON.validate_python(None if servers is None else sorted(servers))
+    servers: list[str] | None = lists["mcp_servers"]
+    sorted_servers: list[str] | None = None if servers is None else sorted(servers)
+    table["mcp_servers"] = JSON.validate_python(sorted_servers)
     permissions = lists["mcp_tool_permissions"]
     ordered: dict[str, list[str]] | None = None
     if permissions is not None:
