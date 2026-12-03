@@ -137,7 +137,7 @@ async fn pinned_toolset_intersects_every_source_and_faults_deny() {
             .unwrap()
             .is_empty()
     );
-    assert_scope_faults(&resolver, &key).await;
+    Box::pin(assert_scope_faults(&resolver, &key)).await;
 }
 
 #[tokio::test]

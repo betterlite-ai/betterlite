@@ -60,8 +60,8 @@ async fn groups_are_additive_and_results_are_distinct() {
     {
         let mut state = resolver.reads.0.lock().unwrap();
         state.grants.insert("team".to_owned(), strings(&["b"]));
-        state.extras = strings(&["extra", "extra", "b"])
-    };
+        state.extras = strings(&["extra", "extra", "b"]);
+    }
     let key = auth(
         r#"{"team_id":"team","access_group_ids":["g"],"object_permission":{"object_permission_id":"key","mcp_servers":["b","b"]}}"#,
     );

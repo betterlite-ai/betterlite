@@ -36,6 +36,18 @@ pub(crate) struct State {
     pub human: Option<UserAPIKeyAuth>,
     pub caller: Option<UserAPIKeyAuth>,
 }
+type ReadAnswer<T> = Result<T, AccessReadError>;
+impl State {
+    fn checked<T, F>(&self, fault: &str, read: F) -> ReadAnswer<T>
+    where
+        F: FnOnce(&Self) -> T,
+    {
+        if self.fault.as_deref() == Some(fault) {
+            return Err(AccessReadError::Failed(fault.to_owned()));
+        }
+        Ok(read(self))
+    }
+}
 #[derive(Clone, Default)]
 pub(crate) struct Reads(pub Arc<Mutex<State>>);
 impl Reads {
@@ -110,32 +122,20 @@ impl AccessReads for Reads {
         &self,
         team_id: &str,
         fresh: bool,
-    ) -> impl Future<Output = Result<Option<SourceTeam>, AccessReadError>> + Send {
-        ready({
-            let state = self.record(format!("team:{team_id}:{fresh}"));
-            if state.fault.as_deref() == Some(team_id) {
-                return ready(Err(AccessReadError::Failed(team_id.to_owned())));
-            }
-            Ok(state.teams.get(team_id).cloned())
-        })
+    ) -> impl Future<Output = ReadAnswer<Option<SourceTeam>>> + Send {
+        let state = self.record(format!("team:{team_id}:{fresh}"));
+        ready(state.checked(team_id, |row| row.teams.get(team_id).cloned()))
     }
     fn team_budget_state(
         &self,
         team_id: &str,
         org_id: Option<&str>,
         _auth: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<BudgetState, AccessReadError>> + Send {
-        ready({
-            let state = self.record(format!("budget:{team_id}:{org_id:?}"));
-            if state.fault.as_deref() == Some("budget") {
-                return ready(Err(AccessReadError::Failed("budget".to_owned())));
-            }
-            Ok(state
-                .budget
-                .get(team_id)
-                .cloned()
-                .unwrap_or(BudgetState::Ok))
-        })
+    ) -> impl Future<Output = ReadAnswer<BudgetState>> + Send {
+        let state = self.record(format!("budget:{team_id}:{org_id:?}"));
+        ready(state.checked("budget", |row| {
+            row.budget.get(team_id).cloned().unwrap_or(BudgetState::Ok)
+        }))
     }
     fn key_declares_mcp_scope(
         &self,
@@ -157,14 +157,13 @@ impl AccessReads for Reads {
     fn managed_agent_ceilings(
         &self,
         _given: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<Vec<Vec<String>>, AccessReadError>> + Send {
-        ready({
-            let state = self.0.lock().unwrap();
-            if state.fault.as_deref() == Some("managed") {
-                return ready(Err(AccessReadError::Failed("managed".to_owned())));
-            }
-            Ok(state.managed_ceilings.clone())
-        })
+    ) -> impl Future<Output = ReadAnswer<Vec<Vec<String>>>> + Send {
+        ready(
+            self.0
+                .lock()
+                .unwrap()
+                .checked("managed", |row| row.managed_ceilings.clone()),
+        )
     }
 }
 impl RegistryReads for Reads {
@@ -188,14 +187,9 @@ impl RegistryReads for Reads {
         &self,
         ids: &[String],
         fresh: bool,
-    ) -> impl Future<Output = Result<ToolsetScope, AccessReadError>> + Send {
-        ready({
-            let state = self.record(format!("scope:{ids:?}:{fresh}"));
-            if state.fault.as_deref() == Some("scope") {
-                return ready(Err(AccessReadError::Failed("scope".to_owned())));
-            }
-            Ok(state.scope.clone())
-        })
+    ) -> impl Future<Output = ReadAnswer<ToolsetScope>> + Send {
+        let state = self.record(format!("scope:{ids:?}:{fresh}"));
+        ready(state.checked("scope", |row| row.scope.clone()))
     }
     fn server_id_for_tool(&self, name: &str) -> Result<Option<String>, AccessReadError> {
         if self
@@ -217,13 +211,13 @@ impl DelegatedHuman for Reads {
         user_id: &str,
         requires_fresh_policy: bool,
     ) -> impl Future<Output = Result<UserAPIKeyAuth, AdmittedUserError>> + Send {
-        ready({
-            let state = self.record(format!("human:{user_id}:{requires_fresh_policy}"));
+        let state = self.record(format!("human:{user_id}:{requires_fresh_policy}"));
+        ready(
             state
                 .human
                 .clone()
-                .ok_or(AdmittedUserError::InvalidCredential)
-        })
+                .ok_or(AdmittedUserError::InvalidCredential),
+        )
     }
 }
 impl UserReads for Reads {

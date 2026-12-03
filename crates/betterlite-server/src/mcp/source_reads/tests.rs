@@ -82,10 +82,10 @@ async fn live_ports_read_teams_budgets_permissions_and_managed_groups() {
             reads: permissions::Reads::default(),
         },
     };
-    live::team_reads(&reads, &store, &budgets).await;
-    live::permission_reads(&reads).await;
-    live::managed_reads(&reads).await;
-    live::disconnected(&mut teams, &team_budget, &org_budget).await;
+    Box::pin(live::team_reads(&reads, &store, &budgets)).await;
+    Box::pin(live::permission_reads(&reads)).await;
+    Box::pin(live::managed_reads(&reads)).await;
+    Box::pin(live::disconnected(&mut teams, &team_budget, &org_budget)).await;
 }
 
 #[test]

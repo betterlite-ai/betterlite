@@ -156,8 +156,8 @@ async fn every_fault_becomes_policy_unavailable(#[case] fault: &str) {
     {
         let mut state = resolver.reads.0.lock().unwrap();
         state.fault = Some(fault.to_owned());
-        state.managed_ceilings = vec![strings(&["a"])]
-    };
+        state.managed_ceilings = vec![strings(&["a"])];
+    }
     let key = managed(
         r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#,
         None,

@@ -10,18 +10,16 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::ready;
 
-fn team_grant(state: &State, id: &str) -> TeamRecord {
-    let object_permission = match state.fault.as_deref() {
+type PermissionAnswer = Result<Option<ObjectPermission>, Infallible>;
+type GrantAnswer<T> = Result<T, GrantReadError>;
+
+fn team_permission(state: &State, id: &str) -> Option<ObjectPermission> {
+    match state.fault.as_deref() {
         Some("unloadable") => Some(
             serde_json::from_str(r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#)
                 .unwrap(),
         ),
         Some(_) | None => state.grants.get(id).map(|ids| permission(ids)),
-    };
-    TeamRecord {
-        blocked: false,
-        access_group_ids: Vec::new(),
-        object_permission,
     }
 }
 
@@ -47,21 +45,15 @@ impl ObjectPermissionReads for Reads {
     ) -> impl Future<Output = Result<(), Infallible>> + Send {
         ready(Ok(()))
     }
-    fn permission(
-        &self,
-        _id: &str,
-        _fresh: bool,
-    ) -> impl Future<Output = Result<Option<ObjectPermission>, Infallible>> + Send {
+    fn permission(&self, _id: &str, _fresh: bool) -> impl Future<Output = PermissionAnswer> + Send {
         ready(Ok(None))
     }
     fn team_permission(
         &self,
         team_id: &str,
         _fresh: bool,
-    ) -> impl Future<Output = Result<Option<ObjectPermission>, Infallible>> + Send {
-        ready(Ok(
-            team_grant(&self.0.lock().unwrap(), team_id).object_permission
-        ))
+    ) -> impl Future<Output = PermissionAnswer> + Send {
+        ready(Ok(team_permission(&self.0.lock().unwrap(), team_id)))
     }
     fn org_object_permission_link(
         &self,
@@ -126,22 +118,23 @@ impl GrantReads for Reads {
         &self,
         team_id: &str,
         requires_fresh_policy: bool,
-    ) -> impl Future<Output = Result<Option<TeamRecord>, GrantReadError>> + Send {
-        ready(Ok(Some(team_grant(
-            &self.record(format!("grant:{team_id}:{requires_fresh_policy}")),
-            team_id,
-        ))))
+    ) -> impl Future<Output = GrantAnswer<Option<TeamRecord>>> + Send {
+        let state = self.record(format!("grant:{team_id}:{requires_fresh_policy}"));
+        ready(Ok(Some(TeamRecord {
+            blocked: false,
+            access_group_ids: Vec::new(),
+            object_permission: team_permission(&state, team_id),
+        })))
     }
     fn user_team_ids(
         &self,
         user_id: &str,
         requires_fresh_policy: bool,
-    ) -> impl Future<Output = Result<Option<Vec<String>>, GrantReadError>> + Send {
-        ready({
-            let state = self.record(format!("roster:{user_id}:{requires_fresh_policy}"));
-            if state.fault.as_deref() == Some("roster") {
-                return ready(Err(GrantReadError::User(UserLookupError::NoDatabase)));
-            }
+    ) -> impl Future<Output = GrantAnswer<Option<Vec<String>>>> + Send {
+        let state = self.record(format!("roster:{user_id}:{requires_fresh_policy}"));
+        ready(if state.fault.as_deref() == Some("roster") {
+            Err(GrantReadError::User(UserLookupError::NoDatabase))
+        } else {
             Ok(Some(state.roster.clone()))
         })
     }
@@ -149,19 +142,17 @@ impl GrantReads for Reads {
         &self,
         access_group_ids: &[String],
         _fresh: bool,
-    ) -> impl Future<Output = Result<Vec<String>, GrantReadError>> + Send {
-        ready({
-            if access_group_ids.is_empty() {
-                return ready(Ok(Vec::new()));
-            }
-            Ok(self.0.lock().unwrap().extras.clone())
-        })
+    ) -> impl Future<Output = GrantAnswer<Vec<String>>> + Send {
+        if access_group_ids.is_empty() {
+            return ready(Ok(Vec::new()));
+        }
+        ready(Ok(self.0.lock().unwrap().extras.clone()))
     }
     fn servers_from_access_groups(
         &self,
         _ids: &[String],
         _fresh: bool,
-    ) -> impl Future<Output = Result<Vec<String>, GrantReadError>> + Send {
+    ) -> impl Future<Output = GrantAnswer<Vec<String>>> + Send {
         ready(Ok(Vec::new()))
     }
 }

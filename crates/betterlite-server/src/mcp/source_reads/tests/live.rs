@@ -26,6 +26,10 @@ pub(super) async fn team_reads(reads: &Ports<'_>, store: &Store, budgets: &Budge
     );
     reads.team("team", false).await.unwrap().unwrap();
     assert!(store.calls.lock().unwrap().contains(&"cache".to_owned()));
+    Box::pin(budget_reads(reads, store, budgets)).await;
+}
+
+async fn budget_reads(reads: &Ports<'_>, store: &Store, budgets: &Budgets) {
     let plain = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     assert_eq!(
         reads.team_budget_state("team", None, &plain).await.unwrap(),
