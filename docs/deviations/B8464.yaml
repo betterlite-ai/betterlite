@@ -27,4 +27,14 @@ deviations:
       LiteLLM seeds the logger object itself into the synthetic request; betterlite's request
       logger is B3664's typed log target, whose record copy runs through sync_log_target.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5891
+  - what: >-
+      The pre-call hook kwargs carry the virtual key's safe hash in user_api_key_hash. LiteLLM
+      reads getattr(user_api_key_auth, "api_key_hash", None), and UserAPIKeyAuth has no
+      api_key_hash attribute, so the pinned Python always sends null.
+    why: >-
+      The task asks for the api_key_hash of the auth record, and UserAPIKeyAuth's api_key field
+      holds that hash: its validator hashes the key on construction, as betterlite's auth does.
+      LiteLLM's own MCP tool catalog guard reads auth.api_key for this same value, so a guardrail
+      gets the hash a working setup expects rather than a field that never exists.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5877
 kept_bugs: []
