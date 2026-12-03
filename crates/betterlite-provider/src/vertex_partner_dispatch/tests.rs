@@ -443,7 +443,11 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
                 .to_ascii_lowercase()
                 .contains("authorization: bearer partner-token")
         );
-        assert!(request.contains(&format!(r#""model":"{model}""#)));
+        if model.starts_with("gemma/") {
+            assert!(request.contains(r#""@requestFormat":"chatCompletions""#));
+        } else {
+            assert!(request.contains(&format!(r#""model":"{model}""#)));
+        }
         if model.starts_with("claude-") {
             assert!(request.contains(":streamRawPredict?alt=sse"));
         }
@@ -489,6 +493,15 @@ async fn openai_like_partner_reaches_the_captured_upstream() {
     .await;
 }
 
+#[rstest]
+#[case::mistral("mistral-large")]
+#[case::jamba("jamba-1.5-large")]
+#[case::claude("claude-sonnet-4-6")]
+#[tokio::test]
+async fn partner_handlers_reach_the_captured_upstream(#[case] model: &str) {
+    capture_endpoint(VertexPartnerRoute::Partner, model, "{}").await;
+}
+
 #[tokio::test]
 async fn claude_stream_reaches_the_captured_upstream() {
     capture_endpoint(
@@ -497,6 +510,11 @@ async fn claude_stream_reaches_the_captured_upstream() {
         r#"{"stream":true}"#,
     )
     .await;
+}
+
+#[tokio::test]
+async fn count_tokens_reaches_the_captured_upstream() {
+    capture_endpoint(VertexPartnerRoute::CountTokens, "mistral-large", "{}").await;
 }
 
 #[test]
