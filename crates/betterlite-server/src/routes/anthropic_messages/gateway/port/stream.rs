@@ -34,12 +34,15 @@ impl MessagesExecuteStream for HostSseStream {
     }
 }
 
-pub(super) async fn answer(
+pub(super) async fn answer<F>(
     response: StreamResponse,
     limits: &TransportLimits,
     context: &FailureContext<'_>,
-    classify: impl FnOnce(u16, &str) -> NativeMessagesFailure + Send,
-) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+    classify: F,
+) -> Result<MessagesEntryResult, NativeMessagesFailure>
+where
+    F: FnOnce(u16, &str) -> NativeMessagesFailure + Send,
+{
     let status = response.response.status().as_u16();
     if status >= 400_u16 {
         let upstream = response
