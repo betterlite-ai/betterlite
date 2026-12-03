@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::mem;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 
 use betterlite_config::sections::mcp_bearer_credentials::Settings as SigningConfig;
 use betterlite_mcp::bridge_credentials::{BridgeKeyError, envelope_keys_from_master_key};
@@ -9,7 +12,7 @@ use betterlite_mcp::session_credentials::{
 use betterlite_mcp::types::SessionSigningKeys;
 use secrecy::{ExposeSecret as _, SecretString};
 use subtle::ConstantTimeEq as _;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinSet;
 
 // As in LiteLLM's lru_cache(maxsize=8), each master-key KDF runs once per settings generation
@@ -27,9 +30,11 @@ impl DerivedKeys {
         master_key: &SecretString,
     ) -> Result<Arc<EnvelopeKeys>, DerivedKeyError> {
         self.envelope
-            .derived(master_key, |key| {
-                envelope_keys_from_master_key(key).map_err(DerivedKeyError::from)
-            })
+            .derived(
+                master_key,
+                |key| envelope_keys_from_master_key(key).map_err(DerivedKeyError::from),
+                true,
+            )
             .await
     }
 
@@ -42,31 +47,49 @@ impl DerivedKeys {
         if matches!(signing, SigningConfig::Absent) {
             return self
                 .session
-                .derived(master_key, |key| {
-                    resolve_session_signing_keys(key, &SigningConfig::Absent)
-                        .map_err(DerivedKeyError::from)
-                })
+                .derived(
+                    master_key,
+                    |key| {
+                        resolve_session_signing_keys(key, &SigningConfig::Absent)
+                            .map_err(DerivedKeyError::from)
+                    },
+                    true,
+                )
                 .await;
         }
         let configured = signing.clone();
-        derive_once(&self.configured_session, master_key, move |key| {
-            resolve_session_signing_keys(key, &configured).map_err(DerivedKeyError::from)
-        })
-        .await
+        self.configured_session
+            .derived(
+                master_key,
+                move |key| {
+                    resolve_session_signing_keys(key, &configured).map_err(DerivedKeyError::from)
+                },
+                false,
+            )
+            .await
+    }
+
+    // Close every slot and await the KDFs still running, including one a cancelled request left
+    pub async fn shutdown(&self) {
+        self.envelope.shutdown().await;
+        self.session.shutdown().await;
+        self.configured_session.shutdown().await;
     }
 }
 
-// A derivation failure, including the blocking task that carried it
+// A derivation failure, or a slot that has closed and refuses new work
 #[derive(Debug, thiserror::Error)]
 pub enum DerivedKeyError {
     #[error("{0}")]
     Envelope(#[from] BridgeKeyError),
     #[error("{0}")]
     Session(#[from] SessionSigningConfigError),
-    #[error("the key derivation task failed: {0}")]
-    Task(#[source] tokio::task::JoinError),
+    #[error("the key derivation task panicked")]
+    Panicked,
     #[error("the key derivation task was lost")]
     Lost,
+    #[error("the key derivation cache is shut down")]
+    Shutdown,
 }
 
 struct Cached<K> {
@@ -80,139 +103,177 @@ type Derived<K> = (SecretString, Result<K, DerivedKeyError>);
 // The KDFs one key kind owns, so a cancelled request leaves its work and its result behind
 pub(crate) struct Slot<K> {
     state: Mutex<SlotState<K>>,
+    // the job publishes here before it signals, so a waiter that subscribed late still finds it
+    outcomes: Arc<StdMutex<Vec<Derived<K>>>>,
+    in_flight: Arc<AtomicBool>,
+    completed: watch::Sender<u64>,
 }
 
 struct SlotState<K> {
     ready: Option<Cached<K>>,
-    tasks: JoinSet<Derived<K>>,
-}
-
-impl<K> Default for SlotState<K> {
-    fn default() -> Self {
-        Self {
-            ready: None,
-            tasks: JoinSet::new(),
-        }
-    }
+    tasks: JoinSet<()>,
+    closed: bool,
 }
 
 impl<K> Default for Slot<K> {
     fn default() -> Self {
         Self {
-            state: Mutex::new(SlotState::default()),
+            state: Mutex::new(SlotState {
+                ready: None,
+                tasks: JoinSet::new(),
+                closed: false,
+            }),
+            outcomes: Arc::default(),
+            in_flight: Arc::default(),
+            completed: watch::Sender::new(0),
         }
     }
 }
 
-impl<K: Send + 'static> Slot<K> {
-    // A second caller, cancelled or not, joins the first: at most one KDF per slot at a time
+impl<K: Send + Sync + 'static> Slot<K> {
+    // A second caller, cancelled or not, joins the first: at most one KDF per slot at a time, and
+    // `cache` keeps the collected outcome for the next caller
     pub(crate) async fn derived<D>(
         &self,
         master_key: &SecretString,
         derive: D,
+        cache: bool,
     ) -> Result<Arc<K>, DerivedKeyError>
     where
-        D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
+        D: Fn(&SecretString) -> Result<K, DerivedKeyError> + Send + Sync + 'static,
     {
+        let shared_derive = Arc::new(derive);
         let mut state = self.state.lock().await;
-        if let Some(keys) = Self::drain(&mut state, master_key).await? {
-            return Ok(keys);
+        let mut completed = self.completed.subscribe();
+        loop {
+            while state.tasks.try_join_next().is_some() {}
+            if cache && let Some(keys) = cached_for(&state, master_key) {
+                return Ok(keys);
+            }
+            if let Some(outcome) = take_matching(&self.outcomes, master_key) {
+                return finish_outcome(&mut state, master_key, outcome, cache);
+            }
+            if state.closed {
+                return Err(DerivedKeyError::Shutdown);
+            }
+            if let Some(outcome) = self.begin_job(&mut state, master_key, &shared_derive) {
+                return finish_outcome(&mut state, master_key, outcome, cache);
+            }
+            drop(state);
+            completed
+                .changed()
+                .await
+                .map_err(|_dropped| DerivedKeyError::Lost)?;
+            state = self.state.lock().await;
         }
-        let (key, outcome) = collect_job(&mut state, master_key, derive).await?;
-        let keys = Arc::new(outcome?);
-        state.ready = Some(Cached {
-            master_key: key,
-            keys: Arc::clone(&keys),
-        });
-        Ok(keys)
     }
 
-    // Collect jobs an earlier caller left in the slot until the cache answers or no work remains
-    async fn drain(
+    // Start the slot's KDF unless one runs, and hand back an outcome that raced the check
+    fn begin_job<D>(
+        &self,
         state: &mut SlotState<K>,
         master_key: &SecretString,
-    ) -> Result<Option<Arc<K>>, DerivedKeyError> {
-        loop {
-            if let Some(cached) = state.ready.as_ref()
-                && master_keys_match(&cached.master_key, master_key)
-            {
-                return Ok(Some(Arc::clone(&cached.keys)));
-            }
-            if state.tasks.is_empty() {
-                return Ok(None);
-            }
-            match state.tasks.join_next().await {
-                Some(Ok((key, Ok(keys)))) => {
-                    state.ready = Some(Cached {
-                        master_key: key,
-                        keys: Arc::new(keys),
-                    });
-                }
-                Some(Ok((job_key, Err(error)))) => {
-                    if master_keys_match(&job_key, master_key) {
-                        return Err(error);
-                    }
-                }
-                Some(Err(error)) => return Err(DerivedKeyError::Task(error)),
-                None => return Ok(None),
-            }
+        shared_derive: &Arc<D>,
+    ) -> Option<Result<K, DerivedKeyError>>
+    where
+        D: Fn(&SecretString) -> Result<K, DerivedKeyError> + Send + Sync + 'static,
+    {
+        if self.in_flight.load(Ordering::SeqCst) {
+            return None;
         }
+        // a job that cleared the flag had already published, so this look sees its outcome
+        if let Some(outcome) = take_matching(&self.outcomes, master_key) {
+            return Some(outcome);
+        }
+        self.in_flight.store(true, Ordering::SeqCst);
+        let key = master_key.clone();
+        let outcomes = Arc::clone(&self.outcomes);
+        let in_flight = Arc::clone(&self.in_flight);
+        let signal = self.completed.clone();
+        let job_derive = Arc::clone(shared_derive);
+        state.tasks.spawn_blocking(move || {
+            run_job(job_derive, key, &outcomes, &in_flight, &signal);
+        });
+        None
+    }
+
+    // Take the running jobs out and await them, so no KDF outlives the admission that started it
+    pub(crate) async fn shutdown(&self) {
+        let mut tasks = {
+            let mut state = self.state.lock().await;
+            state.closed = true;
+            mem::take(&mut state.tasks)
+        };
+        self.completed
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+        while tasks.join_next().await.is_some() {}
     }
 }
 
-// A configured signing key is not cached, as in LiteLLM, but its job outlives its request
-async fn derive_once<K, D>(
-    slot: &Slot<K>,
-    master_key: &SecretString,
-    derive: D,
-) -> Result<Arc<K>, DerivedKeyError>
-where
-    K: Send + 'static,
-    D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
+// The KDF job; it publishes its outcome before it signals, so a late waiter still finds it
+fn run_job<K, D>(
+    derive: Arc<D>,
+    key: SecretString,
+    outcomes: &StdMutex<Vec<Derived<K>>>,
+    in_flight: &AtomicBool,
+    signal: &watch::Sender<u64>,
+) where
+    D: Fn(&SecretString) -> Result<K, DerivedKeyError>,
 {
-    let mut state = slot.state.lock().await;
-    let (_key, outcome) = collect_job(&mut state, master_key, derive).await?;
-    outcome.map(Arc::new)
+    let outcome = catch_unwind(AssertUnwindSafe(|| (*derive)(&key)))
+        .unwrap_or_else(|_panic| Err(DerivedKeyError::Panicked));
+    outcomes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((key, outcome));
+    in_flight.store(false, Ordering::SeqCst);
+    signal.send_modify(|generation| *generation = generation.wrapping_add(1));
 }
 
-// The next settled job, spawning the caller's when the slot has none in flight
-async fn collect_job<K, D>(
+// Keep the derivation when the slot caches, then hand it to the caller that collected it
+fn finish_outcome<K>(
     state: &mut SlotState<K>,
     master_key: &SecretString,
-    derive: D,
-) -> Result<Derived<K>, DerivedKeyError>
+    outcome: Result<K, DerivedKeyError>,
+    cache: bool,
+) -> Result<Arc<K>, DerivedKeyError>
 where
-    K: Send + 'static,
-    D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
+    K: Send + Sync + 'static,
 {
-    if state.tasks.is_empty() {
-        spawn_derivation(state, master_key, derive);
+    let keys = Arc::new(outcome?);
+    if cache {
+        state.ready = Some(Cached {
+            master_key: master_key.clone(),
+            keys: Arc::clone(&keys),
+        });
     }
-    match state.tasks.join_next().await {
-        Some(Ok(job)) => Ok(job),
-        Some(Err(error)) => Err(DerivedKeyError::Task(error)),
-        None => Err(DerivedKeyError::Lost),
-    }
+    Ok(keys)
 }
 
-fn spawn_derivation<K, D>(state: &mut SlotState<K>, master_key: &SecretString, derive: D)
-where
-    K: Send + 'static,
-    D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
-{
-    let key = master_key.clone();
-    state.tasks.spawn_blocking(move || {
-        let outcome = derive(&key);
-        (key, outcome)
-    });
+// Take the derivation this master key is waiting for and leave the other keys' outcomes be
+fn take_matching<K>(
+    outcomes: &StdMutex<Vec<Derived<K>>>,
+    master_key: &SecretString,
+) -> Option<Result<K, DerivedKeyError>> {
+    let mut buffer = outcomes.lock().unwrap_or_else(PoisonError::into_inner);
+    let position = buffer
+        .iter()
+        .position(|(key, _outcome)| master_keys_match(key, master_key))?;
+    let found = buffer.remove(position);
+    Some(found.1)
+}
+
+fn cached_for<K>(state: &SlotState<K>, master_key: &SecretString) -> Option<Arc<K>> {
+    state
+        .ready
+        .as_ref()
+        .filter(|cached| master_keys_match(&cached.master_key, master_key))
+        .map(|cached| Arc::clone(&cached.keys))
 }
 
 // A constant-time compare, so a shared prefix never shows through a longer compare time
 fn master_keys_match(stored: &SecretString, presented: &SecretString) -> bool {
-    bool::from(
-        stored
-            .expose_secret()
-            .as_bytes()
-            .ct_eq(presented.expose_secret().as_bytes()),
-    )
+    let stored_bytes = stored.expose_secret().as_bytes();
+    let presented_bytes = presented.expose_secret().as_bytes();
+    bool::from(stored_bytes.ct_eq(presented_bytes))
 }
