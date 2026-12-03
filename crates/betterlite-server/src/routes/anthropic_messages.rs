@@ -259,3 +259,31 @@ fn pre_call_step(config: &Config) -> Arc<dyn PreCall<MessagesKey>> {
         model_defaults: ModelDefaults::default(),
     }))
 }
+
+#[cfg(test)]
+mod advisor_gateway_tests {
+    use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
+
+    use super::{status_class, sub_call_failure};
+    use crate::messages_call::MessagesCallError;
+
+    #[test]
+    fn status_class_maps_http_status_families() {
+        assert_eq!(status_class(Some(401_u16)), "authentication_error");
+        assert_eq!(status_class(Some(403_u16)), "permission_error");
+        assert_eq!(status_class(Some(429_u16)), "rate_limit_error");
+        assert_eq!(status_class(Some(400_u16)), "invalid_request_error");
+        assert_eq!(status_class(Some(500_u16)), "internal_server_error");
+        assert_eq!(status_class(None), "internal_server_error");
+    }
+
+    #[test]
+    fn sub_call_failure_uses_the_status_class_without_an_error_type() {
+        let MessagesExecuteError::Raised(exception) = sub_call_failure(MessagesCallError::Blocked)
+        else {
+            panic!("a blocked model crosses the seam as a raised exception")
+        };
+        assert_eq!(exception.class, "permission_error");
+        assert_eq!(exception.status, Some(403_u16));
+    }
+}
