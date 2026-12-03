@@ -17,8 +17,7 @@ upstream:
   - status: 200
     headers: {content-type: text/event-stream}
     events:
-      - '{"id":"g-1","object":"chat.completion.chunk","created":1700000000,"model":"llama-3.1-8b-instant","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
-      - '{"id":"g-1","object":"chat.completion.chunk","created":1700000000,"model":"llama-3.1-8b-instant","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}'
+      - '{"id":"g-1","object":"chat.completion.chunk","created":1700000000,"model":"llama-3.1-8b-instant","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}'
       - '{"id":"g-1","object":"chat.completion.chunk","created":1700000000,"model":"llama-3.1-8b-instant","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2},"x_groq":{"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}}'
       - '[DONE]'
 compare:
@@ -32,5 +31,3 @@ compare:
     - {pointer: /1/created, why: Stream timestamps are generated independently.}
     - {pointer: /2/id, why: Stream ids are generated independently.}
     - {pointer: /2/created, why: Stream timestamps are generated independently.}
-    - {pointer: /3/id, why: Stream ids are generated independently.}
-    - {pointer: /3/created, why: Stream timestamps are generated independently.}
