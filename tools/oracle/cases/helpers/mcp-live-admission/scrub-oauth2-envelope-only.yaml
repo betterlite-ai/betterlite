@@ -1,0 +1,23 @@
+{
+  "kind": "helper",
+  "name": "scrub-oauth2-envelope-only",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "scrub",
+      "admitted": false,
+      "headers": {
+        "oauth2_headers": {
+          "Authorization": "Bearer llm_env_x",
+          "extra": "plain"
+        },
+        "raw_headers": [],
+        "mcp_auth_header": null,
+        "mcp_server_auth_headers": {}
+      }
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}
