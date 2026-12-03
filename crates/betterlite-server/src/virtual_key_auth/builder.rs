@@ -3,10 +3,13 @@ use super::ports::CustomRequest;
 use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::master_database_auth;
-use crate::auth::{auth_backend_dispatch, auth_cached_sessions};
+use crate::auth::{
+    auth_backend_dispatch, auth_cached_sessions, auth_key_lookup, jwt_keys, jwt_verification,
+    prefetch_stage,
+};
 use crate::state::ServerState;
 use axum::http::request::Parts;
-use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
 use betterlite_auth::auth_headers::credential::{
     CheckedCredential, CredentialInput, HeaderContainer, check_pass_through, custom_key_header,
     get_api_key,
@@ -22,6 +25,8 @@ use betterlite_auth::auxiliary_routes::public_routes;
 use betterlite_auth::master_database_auth::MasterDatabaseRequest;
 use betterlite_auth::master_database_auth::ports::PresentedCredential;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::route_match::classifier::is_llm_api_route;
+use betterlite_auth::route_match::templates::RouteValue;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
@@ -92,10 +97,29 @@ impl Builder<'_> {
         if let Some(context) = dispatched {
             return self.dispatched(context);
         }
+        self.early_jwt().await?;
         if let Some(resolved) = self.pass_through(&values, query.as_deref(), &mut selected)? {
             return Ok(resolved);
         }
         self.credential_gate(selected).await
+    }
+
+    // get_public_key and auth_jwt run before the master key comparison, as they do in prepare, so an unavailable IdP answers first
+    async fn early_jwt(&self) -> Result<(), StageFailure> {
+        if self.master.is_none() || !is_llm_api_route(&RouteValue::Text(self.parts.uri.path())) {
+            return Ok(());
+        }
+        prefetch_stage(jwt_keys::stage_input_for(
+            &self.parts.headers,
+            &self.parts.extensions,
+        ))
+        .await?;
+        prefetch_stage(jwt_verification::stage_input_for(
+            &self.parts.headers,
+            &self.parts.extensions,
+        ))
+        .await?;
+        Ok(())
     }
     async fn custom(
         &self,
@@ -220,9 +244,13 @@ impl Builder<'_> {
         if self.route == "/user/auth" {
             return self.user_auth();
         }
+        let is_master = auth_cached_sessions::session(Some(&presented), Some(master));
+        if !is_master && let Some(resolved) = self.authenticator_credential(&presented).await? {
+            return Ok(resolved);
+        }
         let request = MasterDatabaseRequest {
             presented: PresentedCredential::Text(presented.clone()),
-            is_master_key_valid: auth_cached_sessions::session(Some(&presented), Some(master)),
+            is_master_key_valid: is_master,
             resolved_token: None,
             request_data: self.body.clone(),
             route: self.route.to_owned(),
@@ -243,6 +271,32 @@ impl Builder<'_> {
             context: None,
         })
     }
+
+    // The older key lookup answers when no master_and_database resolver is installed.
+    async fn authenticator_credential(
+        &self,
+        presented: &SecretString,
+    ) -> Result<Option<Resolved>, StageFailure> {
+        if master_database_auth::resolver_for(self.state).is_some() {
+            return Ok(None);
+        }
+        let Some(authenticator) = auth_key_lookup::authenticator_for(&self.parts.extensions) else {
+            return Ok(None);
+        };
+        let outcome = authenticator
+            .authenticate(presented.expose_secret())
+            .await
+            .map_err(|error| {
+                StageFailure::KeyLookup(Box::new(
+                    as_proxy_exception(&error.failure()).exception().clone(),
+                ))
+            })?;
+        Ok(Some(Resolved {
+            token: outcome.auth,
+            context: None,
+        }))
+    }
+
     fn user_auth(&self) -> Result<Resolved, StageFailure> {
         if self.state.config.sections.virtual_key_auth.allow_user_auth {
             let token =

@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Extensions, HeaderMap, Request};
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey,
 };
@@ -37,19 +37,21 @@ impl fmt::Debug for JwtKeyStageInput {
 }
 
 pub(crate) fn stage_input(request: &Request<Body>) -> StageInput {
-    let resolver = request
-        .extensions()
+    stage_input_for(request.headers(), request.extensions())
+}
+
+pub(crate) fn stage_input_for(headers: &HeaderMap, extensions: &Extensions) -> StageInput {
+    let resolver = extensions
         .get::<Arc<JwksResolver>>()
         .map(Arc::clone)
         .or_else(|| {
-            request
-                .extensions()
+            extensions
                 .get::<Arc<ServerState>>()
                 .and_then(|state| state.jwt_keys.resolver.clone())
         });
     StageInput::JwtKeys(Box::new(JwtKeyStageInput {
         resolver,
-        token: extract_key(request.headers()),
+        token: extract_key(headers),
     }))
 }
 

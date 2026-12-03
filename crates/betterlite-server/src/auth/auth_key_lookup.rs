@@ -2,7 +2,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Extensions, Request};
 use betterlite_auth::auth_errors::conversion::{as_proxy_exception, other_message_exception};
 use betterlite_auth::auth_identity::records::CredentialRef;
 use betterlite_auth::auth_identity::roles::AuthMethod;
@@ -49,7 +49,7 @@ impl fmt::Debug for KeyLookupStageInput {
 pub(crate) fn lookup_stage_input(request: &Request<Body>) -> StageInput {
     StageInput::AuthKeyLookup(Box::new(KeyLookupStageInput {
         presented: super::extract_key(request.headers()),
-        authenticator: authenticator_for(request),
+        authenticator: authenticator_for(request.extensions()),
         master_key: master_key_for(request),
         state: state_for(request),
         route: request.uri().path().to_owned(),
@@ -65,14 +65,12 @@ fn state_for(request: &Request<Body>) -> Option<Arc<ServerState>> {
 }
 
 // A test or a later composition installs the authenticator as an extension or in the state slot.
-fn authenticator_for(request: &Request<Body>) -> Option<Arc<dyn KeyAuthenticator>> {
-    request
-        .extensions()
+pub(crate) fn authenticator_for(extensions: &Extensions) -> Option<Arc<dyn KeyAuthenticator>> {
+    extensions
         .get::<Arc<dyn KeyAuthenticator>>()
         .map(Arc::clone)
         .or_else(|| {
-            request
-                .extensions()
+            extensions
                 .get::<Arc<ServerState>>()
                 .and_then(|state| state.auth_key_lookup.authenticator.clone())
         })
