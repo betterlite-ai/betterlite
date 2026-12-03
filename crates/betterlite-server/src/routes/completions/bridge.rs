@@ -96,27 +96,17 @@ pub(super) async fn chat_bridge(
 ) -> Result<ChatCallAnswer, TextCompletionFailure> {
     let runtime = calls.anthropic()?;
     // startup already refused a configuration whose regional runtime could not load
-    let regional = calls
-        .state
-        .regional_runtime
-        .runtime
-        .as_ref()
-        .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
+    let loaded = calls.state.regional_runtime.runtime.as_ref();
+    let regional = loaded.map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
     // a self-hosted runtime the server could not build leaves the adapter unavailable, never the route broken
     let self_hosted = calls.state.self_hosted_runtime.runtime.as_ref().ok();
     if let Ok(Provider::HostedPlatform(HostedPlatform::FireworksAi | HostedPlatform::TogetherAi)) =
         Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition)
     {
-        return Err(TextCompletionFailure::new(
-            501,
-            Some("UnavailableAdapter"),
-            call.deployment
-                .litellm_model
-                .split('/')
-                .next()
-                .unwrap_or("hosted_platform")
-                .to_owned(),
-        ));
+        let model = &call.deployment.litellm_model;
+        let slug = model.split('/').next().unwrap_or("hosted_platform");
+        let failure = TextCompletionFailure::new(501, Some("UnavailableAdapter"), slug.to_owned());
+        return Err(failure);
     }
     let mut chat = chat_request(call.request).map_err(bridge_failure)?;
     let control = ControlOptions::default();
@@ -170,16 +160,12 @@ async fn streamed_answer(
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
     let (result, headers) = answered.map_err(|error| chat_call_failure(error, calls))?;
+    let model = call.request.model.as_deref();
     // a MiniMax or compatible arm answers the provider's own OpenAI stream, read by the route's shared path
     if let OperationResult::Stream(stream) = result {
         let options = call.request.stream_options.as_ref();
         let usage = options.is_some_and(|flag| flag.include_usage == Some(true));
-        return Ok(chat_stream_answer(
-            *stream,
-            call.request.model.as_deref(),
-            usage,
-            started.elapsed(),
-        ));
+        return Ok(chat_stream_answer(*stream, model, usage, started.elapsed()));
     }
     let (OperationResult::Anthropic(AnthropicResult::Stream(frames))
     | OperationResult::Regional(RegionalResult::Stream(frames))) = result
@@ -189,7 +175,7 @@ async fn streamed_answer(
     let chunks = ChatChunks {
         bytes: frames,
         parser: SseParser::default(),
-        model: call.request.model.as_deref().unwrap_or_default().to_owned(),
+        model: model.unwrap_or_default().to_owned(),
         usage: ChunkUsage::Anthropic,
     };
     Ok(frames_answer(chunks, headers, started.elapsed()))
