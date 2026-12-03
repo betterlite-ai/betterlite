@@ -119,10 +119,11 @@ impl TokenFields {
 
     // enforce_oauth_identity_binding reads the same keys off a plain map.
     pub(crate) fn json_fields(&self) -> JsonFields {
-        self.wire_fields()
-            .iter()
-            .map(|(key, value)| (key.clone(), stored_value(value)))
-            .collect()
+        let mut fields = JsonFields::new();
+        for (key, value) in self.wire_fields() {
+            fields.insert(key, stored_value(&value));
+        }
+        fields
     }
 }
 
