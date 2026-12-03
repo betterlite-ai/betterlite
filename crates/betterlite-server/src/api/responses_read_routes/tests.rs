@@ -17,6 +17,11 @@ async fn provider_body_precedence() {
 }
 
 #[tokio::test]
+async fn pre_call_model_alias_preserves_client_model() {
+    provider_cases::pre_call_model_alias_preserves_client_model().await;
+}
+
+#[tokio::test]
 async fn input_items_query_and_body() {
     provider_cases::input_items_query_and_body().await;
 }

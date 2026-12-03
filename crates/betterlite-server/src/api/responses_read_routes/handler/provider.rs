@@ -21,6 +21,7 @@ use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome, ProviderRequest,
 };
 use crate::api::responses_read_routes::state::ResponsesReadState;
+use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -36,10 +37,11 @@ pub(super) async fn provider_flow(
     request: Request,
     operation: ProviderOperation,
 ) -> Response {
-    let (data, parts, key) = match prepare_request(state, &context, response_id, request).await {
-        Ok(prepared) => prepared,
-        Err(response) => return *response,
-    };
+    let (data, parts, key, client_model) =
+        match prepare_request(state, &context, response_id, request).await {
+            Ok(prepared) => prepared,
+            Err(response) => return *response,
+        };
     let input = PreCallInput {
         data,
         request: &parts,
@@ -53,7 +55,7 @@ pub(super) async fn provider_flow(
         Ok(output) => output,
         Err(error) => return pre_call_failure(error),
     };
-    finish_provider(state, &context, &key, operation, output).await
+    finish_provider(state, &context, &key, operation, client_model, output).await
 }
 
 async fn prepare_request(
@@ -61,7 +63,7 @@ async fn prepare_request(
     context: &AuthContext,
     response_id: String,
     request: Request,
-) -> Result<(JsonMap, Parts, MessagesKey), Box<Response>> {
+) -> Result<(JsonMap, Parts, MessagesKey, Option<String>), Box<Response>> {
     let source_key = context.principal.source_key.0.as_ref();
     let Ok(auth) = default_management_auth(source_key) else {
         return Err(Box::new(internal("the caller's key cannot be rebuilt")));
@@ -89,8 +91,18 @@ async fn prepare_request(
         }
         Err(response) => return Err(Box::new(*response)),
     };
+    let client_model = parts
+        .extensions
+        .get::<Markers>()
+        .and_then(|markers| markers.client_model.clone())
+        .or_else(|| {
+            parsed
+                .get("model")
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+        });
     let data = request_data(parsed, &response_id, &parts);
-    Ok((data, parts, key))
+    Ok((data, parts, key, client_model))
 }
 
 async fn finish_provider(
@@ -98,6 +110,7 @@ async fn finish_provider(
     context: &AuthContext,
     key: &MessagesKey,
     operation: ProviderOperation,
+    client_model: Option<String>,
     output: PreCallOutput,
 ) -> Response {
     let call_id = output.logging.litellm_call_id.clone();
@@ -125,6 +138,7 @@ async fn finish_provider(
         operation,
         outcome: &outcome,
         request_data: header_data,
+        client_model,
     })
 }
 
@@ -178,6 +192,7 @@ struct BodyResponse<'response> {
     operation: ProviderOperation,
     outcome: &'response ProviderOutcome,
     request_data: JsonMap,
+    client_model: Option<String>,
 }
 
 fn body_response(input: BodyResponse<'_>) -> Response {
@@ -189,6 +204,7 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         operation,
         outcome,
         request_data,
+        client_model,
     } = input;
     let body = response_body(
         state,
@@ -197,6 +213,7 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         call_id,
         &outcome.body,
         &request_data,
+        client_model.as_deref(),
     );
     let headers_input = CustomHeadersInput {
         key: key.headers.clone(),
@@ -228,12 +245,13 @@ fn response_body(
     call_id: &str,
     body: &ProviderBody,
     request_data: &JsonMap,
+    client_model: Option<&str>,
 ) -> Response {
     match body {
         ProviderBody::Response(response) => {
             let mut answer = (**response).clone();
             if operation == ProviderOperation::Get || operation == ProviderOperation::Cancel {
-                override_response_model(&mut answer, request_data);
+                override_response_model(&mut answer, request_data, client_model);
                 if let Err(error) = state.policy.encrypt(&mut answer, &context.principal) {
                     return denial_response(error.to_string(), error.status_code(), Some(call_id));
                 }
@@ -245,17 +263,18 @@ fn response_body(
     }
 }
 
-fn override_response_model(answer: &mut ResponsesApiResponse, request_data: &JsonMap) {
-    let Some(JsonValue::String(requested_model)) = request_data.get("model") else {
-        return;
-    };
+fn override_response_model(
+    answer: &mut ResponsesApiResponse,
+    request_data: &JsonMap,
+    client_model: Option<&str>,
+) {
     let Some(provider_model) = answer.model.as_ref() else {
         return;
     };
     let model_value = JsonValue::String(provider_model.clone());
     let mut body = JsonMap::from_iter([("model".to_owned(), model_value)]);
     let hidden = JsonMap::new();
-    restamp::override_model(&mut body, &hidden, request_data, Some(requested_model));
+    restamp::override_model(&mut body, &hidden, request_data, client_model);
     if let Some(JsonValue::String(model)) = body.get("model") {
         answer.model = Some(model.clone());
     }

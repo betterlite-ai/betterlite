@@ -209,6 +209,32 @@ async fn check_override(server: &Arc<ServerState>, method: Method, path: &str, r
     assert_override(&answer, &pre_calls, &provider_calls, reply);
 }
 
+pub(super) async fn pre_call_model_alias_preserves_client_model() {
+    let server = state_for(&config(
+        "litellm_settings:\n  model_alias_map:\n    mock-model: rewritten-model\n",
+    ));
+    for (method, path, reply) in [
+        (Method::GET, "/v1/responses/resp_model", FakeReply::Get),
+        (
+            Method::POST,
+            "/v1/responses/resp_model/cancel",
+            FakeReply::Cancel,
+        ),
+    ] {
+        let request = provider_request(method, path, MODEL_BODY, &master_caller(), "alias-call");
+        let (answer, _pre_calls, provider_calls) = fake_exchange(&server, request, reply).await;
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(
+            answer.json().get("model").and_then(JsonValue::as_str),
+            Some("mock-model")
+        );
+        assert_eq!(
+            text_at(&provider_calls[0].data, "model").as_deref(),
+            Some("rewritten-model")
+        );
+    }
+}
+
 pub(super) async fn provider_body_precedence() {
     let server = state_for(&config(""));
     check_override(
