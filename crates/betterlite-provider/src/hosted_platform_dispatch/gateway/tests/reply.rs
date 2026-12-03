@@ -80,8 +80,7 @@ fn answer_extras(#[case] usage: &str, #[case] expected_details: &str) {
     );
 }
 
-// The shared message type writes the holder LiteLLM's plain-HTTP handlers leave out; docs/deviations/B10240.yaml
-// records the difference and the three oracle cases that ignore it.
+// The shared message type writes the holder LiteLLM's plain-HTTP handlers leave out; docs/deviations/B10240.yaml records it.
 #[rstest]
 #[case::cloudflare(HostedPlatform::Cloudflare, "cf")]
 #[case::together_ai(HostedPlatform::TogetherAi, "together")]
