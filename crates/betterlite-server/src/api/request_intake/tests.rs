@@ -12,7 +12,9 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 
 use extra::{assert_budget_fields, assert_provenance, budget_body};
-use harness::{Fixture, auth_for, exchange, key, listener_fixture, post, request_fixture};
+use harness::{
+    Fixture, Upstream, auth_for, exchange, key, listener_fixture, post, request_fixture,
+};
 
 mod extra;
 mod harness;

@@ -95,18 +95,7 @@ impl Helper for Op {
 
 fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
     let settings = intake_settings(call);
-    let setup: IntakeSetup = RequestSetupOptions {
-        settings: RequestSetupSettings {
-            callback_disabling: true,
-            missing_session_id: None,
-            otel_v2_enabled: false,
-            default_team_settings: Vec::new(),
-            allowed_hosts: Vec::new(),
-        },
-        session_ids: RandomSessionIds,
-        decryption: PlaintextDecryption,
-        environment: BTreeMap::new(),
-    };
+    let setup = intake_setup();
     let headers = HeadersSettings::default();
     let overrides = RequestModelOverridesService::default();
     let policies = PolicyRegistry::default();
@@ -133,7 +122,7 @@ fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
             version: call.version.clone(),
             carried_budget: call.carried_budget.clone(),
         })
-        .map_err(intake_error)?;
+        .map_err(|error| intake_error(&error))?;
     serde_json::to_value(result.data).map_err(|error| {
         Box::new(HelperError {
             class: "SerializationError".to_owned(),
@@ -144,6 +133,21 @@ fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
             message: error.to_string(),
         })
     })
+}
+
+fn intake_setup() -> IntakeSetup {
+    RequestSetupOptions {
+        settings: RequestSetupSettings {
+            callback_disabling: true,
+            missing_session_id: None,
+            otel_v2_enabled: false,
+            default_team_settings: Vec::new(),
+            allowed_hosts: Vec::new(),
+        },
+        session_ids: RandomSessionIds,
+        decryption: PlaintextDecryption,
+        environment: BTreeMap::new(),
+    }
 }
 
 fn facts(spec: &RequestSpec) -> RequestFacts {
@@ -225,7 +229,7 @@ fn integer(value: &Json) -> Option<i64> {
     }
 }
 
-fn intake_error(error: RequestIntakeError) -> Box<HelperError> {
+fn intake_error(error: &RequestIntakeError) -> Box<HelperError> {
     let facts = error.facts();
     Box::new(HelperError {
         class: "RequestIntakeError".to_owned(),
