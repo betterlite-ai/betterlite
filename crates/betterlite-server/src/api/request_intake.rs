@@ -192,7 +192,8 @@ fn intake_principal(key_record: Option<&UserAPIKeyAuth>) -> Result<IntakePrincip
     let Some(auth_key) = key_record else {
         return Ok(IntakePrincipal::default());
     };
-    let encoded = serde_json::to_vec(auth_key).map_err(|error| {
+    let auth_data = auth_data(auth_key)?;
+    let encoded = serde_json::to_vec(&auth_data).map_err(|error| {
         IntakeFailure::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal_server_error",
@@ -209,6 +210,39 @@ fn intake_principal(key_record: Option<&UserAPIKeyAuth>) -> Result<IntakePrincip
     // the authentication path already proved this key through the virtual-key record
     principal.via_virtual_key = true;
     Ok(principal)
+}
+
+fn auth_data(auth_key: &UserAPIKeyAuth) -> Result<Json, IntakeFailure> {
+    let encoded = serde_json::to_vec(auth_key).map_err(|error| {
+        IntakeFailure::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            &error,
+        )
+    })?;
+    let mut auth_fields = match serde_json::from_slice::<Json>(&encoded).map_err(|error| {
+        IntakeFailure::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            &error,
+        )
+    })? {
+        Json::Object(fields) => fields,
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+            return Err(IntakeFailure::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_server_error",
+                "the authenticated key fields are not an object",
+            ));
+        }
+    };
+    if matches!(auth_fields.get("spend"), Some(Json::Null)) {
+        auth_fields.insert(
+            String::from("spend"),
+            Json::Number(serde_json::Number::from(0_u8)),
+        );
+    }
+    Ok(Json::Object(auth_fields))
 }
 
 fn carried_budget(

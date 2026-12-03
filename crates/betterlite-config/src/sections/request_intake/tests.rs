@@ -38,7 +38,10 @@ mod loads_settings {
     }
 
     fn assert_yaml_error(yaml: &str) {
-        assert!(matches!(load(yaml), Err(ConfigError::Yaml { .. })));
+        assert!(
+            matches!(load(yaml), Err(ConfigError::Yaml { .. })),
+            "{yaml}"
+        );
     }
 
     #[test]
@@ -130,7 +133,7 @@ litellm_settings: {forward_llm_provider_auth_headers: false, overwrite_user_with
             "litellm_settings: {overwrite_user_with_key_hash: []}",
             "litellm_settings.overwrite_user_with_key_hash",
         );
-        assert_yaml_error("general_settings: {litellm_key_header_name: 7}");
+        assert_yaml_error("general_settings: {litellm_key_header_name: {nested: value}}");
         assert_yaml_error("general_settings: {use_x_forwarded_for: \"true\"}");
         assert_yaml_error("litellm_settings: {turn_off_message_logging: {nested: value}}");
         assert_invalid_integer(

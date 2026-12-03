@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use axum::body::Bytes;
 use axum::http::StatusCode;
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_models::decisions::Json;
@@ -12,38 +11,22 @@ use super::IntakeFailure;
 
 const CLIENT_MOCK_KEYS: [&str; 2] = ["mock_response", "mock_tool_calls"];
 const PROVIDER_FACING_KEYS: [&str; 4] = ["api_version", "ttl", "drop_params", "extra_headers"];
-const INTAKE_UNSUPPORTED_CHAT_KEYS: [&str; 6] = [
-    "api_version",
-    "api_key",
-    "extra_headers",
-    "timeout",
-    "stream_timeout",
-    "num_retries",
-];
-
 pub(crate) fn replay(
     result: &RequestIntakeResult,
     original: &ChatRequest,
 ) -> Result<ChatRequest, IntakeFailure> {
-    let mut body = result.data.clone();
-    for key in INTAKE_UNSUPPORTED_CHAT_KEYS {
-        body.shift_remove(key);
-    }
-    let encoded = Bytes::from(serde_json::to_vec(&body).map_err(|error| {
-        IntakeFailure::error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_server_error",
-            &error,
-        )
-    })?);
-    let mut request = ChatRequest::parse(&encoded).map_err(|error| {
-        IntakeFailure::error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_server_error",
-            &error,
-        )
-    })?;
-    for key in ["api_version", "extra_headers"] {
+    let mut request = original.clone();
+    request.model = match result.data.get("model") {
+        Some(Json::Text(model)) => Some(model.clone()),
+        Some(Json::Null) | None => None,
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            original.model.clone()
+        }
+    };
+    request
+        .passthrough
+        .retain(|name, _| result.data.contains_key(name));
+    for key in PROVIDER_FACING_KEYS {
         if let Some(value) = result.data.get(key) {
             let provider_value = serde_json::to_value(value).map_err(|error| {
                 IntakeFailure::error(
@@ -55,10 +38,6 @@ pub(crate) fn replay(
             request.passthrough.insert(key.to_owned(), provider_value);
         }
     }
-    // the client's own unmodelled parameters stay; intake-added call controls do not become body fields
-    request.passthrough.retain(|name, _| {
-        original.passthrough.contains_key(name) || PROVIDER_FACING_KEYS.contains(&name.as_str())
-    });
     // a body-level mock control only survives when the authenticated key allows client mocks
     if !result.data.contains_key(CLIENT_MOCK_KEYS[0]) {
         request.passthrough.shift_remove(CLIENT_MOCK_KEYS[0]);
