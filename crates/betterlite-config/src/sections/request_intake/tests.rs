@@ -44,9 +44,14 @@ mod loads_settings {
         );
     }
 
-    fn assert_environment_error(yaml: &str) {
+    fn assert_environment_error(yaml: &str, expected_path: &str) {
         assert!(
-            matches!(load(yaml), Err(ConfigError::Environment { .. })),
+            matches!(
+                load(yaml),
+                Err(ConfigError::Environment {
+                    source: betterlite_env::EnvError::Bool { name }
+                }) if name == expected_path
+            ),
             "{yaml}"
         );
     }
@@ -141,7 +146,10 @@ litellm_settings: {forward_llm_provider_auth_headers: false, overwrite_user_with
             "litellm_settings.overwrite_user_with_key_hash",
         );
         assert_yaml_error("general_settings: {litellm_key_header_name: {nested: value}}");
-        assert_environment_error("general_settings: {use_x_forwarded_for: \"true\"}");
+        assert_environment_error(
+            "general_settings: {use_x_forwarded_for: \"true\"}",
+            "general_settings.use_x_forwarded_for",
+        );
         assert_yaml_error("litellm_settings: {turn_off_message_logging: {nested: value}}");
         assert_invalid_integer(
             "general_settings: {global_max_parallel_requests: many}",
