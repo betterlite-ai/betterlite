@@ -41,12 +41,11 @@ impl SpanTransport {
         hook: Hook,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
+    ) {
         match hook {
             Hook::Success => self.0.emit_success(payload, parent_otel_span).await,
             Hook::Failure => self.0.emit_failure(payload, parent_otel_span).await,
         }
-        Ok(())
     }
 }
 
@@ -59,7 +58,8 @@ impl ManagementSpanTransport for SpanTransport {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        self.emit(Hook::Success, payload, parent_otel_span).await
+        self.emit(Hook::Success, payload, parent_otel_span).await;
+        Ok(())
     }
 
     async fn failure_hook(
@@ -67,7 +67,8 @@ impl ManagementSpanTransport for SpanTransport {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        self.emit(Hook::Failure, payload, parent_otel_span).await
+        self.emit(Hook::Failure, payload, parent_otel_span).await;
+        Ok(())
     }
 }
 
