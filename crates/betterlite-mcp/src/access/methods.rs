@@ -95,11 +95,8 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         let Some(user_id) = identity.user_id.filter(|_| self.reads.has_database()) else {
             return sources;
         };
-        for team_id in self
-            .grants
-            .user_team_ids(user_id, identity.requires_fresh_policy)
-            .await
-        {
+        let fresh = identity.requires_fresh_policy;
+        for team_id in self.grants.user_team_ids(user_id, fresh).await {
             if allowed_team_ids.is_some_and(|allowed| !allowed.contains(&team_id)) {
                 continue;
             }
@@ -168,9 +165,13 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         auth: &UserAPIKeyAuth,
         allowed_team_ids: Option<&BTreeSet<String>>,
     ) -> Result<Vec<String>, AccessError> {
-        let grants = self.admitted_source_grants(auth, allowed_team_ids).await?;
-        let union: IndexSet<String> = grants.into_iter().flat_map(|grant| grant.servers).collect();
-        Ok(union.into_iter().collect())
+        self.admitted_source_grants(auth, allowed_team_ids)
+            .await
+            .map(|grants| {
+                let union: IndexSet<_> =
+                    grants.into_iter().flat_map(|grant| grant.servers).collect();
+                union.into_iter().collect()
+            })
     }
     pub async fn billing_auth_for_tool_call(
         &self,

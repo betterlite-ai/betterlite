@@ -15,7 +15,7 @@ use betterlite_auth::source_auth::source_identity;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -37,6 +37,13 @@ pub(crate) struct State {
 }
 #[derive(Clone, Default)]
 pub(crate) struct Reads(pub Arc<Mutex<State>>);
+impl Reads {
+    pub(crate) fn record(&self, event: String) -> MutexGuard<'_, State> {
+        let mut state = self.0.lock().unwrap();
+        state.calls.push(event);
+        state
+    }
+}
 pub(crate) type Access = McpAccess<Reads, Reads, Reads, Reads, Reads>;
 
 pub(crate) fn access() -> Access {
@@ -89,8 +96,7 @@ impl AccessReads for Reads {
         self.0.lock().unwrap().database
     }
     async fn team(&self, id: &str, fresh: bool) -> Result<Option<SourceTeam>, AccessReadError> {
-        let mut state = self.0.lock().unwrap();
-        state.calls.push(format!("team:{id}:{fresh}"));
+        let state = self.record(format!("team:{id}:{fresh}"));
         if state.fault.as_deref() == Some(id) {
             return Err(AccessReadError::Failed(id.to_owned()));
         }
@@ -102,8 +108,7 @@ impl AccessReads for Reads {
         org: Option<&str>,
         _auth: &UserAPIKeyAuth,
     ) -> Result<BudgetState, AccessReadError> {
-        let mut state = self.0.lock().unwrap();
-        state.calls.push(format!("budget:{id}:{org:?}"));
+        let state = self.record(format!("budget:{id}:{org:?}"));
         if state.fault.as_deref() == Some("budget") {
             return Err(AccessReadError::Failed("budget".to_owned()));
         }
@@ -150,8 +155,7 @@ impl RegistryReads for Reads {
         ids: &[String],
         fresh: bool,
     ) -> Result<ToolsetScope, AccessReadError> {
-        let mut state = self.0.lock().unwrap();
-        state.calls.push(format!("scope:{ids:?}:{fresh}"));
+        let state = self.record(format!("scope:{ids:?}:{fresh}"));
         if state.fault.as_deref() == Some("scope") {
             return Err(AccessReadError::Failed("scope".to_owned()));
         }
@@ -170,8 +174,7 @@ impl DelegatedHuman for Reads {
         id: &str,
         fresh: bool,
     ) -> Result<UserAPIKeyAuth, AdmittedUserError> {
-        let mut state = self.0.lock().unwrap();
-        state.calls.push(format!("human:{id}:{fresh}"));
+        let state = self.record(format!("human:{id}:{fresh}"));
         state
             .human
             .clone()

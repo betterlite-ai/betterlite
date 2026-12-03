@@ -11,8 +11,7 @@ use std::convert::Infallible;
 
 type Answer = Result<Option<ObjectPermission>, CeilingReadError<Infallible>>;
 fn loaded(reads: &Reads, level: &str) -> Answer {
-    let mut state = reads.0.lock().unwrap();
-    state.calls.push(level.to_owned());
+    let state = reads.record(level.to_owned());
     if state.fault.as_deref() == Some(level) {
         return Err(CeilingReadError::Failed(level.to_owned()));
     }
@@ -98,8 +97,7 @@ impl CeilingReads for Reads {
         &self,
         _auth: &UserAPIKeyAuth,
     ) -> Result<Option<UserAPIKeyAuth>, CeilingReadError<Infallible>> {
-        let mut state = self.0.lock().unwrap();
-        state.calls.push("caller".to_owned());
+        let state = self.record("caller".to_owned());
         if state.fault.as_deref() == Some("caller") {
             return Err(CeilingReadError::Failed("caller".to_owned()));
         }

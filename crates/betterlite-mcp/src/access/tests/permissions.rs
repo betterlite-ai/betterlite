@@ -91,9 +91,9 @@ impl GrantReads for Reads {
         self
     }
     async fn team(&self, id: &str, fresh: bool) -> Result<Option<TeamRecord>, GrantReadError> {
-        let mut state = self.0.lock().unwrap();
-        state.calls.push(format!("grant:{id}:{fresh}"));
-        let object_permission = if state.fault.as_deref() == Some("unloadable") {
+        let unreadable =
+            self.record(format!("grant:{id}:{fresh}")).fault.as_deref() == Some("unloadable");
+        let object_permission = if unreadable {
             Some(
                 serde_json::from_str(
                     r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#,
@@ -101,7 +101,7 @@ impl GrantReads for Reads {
                 .unwrap(),
             )
         } else {
-            state.grants.get(id).map(|ids| permission(ids))
+            self.team_permission(id, fresh).await.unwrap()
         };
         Ok(Some(TeamRecord {
             blocked: false,
@@ -114,8 +114,7 @@ impl GrantReads for Reads {
         id: &str,
         fresh: bool,
     ) -> Result<Option<Vec<String>>, GrantReadError> {
-        let mut state = self.0.lock().unwrap();
-        state.calls.push(format!("roster:{id}:{fresh}"));
+        let state = self.record(format!("roster:{id}:{fresh}"));
         if state.fault.as_deref() == Some("roster") {
             return Err(GrantReadError::User(UserLookupError::NoDatabase));
         }

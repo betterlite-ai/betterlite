@@ -35,10 +35,7 @@ async fn sources_follow_roster_order_filter_and_organization() {
     );
     let result = resolver.server_access(Some(&key), false).await.unwrap();
     assert_eq!(result.scope, AccessScope::Unscoped);
-    assert_eq!(
-        result.server_ids.into_iter().collect::<BTreeSet<_>>(),
-        strings(&["a", "z", "shared"]).into_iter().collect()
-    );
+    assert_eq!(result.server_ids, strings(&["shared", "z", "a"]));
     let filter = BTreeSet::from(["a".to_owned()]);
     let filtered = resolver.admitted_subject_sources(&key, Some(&filter)).await;
     assert_eq!(filtered.len(), 2);
