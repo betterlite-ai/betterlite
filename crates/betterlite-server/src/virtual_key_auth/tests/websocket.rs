@@ -287,6 +287,46 @@ async fn websocket_query_reaches_the_synthetic_uri() {
     }
 }
 
+// an empty header value is absent, so the next credential source answers, as `if not authorization` and `if not api_key` do
+#[tokio::test]
+async fn websocket_empty_header_values_fall_through() {
+    let first_state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let empty_authorization = header_map(&[("authorization", ""), ("api-key", "sk-master")]);
+    let from_api_key = authenticated(
+        websocket::authenticate(
+            first_state,
+            Some(SecretString::from("sk-master")),
+            socket(&empty_authorization),
+        )
+        .await,
+    );
+    assert_eq!(
+        token_view(&from_api_key).api_key.as_deref(),
+        Some("litellm_proxy_master_key")
+    );
+
+    let second_state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let empty_api_key = header_map(&[
+        ("api-key", ""),
+        (
+            "sec-websocket-protocol",
+            "openai-insecure-api-key.sk-master",
+        ),
+    ]);
+    let from_protocol = authenticated(
+        websocket::authenticate(
+            second_state,
+            Some(SecretString::from("sk-master")),
+            socket(&empty_api_key),
+        )
+        .await,
+    );
+    assert_eq!(
+        token_view(&from_protocol).api_key.as_deref(),
+        Some("litellm_proxy_master_key")
+    );
+}
+
 #[tokio::test]
 async fn websocket_other_failure_logs_close403() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
