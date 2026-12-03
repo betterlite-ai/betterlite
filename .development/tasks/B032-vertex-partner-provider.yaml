@@ -42,6 +42,7 @@ description: >-
   Gemma and Model Garden have no oracle case. The reference venv installs litellm without its google extra, so LiteLLM answers both with VertexAIError 400 "vertexai import failed" (vertex_gemma_models/main.py L63-L72, vertex_model_garden/main.py L80-L86) before any call, while LiteLLM's proxy images, which bundle google-cloud-aiplatform, make the call; betterlite needs no SDK and makes it too. Adding the extra to the venv would change the oracle answer cache key for every helper case and the helpers' static types, so it stays out. Delete tools/oracle/cases/chat/vertex-partner/gemma.yaml and model-garden.yaml, test both arms in vertex_partner_dispatch::tests against a captured local upstream (URL, body, auth, and a failed call), which the partner-dispatch check runs, and add a docs/deviations/B032.yaml row: betterlite serves vertex_ai/gemma and Model Garden models without the vertexai SDK where a LiteLLM install without google-cloud-aiplatform answers 400, with the two LiteLLM links above pinned at d665dc1a.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/anthropic_messages/gateway.rs"
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/selector.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/port.rs
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/port/**
