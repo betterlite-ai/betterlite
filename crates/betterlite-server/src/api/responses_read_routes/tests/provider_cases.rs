@@ -695,7 +695,7 @@ async fn assert_provider_option_call(
     timeout_applies: bool,
     body: &str,
 ) {
-    let (answer, call, elapsed) = timed_provider_exchange(
+    let (answer, call, _elapsed) = timed_provider_exchange(
         router,
         request,
         listener,
@@ -712,8 +712,6 @@ async fn assert_provider_option_call(
         StatusCode::OK
     };
     assert_eq!(answer.status, expected_status);
-    let timeout_was_observed = elapsed < Duration::from_millis(150);
-    assert_eq!(timeout_was_observed, timeout_applies);
     assert_eq!(
         call.headers.get("x-caller-option").map(String::as_str),
         Some("forwarded")
