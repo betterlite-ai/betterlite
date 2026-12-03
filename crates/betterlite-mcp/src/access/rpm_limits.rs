@@ -1,4 +1,3 @@
-use super::attribution::attributing_source;
 use super::{AccessError, AccessReads, McpAccess, RegistryReads, TeamRpmLimits};
 use crate::ceilings::reads::CeilingReads;
 use crate::server_grants::GrantReads;
@@ -33,10 +32,15 @@ pub(super) async fn resolve<
                 .registry
                 .expand_permission_list(std::slice::from_ref(&name))?
             {
-                if grant.servers.contains(&server_id)
-                    && attributing_source(&grants, &server_id).is_some_and(|attributed| {
-                        source_identity(&attributed.source).team_id == Some(team_id)
-                    })
+                if !grant.servers.contains(&server_id) {
+                    continue;
+                }
+                let attributed = access
+                    .attributing_source_for_server(auth, &server_id, Some(&grants))
+                    .await?;
+                if attributed
+                    .as_ref()
+                    .is_some_and(|source| source_identity(source).team_id == Some(team_id))
                 {
                     applicable.insert(name, rpm);
                     break;

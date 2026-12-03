@@ -24,8 +24,9 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         auth: Option<&UserAPIKeyAuth>,
         keyless_source: bool,
     ) -> Result<Vec<String>, AccessError> {
-        let access = self.server_access(auth, keyless_source).await?;
-        Ok(access.server_ids)
+        self.server_access(auth, keyless_source)
+            .await
+            .map(|access| access.server_ids)
     }
     pub async fn server_access(
         &self,

@@ -3,6 +3,7 @@ use crate::access::{
     AccessReadError, AccessReads, AccessSettings, BudgetState, McpAccess, RegistryReads,
     SourceTeam, TeamRpmLimits, ToolsetScope,
 };
+use crate::auth::object_permission_hydration::record::McpAuth;
 use crate::ceilings::Ceilings;
 use crate::server_grants::ServerGrants;
 use betterlite_auth::admitted_key::key_identity;
@@ -17,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
-pub(super) struct State {
+pub(crate) struct State {
     pub database: bool,
     pub teams: BTreeMap<String, SourceTeam>,
     pub roster: Vec<String>,
@@ -35,10 +36,10 @@ pub(super) struct State {
     pub caller: Option<UserAPIKeyAuth>,
 }
 #[derive(Clone, Default)]
-pub(super) struct Reads(pub Arc<Mutex<State>>);
-pub(super) type Access = McpAccess<Reads, Reads, Reads, Reads, Reads>;
+pub(crate) struct Reads(pub Arc<Mutex<State>>);
+pub(crate) type Access = McpAccess<Reads, Reads, Reads, Reads, Reads>;
 
-pub(super) fn access() -> Access {
+pub(crate) fn access() -> Access {
     let reads = Reads::default();
     reads.0.lock().unwrap().database = true;
     McpAccess {
@@ -54,20 +55,20 @@ pub(super) fn access() -> Access {
         human: reads,
     }
 }
-pub(super) fn auth(text: &str) -> UserAPIKeyAuth {
+pub(crate) fn auth(text: &str) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(text).unwrap())).unwrap()
 }
-pub(super) fn permission(servers: &[String]) -> LiteLLMObjectPermissionTable {
+pub(crate) fn permission(servers: &[String]) -> LiteLLMObjectPermissionTable {
     serde_json::from_str(&format!(
         r#"{{"object_permission_id":"permission","mcp_servers":{}}}"#,
         serde_json::to_string(servers).unwrap()
     ))
     .unwrap()
 }
-pub(super) fn strings(values: &[&str]) -> Vec<String> {
+pub(crate) fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
-pub(super) fn team(id: &str) -> SourceTeam {
+pub(crate) fn team(id: &str) -> SourceTeam {
     SourceTeam {
         team_id: id.to_owned(),
         organization_id: Some(format!("org-{id}")),
@@ -75,7 +76,7 @@ pub(super) fn team(id: &str) -> SourceTeam {
         metadata_mcp_rpm_limit: None,
     }
 }
-pub(super) async fn admitted(fresh: bool) -> UserAPIKeyAuth {
+pub(crate) async fn admitted(fresh: bool) -> UserAPIKeyAuth {
     let reads = Reads::default();
     let reload = AdmittedUserReload {
         users: reads.clone(),
@@ -112,10 +113,7 @@ impl AccessReads for Reads {
         &self,
         given: Option<&UserAPIKeyAuth>,
     ) -> Result<bool, AccessReadError> {
-        let record = given
-            .map(crate::auth::object_permission_hydration::record::McpAuth::from_auth)
-            .transpose()
-            .unwrap();
+        let record = given.map(McpAuth::from_auth).transpose().unwrap();
         Ok(record
             .and_then(|key| key.object_permission)
             .is_some_and(|row| row.mcp_servers.0.is_some()))

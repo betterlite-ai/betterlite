@@ -99,15 +99,38 @@ async fn resolve<
     auth: Option<&UserAPIKeyAuth>,
     keyless: bool,
 ) -> StepResult<ServerAccess, G, C> {
+    let Some(base) = key_and_team(access, auth, keyless).await? else {
+        return Ok(ServerAccess {
+            server_ids: Vec::new(),
+            scope: AccessScope::Scoped,
+        });
+    };
+    let Some(lower) = end_and_agent(access, auth, base).await? else {
+        return Ok(ServerAccess {
+            server_ids: Vec::new(),
+            scope: AccessScope::Scoped,
+        });
+    };
+    finish(access, auth, lower, keyless).await
+}
+
+async fn key_and_team<
+    R: AccessReads,
+    V: RegistryReads,
+    G: GrantReads,
+    C: CeilingReads,
+    H: DelegatedHuman,
+>(
+    access: &McpAccess<R, V, G, C, H>,
+    auth: Option<&UserAPIKeyAuth>,
+    keyless: bool,
+) -> StepResult<Option<Capped>, G, C> {
     let grant_auth = auth
         .map(|caller| GrantAuth::from_auth(&copy_for_cache(caller)))
         .transpose()?;
     let key = access.grants.key_servers(grant_auth.as_ref()).await;
     if key.iter().any(|server| server == NO_MCP_SERVERS) {
-        return Ok(ServerAccess {
-            server_ids: Vec::new(),
-            scope: AccessScope::Scoped,
-        });
+        return Ok(None);
     }
     let team = access.grants.team_servers(grant_auth.as_ref()).await?;
     let extras = access
@@ -124,21 +147,24 @@ async fn resolve<
         access.settings.require_key_mcp_access_defined && !keyless,
     );
     servers.extend(extras);
-    let Some(lower) = end_and_agent(
-        access,
-        auth,
-        Capped {
-            servers,
-            restricts: has_lower,
-        },
-    )
-    .await?
-    else {
-        return Ok(ServerAccess {
-            server_ids: Vec::new(),
-            scope: AccessScope::Scoped,
-        });
-    };
+    Ok(Some(Capped {
+        servers,
+        restricts: has_lower,
+    }))
+}
+
+async fn finish<
+    R: AccessReads,
+    V: RegistryReads,
+    G: GrantReads,
+    C: CeilingReads,
+    H: DelegatedHuman,
+>(
+    access: &McpAccess<R, V, G, C, H>,
+    auth: Option<&UserAPIKeyAuth>,
+    lower: Capped,
+    keyless: bool,
+) -> StepResult<ServerAccess, G, C> {
     let caller = access
         .ceilings
         .apply_agent_caller_ceiling(lower.servers, auth)

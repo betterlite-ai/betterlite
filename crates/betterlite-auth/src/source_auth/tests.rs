@@ -10,7 +10,7 @@ use crate::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
 #[case::team(false)]
 fn source_carries_only_source_fields(#[case] carry: bool) {
     let mut auth = UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(
-        r#"{"user_id":"human","team_id":"old","org_id":"home","api_key":"secret","user_role":"proxy_admin","spend":12,"rpm_limit":10,"object_permission_id":"own","access_group_ids":["group"]}"#,
+        r#"{"user_id":"human","team_id":"old","org_id":"home","api_key":"secret","user_role":"proxy_admin","spend":12,"team_spend":7,"team_blocked":true,"team_models":["model"],"end_user_id":"end","rpm_limit":10,"object_permission_id":"own","object_permission":{"object_permission_id":"own","mcp_servers":["server"]},"access_group_ids":["group"]}"#,
     ).unwrap())).unwrap();
     auth.extra.requires_fresh_policy = true;
     auth.extra.mcp_access.mcp_admitted_user_subject = true;
@@ -23,6 +23,7 @@ fn source_carries_only_source_fields(#[case] carry: bool) {
     .unwrap();
     if carry {
         expected.view.token.object_permission_id = Some("own".to_owned());
+        expected.view.token.object_permission = auth.view.token.object_permission.clone();
         expected.view.token.access_group_ids = Some(vec!["group".to_owned()]);
     }
     let mut serializable = scoped.clone();
@@ -74,4 +75,40 @@ fn toolset_pin_is_trusted_only_and_preserved_for_billing() {
         source_identity(&scoped_source_auth(&auth, None, None, true)).mcp_toolset_id,
         None
     );
+}
+
+#[rstest]
+#[case::absent("null", None)]
+#[case::autonomous(r#"{"agent_id":"agent","mode":"autonomous","user_id":"human"}"#, Some((true, Some("human"))))]
+#[case::delegated(r#"{"agent_id":"agent","mode":"delegated"}"#, Some((false, None)))]
+fn context_and_identity_views(
+    #[case] context: &str,
+    #[case] expected: Option<(bool, Option<&str>)>,
+) {
+    use super::managed_context;
+    use crate::managed_admission::managed_token;
+    let fields = serde_json::from_str(r#"{"agent_id":"agent","user_id":"human","team_id":"team","org_id":"org","end_user_id":"end"}"#).unwrap();
+    let auth = managed_token(fields, serde_json::from_str(context).unwrap()).unwrap();
+    let identity = source_identity(&auth);
+    assert_eq!(identity.user_id, Some("human"));
+    assert_eq!(identity.agent_id, Some("agent"));
+    assert_eq!(identity.end_user_id, Some("end"));
+    assert_eq!(identity.team_id, Some("team"));
+    assert_eq!(identity.org_id, Some("org"));
+    assert!(!identity.has_managed_agent_policy);
+    assert!(!identity.requires_fresh_policy);
+    assert_eq!(
+        managed_context(&auth).map(|view| (view.autonomous, view.user_id)),
+        expected
+    );
+}
+
+#[test]
+fn fixture_constructs_a_trusted_subject_without_a_setter() {
+    use super::fixtures::admitted_subject;
+    use crate::admitted_key::key_identity;
+    let source = admitted_subject(Default::default(), Some("tools".to_owned()), true).unwrap();
+    assert!(key_identity(&source).mcp_admitted_user_subject);
+    assert!(source_identity(&source).requires_fresh_policy);
+    assert_eq!(source_identity(&source).mcp_toolset_id, Some("tools"));
 }

@@ -10,9 +10,9 @@ pub struct Raw {
 }
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
-    require_key_mcp_access_defined: Option<bool>,
+    require_key_mcp_access_defined: Option<Flag>,
     // ast-grep-ignore: no-long-names - the general_settings wire key
-    require_end_user_mcp_access_defined: Option<bool>,
+    require_end_user_mcp_access_defined: Option<Flag>,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Settings {
@@ -22,16 +22,45 @@ pub struct Settings {
 }
 impl Section for Raw {
     type Settings = Settings;
-    fn convert<L: EnvironmentLookup>(self, _lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
         Ok(Settings {
-            require_key_mcp_access_defined: self
-                .general_settings
-                .require_key_mcp_access_defined
-                .unwrap_or_default(),
-            require_end_user_mcp_access_defined: self
-                .general_settings
-                .require_end_user_mcp_access_defined
-                .unwrap_or_default(),
+            require_key_mcp_access_defined: flag(
+                self.general_settings.require_key_mcp_access_defined,
+                "general_settings.require_key_mcp_access_defined",
+                lookup,
+            )?,
+            require_end_user_mcp_access_defined: flag(
+                self.general_settings.require_end_user_mcp_access_defined,
+                "general_settings.require_end_user_mcp_access_defined",
+                lookup,
+            )?,
         })
+    }
+}
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Flag {
+    Literal(bool),
+    Reference(String),
+}
+fn flag<L: EnvironmentLookup>(
+    value: Option<Flag>,
+    path: &str,
+    lookup: &L,
+) -> Result<bool, ConfigError> {
+    match value {
+        None => Ok(false),
+        Some(Flag::Literal(enabled)) => Ok(enabled),
+        Some(Flag::Reference(reference)) => {
+            let invalid = || ConfigError::InvalidScalar {
+                path: path.to_owned(),
+                value: false,
+            };
+            let variable = reference.strip_prefix("os.environ/").ok_or_else(invalid)?;
+            let Some(text) = lookup.lookup(variable).filter(|text| !text.is_empty()) else {
+                return Ok(false);
+            };
+            text.parse().map_err(|_| invalid())
+        }
     }
 }

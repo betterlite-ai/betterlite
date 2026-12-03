@@ -1,6 +1,8 @@
 use crate::agent_policy::ManagedAgentMode;
 use crate::resolved_key::auth::{AuthExtra, UserAPIKeyAuth};
 
+#[cfg(any(test, feature = "mcp-test-fixtures"))]
+pub mod fixtures;
 mod reset;
 mod tests;
 
@@ -34,36 +36,27 @@ pub fn scoped_source_auth(
     reset::clear_view(&mut scoped.view);
     scoped.extra = AuthExtra::default();
     scoped.managed_delegation_verified = false;
-    scoped
-        .view
-        .token
-        .user_id
-        .clone_from(&auth.view.token.user_id);
-    scoped.view.token.team_id = team_id.map(str::to_owned);
-    scoped.view.token.org_id = org_id.map(str::to_owned);
-    scoped
-        .extra
+    let original = &auth.view.token;
+    let target = &mut scoped.view.token;
+    target.user_id.clone_from(&original.user_id);
+    target.team_id = team_id.map(str::to_owned);
+    target.org_id = org_id.map(str::to_owned);
+    let extra = &mut scoped.extra;
+    extra
         .parent_otel_span
         .clone_from(&auth.extra.parent_otel_span);
-    scoped.extra.requires_fresh_policy = auth.extra.requires_fresh_policy;
-    scoped.extra.mcp_access.mcp_explicit_grants_only =
-        auth.extra.mcp_access.mcp_explicit_grants_only;
+    extra.requires_fresh_policy = auth.extra.requires_fresh_policy;
+    extra.mcp_access.mcp_explicit_grants_only = auth.extra.mcp_access.mcp_explicit_grants_only;
     if carry_user_grants {
-        scoped
-            .view
-            .token
+        target
             .object_permission
-            .clone_from(&auth.view.token.object_permission);
-        scoped
-            .view
-            .token
+            .clone_from(&original.object_permission);
+        target
             .object_permission_id
-            .clone_from(&auth.view.token.object_permission_id);
-        scoped
-            .view
-            .token
+            .clone_from(&original.object_permission_id);
+        target
             .access_group_ids
-            .clone_from(&auth.view.token.access_group_ids);
+            .clone_from(&original.access_group_ids);
     }
     scoped
 }

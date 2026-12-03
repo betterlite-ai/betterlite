@@ -92,10 +92,20 @@ impl GrantReads for Reads {
     async fn team(&self, id: &str, fresh: bool) -> Result<Option<TeamRecord>, GrantReadError> {
         let mut state = self.0.lock().unwrap();
         state.calls.push(format!("grant:{id}:{fresh}"));
+        let object_permission = if state.fault.as_deref() == Some("unloadable") {
+            Some(
+                serde_json::from_str(
+                    r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#,
+                )
+                .unwrap(),
+            )
+        } else {
+            state.grants.get(id).map(|ids| permission(ids))
+        };
         Ok(Some(TeamRecord {
             blocked: false,
             access_group_ids: Vec::new(),
-            object_permission: state.grants.get(id).map(|ids| permission(ids)),
+            object_permission,
         }))
     }
     async fn user_team_ids(

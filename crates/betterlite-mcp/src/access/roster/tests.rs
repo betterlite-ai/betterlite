@@ -4,34 +4,31 @@ use crate::access::tests::support::{access, admitted, auth, team};
 use rstest::rstest;
 
 #[rstest]
-#[case::live(true, Some("human"), true, true, None, BudgetState::Ok, true)]
-#[case::no_db(false, Some("human"), true, true, None, BudgetState::Ok, false)]
-#[case::no_user(true, None, true, true, None, BudgetState::Ok, false)]
-#[case::missing(true, Some("human"), false, true, None, BudgetState::Ok, false)]
-#[case::not_member(true, Some("human"), true, false, None, BudgetState::Ok, false)]
-#[case::read_fault(true, Some("human"), true, true, Some("team"), BudgetState::Ok, false)]
-#[case::exceeded(true, Some("human"), true, true, None, BudgetState::Exceeded, false)]
-#[case::failed(true, Some("human"), true, true, None, BudgetState::Failed("failed".to_owned()), false)]
+#[case::live((true, true, true), Some("human"), None, BudgetState::Ok, true)]
+#[case::no_db((false, true, true), Some("human"), None, BudgetState::Ok, false)]
+#[case::no_user((true, true, true), None, None, BudgetState::Ok, false)]
+#[case::missing((true, false, true), Some("human"), None, BudgetState::Ok, false)]
+#[case::not_member((true, true, false), Some("human"), None, BudgetState::Ok, false)]
+#[case::read_fault((true, true, true), Some("human"), Some("team"), BudgetState::Ok, false)]
+#[case::exceeded((true, true, true), Some("human"), None, BudgetState::Exceeded, false)]
+#[case::failed((true, true, true), Some("human"), None, BudgetState::Failed("failed".to_owned()), false)]
 #[case::budget_fault(
-    true,
+    (true, true, true),
     Some("human"),
-    true,
-    true,
     Some("budget"),
     BudgetState::Ok,
     false
 )]
 #[tokio::test]
 async fn only_live_members_in_budget_count(
-    #[case] database: bool,
+    #[case] presence: (bool, bool, bool),
     #[case] user: Option<&str>,
-    #[case] exists: bool,
-    #[case] member: bool,
     #[case] fault: Option<&str>,
     #[case] budget: BudgetState,
     #[case] expected: bool,
 ) {
     let resolver = access();
+    let (database, exists, member) = presence;
     let mut row = team("team");
     if !member {
         row.member_user_ids.clear();

@@ -4,24 +4,24 @@ use crate::access::{AccessScope, ServerAccess};
 use rstest::rstest;
 
 #[rstest]
-#[case::unscoped(None, &[], false, false, &[], AccessScope::Unscoped)]
-#[case::explicit_empty(Some(&[]), &[], false, false, &[], AccessScope::Scoped)]
-#[case::key(Some(&["a"]), &[], false, false, &["a"], AccessScope::Scoped)]
-#[case::inherit(None, &["a"], false, false, &["a"], AccessScope::Scoped)]
-#[case::intersect(Some(&["a","b"]), &["b","c"], false, false, &["b"], AccessScope::Scoped)]
-#[case::require(None, &["a"], true, false, &[], AccessScope::Scoped)]
-#[case::source(None, &["a"], true, true, &["a"], AccessScope::Scoped)]
-#[case::opt_out(Some(&["no-mcp-servers","a"]), &["b"], false, false, &[], AccessScope::Scoped)]
+#[case::unscoped(None, &[], (false, false), &[], AccessScope::Unscoped)]
+#[case::explicit_empty(Some(&[]), &[], (false, false), &[], AccessScope::Scoped)]
+#[case::key(Some(&["a"]), &[], (false, false), &["a"], AccessScope::Scoped)]
+#[case::inherit(None, &["a"], (false, false), &["a"], AccessScope::Scoped)]
+#[case::intersect(Some(&["a","b"]), &["b","c"], (false, false), &["b"], AccessScope::Scoped)]
+#[case::require(None, &["a"], (true, false), &[], AccessScope::Scoped)]
+#[case::source(None, &["a"], (true, true), &["a"], AccessScope::Scoped)]
+#[case::opt_out(Some(&["no-mcp-servers","a"]), &["b"], (false, false), &[], AccessScope::Scoped)]
 #[tokio::test]
 async fn key_and_team_scope(
     #[case] key: Option<&[&str]>,
     #[case] team: &[&str],
-    #[case] require: bool,
-    #[case] keyless: bool,
+    #[case] modes: (bool, bool),
     #[case] expected: &[&str],
     #[case] scope: AccessScope,
 ) {
     let mut resolver = access();
+    let (require, keyless) = modes;
     resolver.settings.require_key_mcp_access_defined = require;
     resolver
         .reads
@@ -142,10 +142,9 @@ async fn empty_agent_allows_org_substitution(#[case] toolset: bool, #[case] expe
         state.ceilings.insert("org".to_owned(), strings(&["org"]));
     }
     let key = auth(r#"{"agent_id":"agent","org_id":"org"}"#);
-    assert_eq!(
-        resolver.allowed_servers(Some(&key), false).await.unwrap(),
-        strings(expected)
-    );
+    let result = resolver.server_access(Some(&key), false).await.unwrap();
+    assert_eq!(result.server_ids, strings(expected));
+    assert_eq!(result.scope, AccessScope::Scoped);
 }
 
 #[rstest]
@@ -176,5 +175,86 @@ async fn absent_auth_and_scope_default_are_unscoped() {
     assert_eq!(
         access().server_access(None, false).await.unwrap(),
         ServerAccess::default()
+    );
+}
+
+#[rstest]
+#[case::key("key")]
+#[case::team("team")]
+#[case::extras("extras")]
+#[case::end("end")]
+#[case::agent("agent")]
+#[case::caller("caller")]
+#[case::user("user")]
+#[tokio::test]
+async fn each_lower_restriction_prevents_org_substitution(#[case] level: &str) {
+    let resolver = access();
+    let text = match level {
+        "key" => {
+            r#"{"org_id":"org","object_permission":{"object_permission_id":"key","mcp_servers":["a"]}}"#
+        }
+        "team" => r#"{"org_id":"org","team_id":"team"}"#,
+        "extras" => r#"{"org_id":"org","access_group_ids":["g"]}"#,
+        "end" => r#"{"org_id":"org","end_user_id":"end"}"#,
+        "agent" => r#"{"org_id":"org","agent_id":"agent"}"#,
+        _ => r#"{"org_id":"org"}"#,
+    };
+    {
+        let mut state = resolver.reads.0.lock().unwrap();
+        state.ceilings.insert("org".to_owned(), strings(&["org"]));
+        match level {
+            "team" => {
+                state.grants.insert("team".to_owned(), strings(&["a"]));
+            }
+            "extras" => state.extras = strings(&["a"]),
+            "caller" => {
+                state.caller = Some(auth("{}"));
+                state.grants.insert("caller".to_owned(), strings(&["a"]));
+            }
+            "end" | "agent" | "user" => {
+                state.ceilings.insert(level.to_owned(), strings(&["a"]));
+            }
+            _ => {}
+        }
+    }
+    let result = resolver
+        .server_access(Some(&auth(text)), false)
+        .await
+        .unwrap();
+    assert_eq!(result.scope, AccessScope::Scoped);
+    assert!(result.server_ids.is_empty());
+}
+
+#[tokio::test]
+async fn required_end_user_with_grants_filters_in_order() {
+    let mut resolver = access();
+    resolver.settings.require_end_user_mcp_access_defined = true;
+    resolver
+        .reads
+        .0
+        .lock()
+        .unwrap()
+        .ceilings
+        .insert("end".to_owned(), strings(&["a", "b"]));
+    let key = auth(
+        r#"{"end_user_id":"end","object_permission":{"object_permission_id":"key","mcp_servers":["b","x","a"]}}"#,
+    );
+    assert_eq!(
+        resolver.allowed_servers(Some(&key), false).await.unwrap(),
+        strings(&["b", "a"])
+    );
+}
+
+#[tokio::test]
+async fn unloadable_team_entitlement_is_a_quiet_deny() {
+    let resolver = access();
+    resolver.reads.0.lock().unwrap().fault = Some("unloadable".to_owned());
+    let key = auth(r#"{"team_id":"team"}"#);
+    assert_eq!(
+        resolver.server_access(Some(&key), false).await.unwrap(),
+        ServerAccess {
+            server_ids: Vec::new(),
+            scope: AccessScope::Unresolved
+        }
     );
 }

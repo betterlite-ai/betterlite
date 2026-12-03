@@ -101,3 +101,84 @@ async fn own_grants_are_not_copied_to_team_sources() {
     );
     assert!(resolver.toolset_scope(&key).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn pinned_toolset_intersects_every_source_and_faults_deny() {
+    use betterlite_auth::source_auth::fixtures::admitted_subject;
+    let resolver = access();
+    let key = admitted_subject(serde_json::from_str(r#"{"user_id":"human","object_permission":{"object_permission_id":"own","mcp_servers":["own","shared"]}}"#).unwrap(), Some("tools".to_owned()), true).unwrap();
+    {
+        let mut state = resolver.reads.0.lock().unwrap();
+        state.roster = strings(&["team"]);
+        state.teams.insert("team".to_owned(), team("team"));
+        state
+            .grants
+            .insert("team".to_owned(), strings(&["team", "shared"]));
+        state.scope.insert("shared".to_owned(), strings(&["tool"]));
+    }
+    let grants = resolver.admitted_source_grants(&key, None).await.unwrap();
+    assert_eq!(grants.len(), 2);
+    assert_eq!(
+        grants.first().unwrap().servers,
+        BTreeSet::from(["shared".to_owned()])
+    );
+    assert_eq!(
+        grants.get(1).unwrap().servers,
+        BTreeSet::from(["shared".to_owned()])
+    );
+    assert!(
+        resolver
+            .reads
+            .0
+            .lock()
+            .unwrap()
+            .calls
+            .contains(&"scope:[\"tools\"]:true".to_owned())
+    );
+    resolver.reads.0.lock().unwrap().scope.clear();
+    assert!(
+        resolver
+            .resolve_admitted_subject_servers(&key, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    resolver.reads.0.lock().unwrap().fault = Some("scope".to_owned());
+    resolver
+        .admitted_source_grants(&key, None)
+        .await
+        .unwrap_err();
+    let denied = resolver.server_access(Some(&key), false).await.unwrap();
+    assert!(denied.server_ids.is_empty());
+    assert_eq!(denied.scope, AccessScope::Scoped);
+    let unscoped = admitted_subject(Default::default(), Some("tools".to_owned()), false).unwrap();
+    assert_eq!(
+        resolver
+            .server_access(Some(&unscoped), false)
+            .await
+            .unwrap()
+            .scope,
+        AccessScope::Unresolved
+    );
+}
+
+#[tokio::test]
+async fn own_opt_out_does_not_remove_team_grants() {
+    use betterlite_auth::source_auth::fixtures::admitted_subject;
+    let mut resolver = access();
+    resolver.settings.require_key_mcp_access_defined = true;
+    let key = admitted_subject(serde_json::from_str(r#"{"user_id":"human","object_permission":{"object_permission_id":"own","mcp_servers":["no-mcp-servers"]}}"#).unwrap(), None, false).unwrap();
+    {
+        let mut state = resolver.reads.0.lock().unwrap();
+        state.roster = strings(&["team"]);
+        let mut row = team("team");
+        row.organization_id = None;
+        state.teams.insert("team".to_owned(), row);
+        state
+            .grants
+            .insert("team".to_owned(), strings(&["team-server"]));
+    }
+    let result = resolver.server_access(Some(&key), false).await.unwrap();
+    assert_eq!(result.scope, AccessScope::Unscoped);
+    assert_eq!(result.server_ids, strings(&["team-server"]));
+}
