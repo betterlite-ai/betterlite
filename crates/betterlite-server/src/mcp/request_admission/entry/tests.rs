@@ -19,7 +19,10 @@ async fn well_known_route_skips_authentication() {
     let h = harness(&[]);
     let admitted = admit(
         &h,
-        &[("authorization", "Bearer sk-test")],
+        &[
+            ("authorization", "Bearer sk-test"),
+            ("x-litellm-api-key", "sk-test"),
+        ],
         "/.well-known/oauth-protected-resource/mcp",
     )
     .await
@@ -130,6 +133,26 @@ async fn passthrough_route_admits_anonymous() {
 }
 
 #[tokio::test]
+async fn plain_key_returns_the_mcp_servers_and_deprecated_header() {
+    let h = harness(&[]);
+    let admitted = admit(
+        &h,
+        &[
+            ("x-mcp-servers", "github, gitlab"),
+            ("x-mcp-auth", "custom-token"),
+        ],
+        "/mcp",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        admitted.mcp_servers,
+        Some(vec![String::from("github"), String::from("gitlab")])
+    );
+    assert_eq!(admitted.mcp_auth_header.as_deref(), Some("custom-token"));
+}
+
+#[tokio::test]
 async fn bridge_target_without_client_credentials_admits_anonymous() {
     let h = harness(&[BRIDGE]);
     let admitted = admit(&h, &[], "/mcp/github").await.unwrap();
@@ -148,6 +171,20 @@ async fn bridge_target_with_a_client_header_falls_through() {
     )
     .await
     .unwrap_err();
+    assert!(matches!(
+        error,
+        RequestAdmissionError::Auth(AuthFailure::Http { status: 401, .. })
+    ));
+    assert_eq!(recorded(&h.calls), vec!["auth:"]);
+}
+
+#[tokio::test]
+async fn bridge_target_with_the_deprecated_auth_header_falls_through() {
+    let mut h = harness(&[BRIDGE]);
+    h.auth.result = Err(http_failure(401));
+    let error = admit(&h, &[("x-mcp-auth", "Bearer upstream")], "/mcp/github")
+        .await
+        .unwrap_err();
     assert!(matches!(
         error,
         RequestAdmissionError::Auth(AuthFailure::Http { status: 401, .. })
@@ -237,6 +274,20 @@ async fn unclassified_failure_propagates() {
         error,
         RequestAdmissionError::Auth(AuthFailure::Unclassified(message)) if message == "boom"
     ));
+}
+
+#[tokio::test]
+async fn non_401_failure_is_not_caught_by_the_fallback() {
+    let mut h = harness(&[]);
+    h.auth.result = Err(http_failure(500));
+    let error = admit(&h, &[("authorization", "Bearer sk-real")], "/mcp")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        RequestAdmissionError::Auth(AuthFailure::Http { status: 500, .. })
+    ));
+    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-real"]);
 }
 
 #[tokio::test]
