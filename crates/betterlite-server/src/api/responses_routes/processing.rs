@@ -116,7 +116,7 @@ pub(super) fn headers(
     source_key: Option<&UserAPIKeyAuth>,
 ) -> Result<CustomHeadersInput, HeaderError> {
     let auth = default_management_auth(source_key)?;
-    let PreCallOutput { data, logging, .. } = prepared;
+    let PreCallOutput { data, logging } = prepared;
     let key = KeyHeaderView::from_key(&auth)?;
     let model_region = key.allowed_model_region.clone();
     Ok(CustomHeadersInput {
