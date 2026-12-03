@@ -15,7 +15,7 @@ deviations:
   - what: The separator and short-prefix mode come from injected settings, with candidate prefixes from B4731's PrefixPolicy, instead of call-time environment reads.
     why: betterlite resolves configuration once at load; the separator and short-prefix values behave the same.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L46
-  - what: Selection rejects inputs above ApiLimits max_items or max_json_bytes with a typed ApiLimitError before it clones the tools, builds the allowed-name sets or reads the registry; LiteLLM copies the lists without any cap.
+  - what: Selection rejects inputs above ApiLimits max_items or max_json_bytes with a typed ApiLimitError before it clones the tools, allowed names, permission context or parent metadata and header maps, and it measures payloads with a counting writer that stops at the cap instead of buffering them; LiteLLM copies all of these without any cap.
     why: betterlite bounds every decoded request at its API boundary; the default limits leave ordinary selections unchanged, and the limit fires before any work is done on the oversized input.
     link: ""
 kept_bugs: []

@@ -1,6 +1,6 @@
 use std::iter::once;
 
-use betterlite_logging::logging_metadata::params::LitellmParams;
+use betterlite_logging::logging_metadata::params::{LitellmParams, MetadataMap};
 use betterlite_logging::logging_metadata::tags::{
     ProxyHeaders, TagError, TagSettings, get_request_tags,
 };
@@ -9,15 +9,22 @@ use secrecy::ExposeSecret as _;
 
 use super::records::{ParentRequest, ProxyServerRequest, SelectionSettings};
 
-// LiteLLM reads litellm_params when present and the top-level kwargs otherwise
+// LiteLLM reads litellm_params.metadata when litellm_params is present and the top-level kwargs otherwise
+pub(super) fn metadata_view(
+    request: &ParentRequest,
+) -> (&Option<MetadataMap>, &Option<MetadataMap>) {
+    match &request.litellm_params {
+        Some(params) => (&params.metadata, &params.litellm_metadata),
+        None => (&request.metadata, &request.litellm_metadata),
+    }
+}
+
+// the tag helpers clone these maps, so the caller caps their encoded size before calling here
 fn params_view(request: &ParentRequest) -> LitellmParams {
-    let (metadata, litellm_metadata) = match &request.litellm_params {
-        Some(params) => (params.metadata.clone(), params.litellm_metadata.clone()),
-        None => (request.metadata.clone(), request.litellm_metadata.clone()),
-    };
+    let (metadata, litellm_metadata) = metadata_view(request);
     LitellmParams {
-        metadata,
-        litellm_metadata,
+        metadata: metadata.clone(),
+        litellm_metadata: litellm_metadata.clone(),
         litellm_session_id: None,
         litellm_trace_id: None,
         prompt_id: None,
@@ -27,7 +34,7 @@ fn params_view(request: &ParentRequest) -> LitellmParams {
 }
 
 // litellm_params.proxy_server_request wins over the top-level one, as LiteLLM's `or` chain does
-fn proxy_view(request: &ParentRequest) -> Option<&ProxyServerRequest> {
+pub(super) fn proxy_view(request: &ParentRequest) -> Option<&ProxyServerRequest> {
     request
         .litellm_params
         .as_ref()

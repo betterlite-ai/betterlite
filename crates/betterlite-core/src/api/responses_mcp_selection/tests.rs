@@ -21,7 +21,7 @@ use super::records::{
     McpPermissionContext, ParentRequest, ResponsesMcpSelectionInput, ResponsesMcpSelectionResult,
     SelectionSettings,
 };
-use super::selection::{ResponsesMcpSelection, ResponsesMcpSelectionError};
+use super::selection::ResponsesMcpSelection;
 use super::served::registry_serves as serves;
 use super::tags::parent_request_tags as compute_tags;
 use super::tools::{McpToolConfig, proxy_path_mcp_name};

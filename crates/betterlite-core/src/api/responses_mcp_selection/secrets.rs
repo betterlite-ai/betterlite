@@ -1,6 +1,7 @@
 use secrecy::zeroize::Zeroize;
-use secrecy::{CloneableSecret, ExposeSecret as _, SecretBox, SerializableSecret};
+use secrecy::{CloneableSecret, ExposeSecret, SecretBox, SerializableSecret};
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq as _;
 
 // the credential text an mcp tool or a parent request carries; SecretBox keeps it out of Debug
 #[derive(Clone, Deserialize, Serialize)]
@@ -16,7 +17,7 @@ impl Zeroize for SecretText {
 impl CloneableSecret for SecretText {}
 impl SerializableSecret for SecretText {}
 
-// a secret-bearing field value: Debug prints the redacted SecretBox, equality reads the exposed text
+// a secret-bearing field value: Debug prints the redacted SecretBox, equality compares the text in constant time
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct SecretValue(SecretBox<SecretText>);
@@ -29,7 +30,11 @@ impl ExposeSecret<str> for SecretValue {
 
 impl PartialEq for SecretValue {
     fn eq(&self, other: &Self) -> bool {
-        self.0.expose_secret().0.as_str() == other.0.expose_secret().0.as_str()
+        bool::from(
+            self.expose_secret()
+                .as_bytes()
+                .ct_eq(other.expose_secret().as_bytes()),
+        )
     }
 }
 

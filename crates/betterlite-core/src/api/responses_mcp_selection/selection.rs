@@ -1,26 +1,25 @@
 use std::collections::BTreeMap;
+use std::io;
 
 use betterlite_logging::logging_metadata::tags::TagError;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_openai::api::responses_objects::sdk::unions::McpAllowedToolsValue;
+use serde::Serialize;
 use thiserror::Error;
 
-use crate::api::api_boundaries::{
-    ApiBoundariesInput, ApiLimitError, ApiLimits, ItemsBoundary, JsonBoundary,
-};
+use crate::api::api_boundaries::{ApiBoundariesInput, ApiLimitError, ApiLimits, ItemsBoundary};
 
 use super::permissions::{ToolsetPermissionOutcome, apply_toolset_permissions};
 use super::ports::{McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource};
 use super::records::{
-    McpPermissionContext, ResponsesMcpSelectionInput, ResponsesMcpSelectionResult,
-    SelectionSettings,
+    ParentRequest, ResponsesMcpSelectionInput, ResponsesMcpSelectionResult, SelectionSettings,
 };
 use super::served::served_mcp_path_names;
-use super::tags::parent_request_tags;
+use super::tags::{metadata_view, parent_request_tags, proxy_view};
 use super::tools::{
-    SplitMcpTools, deduplicate_mcp_tools, filter_by_allowed_tools, routes_through_gateway,
-    should_use_mcp_gateway, split_mcp_tools,
+    McpToolConfig, SplitMcpTools, deduplicate_mcp_tools, filter_by_allowed_tools,
+    routes_through_gateway, should_use_mcp_gateway, split_mcp_tools,
 };
 
 #[derive(Debug, Error)]
@@ -80,7 +79,7 @@ where
         })
     }
 
-    // the tools are cloned, partitioned and indexed below, so their number and encoded size are capped first
+    // every list, map and payload below is cloned or indexed, so their counts and encoded bytes are capped first
     fn check_input(
         &self,
         input: &ResponsesMcpSelectionInput,
@@ -98,31 +97,34 @@ where
             }))?;
         }
         for tool in &input.tools {
-            match &tool.allowed_tools {
-                Some(McpAllowedToolsValue::List(names)) => {
-                    self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
-                        known_count: names.len(),
-                    }))?;
-                }
-                Some(McpAllowedToolsValue::McpToolFilter(filter)) => {
-                    if let Some(names) = &filter.tool_names {
-                        self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
-                            known_count: names.len(),
-                        }))?;
-                    }
-                }
-                None => {}
-            }
+            self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
+                known_count: allowed_name_count(tool),
+            }))?;
         }
-        let mut known_bytes = 0_usize;
+        let mut budget = JsonBudget {
+            written: 0,
+            limit: self.limits.max_json_bytes,
+        };
         for tool in &input.tools {
-            known_bytes = known_bytes.saturating_add(serde_json::to_vec(tool)?.len());
+            budget.encode(tool)?;
         }
         for tool in &input.fetched_tools {
-            known_bytes = known_bytes.saturating_add(serde_json::to_vec(tool)?.len());
+            budget.encode(tool)?;
         }
-        self.limits
-            .check(ApiBoundariesInput::Json(JsonBoundary { known_bytes }))?;
+        for name in input
+            .allowed_servers
+            .iter()
+            .chain(&input.resolved_toolset_ids)
+            .chain(&input.resolved_mcp_servers)
+        {
+            budget.encode(name)?;
+        }
+        if let Some(context) = &input.permission_context {
+            budget.encode(context)?;
+        }
+        if let Some(request) = &input.parent_request {
+            check_parent(request, &mut budget)?;
+        }
         Ok(())
     }
 
@@ -155,6 +157,32 @@ where
     }
 }
 
+// the allowed tool names one request tool may carry
+fn allowed_name_count(tool: &McpToolConfig) -> usize {
+    match &tool.allowed_tools {
+        Some(McpAllowedToolsValue::List(names)) => names.len(),
+        Some(McpAllowedToolsValue::McpToolFilter(filter)) => {
+            filter.tool_names.as_ref().map_or(0, Vec::len)
+        }
+        None => 0,
+    }
+}
+
+// the parent tag helper clones these maps and copies the chosen headers, so their encoded bytes are capped too
+fn check_parent(
+    request: &ParentRequest,
+    budget: &mut JsonBudget,
+) -> Result<(), ResponsesMcpSelectionError> {
+    let (metadata, litellm_metadata) = metadata_view(request);
+    for map in [metadata, litellm_metadata].into_iter().flatten() {
+        budget.encode(map)?;
+    }
+    if let Some(headers) = proxy_view(request).and_then(|proxy| proxy.headers.as_ref()) {
+        budget.encode(headers)?;
+    }
+    Ok(())
+}
+
 // _process_mcp_tools_without_openai_transform: no gateway tool means no fetch, no filter, no dedupe
 fn selected_tools(
     split: &SplitMcpTools,
@@ -173,3 +201,45 @@ fn selected_tools(
         deduplicate_mcp_tools(&filtered, &input.allowed_servers, &settings.separator);
     (filtered, deduplicated, tool_server_map)
 }
+
+// a serialization sink that keeps no bytes and refuses as soon as the input passes its JSON cap
+struct JsonBudget {
+    written: usize,
+    limit: usize,
+}
+
+impl JsonBudget {
+    fn encode<T>(&mut self, value: &T) -> Result<(), ResponsesMcpSelectionError>
+    where
+        T: Serialize + ?Sized,
+    {
+        match serde_json::to_writer(&mut *self, value) {
+            Ok(()) => Ok(()),
+            Err(_) if self.written > self.limit => Err(ResponsesMcpSelectionError::Limit(
+                ApiLimitError::JsonTooLarge {
+                    observed: self.written,
+                    limit: self.limit,
+                },
+            )),
+            Err(source) => Err(ResponsesMcpSelectionError::ToolPayload(source)),
+        }
+    }
+}
+
+impl io::Write for JsonBudget {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.written = self.written.saturating_add(buffer.len());
+        if self.written > self.limit {
+            return Err(io::Error::other(
+                "the mcp selection input is over its JSON byte cap",
+            ));
+        }
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+mod tests;
