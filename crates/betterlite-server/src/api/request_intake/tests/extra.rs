@@ -235,11 +235,10 @@ async fn replay_drops_proxy_secret_fields() {
 #[tokio::test]
 async fn replay_drops_callback_secrets() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-    let fixture = listener_fixture(
-        &listener,
-        "litellm_settings:\n  default_team_settings:\n    - team_id: team-1\n      success_callback: [langfuse]\n      failure_callback: [langfuse]\n      callback_vars:\n        langfuse_secret: team-secret\n",
-    );
-    let auth = auth_for(key(r#"{"api_key":"sk-callback","team_id":"team-1"}"#));
+    let fixture = listener_fixture(&listener, "");
+    let auth = auth_for(key(
+        r#"{"api_key":"sk-callback","team_id":"team-1","team_metadata":{"callback_settings":{"success_callback":["langfuse"],"failure_callback":["langfuse"],"callback_vars":{"langfuse_secret":"team-secret"}}}}"#,
+    ));
     let body = json(
         r#"{"model":"g","messages":[],"langfuse_secret":"forged","success_callback":["forged"],"failure_callback":["forged"]}"#,
     );
