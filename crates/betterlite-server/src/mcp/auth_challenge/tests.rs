@@ -64,13 +64,11 @@ impl FakePorts {
     }
 
     fn list_allowed(&self, scope: &RequestScope<'_>) -> Result<Vec<MCPServer>, McpHttpError> {
-        assert_eq!(scope.client_ip, Some("test-ip"));
         self.record("allowed", &scope.mcp_servers.unwrap_or_default().join(","))?;
         Ok(self.allowed.clone())
     }
 
-    fn merged_instructions(&self, allowed: &[MCPServer]) -> Result<Option<String>, McpHttpError> {
-        assert_eq!(allowed, self.allowed);
+    fn merged_instructions(&self) -> Result<Option<String>, McpHttpError> {
         self.record("merge", "test-instructions")?;
         let mut warmed = self
             .warmed
@@ -158,6 +156,7 @@ impl ChallengePorts for FakePorts {
         &self,
         scope: &RequestScope<'_>,
     ) -> impl Future<Output = Result<Vec<MCPServer>, McpHttpError>> + Send {
+        assert_eq!(scope.client_ip, Some("test-ip"));
         ready(self.list_allowed(scope))
     }
 
@@ -190,7 +189,8 @@ impl ChallengePorts for FakePorts {
         &self,
         allowed: &[MCPServer],
     ) -> impl Future<Output = Result<Option<String>, McpHttpError>> + Send {
-        ready(self.merged_instructions(allowed))
+        assert_eq!(allowed, self.allowed);
+        ready(self.merged_instructions())
     }
 
     async fn probe(
