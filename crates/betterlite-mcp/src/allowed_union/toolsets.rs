@@ -33,11 +33,16 @@ impl<U: UnionReads, G: GrantSource, C: ToolsetCache> ToolsetPermissions
     }
 }
 
-async fn toolset_permissions<U: UnionReads, G: GrantSource, C: ToolsetCache>(
+async fn toolset_permissions<U, G, C>(
     union: &ServerUnion<'_, U, G, C>,
     ids: &[String],
     requires_fresh_policy: bool,
-) -> Result<BTreeMap<String, Vec<String>>, UnionError> {
+) -> Result<BTreeMap<String, Vec<String>>, UnionError>
+where
+    U: UnionReads,
+    G: GrantSource,
+    C: ToolsetCache,
+{
     let mut sorted = ids.to_vec();
     sorted.sort();
     let key = format!("toolset_perms:{}", sorted.join(","));

@@ -55,11 +55,16 @@ impl<U: UnionReads, G: GrantSource, C: ToolsetCache> SubmittedServers for Server
     }
 }
 
-async fn load_submitted<U: UnionReads, G: GrantSource, C: ToolsetCache>(
+async fn load_submitted<U, G, C>(
     union: &ServerUnion<'_, U, G, C>,
     user: &str,
     cache_key: &str,
-) -> Vec<String> {
+) -> Vec<String>
+where
+    U: UnionReads,
+    G: GrantSource,
+    C: ToolsetCache,
+{
     let ids = union
         .reads
         .submitted_server_ids(user)
