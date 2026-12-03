@@ -237,7 +237,7 @@ fn auth_data(auth_key: &UserAPIKeyAuth) -> Result<Json, IntakeFailure> {
         }
     };
     if matches!(auth_fields.get("spend"), Some(Json::Null)) {
-        auth_fields.remove("spend");
+        auth_fields.shift_remove("spend");
     }
     Ok(Json::Object(auth_fields))
 }
