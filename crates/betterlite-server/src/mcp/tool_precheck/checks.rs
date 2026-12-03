@@ -15,6 +15,7 @@ use crate::mcp::transport_checks::McpHttpError;
 
 const DENIED_STATUS: u16 = 403;
 
+// the server's configured tool lists: the allowlist or banned list, then the pinned catalog
 pub fn check_tool_allowed(name: &str, server: &MCPServer) -> Result<(), PreCheckError> {
     let allowed = server.fields.allowed_tools.as_deref();
     let listed = if server_applies_tool_allowlist(server.fields.mcp_info.as_ref(), allowed) {
@@ -28,26 +29,22 @@ pub fn check_tool_allowed(name: &str, server: &MCPServer) -> Result<(), PreCheck
             .unwrap_or_default();
         !matches_any(name, server, banned.iter().map(String::as_str))
     };
-    if listed {
-        return Ok(());
+    if !listed {
+        return Err(denial(format!(
+            "Tool {name} is not allowed for server {}. Contact proxy admin to allow this tool.",
+            server.fields.name
+        )));
     }
-    Err(denial(format!(
-        "Tool {name} is not allowed for server {}. Contact proxy admin to allow this tool.",
-        server.fields.name
-    )))
-}
-
-pub fn check_pinned_tool(name: &str, server: &MCPServer) -> Result<(), PreCheckError> {
     let Some(pinned) = server.fields.pinned_tools.as_ref() else {
         return Ok(());
     };
-    if pinned.is_empty() || matches_any(name, server, pinned.keys().map(String::as_str)) {
-        return Ok(());
+    if !pinned.is_empty() && !matches_any(name, server, pinned.keys().map(String::as_str)) {
+        return Err(denial(format!(
+            "Tool {name} is not in the pinned tool list for server {}. Contact proxy admin to re-pin this server.",
+            server.fields.name
+        )));
     }
-    Err(denial(format!(
-        "Tool {name} is not in the pinned tool list for server {}. Contact proxy admin to re-pin this server.",
-        server.fields.name
-    )))
+    Ok(())
 }
 
 pub fn check_allowed_params(
@@ -85,10 +82,10 @@ pub async fn check_key_team_tool(
     server: &MCPServer,
     auth: &UserAPIKeyAuth,
 ) -> Result<(), PreCheckError> {
-    let permitted = access
+    if access
         .is_tool_allowed_for_server(name, server.fields.server_id.as_str(), auth)
-        .await?;
-    if permitted {
+        .await?
+    {
         return Ok(());
     }
     Err(denial(format!(

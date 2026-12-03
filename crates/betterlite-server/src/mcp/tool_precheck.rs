@@ -6,7 +6,6 @@ pub mod hooks;
 pub mod kwargs;
 pub mod records;
 
-#[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
@@ -60,7 +59,6 @@ pub async fn pre_call_check(check: PreCallCheck<'_>) -> Result<PreCallHookResult
 
 async fn authorized(check: &PreCallCheck<'_>) -> Result<(), PreCheckError> {
     checks::check_tool_allowed(check.name, check.server)?;
-    checks::check_pinned_tool(check.name, check.server)?;
     if let Some(auth) = check.auth {
         checks::check_key_team_tool(check.access, check.name, check.server, auth).await?;
     }
