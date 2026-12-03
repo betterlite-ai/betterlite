@@ -9,7 +9,7 @@ use std::sync::Arc;
 pub struct BridgeMintSettings {
     pub master_key: Option<SecretString>,
     pub jwt_client_field_set: bool,
-    /// Shared with admission for the lifetime of this settings generation.
+    // Sharing with admission avoids repeating scrypt within a settings generation.
     pub derived_keys: Arc<DerivedKeys>,
 }
 pub struct BridgePrep<S, J>
