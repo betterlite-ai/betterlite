@@ -15,6 +15,7 @@ use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, TimeZone as _, Utc};
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure};
@@ -782,6 +783,26 @@ async fn principal_projection_warns_without_second_lookup() {
     assert!(principal_subject(&authenticated).is_none());
     assert_eq!(principal.calls.load(Ordering::Acquire), 1_usize);
     assert!(token_view(&extension(&authenticated)).api_key.is_some());
+}
+
+// the identity stage's validated end user must survive the final projection, as main's hand-off did
+#[rstest]
+#[case::with_id(&[("authorization", "Bearer sk-master"), ("x-litellm-end-user-id", "alice")], Some("alice"))]
+#[case::without_id(&[("authorization", "Bearer sk-master")], None)]
+#[tokio::test]
+async fn principal_projection_keeps_validated_end_user(
+    #[case] headers: &[(&str, &str)],
+    #[case] expected: Option<&str>,
+) {
+    let state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let authenticated = authorized(
+        &state,
+        Some(SecretString::from("sk-master")),
+        request("GET", "/v1/models", headers, ""),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("the master key authenticates"));
+    assert_eq!(principal_end_user(&authenticated).as_deref(), expected);
 }
 
 #[tokio::test]

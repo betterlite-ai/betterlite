@@ -605,6 +605,20 @@ pub(super) fn principal_subject(request: &Request<Body>) -> Option<String> {
 }
 
 #[must_use]
+pub(super) fn principal_end_user(request: &Request<Body>) -> Option<String> {
+    request
+        .extensions()
+        .get::<AuthContext>()
+        .and_then(|context| {
+            context
+                .principal
+                .end_user
+                .as_ref()
+                .map(|end_user| end_user.id.clone())
+        })
+}
+
+#[must_use]
 pub(super) fn job<'request>(
     key_hash: &'request SecretString,
     uri: &'request Uri,
