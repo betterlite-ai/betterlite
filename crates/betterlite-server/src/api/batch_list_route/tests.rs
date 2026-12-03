@@ -772,9 +772,13 @@ async fn auth_missing(#[case] path: &str) {
     assert!(error.contains("\"param\":\"None\""));
 }
 
+#[rstest]
+#[case::provider_alias("/openai/v1/batches")]
+#[case::v1_alias("/v1/batches")]
+#[case::bare_alias("/batches")]
 #[tokio::test]
-async fn auth_invalid() {
-    let request = Request::get("/v1/batches")
+async fn auth_invalid(#[case] path: &str) {
+    let request = Request::get(path)
         .header("authorization", "Bearer not-the-master")
         .body(Body::empty())
         .expect("the request builds");

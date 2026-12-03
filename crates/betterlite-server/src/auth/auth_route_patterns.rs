@@ -81,6 +81,9 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
             .is_some_and(|rest| rest.starts_with('/'));
     let gateway_route =
         [MANAGED_SETTINGS_PATH, METRICS_PATH, LOGS_PATH, TRACES_PATH].contains(&path);
+    if path == BATCHES_PATH || path == V1_BATCHES_PATH || is_provider_batch_list_path(path) {
+        return batch_list_dependency_failure_response;
+    }
     if path == CACHE_ACTIVITY_PATH
         || plugin_route
         || gateway_route
@@ -88,9 +91,6 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
         || path == GATEWAY_COUNT_TOKENS_PATH
         || path == MESSAGES_PATH
         || path == GATEWAY_PATH
-        || path == BATCHES_PATH
-        || path == V1_BATCHES_PATH
-        || is_provider_batch_list_path(path)
     {
         dependency_failure_response
     } else {
@@ -126,4 +126,15 @@ fn dependency_failure_response(failure: &StageFailure) -> Response {
         return unauthenticated();
     }
     stage_failure_response(failure)
+}
+
+fn batch_list_dependency_failure_response(failure: &StageFailure) -> Response {
+    if matches!(
+        failure,
+        StageFailure::Authentication(authentication)
+            if matches!(**authentication, AuthenticationFailure::Invalid)
+    ) {
+        return unauthenticated();
+    }
+    dependency_failure_response(failure)
 }

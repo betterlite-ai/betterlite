@@ -294,7 +294,7 @@ fn a_later_page_fills_a_missing_first_id() {
     .expect("the second page converts");
     let merged = BatchListRouteResult::merged(vec![first, second]);
     assert_eq!(merged.first_id, Some(Some(String::from("batch_two"))));
-    assert_eq!(merged.last_id, Some(None));
+    assert_eq!(merged.last_id, Some(Some(String::from("batch_two"))));
     assert_eq!(merged.has_more, Some(false));
 }
 

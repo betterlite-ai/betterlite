@@ -13,6 +13,7 @@ upstream: []
 request:
   method: GET
   path: /v1/batches?model=list-model
+  body: null
   headers:
     authorization: Bearer sk-not-the-master
 compare:
