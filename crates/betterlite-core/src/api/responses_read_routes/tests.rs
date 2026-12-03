@@ -157,7 +157,7 @@ impl PollingRouteStore for FakeStore {
     }
 }
 
-type CacheGuard<'a> = MutexGuard<'a, BTreeMap<String, Vec<u8>>>;
+type CacheGuard<'guard> = MutexGuard<'guard, BTreeMap<String, Vec<u8>>>;
 
 struct FakeCache {
     values: Mutex<BTreeMap<String, Vec<u8>>>,

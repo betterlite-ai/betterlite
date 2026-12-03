@@ -160,9 +160,7 @@ fn limit_value(data: &JsonMap) -> Option<i64> {
 }
 
 fn order_value(data: &JsonMap) -> Option<InputItemsOrder> {
-    let Some(text) = data.get("order").and_then(super::string_value) else {
-        return None;
-    };
+    let text = data.get("order").and_then(super::string_value)?;
     match text {
         "asc" => Some(InputItemsOrder::Asc),
         "desc" => Some(InputItemsOrder::Desc),

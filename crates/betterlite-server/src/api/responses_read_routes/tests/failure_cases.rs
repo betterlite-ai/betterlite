@@ -11,7 +11,7 @@ use betterlite_error::envelope::WireField;
 
 use super::harness::{
     Answer, FakeProcessor, FakeReply, MODEL_BODY, config, detail_text, error_member, managed_id,
-    master_config, no_cache_store, provider_request, read_state, router_for, send, text_at,
+    master_config, no_cache_store, provider_request, read_state, router_for, send,
 };
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::processor::{
@@ -165,7 +165,10 @@ fn assert_encrypted_echo(
         .policy
         .authorize(call, &mut data, &caller.principal)
         .expect("the echoed id decrypts");
-    assert_eq!(text_at(&data, "response_id").as_deref(), Some(plain));
+    assert!(matches!(
+        data.get("response_id"),
+        Some(betterlite_models::decisions::Json::Text(text)) if text.as_str() == plain
+    ));
 }
 
 async fn assert_managed_echo(

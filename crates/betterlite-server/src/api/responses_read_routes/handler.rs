@@ -155,7 +155,7 @@ struct DeletedPollingResponse<'response> {
     deleted: bool,
 }
 
-fn deleted_body(response_id: &str) -> DeletedPollingResponse<'_> {
+const fn deleted_body(response_id: &str) -> DeletedPollingResponse<'_> {
     DeletedPollingResponse {
         id: response_id,
         object: "response",
