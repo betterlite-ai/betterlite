@@ -43,8 +43,7 @@ pub(crate) struct TokenFields {
     pub(crate) scope: Option<TextValue>,
 }
 
-// The 2xx body in the shapes the flows read: the typed fields, the provider extensions a validation
-// rule may name, and the mint input. The tokens live only in the SecretString-backed typed fields.
+// The 2xx body in the shapes the flows read; tokens live only in the SecretString-backed typed fields.
 pub(crate) struct UpstreamToken {
     pub(crate) fields: Option<TokenFields>,
     // The provider's own keys, which betterlite does not model, as the bounded stored-JSON value.
@@ -60,8 +59,7 @@ impl UpstreamToken {
             )));
         }
         if !body.trim_start().starts_with('{') {
-            // A non-object body has no field a rule can name; the stored-JSON parse still faults
-            // invalid JSON and bounds the value's depth.
+            // A non-object body has no field a rule can name; the parse still faults invalid JSON and bounds depth.
             serde_json::from_str::<JsonValue>(body)?;
             return Ok(Self {
                 fields: None,
@@ -71,7 +69,7 @@ impl UpstreamToken {
         }
         // a serde struct also reads a JSON array positionally, so the typed parse sits behind the object gate
         let fields = serde_json::from_str::<TokenFields>(body)?;
-        let provider_fields = extension_fields(body)?;
+        let provider_fields = serde_json::from_str::<ProviderFields>(body)?.0;
         let mint = serde_json::from_str::<MintTokenResponse>(body)?;
         Ok(Self {
             fields: Some(fields),
@@ -80,8 +78,7 @@ impl UpstreamToken {
         })
     }
 
-    // _validate_token_response's input: the provider extensions plus the modeled non-secret
-    // fields a rule may name. The tokens stay SecretString and never enter it.
+    // _validate_token_response's input: provider extensions and modeled non-secret fields, never a token.
     pub(crate) fn validation_input(&self) -> JsonValue {
         let Some(fields) = self.fields.as_ref() else {
             return JsonValue::Null;
@@ -114,8 +111,7 @@ impl TokenFields {
     }
 }
 
-// The body's provider extension keys, each the bounded stored-JSON value. A modeled key's value is
-// skipped unread, so a token's text never becomes a plain string on the way to the validation view.
+// The provider extension keys as bounded stored JSON; a modeled key's value is skipped unread.
 struct ProviderFields(BTreeMap<String, JsonValue>);
 
 // ast-grep-ignore: no-custom-serde
@@ -153,10 +149,6 @@ impl<'de> Visitor<'de> for ProviderFieldsVisitor {
         }
         Ok(ProviderFields(fields))
     }
-}
-
-fn extension_fields(body: &str) -> Result<BTreeMap<String, JsonValue>, serde_json::Error> {
-    Ok(serde_json::from_str::<ProviderFields>(body)?.0)
 }
 
 fn expires_in_value(value: &ExpiresIn) -> Option<JsonValue> {

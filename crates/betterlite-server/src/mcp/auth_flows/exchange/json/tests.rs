@@ -5,6 +5,7 @@ use betterlite_db::mcp_stored_contracts::{JsonValue, MAX_STORED_BYTES};
 use betterlite_mcp::oauth_identity_binding::{BindingDenied, RejectionCode};
 use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 use serde_json::Number;
 
 use super::{
@@ -45,8 +46,11 @@ fn an_object_body_is_a_token_body() {
     assert!(response.fields.is_some());
 }
 
-#[test]
-fn the_validation_input_keeps_the_provider_keys_and_drops_the_tokens() {
+#[rstest]
+#[case::access("access_token")]
+#[case::refresh("refresh_token")]
+#[case::id("id_token")]
+fn the_validation_input_keeps_the_provider_keys_and_drops_the_tokens(#[case] token_key: &str) {
     let response =
         body(r#"{"access_token":"secret","refresh_token":"r","id_token":"jwt","audience":"api"}"#);
     let JsonValue::Object(view) = response.validation_input() else {
@@ -56,12 +60,10 @@ fn the_validation_input_keeps_the_provider_keys_and_drops_the_tokens() {
         view.get("audience"),
         Some(&JsonValue::String("api".to_owned()))
     );
-    for token_key in ["access_token", "refresh_token", "id_token"] {
-        assert!(
-            view.get(token_key).is_none(),
-            "{token_key} must not reach token_validation"
-        );
-    }
+    assert!(
+        view.get(token_key).is_none(),
+        "{token_key} must not reach token_validation"
+    );
     assert_eq!(
         response.provider_fields.get("audience"),
         Some(&JsonValue::String("api".to_owned()))
