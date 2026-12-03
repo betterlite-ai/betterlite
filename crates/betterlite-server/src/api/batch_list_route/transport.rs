@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
@@ -195,5 +195,9 @@ pub(crate) fn failure_response(error: ProviderError) -> Response {
         code: status.as_u16().to_string(),
         provider_specific_fields: std::collections::BTreeMap::new(),
     };
-    super::response::proxy_error_response(status, body)
+    super::response::ProxyErrorEnvelope {
+        status,
+        error: body,
+    }
+    .into_response()
 }

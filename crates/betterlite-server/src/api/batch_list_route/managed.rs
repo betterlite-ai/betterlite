@@ -1,7 +1,7 @@
 use std::convert::TryFrom as _;
 
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
@@ -146,5 +146,9 @@ pub(super) fn failure_response(error: ManagedListError) -> Response {
         code: String::from("500"),
         provider_specific_fields: Default::default(),
     };
-    super::response::proxy_error_response(StatusCode::INTERNAL_SERVER_ERROR, body)
+    super::response::ProxyErrorEnvelope {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        error: body,
+    }
+    .into_response()
 }

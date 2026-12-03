@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::response::IntoResponse as _;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
@@ -173,7 +174,11 @@ pub(super) fn failure_response(
                 .ok()
                 .and_then(|code| axum::http::StatusCode::from_u16(code).ok())
                 .unwrap_or(axum::http::StatusCode::FORBIDDEN);
-            response::proxy_error_response(status, exception.to_body())
+            response::ProxyErrorEnvelope {
+                status,
+                error: exception.to_body(),
+            }
+            .into_response()
         }
         AuthorizedCredentialsError::Credentials(
             betterlite_core::api::model_credentials::CredentialLookupError::RouterMissing,

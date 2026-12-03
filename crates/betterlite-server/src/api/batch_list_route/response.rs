@@ -100,20 +100,17 @@ pub(super) fn proxy_failure(
     code: &str,
     message: &str,
 ) -> Response {
-    proxy_error_response(
+    ProxyErrorEnvelope {
         status,
-        ProxyErrorBody {
+        error: ProxyErrorBody {
             message: message.to_owned(),
             error_type: error_type.to_owned(),
             param: param.map(str::to_owned),
             code: code.to_owned(),
             provider_specific_fields: BTreeMap::new(),
         },
-    )
-}
-
-pub(super) fn proxy_error_response(status: StatusCode, body: ProxyErrorBody) -> Response {
-    (status, Json(ProxyErrorEnvelope { error: body })).into_response()
+    }
+    .into_response()
 }
 
 #[derive(Serialize)]
@@ -129,7 +126,19 @@ struct ValidationIssue {
     kind: String,
 }
 
+pub(super) struct ProxyErrorEnvelope {
+    pub(super) status: StatusCode,
+    pub(super) error: ProxyErrorBody,
+}
+
+impl IntoResponse for ProxyErrorEnvelope {
+    fn into_response(self) -> Response {
+        let Self { status, error } = self;
+        (status, Json(ProxyErrorBodyEnvelope { error })).into_response()
+    }
+}
+
 #[derive(Serialize)]
-struct ProxyErrorEnvelope {
+struct ProxyErrorBodyEnvelope {
     error: ProxyErrorBody,
 }
