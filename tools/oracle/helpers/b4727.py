@@ -1,12 +1,15 @@
 import asyncio
 import io
+from collections.abc import Iterable
 from contextlib import redirect_stdout
 from typing import Final, Protocol, TypedDict, cast
 
 from litellm.proxy._experimental.mcp_server import operations, rest_endpoints
+from litellm.proxy._experimental.mcp_server.auth.user_api_key_auth_mcp import MCPServerAccess
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import MCPServerManager
 from litellm.proxy._experimental.mcp_server.rest_endpoints import list_tool_rest_api  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L948
 from litellm.proxy._types import UserAPIKeyAuth
+from litellm.proxy.utils import ProxyLogging
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from mcp.types import Tool
 from pydantic import JsonValue as Json
@@ -61,18 +64,24 @@ class StubManager(MCPServerManager):
 
     @override
     async def get_allowed_mcp_servers(
-        # ast-grep-ignore: no-loose-types
-        self, *args: object, **kwargs: object
+        self, user_api_key_auth: UserAPIKeyAuth | None = None, *,
+        access: MCPServerAccess | None = None,
+        general_settings: Iterable[str] | None = None,
     ) -> list[str]:
-        del args, kwargs
+        del user_api_key_auth, access, general_settings
         return list(self.registry)
 
     @override
-    async def _get_tools_from_server(
-        # ast-grep-ignore: no-loose-types
-        self, *args: object, **kwargs: object
+    async def _get_tools_from_server(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L4426-L4437
+        self, server: MCPServer, mcp_auth_header: str | dict[str, str] | None = None,
+        extra_headers: dict[str, str] | None = None, add_prefix: bool = True,
+        raw_headers: dict[str, str] | None = None,
+        user_api_key_auth: UserAPIKeyAuth | None = None,
+        oauth2_headers: dict[str, str] | None = None, client_ip: str | None = None,
+        proxy_logging_obj: ProxyLogging | None = None,
     ) -> list[Tool]:
-        del args, kwargs
+        del server, mcp_auth_header, extra_headers, add_prefix, raw_headers
+        del user_api_key_auth, oauth2_headers, client_ip, proxy_logging_obj
         return self.tools
 
 
