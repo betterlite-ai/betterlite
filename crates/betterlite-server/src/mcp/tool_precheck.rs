@@ -62,7 +62,7 @@ async fn authorized(check: &PreCallCheck<'_>) -> Result<(), PreCheckError> {
     checks::check_tool_allowed(check.name, check.server)?;
     checks::check_pinned_tool(check.name, check.server)?;
     if let Some(auth) = check.auth {
-        checks::check_key_team_tool(check.access, check.name, check.server_name, auth).await?;
+        checks::check_key_team_tool(check.access, check.name, check.server, auth).await?;
     }
     checks::check_allowed_params(check.name, check.arguments, check.server)
 }
