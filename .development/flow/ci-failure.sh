@@ -15,7 +15,9 @@ failed_log=$(sed -E 's/^\xEF\xBB\xBF//; s/^[0-9TZ:.-]+ //; s/(\x1b|\^\[)\[[0-9;]
 failed_log=$(grep -v '^##\[' <<< "${failed_log}")
 # a tests part prints thousands of nextest PASS lines before the one that failed, and its crash cause sits on a four-space thread line
 failed_log=$(grep -v -E '^ +(PASS|SLOW|SKIP) \[' <<< "${failed_log}")
-lines=$(grep -m 60 -E "^FAIL |^     |^    thread '" <<< "${failed_log}")
+# GitHub prints each step's script, indented, at the top of the step, so an indented line counts only inside a FAIL block (B1137 and B1133 took the tests-part guard there for a failure, 12-03)
+lines=$(awk -v thread="^    thread '" '/^FAIL / {block = 1; print; next} block && /^     / {print; next} {block = 0} $0 ~ thread {print}' <<< "${failed_log}")
+lines=$(head -n 60 <<< "${lines}")
 # a step outside the gate (the gate's own tests, a tool install) prints no FAIL line, so its last lines go instead
 [[ -n "${lines}" ]] || lines=$(tail -n 40 <<< "${failed_log}")
 # GitHub puts a lost runner's reason in the job's annotations, not its log, so B10169 got four fix rounds with no failure in their note (11-28)

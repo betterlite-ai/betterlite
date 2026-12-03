@@ -20,6 +20,7 @@ betterlite-db = { path = "../../../../../crates/betterlite-db" }
 betterlite-error = { path = "../../../../../crates/betterlite-error" }
 betterlite-http = { path = "../../../../../crates/betterlite-http" }
 betterlite-logging = { path = "../../../../../crates/betterlite-logging" }
+betterlite-mcp = { path = "../../../../../crates/betterlite-mcp" }
 betterlite-models = { path = "../../../../../crates/betterlite-models" }
 betterlite-oracle-helper-api = { path = "../../../helper-api" }
 betterlite-oracle-runner = { path = "../../../runner" }

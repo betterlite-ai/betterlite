@@ -1,0 +1,20 @@
+{
+  "kind": "helper",
+  "name": "envelope-match-key-hash-presented",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "envelope",
+      "key": {},
+      "presented": "presented",
+      "identity": {
+        "server_id": "server",
+        "subject_type": "key_hash",
+        "subject": "cab80b3079898c6679be9a923ffb4edfc2a8d9ca0411bb10accdaca70c0274db"
+      }
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}
