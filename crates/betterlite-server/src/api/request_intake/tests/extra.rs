@@ -223,6 +223,24 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
     assert!(!excluded.iter().any(|name| name == "x-mcp-access-groups"));
     assert!(!excluded.iter().any(|name| name == "x-api-key"));
     assert!(!excluded.iter().any(|name| name == "host"));
+
+    let carveout_fixture = fixture(
+        "http://127.0.0.1:9/v1",
+        "general_settings:\n  mcp_client_side_auth_header_name: x-mcp-servers\n",
+    );
+    let carveout_caller = IntakeCaller {
+        server: Some(Arc::clone(&carveout_fixture.server)),
+        auth: None,
+        uri: "/v1/chat/completions".parse().expect("a URI"),
+        headers: axum::http::HeaderMap::new(),
+        host: None,
+        client_host: None,
+        event_recorder: None,
+        tasks: None,
+    };
+    let carveout_headers = IndexMap::from([(String::from("x-mcp-servers"), String::from("[]"))]);
+    let carveout_excluded = mcp_credential_header_names(&carveout_caller, &data, &carveout_headers);
+    assert!(carveout_excluded.iter().any(|name| name == "x-mcp-servers"));
 }
 
 #[test]

@@ -61,9 +61,7 @@ pub(crate) fn mcp_credential_header_names(
         .keys()
         .map(|name| name.to_lowercase())
         .filter(|name| {
-            let is_client_auth = client_auth_name.as_deref() == Some(name.as_str())
-                && name != "x-mcp-servers"
-                && name != "x-mcp-access-groups";
+            let is_client_auth = client_auth_name.as_deref() == Some(name.as_str());
             is_client_auth || should_exclude_mcp_credential(name, &excluded_upstream_names)
         })
         .collect()

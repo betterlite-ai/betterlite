@@ -83,7 +83,7 @@ pub(super) fn finish_handoff(mut input: Handoff<'_>) -> Result<HandoffOutcome, R
 fn prepare_handoff(input: &mut Handoff<'_>) -> Result<Vec<String>, RequestIntakeError> {
     apply_callback_settings(input.data, input.principal, input.setup, input.diagnostics)?;
     apply_disabled_callbacks(input.data, &input.principal.facts.metadata);
-    move_guardrails(
+    Ok(move_guardrails(
         input.data,
         input.slot,
         input.principal,
@@ -92,7 +92,7 @@ fn prepare_handoff(input: &mut Handoff<'_>) -> Result<Vec<String>, RequestIntake
             attachments: input.attachments,
             limits: input.limits,
         },
-    )
+    )?)
 }
 
 fn apply_callback_settings(
