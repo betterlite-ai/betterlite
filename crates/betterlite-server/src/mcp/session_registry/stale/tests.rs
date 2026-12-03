@@ -58,6 +58,7 @@ async fn forget_keeps_only_unexpired_marks(#[case] gap: u64) {
     let state = registry.state.lock().unwrap();
     assert!(!state.admin.contains_key("test-old"));
     assert!(state.admin.contains_key("test-new"));
+    drop(state);
 }
 
 #[tokio::test(start_paused = true)]

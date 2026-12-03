@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::sync::{Arc, PoisonError};
 
 use tokio::sync::Mutex;
@@ -35,7 +34,6 @@ pub trait Tracking {
     fn finish(&self, guard: RequestGuard, method_is_delete: bool);
     fn purge_expired(&self, now: Instant);
     fn enforce_owner_cap(&self, owner: &str) -> bool;
-    fn run_cleanup(&self) -> impl Future<Output = ()> + Send;
 }
 
 impl Tracking for SessionRegistry {
@@ -110,12 +108,11 @@ impl Tracking for SessionRegistry {
             } else {
                 state.active.shift_remove(&id);
             }
-            if state.auth.contains_key(&id) {
-                if !method_is_delete {
-                    state.last_seen.insert(id, self.clock.now());
-                }
-            } else if remaining <= 0 {
+            if remaining <= 0 && !state.auth.contains_key(&id) {
                 state.locks.shift_remove(&id);
+            }
+            if !method_is_delete && state.auth.contains_key(&id) {
+                state.last_seen.insert(id, self.clock.now());
             }
         }
     }
@@ -158,9 +155,9 @@ impl Tracking for SessionRegistry {
 
     fn enforce_owner_cap(&self, owner: &str) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut owned = owned_live(&state, &self.transport, owner);
-        owned.sort_by_key(|id| state.last_seen.get(id).copied());
-        for id in owned {
+        let mut candidates = owned_live(&state, &self.transport, owner);
+        candidates.sort_by_key(|id| state.last_seen.get(id).copied());
+        for id in candidates {
             if owned_live(&state, &self.transport, owner).len() < MAX_SESSIONS_PER_OWNER {
                 break;
             }
@@ -170,10 +167,14 @@ impl Tracking for SessionRegistry {
             self.transport.terminate(&id);
             state.remove(&id);
         }
-        owned_live(&state, &self.transport, owner).len() < MAX_SESSIONS_PER_OWNER
+        let below_cap = owned_live(&state, &self.transport, owner).len() < MAX_SESSIONS_PER_OWNER;
+        drop(state);
+        below_cap
     }
+}
 
-    async fn run_cleanup(&self) {
+impl SessionRegistry {
+    pub async fn run_cleanup(&self) -> ! {
         loop {
             sleep(IDLE_TIMEOUT).await;
             self.purge_expired(self.clock.now());

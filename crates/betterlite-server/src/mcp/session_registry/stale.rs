@@ -38,13 +38,16 @@ impl StaleSessions for SessionRegistry {
     fn is_admin_terminated(&self, id: &str, now: Instant) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(stamp) = state.admin.get_mut(id) else {
+            drop(state);
             return false;
         };
         if now.saturating_duration_since(*stamp) >= IDLE_TIMEOUT {
             state.admin.shift_remove(id);
+            drop(state);
             return false;
         }
         *stamp = now;
+        drop(state);
         true
     }
 

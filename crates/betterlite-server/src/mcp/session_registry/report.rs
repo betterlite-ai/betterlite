@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::process;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
@@ -37,7 +38,7 @@ impl Reporting for SessionRegistry {
             .collect();
         drop(state);
         MCPGatewaySessionsResponse {
-            worker_pid: i64::from(std::process::id()),
+            worker_pid: i64::from(process::id()),
             total_sessions: sessions
                 .iter()
                 .fold(0_i64, |count, _| count.saturating_add(1)),
@@ -73,7 +74,7 @@ impl Reporting for SessionRegistry {
         }
         drop(state);
         SessionsTerminateResponse {
-            worker_pid: i64::from(std::process::id()),
+            worker_pid: i64::from(process::id()),
             terminated_sessions: targets
                 .iter()
                 .fold(0_i64, |count, _| count.saturating_add(1)),

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::process;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -69,7 +70,7 @@ async fn report_projects_live_fields_and_counts() {
     assert!(registry.transport.terminate(&dead));
     advance(Duration::from_secs(3)).await;
     let report = registry.report();
-    assert_eq!(report.worker_pid, i64::from(std::process::id()));
+    assert_eq!(report.worker_pid, i64::from(process::id()));
     assert_eq!(report.total_sessions, 1);
     let row = report.sessions.first().unwrap();
     assert_eq!(
@@ -158,7 +159,7 @@ async fn termination_selects_live_rows_and_preserves_snapshot() {
     let refused = registry.terminate_sessions(Some(&prefix), Some("test-missing"));
     assert_eq!(refused.terminated_sessions, 0);
     let report = registry.terminate(Some(&prefix), Some("test-user")).await;
-    assert_eq!(report.worker_pid, i64::from(std::process::id()));
+    assert_eq!(report.worker_pid, i64::from(process::id()));
     assert_eq!(report.terminated_sessions, 1);
     assert_eq!(
         report.sessions.first().unwrap().idle_seconds.to_bits(),
@@ -229,7 +230,7 @@ async fn admin_termination_closes_open_streams_and_expires_marks() {
         .unwrap()
         .admin
         .insert("test-old".to_owned(), Instant::now());
-    advance(Duration::from_secs(1800)).await;
+    advance(Duration::from_mins(30)).await;
     let closed = registry.terminate_sessions(None, None);
     assert_eq!(closed.terminated_sessions, 1);
     assert!(
@@ -241,6 +242,7 @@ async fn admin_termination_closes_open_streams_and_expires_marks() {
     let state = registry.state.lock().unwrap();
     assert!(!state.admin.contains_key("test-old"));
     assert_eq!(state.admin.get(&id), Some(&Instant::now()));
+    drop(state);
 }
 
 #[tokio::test(start_paused = true)]
@@ -253,10 +255,15 @@ async fn row_uses_characters_and_preserves_empty_fields() {
     });
     let auth = entry.auth.clone();
     let mut guard = RequestGuard::default();
-    registry.register("test-é漢🙂tail", entry, &mut guard);
+    registry.register("test-\u{e9}\u{6f22}\u{1f642}tail", entry, &mut guard);
     let state = registry.state.lock().unwrap();
-    let row = session_row(&state, "test-é漢🙂tail", &auth, Instant::now());
-    assert_eq!(row.session_id_prefix, "test-é漢🙂");
+    let row = session_row(
+        &state,
+        "test-\u{e9}\u{6f22}\u{1f642}tail",
+        &auth,
+        Instant::now(),
+    );
+    assert_eq!(row.session_id_prefix, "test-\u{e9}\u{6f22}\u{1f642}");
     assert_eq!(row.client_name.as_deref(), Some(""));
     assert_eq!(row.client_version.as_deref(), Some(""));
     let short = session_row(&state, "test-", &auth, Instant::now());

@@ -13,7 +13,7 @@ pub mod stale;
 mod tests;
 pub mod tracking;
 
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(1800);
+pub const IDLE_TIMEOUT: Duration = Duration::from_mins(30);
 pub const MAX_SESSIONS_PER_OWNER: usize = 100;
 
 pub trait Clock: Send + Sync {

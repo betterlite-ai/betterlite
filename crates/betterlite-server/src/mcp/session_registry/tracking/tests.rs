@@ -134,7 +134,7 @@ async fn untracked_lock_lives_until_last_request_finishes() {
 #[tokio::test(start_paused = true)]
 async fn purge_respects_boundary_busy_and_vanished_sessions() {
     let registry = registry();
-    assert_eq!(IDLE_TIMEOUT, Duration::from_secs(1800));
+    assert_eq!(IDLE_TIMEOUT, Duration::from_mins(30));
     let idle = live(&registry, "test-owner").await;
     let busy = live(&registry, "test-owner").await;
     let vanished = live(&registry, "test-owner").await;
@@ -239,7 +239,7 @@ async fn cap_ignores_dead_and_sorts_missing_stamp_first() {
 async fn cleanup_runs_each_interval_and_can_be_cancelled() {
     let registry = Arc::new(registry());
     let first = live(&registry, "test-owner").await;
-    let mut tasks = JoinSet::new();
+    let mut tasks = JoinSet::<()>::new();
     let owned = Arc::clone(&registry);
     tasks.spawn(async move {
         owned.run_cleanup().await;
