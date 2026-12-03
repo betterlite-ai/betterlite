@@ -230,7 +230,7 @@ async fn refusal_non_admin_without_the_toolset_grant_is_denied() {
             "API key does not have access to toolset 'test-toolset'.".to_owned()
         )
     );
-    assert_eq!(scope.acting.calls(), vec!["test-acting".to_owned()]);
+    assert_eq!(scope.acting.calls(), vec!["test-key".to_owned()]);
     assert_eq!(scope.granted.calls(), vec!["test-acting".to_owned()]);
     assert!(scope.permissions.calls().is_empty());
 }
