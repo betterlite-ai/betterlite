@@ -208,6 +208,17 @@ struct Logger {
     fault: Fault,
 }
 
+impl Logger {
+    fn record(&self, event: &str, failure: Fault) -> Result<(), ExecuteError> {
+        self.events.lock().unwrap().push(event.to_owned());
+        if self.fault == failure {
+            Err(ExecuteError::Logging)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 #[async_trait]
 impl ToolLog for Logger {
     fn model_call_details(&self) -> RequestData {
@@ -218,20 +229,10 @@ impl ToolLog for Logger {
     }
     async fn pre_call(&self, request: &LogRequest) -> Result<(), ExecuteError> {
         assert!(request.data.contains_key("arguments"));
-        self.events.lock().unwrap().push("pre".to_owned());
-        if self.fault == Fault::Pre {
-            Err(ExecuteError::Logging)
-        } else {
-            Ok(())
-        }
+        self.record("pre", Fault::Pre)
     }
     async fn post_call(&self, _result: &CallToolResult) -> Result<(), ExecuteError> {
-        self.events.lock().unwrap().push("log-post".to_owned());
-        if self.fault == Fault::Post {
-            Err(ExecuteError::Logging)
-        } else {
-            Ok(())
-        }
+        self.record("log-post", Fault::Post)
     }
     async fn post_mcp_tool_call(
         &self,
@@ -239,15 +240,8 @@ impl ToolLog for Logger {
         _start: DateTime<Utc>,
         _end: DateTime<Utc>,
     ) -> Result<CallToolResult, ExecuteError> {
-        self.events.lock().unwrap().push("callback".to_owned());
-        if self.fault == Fault::Callback {
-            Err(ExecuteError::Logging)
-        } else {
-            Ok(
-                serde_json::from_str(r#"{"content":[{"type":"text","text":"rewritten"}]}"#)
-                    .unwrap(),
-            )
-        }
+        self.record("callback", Fault::Callback)?;
+        Ok(serde_json::from_str(r#"{"content":[{"type":"text","text":"rewritten"}]}"#).unwrap())
     }
     async fn success(
         &self,
@@ -255,12 +249,7 @@ impl ToolLog for Logger {
         _start: DateTime<Utc>,
         _end: DateTime<Utc>,
     ) -> Result<(), ExecuteError> {
-        self.events.lock().unwrap().push("success".to_owned());
-        if self.fault == Fault::Success {
-            Err(ExecuteError::Logging)
-        } else {
-            Ok(())
-        }
+        self.record("success", Fault::Success)
     }
 }
 

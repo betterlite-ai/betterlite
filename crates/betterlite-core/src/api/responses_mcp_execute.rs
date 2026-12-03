@@ -76,7 +76,6 @@ pub struct ResponsesMcpExecute<'service> {
     pub timeout: Duration,
 }
 
-// ast-grep-ignore: no-long-names
 pub fn decode_responses_mcp_execute(
     bytes: &[u8],
     limits: &ApiLimits,

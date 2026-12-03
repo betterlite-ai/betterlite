@@ -177,10 +177,14 @@ async fn denied_tool_call(#[case] offered: bool) {
 fn replays_corpus() {
     let folder =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/responses_mcp_execute");
-    for entry in std::fs::read_dir(folder).unwrap() {
-        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-        let _result = decode_responses_mcp_execute(&bytes, &ApiLimits::default());
-    }
+    let results: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            decode_responses_mcp_execute(&bytes, &ApiLimits::default())
+        })
+        .collect();
+    assert!(!results.is_empty());
 }
 
 mod lifecycle;

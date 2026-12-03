@@ -65,33 +65,43 @@ class Script(MCPServerManager):
         return TypeAdapter(CallToolResult).validate_python(self.spec["response"])
 
 
-async def execute(spec: Input, script: Script) -> Output:
-    results = await LiteLLM_Proxy_MCP_Handler._execute_tool_calls(  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L687
-        tool_server_map=spec["tool_server_map"],
-        tool_calls=spec["tool_calls"],
-        user_api_key_auth=None,
-        litellm_call_id="oracle-call",
-    )
-    views = [
-        ToolResult(
-            tool_call_id=result["tool_call_id"],
-            name=result["name"],
-            result=(
-                "failure"
-                if spec["status"] is not None and result["result"].startswith("Tool call failed:")
-                else result["result"]
-            ),
+class Handler(LiteLLM_Proxy_MCP_Handler):
+    @classmethod
+    async def execute(cls, spec: Input, script: Script) -> Output:
+        results = await cls._execute_tool_calls(
+            tool_server_map=spec["tool_server_map"],
+            tool_calls=spec["tool_calls"],
+            user_api_key_auth=None,
+            litellm_call_id="oracle-call",
         )
-        for result in results
-    ]
-    return Output(effects=script.effects, tool_results=views)
+        views = [
+            ToolResult(
+                tool_call_id=result["tool_call_id"],
+                name=result["name"],
+                result=(
+                    "failure"
+                    if (
+                        spec["status"] is not None
+                        and result["result"].startswith("Tool call failed:")
+                    )
+                    else result["result"]
+                ),
+            )
+            for result in results
+        ]
+        return Output(effects=script.effects, tool_results=views)
+
+
+def exchange_manager(manager: MCPServerManager) -> MCPServerManager:
+    previous = mcp_server_manager.global_mcp_server_manager
+    mcp_server_manager.global_mcp_server_manager = manager  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L7433
+    return previous
 
 
 def run(input_value: Input) -> Output:
     script = Script(input_value)
-    previous = mcp_server_manager.global_mcp_server_manager
-    mcp_server_manager.global_mcp_server_manager = script
+    previous = exchange_manager(script)
     try:
-        return asyncio.run(execute(input_value, script))
+        return asyncio.run(Handler.execute(input_value, script))
     finally:
-        mcp_server_manager.global_mcp_server_manager = previous
+        exchange_manager(previous)
