@@ -142,6 +142,12 @@ impl FakeCatalog {
         self.errors.insert(name.to_owned(), message.to_owned());
         self
     }
+
+    #[must_use]
+    fn serving(mut self, name: &str) -> Self {
+        self.found.push(name.to_owned());
+        self
+    }
 }
 
 fn toolset(name: &str) -> MCPToolset {
@@ -350,9 +356,9 @@ fn proxy_path_mcp_name_table(#[case] server_url: &str, #[case] expected: Option<
     &["a", "b"]
 )]
 #[case::litellm_metadata_tags(Some(r#"{"litellm_metadata":{"tags":["c"]}}"#), &["c"])]
-#[case::empty_metadata_tags(
+#[case::empty_metadata_tags_are_used_as_given(
     Some(r#"{"metadata":{"tags":[]},"litellm_metadata":{"tags":["c"]}}"#),
-    &["c"]
+    &[]
 )]
 #[case::user_agent(
     Some(r#"{"proxy_server_request":{"headers":{"user-agent":"sdk/1.2"}}}"#),
@@ -467,6 +473,31 @@ async fn unknown_server_no_fetch(#[case] case: CatalogCase, #[case] error: Optio
         Some(McpPermissionContext::default())
     );
     assert_eq!(result.diagnostics.len(), usize::from(error.is_some()));
+}
+
+#[tokio::test]
+async fn cached_toolset_is_served() {
+    let service = selection(
+        FakeRegistry::new(Vec::new()),
+        FakeCatalog::new(true).serving("team-tools"),
+        FakePermissions::allowing(BTreeMap::new()),
+    );
+    let input = ResponsesMcpSelectionInput {
+        tools: vec![mcp_tool("https://gw.example.com/mcp/team-tools")],
+        ..ResponsesMcpSelectionInput::default()
+    };
+    let result = service.select(&input).await;
+    assert_eq!(reads(&service.registry), 1);
+    assert_eq!(lookups(&service.toolsets), strings(&["team-tools"]));
+    assert_eq!(result.served, strings(&["team-tools"]));
+    assert_eq!(result.routes, vec![true]);
+    assert_eq!(result.split.gateway_tools.len(), 1);
+    assert_eq!(
+        result.split.gateway_tools[0].server_url.as_deref(),
+        Some("litellm_proxy/mcp/team-tools")
+    );
+    assert!(result.split.other_tools.is_empty());
+    assert!(result.diagnostics.is_empty());
 }
 
 fn resolved_permissions() -> BTreeMap<String, Vec<String>> {
@@ -608,6 +639,7 @@ fn allowed_tools(case: AllowedCase) -> Option<McpAllowedToolsValue> {
             McpToolFilter {
                 read_only: None,
                 tool_names: Some(strings(&["weather"])),
+                extra: BTreeMap::new(),
             },
         ))),
         AllowedCase::Empty => Some(McpAllowedToolsValue::List(Vec::new())),

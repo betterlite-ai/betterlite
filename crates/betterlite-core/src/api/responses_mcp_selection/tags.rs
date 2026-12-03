@@ -44,10 +44,9 @@ fn params_view(request: &ParentRequest) -> ParamsView<'_> {
     }
 }
 
+// an explicit tags list is used as given; only an absent or null one falls through
 fn metadata_tags(metadata: Option<&TagsMetadata>) -> Option<Vec<String>> {
-    metadata
-        .and_then(|metadata| metadata.tags.clone())
-        .filter(|tags| !tags.is_empty())
+    metadata.and_then(|metadata| metadata.tags.clone())
 }
 
 fn append_user_agent_tags(tags: &mut Vec<String>, headers: Option<&BTreeMap<String, String>>) {
