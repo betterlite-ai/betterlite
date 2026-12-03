@@ -28,6 +28,7 @@ use super::settings::AdvisorSettings;
 use super::sub_call::{AdvisorSubCall, install, status_class, wired_port};
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
+use crate::api::messages_native_execute::error::MessagesExecuteError;
 use crate::api::messages_native_execute::seams::{ADVISOR_TOOL_TYPE, MessagesInterceptor};
 
 mod support;
@@ -788,6 +789,38 @@ async fn missing_tool_and_missing_model_raise_the_litellm_value_errors() {
         message,
         "advisor tool definition must include a 'model' field specifying the advisor model"
     );
+}
+
+#[rstest]
+#[case::model("model", "7", "model", "a string")]
+#[case::max_uses("max_uses", r#""five""#, "max_uses", "an integer")]
+#[case::api_key("api_key", "true", "api_key", "a string")]
+#[case::api_base("api_base", "[]", "api_base", "a string")]
+#[tokio::test]
+async fn a_wrong_typed_advisor_field_names_the_field(
+    #[case] key: &'static str,
+    #[case] raw: &'static str,
+    #[case] named: &'static str,
+    #[case] expected: &'static str,
+) {
+    let tool = advisor_tool_with("advisor-1", None, vec![(key, json_value(raw))]);
+    let fixture = Fixture::new(Some(vec![tool]));
+    let harness = Arc::new(Harness::with_answers(Vec::new(), Vec::new()));
+    let advisor_handler = handler(&harness, settings(true));
+
+    let Err(error) = advisor_handler.handle(&fixture.interceptor_request()).await else {
+        panic!("a wrong-typed advisor field must be refused")
+    };
+    match error {
+        MessagesExecuteError::FieldType {
+            field,
+            expected: text,
+        } => {
+            assert_eq!(field, named);
+            assert_eq!(text, expected);
+        }
+        other => panic!("a wrong-typed advisor field raises a field error, not {other}"),
+    }
 }
 
 fn load_config(environment: &[(&str, &str)], source: &str) -> Result<Config, ConfigError> {
