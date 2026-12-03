@@ -3,15 +3,17 @@
 pub(crate) mod support;
 
 use axum::http::StatusCode;
+use betterlite_db::mcp::table_access::types::McpTableError;
+use betterlite_mcp::server_payload::PayloadError;
 use rstest::rstest;
 
 use self::support::{
     ADMIN_KEY, Fixture, REGISTER_BODY, TEAM_KEY, admin, call, context, error_text, get, post, send,
 };
-use super::RejectMcpServerRequest;
 use super::pinning::PIN_PATH;
 use super::review::{APPROVE_PATH, REJECT_PATH};
 use super::submissions::{REGISTER_PATH, SUBMISSIONS_PATH};
+use super::{CatalogFetchError, RejectMcpServerRequest, ReviewError};
 
 const TEAM_REQUIRED: &str =
     "Registration requires an API key associated with a team. Use a team-scoped key.";
@@ -84,4 +86,24 @@ async fn routes_without_a_context_fall_back_to_the_default_auth() {
 fn reject_requests_default_their_notes(#[case] body: &str, #[case] expected: Option<&str>) {
     let request: RejectMcpServerRequest = serde_json::from_str(body).unwrap();
     assert_eq!(request.review_notes.as_deref(), expected);
+}
+
+// The failure span takes LiteLLM's exception class and status; nothing on the route response shows them
+#[rstest]
+#[case(ReviewError::InvalidBody { issues: Vec::new() }, "RequestValidationError", Some(422))]
+#[case(ReviewError::TeamRequired, "HTTPException", Some(400))]
+#[case(ReviewError::Payload(PayloadError::SeparatorInName { separator: String::from("-"), name: String::from("bad-name") }), "HTTPException", Some(400))]
+#[case(ReviewError::NotFound { server_id: String::from("srv") }, "HTTPException", Some(404))]
+#[case(ReviewError::Catalog(CatalogFetchError::Exception { status: StatusCode::BAD_GATEWAY, message: String::from("upstream unreachable") }), "HTTPException", Some(502))]
+#[case(ReviewError::Catalog(CatalogFetchError::Failed), "Exception", None)]
+#[case(ReviewError::Store(McpTableError::MissingServerId), "Exception", None)]
+fn failure_facts_name_the_exception_class_and_status(
+    #[case] error: ReviewError,
+    #[case] class_name: &str,
+    #[case] status: Option<u16>,
+) {
+    let facts = error.facts();
+    assert_eq!(facts.class_name, class_name);
+    assert_eq!(facts.status_code, status);
+    assert_eq!(facts.message.as_deref(), Some(error.to_string().as_str()));
 }
