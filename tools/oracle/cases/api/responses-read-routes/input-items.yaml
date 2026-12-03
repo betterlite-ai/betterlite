@@ -1,0 +1,77 @@
+name: responses-read-input-items
+config: |
+  model_list:
+    - model_name: mock-model
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-mock
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+steps:
+  - request:
+      method: GET
+      path: /v1/responses/resp_items/input_items?limit=1&after=item_query&before=before_query&order=asc&include=message.input_image.image_url&api-version=2024-10-21
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/responses/resp_items/input_items
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        after: item_body
+        before: before_body
+        include: [message.input_image.image_url]
+        limit: 2
+        order: asc
+        model: mock-model
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/responses/resp_items/input_items
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body:
+        after: null
+        before: null
+        include: []
+        limit: null
+        order: null
+        model: mock-model
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/responses/litellm_poll_x/input_items
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
