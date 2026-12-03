@@ -521,25 +521,17 @@ async fn assert_out_of_range_limit(
 }
 
 async fn assert_unparsable_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
-    let unparsable_limit_reply = call(state, Some(&caller()), "/files?limit=abc").await;
-    assert_eq!(
-        unparsable_limit_reply.status,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    assert_eq!(
-        text(&unparsable_limit_reply.body, "/detail/0/loc/0"),
-        "query"
-    );
-    assert_eq!(
-        text(&unparsable_limit_reply.body, "/detail/0/loc/1"),
-        "limit"
-    );
-    assert_eq!(
-        text(&unparsable_limit_reply.body, "/detail/0/type"),
-        "int_parsing"
-    );
-    assert_eq!(text(&unparsable_limit_reply.body, "/detail/0/input"), "abc");
-    assert!(unparsable_limit_reply.body.pointer("/error").is_none());
+    let reply = call(state, Some(&caller()), "/files?limit=abc").await;
+    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_unparsable_limit_details(&reply);
+}
+
+fn assert_unparsable_limit_details(reply: &support::Reply) {
+    assert_eq!(text(&reply.body, "/detail/0/loc/0"), "query");
+    assert_eq!(text(&reply.body, "/detail/0/loc/1"), "limit");
+    assert_eq!(text(&reply.body, "/detail/0/type"), "int_parsing");
+    assert_eq!(text(&reply.body, "/detail/0/input"), "abc");
+    assert!(reply.body.pointer("/error").is_none());
 }
 
 async fn assert_managed_list_is_allowed() {
