@@ -79,3 +79,43 @@ fn answer_extras(#[case] usage: &str, #[case] expected_details: &str) {
         serde_json::from_str::<Option<BTreeMap<String, Option<u64>>>>(expected_details).unwrap()
     );
 }
+
+// The shared message type writes the holder LiteLLM's plain-HTTP handlers leave out; docs/deviations/B10240.yaml
+// records the difference and the three oracle cases that ignore it.
+#[rstest]
+#[case::cloudflare(HostedPlatform::Cloudflare, "cf")]
+#[case::together_ai(HostedPlatform::TogetherAi, "together")]
+#[case::experimental_perplexity(HostedPlatform::Perplexity, "sonar")]
+fn answer_message_carries_the_refusal_holder(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+) {
+    let provider = Provider::HostedPlatform(platform);
+    let deployment = if platform == HostedPlatform::Perplexity {
+        super::experimental_deployment(model)
+    } else {
+        deployment(model, true)
+    };
+    let prepared = provider
+        .prepare(&chat(model, false, ""), &deployment, &catalog())
+        .unwrap();
+    let body = format!(
+        r#"{{"id":"reply","object":"chat.completion","created":1,"model":"{model}","choices":[{{"index":0,"message":{{"role":"assistant","content":"answer"}},"finish_reason":"stop"}}]}}"#
+    );
+    let response = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: body.into_bytes(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("chat reply")
+    };
+    let message = serde_json::to_string(&reply.choices[0].message).unwrap();
+    assert!(
+        message.contains(r#""provider_specific_fields":{"refusal":null}"#),
+        "{message}"
+    );
+}
