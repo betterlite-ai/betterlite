@@ -221,7 +221,7 @@ async fn pre_call_failure_cases(plain: &Arc<ServerState>) {
     )
     .await;
     assert_pre_call_failure(
-        &plain,
+        plain,
         PreCallFailure::RateLimited(rate_limited_failure("slow down")),
         StatusCode::TOO_MANY_REQUESTS,
     )
