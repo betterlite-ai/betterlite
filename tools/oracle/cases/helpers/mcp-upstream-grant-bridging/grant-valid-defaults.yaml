@@ -1,0 +1,36 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-grant-bridging-grant-valid-defaults",
+  "call": {
+    "b4666": {
+      "function": "grant_from_response",
+      "responses": [
+        {
+          "access_token": "a"
+        },
+        {
+          "access_token": "a",
+          "token_type": "MAC",
+          "scope": "read",
+          "expires_in": "60"
+        },
+        {
+          "access_token": "a",
+          "token_type": "",
+          "scope": "",
+          "expires_in": "bad"
+        },
+        {
+          "access_token": "a",
+          "token_type": false,
+          "scope": 5,
+          "expires_in": null
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
