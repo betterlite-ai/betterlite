@@ -29,9 +29,9 @@ pub(crate) trait CreateGuardrail: Send + Sync {
     async fn check(&self, data: &Object) -> Result<(), Box<ModifyResponseFailure>>;
 }
 
-pub(crate) struct FailureReporter {
-    pub(crate) hook: Arc<FailureHook>,
-    pub(crate) callbacks: Vec<Arc<dyn ProxyCallback>>,
+pub struct FailureReporter {
+    pub hook: Arc<FailureHook>,
+    pub callbacks: Vec<Arc<dyn ProxyCallback>>,
 }
 
 #[async_trait]

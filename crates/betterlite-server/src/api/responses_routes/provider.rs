@@ -92,6 +92,9 @@ impl DeploymentHookDispatcher for Provider {
     }
 }
 
+type RouteDeps<'call> =
+    ResponsesCreateDeps<'call, Provider, ResponsesConfigs<'call>, Provider, Continuation, ()>;
+
 impl Provider {
     pub(super) async fn invoke(
         &self,
@@ -109,36 +112,7 @@ impl Provider {
             provider: self.clone(),
             call_id: log.state.litellm_call_id.clone(),
         };
-        let deps = ResponsesCreateDeps {
-            resolver: self,
-            lookup: &configs,
-            configs: &configs,
-            source: self,
-            supplied: None,
-            environment: &self.server.shared.environment,
-            prompts: None,
-            file_mapping: None,
-            hooks: CreateHooks {
-                callbacks: CallbackLists {
-                    global: &[],
-                    dynamic: &[],
-                },
-                resolver: self,
-                dispatcher: self,
-                executor: &continuation,
-                logging: None,
-            },
-            interception: &RefusingInterception,
-            bridge: self,
-            drop_params: self
-                .server
-                .config
-                .sections
-                .drop_params
-                .policy
-                .global_drop_params,
-            reasoning_auto_summary: false,
-        };
+        let deps = self.create_deps(&configs, &continuation);
         aresponses(
             &AsyncCreateDeps {
                 resolver: self,
@@ -151,5 +125,42 @@ impl Provider {
             log,
         )
         .await
+    }
+
+    fn create_deps<'call>(
+        &'call self,
+        configs: &'call ResponsesConfigs<'call>,
+        continuation: &'call Continuation,
+    ) -> RouteDeps<'call> {
+        ResponsesCreateDeps {
+            resolver: self,
+            lookup: configs,
+            configs,
+            source: self,
+            supplied: None,
+            environment: &self.server.shared.environment,
+            prompts: None,
+            file_mapping: None,
+            hooks: CreateHooks {
+                callbacks: CallbackLists {
+                    global: &[],
+                    dynamic: &[],
+                },
+                resolver: self,
+                dispatcher: self,
+                executor: continuation,
+                logging: None,
+            },
+            interception: &RefusingInterception,
+            bridge: self,
+            drop_params: self
+                .server
+                .config
+                .sections
+                .drop_params
+                .policy
+                .global_drop_params,
+            reasoning_auto_summary: false,
+        }
     }
 }

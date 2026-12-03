@@ -40,17 +40,7 @@ impl ChatBridge<()> for Provider {
         let cache = empty_cache().map_err(|error| BridgeError {
             message: error.to_string(),
         })?;
-        let request = bridge_request(call)?;
-        let kwargs = transcode(call.kwargs).map_err(|error| BridgeError {
-            message: error.to_string(),
-        })?;
-        let headers = call
-            .extra_headers
-            .map(transcode)
-            .transpose()
-            .map_err(|error| BridgeError {
-                message: error.to_string(),
-            })?;
+        let prepared = bridge_request(call)?;
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
@@ -63,11 +53,11 @@ impl ChatBridge<()> for Provider {
             &deps,
             ResponseCall {
                 model: call.model,
-                request: &request,
+                request: &prepared.request,
                 custom_llm_provider: call.custom_llm_provider,
                 stream: call.stream,
-                extra_headers: headers.as_ref(),
-                kwargs: &kwargs,
+                extra_headers: prepared.headers.as_ref(),
+                kwargs: &prepared.kwargs,
                 logging: None,
                 sources: EventSources::system(),
                 context: Assembly,
@@ -81,7 +71,13 @@ impl ChatBridge<()> for Provider {
     }
 }
 
-fn bridge_request(call: &BridgeCall<'_>) -> Result<ResponsesApiRequestParams, BridgeError> {
+struct BridgeRequest {
+    request: ResponsesApiRequestParams,
+    headers: Option<Json>,
+    kwargs: IndexMap<String, Json>,
+}
+
+fn bridge_request(call: &BridgeCall<'_>) -> Result<BridgeRequest, BridgeError> {
     let mut fields = call.request.clone();
     fields.insert(
         String::from("model"),
@@ -93,8 +89,20 @@ fn bridge_request(call: &BridgeCall<'_>) -> Result<ResponsesApiRequestParams, Br
             message: error.to_string(),
         })?,
     );
-    transcode(&fields).map_err(|error| BridgeError {
-        message: error.to_string(),
+    Ok(BridgeRequest {
+        request: transcode(&fields).map_err(|error| BridgeError {
+            message: error.to_string(),
+        })?,
+        kwargs: transcode(call.kwargs).map_err(|error| BridgeError {
+            message: error.to_string(),
+        })?,
+        headers: call
+            .extra_headers
+            .map(transcode)
+            .transpose()
+            .map_err(|error| BridgeError {
+                message: error.to_string(),
+            })?,
     })
 }
 

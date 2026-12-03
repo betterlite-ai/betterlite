@@ -1,6 +1,6 @@
 mod admission;
 mod answer;
-pub(crate) mod blocked;
+pub mod blocked;
 mod chat;
 mod continuation;
 mod dispatch;
