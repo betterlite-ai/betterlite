@@ -22,7 +22,10 @@ pub struct Settings {
 }
 impl Section for Raw {
     type Settings = Settings;
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         Ok(Settings {
             require_key_mcp_access_defined: flag(
                 self.general_settings.require_key_mcp_access_defined,
@@ -44,11 +47,10 @@ enum Flag {
     Literal(bool),
     Reference(String),
 }
-fn flag<L: EnvironmentLookup>(
-    value: Option<Flag>,
-    path: &str,
-    lookup: &L,
-) -> Result<bool, ConfigError> {
+fn flag<L>(value: Option<Flag>, path: &str, lookup: &L) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
     match value {
         None => Ok(false),
         Some(Flag::Literal(enabled)) => Ok(enabled),

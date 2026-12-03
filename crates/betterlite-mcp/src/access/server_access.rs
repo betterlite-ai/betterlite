@@ -44,10 +44,10 @@ pub(super) type StepResult<Value, Grants, Ceilings> = Result<
     >,
 >;
 
-pub(super) async fn denied<R: AccessReads>(
-    reads: &R,
-    auth: Option<&UserAPIKeyAuth>,
-) -> ServerAccess {
+pub(super) async fn denied<R>(reads: &R, auth: Option<&UserAPIKeyAuth>) -> ServerAccess
+where
+    R: AccessReads,
+{
     let scoped = reads.key_declares_mcp_scope(auth).await.unwrap_or(false);
     ServerAccess {
         server_ids: Vec::new(),
@@ -59,17 +59,18 @@ pub(super) async fn denied<R: AccessReads>(
     }
 }
 
-pub(super) async fn guarded<
+pub(super) async fn guarded<R, V, G, C, H>(
+    access: &McpAccess<R, V, G, C, H>,
+    auth: Option<&UserAPIKeyAuth>,
+    keyless: bool,
+) -> ServerAccess
+where
     R: AccessReads,
     V: RegistryReads,
     G: GrantReads,
     C: CeilingReads,
     H: DelegatedHuman,
->(
-    access: &McpAccess<R, V, G, C, H>,
-    auth: Option<&UserAPIKeyAuth>,
-    keyless: bool,
-) -> ServerAccess {
+{
     match resolve(access, auth, keyless).await {
         Ok(result) => result,
         Err(error) => {
@@ -89,17 +90,18 @@ pub(super) async fn guarded<
     }
 }
 
-async fn resolve<
+async fn resolve<R, V, G, C, H>(
+    access: &McpAccess<R, V, G, C, H>,
+    auth: Option<&UserAPIKeyAuth>,
+    keyless: bool,
+) -> StepResult<ServerAccess, G, C>
+where
     R: AccessReads,
     V: RegistryReads,
     G: GrantReads,
     C: CeilingReads,
     H: DelegatedHuman,
->(
-    access: &McpAccess<R, V, G, C, H>,
-    auth: Option<&UserAPIKeyAuth>,
-    keyless: bool,
-) -> StepResult<ServerAccess, G, C> {
+{
     let empty_scope = ServerAccess {
         server_ids: Vec::new(),
         scope: AccessScope::Scoped,
@@ -123,17 +125,18 @@ async fn resolve<
     })
 }
 
-async fn key_and_team<
+async fn key_and_team<R, V, G, C, H>(
+    access: &McpAccess<R, V, G, C, H>,
+    auth: Option<&UserAPIKeyAuth>,
+    keyless: bool,
+) -> StepResult<Option<Capped>, G, C>
+where
     R: AccessReads,
     V: RegistryReads,
     G: GrantReads,
     C: CeilingReads,
     H: DelegatedHuman,
->(
-    access: &McpAccess<R, V, G, C, H>,
-    auth: Option<&UserAPIKeyAuth>,
-    keyless: bool,
-) -> StepResult<Option<Capped>, G, C> {
+{
     let grant_auth = auth
         .map(|caller| GrantAuth::from_auth(&copy_for_cache(caller)))
         .transpose()?;
@@ -162,12 +165,15 @@ async fn key_and_team<
     }))
 }
 
-async fn finish<C: CeilingReads>(
+async fn finish<C>(
     ceilings: &Ceilings<C>,
     auth: Option<&UserAPIKeyAuth>,
     lower: Capped,
     keyless: bool,
-) -> Result<Capped, CeilingsError<C::Error>> {
+) -> Result<Capped, CeilingsError<C::Error>>
+where
+    C: CeilingReads,
+{
     let caller = ceilings
         .apply_agent_caller_ceiling(lower.servers, auth)
         .await?;
@@ -201,12 +207,15 @@ fn key_team(key: Vec<String>, team: Vec<String>, require_key: bool) -> Vec<Strin
     }
 }
 
-async fn end_and_agent<C: CeilingReads>(
+async fn end_and_agent<C>(
     ceilings: &Ceilings<C>,
     settings: &AccessSettings,
     auth: Option<&UserAPIKeyAuth>,
     mut allowed: Capped,
-) -> Result<Option<Capped>, CeilingsError<C::Error>> {
+) -> Result<Option<Capped>, CeilingsError<C::Error>>
+where
+    C: CeilingReads,
+{
     if auth.is_some_and(|caller| source_identity(caller).end_user_id.is_some()) {
         let end = ceilings.end_user_servers(auth).await?;
         // ast-grep-ignore: no-long-names - the task requires this public setting name

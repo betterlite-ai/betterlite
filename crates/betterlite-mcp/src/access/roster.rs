@@ -4,12 +4,15 @@ use betterlite_auth::source_auth::source_identity;
 use tracing::{info, warn};
 mod tests;
 
-pub(super) async fn checked<R: AccessReads>(
+pub(super) async fn checked<R>(
     reads: &R,
     team_id: &str,
     auth: &UserAPIKeyAuth,
     user_id: &str,
-) -> Result<Option<SourceTeam>, AccessReadError> {
+) -> Result<Option<SourceTeam>, AccessReadError>
+where
+    R: AccessReads,
+{
     let identity = source_identity(auth);
     let Some(team) = reads.team(team_id, identity.requires_fresh_policy).await? else {
         return Ok(None);

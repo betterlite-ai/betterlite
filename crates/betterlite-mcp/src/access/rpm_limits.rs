@@ -7,16 +7,17 @@ use betterlite_auth::source_auth::source_identity;
 use std::collections::BTreeMap;
 mod tests;
 
-pub(super) async fn resolve<
+pub(super) async fn resolve<R, V, G, C, H>(
+    access: &McpAccess<R, V, G, C, H>,
+    auth: &UserAPIKeyAuth,
+) -> Result<Option<TeamRpmLimits>, AccessError>
+where
     R: AccessReads,
     V: RegistryReads,
     G: GrantReads,
     C: CeilingReads,
     H: DelegatedHuman,
->(
-    access: &McpAccess<R, V, G, C, H>,
-    auth: &UserAPIKeyAuth,
-) -> Result<Option<TeamRpmLimits>, AccessError> {
+{
     let grants = access.admitted_source_grants(auth, None).await?;
     let mut limits = BTreeMap::new();
     for grant in &grants {

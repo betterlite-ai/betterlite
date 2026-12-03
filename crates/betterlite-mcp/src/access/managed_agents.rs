@@ -10,16 +10,17 @@ use betterlite_auth::source_auth::{managed_context, source_identity};
 use std::collections::BTreeSet;
 mod tests;
 
-pub(super) async fn resolve<
+pub(super) async fn resolve<R, V, G, C, H>(
+    access: &McpAccess<R, V, G, C, H>,
+    auth: &UserAPIKeyAuth,
+) -> StepResult<Vec<String>, G, C>
+where
     R: AccessReads,
     V: RegistryReads,
     G: GrantReads,
     C: CeilingReads,
     H: DelegatedHuman,
->(
-    access: &McpAccess<R, V, G, C, H>,
-    auth: &UserAPIKeyAuth,
-) -> StepResult<Vec<String>, G, C> {
+{
     let mut servers: BTreeSet<String> = access
         .ceilings
         .agent_servers(Some(auth), None)
