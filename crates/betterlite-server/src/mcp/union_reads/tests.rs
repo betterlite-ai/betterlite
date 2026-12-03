@@ -38,7 +38,7 @@ fn maps_rows_and_errors() {
 
 #[tokio::test]
 async fn missing_database_is_empty() {
-    let reads = LiveUnionReads::<McpTableStore<'_>, MCPToolsetRepository<'_>> {
+    let reads: LiveUnionReads<'_, McpTableStore<'_>, MCPToolsetRepository<'_>> = LiveUnionReads {
         submitted: None,
         toolsets: None,
     };
@@ -67,7 +67,7 @@ use betterlite_db::mcp::table_access::{
     filter::FindServers, rows::ServerUpdate, types::McpServerAccess,
 };
 use rstest::rstest;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 struct Store {
     calls: Mutex<Vec<String>>,
 }
@@ -75,15 +75,17 @@ impl McpServerAccess for Store {
     async fn find_servers(&self, request: &FindServers) -> Result<Vec<JsonData>, McpTableError> {
         self.calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(format!("submitted:{:?}", request.filter));
-        Ok(serde_json::from_str(r#"[{"server_id":"test-server"}]"#).unwrap())
+        serde_json::from_str(r#"[{"server_id":"test-server"}]"#).map_err(McpTableError::Json)
     }
     async fn update_server(
         &self,
         _request: &ServerUpdate,
     ) -> Result<Option<JsonData>, McpTableError> {
-        panic!("unexpected update")
+        Err(McpTableError::ServerNotFound {
+            server_id: "test-update".to_owned(),
+        })
     }
 }
 impl ToolsetTable for Store {
@@ -93,11 +95,11 @@ impl ToolsetTable for Store {
         use_writer: bool,
     ) -> Result<Vec<StoredRow>, MCPToolsetStorageError> {
         let ToolsetFilter::Ids(ids) = filter else {
-            panic!("missing filter")
+            return Err(MCPToolsetStorageError::Table(TableError::MissingRow));
         };
         self.calls
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(format!("{}:{use_writer}", ids.join(",")));
         Ok(vec![StoredRow {
             toolset_id: "test-set".to_owned(),
@@ -111,26 +113,26 @@ impl ToolsetTable for Store {
         }])
     }
     async fn create(&self, _row: StoredRow) -> Result<StoredRow, MCPToolsetStorageError> {
-        panic!("unexpected create")
+        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
     }
     async fn find_unique(&self, _id: &str) -> Result<Option<StoredRow>, MCPToolsetStorageError> {
-        panic!("unexpected lookup")
+        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
     }
     async fn find_first_by_name(
         &self,
         _name: &str,
     ) -> Result<Option<StoredRow>, MCPToolsetStorageError> {
-        panic!("unexpected lookup")
+        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
     }
     async fn update(
         &self,
         _id: &str,
         _update: ToolsetUpdate,
     ) -> Result<Option<StoredRow>, MCPToolsetStorageError> {
-        panic!("unexpected update")
+        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
     }
     async fn delete(&self, _id: &str) -> Result<Option<StoredRow>, MCPToolsetStorageError> {
-        panic!("unexpected delete")
+        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
     }
 }
 #[rstest]
