@@ -44,10 +44,7 @@ pub fn mcp_server_url(tool: &McpToolConfig) -> Option<&str> {
 
 #[must_use]
 pub fn names_gateway_explicitly(tool: &McpToolConfig) -> bool {
-    match mcp_server_url(tool) {
-        Some(url) => url.starts_with(LITELLM_PROXY_MCP_SERVER_URL),
-        None => false,
-    }
+    mcp_server_url(tool).is_some_and(|url| url.starts_with(LITELLM_PROXY_MCP_SERVER_URL))
 }
 
 #[must_use]

@@ -98,11 +98,13 @@ impl ToolsetPermissionSource for FakePermissions {
         if !self.database {
             return Ok(BTreeMap::new());
         }
-        match &self.error {
-            Some(message) => Err(ScriptError {
-                message: message.clone(),
-            }),
-            None => Ok(self.permissions.clone()),
-        }
+        self.error.as_ref().map_or_else(
+            || Ok(self.permissions.clone()),
+            |message| {
+                Err(ScriptError {
+                    message: message.clone(),
+                })
+            },
+        )
     }
 }

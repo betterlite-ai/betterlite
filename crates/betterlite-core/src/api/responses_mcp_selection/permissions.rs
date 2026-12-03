@@ -90,9 +90,9 @@ fn merged_row(
 
 // list(set(existing_tools) | set(tool_names)), sorted so the row is deterministic
 fn merge_tool_names(existing: &mut Vec<String>, tool_names: &[String]) {
-    let mut names: BTreeSet<&String> = existing.iter().chain(tool_names).collect();
-    existing.clear();
-    existing.extend(names.into_iter().cloned());
+    existing.extend_from_slice(tool_names);
+    existing.sort_unstable();
+    existing.dedup();
 }
 
 fn scoped_row(
