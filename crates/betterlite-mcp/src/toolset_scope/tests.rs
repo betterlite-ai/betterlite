@@ -253,10 +253,8 @@ async fn refusal_admin_passes_without_reading_grants() {
         .await
         .unwrap();
     assert!(scope.granted.calls().is_empty());
-    assert_eq!(
-        source_identity(&result).mcp_toolset_id,
-        Some("test-toolset")
-    );
+    let pinned = source_identity(&result).mcp_toolset_id;
+    assert_eq!(pinned, Some("test-toolset"));
     let row = permission_row(&result);
     assert_eq!(row.object_permission_id, "toolset-scope");
     assert_eq!(
@@ -321,10 +319,8 @@ async fn scoped_key_gets_the_rewritten_row_and_the_pin() {
         .await
         .unwrap();
     assert_eq!(source_identity(&result).user_id, Some("test-acting"));
-    assert_eq!(
-        source_identity(&result).mcp_toolset_id,
-        Some("test-toolset")
-    );
+    let pinned = source_identity(&result).mcp_toolset_id;
+    assert_eq!(pinned, Some("test-toolset"));
     let row = permission_row(&result);
     assert_eq!(row.object_permission_id, "test-existing");
     assert_eq!(
@@ -336,14 +332,10 @@ async fn scoped_key_gets_the_rewritten_row_and_the_pin() {
     );
     assert_eq!(row.mcp_tool_permissions, Some(two_servers()));
     assert_eq!(row.mcp_toolsets, Some(Vec::new()));
-    assert_eq!(
-        row.mcp_access_groups,
-        PermissionList(Some(vec!["test-group".to_owned()]))
-    );
-    assert_eq!(
-        row.models,
-        PermissionList(Some(vec!["test-model".to_owned()]))
-    );
+    let expected_groups = PermissionList(Some(vec!["test-group".to_owned()]));
+    assert_eq!(row.mcp_access_groups, expected_groups);
+    let expected_models = PermissionList(Some(vec!["test-model".to_owned()]));
+    assert_eq!(row.models, expected_models);
     assert_eq!(scope.granted.calls(), vec!["test-acting".to_owned()]);
     assert_eq!(scope.permissions.calls(), vec![toolset_call()]);
 }
@@ -363,10 +355,8 @@ async fn scoped_key_without_a_row_gets_the_toolset_scope_row() {
         .apply_toolset_scope(&input, "test-toolset")
         .await
         .unwrap();
-    assert_eq!(
-        source_identity(&result).mcp_toolset_id,
-        Some("test-toolset")
-    );
+    let pinned = source_identity(&result).mcp_toolset_id;
+    assert_eq!(pinned, Some("test-toolset"));
     let row = permission_row(&result);
     assert_eq!(row.object_permission_id, "toolset-scope");
     assert_eq!(
@@ -444,18 +434,12 @@ async fn scoped_permissions_are_read_without_the_fresh_flag() {
 #[tokio::test]
 async fn admitted_user_is_pinned_without_rewriting_the_permission() {
     let input = auth(r#"{"user_id":"test-session"}"#);
-    let admitted = with_session_resource_server_id(
-        admitted_subject(
-            serde_json::from_str(
-                r#"{"user_id":"test-user","object_permission":{"object_permission_id":"test-own","mcp_servers":["test-server"]}}"#,
-            )
-            .unwrap(),
-            None,
-            true,
-        )
-        .unwrap(),
-        Some("test-server-a".to_owned()),
-    );
+    let fields = serde_json::from_str(
+        r#"{"user_id":"test-user","object_permission":{"object_permission_id":"test-own","mcp_servers":["test-server"]}}"#,
+    )
+    .unwrap();
+    let subject = admitted_subject(fields, None, true).unwrap();
+    let admitted = with_session_resource_server_id(subject, Some("test-server-a".to_owned()));
     let serialized_before = serde_json::to_string(&admitted).unwrap();
     let acting = FakeActingUsers::returning(admitted);
     let granted = FakeGrantedToolsets::granting(&["test-toolset"]);
