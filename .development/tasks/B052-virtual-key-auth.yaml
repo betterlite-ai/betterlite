@@ -94,6 +94,11 @@ scope:
     - crates/betterlite-server/src/api/claude_plugin_read/tests.rs
     - crates/betterlite-server/src/api/claude_gateway_settings/tests.rs
     - crates/betterlite-server/src/cache_activity_routes/tests.rs
+    - crates/betterlite-server/src/compliance_checks/tests.rs
+    - crates/betterlite-server/src/cost_estimate_route/tests.rs
+    - crates/betterlite-server/src/release_info/tests/composition.rs
+    - crates/betterlite-server/src/router_settings/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
     - crates/betterlite-server/src/state/virtual_key_auth.rs
     - crates/betterlite-server/src/state/virtual_key_auth/**
     - crates/betterlite-auth/src/auth_key_validation.rs
