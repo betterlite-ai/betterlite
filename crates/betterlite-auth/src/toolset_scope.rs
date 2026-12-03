@@ -57,13 +57,12 @@ pub fn scope_to_toolset(
 ) -> UserAPIKeyAuth {
     let mut scoped = pin_toolset(auth, toolset_id);
     let server_ids: Vec<String> = tool_permissions.keys().cloned().collect();
-    let row = match &auth.view.token.object_permission {
-        Some(existing) => {
-            let mut updated = existing.clone();
-            updated.mcp_servers = PermissionList(Some(server_ids));
-            updated.mcp_tool_permissions = Some(tool_permissions.clone());
-            updated.mcp_toolsets = Some(Vec::new());
-            updated
+    let row = match scoped.view.token.object_permission.take() {
+        Some(mut existing) => {
+            existing.mcp_servers = PermissionList(Some(server_ids));
+            existing.mcp_tool_permissions = Some(tool_permissions.clone());
+            existing.mcp_toolsets = Some(Vec::new());
+            existing
         }
         None => LiteLLMObjectPermissionTable {
             object_permission_id: "toolset-scope".to_owned(),
