@@ -1,14 +1,14 @@
 #![cfg(test)]
 
 use axum::http::StatusCode;
-use betterlite_db::mcp_stored_contracts::JsonValue;
+use betterlite_db::mcp_stored_contracts::{JsonValue, MAX_STORED_BYTES};
 use betterlite_mcp::oauth_identity_binding::{BindingDenied, RejectionCode};
 use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
 use betterlite_models::decisions::Json;
 use serde_json::Number;
 
 use super::{
-    ExpiresIn, TextValue, TokenFields, TokenText, UpstreamToken, binding_rejection,
+    ExpiresIn, ProviderFields, TextValue, TokenFields, TokenText, UpstreamToken, binding_rejection,
     validation_rejection,
 };
 use crate::mcp::auth_flows::tests::testing::field;
@@ -86,6 +86,31 @@ fn the_validation_input_carries_the_modeled_non_secret_fields() {
     assert!(
         view.get("access_token").is_none(),
         "the access token stays out of the validation view"
+    );
+}
+
+#[test]
+fn the_validation_input_carries_expires_in() {
+    let response = body(r#"{"access_token":"a","expires_in":300}"#);
+    let JsonValue::Object(view) = response.validation_input() else {
+        panic!("an object body has a validation view");
+    };
+    assert_eq!(
+        view.get("expires_in"),
+        Some(&JsonValue::Number(Number::from(300_i64)))
+    );
+}
+
+#[test]
+fn a_non_object_provider_body_names_the_expected_shape() {
+    let Err(error) = serde_json::from_str::<ProviderFields>("[1]") else {
+        panic!("an array is not a token endpoint object");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("expected the token endpoint's JSON object"),
+        "the visitor names what it reads: {error}"
     );
 }
 
@@ -233,6 +258,16 @@ fn a_provider_value_stops_at_the_stored_depth_limit() {
         UpstreamToken::parse(&over_limit).is_err(),
         "65 nested provider arrays exceed the stored depth limit"
     );
+}
+
+#[test]
+fn a_body_at_the_stored_size_limit_parses() {
+    let at_limit = format!(
+        r#"{{"access_token":"{}"}}"#,
+        "a".repeat(MAX_STORED_BYTES - 19)
+    );
+    assert_eq!(at_limit.len(), MAX_STORED_BYTES);
+    UpstreamToken::parse(&at_limit).expect("a body at the size limit parses");
 }
 
 #[test]
