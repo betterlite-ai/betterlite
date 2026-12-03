@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use axum::http::StatusCode;
 use betterlite_config::sections::mcp_toolset_storage::{MCPToolsetStorageError, MCPToolsetTool};
 use betterlite_db::auxiliary_repository::repository::TableError;
 
@@ -126,13 +127,10 @@ fn conflict_not_found_and_store_errors() {
 #[test]
 fn database_unavailable_store_failures_are_503() {
     let pool = RouteError::Store(support::pool_unavailable_error());
-    assert_eq!(pool.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(pool.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_facts(&pool, "Exception", Some(503), "the toolset store failed");
     let transport = RouteError::Store(support::transport_unavailable_error());
-    assert_eq!(
-        transport.status(),
-        axum::http::StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert_eq!(transport.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_facts(
         &transport,
         "Exception",

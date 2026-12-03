@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -20,20 +21,24 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
 use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
+use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use tokio_postgres::error::SqlState;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::failure_hook::ports::Clock;
 use crate::mcp_toolsets_and_sessions::models::{
     MCPGatewaySession, MCPGatewaySessionGroupCount, MCPGatewaySessionsResponse,
     SessionsTerminateResponse,
 };
 use crate::mcp_toolsets_and_sessions::ports::{
     GrantedToolsetIds, ManagementSpanHooks, McpToolsetStore, SessionReport, SessionTermination,
-    SpanHookError, ToolsetCacheInvalidator,
+    SpanHookKind, ToolsetCacheInvalidator,
 };
 use crate::mcp_toolsets_and_sessions::{
     RequestParentSpan, SessionState, SpanEffects, ToolsetState, session_routes, toolset_routes,
@@ -100,14 +105,16 @@ pub(crate) fn stored_toolset(toolset_id: &str, toolset_name: &str) -> MCPToolset
     }
 }
 
+fn driver_error() -> DriverError {
+    let driver = "x=y".parse::<tokio_postgres::Config>().unwrap_err();
+    DriverError { driver }
+}
+
 // The UniqueViolation toolset_db.py turns into the 409, built without a database connection
 pub(crate) fn duplicate_name_error() -> MCPToolsetStorageError {
-    let driver = "unknown_option=on"
-        .parse::<tokio_postgres::Config>()
-        .unwrap_err();
     MCPToolsetStorageError::Table(TableError::Database(DbError::UniqueViolation {
         constraint: Some(String::from("LiteLLM_MCPToolsetTable_toolset_name_key")),
-        source: DriverError { driver },
+        source: driver_error(),
     }))
 }
 
@@ -122,9 +129,17 @@ pub(crate) fn pool_unavailable_error() -> MCPToolsetStorageError {
 
 // A driver transport failure: the database connection went away mid-query
 pub(crate) fn transport_unavailable_error() -> MCPToolsetStorageError {
-    let driver = "x=y".parse::<tokio_postgres::Config>().unwrap_err();
     MCPToolsetStorageError::Table(TableError::Database(DbError::Backend {
-        source: DriverError { driver },
+        source: driver_error(),
+    }))
+}
+
+// The SQLSTATE the database answered a statement with, its code deciding 503 or 500
+pub(crate) fn sql_state_error(code: SqlState) -> MCPToolsetStorageError {
+    MCPToolsetStorageError::Table(TableError::Database(DbError::SqlState {
+        code,
+        constraint: None,
+        source: driver_error(),
     }))
 }
 
@@ -141,64 +156,61 @@ impl Journal {
     }
 }
 
-// The configured management span logger as the routes see it: the route, the exception and whether a parent arrived
+// The configured management span logger as the routes see it: the route, the exception, whether a parent arrived and the payload's times
 pub(crate) struct RecordingSpanHooks {
     journal: Journal,
-    fails: bool,
+    times: Mutex<Vec<(SpanTime, SpanTime)>>,
 }
 
 impl RecordingSpanHooks {
     pub(crate) fn new(journal: Journal) -> Arc<Self> {
         Arc::new(Self {
             journal,
-            fails: false,
+            times: Mutex::new(Vec::new()),
         })
     }
 
-    pub(crate) fn failing(journal: Journal) -> Arc<Self> {
-        Arc::new(Self {
-            journal,
-            fails: true,
-        })
+    pub(crate) fn times(&self) -> Vec<(SpanTime, SpanTime)> {
+        self.times.lock().unwrap().clone()
     }
 
-    fn record(
-        &self,
-        kind: &str,
-        payload: &ManagementPayload,
-        parent: Option<&LiveSpan>,
-    ) -> Result<(), SpanHookError> {
+    fn note(&self, kind: &str, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
         self.journal.record(format!(
             "{kind}:{}:exception={}:parent={}",
             payload.route,
             payload.exception.is_some(),
             parent.is_some()
         ));
-        if self.fails {
-            return Err(SpanHookError(Box::new(std::io::Error::other(
-                "span hook failed",
-            ))));
-        }
-        Ok(())
+        self.times
+            .lock()
+            .unwrap()
+            .push((payload.start_time, payload.end_time));
     }
 }
 
 #[async_trait]
 impl ManagementSpanHooks for RecordingSpanHooks {
-    async fn success(
+    async fn record(
         &self,
+        kind: SpanHookKind,
         payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), SpanHookError> {
-        self.record("span.success", payload, parent_otel_span)
+        parent: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        let label = match kind {
+            SpanHookKind::Success => "span.success",
+            SpanHookKind::Failure => "span.failure",
+        };
+        self.note(label, payload, parent);
+        Ok(())
     }
+}
 
-    async fn failure(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), SpanHookError> {
-        self.record("span.failure", payload, parent_otel_span)
+// A clock the wrapper reads, so the span's timestamps are the test's and not the wall clock's
+pub(crate) struct FakeClock(pub(crate) DateTime<FixedOffset>);
+
+impl Clock for FakeClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        self.0
     }
 }
 
@@ -209,6 +221,8 @@ pub(crate) enum CreateBehavior {
     Fails,
     ToolsFails,
     Unavailable,
+    StatementTimeout,
+    SqlState,
     Pending,
 }
 
@@ -349,7 +363,8 @@ impl McpToolsetStore for FakeToolsetStore {
             data: data.clone(),
             touched_by: touched_by.to_owned(),
         });
-        match *self.create_behavior.lock().unwrap() {
+        let behavior = *self.create_behavior.lock().unwrap();
+        match behavior {
             CreateBehavior::Auto => Ok(created_row(data)),
             CreateBehavior::Duplicate => Err(duplicate_name_error()),
             CreateBehavior::Fails => Err(store_failure()),
@@ -357,6 +372,8 @@ impl McpToolsetStore for FakeToolsetStore {
                 serde_json::from_str::<MCPToolsetTool>("{").unwrap_err(),
             )),
             CreateBehavior::Unavailable => Err(pool_unavailable_error()),
+            CreateBehavior::StatementTimeout => Err(sql_state_error(SqlState::QUERY_CANCELED)),
+            CreateBehavior::SqlState => Err(sql_state_error(SqlState::UNDEFINED_TABLE)),
             CreateBehavior::Pending => std::future::pending().await,
         }
     }
@@ -508,6 +525,11 @@ impl ToolsetFixture {
         self
     }
 
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.span.clock = clock;
+        self
+    }
+
     pub(crate) fn store(&self) -> &FakeToolsetStore {
         &self.store
     }
@@ -525,16 +547,19 @@ impl ToolsetFixture {
     }
 
     fn state(&self) -> ToolsetState {
-        let store: Arc<dyn McpToolsetStore> = Arc::clone(&self.store);
-        let cache: Arc<dyn ToolsetCacheInvalidator> = Arc::clone(&self.cache);
-        let grants: Arc<dyn GrantedToolsetIds> = Arc::clone(&self.grants);
+        let store = Arc::clone(&self.store);
+        let store_port: Arc<dyn McpToolsetStore> = store;
+        let cache = Arc::clone(&self.cache);
+        let cache_port: Arc<dyn ToolsetCacheInvalidator> = cache;
+        let grants = Arc::clone(&self.grants);
+        let grants_port: Arc<dyn GrantedToolsetIds> = grants;
         ToolsetState {
             database: self
                 .database
                 .then(|| Arc::new(PostgresStore { pool: None })),
-            store,
-            cache,
-            grants,
+            store: store_port,
+            cache: cache_port,
+            grants: grants_port,
             span: self.span.clone(),
         }
     }
@@ -701,9 +726,13 @@ impl SessionFixture {
     }
 
     fn state(&self) -> SessionState {
+        let report = Arc::clone(&self.report);
+        let report_port: Arc<dyn SessionReport> = report;
+        let terminate = Arc::clone(&self.terminate);
+        let terminate_port: Arc<dyn SessionTermination> = terminate;
         SessionState {
-            report: Arc::clone(&self.report),
-            terminate: Arc::clone(&self.terminate),
+            report: report_port,
+            terminate: terminate_port,
             span: self.span.clone(),
         }
     }

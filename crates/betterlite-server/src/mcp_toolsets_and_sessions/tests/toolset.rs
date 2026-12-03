@@ -25,9 +25,9 @@ const MINIMAL_CREATE_BODY: &str = r#"{"toolset_name":"test-tools"}"#;
 const UPDATE_BODY: &str = r#"{"toolset_id":"test-toolset-1","description":"updated"}"#;
 
 #[rstest]
-#[case::viewer(viewer())]
-#[case::user(user())]
-#[case::no_role(no_role())]
+#[case::viewer(Some(viewer()))]
+#[case::user(Some(user()))]
+#[case::no_role(Some(no_role()))]
 #[case::anonymous(None)]
 #[tokio::test]
 async fn toolset_post_admin_only_403(#[case] caller: Option<AuthContext>) {
@@ -196,9 +196,9 @@ async fn toolset_detail_admin_view_reads_any_toolset() {
 }
 
 #[rstest]
-#[case::viewer(viewer())]
-#[case::user(user())]
-#[case::no_role(no_role())]
+#[case::viewer(Some(viewer()))]
+#[case::user(Some(user()))]
+#[case::no_role(Some(no_role()))]
 #[case::anonymous(None)]
 #[tokio::test]
 async fn toolset_put_admin_only_403(#[case] caller: Option<AuthContext>) {
@@ -262,9 +262,9 @@ async fn toolset_put_duplicate_409(#[case] body: &str, #[case] message: &str) {
 }
 
 #[rstest]
-#[case::viewer(viewer())]
-#[case::user(user())]
-#[case::no_role(no_role())]
+#[case::viewer(Some(viewer()))]
+#[case::user(Some(user()))]
+#[case::no_role(Some(no_role()))]
 #[case::anonymous(None)]
 #[tokio::test]
 async fn toolset_delete_admin_only_403(#[case] caller: Option<AuthContext>) {
@@ -608,6 +608,32 @@ async fn toolset_store_connection_failures_answer_503() {
     fixture.store().delete_with(DeleteBehavior::Unavailable);
     let removed = call(fixture.router(), delete(DETAIL_URI, Some(&admin()))).await;
     assert_unavailable(&removed);
+}
+
+#[tokio::test]
+async fn toolset_store_statement_timeout_answers_503() {
+    let fixture = ToolsetFixture::new();
+    fixture
+        .store()
+        .create_with(CreateBehavior::StatementTimeout);
+    let reply = call(
+        fixture.router(),
+        post(TOOLSET_URI, Some(&admin()), MINIMAL_CREATE_BODY),
+    )
+    .await;
+    assert_unavailable(&reply);
+}
+
+#[tokio::test]
+async fn toolset_store_sqlstate_errors_stay_500() {
+    let fixture = ToolsetFixture::new();
+    fixture.store().create_with(CreateBehavior::SqlState);
+    let reply = call(
+        fixture.router(),
+        post(TOOLSET_URI, Some(&admin()), MINIMAL_CREATE_BODY),
+    )
+    .await;
+    assert_internal(&reply);
 }
 
 #[tokio::test]

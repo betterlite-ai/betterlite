@@ -9,6 +9,7 @@ use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_mcp::auth::object_permission_hydration::record::AuthDecodeError;
 use serde::Serialize;
 use thiserror::Error;
+use tokio_postgres::error::SqlState;
 
 use crate::mcp::server_admin::error::Issue;
 use crate::proxy_helpers::checks::ProxyCheckError;
@@ -151,18 +152,33 @@ struct InternalMessage {
     error_type: &'static str,
 }
 
-// LiteLLM's is_database_service_unavailable_error: a pool that hands out no connection, or a driver transport failure
-const fn database_unavailable(error: &MCPToolsetStorageError) -> bool {
-    matches!(
-        error,
-        MCPToolsetStorageError::Table(TableError::Database(
-            DbError::Pool { .. } | DbError::Backend { .. }
-        ))
-    )
+// LiteLLM's is_database_service_unavailable_error: no pooled connection, a driver transport failure, or a canceled statement (57014)
+fn database_unavailable(error: &MCPToolsetStorageError) -> bool {
+    let MCPToolsetStorageError::Table(table) = error else {
+        return false;
+    };
+    let TableError::Database(database) = table else {
+        return false;
+    };
+    match database {
+        DbError::Pool { .. } | DbError::Backend { .. } => true,
+        DbError::SqlState { code, .. } => code == &SqlState::QUERY_CANCELED,
+        DbError::NoDbConnected
+        | DbError::InvalidRecord { .. }
+        | DbError::CreateNull
+        | DbError::UniqueViolation { .. } => false,
+    }
 }
 
 impl RouteError {
-    const fn class(&self) -> FailureClass {
+    fn class(&self) -> FailureClass {
+        if let Self::Store(error) = self {
+            return if database_unavailable(error) {
+                FailureClass::Unavailable
+            } else {
+                FailureClass::Internal
+            };
+        }
         match self {
             Self::Body(_) | Self::InvalidQuery { .. } => FailureClass::Validation,
             Self::Database(error) => FailureClass::Http(error.status_code()),
@@ -175,14 +191,13 @@ impl RouteError {
             Self::NoSelectors => FailureClass::Http(StatusCode::BAD_REQUEST),
             Self::Duplicate { .. } => FailureClass::Http(StatusCode::CONFLICT),
             Self::NotFound { .. } => FailureClass::Http(StatusCode::NOT_FOUND),
-            Self::Store(error) if database_unavailable(error) => FailureClass::Unavailable,
             Self::Store(_) | Self::Caller(_) | Self::ObjectPermission(_) | Self::DefaultAuth(_) => {
                 FailureClass::Internal
             }
         }
     }
 
-    pub(crate) const fn status(&self) -> StatusCode {
+    pub(crate) fn status(&self) -> StatusCode {
         match self.class() {
             FailureClass::Validation => StatusCode::UNPROCESSABLE_ENTITY,
             FailureClass::Http(status) => status,

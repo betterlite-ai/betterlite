@@ -16,10 +16,10 @@ use crate::mcp_toolsets_and_sessions::models::{
 const SESSIONS_URI: &str = "/v1/mcp/sessions";
 
 #[rstest]
-#[case::admin(admin(), true)]
-#[case::viewer(viewer(), true)]
-#[case::user(user(), false)]
-#[case::no_role(no_role(), false)]
+#[case::admin(Some(admin()), true)]
+#[case::viewer(Some(viewer()), true)]
+#[case::user(Some(user()), false)]
+#[case::no_role(Some(no_role()), false)]
 #[case::anonymous(None, false)]
 #[tokio::test]
 async fn session_get_requires_admin_view(
@@ -40,11 +40,11 @@ async fn session_get_requires_admin_view(
 }
 
 #[rstest]
-#[case::viewer(viewer(), false)]
-#[case::user(user(), false)]
-#[case::no_role(no_role(), false)]
+#[case::viewer(Some(viewer()), false)]
+#[case::user(Some(user()), false)]
+#[case::no_role(Some(no_role()), false)]
 #[case::anonymous(None, false)]
-#[case::admin(admin(), true)]
+#[case::admin(Some(admin()), true)]
 #[tokio::test]
 async fn session_delete_requires_full_admin(
     #[case] caller: Option<AuthContext>,

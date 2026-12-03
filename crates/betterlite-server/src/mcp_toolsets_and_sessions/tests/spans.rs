@@ -1,10 +1,14 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
+use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
+use chrono::{DateTime, FixedOffset, Utc};
 
 use super::support::{
-    CreateBehavior, RecordingSpanHooks, SessionFixture, ToolsetFixture, admin, call, get, post,
-    with_parent_span,
+    CreateBehavior, FakeClock, RecordingSpanHooks, SessionFixture, ToolsetFixture, admin, call,
+    get, post, with_parent_span,
 };
 use crate::management_effects::fixtures::harness::parent_span;
 
@@ -88,22 +92,23 @@ async fn otel_v2_skips_the_management_span() {
 }
 
 #[tokio::test]
-async fn a_failing_span_hook_leaves_the_request_untouched() {
+async fn the_management_span_uses_the_injected_clock() {
+    let at = "2001-02-03T04:05:06Z"
+        .parse::<DateTime<FixedOffset>>()
+        .unwrap();
     let fixture = ToolsetFixture::new();
-    let hooks = RecordingSpanHooks::failing(fixture.journal_handle());
-    let toolset = fixture.with_span_hooks(hooks);
+    let hooks = RecordingSpanHooks::new(fixture.journal_handle());
+    let recording = Arc::clone(&hooks);
+    let clock = Arc::new(FakeClock(at));
+    let toolset = fixture.with_span_hooks(recording).with_clock(clock);
     let request = with_parent_span(
         post(TOOLSET_URI, Some(&admin()), CREATE_BODY),
         parent_span(),
     );
     let reply = call(toolset.router(), request).await;
     assert_eq!(reply.status(), StatusCode::CREATED);
-    assert_eq!(
-        span_entries(&toolset.journal()),
-        vec![String::from(
-            "span.success:add_mcp_toolset:exception=false:parent=true"
-        )]
-    );
+    let expected = SpanTime::DateTime(at.with_timezone(&Utc));
+    assert_eq!(hooks.times(), vec![(expected, expected)]);
 }
 
 #[tokio::test]

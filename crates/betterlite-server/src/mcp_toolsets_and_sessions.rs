@@ -20,6 +20,7 @@ use tower::timeout::TimeoutLayer;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::json_error;
+use crate::failure_hook::ports::Clock;
 use crate::management_effects::wrapper::{
     ManagementCall, ManagementDeps, ManagementFailure, NoEffects, SystemClock,
     default_management_auth, management_endpoint_wrapper,
@@ -55,11 +56,22 @@ pub(crate) const DATABASE_MESSAGE: &str =
 const GET_SESSIONS: &str = "get_mcp_gateway_sessions";
 const TERMINATE_SESSIONS: &str = "delete_mcp_gateway_sessions";
 
-// The management span hooks and the V2 flag the mounting task injects; no hooks means no span is sent
-#[derive(Clone, Default)]
+// The management span hooks, the V2 flag and the clock the mounting task injects; no hooks means no span is sent
+#[derive(Clone)]
 pub(crate) struct SpanEffects {
     pub(crate) hooks: Option<Arc<dyn ports::ManagementSpanHooks>>,
     pub(crate) otel_v2_enabled: bool,
+    pub(crate) clock: Arc<dyn Clock>,
+}
+
+impl Default for SpanEffects {
+    fn default() -> Self {
+        Self {
+            hooks: None,
+            otel_v2_enabled: false,
+            clock: Arc::new(SystemClock),
+        }
+    }
 }
 
 // The live server span of the request, inserted by the mount's tracing layer; it becomes the management span's parent
@@ -115,7 +127,7 @@ where
             },
             cache: &effects,
             default_auth: &auth,
-            clock: Arc::new(SystemClock),
+            clock: Arc::clone(&span.clock),
         };
         let call = ManagementCall {
             function_name,
@@ -126,28 +138,13 @@ where
             http_request: None,
         };
         // the wrapper future is past clippy's 16 KiB limit, so it lives on the heap here
-        Box::pin(management_endpoint_wrapper(
-            call,
-            deps,
-            managed_handler(body, body_auth),
-        ))
-        .await
-    })
-}
-
-// The handler as B865's wrapper takes it: the facts a failure span logs, and the error it rethrows
-async fn managed_handler<T, Call, Fut>(
-    body: Call,
-    auth: UserAPIKeyAuth,
-) -> Result<T, ManagementFailure<RouteError>>
-where
-    T: Send,
-    Call: FnOnce(UserAPIKeyAuth) -> Fut + Send,
-    Fut: Future<Output = Result<T, RouteError>> + Send,
-{
-    body(auth).await.map_err(|error| {
-        let exception = error.facts();
-        ManagementFailure { exception, error }
+        let wrapped = management_endpoint_wrapper(call, deps, async move {
+            body(body_auth).await.map_err(|error| {
+                let exception = error.facts();
+                ManagementFailure { exception, error }
+            })
+        });
+        Box::pin(wrapped).await
     })
 }
 

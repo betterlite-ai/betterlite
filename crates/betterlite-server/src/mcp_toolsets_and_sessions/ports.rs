@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::error::Error as StdError;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -63,26 +63,39 @@ pub(crate) trait SessionTermination: Send + Sync {
     ) -> SessionsTerminateResponse;
 }
 
-// The configured management span logger's success and failure hooks; B8701 and B9950 inject them here
+// Which of LiteLLM's two management span hooks the configured logger ran
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SpanHookKind {
+    Success,
+    Failure,
+}
+
+// The configured management span logger; B8701 and B9950 implement record, and the logging hooks cannot fail
 #[async_trait]
 pub(crate) trait ManagementSpanHooks: Send + Sync {
+    async fn record(
+        &self,
+        kind: SpanHookKind,
+        payload: &ManagementPayload,
+        parent: Option<&LiveSpan>,
+    ) -> Result<(), Infallible>;
+
     async fn success(
         &self,
         payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), SpanHookError>;
+        parent: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        self.record(SpanHookKind::Success, payload, parent).await
+    }
 
     async fn failure(
         &self,
         payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), SpanHookError>;
+        parent: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        self.record(SpanHookKind::Failure, payload, parent).await
+    }
 }
-
-// A hook failure is logged at debug and never fails the request, like LiteLLM's non-blocking except
-#[derive(Debug, thiserror::Error)]
-#[error("the management span hook failed")]
-pub(crate) struct SpanHookError(#[source] pub(crate) Box<dyn StdError + Send + Sync>);
 
 // One injected hook pair as B865's span transport; the wrapper builds one only when hooks are configured
 pub(crate) struct InjectedSpan {
@@ -97,13 +110,13 @@ impl From<Arc<dyn ManagementSpanHooks>> for InjectedSpan {
 
 #[async_trait]
 impl ManagementSpanTransport for InjectedSpan {
-    type Error = SpanHookError;
+    type Error = Infallible;
 
     async fn success_hook(
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), Infallible> {
         self.hooks.success(payload, parent_otel_span).await
     }
 
@@ -111,7 +124,7 @@ impl ManagementSpanTransport for InjectedSpan {
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<(), Infallible> {
         self.hooks.failure(payload, parent_otel_span).await
     }
 }
