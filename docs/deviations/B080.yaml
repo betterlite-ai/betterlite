@@ -1,0 +1,25 @@
+task: B080
+deviations:
+  - what: >-
+      Native queued/in_progress background creation remains HTTP 500
+      internal_server_error,param=null,code="500" without managed storage; cache polling succeeds independently.
+    why: >-
+      Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files
+      (decision 2026-10-31).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L389-L393
+  - what: >-
+      Polling IDs carry private trusted ownership; another owner receives 403 permission_error,param=null,code="403"
+      on lifecycle access.
+    why: >-
+      The architect's existing polling-ownership decision requires B080 to supply identity before the initial cache
+      write.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L327-L343
+  - what: >-
+      Until B955 lands, a create whose tools name the gateway MCP (server_url litellm_proxy) or need emulated file
+      search answers DispatchError::NotBuilt and makes no upstream call, where LiteLLM runs the gateway MCP loop or
+      the emulated file search.
+    why: >-
+      Responses MCP waits on the MCP gateway and the file search loop on vector stores (value split, 2026-11-19);
+      refusing keeps a gateway tool from reaching the provider as if it were native.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L967-L1124
+kept_bugs: []
