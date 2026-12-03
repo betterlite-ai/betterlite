@@ -1,6 +1,8 @@
-use betterlite_auth::admitted_user::{
-    AdmittedUserReload, TeamLimits, UserReads, with_session_resource_server_id,
-};
+use std::error::Error;
+
+use betterlite_auth::admitted_user::{AdmittedUserReload, TeamLimits, UserReads};
+// ast-grep-ignore: no-long-names - B10126's setter, named by the task
+use betterlite_auth::admitted_user::with_session_resource_server_id;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::session_credentials::{
@@ -12,7 +14,7 @@ use super::{
     ArmContext, KeyAuthenticator, RequestAdmission, RequestAdmissionError, SIGNING_INVALID,
     required_master_key,
 };
-use crate::mcp::admission_fallback::challenge::{ChallengeResponse, gateway_dcr_challenge};
+use crate::mcp::admission_fallback::challenge::gateway_dcr_challenge;
 use crate::mcp::admission_fallback::targets::TargetQuery;
 use crate::mcp::live_admission::envelope_match::is_auth_admission_status;
 use crate::mcp::live_admission::live_policy::map_gate_failure;
@@ -53,9 +55,7 @@ where
                 self.admitted_session(ctx, &principal).await
             }
             SessionBearerResult::SessionBearerInvalid { .. }
-            | SessionBearerResult::NotSessionBearer => Err(RequestAdmissionError::Challenge(
-                session_challenge(ctx).await,
-            )),
+            | SessionBearerResult::NotSessionBearer => Err(session_challenge_error(ctx).await),
         }
     }
 
@@ -68,23 +68,20 @@ where
         let admitted = match self.users.reload(&principal.user_id, false).await {
             Ok(admitted) => admitted,
             Err(error) if is_auth_admission_status(error.status()) => {
-                return Err(RequestAdmissionError::Challenge(
-                    session_challenge(ctx).await,
-                ));
+                return Err(session_challenge_error(ctx).await);
             }
             Err(error) => return Err(RequestAdmissionError::Reload(error)),
         };
-        let mut admitted =
-            with_session_resource_server_id(admitted, principal.resource_server_id.clone());
+        let resource_server_id = principal.resource_server_id.clone();
+        // ast-grep-ignore: no-long-names - B10126's setter, named by the task
+        let mut admitted = with_session_resource_server_id(admitted, resource_server_id);
         if let Err(error) = self
             .live
             .enforce_live_policy(&mut admitted, &ctx.admission)
             .await
         {
             if rejection_is_401(&error) {
-                return Err(RequestAdmissionError::Challenge(
-                    session_challenge(ctx).await,
-                ));
+                return Err(session_challenge_error(ctx).await);
             }
             return Err(RequestAdmissionError::Live(error));
         }
@@ -92,8 +89,12 @@ where
     }
 }
 
-// _gateway_dcr_challenge(request, route, mcp_servers, invalid_token=True)
-async fn session_challenge(ctx: &ArmContext<'_>) -> ChallengeResponse {
+// _gateway_dcr_challenge(request, route, mcp_servers, invalid_token=True) as an admission error
+async fn session_challenge_error<K, G>(ctx: &ArmContext<'_>) -> RequestAdmissionError<K, G>
+where
+    K: Error + 'static,
+    G: Error + 'static,
+{
     let guard = ctx.registry.read().await;
     let query = TargetQuery {
         registry: &guard,
@@ -101,7 +102,8 @@ async fn session_challenge(ctx: &ArmContext<'_>) -> ChallengeResponse {
         header_servers: ctx.mcp_servers.as_deref(),
         client_ip: ctx.client_ip,
     };
-    gateway_dcr_challenge(&ctx.challenge, &query, true)
+    let challenge = gateway_dcr_challenge(&ctx.challenge, &query, true);
+    RequestAdmissionError::Challenge(challenge)
 }
 
 fn rejection_is_401<K, G>(rejection: &AdmissionRejection<K, G>) -> bool {

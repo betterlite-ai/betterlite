@@ -220,13 +220,9 @@ impl UserReads for UserStore {
 
     fn object_permission(
         &self,
-        object_permission_id: &str,
-        fresh: bool,
+        _object_permission_id: &str,
+        _fresh: bool,
     ) -> impl Future<Output = Result<Option<LiteLLMObjectPermissionTable>, ReadFault>> + Send {
-        push(
-            &self.calls,
-            format!("permission:{object_permission_id}:{fresh}"),
-        );
         ready(Ok(None))
     }
 }
@@ -493,29 +489,26 @@ pub(crate) fn envelope_for(subject_type: SubjectType, subject: &str) -> String {
         .to_owned()
 }
 
-pub(crate) fn session_principal() -> SessionPrincipal {
-    SessionPrincipal {
+pub(crate) fn session_bearer() -> String {
+    let principal = SessionPrincipal {
         user_id: String::from("test-user"),
         client_id: String::from("client-1"),
         resource_server_id: Some(String::from("srv-bridge")),
         audience: None,
         team_id: None,
-    }
-}
-
-pub(crate) fn session_token(principal: &SessionPrincipal) -> String {
+    };
     let keys: SessionSigningKeys = resolve_session_signing_keys(
         &SecretString::from(MASTER_KEY.to_owned()),
         &SigningConfig::Absent,
     )
     .unwrap();
     let minted = mint_session_token(
-        principal,
+        &principal,
         SessionTokenKind::Session,
         &keys,
         fixed_now(),
         || Ok([7_u8; 16]),
     )
     .unwrap();
-    minted.token.expose_secret().to_owned()
+    format!("Bearer {}", minted.token.expose_secret())
 }

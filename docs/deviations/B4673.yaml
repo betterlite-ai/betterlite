@@ -1,6 +1,6 @@
 task: B4673
 deviations:
-  - what: The authenticator, the user reload and the session signing keys are ports: KeyAuthenticator takes the request, B10126's AdmittedUserReload runs over UserReads and TeamLimits, and the signing configuration arrives through RequestAdmissionSettings.
+  - what: The authenticator, the user reload and the session signing keys are ports. KeyAuthenticator takes the request, B10126's AdmittedUserReload runs over UserReads and TeamLimits, and the signing configuration arrives through RequestAdmissionSettings.
     why: betterlite has no proxy_server globals (prisma_client, user_api_key_cache, master_key). B8621 fills the ports and the struct.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L978-L1076
   - what: Arm failures are RequestAdmissionError values the route renders, not HTTPException and ProxyException values raised out of the handler.

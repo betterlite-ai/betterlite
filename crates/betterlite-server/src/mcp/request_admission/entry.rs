@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error;
 
 use betterlite_auth::admitted_user::{TeamLimits, UserReads};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -11,9 +12,9 @@ use betterlite_mcp::session_credentials::is_session_bearer_shaped;
 use secrecy::ExposeSecret as _;
 
 use super::{
-    Admitted, ArmContext, AuthFailure, BridgeSelection, KeyAuthenticator, McpRequest,
-    PerServerHeaders, RequestAdmission, RequestAdmissionError, auth_failure_is_401, parse_headers,
-    presented_token, scrub,
+    Admitted, ArmContext, AuthFailure, BridgeSelection, ExplicitCredential, KeyAuthenticator,
+    McpRequest, PerServerHeaders, RequestAdmission, RequestAdmissionError, auth_failure_is_401,
+    parse_headers, presented_token, scrub,
 };
 use crate::mcp::admission_fallback::challenge::{McpAuthHeaders, has_client_supplied_mcp_auth};
 use crate::mcp::admission_fallback::fallback::{
@@ -77,8 +78,8 @@ where
             });
         }
         let selection = target_selection(ctx).await;
-        if let Some(answer) = self.explicit_arms(ctx, &selection).await? {
-            return Ok(answer);
+        if ctx.explicit_key {
+            return self.explicit_arms(ctx, &selection).await;
         }
         if let Some(answer) = self.target_arms(ctx, &selection).await? {
             return Ok(answer);
@@ -91,10 +92,14 @@ where
         &self,
         ctx: &ArmContext<'_>,
         selection: &TargetSelection,
-    ) -> Result<Option<AuthAndHeaders>, RequestAdmissionError<K::KeyFault, G::Rejection>> {
-        if !ctx.explicit_key {
-            return Ok(None);
-        }
+    ) -> Result<AuthAndHeaders, RequestAdmissionError<K::KeyFault, G::Rejection>> {
+        let token = presented_token(ctx.litellm_api_key.expose_secret());
+        let api_key = format!("Bearer {token}");
+        let auth = self
+            .authenticator
+            .authenticate(&api_key, &ctx.admission)
+            .await
+            .map_err(RequestAdmissionError::Auth)?;
         let authorization = ctx
             .oauth2_headers
             .get(AUTHORIZATION_HEADER)
@@ -103,29 +108,18 @@ where
             && let Some(value) = authorization
             && is_bridge_envelope_shaped(value)
         {
-            let (auth, server_headers) = self.admit_dual_credential(ctx, target, value).await?;
-            return Ok(Some(AuthAndHeaders {
+            let (auth, server_headers) = self
+                .admit_dual_credential(ctx, target, value, ExplicitCredential { auth, token })
+                .await?;
+            return Ok(AuthAndHeaders {
                 auth,
                 server_headers,
-            }));
+            });
         }
-        let auth = self.authenticate_explicit(ctx).await?;
-        Ok(Some(AuthAndHeaders {
+        Ok(AuthAndHeaders {
             auth,
             server_headers: ctx.server_headers.clone(),
-        }))
-    }
-
-    async fn authenticate_explicit(
-        &self,
-        ctx: &ArmContext<'_>,
-    ) -> Result<UserAPIKeyAuth, RequestAdmissionError<K::KeyFault, G::Rejection>> {
-        let token = presented_token(ctx.litellm_api_key.expose_secret());
-        let api_key = format!("Bearer {token}");
-        self.authenticator
-            .authenticate(&api_key, &ctx.admission)
-            .await
-            .map_err(RequestAdmissionError::Auth)
+        })
     }
 
     // arms 4 and 5: a credential-free passthrough or bridge target, then the sealed bridge bearer
@@ -193,23 +187,20 @@ where
         if matches!(&failure, AuthFailure::Unclassified(_)) {
             return Err(RequestAdmissionError::Auth(failure));
         }
-        match fallback_outcome(ctx, failure, bearer_presented).await {
-            Ok(auth) => Ok(auth),
-            Err(FallbackError::Challenge(challenge)) => {
-                Err(RequestAdmissionError::Challenge(challenge))
-            }
-            Err(FallbackError::Original(failure)) => Err(RequestAdmissionError::Auth(failure)),
-            Err(FallbackError::DefaultKey(error)) => Err(RequestAdmissionError::Anonymous(error)),
-        }
+        fallback_outcome(ctx, failure, bearer_presented).await
     }
 }
 
 // _admission_failure_fallback, called under the registry read lock the target lookup needs
-async fn fallback_outcome(
+async fn fallback_outcome<K, G>(
     ctx: &ArmContext<'_>,
     failure: AuthFailure,
     bearer_presented: bool,
-) -> Result<UserAPIKeyAuth, FallbackError<AuthFailure>> {
+) -> Result<UserAPIKeyAuth, RequestAdmissionError<K, G>>
+where
+    K: Error + 'static,
+    G: Error + 'static,
+{
     let guard = ctx.registry.read().await;
     let query = TargetQuery {
         registry: &guard,
@@ -225,7 +216,14 @@ async fn fallback_outcome(
         error_is_401: auth_failure_is_401(&failure),
         bearer_presented,
     };
-    admission_failure_fallback(&query, &ctx.challenge, &headers, flags, failure)
+    match admission_failure_fallback(&query, &ctx.challenge, &headers, flags, failure) {
+        Ok(auth) => Ok(auth),
+        Err(FallbackError::Challenge(challenge)) => {
+            Err(RequestAdmissionError::Challenge(challenge))
+        }
+        Err(FallbackError::Original(failure)) => Err(RequestAdmissionError::Auth(failure)),
+        Err(FallbackError::DefaultKey(error)) => Err(RequestAdmissionError::Anonymous(error)),
+    }
 }
 
 // _target_servers_are_true_passthrough or a bridge target with no client-supplied credential

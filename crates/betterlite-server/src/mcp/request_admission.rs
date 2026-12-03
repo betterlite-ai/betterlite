@@ -151,6 +151,12 @@ pub struct BridgeSelection {
     pub server: MCPServer,
 }
 
+// The explicit key's admission, waiting to be matched against the envelope it travels with
+pub struct ExplicitCredential {
+    pub auth: UserAPIKeyAuth,
+    pub token: String,
+}
+
 // The bridge and session arms both answer a missing master_key before any crypto
 fn required_master_key<K, G>(
     settings: &RequestAdmissionSettings,

@@ -11,8 +11,7 @@ use secrecy::SecretString;
 use crate::mcp::live_admission::AdmissionRejection;
 use crate::mcp::request_admission::RequestAdmissionError;
 use crate::mcp::request_admission::tests::{
-    ArmFixture, GateScript, challenge_of, harness, recorded, session_principal, session_token,
-    www_authenticate,
+    ArmFixture, GateScript, challenge_of, harness, recorded, session_bearer, www_authenticate,
 };
 
 #[rstest]
@@ -98,7 +97,7 @@ async fn session_invalid_bearer_challenges(#[case] authorization: &str) {
 #[tokio::test]
 async fn session_admits_the_live_user() {
     let h = harness(&[]);
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let fixture = ArmFixture::empty();
     let ctx = fixture.context(&h.registry, "/mcp");
     let auth = h
@@ -117,7 +116,7 @@ async fn session_admits_the_live_user() {
 async fn session_reload_401_challenges() {
     let mut h = harness(&[]);
     h.users.fault = Some(ReadFault::Refused);
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let fixture = ArmFixture::empty();
     let ctx = fixture.context(&h.registry, "/mcp");
     let error = h
@@ -135,7 +134,7 @@ async fn session_reload_503_passes_through() {
     h.users.fault = Some(ReadFault::DatabaseUnavailable {
         message: String::from("database down"),
     });
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let fixture = ArmFixture::empty();
     let ctx = fixture.context(&h.registry, "/mcp");
     let error = h
@@ -153,7 +152,7 @@ async fn session_reload_503_passes_through() {
 async fn session_live_policy_401_challenges() {
     let mut h = harness(&[]);
     h.gates.route = GateScript::Unclassified;
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let fixture = ArmFixture::empty();
     let ctx = fixture.context(&h.registry, "/mcp");
     let error = h
@@ -170,7 +169,7 @@ async fn session_live_policy_401_challenges() {
 async fn session_live_policy_503_passes_through() {
     let mut h = harness(&[]);
     h.gates.common = GateScript::Outage;
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let fixture = ArmFixture::empty();
     let ctx = fixture.context(&h.registry, "/mcp");
     let error = h
@@ -190,7 +189,7 @@ async fn session_live_policy_503_passes_through() {
 async fn session_budget_failure_passes_through() {
     let mut h = harness(&[]);
     h.gates.route = GateScript::Budget;
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let fixture = ArmFixture::empty();
     let ctx = fixture.context(&h.registry, "/mcp");
     let error = h

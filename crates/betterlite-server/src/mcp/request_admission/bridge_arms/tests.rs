@@ -12,6 +12,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 
 use crate::mcp::live_admission::AdmissionRejection;
+use crate::mcp::request_admission::ExplicitCredential;
 use crate::mcp::request_admission::bridge_arms::inject;
 use crate::mcp::request_admission::tests::{
     ArmFixture, GateScript, KeyScript, bridge_selection, challenge_of, envelope_for, harness,
@@ -36,7 +37,12 @@ async fn bridge_missing_master_key_is_500(#[case] master_key: Option<&str>) {
     let ctx = fixture.context(&h.registry, "/mcp/github");
     let error = h
         .admission()
-        .open_envelope(&ctx, &target, "Bearer llm_env_garbage")
+        .open_envelope(
+            &ctx,
+            &target.server,
+            &target.requested_name,
+            "Bearer llm_env_garbage",
+        )
         .await
         .unwrap_err();
     assert!(matches!(
@@ -55,7 +61,12 @@ async fn bridge_pre_db_gate_runs_before_the_envelope() {
     let ctx = fixture.context(&h.registry, "/mcp/github");
     let error = h
         .admission()
-        .open_envelope(&ctx, &target, "not-an-envelope")
+        .open_envelope(
+            &ctx,
+            &target.server,
+            &target.requested_name,
+            "not-an-envelope",
+        )
         .await
         .unwrap_err();
     assert!(matches!(error, RequestAdmissionError::Live(_)));
@@ -73,7 +84,7 @@ async fn bridge_invalid_envelope_challenges(#[case] authorization: &str) {
     let ctx = fixture.context(&h.registry, "/mcp/github");
     let error = h
         .admission()
-        .open_envelope(&ctx, &target, authorization)
+        .open_envelope(&ctx, &target.server, &target.requested_name, authorization)
         .await
         .unwrap_err();
     let challenge = challenge_of(error);
@@ -187,40 +198,19 @@ async fn bridge_delegate_routable_name_check_precedes_the_reload() {
 }
 
 #[tokio::test]
-async fn bridge_dual_credential_authenticates_first() {
-    let mut h = harness(&[]);
-    h.master_key = None;
-    h.auth.result = Err(http_failure(401));
-    let mut fixture = ArmFixture::empty();
-    fixture.explicit_key = true;
-    fixture.litellm_api_key = String::from("sk-test");
-    let token = envelope_for(SubjectType::KeyHash, &hash_token("sk-test"));
-    let target = bridge_selection(BRIDGE, "github");
-    let ctx = fixture.context(&h.registry, "/mcp/github");
-    let error = h
-        .admission()
-        .admit_dual_credential(&ctx, &target, &token)
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        RequestAdmissionError::Auth(AuthFailure::Http { status: 401, .. })
-    ));
-    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-test"]);
-}
-
-#[tokio::test]
 async fn bridge_dual_credential_principal_mismatch_is_403() {
     let h = harness(&[]);
-    let mut fixture = ArmFixture::empty();
-    fixture.explicit_key = true;
-    fixture.litellm_api_key = String::from("sk-test");
     let token = envelope_for(SubjectType::KeyHash, &hash_token("sk-other"));
     let target = bridge_selection(BRIDGE, "github");
+    let fixture = ArmFixture::empty();
     let ctx = fixture.context(&h.registry, "/mcp/github");
+    let explicit = ExplicitCredential {
+        auth: key_auth(r#"{"user_id":"test-user"}"#),
+        token: String::from("sk-test"),
+    };
     let error = h
         .admission()
-        .admit_dual_credential(&ctx, &target, &token)
+        .admit_dual_credential(&ctx, &target, &token, explicit)
         .await
         .unwrap_err();
     match error {
@@ -239,8 +229,6 @@ async fn bridge_dual_credential_principal_mismatch_is_403() {
 async fn bridge_dual_credential_injects_under_the_alias() {
     let h = harness(&[]);
     let mut fixture = ArmFixture::empty();
-    fixture.explicit_key = true;
-    fixture.litellm_api_key = String::from("sk-test");
     fixture.server_headers = BTreeMap::from([
         (
             String::from("gh"),
@@ -254,9 +242,13 @@ async fn bridge_dual_credential_injects_under_the_alias() {
     let token = envelope_for(SubjectType::KeyHash, &hash_token("sk-test"));
     let target = bridge_selection(ALIASED, "github");
     let ctx = fixture.context(&h.registry, "/mcp/github");
+    let explicit = ExplicitCredential {
+        auth: key_auth(r#"{"user_id":"test-user"}"#),
+        token: String::from("sk-test"),
+    };
     let (_auth, headers) = h
         .admission()
-        .admit_dual_credential(&ctx, &target, &token)
+        .admit_dual_credential(&ctx, &target, &token, explicit)
         .await
         .unwrap();
     assert_eq!(headers["gh"]["Authorization"], "Bearer upstream-token");

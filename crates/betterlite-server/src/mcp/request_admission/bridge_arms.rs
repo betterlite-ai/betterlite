@@ -13,8 +13,8 @@ use betterlite_mcp::server_record::MCPServer;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{
-    ArmContext, BridgeSelection, KeyAuthenticator, NO_ROUTABLE_NAME, PerServerHeaders,
-    RequestAdmission, RequestAdmissionError, auth_failure_is_401, presented_token,
+    ArmContext, BridgeSelection, ExplicitCredential, KeyAuthenticator, NO_ROUTABLE_NAME,
+    PerServerHeaders, RequestAdmission, RequestAdmissionError, auth_failure_is_401,
     required_master_key,
 };
 use crate::mcp::admission_fallback::challenge::bridge_invalid_token_challenge;
@@ -44,7 +44,8 @@ where
     pub async fn open_envelope(
         &self,
         ctx: &ArmContext<'_>,
-        target: &BridgeSelection,
+        server: &MCPServer,
+        requested_name: &str,
         authorization_value: &str,
     ) -> Result<AdmittedEnvelope, RequestAdmissionError<K::KeyFault, G::Rejection>> {
         let master_key = required_master_key(&self.settings)?;
@@ -63,7 +64,7 @@ where
             authorization_value,
             &keys,
             self.live.store.now(),
-            &target.server.fields.server_id,
+            &server.fields.server_id,
         ) {
             BridgeEnvelopeResult::BridgeEnvelopeAdmitted {
                 identity,
@@ -73,9 +74,7 @@ where
                 upstream_authorization,
             }),
             BridgeEnvelopeResult::BridgeEnvelopeInvalid
-            | BridgeEnvelopeResult::NotBridgeEnvelope => Err(RequestAdmissionError::Challenge(
-                bridge_invalid_token_challenge(&ctx.challenge, &target.requested_name),
-            )),
+            | BridgeEnvelopeResult::NotBridgeEnvelope => Err(bridge_challenge(ctx, requested_name)),
         }
     }
 
@@ -87,49 +86,58 @@ where
         authorization_value: &str,
     ) -> Result<(UserAPIKeyAuth, PerServerHeaders), RequestAdmissionError<K::KeyFault, G::Rejection>>
     {
-        let opened = self.open_envelope(ctx, target, authorization_value).await?;
+        let opened = self
+            .open_envelope(
+                ctx,
+                &target.server,
+                &target.requested_name,
+                authorization_value,
+            )
+            .await?;
+        let AdmittedEnvelope {
+            identity,
+            upstream_authorization,
+        } = opened;
         require_routable_name(&target.server)?;
-        let mut admitted = self.reload_principal(&opened.identity).await?;
+        let mut admitted = self.reload_principal(&identity).await?;
         self.live
             .enforce_live_policy(&mut admitted, &ctx.admission)
             .await?;
-        let injected = inject(
-            &target.server,
-            &ctx.server_headers,
-            &opened.upstream_authorization,
-        )?;
+        let injected = inject(&target.server, &ctx.server_headers, &upstream_authorization)?;
         Ok((admitted, injected))
     }
 
-    // _admit_dcr_bridge_dual_credential: the explicit key first, then the envelope must match it
+    // _admit_dcr_bridge_dual_credential: the envelope must name the authenticated explicit key
     pub async fn admit_dual_credential(
         &self,
         ctx: &ArmContext<'_>,
         target: &BridgeSelection,
         authorization_value: &str,
+        explicit: ExplicitCredential,
     ) -> Result<(UserAPIKeyAuth, PerServerHeaders), RequestAdmissionError<K::KeyFault, G::Rejection>>
     {
-        let token = presented_token(ctx.litellm_api_key.expose_secret());
-        let explicit_key = format!("Bearer {token}");
-        let explicit_auth = self
-            .authenticator
-            .authenticate(&explicit_key, &ctx.admission)
-            .await
-            .map_err(RequestAdmissionError::Auth)?;
-        let opened = self.open_envelope(ctx, target, authorization_value).await?;
-        if !credential_matches_envelope(&explicit_auth, &token, &opened.identity) {
+        let opened = self
+            .open_envelope(
+                ctx,
+                &target.server,
+                &target.requested_name,
+                authorization_value,
+            )
+            .await?;
+        let AdmittedEnvelope {
+            identity,
+            upstream_authorization,
+        } = opened;
+        if !credential_matches_envelope(&explicit.auth, &explicit.token, &identity) {
             return Err(RequestAdmissionError::Http {
                 status: 403,
                 detail: serde_json::json!({"error": "oauth_principal_mismatch"}),
             });
         }
-        require_routable_name(&target.server)?;
-        let injected = inject(
-            &target.server,
-            &ctx.server_headers,
-            &opened.upstream_authorization,
-        )?;
-        Ok((explicit_auth, injected))
+        Ok((
+            explicit.auth,
+            inject(&target.server, &ctx.server_headers, &upstream_authorization)?,
+        ))
     }
 
     // _admit_dcr_bridge_authorization: an envelope delegates, anything else is a LiteLLM credential
@@ -149,9 +157,9 @@ where
             .await
         {
             Ok(auth) => Ok((auth, ctx.server_headers.clone())),
-            Err(failure) if auth_failure_is_401(&failure) => Err(RequestAdmissionError::Challenge(
-                bridge_invalid_token_challenge(&ctx.challenge, &target.requested_name),
-            )),
+            Err(failure) if auth_failure_is_401(&failure) => {
+                Err(bridge_challenge(ctx, &target.requested_name))
+            }
             Err(failure) => Err(RequestAdmissionError::Auth(failure)),
         }
     }
@@ -169,6 +177,18 @@ where
             SubjectType::UserId => Ok(self.users.reload(&identity.subject, false).await?),
         }
     }
+}
+
+// _dcr_bridge_invalid_token_challenge for the arm whose envelope did not open
+fn bridge_challenge<K, G>(ctx: &ArmContext<'_>, requested_name: &str) -> RequestAdmissionError<K, G>
+where
+    K: Error + 'static,
+    G: Error + 'static,
+{
+    RequestAdmissionError::Challenge(bridge_invalid_token_challenge(
+        &ctx.challenge,
+        requested_name,
+    ))
 }
 
 // LiteLLM's server.alias or server.server_name; egress tries the alias first, so the injection does too

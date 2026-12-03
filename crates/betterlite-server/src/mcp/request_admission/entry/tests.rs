@@ -6,7 +6,7 @@ use betterlite_models::key_digest::hashing::hash_token;
 
 use crate::mcp::request_admission::tests::{
     admit, challenge_of, envelope_for, harness, http_failure, is_anonymous, proxy_failure,
-    recorded, session_principal, session_token, www_authenticate,
+    recorded, session_bearer, www_authenticate,
 };
 use crate::mcp::request_admission::{AuthFailure, RequestAdmissionError};
 
@@ -41,7 +41,7 @@ async fn well_known_route_skips_authentication() {
 #[tokio::test]
 async fn well_known_route_scrubs_a_session_bearer() {
     let h = harness(&[]);
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let admitted = admit(
         &h,
         &[("authorization", &authorization)],
@@ -122,6 +122,30 @@ async fn dual_credential_authenticates_then_injects() {
         .map(String::as_str);
     assert_eq!(injected, Some("Bearer upstream-token"));
     assert!(admitted.oauth2_headers.is_empty());
+}
+
+#[tokio::test]
+async fn dual_credential_bad_key_fails_before_the_envelope() {
+    let mut h = harness(&[BRIDGE]);
+    h.master_key = None;
+    h.auth.result = Err(http_failure(401));
+    let token = envelope_for(SubjectType::KeyHash, &hash_token("sk-test"));
+    let authorization = format!("Bearer {token}");
+    let error = admit(
+        &h,
+        &[
+            ("x-litellm-api-key", "Bearer sk-test"),
+            ("authorization", &authorization),
+        ],
+        "/mcp/github",
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        RequestAdmissionError::Auth(AuthFailure::Http { status: 401, .. })
+    ));
+    assert_eq!(recorded(&h.calls), vec!["auth:Bearer sk-test"]);
 }
 
 #[tokio::test]
@@ -228,7 +252,7 @@ async fn bridge_authorization_plain_key_authenticates() {
 #[tokio::test]
 async fn session_bearer_admits_the_live_user() {
     let h = harness(&[]);
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let admitted = admit(&h, &[("authorization", &authorization)], "/mcp")
         .await
         .unwrap();
@@ -321,7 +345,7 @@ async fn duplicate_authorization_is_a_400() {
 #[tokio::test]
 async fn session_admitted_subject_drops_every_gateway_credential() {
     let h = harness(&[]);
-    let authorization = format!("Bearer {}", session_token(&session_principal()));
+    let authorization = session_bearer();
     let envelope = envelope_for(SubjectType::UserId, "test-user");
     let server_header = envelope.as_str();
     let admitted = admit(
