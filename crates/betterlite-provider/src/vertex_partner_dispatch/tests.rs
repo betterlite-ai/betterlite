@@ -42,6 +42,8 @@ fn input(model: &str, params: &str) -> VertexPartnerInput {
         messages: Vec::new(),
         optional_params: object(params),
         litellm_params: Object::new(),
+        vertex_credentials: None,
+        vertex_project: Some(PROJECT.to_owned()),
         access_token: AccessToken {
             token: SecretString::from(TOKEN.to_owned()),
             project: PROJECT.to_owned(),

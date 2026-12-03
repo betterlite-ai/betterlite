@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::codestral_records::reply::CodestralReply;
@@ -12,6 +13,8 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::endpoint_target::partner::Partner;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::partner_count::response::PartnerCount;
+use betterlite_vertex::token_cache::CredentialCache;
+use betterlite_vertex::token_cache::access_token_source::configured_credentials;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use secrecy::SecretString;
 use serde_json::Value;
@@ -50,6 +53,9 @@ pub struct VertexPartnerInput {
     pub messages: Vec<ChatMessage>,
     pub optional_params: Object,
     pub litellm_params: Object,
+    // Keep deployment credentials raw until the completion boundary, where the shared cache resolves them once.
+    pub vertex_credentials: Option<Json>,
+    pub vertex_project: Option<String>,
     pub access_token: AccessToken,
     pub vertex_project: Option<String>,
     pub vertex_location: Option<String>,
@@ -269,4 +275,35 @@ where
         VertexPartnerPrepared::ModelGarden(call) => handlers.model_garden(call).await,
         VertexPartnerPrepared::CountTokens(call) => handlers.count_tokens(call).await,
     }
+}
+
+// The public completion boundary mirrors VertexAIPartnerModels.completion: resolve credentials once,
+// then perform partner selection and invoke the selected operation leaf.
+pub async fn completion<Handlers>(
+    mut input: VertexPartnerInput,
+    catalog: &ModelCatalog,
+    credentials: &CredentialCache,
+    handlers: &Handlers,
+) -> Result<VertexPartnerResult, VertexAiError>
+where
+    Handlers: VertexPartnerHandlers + Sync,
+{
+    let configured =
+        configured_credentials(input.vertex_credentials.as_ref()).map_err(|error| {
+            VertexAiError {
+                status_code: 500,
+                message: error.to_string(),
+                headers: None,
+            }
+        })?;
+    input.access_token = credentials
+        .get_access_token(configured.as_ref(), input.vertex_project.as_deref())
+        .await
+        .map_err(|error| VertexAiError {
+            status_code: 500,
+            message: error.to_string(),
+            headers: None,
+        })?;
+    let prepared = prepare(input, catalog)?;
+    execute(&prepared, handlers).await
 }
