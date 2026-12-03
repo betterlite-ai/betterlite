@@ -12,7 +12,9 @@ use betterlite_mcp::registry::resolution::ServerAccessCheck;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
+use serde::Serialize;
+use serde_json::Number;
 use thiserror::Error;
 
 use crate::mcp::oauth_sessions::SessionError;
@@ -85,18 +87,69 @@ pub struct ResolveArgs<'flow> {
     pub redirect_uri: &'flow str,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum FlowBody {
     Json(Json),
+    Token(Box<TokenReplyBody>),
     Redirect,
 }
 
-// The JSON body can carry bearer tokens, so Debug shows its shape and never its values.
+// A JSON body or a token reply can carry bearer tokens, so Debug shows the shape and never a value.
 impl fmt::Debug for FlowBody {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Json(_body) => formatter.write_str("Json(<redacted>)"),
+            Self::Token(_body) => formatter.write_str("Token(<redacted>)"),
             Self::Redirect => formatter.write_str("Redirect"),
+        }
+    }
+}
+
+// The RFC 6749 section 5.1 reply; the two bearer values leave SecretString only in TokenReplyWire.
+#[derive(Clone, Debug, Serialize)]
+#[serde(into = "TokenReplyWire")]
+pub struct TokenReplyBody {
+    pub(crate) access_token: SecretString,
+    pub(crate) token_type: String,
+    pub(crate) expires_in: Option<ReplyExpiresIn>,
+    pub(crate) refresh_token: Option<SecretString>,
+    pub(crate) scope: Option<String>,
+}
+
+// expires_in echoed with the JSON type it arrived in, as LiteLLM copies it from the upstream body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReplyExpiresIn {
+    Flag(bool),
+    Text(String),
+    Number(Number),
+}
+
+// The wire form serde writes; it derives no Debug so a token cannot reach a log line through it.
+#[derive(Serialize)]
+struct TokenReplyWire {
+    access_token: String,
+    token_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_in: Option<ReplyExpiresIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+}
+
+impl From<TokenReplyBody> for TokenReplyWire {
+    fn from(body: TokenReplyBody) -> Self {
+        Self {
+            access_token: body.access_token.expose_secret().to_owned(),
+            token_type: body.token_type,
+            expires_in: body.expires_in,
+            refresh_token: body
+                .refresh_token
+                .as_ref()
+                .map(ExposeSecret::expose_secret)
+                .map(str::to_owned),
+            scope: body.scope,
         }
     }
 }
