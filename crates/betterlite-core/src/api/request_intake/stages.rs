@@ -54,16 +54,18 @@ pub(super) fn prepare_headers(
 ) -> HeaderStage {
     let authenticated_with_header =
         if find_header(request.headers.iter(), X_LITELLM_API_KEY).is_some() {
-            X_LITELLM_API_KEY
+            Some(X_LITELLM_API_KEY)
         } else if find_header(request.headers.iter(), AUTHORIZATION).is_some() {
-            AUTHORIZATION
+            Some(AUTHORIZATION)
+        } else if find_header(request.headers.iter(), X_API_KEY).is_some() {
+            Some(X_API_KEY)
         } else {
-            X_API_KEY
+            None
         };
     let auth = HeaderAuth {
         litellm_key_header_name: settings.litellm_key_header_name.clone(),
         forward_provider_auth: settings.forward_provider_auth.0,
-        authenticated_with_header: Some(authenticated_with_header.to_owned()),
+        authenticated_with_header: authenticated_with_header.map(str::to_owned),
     };
     let mut forwarded = clean_headers(&request.headers, &auth);
     // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name

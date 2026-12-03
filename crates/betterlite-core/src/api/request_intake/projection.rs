@@ -127,7 +127,8 @@ fn project_metadata_sources(
     let facts = &principal.facts;
     write_inherited_tags(data, slot, principal);
     add_management_metadata(data, slot, &facts.team_metadata.clone().unwrap_or_default());
-    apply_key_otel_service_names(data, slot, &facts.metadata);
+    apply_otel_service_names(data, slot, facts.team_metadata.as_ref());
+    apply_otel_service_names(data, slot, Some(&facts.metadata));
 }
 
 fn project_budget(
@@ -239,17 +240,18 @@ fn list_of(source: Option<&Metadata>, key: &str) -> Vec<Json> {
         .unwrap_or_default()
 }
 
-fn apply_key_otel_service_names(data: &mut RequestData, slot: MetadataField, metadata: &Metadata) {
-    let mut names = Metadata::new();
-    for (name, value) in metadata {
-        if !OTEL_SERVICE_NAME_KEYS.contains(&name.as_str()) {
-            continue;
-        }
-        if let Some(text) = as_text(value).filter(|text| !text.trim().is_empty()) {
-            names.insert(name.clone(), Json::Text(text.to_owned()));
+fn apply_otel_service_names(
+    data: &mut RequestData,
+    slot: MetadataField,
+    metadata: Option<&Metadata>,
+) {
+    for (name, value) in metadata.into_iter().flatten() {
+        if OTEL_SERVICE_NAME_KEYS.contains(&name.as_str())
+            && let Some(text) = as_text(value).filter(|text| !text.trim().is_empty())
+        {
+            write_slot(data, slot, name, Json::Text(text.to_owned()));
         }
     }
-    add_management_metadata(data, slot, &names);
 }
 
 fn write_principal_bucket(

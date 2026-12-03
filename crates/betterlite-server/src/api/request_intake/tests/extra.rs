@@ -139,6 +139,8 @@ fn replay_keeps_provider_controls_out_of_chat_validation() {
     let data = json(r#"{"model":"g","messages":[],"extra_headers":{"x-provider":"value"}}"#);
     let request = facts_with(
         &[
+            ("x-litellm-api-key", "proxy-key"),
+            ("authorization", "Bearer proxy-key"),
             ("x-api-key", "provider-key"),
             ("cache-control", "s-maxage=60"),
             ("user-agent", "ClaudeCode/1.0"),
