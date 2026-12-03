@@ -1,4 +1,94 @@
-use super::call_kind::Unbuilt;
+use std::collections::BTreeMap;
 
-pub type Call = Unbuilt<80>;
-pub type Outcome = Unbuilt<80>;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
+use serde::{Deserialize, Serialize};
+
+use super::call_kind::CallKind;
+use super::error::SdkHttpError;
+use super::responses_async_create::Call as AsyncCall;
+use super::responses_create::{Call as SyncCall, RunOutcome};
+use super::result::kinds::SdkResult;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Call {
+    runs: Vec<PublicRun>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicRun {
+    mode: EntryPoint,
+    model: String,
+    input: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outcome {
+    runs: Vec<RunOutcome>,
+}
+
+impl CallKind for Call {
+    async fn send(
+        &self,
+        api_base: &str,
+        env: &BTreeMap<String, String>,
+    ) -> Result<SdkResult, SdkHttpError> {
+        let mut runs = Vec::new();
+        for run in &self.runs {
+            let request = projected(run)?;
+            let outcome = match run.mode {
+                EntryPoint::Sync => {
+                    SyncCall {
+                        runs: vec![request],
+                    }
+                    .send(api_base, env)
+                    .await?
+                }
+                EntryPoint::Async => {
+                    AsyncCall {
+                        runs: vec![request],
+                    }
+                    .send(api_base, env)
+                    .await?
+                }
+            };
+            match outcome {
+                SdkResult::ResponsesCreate { value } => runs.extend(value.runs),
+                SdkResult::ResponsesAsyncCreate { value } => {
+                    runs.extend(value.runs.into_iter().map(|result| RunOutcome {
+                        result: result.result,
+                        failure: result.failure,
+                    }));
+                }
+                other => {
+                    return Err(SdkHttpError::Invalid(format!(
+                        "unexpected result: {other:?}"
+                    )));
+                }
+            }
+        }
+        Ok(SdkResult::ResponsesPublicDispatch {
+            value: Box::new(Outcome { runs }),
+        })
+    }
+}
+
+fn projected(run: &PublicRun) -> Result<Json, SdkHttpError> {
+    let signature = match run.mode {
+        EntryPoint::Sync => PublicSignature::Sync,
+        EntryPoint::Async => PublicSignature::Async,
+    };
+    let args = [
+        JsonValue::Text(run.input.clone()),
+        JsonValue::Text(run.model.clone()),
+    ];
+    let projection = public_request(signature, &args, &BTreeMap::new())
+        .map_err(|error| SdkHttpError::Invalid(format!("projection declined: {error:?}")))?;
+    transcode(&projection.parameters).map_err(|error| SdkHttpError::Invalid(error.to_string()))
+}
