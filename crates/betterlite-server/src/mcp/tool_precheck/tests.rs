@@ -226,6 +226,7 @@ fn test_auth() -> UserAPIKeyAuth {
     let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
     fields.insert("user_id".to_owned(), JsonData::String("u1".to_owned()));
     fields.insert("team_id".to_owned(), JsonData::String("t1".to_owned()));
+    fields.insert("end_user_id".to_owned(), JsonData::String("eu1".to_owned()));
     fields.insert("api_key".to_owned(), JsonData::String("sk-test".to_owned()));
     match UserAPIKeyAuth::construct(AuthInput::Dict(fields)) {
         Ok(auth) => auth,

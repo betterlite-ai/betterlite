@@ -45,6 +45,7 @@ fn pre_call_kwargs_carry_python_fields() {
     assert_eq!(kwargs.guardrail_context.model.as_deref(), Some("m1"));
     assert_eq!(kwargs.user_api_key_user_id.as_deref(), Some("u1"));
     assert_eq!(kwargs.user_api_key_team_id.as_deref(), Some("t1"));
+    assert_eq!(kwargs.user_api_key_end_user_id.as_deref(), Some("eu1"));
     let record = serde_json::to_value(kwargs.user_api_key_auth.as_ref()).unwrap();
     assert_eq!(record["user_id"], "u1");
 }
@@ -177,7 +178,7 @@ async fn hook_reports_changed_arguments() {
         raw: None,
         records: None,
         failure: None,
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
@@ -201,7 +202,7 @@ async fn hook_omits_unchanged_arguments() {
         raw: None,
         records: None,
         failure: None,
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
@@ -221,7 +222,7 @@ async fn hook_reports_extra_headers() {
         raw: None,
         records: None,
         failure: None,
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
@@ -250,7 +251,7 @@ async fn hook_omits_empty_extra_headers() {
         raw: None,
         records: None,
         failure: None,
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
@@ -273,7 +274,7 @@ async fn hook_result_debug_redacts_credential_headers() {
         raw: None,
         records: None,
         failure: None,
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
@@ -299,7 +300,7 @@ async fn hook_result_debug_redacts_the_channel_token() {
         raw: None,
         records: None,
         failure: None,
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
@@ -345,7 +346,7 @@ async fn malformed_hook_arguments_are_rejected() {
         raw: Some(("modified_arguments", json!("not-an-object"))),
         records: None,
         failure: None,
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     let error = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
@@ -369,7 +370,7 @@ async fn guardrail_block_propagates() {
         raw: None,
         records: None,
         failure: Some(failure.clone()),
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     let error = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
@@ -399,7 +400,7 @@ async fn guardrail_block_logs_the_block() {
         raw: None,
         records: None,
         failure: Some(guardrail_raised(Some("g"))),
-        during_calls: Mutex::new(0_usize),
+        during_calls: AtomicUsize::new(0_usize),
     };
     pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await

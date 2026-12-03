@@ -56,7 +56,7 @@ where
 
 impl<Access: StdError + Send + Sync + 'static> PreCheckError<Access> {
     #[must_use]
-    pub fn denial(&self) -> Option<&McpHttpError> {
+    pub const fn denial(&self) -> Option<&McpHttpError> {
         match self {
             Self::Check(error) => error.denial(),
             Self::Access(_) => None,
