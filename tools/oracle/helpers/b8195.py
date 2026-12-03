@@ -36,6 +36,11 @@ class ServerSpec(TypedDict):
     available_on_public_internet: NotRequired[bool]
 
 
+class ToolSpec(TypedDict):
+    name: str
+    inputSchema: dict[str, JsonValue]
+
+
 class ToolsCall(TypedDict):
     function: Literal["filter", "display"]
     server: ServerSpec
@@ -140,7 +145,7 @@ def answer(call: Call) -> JsonValue:
         case "filter" | "display":
             server = SERVER.validate_python(call["server"])
             tools = [
-                TOOL.validate_python({"name": name, "inputSchema": dict[str, JsonValue]()})
+                TOOL.validate_python(ToolSpec(name=name, inputSchema={}))
                 for name in call["tools"]
             ]
             result = (
