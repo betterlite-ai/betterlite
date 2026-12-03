@@ -17,7 +17,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
 use betterlite_openai::batches::BatchesApi;
 use betterlite_openai::batches::error::{BatchesError, SdkError};
-use betterlite_openai::batches::http::HttpConstructor;
+use betterlite_openai::batches::http::{HttpBatchesClient, HttpConstructor};
 use betterlite_openai::batches::records::BatchPage;
 use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
@@ -108,14 +108,17 @@ async fn run_openai_list(
 async fn load_openai_page(
     client: &ProxiedClient,
     window: &BatchListWindow,
-    connection: Connection,
+    connection: Connection<HttpBatchesClient>,
 ) -> Result<BatchPage, ProviderError> {
     batches_api(client)
         .list_batches(connection, window.after.as_deref(), window.limit)
         .await
         .map_err(ProviderError::OpenAi)
 }
-fn openai_connection(window: &BatchListWindow, provider: OpenAiBatchListCall) -> Connection {
+fn openai_connection(
+    window: &BatchListWindow,
+    provider: OpenAiBatchListCall,
+) -> Connection<HttpBatchesClient> {
     Connection {
         is_async: true,
         settings: ClientSettings {

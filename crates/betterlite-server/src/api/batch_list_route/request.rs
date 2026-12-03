@@ -7,8 +7,7 @@ use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
 use betterlite_models::model_registration::JsonObject;
 
 use super::BatchListRouteState;
-use super::response;
-use super::response::validation_failure;
+use super::response::{body_failure, validation_failure};
 use crate::api::request_body::decode_request_body;
 
 pub(super) async fn request_body(
@@ -17,32 +16,17 @@ pub(super) async fn request_body(
 ) -> Result<JsonObject, Box<Response>> {
     let bytes = to_bytes(request.into_body(), state.limits.max_json_bytes)
         .await
-        .map_err(|_error| {
-            Box::new(crate::api::genai_routes::error::request_body_failure(
-                &RequestBodyError::InvalidJson,
-            ))
-        })?;
-    let decoded = decode_request_body(&bytes, &state.limits).map_err(|error| {
-        Box::new(crate::api::genai_routes::error::request_body_failure(
-            &error,
-        ))
-    })?;
+        .map_err(|_error| Box::new(body_failure(&RequestBodyError::InvalidJson)))?;
+    let decoded = decode_request_body(&bytes, &state.limits)
+        .map_err(|error| Box::new(body_failure(&error)))?;
     match decoded {
         DecodedJson::Parsed { body, .. } => {
-            let json = serde_json::to_string(&body).map_err(|_error| {
-                Box::new(crate::api::genai_routes::error::request_body_failure(
-                    &RequestBodyError::InvalidJson,
-                ))
-            })?;
-            serde_json::from_str::<JsonObject>(&json).map_err(|_error| {
-                Box::new(crate::api::genai_routes::error::request_body_failure(
-                    &RequestBodyError::InvalidJson,
-                ))
-            })
+            let json = serde_json::to_string(&body)
+                .map_err(|_error| Box::new(body_failure(&RequestBodyError::InvalidJson)))?;
+            serde_json::from_str::<JsonObject>(&json)
+                .map_err(|_error| Box::new(body_failure(&RequestBodyError::InvalidJson)))
         }
-        DecodedJson::Unreadable(_) => Err(Box::new(
-            crate::api::genai_routes::error::request_body_failure(&RequestBodyError::InvalidJson),
-        )),
+        DecodedJson::Unreadable(_) => Err(Box::new(body_failure(&RequestBodyError::InvalidJson))),
     }
 }
 

@@ -1,8 +1,10 @@
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::batch_list_route::BatchListRouteError;
 use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
+use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use serde::Serialize;
@@ -22,6 +24,18 @@ pub(super) fn limit_failure(error: &BatchListLimitError) -> Response {
         "400",
         &error.to_string(),
     )
+}
+pub(super) fn body_failure(error: &RequestBodyError) -> Response {
+    let facts = error.facts();
+    let status = StatusCode::from_u16(facts.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let error = ProxyErrorBody {
+        message: error.to_string(),
+        error_type: facts.error_type.to_owned(),
+        param: Some(facts.param.to_owned()),
+        code: facts.code.to_owned(),
+        provider_specific_fields: BTreeMap::default(),
+    };
+    error_response(status, error)
 }
 pub(super) fn validation_failure(
     location: &str,
@@ -70,14 +84,30 @@ pub(super) fn proxy_failure(
         openai_code: None,
         provider_specific_fields: BTreeMap::default(),
     });
-    crate::api::genai_routes::error::failure_response(&exception, false)
+    exception_failure(&exception)
+}
+pub(super) fn exception_failure(exception: &ProxyException) -> Response {
+    let status = status_from_code(&exception.code);
+    error_response(status, exception.to_body())
+}
+fn status_from_code(code: &str) -> StatusCode {
+    code.parse::<u16>()
+        .ok()
+        .and_then(|value| StatusCode::from_u16(value).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+}
+fn error_response(status: StatusCode, error: ProxyErrorBody) -> Response {
+    (status, Json(ProxyErrorEnvelope { error })).into_response()
 }
 
+#[derive(Serialize)]
+struct ProxyErrorEnvelope {
+    error: ProxyErrorBody,
+}
 #[derive(Serialize)]
 struct DetailErrors {
     detail: Vec<ValidationIssue>,
 }
-
 #[derive(Serialize)]
 struct ValidationIssue {
     loc: Vec<String>,

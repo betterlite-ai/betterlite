@@ -13,6 +13,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
@@ -23,7 +24,6 @@ use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 
 use crate::app::spend::cli_writer_store;
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_identity::records::Principal;
 use crate::auth::auth_model_patterns::{ModelPatternRule, max_recurse_depth_for_request};
 use crate::state::ServerState;
 
@@ -70,7 +70,7 @@ pub(crate) async fn list(
         .map(str::to_owned);
     let query = match request::query_params(request.uri().query()) {
         Ok(query) => query,
-        Err(response) => return *response,
+        Err(response) => return response,
     };
     if let Err(error) = validate_batch_list_limit(query.limit) {
         return response::limit_failure(&error);
@@ -99,7 +99,6 @@ async fn prepare_authenticated_request(
         .cloned()
         .unwrap_or_else(|| Arc::new(ModelPatternRule::default()));
     let max_recurse_depth = max_recurse_depth_for_request(&request);
-    let principal = caller.as_ref().map(|context| context.principal.clone());
     let body = match request::request_body(&state, request).await {
         Ok(body) => body,
         Err(response) => return *response,
@@ -113,7 +112,7 @@ async fn prepare_authenticated_request(
         },
         provider: path_provider,
     };
-    dispatch_input(state, input, principal, model_rule, max_recurse_depth).await
+    dispatch_input(state, input, caller, model_rule, max_recurse_depth).await
 }
 async fn dispatch_input(
     state: Arc<BatchListRouteState>,

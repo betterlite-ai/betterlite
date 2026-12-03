@@ -14,7 +14,6 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
-use betterlite_auth::auth_identity::AuthContext;
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, TeamIdentity, UserIdentity,
 };
@@ -49,6 +48,7 @@ use tokio::task::JoinSet;
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
+use crate::auth::auth_identity::AuthContext;
 use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
@@ -100,7 +100,7 @@ async fn managed_batch_database() -> (PostgresFixture, Pool) {
 fn batch_list_upstream(
     request: Request<Body>,
     requests: Arc<AtomicUsize>,
-) -> impl Future<Output = axum::response::Response> {
+) -> impl Future<Output = Response> {
     async move {
         requests.fetch_add(1, Ordering::SeqCst);
         let authorization = request
@@ -270,7 +270,7 @@ async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRou
         request,
     )
     .await
-    .expect("the XAI batch page decodes");
+    .expect("the XAI batch page decodes")
 }
 
 async fn assert_provider_page_response(
@@ -303,7 +303,7 @@ fn assert_route_catalog(server_state: &Arc<ServerState>) {
     );
     assert_eq!(
         CredentialCatalog::model_access_groups(&catalog).expect("the model access groups read"),
-        IndexMap::default()
+        IndexMap::<String, Vec<String>>::default()
     );
     assert_eq!(
         ProviderModels::valid_models(&super::credentials::NoProviders, None, None),
@@ -842,7 +842,7 @@ async fn assert_input_errors() {
     assert_eq!(validation_status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body_detail_parameter(&validation_body), Some("model"));
     assert_error_envelope(
-        crate::api::genai_routes::error::request_body_failure(&RequestBodyError::InvalidJson),
+        super::response::body_failure(&RequestBodyError::InvalidJson),
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
         Some("request_body"),
@@ -963,7 +963,11 @@ async fn assert_route_denies_target(
     assert_eq!(target_response.status(), StatusCode::FORBIDDEN);
 }
 
-fn body_field<'a>(body: &'a JsonObject, parent: &str, field: &str) -> Option<&'a ProjectedJson> {
+fn body_field<'object>(
+    body: &'object JsonObject,
+    parent: &str,
+    field: &str,
+) -> Option<&'object ProjectedJson> {
     let ProjectedJson::Object(parent) = body.get(parent)? else {
         return None;
     };

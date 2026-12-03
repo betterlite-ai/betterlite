@@ -170,7 +170,7 @@ pub(super) fn failure_response(
 ) -> axum::response::Response {
     match error {
         AuthorizedCredentialsError::Unauthorized(exception) => {
-            crate::api::genai_routes::error::failure_response(&exception, false)
+            response::exception_failure(&exception)
         }
         AuthorizedCredentialsError::Credentials(CredentialLookupError::RouterMissing) => {
             response::no_router_failure()
