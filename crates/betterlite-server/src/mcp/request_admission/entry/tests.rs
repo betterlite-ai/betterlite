@@ -399,3 +399,24 @@ async fn legitimate_token_survives_the_scrub() {
             .any(|(name, value)| name == "x-login" && value == "keep")
     );
 }
+
+#[tokio::test]
+async fn admitted_debug_redacts_credentials() {
+    let h = harness(&[]);
+    let admitted = admit(
+        &h,
+        &[
+            ("x-litellm-api-key", "Bearer sk-test"),
+            ("x-mcp-auth", "mcp-secret"),
+            ("x-mcp-github-authorization", "Bearer upstream-secret"),
+        ],
+        "/mcp",
+    )
+    .await
+    .unwrap();
+    let rendered = format!("{admitted:?}");
+    assert!(rendered.contains("[REDACTED]"));
+    assert!(!rendered.contains("sk-test"));
+    assert!(!rendered.contains("mcp-secret"));
+    assert!(!rendered.contains("upstream-secret"));
+}

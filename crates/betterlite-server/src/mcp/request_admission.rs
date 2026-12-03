@@ -1,11 +1,16 @@
 pub mod bridge_arms;
+pub mod derived_keys;
 pub mod entry;
 pub mod gateway_session;
 mod tests;
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
+
+use self::derived_keys::DerivedKeys;
 
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::admitted_user::{
@@ -84,6 +89,8 @@ where
     pub authenticator: A,
     pub live: LiveAdmission<K, G>,
     pub users: AdmittedUserReload<U, T>,
+    // shared across the requests this admission serves, so a master-key KDF runs once per generation
+    pub derived_keys: Arc<DerivedKeys>,
 }
 
 pub struct McpRequest<'request> {
@@ -95,7 +102,6 @@ pub struct McpRequest<'request> {
     pub registry: &'request SharedRegistry,
 }
 
-#[derive(Debug)]
 pub struct Admitted {
     pub auth: UserAPIKeyAuth,
     pub mcp_auth_header: Option<String>,
@@ -103,6 +109,37 @@ pub struct Admitted {
     pub mcp_server_auth_headers: PerServerHeaders,
     pub oauth2_headers: BTreeMap<String, String>,
     pub raw_headers: Vec<(String, String)>,
+}
+
+// Every field is named, and each credential-bearing value prints redacted instead of its text
+impl fmt::Debug for Admitted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Admitted")
+            .field("auth", &self.auth)
+            .field(
+                "mcp_auth_header",
+                &self.mcp_auth_header.as_ref().map(|_value| "[REDACTED]"),
+            )
+            .field("mcp_servers", &self.mcp_servers)
+            .field(
+                "mcp_server_auth_headers",
+                &self.mcp_server_auth_headers.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "oauth2_headers",
+                &self.oauth2_headers.keys().collect::<Vec<_>>(),
+            )
+            .field(
+                "raw_headers",
+                &self
+                    .raw_headers
+                    .iter()
+                    .map(|(name, _value)| name.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 pub type PerServerHeaders = BTreeMap<String, BTreeMap<String, String>>;
