@@ -950,3 +950,24 @@ fn agentic_drop_cases() {
     );
     assert!(!held.data.contains_key("drop_params"));
 }
+
+#[tokio::test]
+async fn final_handoff_order() {
+    extra::assert_proxy_pre_call_event_is_scheduled().await;
+    let fixture = request_fixture("http://127.0.0.1:9/v1", "");
+    let principal = r#"{
+        "api_key": "sk-handoff",
+        "metadata": {"guardrails": ["g1"], "litellm_disabled_callbacks": ["datadog"]},
+        "team_metadata": {"callback_settings": {
+            "success_callback": ["langfuse"],
+            "failure_callback": ["langfuse"],
+            "callback_vars": {"langfuse_public_key": "pk"}
+        }},
+        "team_model_aliases": {"g": "team-g"},
+        "aliases": {"team-g": "key-g"}
+    }"#;
+    let result = run_core(&fixture, json(CHAT), facts_with(&[], None, None), principal);
+    extra::assert_handoff_fields(&result);
+    extra::assert_bare_callback_settings(&fixture);
+    extra::assert_handoff_event(&result);
+}

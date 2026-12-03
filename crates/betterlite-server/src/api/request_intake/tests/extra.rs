@@ -531,28 +531,7 @@ fn system_clock_returns_epoch_seconds() {
     assert!(seconds < 2_500_000_000.0_f64);
 }
 
-#[tokio::test]
-async fn final_handoff_order() {
-    assert_proxy_pre_call_event_is_scheduled().await;
-    let fixture = request_fixture("http://127.0.0.1:9/v1", "");
-    let principal = r#"{
-        "api_key": "sk-handoff",
-        "metadata": {"guardrails": ["g1"], "litellm_disabled_callbacks": ["datadog"]},
-        "team_metadata": {"callback_settings": {
-            "success_callback": ["langfuse"],
-            "failure_callback": ["langfuse"],
-            "callback_vars": {"langfuse_public_key": "pk"}
-        }},
-        "team_model_aliases": {"g": "team-g"},
-        "aliases": {"team-g": "key-g"}
-    }"#;
-    let result = run_core(&fixture, json(CHAT), facts_with(&[], None, None), principal);
-    assert_handoff_fields(&result);
-    assert_bare_callback_settings(&fixture);
-    assert_handoff_event(&result);
-}
-
-fn assert_handoff_fields(result: &RequestIntakeResult) {
+pub(super) fn assert_handoff_fields(result: &RequestIntakeResult) {
     assert_eq!(text(&result.data, "model"), Some("key-g"));
     assert_eq!(
         text_list(&result.data, "success_callback"),
@@ -577,7 +556,7 @@ fn assert_handoff_fields(result: &RequestIntakeResult) {
     );
 }
 
-fn assert_bare_callback_settings(fixture: &Fixture) {
+pub(super) fn assert_bare_callback_settings(fixture: &Fixture) {
     let bare = run_core(
         fixture,
         json(CHAT),
@@ -599,7 +578,7 @@ fn assert_bare_callback_settings(fixture: &Fixture) {
     );
 }
 
-fn assert_handoff_event(result: &RequestIntakeResult) {
+pub(super) fn assert_handoff_event(result: &RequestIntakeResult) {
     assert_eq!(result.event.service, "proxy_pre_call");
     assert_eq!(result.event.call_type, "add_litellm_data_to_request");
     assert_eq!(result.event.start_time.to_bits(), FIXED_TIME.to_bits());
