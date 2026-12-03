@@ -106,17 +106,21 @@ where
     let resource_server_id = principal.resource_server_id.clone();
     // ast-grep-ignore: no-long-names - B10126's setter, named by the task
     let mut admitted = with_session_resource_server_id(reloaded, resource_server_id);
-    if let Err(error) = admission
+    let policy_failure = admission
         .live
         .enforce_live_policy(&mut admitted, &ctx.admission)
-        .await
-    {
-        if rejection_is_401(&error) {
-            // the rejection is not Send, so it must not live across the challenge await
-            drop(error);
-            return Err(session_challenge_error(ctx).await);
+        .await;
+    // the rejection is not Send, so the challenge awaits after it leaves scope
+    let challenged = if let Err(error) = policy_failure {
+        if !rejection_is_401(&error) {
+            return Err(RequestAdmissionError::Live(error));
         }
-        return Err(RequestAdmissionError::Live(error));
+        true
+    } else {
+        false
+    };
+    if challenged {
+        return Err(session_challenge_error(ctx).await);
     }
     Ok(admitted)
 }
