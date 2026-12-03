@@ -23,6 +23,7 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::iter::once;
 use std::sync::Arc;
 pub(super) struct RouteCatalog<'state> {
     pub(super) server: &'state ServerState,
@@ -102,11 +103,8 @@ impl CredentialCatalog for RouteCatalog<'_> {
             .iter()
             .map(|deployment| DeploymentRow {
                 model_name: deployment.model_group.clone(),
-                model_info: std::iter::once((
-                    "id".to_owned(),
-                    Json::Text(deployment.model_id.clone()),
-                ))
-                .collect(),
+                model_info: once(("id".to_owned(), Json::Text(deployment.model_id.clone())))
+                    .collect(),
             })
             .collect())
     }

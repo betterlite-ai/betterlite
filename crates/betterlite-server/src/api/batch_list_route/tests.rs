@@ -98,7 +98,7 @@ async fn managed_batch_database() -> (PostgresFixture, Pool) {
     (fixture, pool)
 }
 
-async fn batch_list_upstream(request: Request<Body>, requests: Arc<AtomicUsize>) -> Response {
+fn batch_list_upstream(request: Request<Body>, requests: Arc<AtomicUsize>) -> Response {
     requests.fetch_add(1, Ordering::SeqCst);
     let authorization = request
         .headers()
