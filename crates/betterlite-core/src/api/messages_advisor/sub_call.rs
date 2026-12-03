@@ -76,7 +76,9 @@ where
 {
     let guard = slot.lock().ok()?;
     let weak = guard.as_ref()?;
-    weak.upgrade()
+    let upgraded = weak.upgrade();
+    drop(guard);
+    upgraded
 }
 
 #[must_use]

@@ -4,6 +4,7 @@
     reason = "each behavior test walks one whole advisor loop and checks every call it made"
 )]
 
+use std::iter::repeat_with;
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -24,14 +25,11 @@ use super::settings::{AdvisorFlag, AdvisorSettings};
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
 use crate::api::messages_native_execute::error::MessagesExecuteError;
-use crate::api::messages_native_execute::seams::{ADVISOR_TOOL_TYPE, MessagesInterceptor};
+use crate::api::messages_native_execute::seams::{ADVISOR_TOOL_TYPE, MessagesInterceptor as _};
 
 mod config;
 mod support;
 mod wiring;
-
-const MAX_USES_MESSAGE: &str = "Advisor orchestration loop exceeded max_uses={max_uses}. Increase \
-                                 max_uses in the advisor tool definition or cap the request.";
 
 #[tokio::test]
 async fn advisor_tool_loop() {
@@ -264,13 +262,13 @@ async fn advisor_use_blocks_need_the_tool_use_type_and_the_advisor_name() {
 #[tokio::test]
 async fn advisor_max_uses(#[case] max_uses: Option<i64>, #[case] allowed: i64) {
     let fixture = Fixture::new(Some(vec![advisor_tool("advisor-1", max_uses)]));
-    let executor_calls = usize::try_from(allowed.max(0)).unwrap() + 1;
+    let executor_calls = usize::try_from(allowed.max(0)).unwrap().saturating_add(1);
     let advisor_calls = usize::try_from(allowed.max(0)).unwrap();
-    let executor = (0..executor_calls)
-        .map(|_| Answer::Response(response(vec![tool_use("tu-loop", None)])))
+    let executor = repeat_with(|| Answer::Response(response(vec![tool_use("tu-loop", None)])))
+        .take(executor_calls)
         .collect();
-    let advisor = (0..advisor_calls)
-        .map(|_| Answer::Response(response(vec![text_block("advice")])))
+    let advisor = repeat_with(|| Answer::Response(response(vec![text_block("advice")])))
+        .take(advisor_calls)
         .collect();
     let harness = Arc::new(Harness::with_answers(executor, advisor));
     let advisor_handler = handler(&harness, settings(false));
@@ -282,7 +280,10 @@ async fn advisor_max_uses(#[case] max_uses: Option<i64>, #[case] allowed: i64) {
     assert_eq!(class, "AdvisorMaxIterationsError");
     assert_eq!(
         message,
-        MAX_USES_MESSAGE.replace("{max_uses}", &allowed.to_string())
+        format!(
+            "Advisor orchestration loop exceeded max_uses={allowed}. Increase max_uses in the \
+             advisor tool definition or cap the request."
+        )
     );
     let calls = harness.calls();
     assert_eq!(
@@ -508,18 +509,18 @@ async fn advisor_deployment_credentials(#[case] case: CredentialCase) {
         tls_verification_disabled: AdvisorFlag(case.tls_verification_disabled),
         user_url_validation: case.user_url_validation,
     };
-    let harness = Arc::new(harness);
-    let advisor_handler = handler(&harness, settings);
+    let shared = Arc::new(harness);
+    let advisor_handler = handler(&shared, settings);
 
     let result = advisor_handler.handle(&fixture.interceptor_request()).await;
     match case.expected {
         CredentialExpected::Direct { api_key, api_base } => {
             result.unwrap();
-            let calls = harness.calls();
+            let calls = shared.calls();
             assert_eq!(calls[1].role, "advisor");
             assert_eq!(calls[1].api_key.as_deref(), api_key);
             assert_eq!(calls[1].api_base.as_deref(), api_base);
-            let validated = harness.validated();
+            let validated = shared.validated();
             if case.user_url_validation && api_base.is_some() {
                 assert_eq!(validated, vec![api_base.unwrap().to_owned()]);
             } else {
@@ -535,7 +536,7 @@ async fn advisor_deployment_credentials(#[case] case: CredentialCase) {
             let (raised_class, raised_message) = raise_class(error);
             assert_eq!(raised_class, class);
             assert_eq!(raised_message, message);
-            assert!(harness.calls().is_empty());
+            assert!(shared.calls().is_empty());
         }
     }
 }
@@ -785,7 +786,15 @@ async fn a_wrong_typed_advisor_input_names_the_field(
             assert_eq!(named_field, named);
             assert_eq!(named_expected, expected);
         }
-        other => panic!("a wrong-typed advisor input raises a field error, not {other}"),
+        other @ (MessagesExecuteError::Transform(_)
+        | MessagesExecuteError::FakeStream(_)
+        | MessagesExecuteError::MissingAttribute { .. }
+        | MessagesExecuteError::DuplicateKeyword { .. }
+        | MessagesExecuteError::AdvisorNotBuilt
+        | MessagesExecuteError::Raised(_)
+        | MessagesExecuteError::Classified(_)) => {
+            panic!("a wrong-typed advisor input raises a field error, not {other}")
+        }
     }
 }
 
@@ -805,8 +814,11 @@ async fn handle_wraps_the_final_response_as_a_fake_stream() {
         panic!("a streaming request answers with the fake SSE stream")
     };
     let frame = stream.next_chunk().await.unwrap().expect("a first chunk");
-    let frame = String::from_utf8(frame).unwrap();
-    assert!(frame.starts_with("event: message_start"), "{frame}");
+    let frame_text = String::from_utf8(frame).unwrap();
+    assert!(
+        frame_text.starts_with("event: message_start"),
+        "{frame_text}"
+    );
 }
 
 #[test]
@@ -827,16 +839,16 @@ async fn missing_tool_and_missing_model_raise_the_litellm_value_errors() {
     let harness = Arc::new(Harness::with_answers(Vec::new(), Vec::new()));
     let advisor_handler = handler(&harness, settings(false));
     let without_advisor = Fixture::new(Some(vec![regular_tool()]));
-    let Err(error) = advisor_handler
+    let Err(no_tool_error) = advisor_handler
         .handle(&without_advisor.interceptor_request())
         .await
     else {
         panic!("handle() refuses a request without an advisor tool")
     };
-    let (class, message) = raise_class(error);
-    assert_eq!(class, "ValueError");
+    let (no_tool_class, no_tool_message) = raise_class(no_tool_error);
+    assert_eq!(no_tool_class, "ValueError");
     assert_eq!(
-        message,
+        no_tool_message,
         "handle() called but no advisor_20260301 tool found in tools list"
     );
 
@@ -844,44 +856,44 @@ async fn missing_tool_and_missing_model_raise_the_litellm_value_errors() {
         "type",
         Json::Text(ADVISOR_TOOL_TYPE.to_owned()),
     )])]));
-    let Err(error) = advisor_handler
+    let Err(missing_model_error) = advisor_handler
         .handle(&missing_model.interceptor_request())
         .await
     else {
         panic!("the advisor tool must name its model")
     };
-    let (class, message) = raise_class(error);
-    assert_eq!(class, "ValueError");
+    let (missing_model_class, missing_model_message) = raise_class(missing_model_error);
+    assert_eq!(missing_model_class, "ValueError");
     assert_eq!(
-        message,
+        missing_model_message,
         "advisor tool definition must include a 'model' field specifying the advisor model"
     );
 
     let typed_without_advisor = Fixture::new(Some(vec![custom_tool()]));
-    let Err(error) = advisor_handler
+    let Err(custom_tool_error) = advisor_handler
         .handle(&typed_without_advisor.interceptor_request())
         .await
     else {
         panic!("a tool whose type is not the advisor type is not the advisor tool")
     };
-    let (class, message) = raise_class(error);
-    assert_eq!(class, "ValueError");
+    let (custom_tool_class, custom_tool_message) = raise_class(custom_tool_error);
+    assert_eq!(custom_tool_class, "ValueError");
     assert_eq!(
-        message,
+        custom_tool_message,
         "handle() called but no advisor_20260301 tool found in tools list"
     );
 
     let empty_model = Fixture::new(Some(vec![advisor_tool("", None)]));
-    let Err(error) = advisor_handler
+    let Err(empty_model_error) = advisor_handler
         .handle(&empty_model.interceptor_request())
         .await
     else {
         panic!("the advisor tool's model must not be empty")
     };
-    let (class, message) = raise_class(error);
-    assert_eq!(class, "ValueError");
+    let (empty_model_class, empty_model_message) = raise_class(empty_model_error);
+    assert_eq!(empty_model_class, "ValueError");
     assert_eq!(
-        message,
+        empty_model_message,
         "advisor tool definition must include a 'model' field specifying the advisor model"
     );
 }
@@ -914,6 +926,14 @@ async fn a_wrong_typed_advisor_field_names_the_field(
             assert_eq!(named_field, named);
             assert_eq!(named_expected, expected);
         }
-        other => panic!("a wrong-typed advisor field raises a field error, not {other}"),
+        other @ (MessagesExecuteError::Transform(_)
+        | MessagesExecuteError::FakeStream(_)
+        | MessagesExecuteError::MissingAttribute { .. }
+        | MessagesExecuteError::DuplicateKeyword { .. }
+        | MessagesExecuteError::AdvisorNotBuilt
+        | MessagesExecuteError::Raised(_)
+        | MessagesExecuteError::Classified(_)) => {
+            panic!("a wrong-typed advisor field raises a field error, not {other}")
+        }
     }
 }

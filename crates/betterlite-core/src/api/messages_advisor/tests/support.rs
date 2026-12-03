@@ -19,10 +19,6 @@ use crate::api::messages_native_execute::seams::{ADVISOR_TOOL_TYPE, InterceptorR
 #[derive(Clone)]
 pub(super) enum Answer {
     Response(Json),
-    Error {
-        class: &'static str,
-        message: String,
-    },
 }
 
 pub(super) struct Harness {
@@ -101,17 +97,22 @@ impl AdvisorUrlValidation for Harness {
     async fn check(&self, url: &str) -> Result<(), AdvisorUrlError> {
         self.validated.lock().unwrap().push(url.to_owned());
         let refused = self.validation_error.lock().unwrap().take();
-        match refused {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        refused.map_or_else(|| Ok(()), Err)
     }
 }
 
 fn next_answer(answers: &Mutex<VecDeque<Answer>>) -> Result<Json, MessagesExecuteError> {
-    match answers.lock().unwrap().pop_front() {
+    let popped = answers
+        .lock()
+        .map_err(|_poison| {
+            raised(
+                "InternalServerError",
+                "the answer queue is poisoned".to_owned(),
+            )
+        })?
+        .pop_front();
+    match popped {
         Some(Answer::Response(value)) => Ok(value),
-        Some(Answer::Error { class, message }) => Err(raised(class, message)),
         None => Err(raised(
             "InternalServerError",
             "the script ran out of answers".to_owned(),
@@ -291,8 +292,8 @@ pub(super) fn advisor_tool_with(
         ("type", Json::Text(ADVISOR_TOOL_TYPE.to_owned())),
         ("model", Json::Text(model.to_owned())),
     ];
-    if let Some(max_uses) = max_uses {
-        pairs.push(("max_uses", Json::Number(Number::from(max_uses))));
+    if let Some(limit) = max_uses {
+        pairs.push(("max_uses", Json::Number(Number::from(limit))));
     }
     pairs.extend(extra);
     object(pairs)
@@ -326,8 +327,8 @@ pub(super) fn tool_use_named(id: &str, name: &str, input: Option<Json>) -> Json 
         ("name", Json::Text(name.to_owned())),
         ("id", Json::Text(id.to_owned())),
     ];
-    if let Some(input) = input {
-        pairs.push(("input", input));
+    if let Some(arguments) = input {
+        pairs.push(("input", arguments));
     }
     object(pairs)
 }
@@ -359,7 +360,15 @@ pub(super) fn json_value(text: &str) -> Json {
 pub(super) fn raise_class(error: MessagesExecuteError) -> (String, String) {
     match error {
         MessagesExecuteError::Raised(exception) => (exception.class, exception.message),
-        other => panic!("the advisor raises a Python exception, not {other}"),
+        other @ (MessagesExecuteError::Transform(_)
+        | MessagesExecuteError::FakeStream(_)
+        | MessagesExecuteError::MissingAttribute { .. }
+        | MessagesExecuteError::DuplicateKeyword { .. }
+        | MessagesExecuteError::AdvisorNotBuilt
+        | MessagesExecuteError::FieldType { .. }
+        | MessagesExecuteError::Classified(_)) => {
+            panic!("the advisor raises a Python exception, not {other}")
+        }
     }
 }
 
