@@ -58,54 +58,41 @@ struct GuardrailServices<'registry> {
     limits: ApiLimits,
 }
 
-pub(super) fn finish_handoff(input: Handoff<'_>) -> Result<HandoffOutcome, RequestIntakeError> {
-    let Handoff {
-        data,
-        slot,
-        principal,
-        setup,
-        overrides,
-        policies,
-        attachments,
-        limits,
-        clock,
-        diagnostics,
-        start_time,
-    } = input;
-    apply_callback_settings(data, principal, setup, diagnostics)?;
-    apply_disabled_callbacks(data, &principal.facts.metadata);
-    let excluded_policies = move_guardrails(
-        data,
-        slot,
-        principal,
-        GuardrailServices {
-            policies,
-            attachments,
-            limits,
-        },
-    )?;
-    apply_model_overrides(data, principal, overrides)?;
+pub(super) fn finish_handoff(mut input: Handoff<'_>) -> Result<HandoffOutcome, RequestIntakeError> {
+    let excluded_policies = prepare_handoff(&mut input)?;
+    apply_model_overrides(input.data, input.principal, input.overrides)?;
     tracing::debug!(
-        model = ?data.get("model"),
+        model = ?input.data.get("model"),
         "[PROXY] returned data from litellm_pre_call_utils"
     );
-    let end_time = clock.now_seconds();
+    let end_time = input.clock.now_seconds();
     Ok(HandoffOutcome {
         excluded_policies,
-        event: intake_event(start_time, end_time, principal.parent_otel_span.clone()),
+        event: IntakeEvent {
+            service: PROXY_PRE_CALL_SERVICE,
+            call_type: ADD_DATA_CALL_TYPE,
+            // float operators are denied; mul_add computes the same bits as end_time - start_time
+            duration_seconds: input.start_time.mul_add(-1.0, end_time),
+            start_time: input.start_time,
+            end_time,
+            parent_otel_span: input.principal.parent_otel_span.clone(),
+        },
     })
 }
 
-fn intake_event(start_time: f64, end_time: f64, parent_otel_span: Option<Json>) -> IntakeEvent {
-    IntakeEvent {
-        service: PROXY_PRE_CALL_SERVICE,
-        call_type: ADD_DATA_CALL_TYPE,
-        // float operators are denied; mul_add computes the same bits as end_time - start_time
-        duration_seconds: start_time.mul_add(-1.0, end_time),
-        start_time,
-        end_time,
-        parent_otel_span,
-    }
+fn prepare_handoff(input: &mut Handoff<'_>) -> Result<Vec<String>, RequestIntakeError> {
+    apply_callback_settings(input.data, input.principal, input.setup, input.diagnostics)?;
+    apply_disabled_callbacks(input.data, &input.principal.facts.metadata);
+    move_guardrails(
+        input.data,
+        input.slot,
+        input.principal,
+        GuardrailServices {
+            policies: input.policies,
+            attachments: input.attachments,
+            limits: input.limits,
+        },
+    )
 }
 
 fn apply_callback_settings(

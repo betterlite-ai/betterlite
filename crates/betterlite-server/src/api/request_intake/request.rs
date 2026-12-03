@@ -32,7 +32,6 @@ pub(super) fn request_facts(caller: &IntakeCaller, data: &RequestData) -> Reques
         query: query_pairs(&caller.uri),
         query_unavailable: false,
         headers,
-        safe_headers: None,
         excluded_header_names,
         client_host: caller.client_host.clone(),
         // intake keeps the arrival time on the result for the record; no state stamp exists on this edge
@@ -50,10 +49,23 @@ pub(crate) fn mcp_credential_header_names(
         return Vec::new();
     }
     let excluded_upstream_names = configured_upstream_names(data, caller);
+    let client_auth_name = caller.server.as_ref().map(|server| {
+        server
+            .config
+            .sections
+            .mcp_client_side_auth
+            .header_name
+            .to_lowercase()
+    });
     headers
         .keys()
         .map(|name| name.to_lowercase())
-        .filter(|name| should_exclude_mcp_credential(name, &excluded_upstream_names))
+        .filter(|name| {
+            let is_client_auth = client_auth_name.as_deref() == Some(name.as_str())
+                && name != "x-mcp-servers"
+                && name != "x-mcp-access-groups";
+            is_client_auth || should_exclude_mcp_credential(name, &excluded_upstream_names)
+        })
         .collect()
 }
 

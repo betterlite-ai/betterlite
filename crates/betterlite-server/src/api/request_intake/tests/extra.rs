@@ -158,6 +158,7 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
         concat!(
             "general_settings:\n",
             "  user_header_name: x-user-name\n",
+            "  mcp_client_side_auth_header_name: x-custom-auth\n",
             "  user_header_mappings:\n",
             "    - header_name: x-user-role\n",
             "      litellm_user_role: internal_user\n"
@@ -199,6 +200,7 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
             String::from("x-mcp-authorization"),
             String::from("mcp-secret"),
         ),
+        (String::from("x-custom-auth"), String::from("mcp-secret")),
         (
             String::from("x-provider-token"),
             String::from("provider-secret"),
@@ -213,6 +215,7 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
     ]);
     let excluded = mcp_credential_header_names(&caller, &data, &raw);
     assert!(excluded.iter().any(|name| name == "x-mcp-authorization"));
+    assert!(excluded.iter().any(|name| name == "x-custom-auth"));
     assert!(excluded.iter().any(|name| name == "x-provider-token"));
     assert!(!excluded.iter().any(|name| name == "x-user-name"));
     assert!(!excluded.iter().any(|name| name == "x-user-role"));

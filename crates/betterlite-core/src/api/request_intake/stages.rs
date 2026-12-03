@@ -68,18 +68,16 @@ pub(super) fn prepare_headers(
     let mut forwarded = clean_headers(&request.headers, &auth);
     // ast-grep-ignore: no-long-names - the B1104 helper keeps its published name
     strip_untrusted_request_header_controls(&mut forwarded, allow_opt_out);
-    let safe = request.safe_headers.clone().unwrap_or_else(|| {
-        forwarded
-            .iter()
-            .filter(|(name, _)| {
-                !request
-                    .excluded_header_names
-                    .iter()
-                    .any(|excluded| excluded.eq_ignore_ascii_case(name))
-            })
-            .map(|(name, value)| (name.clone(), value.logged().to_owned()))
-            .collect()
-    });
+    let safe = forwarded
+        .iter()
+        .filter(|(name, _)| {
+            !request
+                .excluded_header_names
+                .iter()
+                .any(|excluded| excluded.eq_ignore_ascii_case(name))
+        })
+        .map(|(name, value)| (name.clone(), value.logged().to_owned()))
+        .collect();
     HeaderStage { forwarded, safe }
 }
 

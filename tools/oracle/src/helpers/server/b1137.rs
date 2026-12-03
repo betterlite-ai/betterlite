@@ -154,7 +154,7 @@ fn facts(spec: &RequestSpec) -> RequestFacts {
         query: spec.query.clone(),
         query_unavailable: spec.query_unavailable,
         headers: spec.headers.iter().cloned().collect(),
-        safe_headers: None,
+        excluded_header_names: Vec::new(),
         client_host: spec.client_host.clone(),
         received_at: Some(spec.received_at),
         parent_span: None,

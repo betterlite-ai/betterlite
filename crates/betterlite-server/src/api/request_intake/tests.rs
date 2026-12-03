@@ -377,7 +377,6 @@ fn facts() -> RequestFacts {
         query: Vec::new(),
         query_unavailable: false,
         headers: IndexMap::new(),
-        safe_headers: None,
         excluded_header_names: Vec::new(),
         client_host: None,
         received_at: None,
