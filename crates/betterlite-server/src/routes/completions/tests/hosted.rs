@@ -1,4 +1,5 @@
 use rstest::rstest;
+use serde::Deserialize;
 
 use super::*;
 
@@ -65,17 +66,21 @@ async fn text_endpoint_platforms_stay_unavailable(#[case] name: &str, #[case] sl
     let body = to_bytes(response.into_body(), 1 << 20)
         .await
         .expect("response body");
-    let value: serde_json::Value = serde_json::from_slice(&body).expect("error json");
-    let error_type = value
-        .get("error")
-        .and_then(|error| error.get("type"))
-        .expect("error type");
-    assert_eq!(error_type, "UnavailableAdapter", "{name}");
-    let message = value
-        .get("error")
-        .and_then(|error| error.get("message"))
-        .expect("error message");
-    assert_eq!(message, name);
+    let reply: UnavailableReply = serde_json::from_slice(&body).expect("error json");
+    assert_eq!(reply.error.error_type, "UnavailableAdapter", "{name}");
+    assert_eq!(reply.error.message, name);
+}
+
+#[derive(Deserialize)]
+struct UnavailableReply {
+    error: UnavailableError,
+}
+
+#[derive(Deserialize)]
+struct UnavailableError {
+    #[serde(rename = "type")]
+    error_type: String,
+    message: String,
 }
 
 #[rstest]
