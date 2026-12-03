@@ -1,9 +1,10 @@
 #![cfg(test)]
 use super::{ActingPorts, ToolsetRef, resolve_acting_auth};
 use crate::rest_access::error::{RestAccessError, RestDetail};
-use crate::rest_access::tests::auth;
+use crate::rest_access::tests::auth as fixture_auth;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use rstest::rstest;
+use std::future::{Ready, ready};
 use std::sync::Mutex;
 
 struct Fake {
@@ -17,32 +18,36 @@ impl Fake {
         caller: &UserAPIKeyAuth,
         event: String,
         user: &str,
-    ) -> Result<UserAPIKeyAuth, RestAccessError> {
+    ) -> Ready<Result<UserAPIKeyAuth, RestAccessError>> {
         assert_eq!(
             serde_json::to_string(caller).unwrap(),
-            serde_json::to_string(&auth("test-caller")).unwrap()
+            serde_json::to_string(&fixture_auth("test-caller")).unwrap()
         );
         self.calls.lock().unwrap().push(event);
-        self.refusal.clone().map_or_else(|| Ok(auth(user)), Err)
+        ready(
+            self.refusal
+                .clone()
+                .map_or_else(|| Ok(fixture_auth(user)), Err),
+        )
     }
 }
 impl ActingPorts for Fake {
-    async fn acting_user_auth(
+    fn acting_user_auth(
         &self,
-        caller: &UserAPIKeyAuth,
-    ) -> Result<UserAPIKeyAuth, RestAccessError> {
-        self.identity(caller, "acting".to_owned(), "test-acting")
+        auth: &UserAPIKeyAuth,
+    ) -> Ready<Result<UserAPIKeyAuth, RestAccessError>> {
+        self.identity(auth, "acting".to_owned(), "test-acting")
     }
-    async fn toolset_by_name(&self, name: &str) -> Result<Option<ToolsetRef>, RestAccessError> {
+    fn toolset_by_name(&self, name: &str) -> Ready<Result<Option<ToolsetRef>, RestAccessError>> {
         self.calls.lock().unwrap().push(format!("lookup:{name}"));
-        self.lookup.clone()
+        ready(self.lookup.clone())
     }
-    async fn apply_toolset_scope(
+    fn apply_toolset_scope(
         &self,
-        caller: &UserAPIKeyAuth,
-        id: &str,
-    ) -> Result<UserAPIKeyAuth, RestAccessError> {
-        self.identity(caller, format!("scope:{id}"), "test-scoped")
+        auth: &UserAPIKeyAuth,
+        toolset_id: &str,
+    ) -> Ready<Result<UserAPIKeyAuth, RestAccessError>> {
+        self.identity(auth, format!("scope:{toolset_id}"), "test-scoped")
     }
 }
 
@@ -63,12 +68,12 @@ async fn selects_identity(
         })),
         refusal: None,
     };
-    let result = resolve_acting_auth(name, &auth("test-caller"), &port)
+    let result = resolve_acting_auth(name, &fixture_auth("test-caller"), &port)
         .await
         .unwrap();
     assert_eq!(
         serde_json::to_string(&result).unwrap(),
-        serde_json::to_string(&auth(user)).unwrap()
+        serde_json::to_string(&fixture_auth(user)).unwrap()
     );
     assert_eq!(*port.calls.lock().unwrap(), calls);
 }
@@ -88,7 +93,7 @@ async fn lookup_refusals(
         refusal: None,
     };
     assert_eq!(
-        resolve_acting_auth(Some("test-tools"), &auth("test-caller"), &port)
+        resolve_acting_auth(Some("test-tools"), &fixture_auth("test-caller"), &port)
             .await
             .unwrap_err(),
         expected
@@ -113,7 +118,7 @@ async fn preserves_refusals(#[case] name: Option<&str>) {
         refusal: Some(error.clone()),
     };
     assert_eq!(
-        resolve_acting_auth(name, &auth("test-caller"), &port)
+        resolve_acting_auth(name, &fixture_auth("test-caller"), &port)
             .await
             .unwrap_err(),
         error

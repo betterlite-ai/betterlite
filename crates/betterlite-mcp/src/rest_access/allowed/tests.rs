@@ -2,10 +2,11 @@
 use super::{AccessContexts, resolve_allowed_servers_with_ip_filter, resolve_server_id_for_rest};
 use crate::registry::servers::ServerRegistry;
 use crate::rest_access::error::{RestAccessError, RestDetail};
-use crate::rest_access::tests::{auth, registry, server};
+use crate::rest_access::tests::{auth as fixture_auth, registry, server};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use rstest::rstest;
 use std::collections::BTreeSet;
+use std::future::{Ready, ready};
 use std::sync::Mutex;
 
 struct Fake {
@@ -14,34 +15,39 @@ struct Fake {
     ids: Vec<String>,
 }
 impl AccessContexts for Fake {
-    async fn contexts(
+    fn contexts(
         &self,
-        caller: &UserAPIKeyAuth,
-    ) -> Result<Vec<UserAPIKeyAuth>, RestAccessError> {
+        auth: &UserAPIKeyAuth,
+    ) -> Ready<Result<Vec<UserAPIKeyAuth>, RestAccessError>> {
         assert_eq!(
-            serde_json::to_string(caller).unwrap(),
-            serde_json::to_string(&auth("test-caller")).unwrap()
+            serde_json::to_string(auth).unwrap(),
+            serde_json::to_string(&fixture_auth("test-caller")).unwrap()
         );
         self.calls.lock().unwrap().push("contexts".to_owned());
         if self.fault == Some("contexts") {
-            return Err(RestAccessError::Port("test-contexts".to_owned()));
+            return ready(Err(RestAccessError::Port("test-contexts".to_owned())));
         }
-        Ok(vec![auth("test-first"), auth("test-second")])
+        ready(Ok(vec![
+            fixture_auth("test-first"),
+            fixture_auth("test-second"),
+        ]))
     }
-    async fn allowed_servers(
+    fn allowed_servers(
         &self,
         context: &UserAPIKeyAuth,
-    ) -> Result<Vec<String>, RestAccessError> {
+    ) -> Ready<Result<Vec<String>, RestAccessError>> {
         let encoded = serde_json::to_string(context).unwrap();
         self.calls.lock().unwrap().push(encoded.clone());
         if self.fault == Some("allowed") {
-            return Err(RestAccessError::Port("test-allowed".to_owned()));
+            return ready(Err(RestAccessError::Port("test-allowed".to_owned())));
         }
-        if encoded == serde_json::to_string(&auth("test-first")).unwrap() {
-            Ok(vec!["test-extra".to_owned(), "test-unknown".to_owned()])
-        } else {
-            Ok(self.ids.clone())
-        }
+        ready(Ok(
+            if encoded == serde_json::to_string(&fixture_auth("test-first")).unwrap() {
+                vec!["test-extra".to_owned(), "test-unknown".to_owned()]
+            } else {
+                self.ids.clone()
+            },
+        ))
     }
 }
 
@@ -91,7 +97,7 @@ async fn unions_contexts_in_registry_order(#[case] ip: Option<&str>, #[case] exp
     let result = resolve_allowed_servers_with_ip_filter(
         &records,
         &port,
-        &auth("test-caller"),
+        &fixture_auth("test-caller"),
         "test-id",
         ip,
     )
@@ -110,8 +116,8 @@ async fn unions_contexts_in_registry_order(#[case] ip: Option<&str>, #[case] exp
         *port.calls.lock().unwrap(),
         vec![
             "contexts".to_owned(),
-            serde_json::to_string(&auth("test-first")).unwrap(),
-            serde_json::to_string(&auth("test-second")).unwrap()
+            serde_json::to_string(&fixture_auth("test-first")).unwrap(),
+            serde_json::to_string(&fixture_auth("test-second")).unwrap()
         ]
     );
 }
@@ -130,7 +136,7 @@ async fn canonicalizes_success(#[case] requested: &str) {
     let result = resolve_allowed_servers_with_ip_filter(
         &records,
         &port,
-        &auth("test-caller"),
+        &fixture_auth("test-caller"),
         requested,
         None,
     )
@@ -172,7 +178,7 @@ async fn exact_refusals(
         resolve_allowed_servers_with_ip_filter(
             &records,
             &port,
-            &auth("test-caller"),
+            &fixture_auth("test-caller"),
             requested,
             ip
         )
@@ -203,7 +209,7 @@ async fn propagates_port_errors(#[case] fault: &'static str) {
         resolve_allowed_servers_with_ip_filter(
             &records,
             &port,
-            &auth("test-caller"),
+            &fixture_auth("test-caller"),
             "test-id",
             None
         )

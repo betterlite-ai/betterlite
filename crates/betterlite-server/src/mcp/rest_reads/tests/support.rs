@@ -18,15 +18,17 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
 use chrono::{DateTime, Utc};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::Mutex;
+use std::future::{Ready, ready};
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Default)]
 pub(super) struct Fake {
     pub(super) calls: Mutex<Vec<String>>,
     pub(super) fail: bool,
+    pub(super) deny_binding: bool,
     pub(super) stored: Mutex<Option<JsonData>>,
 }
 impl Fake {
@@ -48,84 +50,110 @@ impl WallClock for Fake {
     }
 }
 impl CredentialRows for Fake {
-    async fn find_credential(
+    fn find_credential(
         &self,
-        user: &str,
-        id: &str,
-    ) -> Result<Option<JsonData>, McpTableError> {
-        self.calls.lock().unwrap().push(format!("get:{user}:{id}"));
-        if self.fail {
+        user_id: &str,
+        server_id: &str,
+    ) -> Ready<Result<Option<JsonData>, McpTableError>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("get:{user_id}:{server_id}"));
+        ready(if self.fail {
             Err(table_error())
         } else {
             Ok(Some(
                 self.stored.lock().unwrap().clone().unwrap_or_else(row),
             ))
-        }
+        })
     }
-    async fn find_credentials(
+    fn find_credentials(
         &self,
         scope: CredentialScope<'_>,
-    ) -> Result<Vec<JsonData>, McpTableError> {
+    ) -> Ready<Result<Vec<JsonData>, McpTableError>> {
         let CredentialScope::User(user) = scope else {
             panic!("expected user credentials")
         };
         self.calls.lock().unwrap().push(format!("list:{user}"));
-        if self.fail {
+        ready(if self.fail {
             Err(table_error())
         } else {
             Ok(vec![row()])
-        }
+        })
     }
-    async fn upsert_credential(
+    fn upsert_credential(
         &self,
-        user: &str,
-        id: &str,
-        text: &str,
-    ) -> Result<(), McpTableError> {
+        user_id: &str,
+        server_id: &str,
+        credential_b64: &str,
+    ) -> Ready<Result<(), McpTableError>> {
         let saved = JsonData::Object(BTreeMap::from([
-            ("server_id".to_owned(), JsonData::String(id.to_owned())),
+            (
+                "server_id".to_owned(),
+                JsonData::String(server_id.to_owned()),
+            ),
             (
                 "credential_b64".to_owned(),
-                JsonData::String(text.to_owned()),
+                JsonData::String(credential_b64.to_owned()),
             ),
         ]));
         *self.stored.lock().unwrap() = Some(saved);
-        self.calls.lock().unwrap().push(format!("save:{user}:{id}"));
-        Ok(())
-    }
-    async fn delete_credential(&self, user: &str, id: &str) -> Result<(), McpTableError> {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("delete:{user}:{id}"));
-        Ok(())
+            .push(format!("save:{user_id}:{server_id}"));
+        ready(Ok(()))
+    }
+    fn delete_credential(
+        &self,
+        user_id: &str,
+        server_id: &str,
+    ) -> Ready<Result<(), McpTableError>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("delete:{user_id}:{server_id}"));
+        ready(Ok(()))
     }
 }
 impl OauthBindingPort for Fake {
     type Server = MCPServer;
     type Ownership = SecretString;
     type Denied = Infallible;
-    async fn enforce(
+    fn enforce(
         &self,
         request: &EnforceRequest<'_, MCPServer, SecretString>,
-    ) -> Result<Option<String>, Infallible> {
+    ) -> Ready<Result<Option<String>, Infallible>> {
+        assert_eq!(request.server.fields.server_id, "test-id");
+        assert_eq!(request.grant_type, "refresh_token");
+        assert_eq!(request.ownership.unwrap().expose_secret(), "test-refresh");
+        assert!(request.token_response.contains_key("access_token"));
         self.calls
             .lock()
             .unwrap()
             .push(format!("enforce:{}", request.user_id.unwrap()));
-        Ok(None)
+        ready(Ok(Some("test-refreshed-proof".to_owned())))
     }
-    async fn proof_matches(&self, _server: &MCPServer, _user: &str, _proof: Option<&str>) -> bool {
-        true
+    fn proof_matches(
+        &self,
+        server: &MCPServer,
+        user_id: &str,
+        stored_proof: Option<&str>,
+    ) -> Ready<bool> {
+        self.calls.lock().unwrap().push(format!(
+            "proof:{user_id}:{}:{stored_proof:?}",
+            server.fields.server_id
+        ));
+        ready(!self.deny_binding)
     }
 }
 impl TokenRequestBuilder<MCPServer> for Fake {
     type Error = Infallible;
-    fn token_request(&self, record: &MCPServer) -> Result<TokenRequest, Infallible> {
+    fn token_request(&self, server: &MCPServer) -> Result<TokenRequest, Infallible> {
         self.calls
             .lock()
-            .unwrap()
-            .push(format!("build:{}", record.fields.server_id));
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(format!("build:{}", server.fields.server_id));
         Ok(TokenRequest {
             headers: BTreeMap::new(),
             body: BTreeMap::new(),
@@ -134,19 +162,22 @@ impl TokenRequestBuilder<MCPServer> for Fake {
 }
 impl TokenEndpointPost for Fake {
     type Error = Infallible;
-    async fn post_token(
+    fn post_token(
         &self,
         url: &str,
-        _headers: &BTreeMap<String, SecretString>,
-        _form: &BTreeMap<String, SecretString>,
-    ) -> Result<TokenResponse, Infallible> {
+        headers: &BTreeMap<String, SecretString>,
+        form: &BTreeMap<String, SecretString>,
+    ) -> Ready<Result<TokenResponse, Infallible>> {
+        assert_eq!(headers["Accept"].expose_secret(), "application/json");
+        assert_eq!(form["refresh_token"].expose_secret(), "test-refresh");
         self.calls.lock().unwrap().push(format!("post:{url}"));
-        Ok(BTreeMap::from([(
+        ready(Ok(BTreeMap::from([(
             "access_token".to_owned(),
             JsonValue::String("test-refreshed".to_owned()),
-        )]))
+        )])))
     }
 }
+
 pub(super) fn payload() -> OAuthCredentialPayload {
     serde_json::from_str(r#"{"access_token":"test-token","refresh_token":"test-refresh"}"#).unwrap()
 }

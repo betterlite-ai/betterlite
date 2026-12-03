@@ -14,10 +14,13 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::rest_access::user_tokens::UserTokenReads;
+use betterlite_mcp::rest_access::user_tokens::token_server::TokenServerView;
 use betterlite_mcp::server_record::MCPServer;
 use lazy_rows::LazyRows;
+use token_ports::{BindingView, BuilderView};
 mod lazy_rows;
 mod tests;
+mod token_ports;
 
 const MISSING_DATABASE: &str =
     "Database not connected. Connect a database to use OAuth2 MCP tools.";
@@ -46,22 +49,22 @@ where
 {
     async fn stored_credential(
         &self,
-        user: &str,
-        server: &str,
+        user_id: &str,
+        server_id: &str,
     ) -> Result<Option<OAuthCredentialPayload>, RestAccessError> {
         let rows = LazyRows(self.credentials);
-        map_store(get_user_oauth_credential(&rows, self.cipher, user, server).await)
+        map_store(get_user_oauth_credential(&rows, self.cipher, user_id, server_id).await)
     }
     async fn user_credentials(
         &self,
-        user: &str,
+        user_id: &str,
     ) -> Result<Vec<(String, OAuthCredentialPayload)>, RestAccessError> {
         let rows = LazyRows(self.credentials);
-        map_credentials(list_user_oauth_credentials(&rows, self.cipher, user).await)
+        map_credentials(list_user_oauth_credentials(&rows, self.cipher, user_id).await)
     }
     async fn valid_token(
         &self,
-        user: &str,
+        user_id: &str,
         server: &MCPServer,
         credential: Option<OAuthCredentialPayload>,
     ) -> Result<Option<OAuthCredentialPayload>, RestAccessError> {
@@ -70,16 +73,20 @@ where
         let services = TokenServices {
             store: &rows,
             cipher: self.cipher,
-            binding: self.resolver.binding,
-            builder: self.resolver.builder,
+            binding: &BindingView {
+                binding: self.resolver.binding,
+            },
+            builder: &BuilderView {
+                builder: self.resolver.builder,
+            },
             post: self.resolver.post,
             buffer_seconds: self.resolver.buffer_seconds,
         };
         map_resolution(
             resolve_token(
                 &services,
-                server,
-                user,
+                &TokenServerView { server },
+                user_id,
                 credential.as_ref(),
                 self.resolver.clock.now(),
             )

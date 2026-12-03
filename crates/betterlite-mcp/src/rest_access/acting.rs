@@ -25,11 +25,14 @@ pub trait ActingPorts: Send + Sync {
     ) -> impl Future<Output = Result<UserAPIKeyAuth, RestAccessError>> + Send;
 }
 
-pub async fn resolve_acting_auth<P: ActingPorts>(
+pub async fn resolve_acting_auth<P>(
     name: Option<&str>,
     auth: &UserAPIKeyAuth,
     port: &P,
-) -> Result<UserAPIKeyAuth, RestAccessError> {
+) -> Result<UserAPIKeyAuth, RestAccessError>
+where
+    P: ActingPorts,
+{
     let Some(toolset_name) = name.filter(|text| !text.is_empty()) else {
         return port.acting_user_auth(auth).await;
     };

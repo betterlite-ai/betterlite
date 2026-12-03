@@ -1,4 +1,5 @@
 #![cfg(test)]
+use super::token_server::TokenServerView;
 use super::{
     UserTokenReads, is_v1_oauth2_server, prefetch_user_oauth_creds, user_oauth_extra_headers,
     v1_oauth2_server_ids,
@@ -12,6 +13,7 @@ use betterlite_db::oauth_token_resolution::ports::TokenServer;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Ready, ready};
 use std::sync::Mutex;
 use tracing::instrument::WithSubscriber as _;
 mod logs;
@@ -22,59 +24,61 @@ struct Fake {
     token: Option<&'static str>,
 }
 impl UserTokenReads for Fake {
-    async fn stored_credential(
+    fn stored_credential(
         &self,
-        user: &str,
-        id: &str,
-    ) -> Result<Option<OAuthCredentialPayload>, RestAccessError> {
+        user_id: &str,
+        server_id: &str,
+    ) -> Ready<Result<Option<OAuthCredentialPayload>, RestAccessError>> {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("stored:{user}:{id}"));
-        if self.fault == Some("database") {
-            return Err(RestAccessError::Port(
+            .push(format!("stored:{user_id}:{server_id}"));
+        let result = match self.fault {
+            Some("database") => Err(RestAccessError::Port(
                 "Database not connected. Connect a database to use OAuth2 MCP tools.".to_owned(),
-            ));
-        }
-        if self.fault == Some("stored") {
-            return Err(RestAccessError::Port("test-store-failed".to_owned()));
-        }
-        Ok(Some(credential(Some("test-stored"))))
+            )),
+            Some("stored") => Err(RestAccessError::Port("test-store-failed".to_owned())),
+            Some(_) | None => Ok(Some(payload(Some("test-stored")))),
+        };
+        ready(result)
     }
-    async fn user_credentials(
+    fn user_credentials(
         &self,
-        user: &str,
-    ) -> Result<Vec<(String, OAuthCredentialPayload)>, RestAccessError> {
-        self.calls.lock().unwrap().push(format!("list:{user}"));
+        user_id: &str,
+    ) -> Ready<Result<Vec<(String, OAuthCredentialPayload)>, RestAccessError>> {
+        self.calls.lock().unwrap().push(format!("list:{user_id}"));
         if self.fault == Some("list") {
-            return Err(RestAccessError::Port("test-list-failed".to_owned()));
+            return ready(Err(RestAccessError::Port("test-list-failed".to_owned())));
         }
-        Ok(vec![
-            ("test-id".to_owned(), credential(Some("test-one"))),
-            ("test-other".to_owned(), credential(Some("test-two"))),
-        ])
+        ready(Ok(vec![
+            ("test-id".to_owned(), payload(Some("test-one"))),
+            ("test-other".to_owned(), payload(Some("test-two"))),
+        ]))
     }
-    async fn valid_token(
+    fn valid_token(
         &self,
-        user: &str,
-        record: &MCPServer,
-        payload: Option<OAuthCredentialPayload>,
-    ) -> Result<Option<OAuthCredentialPayload>, RestAccessError> {
-        let encoded = payload.map(|value| serde_json::to_string(&value).unwrap());
+        user_id: &str,
+        server: &MCPServer,
+        credential: Option<OAuthCredentialPayload>,
+    ) -> Ready<Result<Option<OAuthCredentialPayload>, RestAccessError>> {
+        let encoded = credential.map(|value| serde_json::to_string(&value).unwrap());
         self.calls.lock().unwrap().push(format!(
-            "valid:{user}:{}:{encoded:?}",
-            record.fields.server_id
+            "valid:{user_id}:{}:{encoded:?}",
+            server.fields.server_id
         ));
         if self.fault == Some("valid") {
-            return Err(RestAccessError::Port("test-resolver-failed".to_owned()));
+            return ready(Err(RestAccessError::Port(
+                "test-resolver-failed".to_owned(),
+            )));
         }
         if self.fault == Some("no-token") {
-            return Ok(Some(credential(None)));
+            return ready(Ok(Some(payload(None))));
         }
-        Ok(self.token.map(|token| credential(Some(token))))
+        ready(Ok(self.token.map(|token| payload(Some(token)))))
     }
 }
-fn credential(token: Option<&str>) -> OAuthCredentialPayload {
+
+fn payload(token: Option<&str>) -> OAuthCredentialPayload {
     OAuthCredentialPayload {
         access_token: token.map(|text| SecretString::from(text.to_owned())),
         credential_type: CredentialType::Oauth2,
@@ -150,7 +154,7 @@ async fn skipped_server_never_reads(#[case] record: MCPServer) {
 
 #[rstest]
 #[case::stored(None, Some("test-stored"), 2)]
-#[case::prefetched(Some(BTreeMap::from([("test-id".to_owned(), credential(Some("test-prefetched")))])), Some("test-prefetched"), 1)]
+#[case::prefetched(Some(BTreeMap::from([("test-id".to_owned(), payload(Some("test-prefetched")))])), Some("test-prefetched"), 1)]
 #[case::missing_prefetch(Some(BTreeMap::new()), None, 1)]
 #[tokio::test]
 async fn resolves_even_prefetched_misses(
@@ -174,7 +178,7 @@ async fn resolves_even_prefetched_misses(
     );
     let recorded = port.calls.lock().unwrap();
     assert_eq!(recorded.len(), calls);
-    let encoded = incoming.map(|value| serde_json::to_string(&credential(Some(value))).unwrap());
+    let encoded = incoming.map(|value| serde_json::to_string(&payload(Some(value))).unwrap());
     assert_eq!(
         recorded.last().unwrap(),
         &format!("valid:test-user:test-id:{encoded:?}")
@@ -243,12 +247,12 @@ async fn prefetches_and_warns_on_failure() {
     let result = prefetch_user_oauth_creds(&port, Some("test-user")).await;
     assert_eq!(result.len(), 2);
     assert_eq!(
-        serde_json::to_string(result.get("test-id").unwrap()).unwrap(),
-        serde_json::to_string(&credential(Some("test-one"))).unwrap()
+        serde_json::to_string(&result["test-id"]).unwrap(),
+        serde_json::to_string(&payload(Some("test-one"))).unwrap()
     );
     assert_eq!(
-        serde_json::to_string(result.get("test-other").unwrap()).unwrap(),
-        serde_json::to_string(&credential(Some("test-two"))).unwrap()
+        serde_json::to_string(&result["test-other"]).unwrap(),
+        serde_json::to_string(&payload(Some("test-two"))).unwrap()
     );
     assert_eq!(*port.calls.lock().unwrap(), ["list:test-user"]);
     port.fault = Some("list");
@@ -305,17 +309,26 @@ fn token_server_binding_mode(#[case] mode: Option<&str>, #[case] expected: bool)
         ))
         .unwrap()
     });
-    assert_eq!(TokenServer::binding_enforced(&record), expected);
-    assert_eq!(TokenServer::server_id(&record), "test-id");
-    assert_eq!(TokenServer::effective_token_url(&record), None);
+    assert_eq!(
+        TokenServer::binding_enforced(&TokenServerView { server: &record }),
+        expected
+    );
+    assert_eq!(
+        TokenServer::server_id(&TokenServerView { server: &record }),
+        "test-id"
+    );
+    assert_eq!(
+        TokenServer::effective_token_url(&TokenServerView { server: &record }),
+        None
+    );
     record.fields.configured_token_url = Some("https://test.example/configured".to_owned());
     assert_eq!(
-        TokenServer::effective_token_url(&record),
+        TokenServer::effective_token_url(&TokenServerView { server: &record }),
         Some("https://test.example/configured")
     );
     record.fields.token_url = Some("https://test.example/discovered".to_owned());
     assert_eq!(
-        TokenServer::effective_token_url(&record),
+        TokenServer::effective_token_url(&TokenServerView { server: &record }),
         Some("https://test.example/discovered")
     );
 }

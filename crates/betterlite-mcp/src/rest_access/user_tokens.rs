@@ -10,7 +10,7 @@ use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 mod tests;
-mod token_server;
+pub mod token_server;
 
 pub trait UserTokenReads: Send + Sync {
     fn stored_credential(
@@ -53,12 +53,15 @@ pub fn v1_oauth2_server_ids(
     Ok(selected)
 }
 
-pub async fn user_oauth_extra_headers<P: UserTokenReads>(
+pub async fn user_oauth_extra_headers<P>(
     port: &P,
     server: &MCPServer,
     user_id: Option<&str>,
     prefetched: Option<&PrefetchedCredentials>,
-) -> Option<BTreeMap<String, String>> {
+) -> Option<BTreeMap<String, String>>
+where
+    P: UserTokenReads,
+{
     let user = user_id.filter(|id| !id.is_empty())?;
     let server_id = &server.fields.server_id;
     if server_id.is_empty() {
@@ -75,12 +78,15 @@ pub async fn user_oauth_extra_headers<P: UserTokenReads>(
     }
 }
 
-async fn token_headers<P: UserTokenReads>(
+async fn token_headers<P>(
     port: &P,
     server: &MCPServer,
     user: &str,
     prefetched: Option<&PrefetchedCredentials>,
-) -> Result<Option<BTreeMap<String, String>>, RestAccessError> {
+) -> Result<Option<BTreeMap<String, String>>, RestAccessError>
+where
+    P: UserTokenReads,
+{
     if !is_v1_oauth2_server(Some(server))? {
         return Ok(None);
     }
@@ -104,10 +110,10 @@ async fn token_headers<P: UserTokenReads>(
     }))
 }
 
-pub async fn prefetch_user_oauth_creds<P: UserTokenReads>(
-    port: &P,
-    user_id: Option<&str>,
-) -> PrefetchedCredentials {
+pub async fn prefetch_user_oauth_creds<P>(port: &P, user_id: Option<&str>) -> PrefetchedCredentials
+where
+    P: UserTokenReads,
+{
     let Some(user) = user_id.filter(|id| !id.is_empty()) else {
         return BTreeMap::new();
     };

@@ -45,13 +45,16 @@ pub fn resolve_server_id_for_rest(
 }
 
 // ast-grep-ignore: no-long-names - B4727 and B4728 share this task's named entry point
-pub async fn resolve_allowed_servers_with_ip_filter<P: AccessContexts>(
+pub async fn resolve_allowed_servers_with_ip_filter<P>(
     registry: &ServerRegistry,
     port: &P,
     auth: &UserAPIKeyAuth,
     requested: &str,
     client_ip: Option<&str>,
-) -> Result<AllowedForCall, RestAccessError> {
+) -> Result<AllowedForCall, RestAccessError>
+where
+    P: AccessContexts,
+{
     let contexts = port.contexts(auth).await?;
     let mut union = BTreeSet::new();
     for context in contexts {

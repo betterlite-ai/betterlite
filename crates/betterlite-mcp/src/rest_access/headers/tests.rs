@@ -27,10 +27,7 @@ fn per_server_precedes_shared(#[case] identifier: &str) {
         panic!("expected per-server headers")
     };
     assert_eq!(values.len(), 1);
-    assert_eq!(
-        values.get("Authorization").unwrap().expose_secret(),
-        "test-specific"
-    );
+    assert_eq!(values["Authorization"].expose_secret(), "test-specific");
 }
 
 #[rstest]
@@ -74,26 +71,13 @@ fn extracts_all_headers_with_reader_collapse() {
         "test-shared"
     );
     assert_eq!(
-        headers
-            .server_auth_headers
-            .get("test_alias")
-            .unwrap()
-            .get("Authorization")
-            .unwrap()
-            .expose_secret(),
+        headers.server_auth_headers["test_alias"]["Authorization"].expose_secret(),
         "test-token"
     );
     assert_eq!(headers.raw_headers.len(), 3);
+    assert_eq!(headers.raw_headers["x-test"].expose_secret(), "test-last");
     assert_eq!(
-        headers.raw_headers.get("x-test").unwrap().expose_secret(),
-        "test-last"
-    );
-    assert_eq!(
-        headers
-            .raw_headers
-            .get("x-mcp-auth")
-            .unwrap()
-            .expose_secret(),
+        headers.raw_headers["x-mcp-auth"].expose_secret(),
         "test-shared"
     );
 }

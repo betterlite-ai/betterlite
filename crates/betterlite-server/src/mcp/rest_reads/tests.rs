@@ -9,6 +9,7 @@ use betterlite_db::oauth_token_resolution::TokenResolutionError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::rest_access::user_tokens::UserTokenReads as _;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use std::sync::Mutex;
 const NO_DB: &str = "Database not connected. Connect a database to use OAuth2 MCP tools.";
@@ -135,6 +136,7 @@ async fn live_store_failures_are_ports() {
     let fake = Fake {
         calls: Mutex::new(Vec::new()),
         fail: true,
+        deny_binding: false,
         stored: Mutex::new(None),
     };
     let cipher = cipher();
@@ -168,10 +170,14 @@ async fn refresh_uses_store_only_when_needed() {
     let mut expired = payload();
     expired.expires_at = Some("2020-01-01T00:00:00Z".to_owned());
     let token = live
-        .valid_token("test-user", &server(), Some(expired.clone()))
+        .valid_token("test-user", &server(), Some(expired))
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(
+        token.identity_binding_proof.as_deref(),
+        Some("test-refreshed-proof")
+    );
     assert_eq!(
         token.access_token.unwrap().expose_secret(),
         "test-refreshed"
@@ -235,4 +241,41 @@ fn nested_database_errors_keep_the_rest_message() {
     assert_eq!(map_store::<()>(Err(nested)).unwrap_err(), expected);
     let direct = TokenResolutionError::Table(McpTableError::Database(DbError::NoDbConnected));
     assert_eq!(map_resolution(Err(direct)).err().unwrap(), expected);
+}
+
+#[rstest]
+#[case::matched(false)]
+#[case::mismatch(true)]
+#[tokio::test]
+async fn forwards_binding_proof(#[case] deny_binding: bool) {
+    let fake = Fake {
+        calls: Mutex::new(Vec::new()),
+        fail: false,
+        stored: Mutex::new(None),
+        deny_binding,
+    };
+    let cipher = cipher();
+    let live = LiveRestReads {
+        credentials: None::<&Fake>,
+        cipher: &cipher,
+        resolver: fake.resolver(),
+    };
+    let mut record = server();
+    record.fields.oauth_identity_binding = Some(
+        serde_json::from_str(
+            r#"{"mode":"enforce","issuer":"https://test.example","audiences":["test-audience"]}"#,
+        )
+        .unwrap(),
+    );
+    let mut credential = payload();
+    credential.identity_binding_proof = Some("test-proof".to_owned());
+    let result = live
+        .valid_token("test-user", &record, Some(credential))
+        .await
+        .unwrap();
+    assert_eq!(result.is_none(), deny_binding);
+    assert_eq!(
+        *fake.calls.lock().unwrap(),
+        ["proof:test-user:test-id:Some(\"test-proof\")"]
+    );
 }
