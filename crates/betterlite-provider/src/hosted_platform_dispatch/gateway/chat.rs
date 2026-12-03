@@ -41,36 +41,19 @@ pub(super) fn prepare(
     let call = resolve_call(platform, operation, deployment, catalog, stream)?;
     let headers = headers(platform, &call, &runtime.hosted)?;
     let url = url(platform, &call)?;
-    let body = match platform {
+    let mut body = match platform {
         // Fireworks fills stream_options inside its own transform, which reads the flag from the parameters
         HostedPlatform::FireworksAi => {
-            let environment = BTreeMap::new();
-            let fireworks_catalog = FireworksCatalog::new();
-            let mut body = transform_request(&RequestInput {
-                model: &deployment.model,
-                messages: &operation.request.messages,
-                optional_params: &call.optional_params,
-                catalog: &fireworks_catalog,
-                environment: &environment,
-                downloads: &RefuseDownloads,
-            })
-            .map_err(|error| {
-                params::provider_error(error.status_code().unwrap_or(500), error.to_string())
-            })?;
-            flatten_extra(&mut body)?;
-            body
+            fireworks_body(deployment, &operation.request, &call.optional_params)?
         }
         HostedPlatform::TogetherAi
         | HostedPlatform::Groq
         | HostedPlatform::Cloudflare
         | HostedPlatform::Perplexity
-        | HostedPlatform::NvidiaNim => request_body(
-            platform,
-            deployment,
-            &operation.request,
-            &call.optional_params,
-        )?,
+        | HostedPlatform::NvidiaNim => request_body(platform, deployment, operation, &call)?,
     };
+    // the OpenAI client merges extra_body into the request last, so its keys land at the top level
+    flatten_extra(&mut body)?;
     let tools = match body.get("tools") {
         Some(Json::Null) | None => None,
         Some(tools) => Some(tools.clone()),
@@ -112,23 +95,40 @@ fn url(platform: HostedPlatform, call: &CompletionCall) -> Result<Url, Operation
     })
 }
 
+// base_llm_http_handler's OpenAI body for the five platforms whose client does not rewrite the request.
 fn request_body(
     platform: HostedPlatform,
+    deployment: &Deployment,
+    operation: &ChatOperation,
+    call: &CompletionCall,
+) -> Result<Object, OperationError> {
+    let messages = transformed_messages(platform, deployment, &operation.request)?;
+    openai_body(
+        &deployment.model,
+        &messages,
+        &call.optional_params,
+        platform.endpoint().slug,
+        &deployment.api_base,
+    )
+}
+
+// FireworksChatConfig.transform_request, which reads the cost map and the model's catalog entry.
+fn fireworks_body(
     deployment: &Deployment,
     request: &ChatRequest,
     optional: &Object,
 ) -> Result<Object, OperationError> {
-    let messages = transformed_messages(platform, deployment, request)?;
-    let mut body = openai_body(
-        &deployment.model,
-        &messages,
-        optional,
-        platform.endpoint().slug,
-        &deployment.api_base,
-    )?;
-    // the OpenAI client merges extra_body into the request last, so its keys land at the top level
-    flatten_extra(&mut body)?;
-    Ok(body)
+    let environment = BTreeMap::new();
+    let fireworks_catalog = FireworksCatalog::new();
+    transform_request(&RequestInput {
+        model: &deployment.model,
+        messages: &request.messages,
+        optional_params: optional,
+        catalog: &fireworks_catalog,
+        environment: &environment,
+        downloads: &RefuseDownloads,
+    })
+    .map_err(|error| params::provider_error(error.status_code().unwrap_or(500), error.to_string()))
 }
 
 fn transformed_messages(
