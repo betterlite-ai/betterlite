@@ -101,7 +101,8 @@ async fn failures_keep_results_and_log(#[case] fault: Fault, #[case] expected: &
 #[case::neither((false, false))]
 #[case::both((true, true))]
 #[tokio::test]
-async fn failure_hook_needs_auth_and_proxy(#[case] auth_present: bool, #[case] proxy: bool) {
+async fn failure_hook_needs_auth_and_proxy(#[case] switches: (bool, bool)) {
+    let (auth_present, proxy) = switches;
     let mut backend = scripted(r#"{"content":[]}"#);
     backend.denied = true;
     let mut context_value = context();
