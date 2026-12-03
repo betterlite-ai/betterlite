@@ -1,7 +1,14 @@
 use std::collections::BTreeMap;
 
+use betterlite_logging::logging_metadata::tags::TagError;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tools::schemas::McpTool;
+use betterlite_openai::api::responses_objects::sdk::unions::McpAllowedToolsValue;
+use thiserror::Error;
+
+use crate::api::api_boundaries::{
+    ApiBoundariesInput, ApiLimitError, ApiLimits, ItemsBoundary, JsonBoundary,
+};
 
 use super::permissions::{ToolsetPermissionOutcome, apply_toolset_permissions};
 use super::ports::{McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource};
@@ -16,11 +23,22 @@ use super::tools::{
     should_use_mcp_gateway, split_mcp_tools,
 };
 
+#[derive(Debug, Error)]
+pub enum ResponsesMcpSelectionError {
+    #[error(transparent)]
+    Limit(#[from] ApiLimitError),
+    #[error(transparent)]
+    Tags(#[from] TagError),
+    #[error("an mcp tool payload does not encode")]
+    ToolPayload(#[from] serde_json::Error),
+}
+
 pub struct ResponsesMcpSelection<Registry, Catalog, Permissions> {
     pub registry: Registry,
     pub toolsets: Catalog,
     pub permissions: Permissions,
     pub settings: SelectionSettings,
+    pub limits: ApiLimits,
 }
 
 impl<Registry, Catalog, Permissions> ResponsesMcpSelection<Registry, Catalog, Permissions>
@@ -29,9 +47,15 @@ where
     Catalog: ToolsetCatalog,
     Permissions: ToolsetPermissionSource,
 {
-    #[must_use]
-    pub async fn select(&self, input: &ResponsesMcpSelectionInput) -> ResponsesMcpSelectionResult {
-        let policy = self.prefix_policy();
+    pub async fn select(
+        &self,
+        input: &ResponsesMcpSelectionInput,
+    ) -> Result<ResponsesMcpSelectionResult, ResponsesMcpSelectionError> {
+        self.check_input(input)?;
+        let policy = PrefixPolicy {
+            separator: self.settings.separator.clone(),
+            short_prefix_enabled: self.settings.short_prefix_enabled,
+        };
         let served =
             served_mcp_path_names(&input.tools, &self.registry, &self.toolsets, &policy).await;
         let split = split_mcp_tools(&input.tools, &served.names);
@@ -41,19 +65,65 @@ where
         diagnostics.extend(permission.diagnostics);
         let (filtered_tools, deduplicated_tools, tool_server_map) =
             selected_tools(&split, input, &self.settings);
-        ResponsesMcpSelectionResult {
+        Ok(ResponsesMcpSelectionResult {
             served: served.names.into_iter().collect(),
             should_use_gateway: should_use_mcp_gateway(&input.tools),
             routes,
             split,
-            request_tags: parent_request_tags(input.parent_request.as_ref(), &self.settings),
+            request_tags: parent_request_tags(input.parent_request.as_ref(), &self.settings)?,
             permission_context: permission.context,
             permissions_applied: permission.applied,
             filtered_tools,
             deduplicated_tools,
             tool_server_map,
             diagnostics,
+        })
+    }
+
+    // the tools are cloned, partitioned and indexed below, so their number and encoded size are capped first
+    fn check_input(
+        &self,
+        input: &ResponsesMcpSelectionInput,
+    ) -> Result<(), ResponsesMcpSelectionError> {
+        let counts = [
+            input.tools.len(),
+            input.fetched_tools.len(),
+            input.allowed_servers.len(),
+            input.resolved_toolset_ids.len(),
+            input.resolved_mcp_servers.len(),
+        ];
+        for count in counts {
+            self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
+                known_count: count,
+            }))?;
         }
+        for tool in &input.tools {
+            match &tool.allowed_tools {
+                Some(McpAllowedToolsValue::List(names)) => {
+                    self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
+                        known_count: names.len(),
+                    }))?;
+                }
+                Some(McpAllowedToolsValue::McpToolFilter(filter)) => {
+                    if let Some(names) = &filter.tool_names {
+                        self.limits.check(ApiBoundariesInput::Items(ItemsBoundary {
+                            known_count: names.len(),
+                        }))?;
+                    }
+                }
+                None => {}
+            }
+        }
+        let mut known_bytes = 0_usize;
+        for tool in &input.tools {
+            known_bytes = known_bytes.saturating_add(serde_json::to_vec(tool)?.len());
+        }
+        for tool in &input.fetched_tools {
+            known_bytes = known_bytes.saturating_add(serde_json::to_vec(tool)?.len());
+        }
+        self.limits
+            .check(ApiBoundariesInput::Json(JsonBoundary { known_bytes }))?;
+        Ok(())
     }
 
     async fn permission_stage(
@@ -62,10 +132,18 @@ where
         split: &SplitMcpTools,
     ) -> ToolsetPermissionOutcome {
         let Some(context) = input.permission_context.as_ref() else {
-            return untouched(None);
+            return ToolsetPermissionOutcome {
+                context: None,
+                applied: false,
+                diagnostics: Vec::new(),
+            };
         };
         if split.gateway_tools.is_empty() || input.resolved_toolset_ids.is_empty() {
-            return untouched(Some(context.clone()));
+            return ToolsetPermissionOutcome {
+                context: Some(context.clone()),
+                applied: false,
+                diagnostics: Vec::new(),
+            };
         }
         apply_toolset_permissions(
             &self.permissions,
@@ -74,23 +152,6 @@ where
             context,
         )
         .await
-    }
-
-    // every candidate prefix is listed anyway, so no test tells this method's mutants apart
-    #[cfg_attr(test, mutants::skip)]
-    fn prefix_policy(&self) -> PrefixPolicy {
-        PrefixPolicy {
-            separator: self.settings.separator.clone(),
-            short_prefix_enabled: self.settings.short_prefix_enabled,
-        }
-    }
-}
-
-fn untouched(context: Option<McpPermissionContext>) -> ToolsetPermissionOutcome {
-    ToolsetPermissionOutcome {
-        context,
-        applied: false,
-        diagnostics: Vec::new(),
     }
 }
 

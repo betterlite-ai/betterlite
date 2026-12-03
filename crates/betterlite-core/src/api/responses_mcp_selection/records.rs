@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
+use betterlite_logging::logging_metadata::params::MetadataMap;
 use betterlite_mcp::tools::schemas::McpTool;
+use betterlite_models::decisions::Json;
 use serde::{Deserialize, Serialize};
 
-use crate::api::request_model_overrides::diagnostics::DiagnosticLevel;
-
+use super::secrets::SecretValue;
 use super::tools::{McpToolConfig, SplitMcpTools};
 
 // _apply_toolset_permissions names the row it creates for a key with no object_permission
@@ -42,23 +43,17 @@ pub struct McpPermissionContext {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TagsMetadata {
-    #[serde(default)]
-    pub tags: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyServerRequest {
     #[serde(default)]
-    pub headers: Option<BTreeMap<String, String>>,
+    pub headers: Option<BTreeMap<String, SecretValue>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParentParams {
     #[serde(default)]
-    pub metadata: Option<TagsMetadata>,
+    pub metadata: Option<MetadataMap>,
     #[serde(default)]
-    pub litellm_metadata: Option<TagsMetadata>,
+    pub litellm_metadata: Option<MetadataMap>,
     #[serde(default)]
     pub proxy_server_request: Option<ProxyServerRequest>,
 }
@@ -69,9 +64,9 @@ pub struct ParentRequest {
     #[serde(default)]
     pub litellm_params: Option<ParentParams>,
     #[serde(default)]
-    pub metadata: Option<TagsMetadata>,
+    pub metadata: Option<MetadataMap>,
     #[serde(default)]
-    pub litellm_metadata: Option<TagsMetadata>,
+    pub litellm_metadata: Option<MetadataMap>,
     #[serde(default)]
     pub proxy_server_request: Option<ProxyServerRequest>,
 }
@@ -80,16 +75,6 @@ pub struct ParentRequest {
 pub struct SelectionDiagnostic {
     pub level: &'static str,
     pub message: String,
-}
-
-impl SelectionDiagnostic {
-    #[must_use]
-    pub fn debug(message: String) -> Self {
-        Self {
-            level: DiagnosticLevel::Debug.as_str(),
-            message,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +101,7 @@ pub struct ResponsesMcpSelectionResult {
     pub should_use_gateway: bool,
     pub routes: Vec<bool>,
     pub split: SplitMcpTools,
-    pub request_tags: Vec<String>,
+    pub request_tags: Vec<Json>,
     pub permission_context: Option<McpPermissionContext>,
     pub permissions_applied: bool,
     pub filtered_tools: Vec<McpTool>,

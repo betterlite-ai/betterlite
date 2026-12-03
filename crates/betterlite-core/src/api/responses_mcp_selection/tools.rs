@@ -5,6 +5,8 @@ use betterlite_openai::api::responses_objects::sdk::unions::McpAllowedToolsValue
 use betterlite_prompts::arguments::json::Object;
 use serde::{Deserialize, Serialize};
 
+use super::secrets::SecretValue;
+
 pub const LITELLM_PROXY_MCP_SERVER_URL: &str = "litellm_proxy";
 pub const LITELLM_PROXY_PREFIX: &str = "litellm_proxy/mcp/";
 
@@ -17,6 +19,11 @@ pub struct McpToolConfig {
     pub server_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_tools: Option<McpAllowedToolsValue>,
+    // the mcp tool's credentials, typed here so the flattened extra never carries them as plain strings
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<SecretValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, SecretValue>>,
     #[serde(flatten)]
     pub extra: Object,
 }

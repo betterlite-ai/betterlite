@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
 
+use crate::api::request_model_overrides::diagnostics::DiagnosticLevel;
+
 use super::ports::{McpServerRegistry, ToolsetCatalog};
 use super::records::SelectionDiagnostic;
 use super::tools::{McpToolConfig, proxy_path_names};
@@ -42,9 +44,10 @@ where
                 served.names.insert(name);
             }
             Ok(None) => {}
-            Err(error) => served.diagnostics.push(SelectionDiagnostic::debug(format!(
-                "Could not resolve '{name}' as toolset: {error}"
-            ))),
+            Err(error) => served.diagnostics.push(SelectionDiagnostic {
+                level: DiagnosticLevel::Debug.as_str(),
+                message: format!("Could not resolve '{name}' as toolset: {error}"),
+            }),
         }
     }
     served

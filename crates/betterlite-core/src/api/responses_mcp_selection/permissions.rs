@@ -3,6 +3,8 @@ use std::fmt::Display;
 
 use betterlite_db::budget_permission_rows::{LiteLLMObjectPermissionTable, PermissionList};
 
+use crate::api::request_model_overrides::diagnostics::DiagnosticLevel;
+
 use super::ports::ToolsetPermissionSource;
 use super::records::{McpPermissionContext, SelectionDiagnostic, TOOLSET_SCOPE_ID};
 
@@ -48,9 +50,10 @@ where
     ToolsetPermissionOutcome {
         context: Some(context.clone()),
         applied: false,
-        diagnostics: vec![SelectionDiagnostic::debug(format!(
-            "Could not apply toolset permissions: {error}"
-        ))],
+        diagnostics: vec![SelectionDiagnostic {
+            level: DiagnosticLevel::Debug.as_str(),
+            message: format!("Could not apply toolset permissions: {error}"),
+        }],
     }
 }
 

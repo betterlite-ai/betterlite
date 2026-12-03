@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_mcp_selection::records::{
     McpPermissionContext, ParentRequest, ResponsesMcpSelectionInput, SelectionSettings,
 };
@@ -72,6 +73,7 @@ impl Helper for Op {
                 database: input.database,
             },
             settings: input.settings.clone(),
+            limits: ApiLimits::default(),
         };
         let selection = ResponsesMcpSelectionInput {
             tools: input.tools.clone(),
@@ -86,7 +88,9 @@ impl Helper for Op {
             .enable_all()
             .build()
             .or_value_error()?;
-        let result = runtime.block_on(service.select(&selection));
+        let result = runtime
+            .block_on(service.select(&selection))
+            .or_value_error()?;
         let value: Value = serde_json::to_value(&result).or_value_error()?;
         Ok(json!({
             "result": value,

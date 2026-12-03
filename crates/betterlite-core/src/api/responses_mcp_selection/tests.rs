@@ -6,9 +6,11 @@ use std::sync::{Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_config::sections::mcp_toolset_storage::MCPToolset;
 use betterlite_db::budget_permission_rows::{LiteLLMObjectPermissionTable, PermissionList};
+use betterlite_logging::logging_metadata::tags::TagError;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tools::schemas::McpTool;
+use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::sdk::tools::McpToolFilter;
 use betterlite_openai::api::responses_objects::sdk::unions::McpAllowedToolsValue;
 use betterlite_prompts::arguments::json::Object;
@@ -19,17 +21,27 @@ use super::records::{
     McpPermissionContext, ParentRequest, ResponsesMcpSelectionInput, ResponsesMcpSelectionResult,
     SelectionSettings,
 };
-use super::selection::ResponsesMcpSelection;
+use super::selection::{ResponsesMcpSelection, ResponsesMcpSelectionError};
 use super::served::registry_serves as serves;
 use super::tags::parent_request_tags as compute_tags;
 use super::tools::{McpToolConfig, proxy_path_mcp_name};
 
+use crate::api::api_boundaries::ApiLimits;
 use crate::api::request_model_overrides::diagnostics::DiagnosticLevel;
+
+mod limits;
 
 type Selection = ResponsesMcpSelection<FakeRegistry, FakeCatalog, FakePermissions>;
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
+}
+
+fn json_tags(values: &[&str]) -> Vec<Json> {
+    values
+        .iter()
+        .map(|value| Json::Text((*value).to_owned()))
+        .collect()
 }
 
 fn fetched(name: &str) -> McpTool {
@@ -53,6 +65,8 @@ fn mcp_tool(server_url: &str) -> McpToolConfig {
         kind: Some("mcp".to_owned()),
         server_url: Some(server_url.to_owned()),
         allowed_tools: None,
+        authorization: None,
+        headers: None,
         extra: Object::new(),
     }
 }
@@ -62,6 +76,8 @@ fn function_tool() -> McpToolConfig {
         kind: Some("function".to_owned()),
         server_url: Some("litellm_proxy".to_owned()),
         allowed_tools: None,
+        authorization: None,
+        headers: None,
         extra: Object::new(),
     }
 }
@@ -243,6 +259,7 @@ fn selection(
         toolsets: catalog,
         permissions,
         settings: SelectionSettings::default(),
+        limits: ApiLimits::default(),
     }
 }
 
@@ -297,7 +314,7 @@ async fn registered_gateway_url(#[case] server_url: &str) {
         permission_context: None,
         parent_request: None,
     };
-    let result = service.select(&input).await;
+    let result = service.select(&input).await.unwrap();
     let name = server_url.rsplit_once("/mcp/").unwrap().1;
     let rewritten = format!("litellm_proxy/mcp/{name}");
     assert_eq!(result.served, vec![name.to_owned()]);
@@ -383,7 +400,10 @@ fn parent_request_tags(#[case] source: Option<&str>, #[case] expected: &[&str]) 
         disable_user_agent_tags: false,
         extra_spend_tag_headers: strings(&["x-team"]),
     };
-    assert_eq!(compute_tags(request.as_ref(), &settings), strings(expected));
+    assert_eq!(
+        compute_tags(request.as_ref(), &settings).unwrap(),
+        json_tags(expected)
+    );
 }
 
 #[test]
@@ -398,8 +418,8 @@ fn user_agent_tags_can_be_disabled() {
         extra_spend_tag_headers: Vec::new(),
     };
     assert_eq!(
-        compute_tags(Some(&request), &settings),
-        Vec::<String>::new()
+        compute_tags(Some(&request), &settings).unwrap(),
+        Vec::<Json>::new()
     );
 }
 
@@ -414,9 +434,47 @@ fn empty_extra_header_value_is_used_as_given() {
         extra_spend_tag_headers: strings(&["x-team"]),
     };
     assert_eq!(
-        compute_tags(Some(&request), &settings),
-        vec!["x-team: ".to_owned()]
+        compute_tags(Some(&request), &settings).unwrap(),
+        json_tags(&["x-team: "])
     );
+}
+
+#[test]
+fn a_non_list_metadata_tags_value_is_refused() {
+    let request: ParentRequest = serde_json::from_str(r#"{"metadata":{"tags":"a"}}"#).unwrap();
+    let error = compute_tags(Some(&request), &SelectionSettings::default()).unwrap_err();
+    assert!(matches!(error, TagError::TagsType { field: "metadata" }));
+}
+
+#[test]
+fn credentials_never_reach_debug() {
+    let input: ResponsesMcpSelectionInput = serde_json::from_str(
+        r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy","authorization":"Bearer sk-tool","headers":{"x-api-key":"sk-header"}}],"parent_request":{"proxy_server_request":{"headers":{"authorization":"Bearer sk-parent"}}}}"#,
+    )
+    .unwrap();
+    let rendered = format!("{input:?}");
+    assert!(!rendered.contains("sk-tool"), "{rendered}");
+    assert!(!rendered.contains("sk-header"), "{rendered}");
+    assert!(!rendered.contains("sk-parent"), "{rendered}");
+    assert!(rendered.contains("[REDACTED]"), "{rendered}");
+}
+
+#[test]
+fn credentials_compare_by_their_text() {
+    let one: McpToolConfig = serde_json::from_str(
+        r#"{"type":"mcp","server_url":"litellm_proxy","authorization":"Bearer one"}"#,
+    )
+    .unwrap();
+    let same: McpToolConfig = serde_json::from_str(
+        r#"{"type":"mcp","server_url":"litellm_proxy","authorization":"Bearer one"}"#,
+    )
+    .unwrap();
+    let other: McpToolConfig = serde_json::from_str(
+        r#"{"type":"mcp","server_url":"litellm_proxy","authorization":"Bearer two"}"#,
+    )
+    .unwrap();
+    assert_eq!(one, same);
+    assert_ne!(one, other);
 }
 
 #[derive(Clone, Copy)]
@@ -454,7 +512,7 @@ async fn unknown_server_no_fetch(#[case] case: CatalogCase, #[case] error: Optio
         permission_context: Some(McpPermissionContext::default()),
         parent_request: None,
     };
-    let result = service.select(&input).await;
+    let result = service.select(&input).await.unwrap();
     assert_eq!(reads(&service.registry), 1);
     let expected_lookups = match case {
         CatalogCase::NoDatabase => Vec::new(),
@@ -499,7 +557,7 @@ async fn cached_toolset_is_served() {
         permission_context: None,
         parent_request: None,
     };
-    let result = service.select(&input).await;
+    let result = service.select(&input).await.unwrap();
     assert_eq!(reads(&service.registry), 1);
     assert_eq!(lookups(&service.toolsets), strings(&["team-tools"]));
     assert_eq!(result.served, strings(&["team-tools"]));
@@ -529,7 +587,7 @@ async fn no_gateway_tool_keeps_the_gateway_off() {
         permission_context: None,
         parent_request: None,
     };
-    let result = service.select(&input).await;
+    let result = service.select(&input).await.unwrap();
     assert!(!result.should_use_gateway);
     assert_eq!(reads(&service.registry), 0);
     assert!(result.served.is_empty());
@@ -658,7 +716,7 @@ async fn toolset_permissions(#[case] case: AuthCase) {
         FakeCatalog::new(true),
         permissions,
     );
-    let result = service.select(&input).await;
+    let result = service.select(&input).await.unwrap();
     assert_eq!(
         permission_calls(&service.permissions),
         vec![strings(&["t1"])]
@@ -734,7 +792,7 @@ async fn allowed_tools_filter(#[case] case: AllowedCase, #[case] expected: &[&st
         FakeCatalog::new(false),
         FakePermissions::allowing(BTreeMap::new()),
     );
-    let result = service.select(&allowed_input(case)).await;
+    let result = service.select(&allowed_input(case)).await.unwrap();
     assert_eq!(tool_names(&result.filtered_tools), strings(expected));
 }
 
@@ -795,7 +853,7 @@ async fn duplicate_tool_names(#[case] case: ServersCase) {
         permission_context: None,
         parent_request: None,
     };
-    let result = service.select(&input).await;
+    let result = service.select(&input).await.unwrap();
     assert_eq!(
         tool_names(&result.filtered_tools),
         strings(&["zapier-weather", "zapier-weather", "plain", ""])
@@ -830,7 +888,7 @@ async fn diagnostics_follow_the_stage_order() {
         permission_context: Some(McpPermissionContext::default()),
         parent_request: None,
     };
-    let result = service.select(&input).await;
+    let result = service.select(&input).await.unwrap();
     let messages: Vec<&str> = result
         .diagnostics
         .iter()
@@ -861,7 +919,7 @@ async fn served_names_skip_the_registry_without_proxy_paths() {
         permission_context: None,
         parent_request: None,
     };
-    let result = service.select(&input).await;
+    let result = service.select(&input).await.unwrap();
     assert_eq!(reads(&service.registry), 0);
     assert_eq!(lookups(&service.toolsets), Vec::<String>::new());
     assert!(result.served.is_empty());
