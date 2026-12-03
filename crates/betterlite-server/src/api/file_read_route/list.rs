@@ -16,7 +16,6 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use http::request::Parts;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
@@ -110,9 +109,25 @@ where
         provider_path: Option<&str>,
         query: &Query,
     ) -> Result<(Option<String>, Option<FileReply>), Failure> {
-        let (model, routed_credentials) =
-            model_route(self.state, self.principal, self.parts, query).await?;
-        let credentials = match routed_credentials {
+        let hints = request::model_hints(query, &self.parts.headers);
+        let routing = handle_model_based_routing(
+            self.state.catalog.as_deref(),
+            self.state.grants.as_ref(),
+            &RoutingRequest {
+                file_id: "",
+                hints: &hints,
+                check_file_id_encoding: false,
+            },
+            self.principal,
+        )
+        .await
+        .map_err(|error| Failure::Refused(errors::routing(error)))?;
+        let model = routing.model.clone().filter(|_| routing.use_model_routing);
+        let credentials = match routing
+            .use_model_routing
+            .then_some(routing.credentials)
+            .flatten()
+        {
             Some(credentials) => CredentialInput::Model(credentials),
             None => self.target_credentials(provider_path, query).await?,
         };
@@ -220,35 +235,4 @@ where
         }
         self.finish(&body)
     }
-}
-
-async fn model_route<Catalog, Grants>(
-    state: &FileReadState<Catalog, Grants>,
-    principal: &Principal,
-    parts: &Parts,
-    query: &Query,
-) -> Result<(Option<String>, Option<JsonObject>), Failure>
-where
-    Catalog: FileListCatalog,
-    Grants: FileListGrants<Catalog>,
-{
-    let hints = request::model_hints(query, &parts.headers);
-    let routing = handle_model_based_routing(
-        state.catalog.as_deref(),
-        state.grants.as_ref(),
-        &RoutingRequest {
-            file_id: "",
-            hints: &hints,
-            check_file_id_encoding: false,
-        },
-        principal,
-    )
-    .await
-    .map_err(|error| Failure::Refused(errors::routing(error)))?;
-    let model = routing.model.clone().filter(|_| routing.use_model_routing);
-    let credentials = routing
-        .use_model_routing
-        .then_some(routing.credentials)
-        .flatten();
-    Ok((model, credentials))
 }

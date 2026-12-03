@@ -73,26 +73,22 @@ async fn verify_list_aliases() {
     let listing = FileListing::Files(vec![file(FILE)]);
     let sdk = Arc::new(Sdk::replying(Some(listing_reply(listing))));
     let state = Setup::new(Arc::clone(&sdk)).state();
-    assert_list_alias(&state, "/files").await;
-    assert_list_alias(&state, "/v1/files").await;
-    assert_list_alias(&state, "/openai/v1/files").await;
+    for uri in ["/files", "/v1/files", "/openai/v1/files"] {
+        let reply = call(&state, Some(&caller()), uri).await;
+        assert_eq!(reply.status, StatusCode::OK, "{uri}");
+        assert_eq!(text(&reply.body, "/object"), "list");
+        assert_eq!(text(&reply.body, "/data/0/id"), "f");
+        assert_eq!(text(&reply.body, "/first_id"), "f");
+        assert_eq!(text(&reply.body, "/last_id"), "f");
+        assert_eq!(
+            reply.body.pointer("/has_more").and_then(JsonValue::as_bool),
+            Some(false)
+        );
+    }
     assert!(
         sdk.answers()
             .iter()
             .all(|call| call.operation == Operation::List)
-    );
-}
-
-async fn assert_list_alias(state: &Arc<FileReadState<support::Catalog, Grants>>, uri: &str) {
-    let reply = call(state, Some(&caller()), uri).await;
-    assert_eq!(reply.status, StatusCode::OK, "{uri}");
-    assert_eq!(text(&reply.body, "/object"), "list");
-    assert_eq!(text(&reply.body, "/data/0/id"), "f");
-    assert_eq!(text(&reply.body, "/first_id"), "f");
-    assert_eq!(text(&reply.body, "/last_id"), "f");
-    assert_eq!(
-        reply.body.pointer("/has_more").and_then(JsonValue::as_bool),
-        Some(false)
     );
 }
 
