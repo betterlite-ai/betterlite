@@ -37,9 +37,7 @@ impl<Context: Send> CreateInterception<Context> for RefusingInterception {
         _args: &DispatchArgs<'_>,
         _context: Context,
     ) -> InterceptionResult<Context> {
-        Err(InterceptionError {
-            message: MCP_ENTRY.to_owned(),
-        })
+        Err(refusal(MCP_ENTRY))
     }
 
     async fn file_search(
@@ -47,9 +45,13 @@ impl<Context: Send> CreateInterception<Context> for RefusingInterception {
         _args: &FileSearchArgs<'_>,
         _context: Context,
     ) -> InterceptionResult<Context> {
-        Err(InterceptionError {
-            message: FILE_SEARCH_ENTRY.to_owned(),
-        })
+        Err(refusal(FILE_SEARCH_ENTRY))
+    }
+}
+
+fn refusal(entry: &str) -> InterceptionError {
+    InterceptionError {
+        message: entry.to_owned(),
     }
 }
 

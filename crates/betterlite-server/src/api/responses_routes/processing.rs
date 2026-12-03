@@ -68,18 +68,7 @@ pub(super) async fn respond(
     prepared: PreCallOutput,
     context: Option<AuthContext>,
 ) -> Response {
-    let interval = ttft_interval_for(
-        None,
-        &JsonValue::Object(prepared.data.clone()),
-        state
-            .server
-            .config
-            .sections
-            .assistant_keepalive
-            .sse_keepalive_ping_interval_seconds
-            .as_ref(),
-    )
-    .map(|duration| PingSetting::Seconds(duration.as_secs_f64()));
+    let interval = keepalive(&state, &prepared);
     let call_id = prepared.logging.litellm_call_id.clone();
     let produced =
         async move { Ok::<ProducedResponse, SseFailure>(execute(&state, prepared, context).await) };
@@ -94,6 +83,21 @@ pub(super) async fn respond(
         response.headers_mut().insert("x-litellm-call-id", value);
     }
     response
+}
+
+fn keepalive(state: &CreateState, prepared: &PreCallOutput) -> Option<PingSetting> {
+    ttft_interval_for(
+        None,
+        &JsonValue::Object(prepared.data.clone()),
+        state
+            .server
+            .config
+            .sections
+            .assistant_keepalive
+            .sse_keepalive_ping_interval_seconds
+            .as_ref(),
+    )
+    .map(|duration| PingSetting::Seconds(duration.as_secs_f64()))
 }
 
 #[derive(Debug, thiserror::Error)]

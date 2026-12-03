@@ -32,8 +32,7 @@ use std::{
 };
 use tokio_util::task::TaskTracker;
 
-// These ports must remain unused: a ModifyResponse failure has no proxy-only
-// logging work, and this standalone fixture installs no alert sinks.
+// ModifyResponse needs no proxy-only logging, and this fixture installs no alert sinks.
 struct Unused;
 impl LoggingFactory for Unused {
     fn create_logging(&self, _: &str, _: &str, _: &Object) -> Arc<dyn FailureLogging> {
