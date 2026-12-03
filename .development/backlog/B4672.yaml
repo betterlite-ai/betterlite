@@ -1,7 +1,7 @@
 id: B4672
 milestone: M9 agents and mcp
 title: MCP admitted tool grants and dashboard authorization contexts
-status: todo
+status: done
 depends_on: [B2314, B4668, B4669, B4670, B4671, B4679, B4772, B10070, B10126, B10127, B10210]
 file: tasks/B4672-mcp-admitted-tool-grants-and-dashboard-contexts.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/_experimental/mcp_server/ui_session_utils.py"
 parent: B137
 split_from: B137
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3698
