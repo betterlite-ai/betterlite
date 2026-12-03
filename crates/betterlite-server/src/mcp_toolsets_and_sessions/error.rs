@@ -132,6 +132,13 @@ struct UnavailableMessage {
     code: &'static str,
 }
 
+const UNAVAILABLE_PROXY_EXCEPTION: UnavailableMessage = UnavailableMessage {
+    message: UNAVAILABLE_MESSAGE,
+    error_type: UNAVAILABLE_TYPE,
+    param: "None",
+    code: "503",
+};
+
 #[derive(Serialize)]
 struct InternalBody {
     error: InternalMessage,
@@ -265,12 +272,7 @@ impl IntoResponse for RouteError {
             Detail::Unavailable => (
                 status,
                 Json(UnavailableBody {
-                    error: UnavailableMessage {
-                        message: UNAVAILABLE_MESSAGE,
-                        error_type: UNAVAILABLE_TYPE,
-                        param: "None",
-                        code: "503",
-                    },
+                    error: UNAVAILABLE_PROXY_EXCEPTION,
                 }),
             )
                 .into_response(),
