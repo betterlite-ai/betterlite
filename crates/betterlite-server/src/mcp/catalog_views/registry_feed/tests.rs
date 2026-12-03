@@ -142,7 +142,7 @@ async fn a_server_without_a_prefix_is_skipped() {
 
 #[tokio::test]
 async fn a_private_server_needs_publication_or_an_internal_peer() {
-    let private = r#"{"server_id":"hidden-srv","name":"hidden","transport":"http","available_on_public_internet":false}"#;
+    let private = r#"{"server_id":"hidden-srv","name":"hidden","server_name":"hidden","transport":"http","available_on_public_internet":false}"#;
     let anonymous = Fixture::new().with_config_server(private);
     let anonymous_reply = call(anonymous.router(), get_anonymous("/v1/mcp/registry.json")).await;
     let anonymous_feed: RegistryFeed = anonymous_reply.json();

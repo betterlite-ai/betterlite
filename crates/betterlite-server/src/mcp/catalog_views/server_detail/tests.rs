@@ -12,7 +12,7 @@ use super::super::tests::support::{
 };
 
 const FORBIDDEN_DETAIL: &str = "User does not have permission to view mcp server with id test-srv-1. You can only view mcp servers that you have access to.";
-const PRIVATE_SERVER: &str = r#"{"server_id":"test-srv-1","transport":"http","server_name":"test_weather","available_on_public_internet":false}"#;
+const PRIVATE_SERVER: &str = r#"{"server_id":"test-srv-1","name":"test_weather","transport":"http","server_name":"test_weather","available_on_public_internet":false}"#;
 
 fn fixture_with_row(row_json: &str) -> Fixture {
     let fixture = Fixture::new();
