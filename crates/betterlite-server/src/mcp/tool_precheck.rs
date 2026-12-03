@@ -17,6 +17,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::credential_headers::{CREDENTIAL_HEADER_NAMES, REDACTED_VALUE};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -31,35 +32,83 @@ use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::tool_precheck::hooks::McpGuardrailHooks;
 use crate::mcp::tool_precheck::records::{RequestLogger, record_guardrail_evals};
 
+// MCPJWTSigner stamps a live channel bearer token under this header, which LiteLLM's credential list predates
+const CHANNEL_TOKEN_HEADER: &str = "x-mcp-channel-token";
+
 // LiteLLM's pre_call_tool_check returns only what it changed: the arguments when a hook modified them and the headers a hook injected
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default)]
 pub struct PreCallHookResult {
     pub arguments: Option<ToolArguments>,
-    pub extra_headers: Option<BTreeMap<String, String>>,
+    // a hook can stamp a live credential on a header, so a value stays a secret until it is sent upstream
+    pub extra_headers: Option<BTreeMap<String, SecretString>>,
 }
+
+impl PartialEq for PreCallHookResult {
+    fn eq(&self, other: &Self) -> bool {
+        if self.arguments != other.arguments {
+            return false;
+        }
+        match (&self.extra_headers, &other.extra_headers) {
+            (None, None) => true,
+            (Some(left), Some(right)) => headers_equal(left, right),
+            (None, Some(_)) | (Some(_), None) => false,
+        }
+    }
+}
+
+impl Eq for PreCallHookResult {}
 
 // a hook-injected header can carry a live credential, so Debug prints credential values redacted
 impl fmt::Debug for PreCallHookResult {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let headers: Option<BTreeMap<&str, &str>> = self.extra_headers.as_ref().map(|headers| {
-            headers
-                .iter()
-                .map(|(name, value)| {
-                    let printable =
-                        if CREDENTIAL_HEADER_NAMES.contains(&name.to_lowercase().as_str()) {
-                            REDACTED_VALUE
-                        } else {
-                            value.as_str()
-                        };
-                    (name.as_str(), printable)
-                })
-                .collect()
-        });
         formatter
             .debug_struct("PreCallHookResult")
             .field("arguments", &self.arguments)
-            .field("extra_headers", &headers)
+            .field(
+                "extra_headers",
+                &printable_headers(self.extra_headers.as_ref()),
+            )
             .finish()
+    }
+}
+
+fn headers_equal(
+    left: &BTreeMap<String, SecretString>,
+    right: &BTreeMap<String, SecretString>,
+) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    for (name, value) in left {
+        let Some(found) = right.get(name) else {
+            return false;
+        };
+        if found.expose_secret() != value.expose_secret() {
+            return false;
+        }
+    }
+    true
+}
+
+fn printable_headers<'headers>(
+    headers: Option<&'headers BTreeMap<String, SecretString>>,
+) -> Option<BTreeMap<&'headers str, &'headers str>> {
+    headers.map(|entries| {
+        entries
+            .iter()
+            .map(|(name, value)| (name.as_str(), printable_header_value(name, value)))
+            .collect()
+    })
+}
+
+fn printable_header_value<'value>(name: &str, value: &'value SecretString) -> &'value str {
+    let lower = name.to_lowercase();
+    let credential =
+        CREDENTIAL_HEADER_NAMES.contains(&lower.as_str()) || lower == CHANNEL_TOKEN_HEADER;
+    if credential {
+        REDACTED_VALUE
+    } else {
+        value.expose_secret()
     }
 }
 
@@ -168,8 +217,13 @@ fn hook_result(
     if modified.arguments != *arguments {
         result.arguments = Some(modified.arguments);
     }
-    if let Some(headers) = modified.extra_headers.filter(|headers| !headers.is_empty()) {
-        result.extra_headers = Some(headers);
+    if let Some(headers) = modified.extra_headers.filter(|entries| !entries.is_empty()) {
+        result.extra_headers = Some(
+            headers
+                .into_iter()
+                .map(|(name, value)| (name, SecretString::from(value)))
+                .collect(),
+        );
     }
     Ok(result)
 }

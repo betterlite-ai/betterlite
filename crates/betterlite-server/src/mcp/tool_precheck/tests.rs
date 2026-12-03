@@ -18,7 +18,7 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::registry::PolicyRegistry;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::json;
 use tempfile::NamedTempFile;
 use tokio_util::task::TaskTracker;
@@ -254,6 +254,34 @@ async fn allowlist_admits_listed_tool() {
     let arguments = tool_arguments(json!({}));
     let result = pre_call_check(check(&server, "weather", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
+}
+
+#[test]
+fn results_compare_by_arguments_and_header_secrets() {
+    let headers = BTreeMap::from([("x-injected".to_owned(), SecretString::from("1".to_owned()))]);
+    let first = PreCallHookResult {
+        arguments: None,
+        extra_headers: Some(headers.clone()),
+    };
+    let same = PreCallHookResult {
+        arguments: None,
+        extra_headers: Some(headers),
+    };
+    let other_value = PreCallHookResult {
+        arguments: None,
+        extra_headers: Some(BTreeMap::from([(
+            "x-injected".to_owned(),
+            SecretString::from("2".to_owned()),
+        )])),
+    };
+    let other_arguments = PreCallHookResult {
+        arguments: Some(tool_arguments(json!({"city": "paris"}))),
+        extra_headers: same.extra_headers.clone(),
+    };
+    assert_eq!(first, same);
+    assert_ne!(first, other_value);
+    assert_ne!(first, other_arguments);
+    assert_ne!(PreCallHookResult::default(), same);
 }
 
 #[tokio::test]

@@ -71,7 +71,7 @@ fn request_map(request: &McpGuardrailRequest) -> Result<JsonMap, CheckError> {
         incoming_bearer_token: request
             .incoming_bearer_token
             .as_ref()
-            .map(|token| token.expose_secret().as_str()),
+            .map(|token| token.expose_secret()),
         metadata: &request.metadata,
     };
     let value = serde_json::to_value(view).map_err(CheckError::Data)?;

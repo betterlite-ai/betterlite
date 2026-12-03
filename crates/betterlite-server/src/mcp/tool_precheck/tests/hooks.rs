@@ -155,7 +155,7 @@ async fn hook_reports_changed_arguments() {
         result.arguments,
         Some(tool_arguments(json!({"city": "lyon"})))
     );
-    assert_eq!(result.extra_headers, None);
+    assert!(result.extra_headers.is_none());
 }
 
 #[tokio::test]
@@ -195,9 +195,15 @@ async fn hook_reports_extra_headers() {
     let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap();
+    let headers: BTreeMap<String, String> = result
+        .extra_headers
+        .unwrap()
+        .into_iter()
+        .map(|(name, value)| (name, value.expose_secret().to_owned()))
+        .collect();
     assert_eq!(
-        result.extra_headers,
-        Some(BTreeMap::from([("x-injected".to_owned(), "1".to_owned())]))
+        headers,
+        BTreeMap::from([("x-injected".to_owned(), "1".to_owned())])
     );
 }
 
@@ -218,7 +224,7 @@ async fn hook_omits_empty_extra_headers() {
     let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap();
-    assert_eq!(result.extra_headers, None);
+    assert!(result.extra_headers.is_none());
 }
 
 #[tokio::test]
@@ -245,6 +251,31 @@ async fn hook_result_debug_redacts_credential_headers() {
     assert!(!debug.contains("live-token"));
     assert!(debug.contains(r#""Authorization": "***REDACTED***""#));
     assert!(debug.contains(r#""x-injected": "1""#));
+}
+
+#[tokio::test]
+async fn hook_result_debug_redacts_the_channel_token() {
+    let server = mcp_server(json!({}));
+    let arguments = tool_arguments(json!({}));
+    let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
+        headers: Some(BTreeMap::from([(
+            "x-mcp-channel-token".to_owned(),
+            "Bearer channel-secret".to_owned(),
+        )])),
+        raw: None,
+        records: None,
+        failure: None,
+        during_calls: Mutex::new(0_usize),
+    };
+    let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
+        .await
+        .unwrap();
+    let debug = format!("{result:?}");
+    assert!(!debug.contains("channel-secret"));
+    assert!(debug.contains(r#""x-mcp-channel-token": "***REDACTED***""#));
 }
 
 #[tokio::test]
@@ -501,8 +532,10 @@ async fn during_hook_task_records_to_logger() {
     };
     let hooks = Arc::new(hooks);
     let logging = Arc::new(FakeLogger::default());
-    let hook_trait: Arc<dyn McpGuardrailHooks> = Arc::clone(&hooks);
-    let logger: Arc<dyn RequestLogger> = Arc::clone(&logging);
+    let shared_hooks: Arc<FakeHooks> = Arc::clone(&hooks);
+    let shared_logging: Arc<FakeLogger> = Arc::clone(&logging);
+    let hook_trait: Arc<dyn McpGuardrailHooks> = shared_hooks;
+    let logger: Arc<dyn RequestLogger> = shared_logging;
     let tracker = TaskTracker::new();
     let handle = spawn_during_hook_task(
         DuringHookCall {
