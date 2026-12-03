@@ -32,7 +32,9 @@ async fn logging_failures_are_nonfatal(
     #[case] expected: &str,
     #[case] callback: bool,
 ) {
-    let mut backend = scripted(r#"{"content":[{"type":"text","text":"original"}]}"#);
+    let mut backend = scripted(
+        r#"{"content":[{"type":"text","text":"original"}],"isError":true,"structuredContent":{"kept":1},"_meta":{"trace":"server"}}"#,
+    );
     backend.fault = fault;
     let map = BTreeMap::from([("server-tool".to_owned(), "authorized".to_owned())]);
     let output = backend
@@ -53,6 +55,16 @@ async fn logging_failures_are_nonfatal(
         fault != Fault::Initialize
     );
     assert!(effects.iter().any(|effect| effect.starts_with("call:")));
+    let successes = backend.successes.lock().unwrap();
+    assert_eq!(successes.len(), usize::from(fault != Fault::Initialize));
+    if let Some(logged) = successes.first() {
+        assert!(logged.is_error);
+        assert_eq!(
+            logged.structured_content,
+            backend.response.structured_content
+        );
+        assert_eq!(logged.meta, backend.response.meta);
+    }
 }
 
 #[rstest]

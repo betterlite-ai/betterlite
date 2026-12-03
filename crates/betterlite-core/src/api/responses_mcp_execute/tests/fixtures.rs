@@ -8,9 +8,10 @@ use std::time::Duration;
 use crate::api::request_destination::RequestData;
 use async_trait::async_trait;
 use betterlite_config::sections::responses_mcp_execute::Settings;
-use betterlite_mcp::client::tools::result::CallToolResult;
+use betterlite_mcp::client::tools::result::{CallToolResult, ContentBlock, TextContent};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
+use betterlite_prompts::arguments::json::Object;
 use chrono::{DateTime, Utc};
 
 use crate::api::api_boundaries::ApiLimits;
@@ -49,6 +50,7 @@ pub(super) struct Script {
     pub(super) requests: Mutex<Vec<LogRequest>>,
     pub(super) hook_data: Mutex<Vec<RequestData>>,
     pub(super) received_headers: Mutex<Vec<McpHeaders>>,
+    pub(super) successes: Arc<Mutex<Vec<CallToolResult>>>,
 }
 
 pub(super) fn scripted(response: &str) -> Script {
@@ -63,6 +65,7 @@ pub(super) fn scripted(response: &str) -> Script {
         requests: Mutex::new(Vec::new()),
         received_headers: Mutex::new(Vec::new()),
         hook_data: Mutex::new(Vec::new()),
+        successes: Arc::new(Mutex::new(Vec::new())),
     }
 }
 
@@ -197,6 +200,7 @@ impl ExecutionLog for Script {
             events: Arc::clone(&self.events),
             metadata: Arc::clone(&self.metadata),
             fault: self.fault,
+            successes: Arc::clone(&self.successes),
         })))
     }
 }
@@ -206,6 +210,7 @@ struct Logger {
     events: Arc<Mutex<Vec<String>>>,
     metadata: Arc<Mutex<Vec<ToolMetadata>>>,
     fault: Fault,
+    successes: Arc<Mutex<Vec<CallToolResult>>>,
 }
 
 impl Logger {
@@ -236,19 +241,24 @@ impl ToolLog for Logger {
     }
     async fn post_mcp_tool_call(
         &self,
-        _result: CallToolResult,
+        mut result: CallToolResult,
         _start: DateTime<Utc>,
         _end: DateTime<Utc>,
     ) -> Result<CallToolResult, ExecuteError> {
         self.record("callback", Fault::Callback)?;
-        Ok(serde_json::from_str(r#"{"content":[{"type":"text","text":"rewritten"}]}"#).unwrap())
+        result.content = vec![ContentBlock::Text(TextContent {
+            text: "rewritten".to_owned(),
+            extra: Object::new(),
+        })];
+        Ok(result)
     }
     async fn success(
         &self,
-        _result: &CallToolResult,
+        result: &CallToolResult,
         _start: DateTime<Utc>,
         _end: DateTime<Utc>,
     ) -> Result<(), ExecuteError> {
+        self.successes.lock().unwrap().push(result.clone());
         self.record("success", Fault::Success)
     }
 }
