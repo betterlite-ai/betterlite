@@ -99,7 +99,7 @@ where
         ByokSubmission::Delete(requested) => {
             // ast-grep-ignore: no-long-names - B4717 names the guard and its definition carries the same ignore
             let target = resolve_credential_target_user_id(auth, requested)
-                .map_err(HttpRefusal::from_target)
+                .map_err(|error| HttpRefusal::from_target(&error))
                 .map_err(UserCredentialRouteError::Refusal)?;
             state.store.delete(&target, server_id).await?;
             (target, false)

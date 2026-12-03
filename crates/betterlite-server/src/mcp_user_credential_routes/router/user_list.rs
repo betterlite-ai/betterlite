@@ -116,14 +116,13 @@ where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
 {
-    let table = match rows.get(server_id) {
-        Some(row) => row.clone(),
-        None => {
-            let registry = state.registry.read().await;
-            let server = registry.server_by_id(server_id, None)?;
-            registry.server_table(server)
-        }
+    let table = if let Some(row) = rows.get(server_id) {
+        row.clone()
+    } else {
+        let registry = state.registry.read().await;
+        let server = registry.server_by_id(server_id, None)?;
+        registry.server_table(server)
     };
     let visible = allowed.is_none_or(|ids| ids.contains(&table.server_id));
-    visible.then(|| (table.server_name, table.alias))
+    visible.then_some((table.server_name, table.alias))
 }

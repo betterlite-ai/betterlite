@@ -122,6 +122,21 @@ fn typed_refusal(source: &serde_path_to_error::Error<serde_json::Error>) -> Inpu
     {
         return InputRefusal::Validation(vec![issue("missing", &["body", field], REQUIRED)]);
     }
+    let (loc, kind, msg) = field_path(source);
+    if loc.len() == 1 {
+        // pydantic reads a null body as a missing one, and any other scalar or list as no object
+        if message.starts_with("invalid type: null") {
+            return InputRefusal::Validation(vec![issue("missing", &["body"], REQUIRED)]);
+        }
+        return not_a_dictionary();
+    }
+    InputRefusal::Validation(vec![Issue { kind, loc, msg }])
+}
+
+// each segment of serde's path names the failing field, and the issue kind follows the field's type
+fn field_path(
+    source: &serde_path_to_error::Error<serde_json::Error>,
+) -> (Vec<String>, &'static str, &'static str) {
     let mut loc = vec![String::from("body")];
     let mut kind = "model_attributes_type";
     let mut msg = ATTRIBUTES_TYPE;
@@ -148,14 +163,7 @@ fn typed_refusal(source: &serde_path_to_error::Error<serde_json::Error>) -> Inpu
             Segment::Unknown => {}
         }
     }
-    if loc.len() == 1 {
-        // pydantic reads a null body as a missing one, and any other scalar or list as no object
-        if message.starts_with("invalid type: null") {
-            return InputRefusal::Validation(vec![issue("missing", &["body"], REQUIRED)]);
-        }
-        return not_a_dictionary();
-    }
-    InputRefusal::Validation(vec![Issue { kind, loc, msg }])
+    (loc, kind, msg)
 }
 
 fn not_a_dictionary() -> InputRefusal {

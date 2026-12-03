@@ -117,7 +117,7 @@ where
     ensure_database(state)?;
     // ast-grep-ignore: no-long-names - B4717 names the guard and its definition carries the same ignore
     let target = resolve_credential_target_user_id(auth, requested)
-        .map_err(HttpRefusal::from_target)
+        .map_err(|error| HttpRefusal::from_target(&error))
         .map_err(UserCredentialRouteError::Refusal)?;
     if state.store.get_oauth(&target, server_id).await?.is_some() {
         state.store.delete(&target, server_id).await?;

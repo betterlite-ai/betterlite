@@ -58,10 +58,10 @@ enum RefusalDetail {
 }
 
 impl RefusalDetail {
-    fn error_text(&self) -> &str {
+    const fn error_text(&self) -> &str {
         match self {
             Self::Message { error } => error.as_str(),
-            Self::BindingEnforced { error, .. } => *error,
+            Self::BindingEnforced { error, .. } => error,
         }
     }
 }
@@ -76,7 +76,7 @@ impl HttpRefusal {
         }
     }
 
-    pub(crate) fn from_target(error: CredentialTargetError) -> Self {
+    pub(crate) fn from_target(error: &CredentialTargetError) -> Self {
         let message = match error {
             CredentialTargetError::AdminRequired => ADMIN_REQUIRED,
             CredentialTargetError::MissingUserId => MISSING_USER_ID,

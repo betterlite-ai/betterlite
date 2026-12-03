@@ -73,16 +73,19 @@ pub(crate) fn at_time(raw: &str) -> DateTime<FixedOffset> {
     DateTime::parse_from_rfc3339(raw).unwrap()
 }
 
+// axum names the server path parameter in braces, so the tests swap it for a concrete id
+const SERVER_ID_PARAM: &str = "{server_id}";
+
 pub(crate) fn byok_uri(server_id: &str) -> String {
-    USER_CREDENTIAL_PATH.replace("{server_id}", server_id)
+    USER_CREDENTIAL_PATH.replace(SERVER_ID_PARAM, server_id)
 }
 
 pub(crate) fn oauth_uri(server_id: &str) -> String {
-    OAUTH_CREDENTIAL_PATH.replace("{server_id}", server_id)
+    OAUTH_CREDENTIAL_PATH.replace(SERVER_ID_PARAM, server_id)
 }
 
 pub(crate) fn status_uri(server_id: &str) -> String {
-    OAUTH_STATUS_PATH.replace("{server_id}", server_id)
+    OAUTH_STATUS_PATH.replace(SERVER_ID_PARAM, server_id)
 }
 
 pub(crate) fn user_list_uri() -> String {
@@ -90,7 +93,7 @@ pub(crate) fn user_list_uri() -> String {
 }
 
 pub(crate) fn server_list_uri(server_id: &str) -> String {
-    SERVER_CREDENTIALS_PATH.replace("{server_id}", server_id)
+    SERVER_CREDENTIALS_PATH.replace(SERVER_ID_PARAM, server_id)
 }
 
 fn key(fields: &str) -> UserAPIKeyAuth {
@@ -287,9 +290,7 @@ impl UserCredentialStore for FakeStore {
         });
         let key = (request.user_id.to_owned(), request.server_id.to_owned());
         let mut rows = self.rows.lock().unwrap();
-        if let Some(Row::Byok) = rows.get(&key)
-            && !request.skip_byok_guard
-        {
+        if matches!(rows.get(&key), Some(Row::Byok)) && !request.skip_byok_guard {
             return Err(CredentialError::RefusesByokOverwrite {
                 user_id: request.user_id.to_owned(),
                 server_id: request.server_id.to_owned(),
@@ -308,6 +309,7 @@ impl UserCredentialStore for FakeStore {
             server_id: None,
         };
         rows.insert(key, Row::OAuth(payload));
+        drop(rows);
         Ok(())
     }
 
@@ -322,6 +324,7 @@ impl UserCredentialStore for FakeStore {
             Some(Row::OAuth(payload)) => Some(payload.clone()),
             Some(Row::Byok) | None => None,
         };
+        drop(rows);
         Ok(found)
     }
 
@@ -378,6 +381,7 @@ impl UserCredentialStore for FakeStore {
                 updated_at: String::from("2026-01-01T00:00:00+00:00"),
             });
         }
+        drop(rows);
         Ok(items)
     }
 }
@@ -506,9 +510,13 @@ impl FakeSources {
             SourcesAnswer::Fails => Err(SourceFailure { number: 1 }),
             SourcesAnswer::Nothing => Ok(Vec::new()),
             SourcesAnswer::Ids(lists) => {
-                let mut calls = self.calls.lock().unwrap();
+                let mut calls = self
+                    .calls
+                    .lock()
+                    .map_err(|_poisoned| SourceFailure { number: 2 })?;
                 let index = *calls;
                 *calls = calls.saturating_add(1);
+                drop(calls);
                 let ids = lists.get(index).cloned().unwrap_or_default();
                 Ok(ids.into_iter().map(String::from).collect())
             }
@@ -532,14 +540,15 @@ impl AccessibleServerSources for FakeSources {
         _auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<McpServerTable>, Self::Error>> + Send {
         self.journal.record("sources:allowed".to_owned());
-        ready(
-            self.allowed_for()
-                .map(|ids| ids.into_iter().map(table_for).collect()),
-        )
+        ready(self.allowed_for().map(|ids| {
+            ids.into_iter()
+                .map(|server_id| table_for(&server_id))
+                .collect()
+        }))
     }
 }
 
-fn table_for(server_id: String) -> McpServerTable {
+fn table_for(server_id: &str) -> McpServerTable {
     serde_json::from_str(&format!(
         r#"{{"server_id":"{server_id}","transport":"http"}}"#
     ))

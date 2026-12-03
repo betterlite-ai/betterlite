@@ -8,9 +8,10 @@ use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::resolution::{
-    AuthorizeDetails, AuthorizeError, AuthorizeOptions, NonAdminMissing, ResolutionSource,
-    ResolvedServer, ServerAccessCheck, authorize_server,
+    AuthorizeDetails, AuthorizeError, AuthorizeOptions, DbLookup, NonAdminMissing,
+    ResolutionSource, ResolveError, ResolvedServer, ServerAccessCheck, authorize_server,
 };
+use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry::table::ServerTables as _;
 
 use crate::mcp::management_access::get_prisma_client_or_throw;
@@ -87,6 +88,50 @@ where
     Ok(())
 }
 
+// the database row first, then the registry record, each read without holding the other's lock
+async fn resolve_server(
+    db_lookup: &dyn DbLookup,
+    servers: &SharedRegistry,
+    server_id: &str,
+) -> Result<Option<ResolvedServer>, ResolveError> {
+    let db_table = db_lookup.db_table(server_id).await?;
+    if let Some(table) = db_table {
+        return Ok(Some(ResolvedServer {
+            table,
+            runtime: None,
+            source: ResolutionSource::Db,
+        }));
+    }
+    let registry = servers.read().await;
+    Ok(registry
+        .server_by_id(server_id, None)
+        .map(|runtime| ResolvedServer {
+            table: registry.server_table(runtime),
+            runtime: Some(runtime.clone()),
+            source: ResolutionSource::Registry,
+        }))
+}
+
+// the access check's failures as this route's 404, 403 or 500
+fn authorized_table<Access, Sources>(
+    authorized: Result<ResolvedServer, AuthorizeError<<Access as ServerAccessCheck>::Error>>,
+) -> Result<McpServerTable, RouteError<Access, Sources>>
+where
+    Access: ServerAccessCheck,
+    Sources: AccessibleServerSources,
+{
+    match authorized {
+        Ok(server) => Ok(server.table),
+        Err(AuthorizeError::NotFound(detail)) => Err(UserCredentialRouteError::Refusal(
+            HttpRefusal::from_detail(StatusCode::NOT_FOUND, detail),
+        )),
+        Err(AuthorizeError::Forbidden(detail)) => Err(UserCredentialRouteError::Refusal(
+            HttpRefusal::from_detail(StatusCode::FORBIDDEN, detail),
+        )),
+        Err(AuthorizeError::Access(source)) => Err(UserCredentialRouteError::Access(source)),
+    }
+}
+
 // B10135's _authorize_and_fetch_mcp_server in lock-free phases: database row, registry snapshot, access check
 pub(super) async fn authorized_server<Access, Sources>(
     state: &UserCredentialRoutesState<Access, Sources>,
@@ -97,28 +142,9 @@ where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
 {
-    let db_table = state
-        .db_lookup
-        .db_table(server_id)
+    let resolved = resolve_server(state.db_lookup.as_ref(), &state.registry, server_id)
         .await
         .map_err(UserCredentialRouteError::Lookup)?;
-    let resolved = match db_table {
-        Some(table) => Some(ResolvedServer {
-            table,
-            runtime: None,
-            source: ResolutionSource::Db,
-        }),
-        None => {
-            let registry = state.registry.read().await;
-            registry
-                .server_by_id(server_id, None)
-                .map(|runtime| ResolvedServer {
-                    table: registry.server_table(runtime),
-                    runtime: Some(runtime.clone()),
-                    source: ResolutionSource::Registry,
-                })
-        }
-    };
     let authorized = authorize_server(
         resolved,
         auth,
@@ -143,16 +169,7 @@ where
         },
     )
     .await;
-    match authorized {
-        Ok(server) => Ok(server.table),
-        Err(AuthorizeError::NotFound(detail)) => Err(UserCredentialRouteError::Refusal(
-            HttpRefusal::from_detail(StatusCode::NOT_FOUND, detail),
-        )),
-        Err(AuthorizeError::Forbidden(detail)) => Err(UserCredentialRouteError::Refusal(
-            HttpRefusal::from_detail(StatusCode::FORBIDDEN, detail),
-        )),
-        Err(AuthorizeError::Access(source)) => Err(UserCredentialRouteError::Access(source)),
-    }
+    authorized_table::<Access, Sources>(authorized)
 }
 
 // LiteLLM mounts the management router at /v1/mcp only, so these paths carry the whole prefix
