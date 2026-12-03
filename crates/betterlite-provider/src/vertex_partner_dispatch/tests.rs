@@ -589,6 +589,16 @@ async fn mistral_stream_reaches_the_captured_upstream() {
 }
 
 #[test]
+fn stream_failures_keep_the_upstream_error_text() {
+    let failure = super::compatible::stream_failure("upstream disconnected");
+    assert!(matches!(
+        failure,
+        betterlite_core::api::messages_stream_split::errors::StreamFailure::Unclassified { text }
+            if text == "upstream disconnected"
+    ));
+}
+
+#[test]
 fn unsupported_operation() {
     let unsupported = chat_operation(&OperationRequest::VertexPartner(VertexPartnerRequest))
         .expect_err("the partner envelope is not a chat operation");

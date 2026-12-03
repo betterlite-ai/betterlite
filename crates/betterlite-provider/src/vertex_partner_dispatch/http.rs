@@ -15,6 +15,9 @@ use uuid::Uuid;
 
 use super::{HandlerCall, VertexPartnerResult};
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn decode_reply(
     response: betterlite_http::proxy::UpstreamResponse,
 ) -> Result<VertexPartnerResult, VertexAiError> {
