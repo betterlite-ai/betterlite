@@ -54,11 +54,12 @@ where
     match value.unwrap_or(Flag::Literal(false)) {
         Flag::Literal(enabled) => Ok(enabled),
         Flag::Reference(reference) => {
-            let invalid = || ConfigError::InvalidScalar {
-                path: path.to_owned(),
-                value: false,
-            };
-            let variable = reference.strip_prefix("os.environ/").ok_or_else(invalid)?;
+            let variable = reference.strip_prefix("os.environ/").ok_or_else(|| {
+                ConfigError::InvalidScalar {
+                    path: path.to_owned(),
+                    value: false,
+                }
+            })?;
             let text = lookup.lookup(variable).unwrap_or_default();
             Ok(betterlite_env::flag(variable, &text)?.unwrap_or(false))
         }
