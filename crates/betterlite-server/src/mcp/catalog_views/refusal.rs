@@ -32,11 +32,14 @@ impl HttpRefusal {
     }
 
     pub(crate) fn object(status: StatusCode, detail: BTreeMap<String, String>) -> Self {
-        let detail = detail
+        let fields = detail
             .into_iter()
             .map(|(name, text)| (name, JsonValue::Text(text)))
             .collect();
-        Self::Object { status, detail }
+        Self::Object {
+            status,
+            detail: fields,
+        }
     }
 }
 

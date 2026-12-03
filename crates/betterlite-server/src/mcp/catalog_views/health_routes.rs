@@ -3,8 +3,9 @@ use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::{Extension, Json};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpStatus;
 use betterlite_mcp::registry::resolution::ServerAccessCheck;
@@ -27,6 +28,47 @@ pub(crate) struct HealthRow {
     pub(crate) status: Option<McpStatus>,
 }
 
+async fn health_rows<Access, Sources, ToolsFailure, HealthFailure>(
+    views: &CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
+    auth: &UserAPIKeyAuth,
+    server_ids: Option<&[String]>,
+) -> Result<Vec<(String, Option<McpStatus>)>, CatalogRouteError<Access, Sources, ToolsFailure>>
+where
+    Access: ServerAccessCheck,
+    Sources: AccessibleServerSources,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
+{
+    if views.mode == ManagementMode::ViewAll && !restricted_key_request(auth) {
+        return Ok(views
+            .health
+            .with_health_unfiltered(server_ids)
+            .await
+            .into_iter()
+            .map(|row| (row.server_id, row.status))
+            .collect());
+    }
+    let contexts = views
+        .sources
+        .effective_auth_contexts(auth)
+        .await
+        .map_err(CatalogError::Sources)?;
+    let mut statuses = Vec::new();
+    let mut checked = BTreeSet::new();
+    for context in contexts {
+        let rows = views
+            .health
+            .with_health_and_teams(Some(&context), server_ids, &checked)
+            .await;
+        statuses.extend(
+            rows.into_iter()
+                .filter(|row| checked.insert(row.server_id.clone()))
+                .map(|row| (row.server_id, row.status)),
+        );
+    }
+    Ok(statuses)
+}
+
 pub(crate) async fn health_check_servers<Access, Sources, ToolsFailure, HealthFailure>(
     State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     caller: Option<Extension<AuthContext>>,
@@ -47,38 +89,7 @@ where
         };
     let server_ids =
         Some(query::all_values(raw_query.as_deref(), "server_ids")).filter(|ids| !ids.is_empty());
-    let restricted = restricted_key_request(&auth);
-    let statuses = if views.mode == ManagementMode::ViewAll && !restricted {
-        let rows = views
-            .health
-            .with_health_unfiltered(server_ids.as_deref())
-            .await;
-        let mut statuses = Vec::with_capacity(rows.len());
-        for row in rows {
-            statuses.push((row.server_id, row.status));
-        }
-        statuses
-    } else {
-        let contexts = views
-            .sources
-            .effective_auth_contexts(&auth)
-            .await
-            .map_err(CatalogError::Sources)?;
-        let mut statuses = Vec::new();
-        let mut checked = BTreeSet::new();
-        for context in contexts {
-            let rows = views
-                .health
-                .with_health_and_teams(Some(&context), server_ids.as_deref(), &checked)
-                .await;
-            for row in rows {
-                if checked.insert(row.server_id.clone()) {
-                    statuses.push((row.server_id, row.status));
-                }
-            }
-        }
-        statuses
-    };
+    let statuses = health_rows(&views, &auth, server_ids.as_deref()).await?;
     let response = statuses
         .into_iter()
         .map(|(server_id, status)| HealthRow {

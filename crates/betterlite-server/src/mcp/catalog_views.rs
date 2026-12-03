@@ -24,7 +24,13 @@ use betterlite_server_management::resource_delegation::team_read::TeamReadError;
 use serde::Serialize;
 use thiserror::Error;
 
+use self::discovery::{discover, openapi_registry_route};
+use self::health_routes::health_check_servers;
 use self::refusal::HttpRefusal;
+use self::registry_feed::mcp_registry;
+use self::server_detail::fetch_server;
+use self::server_list::list_servers;
+use self::small_reads::{access_groups, client_ip, tools};
 use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp::oauth_browser::reply::request_context;
@@ -124,7 +130,16 @@ where
             Self::Refusal(refusal) => refusal.into_response(),
             Self::Database(error) => HttpRefusal::from_database(&error).into_response(),
             Self::Teams(error) => refusal::team_refusal(&error),
-            internal => {
+            internal @ Self::Tools(_)
+            | internal @ Self::Lookup(_)
+            | internal @ Self::Access(_)
+            | internal @ Self::Sources(_)
+            | internal @ Self::TeamGrants(_)
+            | internal @ Self::Tables(_)
+            | internal @ Self::Redaction(_)
+            | internal @ Self::Registry(_)
+            | internal @ Self::Connections(_)
+            | internal @ Self::DefaultAuth(_) => {
                 tracing::error!(error = %internal, "the MCP catalog request failed");
                 let body = InternalBody {
                     error: BTreeMap::from([
@@ -147,12 +162,6 @@ where
     ToolsFailure: StdError + Send + Sync + 'static,
     HealthFailure: StdError + Send + Sync + 'static,
 {
-    use self::discovery::{discover, openapi_registry_route};
-    use self::health_routes::health_check_servers;
-    use self::registry_feed::mcp_registry;
-    use self::server_detail::fetch_server;
-    use self::server_list::list_servers;
-    use self::small_reads::{access_groups, client_ip, tools};
     Router::new()
         .route(
             "/v1/mcp/tools",

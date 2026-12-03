@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::{Extension, Json};
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
@@ -92,7 +92,9 @@ where
         rows.push(registry.server_table(server));
     }
     let public_ids = registry.public_mcp_servers();
-    redact_mcp_credentials_list(&rows, &registry, public_ids).map_err(CatalogError::Redaction)
+    let redacted = redact_mcp_credentials_list(&rows, &registry, public_ids);
+    drop(registry);
+    redacted.map_err(CatalogError::Redaction)
 }
 
 async fn accessible_rows<Access, Sources, ToolsFailure, HealthFailure>(
@@ -116,22 +118,24 @@ where
             .await
             .map_err(CatalogError::Sources)?
         {
-            for table in views
+            let tables = views
                 .sources
                 .allowed_server_tables(&context)
                 .await
-                .map_err(CatalogError::Sources)?
-            {
-                if seen.insert(table.server_id.clone()) {
-                    rows.push(table);
-                }
-            }
+                .map_err(CatalogError::Sources)?;
+            rows.extend(
+                tables
+                    .into_iter()
+                    .filter(|table| seen.insert(table.server_id.clone())),
+            );
         }
         rows
     };
     let registry = views.registry.read().await;
     let public_ids = registry.public_mcp_servers();
-    redact_mcp_credentials_list(&rows, &registry, public_ids).map_err(CatalogError::Redaction)
+    let redacted = redact_mcp_credentials_list(&rows, &registry, public_ids);
+    drop(registry);
+    redacted.map_err(CatalogError::Redaction)
 }
 
 // The annotations are set before the sanitizers run; B4717 decides which of them survive
@@ -168,6 +172,31 @@ where
         }
     }
     Ok(())
+}
+
+async fn reveal_rows<Access, Sources, ToolsFailure, HealthFailure>(
+    views: &CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
+    auth: &UserAPIKeyAuth,
+    rows: Vec<McpServerTable>,
+    restricted: bool,
+) -> Result<Vec<McpServerTable>, CatalogRouteError<Access, Sources, ToolsFailure>>
+where
+    Access: ServerAccessCheck,
+    Sources: AccessibleServerSources,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
+{
+    let registry = views.registry.read().await;
+    let public_ids = registry.public_mcp_servers();
+    let visible = if restricted {
+        sanitize_virtual_key_list(&rows, &registry, public_ids)
+    } else if !user_is_full_admin(auth) {
+        sanitize_non_admin_list(&rows, &registry, public_ids)
+    } else {
+        Ok(rows)
+    };
+    drop(registry);
+    visible.map_err(CatalogError::Redaction)
 }
 
 pub(crate) async fn list_servers<Access, Sources, ToolsFailure, HealthFailure>(
@@ -211,15 +240,6 @@ where
         }
     }
     annotate_credentials(&views, &auth, &mut rows).await?;
-    let registry = views.registry.read().await;
-    let public_ids = registry.public_mcp_servers();
-    let visible = if restricted {
-        sanitize_virtual_key_list(&rows, &registry, public_ids)
-    } else if !user_is_full_admin(&auth) {
-        sanitize_non_admin_list(&rows, &registry, public_ids)
-    } else {
-        Ok(rows)
-    };
-    let visible = visible.map_err(CatalogError::Redaction)?;
+    let visible = reveal_rows(&views, &auth, rows, restricted).await?;
     Ok(Json(visible).into_response())
 }

@@ -128,7 +128,7 @@ where
     }];
     let registry = views.registry.read().await;
     let mut records = registry.filtered_registry(facts.client_ip.as_deref());
-    records.sort_by_cached_key(|(_server_id, server)| registry_name(*server).to_owned());
+    records.sort_by_cached_key(|(_server_id, server)| registry_name(server).to_owned());
     for (_server_id, server) in records {
         let Some(entry) = server_entry(server, &facts.base_url, &views.prefix_policy) else {
             tracing::debug!(
@@ -139,5 +139,6 @@ where
         };
         servers.push(RegistryItem { server: entry });
     }
+    drop(registry);
     Ok(Json(RegistryFeed { servers }))
 }

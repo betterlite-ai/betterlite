@@ -105,8 +105,8 @@ impl DiscoveryCatalog {
 }
 
 fn matches_filters(server: &DiscoveryServer, query: Option<&str>, category: Option<&str>) -> bool {
-    if let Some(query) = query.filter(|text| !text.is_empty()) {
-        let needle = query.to_lowercase();
+    if let Some(text) = query.filter(|text| !text.is_empty()) {
+        let needle = text.to_lowercase();
         let matched = server.name.to_lowercase().contains(&needle)
             || server.title.to_lowercase().contains(&needle)
             || server.description.to_lowercase().contains(&needle);
@@ -114,17 +114,17 @@ fn matches_filters(server: &DiscoveryServer, query: Option<&str>, category: Opti
             return false;
         }
     }
-    if let Some(category) = category.filter(|text| !text.is_empty()) {
-        return server.category.as_deref() == Some(category);
+    if let Some(group) = category.filter(|text| !text.is_empty()) {
+        return server.category.as_deref() == Some(group);
     }
     true
 }
 
 fn category_name(server: &DiscoveryServer) -> String {
-    match &server.category {
-        Some(category) => category.clone(),
-        None => String::from("Other"),
-    }
+    server
+        .category
+        .as_ref()
+        .map_or_else(|| String::from("Other"), |category| category.clone())
 }
 
 pub(crate) async fn discover<Access, Sources, ToolsFailure, HealthFailure>(

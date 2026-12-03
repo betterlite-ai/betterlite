@@ -34,6 +34,7 @@ where
             };
             names.extend(groups.iter().cloned());
         }
+        drop(registry);
     }
     if let Some(database) = views.database.as_ref() {
         match database.server_tables().await {
