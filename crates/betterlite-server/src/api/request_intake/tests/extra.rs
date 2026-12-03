@@ -174,6 +174,50 @@ fn replay_keeps_provider_controls_out_of_chat_validation() {
     assert!(!replayed.passthrough.contains_key("api_key"));
 }
 
+#[tokio::test]
+async fn replay_uses_key_disabled_callbacks() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let fixture = listener_fixture(&listener, "");
+    let auth = auth_for(key(
+        r#"{"api_key":"sk-disabled","metadata":{"litellm_disabled_callbacks":["key-callback"]}}"#,
+    ));
+    let body = json(
+        r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"litellm_disabled_callbacks":["forged-callback"]}"#,
+    );
+    let (sent, response) = exchange(
+        &fixture,
+        listener,
+        &auth,
+        post("/v1/chat/completions", &body, &[]),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let upstream = sent.expect("the provider is called");
+    assert_eq!(
+        upstream.body.get("litellm_disabled_callbacks"),
+        Some(&json(r#"["key-callback"]"#))
+    );
+}
+
+#[test]
+fn replay_carries_intake_user() {
+    let fixture = request_fixture(
+        "http://127.0.0.1:9/v1",
+        "general_settings:\n  user_header_name: x-user-name\n",
+    );
+    let result = run_core(
+        &fixture,
+        json(CHAT),
+        facts_with(&[("x-user-name", "header-user")], None, None),
+        "{}",
+    );
+    let original = ChatRequest::parse(CHAT.as_bytes()).expect("client chat request");
+    let replayed = replay(&result, &original).expect("intake replay");
+    assert_eq!(text(&result.data, "user"), Some("header-user"));
+    assert_eq!(replayed.user.as_deref(), Some("header-user"));
+}
+
 #[test]
 fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
     let fixture = request_fixture("http://127.0.0.1:9/v1", MCP_HEADER_SETTINGS);

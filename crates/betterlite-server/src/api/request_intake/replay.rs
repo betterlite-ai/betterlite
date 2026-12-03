@@ -5,6 +5,7 @@ use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use super::IntakeFailure;
@@ -16,36 +17,55 @@ pub(crate) fn replay(
     original: &ChatRequest,
 ) -> Result<ChatRequest, IntakeFailure> {
     let mut request = original.clone();
-    request.model = match result.data.get("model") {
-        Some(Json::Text(model)) => Some(model.clone()),
+    request.model = replay_text(result.data.get("model"), original.model.as_deref());
+    request.user = replay_text(result.data.get("user"), original.user.as_deref());
+    request.passthrough = replay_passthrough(result, original)?;
+    Ok(request)
+}
+
+fn replay_text(value: Option<&Json>, original: Option<&str>) -> Option<String> {
+    match value {
+        Some(Json::Text(text)) => Some(text.clone()),
         Some(Json::Null) | None => None,
         Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            original.model.clone()
+            original.map(str::to_owned)
         }
-    };
-    request
-        .passthrough
-        .retain(|name, _| result.data.contains_key(name));
+    }
+}
+
+fn replay_passthrough(
+    result: &RequestIntakeResult,
+    original: &ChatRequest,
+) -> Result<IndexMap<String, serde_json::Value>, IntakeFailure> {
+    let mut passthrough = original.passthrough.clone();
+    passthrough.retain(|name, _| result.data.contains_key(name));
+    for (name, value) in &mut passthrough {
+        if let Some(data_value) = result.data.get(name) {
+            *value = provider_value(data_value)?;
+        }
+    }
     for key in PROVIDER_FACING_KEYS {
         if let Some(value) = result.data.get(key) {
-            let provider_value = serde_json::to_value(value).map_err(|error| {
-                IntakeFailure::error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal_server_error",
-                    &error,
-                )
-            })?;
-            request.passthrough.insert(key.to_owned(), provider_value);
+            passthrough.insert(key.to_owned(), provider_value(value)?);
         }
     }
     // a body-level mock control only survives when the authenticated key allows client mocks
-    if !result.data.contains_key(CLIENT_MOCK_KEYS[0]) {
-        request.passthrough.shift_remove(CLIENT_MOCK_KEYS[0]);
+    for key in CLIENT_MOCK_KEYS {
+        if !result.data.contains_key(key) {
+            passthrough.shift_remove(key);
+        }
     }
-    if !result.data.contains_key(CLIENT_MOCK_KEYS[1]) {
-        request.passthrough.shift_remove(CLIENT_MOCK_KEYS[1]);
-    }
-    Ok(request)
+    Ok(passthrough)
+}
+
+fn provider_value(value: &Json) -> Result<serde_json::Value, IntakeFailure> {
+    serde_json::to_value(value).map_err(|error| {
+        IntakeFailure::error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_server_error",
+            &error,
+        )
+    })
 }
 
 // the lifted x-api-key replaces the configured credential, and header timeouts replace the deployment's
