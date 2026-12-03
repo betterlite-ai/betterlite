@@ -1,0 +1,175 @@
+name: responses-read-route-aliases
+config: |
+  model_list:
+    - model_name: mock-model
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-mock
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_get, model: gpt-4o-mini, created_at: 1, object: response, status: completed, output: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_get, model: gpt-4o-mini, created_at: 1, object: response, status: completed, output: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_get, model: gpt-4o-mini, created_at: 1, object: response, status: completed, output: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_delete, object: response, deleted: true}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_delete, object: response, deleted: true}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_delete, object: response, deleted: true}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], has_more: false}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_cancel, model: gpt-4o-mini, created_at: 1, object: response, status: cancelled, output: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_cancel, model: gpt-4o-mini, created_at: 1, object: response, status: cancelled, output: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_cancel, model: gpt-4o-mini, created_at: 1, object: response, status: cancelled, output: []}
+steps:
+  - request:
+      method: GET
+      path: /responses/resp_get
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: "both peers encrypt the advertised response id with a fresh nonce"}
+  - request:
+      method: GET
+      path: /v1/responses/resp_get
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: "both peers encrypt the advertised response id with a fresh nonce"}
+  - request:
+      method: GET
+      path: /openai/v1/responses/resp_get
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: "both peers encrypt the advertised response id with a fresh nonce"}
+  - request:
+      method: DELETE
+      path: /responses/resp_delete
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /v1/responses/resp_delete
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: DELETE
+      path: /openai/v1/responses/resp_delete
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /responses/resp_items/input_items
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/responses/resp_items/input_items
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /openai/v1/responses/resp_items/input_items
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /responses/resp_cancel/cancel
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: "both peers encrypt the advertised response id with a fresh nonce"}
+  - request:
+      method: POST
+      path: /v1/responses/resp_cancel/cancel
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: "both peers encrypt the advertised response id with a fresh nonce"}
+  - request:
+      method: POST
+      path: /openai/v1/responses/resp_cancel/cancel
+      headers: {content-type: application/json, authorization: Bearer oracle-master}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: "both peers encrypt the advertised response id with a fresh nonce"}

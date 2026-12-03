@@ -1,0 +1,24 @@
+name: responses-read-authentication
+config: |
+  model_list:
+    - model_name: mock-model
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-mock
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/responses/resp_auth
+      headers: {authorization: Bearer sk-invalid}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the two gateways word the invalid-key no-database error differently"}
