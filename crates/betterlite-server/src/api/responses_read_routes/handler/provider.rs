@@ -6,11 +6,13 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_id_security::ADDRESSED_RESPONSE_ID_FIELD;
 use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_models::decisions::Json as DecisionJson;
+use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 
 use super::{responses_call, route_type};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
+use crate::api::anthropic_messages_routes::restamp;
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::responses_read_routes::error::{
     denial_response, failure_response, internal, pre_call_failure,
@@ -188,7 +190,14 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         outcome,
         request_data,
     } = input;
-    let body = response_body(state, context, operation, call_id, &outcome.body);
+    let body = response_body(
+        state,
+        context,
+        operation,
+        call_id,
+        &outcome.body,
+        &request_data,
+    );
     let headers_input = CustomHeadersInput {
         key: key.headers.clone(),
         call_id: Some(call_id.to_owned()),
@@ -218,18 +227,44 @@ fn response_body(
     operation: ProviderOperation,
     call_id: &str,
     body: &ProviderBody,
+    request_data: &JsonMap,
 ) -> Response {
     match body {
         ProviderBody::Response(response) => {
             let mut answer = (**response).clone();
-            if (operation == ProviderOperation::Get || operation == ProviderOperation::Cancel)
-                && let Err(error) = state.policy.encrypt(&mut answer, &context.principal)
-            {
-                return denial_response(error.to_string(), error.status_code(), Some(call_id));
+            if operation == ProviderOperation::Get || operation == ProviderOperation::Cancel {
+                override_response_model(&mut answer, request_data);
+                if let Err(error) = state.policy.encrypt(&mut answer, &context.principal) {
+                    return denial_response(error.to_string(), error.status_code(), Some(call_id));
+                }
             }
             Json(answer).into_response()
         }
         ProviderBody::Delete(result) => Json(result.clone()).into_response(),
         ProviderBody::InputItems(items) => Json(items.clone()).into_response(),
+    }
+}
+
+fn override_response_model(answer: &mut ResponsesApiResponse, request_data: &JsonMap) {
+    let Some(JsonValue::String(requested_model)) = request_data.get("model") else {
+        return;
+    };
+    let Some(provider_model) = answer.model.as_ref() else {
+        return;
+    };
+    let mut body = JsonMap::from_iter([(
+        String::from("model"),
+        JsonValue::String(provider_model.clone()),
+    )]);
+    // Read lifecycle calls have no fallback selection or fastest-response batch result.
+    // The shared helper handles the request metadata and Azure Model Router exceptions.
+    restamp::override_model(
+        &mut body,
+        &JsonMap::new(),
+        request_data,
+        Some(requested_model),
+    );
+    if let Some(JsonValue::String(model)) = body.get("model") {
+        answer.model = Some(model.clone());
     }
 }

@@ -88,6 +88,10 @@ fn assert_reply_body(answer: &Answer, reply: FakeReply) {
     match reply {
         FakeReply::Get => {
             assert_eq!(body.get("id").and_then(JsonValue::as_str), Some("resp_ok"));
+            assert_eq!(
+                body.get("model").and_then(JsonValue::as_str),
+                Some("mock-model")
+            );
         }
         FakeReply::Delete => {
             assert_eq!(
@@ -100,6 +104,10 @@ fn assert_reply_body(answer: &Answer, reply: FakeReply) {
             assert_eq!(
                 body.get("id").and_then(JsonValue::as_str),
                 Some("resp_cancelled")
+            );
+            assert_eq!(
+                body.get("model").and_then(JsonValue::as_str),
+                Some("mock-model")
             );
         }
         FakeReply::Items => {
@@ -176,6 +184,7 @@ fn assert_override(
     answer: &Answer,
     pre_calls: &[RecordedCall],
     provider_calls: &[RecordedProviderCall],
+    reply: FakeReply,
 ) {
     assert_eq!(answer.status, StatusCode::OK);
     let data = &provider_calls[0].data;
@@ -185,16 +194,59 @@ fn assert_override(
         text_at(&pre_calls[0].data, "response_id").as_deref(),
         Some("resp_path")
     );
+    match reply {
+        FakeReply::Get | FakeReply::Cancel => assert_eq!(
+            answer.json().get("model").and_then(JsonValue::as_str),
+            Some("mock-model")
+        ),
+        FakeReply::Delete | FakeReply::Items => {}
+    }
 }
 
 async fn check_override(server: &Arc<ServerState>, method: Method, path: &str, reply: FakeReply) {
     let request = provider_request(method, path, OVERRIDE_BODY, &master_caller(), "body-call");
     let (answer, pre_calls, provider_calls) = fake_exchange(server, request, reply).await;
-    assert_override(&answer, &pre_calls, &provider_calls);
+    assert_override(&answer, &pre_calls, &provider_calls, reply);
+}
+
+async fn raw_model_name_is_preserved(server: &Arc<ServerState>) {
+    let request = provider_request(
+        Method::GET,
+        "/v1/responses/resp_raw_model",
+        r#"{"model":"mock-model","metadata":{"_complexity_router_return_raw_model_name":true}}"#,
+        &master_caller(),
+        "raw-model-call",
+    );
+    let (answer, _pre_calls, _provider_calls) =
+        fake_exchange(server, request, FakeReply::Get).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.json().get("model").and_then(JsonValue::as_str),
+        Some("gpt-4o-mini")
+    );
+}
+
+async fn model_router_name_is_preserved(server: &Arc<ServerState>) {
+    let request = provider_request(
+        Method::GET,
+        "/v1/responses/resp_model_router",
+        r#"{"model":"azure/model_router"}"#,
+        &master_caller(),
+        "router-model-call",
+    );
+    let (answer, _pre_calls, _provider_calls) =
+        fake_exchange(server, request, FakeReply::Get).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.json().get("model").and_then(JsonValue::as_str),
+        Some("gpt-4o-mini")
+    );
 }
 
 pub(super) async fn provider_body_precedence() {
     let server = state_for(&config(""));
+    raw_model_name_is_preserved(&server).await;
+    model_router_name_is_preserved(&server).await;
     check_override(
         &server,
         Method::GET,

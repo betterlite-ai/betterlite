@@ -48,9 +48,8 @@ use crate::state::ServerState;
 
 pub(super) const MODEL_BODY: &str = r#"{"model":"mock-model"}"#;
 pub(super) const OVERRIDE_BODY: &str = r#"{"response_id":"resp_body","model":"mock-model"}"#;
-pub(super) const GET_BODY: &str =
-    r#"{"id":"resp_ok","object":"response","created_at":1,"status":"completed","output":[]}"#;
-pub(super) const CANCEL_BODY: &str = r#"{"id":"resp_cancelled","object":"response","created_at":2,"status":"cancelled","output":[]}"#;
+pub(super) const GET_BODY: &str = r#"{"id":"resp_ok","model":"gpt-4o-mini","object":"response","created_at":1,"status":"completed","output":[]}"#;
+pub(super) const CANCEL_BODY: &str = r#"{"id":"resp_cancelled","model":"gpt-4o-mini","object":"response","created_at":2,"status":"cancelled","output":[]}"#;
 pub(super) const DELETE_BODY: &str = r#"{"id":"resp_deleted","object":"response","deleted":true}"#;
 pub(super) const ITEMS_BODY: &str =
     r#"{"object":"list","data":[{"id":"item_1"}],"has_more":false}"#;

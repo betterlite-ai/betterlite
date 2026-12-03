@@ -12,13 +12,13 @@ env: {}
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body: {id: resp_path, model: mock-model, created_at: 1, object: response, status: completed, output: []}
+    body: {id: resp_path, model: gpt-4o-mini, created_at: 1, object: response, status: completed, output: []}
   - status: 200
     headers: {content-type: application/json}
     body: {id: resp_path, object: response, deleted: true}
   - status: 200
     headers: {content-type: application/json}
-    body: {id: resp_path, model: mock-model, created_at: 1, object: response, status: cancelled, output: []}
+    body: {id: resp_path, model: gpt-4o-mini, created_at: 1, object: response, status: cancelled, output: []}
   - status: 200
     headers: {content-type: application/json}
     body: {object: list, data: [], has_more: false}
