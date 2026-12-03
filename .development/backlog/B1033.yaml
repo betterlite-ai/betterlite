@@ -1,7 +1,7 @@
 id: B1033
 milestone: M5 api families
 title: File content route
-status: todo
+status: done
 depends_on: [B1019, B1030, B732, B756, B1021, B1080, B1020, B003, B004, B1100, B202, B900, B1139, B856, B2208, B10059, B2326]
 file: tasks/B1033-file-content-route.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/openai_files_endpoints/file_content_streaming_handler.py"
 parent: B087
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3676
