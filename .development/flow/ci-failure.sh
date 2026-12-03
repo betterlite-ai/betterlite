@@ -15,7 +15,9 @@ failed_log=$(sed -E 's/^\xEF\xBB\xBF//; s/^[0-9TZ:.-]+ //; s/(\x1b|\^\[)\[[0-9;]
 failed_log=$(grep -v '^##\[' <<< "${failed_log}")
 # a tests part prints thousands of nextest PASS lines before the one that failed, and its crash cause sits on a four-space thread line
 failed_log=$(grep -v -E '^ +(PASS|SLOW|SKIP) \[' <<< "${failed_log}")
-lines=$(grep -m 60 -E "^FAIL |^     |^    thread '" <<< "${failed_log}")
+# GitHub prints each step's script, indented, at the top of the step, so an indented line counts only inside a FAIL block (B1137 and B1133 took the tests-part guard there for a failure, 12-03)
+lines=$(awk -v thread="^    thread '" '/^FAIL / {block = 1; print; next} block && /^     / {print; next} {block = 0} $0 ~ thread {print}' <<< "${failed_log}")
+lines=$(head -n 60 <<< "${lines}")
 # a step outside the gate (the gate's own tests, a tool install) prints no FAIL line, so its last lines go instead
 [[ -n "${lines}" ]] || lines=$(tail -n 40 <<< "${failed_log}")
 # GitHub puts a lost runner's reason in the job's annotations, not its log, so B10169 got four fix rounds with no failure in their note (11-28)
@@ -74,7 +76,13 @@ if [[ -n "${baseline}" ]]; then
   baseline=$(awk '!seen[$0]++' <<< "${baseline}")
   baseline=$(head -n 20 <<< "${baseline}")
 fi
-printf '%s\n' "${lines}${baseline:+
+# the FAIL block shows only clippy's first errors, so a fix round fixed one or two a run (B1034 used rounds 6 to 8 on 140 errors, 12-03)
+clippy=$(find "${logs}" -name clippy.log -exec awk '/^(error|warning)/ {message = $0; next} message && /^ +--> / {split($2, place, ":"); key = place[1] ": " message; if (!(key in first)) {first[key] = $2; order[++n] = key}; count[key]++; message = ""} END {for (i = 1; i <= n; i++) {key = order[i]; print count[key] " x " first[key] ": " substr(key, index(key, ": ") + 2)}}' {} + 2> /dev/null)
+clippy=$(sort -rn <<< "${clippy}")
+clippy=$(head -n 60 <<< "${clippy}")
+printf '%s\n' "${lines}${clippy:+
+Every clippy error of this run, as count x first place: lint, one line per file and lint (the FAIL lines above show only the first few), so fix them all in this round:
+${clippy}}${baseline:+
 Mutants never ran: the unmutated baseline runs every workspace test, including ones your task commands never name, and it stops at the first failure, so check the tests next to this one too:
 ${baseline}}${missed:+
 Mutants CI missed:

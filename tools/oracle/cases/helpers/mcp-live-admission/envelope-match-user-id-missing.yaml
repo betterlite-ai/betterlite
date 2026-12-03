@@ -1,0 +1,20 @@
+{
+  "kind": "helper",
+  "name": "envelope-match-user-id-missing",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "envelope",
+      "key": {},
+      "presented": "presented",
+      "identity": {
+        "server_id": "server",
+        "subject_type": "user_id",
+        "subject": "owner"
+      }
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}
