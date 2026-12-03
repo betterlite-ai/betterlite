@@ -1,0 +1,13 @@
+kind: helper
+name: mcp-tool-precheck-allowlist
+call:
+  b8464: {"scenarios": [
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_tools": ["weather"]}, "tool_name": "weather", "arguments": {"city": "paris"}},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_tools": ["weather"]}, "tool_name": "time"},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_tools": [], "disallowed_tools": ["danger"]}, "tool_name": "danger"},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_tools": ["weather"], "disallowed_tools": ["weather"]}, "tool_name": "weather"},
+    {"server": {"server_id": "srv-1", "name": "srv", "disallowed_tools": ["danger"]}, "tool_name": "weather"}
+  ]}
+env: {}
+compare:
+  ignore: []
