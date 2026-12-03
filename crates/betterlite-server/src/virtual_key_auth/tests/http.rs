@@ -899,7 +899,7 @@ async fn revoked_key_no_dispatch() {
 }
 
 async fn echo_caller(Extension(context): Extension<AuthContext>) -> String {
-    context.principal.subject.clone()
+    context.principal.subject
 }
 
 #[tokio::test]
