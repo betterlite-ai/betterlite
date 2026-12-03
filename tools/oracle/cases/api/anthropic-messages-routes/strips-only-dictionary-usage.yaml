@@ -1,0 +1,76 @@
+name: anthropic-messages-strips-only-dictionary-usage
+config: |
+  general_settings:
+    master_key: sk-route-test
+  litellm_settings:
+    strip_anthropic_total_tokens: true
+  model_list:
+    - model_name: messages-test
+      litellm_params:
+        model: anthropic/claude-3-haiku-20240307
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_strip_test
+      type: message
+      role: assistant
+      model: claude-3-haiku-20240307
+      content:
+        - {type: text, text: hello}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage:
+        input_tokens: 2
+        output_tokens: 1
+        total_tokens: 3
+      metadata:
+        usage:
+          total_tokens: 9
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"message_start","message":{"id":"msg_strip_test","type":"message","role":"assistant","content":[],"model":"claude-3-haiku-20240307","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":0,"total_tokens":2}}}'
+      - '{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}'
+      - '{"type":"message_stop"}'
+steps:
+  - request:
+      method: POST
+      path: /v1/messages
+      headers:
+        content-type: application/json
+        x-api-key: sk-route-test
+        anthropic-version: "2023-06-01"
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/messages
+      headers:
+        content-type: application/json
+        x-api-key: sk-route-test
+        anthropic-version: "2023-06-01"
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+        stream: true
+    compare:
+      headers: [content-type, cache-control, x-accel-buffering]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore: []
