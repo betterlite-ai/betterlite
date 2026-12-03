@@ -1,3 +1,5 @@
+use betterlite_env::number;
+
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::sections::Section;
 
@@ -25,15 +27,16 @@ impl Default for Settings {
 impl Section for Raw {
     type Settings = Settings;
 
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
-        let Some(raw) = lookup
-            .lookup("MAXIMUM_TRACEBACK_LINES_TO_LOG")
-            .filter(|text| !text.is_empty())
-        else {
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
+        let Some(raw) = lookup.lookup("MAXIMUM_TRACEBACK_LINES_TO_LOG") else {
             return Ok(Settings::default());
         };
-        match raw.parse() {
-            Ok(traceback_lines) => Ok(Settings { traceback_lines }),
+        match number::<i64>("MAXIMUM_TRACEBACK_LINES_TO_LOG", &raw) {
+            Ok(Some(traceback_lines)) => Ok(Settings { traceback_lines }),
+            Ok(None) => Ok(Settings::default()),
             Err(_source) => {
                 tracing::warn!("MAXIMUM_TRACEBACK_LINES_TO_LOG is invalid; using 100");
                 Ok(Settings::default())

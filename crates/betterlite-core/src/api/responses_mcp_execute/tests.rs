@@ -279,6 +279,8 @@ async fn missing_names_skip_and_call_count_is_bounded() {
 #[case::default(None, 100)]
 #[case::override_value(Some("8"), 8)]
 #[case::invalid(Some("invalid"), 100)]
+#[case::padded(Some(" 3 "), 3)]
+#[case::blank(Some(" \t\n"), 100)]
 fn loads_settings(#[case] value: Option<&str>, #[case] expected: i64) {
     let lookup = value
         .map(|text| ("MAXIMUM_TRACEBACK_LINES_TO_LOG".to_owned(), text.to_owned()))

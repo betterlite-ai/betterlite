@@ -63,7 +63,10 @@ impl Helper for Op {
     }
 }
 
-fn failure<Failure: Display>(error: Failure) -> Box<HelperError> {
+fn failure<Failure>(error: Failure) -> Box<HelperError>
+where
+    Failure: Display,
+{
     Box::new(HelperError {
         class: "McpExecute".to_owned(),
         status: None,
