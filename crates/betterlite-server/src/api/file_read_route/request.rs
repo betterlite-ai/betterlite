@@ -38,7 +38,7 @@ struct ValidationBody {
     detail: Vec<Issue>,
 }
 
-pub(super) fn decode(uri: &Uri) -> Result<Query, Response> {
+pub(super) fn decode(uri: &Uri) -> Result<Query, Box<Response>> {
     let values: BTreeMap<String, String> =
         form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
             .into_owned()
@@ -47,7 +47,7 @@ pub(super) fn decode(uri: &Uri) -> Result<Query, Response> {
         None => None,
         Some(text) => match text.trim().parse::<i64>() {
             Ok(limit) => Some(limit),
-            Err(_) => return Err(invalid_limit(text)),
+            Err(_) => return Err(Box::new(invalid_limit(text))),
         },
     };
     Ok(Query {
@@ -139,8 +139,8 @@ pub(super) fn read_kwargs(data: &JsonMap, provider: &str) -> ReadKwargs {
     }
 }
 
-fn string_map(value: Option<&JsonValue>) -> Option<BTreeMap<String, String>> {
-    let fields = match value {
+fn string_map(input: Option<&JsonValue>) -> Option<BTreeMap<String, String>> {
+    let fields = match input {
         Some(JsonValue::Object(fields)) => fields,
         Some(
             JsonValue::Null
@@ -153,8 +153,8 @@ fn string_map(value: Option<&JsonValue>) -> Option<BTreeMap<String, String>> {
     };
     let entries = fields
         .iter()
-        .filter_map(|(name, value)| {
-            let text = value.as_str()?;
+        .filter_map(|(name, field)| {
+            let text = field.as_str()?;
             Some((name.clone(), text.to_owned()))
         })
         .collect::<BTreeMap<_, _>>();

@@ -182,8 +182,14 @@ impl ModelGrant<Catalog> for Grants {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CheckerAccess {
+    Allowed,
+    Denied,
+}
+
 pub(super) struct Checker {
-    allow: bool,
+    access: CheckerAccess,
 }
 
 #[async_trait]
@@ -193,7 +199,7 @@ impl ManagedResourceAccessChecker for Checker {
         _unified_file_id: &str,
         _principal: &Principal,
     ) -> bool {
-        self.allow
+        matches!(self.access, CheckerAccess::Allowed)
     }
 
     async fn can_call_unified_object_id(
@@ -201,7 +207,7 @@ impl ManagedResourceAccessChecker for Checker {
         _unified_object_id: &str,
         _principal: &Principal,
     ) -> bool {
-        self.allow
+        matches!(self.access, CheckerAccess::Allowed)
     }
 }
 
@@ -406,8 +412,8 @@ impl Setup {
         self
     }
 
-    pub(super) fn with_checker(mut self, allow: bool, require: bool) -> Self {
-        self.checker = Some(Arc::new(Checker { allow }));
+    pub(super) fn with_checker(mut self, access: CheckerAccess, require: bool) -> Self {
+        self.checker = Some(Arc::new(Checker { access }));
         self.require_managed_files = require;
         self
     }

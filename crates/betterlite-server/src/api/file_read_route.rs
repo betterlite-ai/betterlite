@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::Arc;
 
 use axum::Router;
@@ -10,6 +9,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::ModelGrant;
+use betterlite_error::proxy_exception::ProxyException;
 
 use self::flow::Start;
 use self::ports::{FileReadState, ReadKey};
@@ -63,41 +63,36 @@ pub(crate) fn routes(state: Arc<production::ProductionState>) -> Router {
         .with_state(state)
 }
 
-fn serve<Catalog, Grants>(
+async fn serve<Catalog, Grants>(
     State(state): State<Arc<FileReadState<Catalog, Grants>>>,
     params: Option<Path<HashMap<String, String>>>,
     request: Request,
-) -> impl Future<Output = Response> + Send
+) -> Response
 where
     Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
-        + Send
-        + Sync
-        + 'static,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
-    async move {
-        let Some((principal, auth)) = authorize(&request) else {
-            return fine_tuning_reply::unauthenticated();
-        };
-        let (parts, body) = request.into_parts();
-        let query = match request::decode(&parts.uri) {
-            Ok(query) => query,
-            Err(response) => return response,
-        };
-        let params = params.map(|Path(values)| values).unwrap_or_default();
-        let start = Start {
-            state: state.as_ref(),
-            principal: &principal,
-            auth: &auth,
-            key: ReadKey::from_auth(&auth),
-            parts: &parts,
-            body,
-        };
-        let provider_path = params.get("provider").map(String::as_str);
-        match params.get("file_id") {
-            Some(file_id) => retrieve::run(start, file_id.clone(), provider_path, query).await,
-            None => list::run(start, provider_path, query).await,
-        }
+    let Some((principal, auth)) = authorize(&request) else {
+        return fine_tuning_reply::unauthenticated();
+    };
+    let (parts, body) = request.into_parts();
+    let query = match request::decode(&parts.uri) {
+        Ok(query) => query,
+        Err(response) => return *response,
+    };
+    let path_params = params.map(|Path(values)| values).unwrap_or_default();
+    let start = Start {
+        state: state.as_ref(),
+        principal: &principal,
+        auth: &auth,
+        key: ReadKey::from_auth(&auth),
+        parts: &parts,
+        body,
+    };
+    let provider_path = path_params.get("provider").map(String::as_str);
+    match path_params.get("file_id") {
+        Some(file_id) => retrieve::run(start, file_id.clone(), provider_path, query).await,
+        None => list::run(start, provider_path, query).await,
     }
 }
 

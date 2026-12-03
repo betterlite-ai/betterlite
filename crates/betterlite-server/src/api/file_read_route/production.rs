@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::types::Config;
@@ -11,6 +12,7 @@ use betterlite_core::api::file_provider_read::target::{
 use betterlite_core::api::file_provider_read::{ReadContext, ReadEntry};
 use betterlite_core::api::file_read_route::ListedResponse;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::FileQuery;
@@ -88,18 +90,18 @@ enum ServerReadError {
 }
 
 struct ServerReadDispatch {
-    files: FilesApi<betterlite_http::proxy::ProxiedClient>,
+    files: FilesApi<ProxiedClient>,
 }
 
 fn compatible_client(read: &CompatibleRead) -> Result<FilesClient, FilesError> {
     let timeout = match read.mode.timeout {
-        FineTuningTimeout::Seconds(seconds) => std::time::Duration::try_from_secs_f64(seconds).ok(),
+        FineTuningTimeout::Seconds(seconds) => Duration::try_from_secs_f64(seconds).ok(),
         FineTuningTimeout::Structured(phases) => phases
             .read
             .or(phases.connect)
             .or(phases.write)
             .or(phases.pool)
-            .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok()),
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),
     };
     let args = ClientArgs {
         api_key: read.api_key.clone(),
@@ -128,30 +130,38 @@ impl FileReadDispatch for ServerReadDispatch {
         operation: ReadOperation<'_>,
     ) -> Result<ReadAnswer, Self::Error> {
         match target {
-            ReadTarget::Compatible(read) => {
-                let client = compatible_client(&read)?;
-                match operation {
-                    ReadOperation::Retrieve { file_id } => Ok(ReadAnswer::File(Box::new(
-                        self.files.retrieve_file(&client, file_id).await?,
-                    ))),
-                    ReadOperation::List { purpose } => {
-                        Ok(ReadAnswer::Listing(FileListing::Page(Box::new(
-                            self.files
-                                .list_files(
-                                    &client,
-                                    &FileQuery {
-                                        purpose: purpose.map(str::to_owned),
-                                    },
-                                )
-                                .await?,
-                        ))))
-                    }
-                }
-            }
+            ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
             ReadTarget::Generic(read) => Err(ServerReadError::Unbuilt {
                 config: read.config.class_name(),
             }),
+        }
+    }
+}
+
+impl ServerReadDispatch {
+    async fn read_compatible(
+        &self,
+        read: &CompatibleRead,
+        operation: ReadOperation<'_>,
+    ) -> Result<ReadAnswer, ServerReadError> {
+        let client = compatible_client(read)?;
+        match operation {
+            ReadOperation::Retrieve { file_id } => Ok(ReadAnswer::File(Box::new(
+                self.files.retrieve_file(&client, file_id).await?,
+            ))),
+            ReadOperation::List { purpose } => {
+                Ok(ReadAnswer::Listing(FileListing::Page(Box::new(
+                    self.files
+                        .list_files(
+                            &client,
+                            &FileQuery {
+                                purpose: purpose.map(str::to_owned),
+                            },
+                        )
+                        .await?,
+                ))))
+            }
         }
     }
 }
@@ -177,31 +187,33 @@ impl FileReadSdk for ServerSdk {
             .reads
             .run(ReadEntry::Async, operation, &call.kwargs, context)
             .await
-            .map_err(|error| match error {
-                FileReadError::Timeout(timeout) => FileReadFailure::Raised(timeout.to_string()),
-                FileReadError::UnknownProvider { name, .. } => FileReadFailure::Raised(format!(
-                    "'{name}' is not a valid LlmProviders"
-                )),
-                FileReadError::Unsupported { provider, function } => errors::http(
-                    400,
-                    &format!(
-                        "LiteLLM doesn't support {provider} for '{}'. Only 'openai', 'azure', 'manus', and 'anthropic' are supported.",
-                        function.name()
-                    ),
-                ),
-                FileReadError::Dispatch(ServerReadError::Files(error)) => {
-                    errors::files_error(&error)
-                }
-                FileReadError::Dispatch(ServerReadError::Unbuilt { config }) => {
-                    FileReadFailure::Raised(format!(
-                        "the {config} file call is not implemented in this build"
-                    ))
-                }
-            })?;
+            .map_err(dispatch_error)?;
         Ok(Some(FileReply {
             answer,
             hidden: JsonMap::new(),
         }))
+    }
+}
+
+fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
+    match error {
+        FileReadError::Timeout(timeout) => FileReadFailure::Raised(timeout.to_string()),
+        FileReadError::UnknownProvider { name, .. } => {
+            FileReadFailure::Raised(format!("'{name}' is not a valid LlmProviders"))
+        }
+        FileReadError::Unsupported { provider, function } => errors::http(
+            400,
+            &format!(
+                "LiteLLM doesn't support {provider} for '{}'. Only 'openai', 'azure', 'manus', and 'anthropic' are supported.",
+                function.name()
+            ),
+        ),
+        FileReadError::Dispatch(ServerReadError::Files(file_error)) => {
+            errors::files_error(&file_error)
+        }
+        FileReadError::Dispatch(ServerReadError::Unbuilt { config }) => FileReadFailure::Raised(
+            format!("the {config} file call is not implemented in this build"),
+        ),
     }
 }
 

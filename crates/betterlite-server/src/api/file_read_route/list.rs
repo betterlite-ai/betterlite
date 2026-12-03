@@ -11,6 +11,8 @@ use betterlite_core::api::file_read_route::{
 };
 use betterlite_core::api::file_routing_ids::legacy::validate_file_list_limit;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -28,10 +30,7 @@ pub(super) async fn run<Catalog, Grants>(
 ) -> Response
 where
     Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
-        + Send
-        + Sync
-        + 'static,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
     let mut flow = Flow {
         state: start.state,
@@ -58,16 +57,37 @@ async fn list<Catalog, Grants>(
 ) -> Result<Response, Failure>
 where
     Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = betterlite_error::proxy_exception::ProxyException>
-        + Send
-        + Sync
-        + 'static,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
     validate_file_list_limit(query.limit)
         .map_err(|error| Failure::Refused(errors::invalid_limit(error)))?;
     flow.absorb().await?;
     flow.pre_call(RouteType::ListFineTuningJobs).await?;
 
+    let (routed_model, read_reply) = route_read(flow, provider_path, query).await?;
+    if let Some(model) = routed_model {
+        flow::routed_debug(Operation::List, &model, None);
+    }
+    let Some(reply) = read_reply else {
+        return Err(Failure::Refused(errors::http(
+            500,
+            PROVIDER_OR_TARGET_MESSAGE,
+        )));
+    };
+    flow.hidden = reply.hidden;
+    let body = flow::dispatch::listed_response(&reply.answer);
+    finish_list(flow, body).await
+}
+
+async fn route_read<Catalog, Grants>(
+    flow: &mut Flow<'_, Catalog, Grants>,
+    provider_path: Option<&str>,
+    query: &Query,
+) -> Result<(Option<String>, Option<FileReply>), Failure>
+where
+    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+{
     let hints = request::model_hints(query, &flow.parts.headers);
     let routing = handle_model_based_routing(
         flow.state.catalog.as_deref(),
@@ -81,74 +101,96 @@ where
     )
     .await
     .map_err(|error| Failure::Refused(errors::routing(error)))?;
-
     let routed_model = routing.model.clone().filter(|_| routing.use_model_routing);
     let reply = if routing.use_model_routing && routing.credentials.is_some() {
-        let credentials = routing.credentials.unwrap_or_default();
-        credential_read(flow, query, &credentials).await?
+        credential_read(flow, query, &routing.credentials.unwrap_or_default()).await?
     } else {
-        match select_target(query.target_model_names.as_deref()) {
-            TargetSelection::One(target) => {
-                if flow.state.catalog.is_none() {
-                    return Err(Failure::Refused(errors::http(
-                        500,
-                        ROUTER_NOT_INITIALIZED_MESSAGE,
-                    )));
-                }
-                let credentials = authorized_credentials(
-                    flow.state.catalog.as_deref(),
-                    flow.state.grants.as_ref(),
-                    target,
-                    flow.principal,
-                    "file list",
-                )
-                .await
-                .map_err(|error| Failure::Refused(errors::routing(error)))?;
-                credential_read(flow, query, &credentials).await?
+        target_read(flow, provider_path, query).await?
+    };
+    Ok((routed_model, reply))
+}
+
+async fn target_read<Catalog, Grants>(
+    flow: &mut Flow<'_, Catalog, Grants>,
+    provider_path: Option<&str>,
+    query: &Query,
+) -> Result<Option<FileReply>, Failure>
+where
+    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+{
+    match select_target(query.target_model_names.as_deref()) {
+        TargetSelection::One(target) => {
+            if flow.state.catalog.is_none() {
+                return Err(Failure::Refused(errors::http(
+                    500,
+                    ROUTER_NOT_INITIALIZED_MESSAGE,
+                )));
             }
-            TargetSelection::Many => {
-                return Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE)));
-            }
-            TargetSelection::Missing => {
-                let selected = flow.provider(provider_path, query, None)?;
-                let provider = selected.unwrap_or_else(|| String::from("openai"));
-                let mut data = request::typed(&flow.data);
-                let team = TeamContext {
-                    credentials: CredentialSnapshot::new(Vec::new()),
-                };
-                apply_team_credentials(
-                    &mut data,
-                    flow.state.catalog.as_deref(),
-                    flow.principal,
-                    &provider,
-                    &team.get(),
-                )
-                .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
-                flow.data = request::untyped(&data);
-                flow::dispatch::read(
-                    flow,
-                    Operation::List,
-                    String::new(),
-                    query.purpose.clone(),
-                    &provider,
-                    None,
-                )
-                .await
-                .map_err(Failure::Refused)?
-            }
+            let credentials = authorized_credentials(
+                flow.state.catalog.as_deref(),
+                flow.state.grants.as_ref(),
+                target,
+                flow.principal,
+                "file list",
+            )
+            .await
+            .map_err(|error| Failure::Refused(errors::routing(error)))?;
+            credential_read(flow, query, &credentials).await
         }
-    };
-    if let Some(model) = routed_model {
-        flow::routed_debug(Operation::List, &model, None);
+        TargetSelection::Many => Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE))),
+        TargetSelection::Missing => provider_read(flow, provider_path, query).await,
     }
-    let Some(reply) = reply else {
-        return Err(Failure::Refused(errors::http(
-            500,
-            PROVIDER_OR_TARGET_MESSAGE,
-        )));
+}
+
+async fn provider_read<Catalog, Grants>(
+    flow: &mut Flow<'_, Catalog, Grants>,
+    provider_path: Option<&str>,
+    query: &Query,
+) -> Result<Option<FileReply>, Failure>
+where
+    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+{
+    let provider = flow
+        .provider(provider_path, query, None)?
+        .unwrap_or_else(|| String::from("openai"));
+    let mut data = request::typed(&flow.data);
+    let team = TeamContext {
+        credentials: CredentialSnapshot::new(Vec::new()),
     };
-    flow.hidden = reply.hidden;
-    let mut body = flow::dispatch::listed_response(&reply.answer);
+    apply_team_credentials(
+        &mut data,
+        flow.state.catalog.as_deref(),
+        flow.principal,
+        &provider,
+        &team.get(),
+    )
+    .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
+    flow.data = request::untyped(&data);
+    flow::dispatch::read(
+        flow.state,
+        &flow.data,
+        flow::dispatch::ReadRequest {
+            operation: Operation::List,
+            file_id: String::new(),
+            purpose: query.purpose.clone(),
+            provider: &provider,
+            trusted: None,
+        },
+    )
+    .await
+    .map_err(Failure::Refused)
+}
+
+async fn finish_list<Catalog, Grants>(
+    flow: &mut Flow<'_, Catalog, Grants>,
+    mut body: ListedResponse,
+) -> Result<Response, Failure>
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
     let replaced = flow
         .state
         .hooks
@@ -176,12 +218,15 @@ where
     let trusted = prepare_data_with_credentials(&mut data, credentials, None, true);
     flow.data = request::untyped(&data);
     flow::dispatch::read(
-        flow,
-        Operation::List,
-        String::new(),
-        query.purpose.clone(),
-        &provider,
-        trusted,
+        flow.state,
+        &flow.data,
+        flow::dispatch::ReadRequest {
+            operation: Operation::List,
+            file_id: String::new(),
+            purpose: query.purpose.clone(),
+            provider: &provider,
+            trusted,
+        },
     )
     .await
     .map_err(Failure::Refused)

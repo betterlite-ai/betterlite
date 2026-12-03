@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::response::Response;
 
 use super::Failure;
@@ -25,14 +27,17 @@ pub(in crate::api::file_read_route) fn refused_pre_call(
 }
 
 pub(in crate::api::file_read_route) async fn fail<Catalog, Grants>(
-    flow: &mut Flow<'_, Catalog, Grants>,
+    flow: &Flow<'_, Catalog, Grants>,
     error: FileReadFailure,
 ) -> Response
 where
     Catalog: Send + Sync,
     Grants: Send + Sync,
 {
-    flow.state.hooks.failure(&flow.data, &error).await;
+    let hooks = Arc::clone(&flow.state.hooks);
+    let data = flow.data.clone();
+    let operation = flow.operation;
+    hooks.failure(&data, &error).await;
     let message = match &error {
         FileReadFailure::Status(status) => status.message.clone(),
         FileReadFailure::Http { detail, .. } => detail.clone(),
@@ -41,12 +46,12 @@ where
     };
     tracing::error!(
         "litellm.proxy.proxy_server.{}(): Exception occ{}ured - {}",
-        flow.operation.function(),
+        operation.function(),
         "",
         message
     );
     tracing::debug!("{:?}", error);
-    fine_tuning_reply::exception_response(&errors::exception(&error, flow.operation))
+    fine_tuning_reply::exception_response(&errors::exception(&error, operation))
 }
 
 pub(in crate::api::file_read_route) async fn refuse<Catalog, Grants>(
