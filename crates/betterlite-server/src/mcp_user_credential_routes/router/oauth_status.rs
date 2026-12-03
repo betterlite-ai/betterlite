@@ -43,7 +43,13 @@ where
     ensure_database(state)?;
     let user_id = caller_user_id(auth).map_err(UserCredentialRouteError::Refusal)?;
     let Some(credential) = state.store.get_oauth(&user_id, server_id).await? else {
-        return Ok(MCPOAuthUserCredentialStatus::disconnected(server_id));
+        return Ok(MCPOAuthUserCredentialStatus {
+            server_id: server_id.to_owned(),
+            has_credential: false,
+            expires_at: None,
+            is_expired: false,
+            connected_at: None,
+        });
     };
     let now = state.clock.now().with_timezone(&Utc);
     // LiteLLM's inline fromisoformat check: a value Python cannot parse, or a naive one, reads as live

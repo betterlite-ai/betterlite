@@ -1,15 +1,20 @@
+use std::collections::BTreeMap;
+
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::{MethodFilter, get, on};
 use betterlite_auth::auth_key_lookup::key_identity;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
-use betterlite_mcp::registry::resolution::ServerAccessCheck;
+use betterlite_mcp::registry::lookup::ServerLookups as _;
+use betterlite_mcp::registry::resolution::{
+    AuthorizeDetails, AuthorizeError, AuthorizeOptions, NonAdminMissing, ResolutionSource,
+    ResolvedServer, ServerAccessCheck, authorize_server,
+};
+use betterlite_mcp::registry::table::ServerTables as _;
 
 use crate::mcp::management_access::get_prisma_client_or_throw;
-use crate::mcp::management_server_access::{
-    AccessibleServerSources, ManagementAccessError, authorize_and_fetch_mcp_server,
-};
+use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp::management_visibility::MISSING_USER_ID;
 
 use super::UserCredentialRoutesState;
@@ -82,7 +87,7 @@ where
     Ok(())
 }
 
-// B10135's _authorize_and_fetch_mcp_server: the database row, then the registry, then the access check
+// B10135's _authorize_and_fetch_mcp_server in lock-free phases: database row, registry snapshot, access check
 pub(super) async fn authorized_server<Access, Sources>(
     state: &UserCredentialRoutesState<Access, Sources>,
     auth: &UserAPIKeyAuth,
@@ -92,26 +97,65 @@ where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
 {
-    let registry = state.registry.read().await;
-    let resolved = authorize_and_fetch_mcp_server(
-        &registry,
-        state.db_lookup.as_ref(),
-        state.access.as_ref(),
+    let db_table = state
+        .db_lookup
+        .db_table(server_id)
+        .await
+        .map_err(UserCredentialRouteError::Lookup)?;
+    let resolved = match db_table {
+        Some(table) => Some(ResolvedServer {
+            table,
+            runtime: None,
+            source: ResolutionSource::Db,
+        }),
+        None => {
+            let registry = state.registry.read().await;
+            registry
+                .server_by_id(server_id, None)
+                .map(|runtime| ResolvedServer {
+                    table: registry.server_table(runtime),
+                    runtime: Some(runtime.clone()),
+                    source: ResolutionSource::Registry,
+                })
+        }
+    };
+    let authorized = authorize_server(
+        resolved,
         auth,
-        server_id,
+        state.access.as_ref(),
+        AuthorizeOptions {
+            is_admin_view: user_api_key_has_admin_view(auth),
+            allow_catalog_view: false,
+            non_admin_missing: NonAdminMissing::Forbidden,
+        },
+        authorize_details(server_id),
     )
     .await;
-    drop(registry);
-    match resolved {
-        Ok(server) => Ok(server),
-        Err(ManagementAccessError::NotFound(detail)) => Err(UserCredentialRouteError::Refusal(
+    match authorized {
+        Ok(server) => Ok(server.table),
+        Err(AuthorizeError::NotFound(detail)) => Err(UserCredentialRouteError::Refusal(
             HttpRefusal::from_detail(StatusCode::NOT_FOUND, detail),
         )),
-        Err(ManagementAccessError::Forbidden(detail)) => Err(UserCredentialRouteError::Refusal(
+        Err(AuthorizeError::Forbidden(detail)) => Err(UserCredentialRouteError::Refusal(
             HttpRefusal::from_detail(StatusCode::FORBIDDEN, detail),
         )),
-        Err(ManagementAccessError::Lookup(source)) => Err(UserCredentialRouteError::Lookup(source)),
-        Err(ManagementAccessError::Access(source)) => Err(UserCredentialRouteError::Access(source)),
+        Err(AuthorizeError::Access(source)) => Err(UserCredentialRouteError::Access(source)),
+    }
+}
+
+// the 404 and 403 bodies B10135's _authorize_and_fetch_mcp_server raises for this lookup
+fn authorize_details(server_id: &str) -> AuthorizeDetails {
+    AuthorizeDetails {
+        not_found: BTreeMap::from([(
+            "error".to_owned(),
+            format!("MCP Server {server_id} not found"),
+        )]),
+        forbidden: BTreeMap::from([(
+            "error".to_owned(),
+            format!(
+                "User does not have permission to access mcp server with id {server_id}. You can only manage mcp servers that you have access to."
+            ),
+        )]),
     }
 }
 

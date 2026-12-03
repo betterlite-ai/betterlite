@@ -1,15 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::ready;
 
 use axum::extract::State;
 use axum::{Extension, Json};
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp_user_credentials::types::CredentialType;
-use betterlite_mcp::registry::resolution::{
-    DbLookup, LookupFuture, ResolveError, ResolveTarget, ServerAccessCheck, resolve_server,
-};
-use betterlite_mcp::registry::servers::ServerRegistry;
+use betterlite_mcp::registry::lookup::ServerLookups as _;
+use betterlite_mcp::registry::resolution::ServerAccessCheck;
+use betterlite_mcp::registry::table::ServerTables as _;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_server_access::AccessibleServerSources;
@@ -58,16 +56,12 @@ where
     let rows = state.servers.get_mcp_servers(&server_ids).await?;
     let by_id = BTreeMap::from_iter(rows.into_iter().map(|row| (row.server_id.clone(), row)));
     let allowed = allowed_server_ids(state, auth).await?;
-    let lookup = BatchLookup { rows: &by_id };
-    let registry = state.registry.read().await;
     let mut items = Vec::with_capacity(credentials.len());
     for credential in &credentials {
         let Some(server_id) = credential.server_id.as_deref() else {
             continue;
         };
-        let names = resolved_names(&registry, &lookup, allowed.as_ref(), server_id)
-            .await
-            .map_err(UserCredentialRouteError::Lookup)?;
+        let names = visible_names(state, &by_id, allowed.as_ref(), server_id).await;
         let (server_name, alias) = names.unwrap_or_default();
         items.push(MCPUserCredentialListItem {
             server_id: server_id.to_owned(),
@@ -111,36 +105,25 @@ where
     Ok(Some(union))
 }
 
-// resolve_mcp_server with the batch rows as its db_lookup: the table's own id decides visibility
-async fn resolved_names(
-    registry: &ServerRegistry,
-    lookup: &dyn DbLookup,
+// resolve_mcp_server in lock-free phases: the batch row, else the registry record read only for the lookup
+async fn visible_names<Access, Sources>(
+    state: &UserCredentialRoutesState<Access, Sources>,
+    rows: &BTreeMap<String, McpServerTable>,
     allowed: Option<&BTreeSet<String>>,
     server_id: &str,
-) -> Result<Option<(Option<String>, Option<String>)>, ResolveError> {
-    let target = ResolveTarget {
-        server_id,
-        id_client_ip: None,
-        name_client_ip: None,
-        match_name: false,
+) -> Option<(Option<String>, Option<String>)>
+where
+    Access: ServerAccessCheck,
+    Sources: AccessibleServerSources,
+{
+    let table = match rows.get(server_id) {
+        Some(row) => row.clone(),
+        None => {
+            let registry = state.registry.read().await;
+            let server = registry.server_by_id(server_id, None)?;
+            registry.server_table(server)
+        }
     };
-    let Some(server) = resolve_server(registry, target, None, Some(lookup)).await? else {
-        return Ok(None);
-    };
-    let visible = allowed.is_none_or(|ids| ids.contains(&server.table.server_id));
-    Ok(visible.then(|| (server.table.server_name, server.table.alias)))
-}
-
-// LiteLLM passes its prefetched dict as db_lookup, so the batch read is the only server query
-struct BatchLookup<'rows> {
-    rows: &'rows BTreeMap<String, McpServerTable>,
-}
-
-impl DbLookup for BatchLookup<'_> {
-    fn db_table<'lookup>(
-        &'lookup self,
-        server_id: &'lookup str,
-    ) -> LookupFuture<'lookup, Option<McpServerTable>> {
-        Box::pin(ready(Ok(self.rows.get(server_id).cloned())))
-    }
+    let visible = allowed.is_none_or(|ids| ids.contains(&table.server_id));
+    visible.then(|| (table.server_name, table.alias))
 }
