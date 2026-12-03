@@ -9,8 +9,10 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
 use betterlite_http::user_url::error::SsrfError;
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -20,6 +22,7 @@ use self::support::{
     question_input, raise_class, regular_tool, response, settings, text_block, tool_loop_answers,
     tool_use,
 };
+use super::credentials::AdvisorUrlValidation as _;
 use super::settings::AdvisorSettings;
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
@@ -298,6 +301,18 @@ fn blocked_address() -> SsrfError {
         api_base: None,
     },
 })]
+#[case::key_without_base_router_serves(CredentialCase {
+    tool_api_key: Some("deploy-key"),
+    tool_api_base: None,
+    user_url_validation: true,
+    tls_verification_disabled: false,
+    serves: true,
+    validation_error: None,
+    expected: CredentialExpected::Direct {
+        api_key: Some("deploy-key"),
+        api_base: None,
+    },
+})]
 #[case::router_serves_but_credentials_win(CredentialCase {
     tool_api_key: Some("deploy-key"),
     tool_api_base: Some("https://advisor.example"),
@@ -410,6 +425,13 @@ async fn advisor_deployment_credentials(#[case] case: CredentialCase) {
             assert!(harness.calls().is_empty());
         }
     }
+}
+
+#[tokio::test]
+async fn real_url_validator_refuses_a_blocked_address() {
+    let validator = UrlValidator::new(SystemResolver, &[], &Verification::Enabled);
+    let error = validator.check("https://127.0.0.1").await.unwrap_err();
+    assert!(error.to_string().contains("blocked address"), "{error}");
 }
 
 #[rstest]
