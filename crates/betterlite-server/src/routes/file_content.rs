@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use axum::Router;
 use betterlite_core::api::api_boundaries::ApiLimits;
 
 use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
@@ -11,9 +10,10 @@ use crate::api::file_content_route::state::FileContentState;
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::ServerState;
 
-// the three content aliases, mounted ahead of the generic file-id routes
 #[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+pub(crate) fn state(
+    state: &Arc<ServerState>,
+) -> Arc<FileContentState<ConfigCatalog, ContentGrants<'static, ConfigCatalog>>> {
     let content = FileContentState {
         catalog: Some(Arc::new(ConfigCatalog::from_config(&state.config))),
         grants: Arc::new(ContentGrants::Configured {
@@ -35,5 +35,5 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         detailed_timing: state.config.sections.detailed_timing,
         version: String::from(env!("CARGO_PKG_VERSION")),
     };
-    Arc::new(content).router()
+    Arc::new(content)
 }
