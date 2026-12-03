@@ -63,7 +63,6 @@ description: >-
   Reading the polling settings. betterlite has to boot a config that carries litellm_settings.responses.background_mode, and no config section consumes those keys yet, so the loader refuses them as unsupported and the proxy exits. B935 already parses all three keys in loads_polling_settings in crates/betterlite-config/src/api/responses_poll_state.rs. Turn that module into a config section: make its Raw public, add `pub type Settings = PollingSettings`, implement Section for Raw with the existing selector, native_background_mode and ttl functions, and register responses_poll_state in the sections! list of crates/betterlite-config/src/sections.rs with `use crate::api::responses_poll_state;` the way the other api sections are. loads_polling_settings then calls the same convert, so the parsing is never copied. The route reads config.sections.responses_poll_state. Since this changes the config crate, rule mutants-on-core-crates applies: the mutants check runs on the whole Rust diff, and a test has to catch every mutant it lists.
 scope:
   paths:
-  - "tools/oracle/src/http_scenarios/compare.rs"
   - crates/betterlite-config/src/sections.rs
   - crates/betterlite-config/src/api/responses_poll_state.rs
   - crates/betterlite-config/src/api/responses_poll_state/**
@@ -84,7 +83,6 @@ scope:
   - crates/betterlite-core/src/dispatch/responses.rs
   - crates/betterlite-core/src/dispatch/responses/**
   - tools/oracle/cases/api/responses-routes/**
-  - tools/oracle/fixtures/responses-routes/**
   - tools/oracle/src/sdk_http/responses_public_dispatch.rs
   - tools/oracle/src/sdk_http/responses_public_dispatch/**
   - tools/oracle/sdk_http/responses_public_dispatch.py
