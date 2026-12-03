@@ -89,7 +89,7 @@ async fn websocket_header_precedence_and_case() {
         denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
     match denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(status, 403);
+            assert_eq!(*status, 403);
             assert_eq!(detail, "No connected db.");
         }
         SocketException::WebSocket { code } => {
@@ -122,7 +122,7 @@ async fn websocket_first_protocol_empty_stops() {
     assert_eq!(denial.close_code, Some(1008));
     match &denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(status, 403);
+            assert_eq!(*status, 403);
             assert_eq!(detail, "No API key provided");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
@@ -138,7 +138,7 @@ async fn websocket_empty_bearer_reaches_auth() {
     assert_eq!(denial.close_code, Some(1008));
     match &denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(status, 403);
+            assert_eq!(*status, 403);
             assert!(detail.contains("Malformed API Key passed in."), "{detail}");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
@@ -154,7 +154,7 @@ async fn websocket_missing_and_malformed_close1008_http403() {
     assert_eq!(denial.close_code, Some(1008));
     match &denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(status, 403);
+            assert_eq!(*status, 403);
             assert_eq!(detail, "No API key provided");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
@@ -167,7 +167,7 @@ async fn websocket_missing_and_malformed_close1008_http403() {
     assert_eq!(denial.close_code, Some(1008));
     match &denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(status, 403);
+            assert_eq!(*status, 403);
             assert_eq!(detail, "Invalid Authorization header format");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),

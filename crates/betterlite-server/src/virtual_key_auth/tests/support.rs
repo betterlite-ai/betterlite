@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, Uri};
 use betterlite_auth::agent_policy::caller::AgentCaller;
 use betterlite_auth::auth_admission::input::{CentralChecksGate, CommonChecksRun};

@@ -851,3 +851,10 @@ async fn revoked_key_no_dispatch() {
     assert!(!called.load(Ordering::Acquire));
     assert_eq!(resolver.calls.load(Ordering::Acquire), 1_usize);
 }
+
+#[test]
+fn stage_failure_debug_identifies_variant() {
+    let text = format!("{:?}", StageFailure::Unhandled);
+    assert!(text.contains("StageFailure"));
+    assert!(text.contains("kind"));
+}

@@ -1,10 +1,11 @@
+mod failure;
+
 use super::intake::{Headers, Received};
 use super::ports::CustomRequest;
-use crate::auth::auth_backend_dispatch;
-use crate::auth::auth_cached_sessions;
 use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::master_database_auth;
+use crate::auth::{auth_backend_dispatch, auth_cached_sessions};
 use crate::state::ServerState;
 use axum::http::request::Parts;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -27,7 +28,6 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::fmt::Display;
 use std::sync::Arc;
 #[derive(Debug)]
 pub(super) struct Resolved {
@@ -282,21 +282,5 @@ impl Builder<'_> {
             body: &*self.body,
             api_key: key,
         }
-    }
-    fn failure<M>(&self, message: M) -> StageFailure
-    where
-        M: Display,
-    {
-        self.failed(AuthFailure::Other {
-            message: message.to_string(),
-            param: None,
-        })
-    }
-    fn failed(&self, source: AuthFailure) -> StageFailure {
-        StageFailure::ResolvedKey(Box::new(ValidationFailure {
-            source: Box::new(source),
-            identity: None,
-            request_data: self.body.clone(),
-        }))
     }
 }

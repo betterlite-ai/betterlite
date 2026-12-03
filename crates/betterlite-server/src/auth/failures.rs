@@ -8,12 +8,13 @@ use betterlite_auth::auth_request_models::catalog::CatalogError;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::ProxyException;
+use std::fmt::{self, Debug, Formatter};
+use std::mem::discriminant;
 
 use crate::auth::auth_model_patterns::{ModelAccessRejection, rejection_response};
 use crate::auth::auth_resource_grants::denial_response;
 use crate::error_body::{AuthenticationFailure, authentication_error};
 
-#[derive(Debug)]
 pub(crate) enum StageFailure {
     ResolvedKey(Box<ValidationFailure>),
     JwtKeys(Box<ProxyException>),
@@ -54,6 +55,14 @@ pub(crate) enum StageFailure {
     BudgetAdmissionHandoff(Box<ProxyException>),
     // the failure was already handled, or it was never one the client may see
     Unhandled,
+}
+
+impl Debug for StageFailure {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StageFailure")
+            .field("kind", &discriminant(self))
+            .finish()
+    }
 }
 
 impl From<AuthenticationFailure> for StageFailure {
