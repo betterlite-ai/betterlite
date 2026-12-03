@@ -1,6 +1,6 @@
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
@@ -23,12 +23,23 @@ pub(crate) fn project<T: DeserializeOwned>(value: &Json) -> Result<T, MessagesEx
         .map_err(MessagesExecuteError::from)
 }
 
-// A tool can carry a caller's api_key, so its projection buffer is a secret too.
-pub(crate) fn project_tool<T: DeserializeOwned>(value: &Json) -> Result<T, MessagesExecuteError> {
-    let encoded = SecretString::from(serde_json::to_string(value).map_err(TransformError::from)?);
-    serde_json::from_str(encoded.expose_secret())
-        .map_err(TransformError::from)
-        .map_err(MessagesExecuteError::from)
+// A tool field read through its serde record: its typed value, or the value that failed the type.
+pub(crate) fn tool_field<T: DeserializeOwned>(value: Option<&Json>) -> Option<Wire<T>> {
+    match value {
+        None | Some(Json::Null) => None,
+        Some(given) => project::<Wire<T>>(given).ok(),
+    }
+}
+
+// The api_key is copied straight into its protected type, never into a plain serialization buffer.
+pub(crate) fn secret_field(value: Option<&Json>) -> Option<Wire<SecretString>> {
+    match value {
+        None | Some(Json::Null) => None,
+        Some(Json::Text(text)) => Some(Wire::Value(SecretString::from(text.clone()))),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            Some(Wire::Other(IgnoredAny))
+        }
+    }
 }
 
 // Write a typed record back as the contract JSON the messages handler carries.

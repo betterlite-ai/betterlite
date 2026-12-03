@@ -50,7 +50,7 @@ impl AdvisorOrchestrationHandler {
         &self,
         input: &InterceptorRequest<'_>,
     ) -> Result<MessagesAdvisorInput, MessagesExecuteError> {
-        let config = advisor_config(input.tools)?.ok_or_else(no_advisor_tool)?;
+        let config = advisor_config(input.tools).ok_or_else(no_advisor_tool)?;
         let model = advisor_model(&config)?;
         let max_uses =
             owned(config.max_uses.as_ref(), "max_uses", "an integer")?.unwrap_or(ADVISOR_MAX_USES);

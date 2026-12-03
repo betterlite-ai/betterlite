@@ -1,12 +1,11 @@
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::Deserialize;
 
 use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::super::messages_native_execute::seams::ADVISOR_TOOL_TYPE;
 use super::error::raised;
-use super::wire::{Wire, owned, project_tool};
+use super::wire::{Wire, owned, secret_field, tool_field};
 
 pub const ADVISOR_MAX_USES: i64 = 5;
 pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
@@ -17,31 +16,37 @@ pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
 const MODEL_MISSING: &str =
     "advisor tool definition must include a 'model' field specifying the advisor model";
 
-// One advisor_20260301 tool, projected from the tool list the interceptor receives.
-#[derive(Default, Deserialize)]
-#[serde(default)]
+// One advisor_20260301 tool, read field by field from the tool it arrives in.
 pub struct AdvisorConfig {
-    #[serde(rename = "type")]
-    pub(crate) kind: Option<Wire<String>>,
     pub(crate) model: Option<Wire<String>>,
     pub(crate) max_uses: Option<Wire<i64>>,
     pub(crate) api_key: Option<Wire<SecretString>>,
     pub(crate) api_base: Option<Wire<String>>,
 }
 
-// t.get("type") == ANTHROPIC_ADVISOR_TOOL_TYPE, read through the config record.
-pub fn advisor_config(
-    tools: Option<&[Json]>,
-) -> Result<Option<AdvisorConfig>, MessagesExecuteError> {
-    for tool in tools.unwrap_or(&[]) {
-        let Wire::Value(config) = project_tool::<Wire<AdvisorConfig>>(tool)? else {
-            continue;
-        };
-        if matches!(&config.kind, Some(Wire::Value(kind)) if kind.as_str() == ADVISOR_TOOL_TYPE) {
-            return Ok(Some(config));
-        }
+// Every advisor tool in the list, read from the tool object itself.
+pub fn advisor_config(tools: Option<&[Json]>) -> Option<AdvisorConfig> {
+    match tools {
+        None => None,
+        Some(list) => list.iter().find_map(tool_config),
     }
-    Ok(None)
+}
+
+// t.get("type") == ANTHROPIC_ADVISOR_TOOL_TYPE, with each field read from the tool object.
+fn tool_config(tool: &Json) -> Option<AdvisorConfig> {
+    let Json::Object(fields) = tool else {
+        return None;
+    };
+    let kind = tool_field::<String>(fields.get("type"));
+    if !matches!(&kind, Some(Wire::Value(value)) if value.as_str() == ADVISOR_TOOL_TYPE) {
+        return None;
+    }
+    Some(AdvisorConfig {
+        model: tool_field(fields.get("model")),
+        max_uses: tool_field(fields.get("max_uses")),
+        api_key: secret_field(fields.get("api_key")),
+        api_base: tool_field(fields.get("api_base")),
+    })
 }
 
 // advisor_tool.get("model") or "", refused when the tool names no model.
@@ -52,21 +57,12 @@ pub fn advisor_model(config: &AdvisorConfig) -> Result<String, MessagesExecuteEr
     }
 }
 
-fn is_advisor_tool(tool: &Json) -> bool {
-    match project_tool::<Wire<AdvisorConfig>>(tool) {
-        Ok(Wire::Value(config)) => {
-            matches!(&config.kind, Some(Wire::Value(kind)) if kind.as_str() == ADVISOR_TOOL_TYPE)
-        }
-        Ok(Wire::Other(_)) | Err(_) => false,
-    }
-}
-
 // Every advisor tool becomes the synthetic function tool the provider understands.
 pub fn executor_tools(tools: &[Json]) -> Vec<Json> {
     tools
         .iter()
         .map(|tool| {
-            if is_advisor_tool(tool) {
+            if tool_config(tool).is_some() {
                 synthetic_advisor_tool()
             } else {
                 tool.clone()
