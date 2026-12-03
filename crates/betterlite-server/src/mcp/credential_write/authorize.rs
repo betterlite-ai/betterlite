@@ -47,11 +47,9 @@ where
         };
         let user =
             active_key_user_id(&key, self.subjects.store.now()).filter(|id| !id.is_empty())?;
-        if self.can_store_oauth_credential(&key, server_id).await {
-            Some(user.to_owned())
-        } else {
-            None
-        }
+        self.can_store_oauth_credential(&key, server_id)
+            .await
+            .then(|| user.to_owned())
     }
     pub async fn can_store_oauth_credential(&self, auth: &UserAPIKeyAuth, server_id: &str) -> bool {
         let route = format!("/v1/mcp/server/{server_id}/oauth-user-credential");

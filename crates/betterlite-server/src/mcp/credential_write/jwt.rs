@@ -23,12 +23,9 @@ where
             match jwt.map_to_key(token).await? {
                 JwtKeyMapping::Rejected => return Ok(None),
                 JwtKeyMapping::Mapped(key) => {
-                    if subjects.key_owner_deactivated(&key).await
-                        || !key_is_active(&key, subjects.store.now())
-                    {
-                        return Ok(None);
-                    }
-                    return Ok(Some(ResolvedRequestAuth::Key(key)));
+                    let active = !subjects.key_owner_deactivated(&key).await
+                        && key_is_active(&key, subjects.store.now());
+                    return Ok(active.then_some(ResolvedRequestAuth::Key(key)));
                 }
                 JwtKeyMapping::NotMapped => {}
             }

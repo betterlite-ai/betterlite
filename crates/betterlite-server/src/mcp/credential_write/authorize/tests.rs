@@ -6,6 +6,7 @@ use crate::mcp::credential_write::tests::{Checks, METHOD, headers, jwt, subjects
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::ui_session::{SessionReadError, UiSessionError};
 use rstest::rstest;
+use std::future::{Future, ready};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Denial {
     None,
@@ -60,14 +61,14 @@ async fn extracts_without_write_permission() {
 }
 struct FailedServers;
 impl ServerAccess for FailedServers {
-    async fn can_access(
+    fn can_access(
         &self,
         _auth: &UserAPIKeyAuth,
         _server: &str,
-    ) -> Result<bool, UiSessionError> {
-        Err(UiSessionError::Read(SessionReadError::Failed(
+    ) -> impl Future<Output = Result<bool, UiSessionError>> {
+        ready(Err(UiSessionError::Read(SessionReadError::Failed(
             "read failure".to_owned(),
-        )))
+        ))))
     }
 }
 struct UncalledServers;

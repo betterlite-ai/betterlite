@@ -24,6 +24,7 @@ use betterlite_mcp::ui_session::{
 };
 use rstest::rstest;
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::io::Error as IoError;
 
 struct Unused;
@@ -67,7 +68,9 @@ impl AccessReads for Unused {
 }
 impl RegistryReads for Unused {
     fn expand_permission_list(&self, _names: &[String]) -> Result<Vec<String>, AccessReadError> {
-        panic!("unused collaborator called");
+        Err(AccessReadError::Failed(
+            "unused collaborator called".to_owned(),
+        ))
     }
     async fn resolve_toolset_scope(
         &self,
@@ -77,12 +80,14 @@ impl RegistryReads for Unused {
         panic!("unused collaborator called");
     }
     fn server_id_for_tool(&self, _name: &str) -> Result<Option<String>, AccessReadError> {
-        panic!("unused collaborator called");
+        Err(AccessReadError::Failed(
+            "unused collaborator called".to_owned(),
+        ))
     }
 }
 impl GrantReads for Unused {
-    type Permissions = Unused;
-    type Registry = Unused;
+    type Permissions = Self;
+    type Registry = Self;
     fn permissions(&self) -> &Self::Permissions {
         panic!("unused collaborator called");
     }
@@ -320,14 +325,17 @@ impl DelegatedHuman for Unused {
 }
 struct Lister(bool);
 impl ContextServers for Lister {
-    async fn allowed_servers(&self, _auth: &UserAPIKeyAuth) -> Result<Vec<String>, UiSessionError> {
-        if self.0 {
+    fn allowed_servers(
+        &self,
+        _auth: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<Vec<String>, UiSessionError>> {
+        ready(if self.0 {
             Ok(vec!["server".to_owned()])
         } else {
             Err(UiSessionError::Read(SessionReadError::Failed(
                 "read".to_owned(),
             )))
-        }
+        })
     }
 }
 #[rstest]

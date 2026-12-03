@@ -18,6 +18,7 @@ use chrono::{DateTime, Utc};
 use http::{HeaderMap, Method};
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
 
 pub(crate) fn key(fields: &str) -> UserAPIKeyAuth {
@@ -40,21 +41,27 @@ impl SubjectStore for Store {
     fn has_database(&self) -> bool {
         true
     }
-    async fn key_by_hash(&self, _hash: &str) -> Result<UserAPIKeyAuth, SubjectReadError> {
-        self.key.clone()
+    fn key_by_hash(
+        &self,
+        _hash: &str,
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, SubjectReadError>> {
+        ready(self.key.clone())
     }
-    async fn user_by_id(
+    fn user_by_id(
         &self,
         _id: &str,
         _source: UserRowSource,
-    ) -> Result<Option<LiteLLMUserTable>, SubjectReadError> {
-        Ok(self.owner.clone())
+    ) -> impl Future<Output = Result<Option<LiteLLMUserTable>, SubjectReadError>> {
+        ready(Ok(self.owner.clone()))
     }
-    async fn identity_by_hash(&self, _hash: &str) -> IdentityLookup {
-        IdentityLookup::NotFound
+    fn identity_by_hash(&self, _hash: &str) -> impl Future<Output = IdentityLookup> {
+        ready(IdentityLookup::NotFound)
     }
-    async fn team_details(&self, _teams: &[String]) -> Option<Vec<CliSsoTeamDetail>> {
-        None
+    fn team_details(
+        &self,
+        _teams: &[String],
+    ) -> impl Future<Output = Option<Vec<CliSsoTeamDetail>>> {
+        ready(None)
     }
 }
 pub(crate) fn subjects(fields: &str) -> ActiveSubjects<Store> {
@@ -87,25 +94,31 @@ impl JwtAdmission for Jwt {
     fn mapping_configured(&self) -> bool {
         self.mapping
     }
-    async fn map_to_key(&self, _token: &SecretString) -> Result<JwtKeyMapping, JwtFault> {
+    fn map_to_key(
+        &self,
+        _token: &SecretString,
+    ) -> impl Future<Output = Result<JwtKeyMapping, JwtFault>> {
         self.calls.lock().unwrap().push("map".to_owned());
-        self.mapped.clone()
+        ready(self.mapped.clone())
     }
-    async fn resolve_identity(&self, _token: &SecretString) -> Result<JwtIdentity, JwtFault> {
+    fn resolve_identity(
+        &self,
+        _token: &SecretString,
+    ) -> impl Future<Output = Result<JwtIdentity, JwtFault>> {
         self.calls.lock().unwrap().push("identity".to_owned());
         if let Some(error) = &self.fault {
-            return Err(error.clone());
+            return ready(Err(error.clone()));
         }
-        Ok(JwtIdentity {
+        ready(Ok(JwtIdentity {
             user_id: Some("user".to_owned()),
             user_object: self.user.clone(),
-        })
+        }))
     }
-    async fn authorize(
+    fn authorize(
         &self,
         _token: &SecretString,
         request: super::AuthRequest<'_>,
-    ) -> Result<AuthorizedJwt, JwtFault> {
+    ) -> impl Future<Output = Result<AuthorizedJwt, JwtFault>> {
         assert_eq!(request.method, &METHOD);
         assert_eq!(request.headers, &headers("a.b.c"));
         self.calls
@@ -113,12 +126,12 @@ impl JwtAdmission for Jwt {
             .unwrap()
             .push(request.write_route.unwrap().to_owned());
         if let Some(error) = &self.fault {
-            return Err(error.clone());
+            return ready(Err(error.clone()));
         }
-        Ok(AuthorizedJwt {
+        ready(Ok(AuthorizedJwt {
             user_object: self.user.clone(),
             key: key(r#"{"user_id":"user"}"#),
-        })
+        }))
     }
 }
 pub(crate) fn jwt() -> Jwt {
@@ -133,23 +146,27 @@ pub(crate) fn jwt() -> Jwt {
 }
 pub(crate) struct Checks(pub(crate) bool);
 impl WriteChecks for Checks {
-    async fn admit_write(&self, _auth: &UserAPIKeyAuth, route: &str) -> Result<(), WriteDenied> {
+    fn admit_write(
+        &self,
+        _auth: &UserAPIKeyAuth,
+        route: &str,
+    ) -> impl Future<Output = Result<(), WriteDenied>> {
         assert_eq!(route, "/v1/mcp/server/server/oauth-user-credential");
-        if self.0 {
+        ready(if self.0 {
             Ok(())
         } else {
             Err(WriteDenied::Rejected)
-        }
+        })
     }
 }
 impl ServerAccess for Checks {
-    async fn can_access(
+    fn can_access(
         &self,
         _auth: &UserAPIKeyAuth,
-        server: &str,
-    ) -> Result<bool, UiSessionError> {
-        assert_eq!(server, "server");
-        Ok(self.0)
+        server_id: &str,
+    ) -> impl Future<Output = Result<bool, UiSessionError>> {
+        assert_eq!(server_id, "server");
+        ready(Ok(self.0))
     }
 }
 pub(crate) fn headers(token: &str) -> HeaderMap {
