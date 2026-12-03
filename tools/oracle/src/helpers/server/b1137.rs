@@ -11,7 +11,7 @@ use betterlite_core::api::request_intake::input::{
 };
 use betterlite_core::api::request_intake::pipeline::RequestIntake;
 use betterlite_core::api::request_intake::settings::{
-    IntakeClock, IntakeFlag, IntakeSettings, IntakeSetup, NoopObserver, PlaintextDecryption,
+    IntakeClock, IntakeFlag, IntakeSettings, NoopObserver, PlaintextDecryption,
 };
 use betterlite_core::api::request_model_overrides::RequestModelOverridesService;
 use betterlite_core::api::request_setup_options::{
@@ -95,24 +95,30 @@ impl Helper for Op {
 
 fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
     let settings = intake_settings(call);
-    let setup = intake_setup();
-    let headers = HeadersSettings::default();
-    let overrides = RequestModelOverridesService::default();
-    let policies = PolicyRegistry::default();
-    let attachments = AttachmentRegistry::default();
-    let clock = FixedClock(call.request.received_at);
-    let observer = NoopObserver;
-    let mut principal = call.principal.clone();
-    principal.via_virtual_key = call.via_virtual_key;
+    let principal = IntakePrincipal {
+        via_virtual_key: call.via_virtual_key,
+        ..call.principal.clone()
+    };
     let intake = RequestIntake {
         settings: &settings,
-        request_headers: &headers,
-        setup: &setup,
-        overrides: &overrides,
-        policies: &policies,
-        attachments: &attachments,
-        clock: &clock,
-        observer: &observer,
+        request_headers: &HeadersSettings::default(),
+        setup: &RequestSetupOptions {
+            settings: RequestSetupSettings {
+                callback_disabling: true,
+                missing_session_id: None,
+                otel_v2_enabled: false,
+                default_team_settings: Vec::new(),
+                allowed_hosts: Vec::new(),
+            },
+            session_ids: RandomSessionIds,
+            decryption: PlaintextDecryption,
+            environment: BTreeMap::new(),
+        },
+        overrides: &RequestModelOverridesService::default(),
+        policies: &PolicyRegistry::default(),
+        attachments: &AttachmentRegistry::default(),
+        clock: &FixedClock(call.request.received_at),
+        observer: &NoopObserver,
     };
     let result = intake
         .run(RequestIntakeInput {
@@ -123,31 +129,7 @@ fn run_call(call: &Call) -> Result<Value, Box<HelperError>> {
             carried_budget: call.carried_budget.clone(),
         })
         .map_err(|error| intake_error(&error))?;
-    serde_json::to_value(result.data).map_err(|error| {
-        Box::new(HelperError {
-            class: "SerializationError".to_owned(),
-            status: None,
-            error_type: None,
-            param: None,
-            code: None,
-            message: error.to_string(),
-        })
-    })
-}
-
-fn intake_setup() -> IntakeSetup {
-    RequestSetupOptions {
-        settings: RequestSetupSettings {
-            callback_disabling: true,
-            missing_session_id: None,
-            otel_v2_enabled: false,
-            default_team_settings: Vec::new(),
-            allowed_hosts: Vec::new(),
-        },
-        session_ids: RandomSessionIds,
-        decryption: PlaintextDecryption,
-        environment: BTreeMap::new(),
-    }
+    Ok(serde_json::to_value(result.data)?)
 }
 
 fn facts(spec: &RequestSpec) -> RequestFacts {
