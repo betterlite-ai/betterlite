@@ -1,5 +1,4 @@
-use betterlite_config::tls::VerifySetting;
-use betterlite_config::types::Config;
+use betterlite_config::{tls::VerifySetting, types::Config};
 
 // A bool in the advisor settings; the newtype keeps struct_excessive_bools off the three switches
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

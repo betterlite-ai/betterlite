@@ -50,9 +50,8 @@ impl AdvisorOrchestrationHandler {
         &self,
         input: &InterceptorRequest<'_>,
     ) -> Result<MessagesAdvisorInput, MessagesExecuteError> {
-        let config = input
-            .tools
-            .unwrap_or(&[])
+        let tools = input.tools.unwrap_or(&[]);
+        let config = tools
             .iter()
             .find_map(tool_config)
             .ok_or_else(no_advisor_tool)?;
@@ -62,7 +61,7 @@ impl AdvisorOrchestrationHandler {
         let resolved =
             credentials::resolve(&config, &self.settings, self.url_validation.as_ref()).await?;
         let routed = !resolved.supplied() && self.transports.serves(&model);
-        let executor_tool_list = executor_tools(input.tools.unwrap_or(&[]));
+        let executor_tool_list = executor_tools(tools);
         let stripped_messages = strip_prior_advisor_blocks(input.messages)?;
         let base_metadata = metadata_base(input.metadata)?;
         let caller_extras = forwarded(input.kwargs);

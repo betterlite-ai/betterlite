@@ -5,8 +5,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use super::super::messages_native_execute::error::MessagesExecuteError;
-use super::super::messages_native_transform::error::TransformError;
-use super::super::messages_native_transform::json::from_contract;
+use super::super::messages_native_transform::{error::TransformError, json::from_contract};
 use super::wire::{Wire, project, to_contract};
 
 const DEFAULT_QUESTION: &str = "Please provide guidance on the current task.";

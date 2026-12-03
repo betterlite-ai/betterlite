@@ -336,12 +336,16 @@ async fn caller_credentials_disabled(#[case] serves: bool, #[case] role: &'stati
     assert_eq!(calls[2].api_base, None);
 }
 
+// A bool in the credential case table; the newtype keeps struct_excessive_bools off it.
+#[derive(Clone, Copy)]
+struct Flag(bool);
+
 struct CredentialCase {
     tool_api_key: Option<&'static str>,
     tool_api_base: Option<&'static str>,
     user_url_validation: bool,
     tls_verification_disabled: bool,
-    serves: bool,
+    serves: Flag,
     validation_error: Option<SsrfError>,
     expected: CredentialExpected,
 }
@@ -379,7 +383,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: Some("https://advisor.example"),
     user_url_validation: true,
     tls_verification_disabled: false,
-    serves: false,
+    serves: Flag(false),
     validation_error: None,
     expected: CredentialExpected::Direct {
         api_key: Some("deploy-key"),
@@ -391,7 +395,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: None,
     user_url_validation: true,
     tls_verification_disabled: false,
-    serves: false,
+    serves: Flag(false),
     validation_error: None,
     expected: CredentialExpected::Direct {
         api_key: Some("deploy-key"),
@@ -403,7 +407,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: None,
     user_url_validation: true,
     tls_verification_disabled: false,
-    serves: true,
+    serves: Flag(true),
     validation_error: None,
     expected: CredentialExpected::Direct {
         api_key: Some("deploy-key"),
@@ -415,7 +419,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: Some("https://advisor.example"),
     user_url_validation: false,
     tls_verification_disabled: false,
-    serves: true,
+    serves: Flag(true),
     validation_error: None,
     expected: CredentialExpected::Direct {
         api_key: Some("deploy-key"),
@@ -427,7 +431,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: Some("https://advisor.example"),
     user_url_validation: true,
     tls_verification_disabled: false,
-    serves: false,
+    serves: Flag(false),
     validation_error: None,
     expected: CredentialExpected::Rejected {
         class: "ValueError",
@@ -439,7 +443,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: Some("https://advisor.example"),
     user_url_validation: true,
     tls_verification_disabled: false,
-    serves: false,
+    serves: Flag(false),
     validation_error: None,
     expected: CredentialExpected::Rejected {
         class: "ValueError",
@@ -451,7 +455,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: Some("http://advisor.example"),
     user_url_validation: true,
     tls_verification_disabled: false,
-    serves: false,
+    serves: Flag(false),
     validation_error: None,
     expected: CredentialExpected::Rejected {
         class: "ValueError",
@@ -463,7 +467,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: Some("https://advisor.example"),
     user_url_validation: true,
     tls_verification_disabled: true,
-    serves: false,
+    serves: Flag(false),
     validation_error: None,
     expected: CredentialExpected::Rejected {
         class: "ValueError",
@@ -475,7 +479,7 @@ fn blocked_address() -> SsrfError {
     tool_api_base: Some("https://127.0.0.1"),
     user_url_validation: true,
     tls_verification_disabled: false,
-    serves: false,
+    serves: Flag(false),
     validation_error: Some(blocked_address()),
     expected: CredentialExpected::Rejected {
         class: "SSRFError",
@@ -495,7 +499,7 @@ async fn advisor_deployment_credentials(#[case] case: CredentialCase) {
     let tool = advisor_tool_with("advisor-1", None, extra);
     let fixture = Fixture::new(Some(vec![tool]));
     let (executor, advisor, _last) = tool_loop_answers();
-    let mut harness = Harness::with_answers(executor, advisor).with_serves(case.serves);
+    let mut harness = Harness::with_answers(executor, advisor).with_serves(case.serves.0);
     if let Some(error) = case.validation_error {
         harness = harness.with_validation_error(error);
     }

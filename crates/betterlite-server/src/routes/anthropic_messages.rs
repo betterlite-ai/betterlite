@@ -176,7 +176,10 @@ impl AdvisorGateway {
     }
 }
 
-fn wired<T: ?Sized>(slot: &Mutex<Option<Weak<T>>>) -> Result<Arc<T>, MessagesExecuteError> {
+fn wired<T>(slot: &Mutex<Option<Weak<T>>>) -> Result<Arc<T>, MessagesExecuteError>
+where
+    T: ?Sized,
+{
     wired_port(slot).ok_or_else(|| {
         raised(
             "InternalServerError",
