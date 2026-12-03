@@ -23,14 +23,32 @@ use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
 
+pub(super) trait FileListCatalog: CredentialCatalog + Send + Sync + 'static {}
+
+impl<Catalog> FileListCatalog for Catalog where Catalog: CredentialCatalog + Send + Sync + 'static {}
+
+pub(super) trait FileListGrants<Catalog>:
+    ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static
+where
+    Catalog: FileListCatalog,
+{
+}
+
+impl<Catalog, Grants> FileListGrants<Catalog> for Grants
+where
+    Catalog: FileListCatalog,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+{
+}
+
 pub(super) async fn run<Catalog, Grants>(
     start: Start<'_, Catalog, Grants>,
     provider_path: Option<&str>,
     query: Query,
 ) -> Response
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+    Catalog: FileListCatalog,
+    Grants: FileListGrants<Catalog>,
 {
     let mut flow = Flow {
         state: start.state,
@@ -56,8 +74,8 @@ async fn list<Catalog, Grants>(
     query: &Query,
 ) -> Result<Response, Failure>
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+    Catalog: FileListCatalog,
+    Grants: FileListGrants<Catalog>,
 {
     validate_file_list_limit(query.limit)
         .map_err(|error| Failure::Refused(errors::invalid_limit(error)))?;
@@ -85,16 +103,15 @@ async fn route_read<Catalog, Grants>(
     query: &Query,
 ) -> Result<(Option<String>, Option<FileReply>), Failure>
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+    Catalog: FileListCatalog,
+    Grants: FileListGrants<Catalog>,
 {
-    let (model, credentials) = model_route(flow, query).await?;
-    let reply = match credentials {
-        Some(credentials) => {
-            credential_read(flow, query, CredentialInput::Model(credentials)).await?
-        }
-        None => target_read(flow, provider_path, query).await?,
+    let (model, routed_credentials) = model_route(flow, query).await?;
+    let credentials = match routed_credentials {
+        Some(credentials) => CredentialInput::Model(credentials),
+        None => target_credentials(flow, provider_path, query).await?,
     };
+    let reply = credential_read(flow, query, credentials).await?;
     Ok((model, reply))
 }
 
@@ -103,8 +120,8 @@ async fn model_route<Catalog, Grants>(
     query: &Query,
 ) -> Result<(Option<String>, Option<JsonObject>), Failure>
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+    Catalog: FileListCatalog,
+    Grants: FileListGrants<Catalog>,
 {
     let hints = request::model_hints(query, &flow.parts.headers);
     let routing = handle_model_based_routing(
@@ -127,14 +144,14 @@ where
     Ok((model, credentials))
 }
 
-async fn target_read<Catalog, Grants>(
+async fn target_credentials<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     provider_path: Option<&str>,
     query: &Query,
-) -> Result<Option<FileReply>, Failure>
+) -> Result<CredentialInput, Failure>
 where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+    Catalog: FileListCatalog,
+    Grants: FileListGrants<Catalog>,
 {
     match select_target(query.target_model_names.as_deref()) {
         TargetSelection::One(target) => {
@@ -153,14 +170,14 @@ where
             )
             .await
             .map_err(|error| Failure::Refused(errors::routing(error)))?;
-            credential_read(flow, query, CredentialInput::Model(credentials)).await
+            Ok(CredentialInput::Model(credentials))
         }
         TargetSelection::Many => Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE))),
         TargetSelection::Missing => {
             let provider = flow
                 .provider(provider_path, query, None)?
                 .unwrap_or_else(|| String::from("openai"));
-            credential_read(flow, query, CredentialInput::Team(provider)).await
+            Ok(CredentialInput::Team(provider))
         }
     }
 }
