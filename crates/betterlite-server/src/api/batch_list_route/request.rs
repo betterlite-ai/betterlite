@@ -1,3 +1,6 @@
+use super::BatchListRouteState;
+use super::response::{body_failure, validation_failure};
+use crate::api::request_body::decode_request_body;
 use axum::body::to_bytes;
 use axum::extract::Request;
 use axum::http::HeaderMap;
@@ -5,11 +8,6 @@ use axum::response::Response;
 use betterlite_core::api::batch_list_route::BatchListQuery;
 use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
 use betterlite_models::model_registration::JsonObject;
-
-use super::BatchListRouteState;
-use super::response::{body_failure, validation_failure};
-use crate::api::request_body::decode_request_body;
-
 pub(super) async fn request_body(
     state: &BatchListRouteState,
     request: Request,
@@ -29,8 +27,7 @@ pub(super) async fn request_body(
         DecodedJson::Unreadable(_) => Err(Box::new(body_failure(&RequestBodyError::InvalidJson))),
     }
 }
-
-pub(super) fn query_params(raw: Option<&str>) -> Result<BatchListQuery, Response> {
+pub(super) fn query_params(raw: Option<&str>) -> Result<BatchListQuery, Box<Response>> {
     let mut query = BatchListQuery::default();
     for (name, value) in form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
         match name.as_ref() {
@@ -41,12 +38,12 @@ pub(super) fn query_params(raw: Option<&str>) -> Result<BatchListQuery, Response
             "after" => query.after = Some(value.into_owned()),
             "limit" => {
                 query.limit = Some(value.parse::<i64>().map_err(|_error| {
-                    validation_failure(
+                    Box::new(validation_failure(
                         "query",
                         "limit",
                         "int_parsing",
                         "Input should be a valid integer",
-                    )
+                    ))
                 })?);
             }
             _other => {}
@@ -54,7 +51,6 @@ pub(super) fn query_params(raw: Option<&str>) -> Result<BatchListQuery, Response
     }
     Ok(query)
 }
-
 pub(super) fn header_text(headers: &HeaderMap, name: &'static str) -> Option<String> {
     headers
         .get(name)

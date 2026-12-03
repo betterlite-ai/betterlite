@@ -3,12 +3,15 @@ use axum::response::Response;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
-use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
+use betterlite_core::api::batch_list_route::limit::{
+    BatchListLimitError, validate_batch_list_limit,
+};
 use betterlite_core::api::batch_list_route::page::{BatchListPageError, BatchListRouteResult};
 use betterlite_core::api::batch_provider_list::call::{
     BatchListProviderCall, BatchListWindow, BatchProviderListCall, OpenAiBatchListCall,
     XaiBatchListCall,
 };
+use betterlite_core::api::batch_provider_list::error::BatchProviderListError;
 use betterlite_core::api::batch_provider_list::{
     BatchListProvider, BatchProviderList, BatchProviderListInput,
 };
@@ -32,7 +35,6 @@ pub(crate) struct ProviderInput {
     api_key: Option<SecretString>,
     organization: Option<String>,
 }
-
 pub(crate) fn provider_input(
     provider: &str,
     route: &BatchListRouteInput,
@@ -49,7 +51,6 @@ pub(crate) fn provider_input(
         organization,
     }
 }
-
 pub(crate) async fn list(
     client: &ProxiedClient,
     settings: &ResourceSdkSettings,
@@ -72,15 +73,17 @@ pub(crate) async fn list(
     };
     execute_call(client, xai_settings, call, decode_limits).await
 }
-
 async fn execute_call(
     client: &ProxiedClient,
     xai_settings: &XaiSettings,
     call: BatchProviderListCall,
     decode_limits: WireDecodeLimits,
 ) -> Result<BatchListRouteResult, ProviderError> {
-    let BatchProviderListCall { window, provider } = call;
-    match provider {
+    let BatchProviderListCall {
+        window,
+        provider: provider_call,
+    } = call;
+    match provider_call {
         BatchListProviderCall::OpenAiCompatible(provider) => {
             run_openai_list(client, window, *provider).await
         }
@@ -95,7 +98,6 @@ async fn execute_call(
         }),
     }
 }
-
 async fn run_openai_list(
     client: &ProxiedClient,
     window: BatchListWindow,
@@ -131,7 +133,6 @@ fn openai_connection(
         client: None,
     }
 }
-
 async fn run_xai_list(
     client: &ProxiedClient,
     settings: &XaiSettings,
@@ -157,7 +158,6 @@ async fn run_xai_list(
         Err(error) => Err(ProviderError::Xai(error)),
     }
 }
-
 fn provider_request(input: ProviderInput) -> BatchProviderListInput {
     BatchProviderListInput {
         provider: input.provider,
@@ -183,7 +183,6 @@ fn provider_request(input: ProviderInput) -> BatchProviderListInput {
         azure_password: None,
     }
 }
-
 fn batches_api(client: &ProxiedClient) -> BatchesApi<HttpConstructor> {
     BatchesApi {
         constructor: HttpConstructor {
@@ -194,13 +193,12 @@ fn batches_api(client: &ProxiedClient) -> BatchesApi<HttpConstructor> {
         },
     }
 }
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ProviderError {
     #[error(transparent)]
-    Limit(#[from] betterlite_core::api::batch_list_route::limit::BatchListLimitError),
+    Limit(#[from] BatchListLimitError),
     #[error(transparent)]
-    Prepare(#[from] betterlite_core::api::batch_provider_list::error::BatchProviderListError),
+    Prepare(#[from] BatchProviderListError),
     #[error(transparent)]
     OpenAi(#[from] BatchesError),
     #[error(transparent)]
@@ -212,22 +210,21 @@ pub(crate) enum ProviderError {
     #[error("the provider timeout is invalid: {0}")]
     Timeout(#[source] TimeoutError),
 }
-
 pub(crate) fn failure_response(error: &ProviderError) -> Response {
     let status = match error {
-        ProviderError::Limit(_) => StatusCode::BAD_REQUEST,
-        ProviderError::Prepare(_) => StatusCode::BAD_REQUEST,
+        ProviderError::Limit(_) | ProviderError::Prepare(_) | ProviderError::Unsupported { .. } => {
+            StatusCode::BAD_REQUEST
+        }
         ProviderError::OpenAi(BatchesError::Sdk {
             source: SdkError::Status { status, .. },
         }) => StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         ProviderError::Xai(xai) => StatusCode::from_u16(xai.status_code().unwrap_or(500))
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-        ProviderError::Unsupported { .. } => StatusCode::BAD_REQUEST,
         ProviderError::Page(_) | ProviderError::OpenAi(_) | ProviderError::Timeout(_) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
     };
-    if let ProviderError::Limit(limit) = &error {
+    if let ProviderError::Limit(limit) = error {
         return super::response::limit_failure(limit);
     }
     let code = status.as_u16().to_string();

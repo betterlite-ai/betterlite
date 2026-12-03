@@ -1,25 +1,24 @@
-use std::convert::TryFrom as _;
-
+use super::BatchListRouteState;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_routing_ids::batch::encode_batch_response_ids;
 use betterlite_core::api::file_routing_ids::legacy::unified_batch_model_id;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
-use betterlite_db::auxiliary_repository::decoder::decode_managed_batch_record;
+use betterlite_db::auxiliary_repository::decoder::{
+    ManagedBatchRecordError, decode_managed_batch_record,
+};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::decisions::Json;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::xai_batches::transformation::BatchListObject;
+use std::{collections::BTreeMap, convert::TryFrom as _};
 use thiserror::Error;
-
-use super::BatchListRouteState;
 
 const DEFAULT_PAGE_LIMIT: usize = 20;
 
 const USER_BATCHES_SQL: &str = "SELECT unified_object_id, model_object_id, file_object::text FROM \"LiteLLM_ManagedObjectTable\" WHERE file_purpose = 'batch' AND (($1::text IS NOT NULL AND created_by = $1) OR ($2::text IS NOT NULL AND api_key = $2) OR team_id = ANY($3::text[])) ORDER BY created_at DESC";
-
 pub(super) fn listing_enabled(state: &BatchListRouteState) -> bool {
     state
         .server
@@ -36,9 +35,8 @@ pub(super) enum ManagedListError {
     #[error("the managed batch row is not readable: {0}")]
     Row(#[source] tokio_postgres::Error),
     #[error(transparent)]
-    Decode(#[from] betterlite_db::auxiliary_repository::decoder::ManagedBatchRecordError),
+    Decode(#[from] ManagedBatchRecordError),
 }
-
 pub(super) async fn list(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
@@ -59,7 +57,6 @@ pub(super) async fn list(
     let batches = read_batches(store, user_id, api_key, &team_ids).await?;
     Ok(Some(page_for_input(batches, input)))
 }
-
 fn page_for_input(
     mut batches: Vec<(Option<String>, BatchObject)>,
     input: &BatchListRouteInput,
@@ -73,8 +70,8 @@ fn page_for_input(
     let has_more = batches.len() > page_limit;
     batches.truncate(page_limit);
     let mut data = Vec::with_capacity(batches.len());
-    for (model_name, mut batch) in batches {
-        if let Some(model_name) = model_name.as_deref() {
+    for (model_id, mut batch) in batches {
+        if let Some(model_name) = model_id.as_deref() {
             encode_batch_response_ids(&mut batch, model_name);
         }
         data.push(batch);
@@ -88,10 +85,9 @@ fn page_for_input(
         last_id: Some(last_id),
         has_more: Some(has_more),
         next_page_token: Some(None),
-        extra: Default::default(),
+        extra: BTreeMap::default(),
     }
 }
-
 fn filter_batches(batches: &mut Vec<(Option<String>, BatchObject)>, input: &BatchListRouteInput) {
     let target_model = input
         .query
@@ -114,7 +110,7 @@ fn filter_batches(batches: &mut Vec<(Option<String>, BatchObject)>, input: &Batc
     batches.retain(|(model_name, _batch)| {
         target_model.is_none_or(|target| model_name.as_deref() == Some(target))
     });
-    let position = input
+    let cursor_position = input
         .query
         .after
         .as_deref()
@@ -124,11 +120,10 @@ fn filter_batches(batches: &mut Vec<(Option<String>, BatchObject)>, input: &Batc
                 .iter()
                 .position(|(_model, batch)| batch.id == cursor)
         });
-    if let Some(position) = position {
-        batches.drain(..=position);
+    if let Some(drain_through) = cursor_position {
+        batches.drain(..=drain_through);
     }
 }
-
 async fn read_batches(
     store: &PostgresStore,
     user_id: Option<&str>,

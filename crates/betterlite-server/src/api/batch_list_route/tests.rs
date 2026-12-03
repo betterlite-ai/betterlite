@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::str;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -35,6 +35,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::ModelAccessObject;
 use betterlite_models::decisions::Json as ProjectedJson;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::batches::error::{BatchesError, SdkError};
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::xai_batches::transformation::BatchListObject;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -97,30 +98,25 @@ async fn managed_batch_database() -> (PostgresFixture, Pool) {
     (fixture, pool)
 }
 
-fn batch_list_upstream(
-    request: Request<Body>,
-    requests: Arc<AtomicUsize>,
-) -> impl Future<Output = Response> {
-    async move {
-        requests.fetch_add(1, Ordering::SeqCst);
-        let authorization = request
-            .headers()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default();
-        let failed_deployment = authorization.ends_with("sk-batch-one");
-        let page = if failed_deployment {
-            r#"{"object":"list","data":[{"id":"batch_abc","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000000}],"first_id":"batch_abc","last_id":"batch_abc","has_more":false}"#
-        } else {
-            r#"{"object":"list","data":[{"id":"batch_xyz","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000001}],"first_id":"batch_xyz","last_id":"batch_xyz","has_more":true}"#
-        };
-        let status = if failed_deployment {
-            StatusCode::INTERNAL_SERVER_ERROR
-        } else {
-            StatusCode::OK
-        };
-        (status, [(CONTENT_TYPE, "application/json")], page).into_response()
-    }
+async fn batch_list_upstream(request: Request<Body>, requests: Arc<AtomicUsize>) -> Response {
+    requests.fetch_add(1, Ordering::SeqCst);
+    let authorization = request
+        .headers()
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let failed_deployment = authorization.ends_with("sk-batch-one");
+    let page = if failed_deployment {
+        r#"{"object":"list","data":[{"id":"batch_abc","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000000}],"first_id":"batch_abc","last_id":"batch_abc","has_more":false}"#
+    } else {
+        r#"{"object":"list","data":[{"id":"batch_xyz","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000001}],"first_id":"batch_xyz","last_id":"batch_xyz","has_more":true}"#
+    };
+    let status = if failed_deployment {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::OK
+    };
+    (status, [(CONTENT_TYPE, "application/json")], page).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -285,10 +281,11 @@ async fn assert_provider_page_response(
     assert_eq!(page.data.len(), 1);
     assert_ne!(page.data[0].id, "batch_abc");
     assert!(!page.has_more);
-    let captured_request = captured.lock().expect("the capture lock is available");
-    let (query, authorization) = captured_request
-        .as_ref()
-        .expect("the provider request was captured");
+    let captured_request = {
+        let mut capture_guard = captured.lock().expect("the capture lock is available");
+        capture_guard.take()
+    };
+    let (query, authorization) = captured_request.expect("the provider request was captured");
     assert!(query.contains("after=batch_previous"));
     assert!(query.contains("limit=7"));
     assert_eq!(authorization, "Bearer sk-batch-list");
@@ -465,7 +462,7 @@ fn managed_principal() -> Principal {
 
 fn managed_input() -> BatchListRouteInput {
     BatchListRouteInput {
-        data: Default::default(),
+        data: JsonObject::new(),
         query: BatchListQuery {
             model: None,
             target_model_names: Some(String::from("model-a,model-b")),
@@ -741,11 +738,11 @@ async fn route_aliases(#[case] path: &str) {
         .await
         .expect("the response body is bounded");
     assert!(
-        std::str::from_utf8(&body)
+        str::from_utf8(&body)
             .expect("the body is UTF-8")
             .contains("No LLM router")
     );
-    let envelope = std::str::from_utf8(&body).expect("the error body is UTF-8");
+    let envelope = str::from_utf8(&body).expect("the error body is UTF-8");
     assert!(envelope.contains("\"param\":null"));
     assert!(envelope.contains("\"code\":\"500\""));
 }
@@ -768,7 +765,7 @@ async fn auth_missing(#[case] path: &str) {
     let body = to_bytes(response.into_body(), 4096)
         .await
         .expect("the response body is bounded");
-    let error = std::str::from_utf8(&body).expect("the body is UTF-8");
+    let error = str::from_utf8(&body).expect("the body is UTF-8");
     assert!(error.contains("\"type\":\"auth_error\""));
     assert!(error.contains("\"code\":\"401\""));
     assert!(error.contains("\"param\":\"None\""));
@@ -852,17 +849,15 @@ async fn assert_input_errors() {
 }
 
 async fn assert_provider_status_error() {
-    let provider_error = super::transport::ProviderError::OpenAi(
-        betterlite_openai::batches::error::BatchesError::Sdk {
-            source: betterlite_openai::batches::error::SdkError::Status {
-                status: 401,
-                error_type: Some(String::from("auth_error")),
-                param: Some(String::from("api_key")),
-                code: Some(String::from("invalid_api_key")),
-                message: String::from("provider rejected the key"),
-            },
+    let provider_error = super::transport::ProviderError::OpenAi(BatchesError::Sdk {
+        source: SdkError::Status {
+            status: 401,
+            error_type: Some(String::from("auth_error")),
+            param: Some(String::from("api_key")),
+            code: Some(String::from("invalid_api_key")),
+            message: String::from("provider rejected the key"),
         },
-    );
+    });
     assert_error_envelope(
         super::transport::failure_response(&provider_error),
         StatusCode::UNAUTHORIZED,
@@ -911,7 +906,7 @@ async fn batch_list_model_grant_denial_is_forbidden() {
         ],
     );
     let server = state_for(&config);
-    assert_route_denies_target(&server, caller.principal, rule).await;
+    Box::pin(assert_route_denies_target(&server, caller.principal, rule)).await;
 }
 
 fn forbidden_model_rule() -> super::ModelPatternRule {
@@ -936,7 +931,7 @@ async fn assert_route_denies_target(
 ) {
     let route_state = super::BatchListRouteState::new(server);
     let target_input = BatchListRouteInput {
-        data: Default::default(),
+        data: JsonObject::new(),
         query: BatchListQuery {
             model: None,
             target_model_names: Some(String::from("forbidden-model")),
@@ -968,10 +963,10 @@ fn body_field<'object>(
     parent: &str,
     field: &str,
 ) -> Option<&'object ProjectedJson> {
-    let ProjectedJson::Object(parent) = body.get(parent)? else {
+    let ProjectedJson::Object(parent_object) = body.get(parent)? else {
         return None;
     };
-    parent.get(field)
+    parent_object.get(field)
 }
 
 fn body_detail_parameter(body: &JsonObject) -> Option<&str> {

@@ -1,9 +1,12 @@
-use std::collections::BTreeMap;
-use std::convert::Infallible;
-use std::sync::Arc;
-
+use super::response;
+use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_model_patterns::{
+    ModelAccessRejection, ModelPatternRule, ModelPatternStageInput, run_stage,
+};
+use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::response::IntoResponse as _;
+use axum::response::Response;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
 use betterlite_auth::auth_request_models::RequestedModels;
@@ -15,17 +18,12 @@ use betterlite_core::api::model_credentials::{CredentialLookupError, CredentialS
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
-
-use super::response;
-use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_model_patterns::{
-    ModelAccessRejection, ModelPatternRule, ModelPatternStageInput, run_stage,
-};
-use crate::state::ServerState;
-
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Arc;
 pub(super) struct RouteCatalog<'state> {
     pub(super) server: &'state ServerState,
 }
@@ -104,9 +102,11 @@ impl CredentialCatalog for RouteCatalog<'_> {
             .iter()
             .map(|deployment| DeploymentRow {
                 model_name: deployment.model_group.clone(),
-                model_info: [("id".to_owned(), Json::Text(deployment.model_id.clone()))]
-                    .into_iter()
-                    .collect(),
+                model_info: std::iter::once((
+                    "id".to_owned(),
+                    Json::Text(deployment.model_id.clone()),
+                ))
+                .collect(),
             })
             .collect())
     }
@@ -168,7 +168,7 @@ impl ProviderModels for NoProviders {
 pub(super) fn failure_response(
     error: AuthorizedCredentialsError<ProxyException, Infallible>,
     model: &str,
-) -> axum::response::Response {
+) -> Response {
     match error {
         AuthorizedCredentialsError::Unauthorized(exception) => {
             let status = response::status_from_code(&exception.code);
@@ -197,10 +197,10 @@ pub(super) fn text_field(credentials: &JsonObject, name: &str) -> Option<String>
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
-fn provider_name(provider: &betterlite_openai::chat::deployment::Provider) -> String {
+fn provider_name(provider: &Provider) -> String {
     match provider {
-        betterlite_openai::chat::deployment::Provider::OpenAi { .. } => String::from("openai"),
-        betterlite_openai::chat::deployment::Provider::Unsupported { model } => model
+        Provider::OpenAi { .. } => String::from("openai"),
+        Provider::Unsupported { model } => model
             .split_once('/')
             .map_or_else(|| model.clone(), |(name, _rest)| name.to_owned()),
     }

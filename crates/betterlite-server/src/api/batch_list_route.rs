@@ -7,9 +7,10 @@ mod transport;
 
 #[path = "batch_list_route/tests.rs"]
 mod tests;
-
-use std::sync::Arc;
-
+use crate::app::spend::cli_writer_store;
+use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_model_patterns::{ModelPatternRule, max_recurse_depth_for_request};
+use crate::state::ServerState;
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse as _, Response};
@@ -21,19 +22,15 @@ use betterlite_core::api::batch_list_route::{
     BatchListHeaders, BatchListPlan, BatchListQuery, BatchListRouteError, BatchListRouteInput, plan,
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
-
-use crate::app::spend::cli_writer_store;
-use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_model_patterns::{ModelPatternRule, max_recurse_depth_for_request};
-use crate::state::ServerState;
-
+use betterlite_db::postgres_store::session::PostgresStore;
+use std::sync::{Arc, PoisonError};
 pub const BATCHES_PATH: &str = "/batches";
 pub const V1_BATCHES_PATH: &str = "/v1/batches";
 pub const PROVIDER_BATCHES_PATH: &str = "/{provider}/v1/batches";
 
 pub(crate) struct BatchListRouteState {
     server: Arc<ServerState>,
-    managed_store: Option<Arc<betterlite_db::postgres_store::session::PostgresStore>>,
+    managed_store: Option<Arc<PostgresStore>>,
     limits: ApiLimits,
     provider_settings: ResourceSdkSettings,
     xai_settings: XaiSettings,
@@ -46,7 +43,7 @@ impl BatchListRouteState {
             managed_store: server
                 .managed_batch_store
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(PoisonError::into_inner)
                 .get_or_insert_with(|| cli_writer_store(server))
                 .clone(),
             limits: ApiLimits::default(),
@@ -70,7 +67,7 @@ pub(crate) async fn list(
         .map(str::to_owned);
     let query = match request::query_params(request.uri().query()) {
         Ok(query) => query,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if let Err(error) = validate_batch_list_limit(query.limit) {
         return response::limit_failure(&error);
@@ -83,7 +80,13 @@ pub(crate) async fn list(
     if state.server.executor.deployments.is_empty() {
         return response::no_router_failure();
     }
-    prepare_authenticated_request(state, request, path_provider, query).await
+    Box::pin(prepare_authenticated_request(
+        state,
+        request,
+        path_provider,
+        query,
+    ))
+    .await
 }
 async fn prepare_authenticated_request(
     state: Arc<BatchListRouteState>,
@@ -112,7 +115,14 @@ async fn prepare_authenticated_request(
         },
         provider: path_provider,
     };
-    dispatch_input(state, input, caller, model_rule, max_recurse_depth).await
+    Box::pin(dispatch_input(
+        state,
+        input,
+        caller,
+        model_rule,
+        max_recurse_depth,
+    ))
+    .await
 }
 async fn dispatch_input(
     state: Arc<BatchListRouteState>,
@@ -141,9 +151,7 @@ async fn dispatch_input(
     dispatch_plan(
         state,
         input,
-        caller,
-        model_rule,
-        max_recurse_depth,
+        (caller, model_rule, max_recurse_depth),
         route_plan,
     )
     .await
@@ -151,11 +159,10 @@ async fn dispatch_input(
 async fn dispatch_plan(
     state: Arc<BatchListRouteState>,
     input: BatchListRouteInput,
-    principal: Option<&Principal>,
-    model_rule: Arc<ModelPatternRule>,
-    max_recurse_depth: i64,
+    authorization: (Option<&Principal>, Arc<ModelPatternRule>, i64),
     route_plan: Result<BatchListPlan, BatchListRouteError>,
 ) -> Response {
+    let (principal, model_rule, max_recurse_depth) = authorization;
     let plan = match route_plan {
         Ok(plan) => plan,
         Err(error) => return response::typed_input_failure(&error),

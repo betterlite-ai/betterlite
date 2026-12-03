@@ -1,6 +1,6 @@
-use std::convert::Infallible;
-use std::sync::Arc;
-
+use super::BatchListRouteState;
+use super::{credentials, response, transport};
+use crate::auth::auth_model_patterns::ModelPatternRule;
 use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
@@ -12,11 +12,8 @@ use betterlite_core::api::file_credentials::routing::authorized_credentials;
 use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
-
-use super::BatchListRouteState;
-use super::{credentials, response, transport};
-use crate::auth::auth_model_patterns::ModelPatternRule;
-
+use std::convert::Infallible;
+use std::sync::Arc;
 pub(super) enum ModelListKind {
     Model,
     Target,
@@ -168,7 +165,7 @@ async fn list_credential_page(
     );
     match run_provider_page(state, provider_input).await {
         Ok(page) => match model {
-            Some(model) => Json(page.encode_for_model(model)).into_response(),
+            Some(model_name) => Json(page.encode_for_model(model_name)).into_response(),
             None => Json(page).into_response(),
         },
         Err(error) => transport::failure_response(&error),
