@@ -1,6 +1,5 @@
 use std::convert::TryFrom as _;
 
-use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
@@ -157,8 +156,4 @@ async fn read_batches(
         batches.push((model, batch));
     }
     Ok(batches)
-}
-
-pub(super) fn failure_response(error: &ManagedListError) -> Response {
-    super::response::proxy_failure("internal_server_error", None, "500", &error.to_string())
 }

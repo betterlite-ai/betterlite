@@ -556,7 +556,9 @@ async fn assert_managed_failure(
     let error = super::managed::list(&unavailable_state, paged_input, Some(principal))
         .await
         .expect_err("a configured database without a pool fails");
-    let (status, body) = response_json(super::managed::failure_response(&error)).await;
+    let response =
+        super::response::proxy_failure("internal_server_error", None, "500", &error.to_string());
+    let (status, body) = response_json(response).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         body_field(&body, "error", "type"),
@@ -840,7 +842,7 @@ async fn assert_input_errors() {
     assert_eq!(validation_status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body_detail_parameter(&validation_body), Some("model"));
     assert_error_envelope(
-        super::response::body_failure(&RequestBodyError::InvalidJson),
+        crate::api::genai_routes::error::request_body_failure(&RequestBodyError::InvalidJson),
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
         Some("request_body"),

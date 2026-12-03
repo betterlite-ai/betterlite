@@ -3,7 +3,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_core::api::batch_list_route::BatchListRouteError;
 use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
-use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use serde::Serialize;
@@ -23,9 +22,6 @@ pub(super) fn limit_failure(error: &BatchListLimitError) -> Response {
         "400",
         &error.to_string(),
     )
-}
-pub(super) fn body_failure(error: &RequestBodyError) -> Response {
-    crate::api::genai_routes::error::request_body_failure(error)
 }
 pub(super) fn validation_failure(
     location: &str,

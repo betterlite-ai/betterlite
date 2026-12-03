@@ -128,7 +128,14 @@ async fn dispatch_input(
         match managed::list(&state, &input, caller).await {
             Ok(Some(page)) => return Json(page).into_response(),
             Ok(None) => {}
-            Err(error) => return managed::failure_response(&error),
+            Err(error) => {
+                return response::proxy_failure(
+                    "internal_server_error",
+                    None,
+                    "500",
+                    &error.to_string(),
+                );
+            }
         }
     }
     let route_plan = plan(&input);
