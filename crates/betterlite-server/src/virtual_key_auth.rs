@@ -7,9 +7,6 @@ mod lifecycle;
 pub mod oracle_support;
 mod pipeline;
 pub mod ports;
-#[cfg(test)]
-#[path = "virtual_key_auth/tests/support.rs"]
-pub mod test_support;
 mod tests;
 pub mod websocket;
 

@@ -32,13 +32,13 @@ use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::oracle_support;
-use super::{Denied, Received, Source, builder, internal_job};
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::failures::stage_failure_response;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
+use crate::virtual_key_auth::{Denied, Received, Source, builder, internal_job};
+use crate::virtual_key_auth::{oracle_support, ports};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct TokenView {
@@ -182,10 +182,10 @@ impl CustomAnswer {
 }
 
 #[async_trait]
-impl super::ports::CustomAuth for CustomAnswer {
+impl ports::CustomAuth for CustomAnswer {
     async fn authenticate(
         &self,
-        _request: super::ports::CustomRequest<'_>,
+        _request: ports::CustomRequest<'_>,
     ) -> Result<JsonData, AuthFailure> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         Ok(self.answer.clone())
@@ -195,10 +195,10 @@ impl super::ports::CustomAuth for CustomAnswer {
 pub struct CustomFailure(pub AuthFailure);
 
 #[async_trait]
-impl super::ports::CustomAuth for CustomFailure {
+impl ports::CustomAuth for CustomFailure {
     async fn authenticate(
         &self,
-        _request: super::ports::CustomRequest<'_>,
+        _request: ports::CustomRequest<'_>,
     ) -> Result<JsonData, AuthFailure> {
         Err(self.0.clone())
     }
@@ -209,10 +209,10 @@ pub struct CustomEcho {
 }
 
 #[async_trait]
-impl super::ports::CustomAuth for CustomEcho {
+impl ports::CustomAuth for CustomEcho {
     async fn authenticate(
         &self,
-        request: super::ports::CustomRequest<'_>,
+        request: ports::CustomRequest<'_>,
     ) -> Result<JsonData, AuthFailure> {
         use secrecy::ExposeSecret as _;
         let key = request
@@ -246,11 +246,11 @@ impl PostCheck {
 }
 
 #[async_trait]
-impl super::ports::PostCustomAuth for PostCheck {
+impl ports::PostCustomAuth for PostCheck {
     async fn check(
         &self,
         auth: UserAPIKeyAuth,
-        _request: super::ports::CustomRequest<'_>,
+        _request: ports::CustomRequest<'_>,
     ) -> Result<UserAPIKeyAuth, AuthFailure> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         Ok(match &self.mark {
@@ -279,14 +279,14 @@ impl Default for FailingPrincipal {
     }
 }
 
-impl super::ports::PrincipalProjection for FailingPrincipal {
+impl ports::PrincipalProjection for FailingPrincipal {
     fn project(
         &self,
         _request: &PrincipalRequest<'_>,
         _auth: &UserAPIKeyAuth,
-    ) -> Result<AuthContext, super::ports::ProjectionError> {
+    ) -> Result<AuthContext, ports::ProjectionError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
-        Err(super::ports::ProjectionError)
+        Err(ports::ProjectionError)
     }
 }
 
@@ -294,7 +294,7 @@ pub struct RecordingSeal {
     pub order: Arc<Mutex<Vec<&'static str>>>,
 }
 
-impl super::ports::IdentitySeal for RecordingSeal {
+impl ports::IdentitySeal for RecordingSeal {
     fn seal(&self, _auth: &UserAPIKeyAuth, _model: Option<&str>) {
         self.order
             .lock()
@@ -318,7 +318,7 @@ impl Drop for ScopeGuard {
     }
 }
 
-impl super::ports::AuthScopes for RecordingScopes {
+impl ports::AuthScopes for RecordingScopes {
     fn enter(&self) -> Box<dyn Send + '_> {
         self.order
             .lock()
@@ -344,7 +344,7 @@ impl RecoveringAdmission {
 }
 
 #[async_trait]
-impl super::ports::InternalAdmission for RecoveringAdmission {
+impl ports::InternalAdmission for RecoveringAdmission {
     async fn admit(
         &self,
         _auth: &UserAPIKeyAuth,

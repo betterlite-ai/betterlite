@@ -1,4 +1,7 @@
-use crate::virtual_key_auth::oracle_support::{ObserveInput, observe, realtime_body};
+use std::error::Error as _;
+
+use crate::virtual_key_auth::oracle_support::error::Error;
+use crate::virtual_key_auth::oracle_support::{ObserveInput, config, header_map, observe, request};
 
 #[tokio::test]
 async fn oracle_custom_header_is_deserialized_and_applied() {
@@ -15,16 +18,15 @@ async fn oracle_custom_header_is_deserialized_and_applied() {
     let answer = observe(input).await.unwrap();
     assert_eq!(answer.outcome, "allowed");
     assert_eq!(answer.status, None);
-    let error =
-        serde_json::from_str::<ObserveInput>(r#"{"mode":"http","unknown":true}"#).unwrap_err();
+    let Err(error) = serde_json::from_str::<ObserveInput>(r#"{"mode":"http","unknown":true}"#)
+    else {
+        panic!("unknown fields must be rejected");
+    };
     assert!(error.to_string().contains("unknown field"));
 }
 
 #[tokio::test]
 async fn oracle_adapter_preserves_http_and_websocket_answers() {
-    assert_eq!(realtime_body(Some("gpt-test")), br#"{"model": "gpt-test"}"#);
-    assert_eq!(realtime_body(None), br#"{"model": ""}"#);
-
     let denied = observe(ObserveInput {
         mode: "http".to_owned(),
         master_key: Some("sk-master".to_owned()),
@@ -75,4 +77,25 @@ async fn oracle_adapter_preserves_http_and_websocket_answers() {
     .unwrap();
     assert_eq!(unknown.outcome, "denied");
     assert_eq!(unknown.status, Some(401));
+}
+
+#[test]
+fn oracle_errors_preserve_causes() {
+    let error = header_map(&[("invalid header", "value")]).unwrap_err();
+    assert!(matches!(&error, Error::HeaderName(_)));
+    assert!(error.source().is_some());
+
+    let error = header_map(&[("x-test", "invalid\nvalue")]).unwrap_err();
+    assert!(matches!(&error, Error::HeaderValue(_)));
+    assert!(error.source().is_some());
+
+    let error = request("invalid method", "/", &[], "").unwrap_err();
+    assert!(matches!(&error, Error::Request(_)));
+    assert!(error.source().is_some());
+
+    let Err(error) = config("general_settings: [") else {
+        panic!("malformed configuration must fail");
+    };
+    assert!(matches!(&error, Error::Config(_)));
+    assert!(error.source().is_some());
 }

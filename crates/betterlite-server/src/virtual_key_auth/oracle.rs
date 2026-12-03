@@ -1,3 +1,7 @@
+#[path = "oracle/error.rs"]
+pub mod error;
+
+use self::error::Error;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -20,24 +24,24 @@ use crate::virtual_key_auth::Denied;
 use crate::virtual_key_auth::authorize;
 use crate::virtual_key_auth::websocket::{self, SocketAnswer, SocketRequest};
 
-pub(super) fn config(source: &str) -> Result<Config, String> {
+pub(super) fn config(source: &str) -> Result<Config, Error> {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(source)
-    .map_err(|error| error.to_string())
+    .map_err(|source| Error::Config(Box::new(source)))
 }
 
-pub(super) fn state(config: Config) -> Result<Arc<ServerState>, String> {
+pub(super) fn state(config: Config) -> Result<Arc<ServerState>, Error> {
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .map_err(|error| error.to_string())?;
+        .map_err(|source| Error::Setup(Box::new(source)))?;
     let shared = Arc::new(
         shared(
             Arc::clone(&executor.bundled_catalog),
             executor.client.clone(),
             BTreeMap::new(),
         )
-        .map_err(|error| error.to_string())?,
+        .map_err(|source| Error::Shared(Box::new(source)))?,
     );
     Ok(Arc::new(ServerState::new(
         &config,
@@ -46,11 +50,11 @@ pub(super) fn state(config: Config) -> Result<Arc<ServerState>, String> {
     )))
 }
 
-pub(super) fn state_yaml(source: &str, has_database: bool) -> Result<Arc<ServerState>, String> {
+pub(super) fn state_yaml(source: &str, has_database: bool) -> Result<Arc<ServerState>, Error> {
     let mut state = state(config(source)?)?;
     if has_database {
         let Some(slot) = Arc::get_mut(&mut state) else {
-            return Err("the oracle state is shared".to_owned());
+            return Err(Error::SharedState);
         };
         slot.auth_key_validation.has_database = true;
         *slot
@@ -62,11 +66,11 @@ pub(super) fn state_yaml(source: &str, has_database: bool) -> Result<Arc<ServerS
     Ok(state)
 }
 
-pub(super) fn header_map(headers: &[(&str, &str)]) -> Result<HeaderMap, String> {
+pub(super) fn header_map(headers: &[(&str, &str)]) -> Result<HeaderMap, Error> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|error| error.to_string())?;
-        let value = HeaderValue::from_str(value).map_err(|error| error.to_string())?;
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(Error::HeaderName)?;
+        let value = HeaderValue::from_str(value).map_err(Error::HeaderValue)?;
         map.insert(name, value);
     }
     Ok(map)
@@ -77,14 +81,14 @@ pub(super) fn request(
     uri: &str,
     headers: &[(&str, &str)],
     body: &str,
-) -> Result<Request<Body>, String> {
+) -> Result<Request<Body>, Error> {
     let mut builder = Request::builder().method(method).uri(uri);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
     builder
         .body(Body::from(body.to_owned()))
-        .map_err(|error| error.to_string())
+        .map_err(Error::Request)
 }
 
 pub(super) async fn authorized(
@@ -103,7 +107,7 @@ pub(super) async fn authorized(
     .await
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObserveInput {
     pub mode: String,
@@ -139,7 +143,7 @@ pub struct Observed {
 }
 
 #[must_use]
-pub async fn observe(input: ObserveInput) -> Result<Observed, String> {
+pub async fn observe(input: ObserveInput) -> Result<Observed, Error> {
     let source = generated_config(&input);
     let state = state_yaml(&source, input.has_database.unwrap_or(false))?;
     let headers = header_map(
@@ -203,7 +207,11 @@ async fn observe_websocket(
         scope_path: Some(input.path.as_str()),
         root_path: None,
         app_root_path: None,
-        body: realtime_body(input.model.as_deref()),
+        body: format!(
+            "{{\"model\": \"{}\"}}",
+            input.model.as_deref().unwrap_or_default()
+        )
+        .into_bytes(),
     };
     match Box::pin(websocket::authenticate(state, master, socket)).await {
         SocketAnswer::Authenticated(_) => Observed {
@@ -273,8 +281,4 @@ async fn observe_http(
             close: None,
         },
     }
-}
-
-pub(super) fn realtime_body(model: Option<&str>) -> Vec<u8> {
-    format!("{{\"model\": \"{}\"}}", model.unwrap_or_default()).into_bytes()
 }

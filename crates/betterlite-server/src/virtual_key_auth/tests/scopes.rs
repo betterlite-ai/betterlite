@@ -7,7 +7,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
-use crate::virtual_key_auth::test_support::{
+use crate::virtual_key_auth::tests::support::{
     RecordingScopes, RecordingSeal, authorized, request, state_yaml,
 };
 

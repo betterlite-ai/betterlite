@@ -4,7 +4,7 @@ use axum::http::HeaderMap;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
-use crate::virtual_key_auth::test_support::*;
+use crate::virtual_key_auth::tests::support::*;
 use crate::virtual_key_auth::websocket::{
     self, SocketAnswer, SocketDenied, SocketException, SocketRequest,
 };

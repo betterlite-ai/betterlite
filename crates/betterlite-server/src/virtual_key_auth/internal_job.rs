@@ -1,10 +1,8 @@
 use crate::auth::auth_identity::StageFailure;
-use crate::auth::failures::stage_failure_response;
 use crate::auth::master_database_auth;
 use crate::auth::route_match::decoded_route_path;
 use crate::state::ServerState;
 use axum::http::{HeaderMap, Uri};
-use axum::response::Response;
 use betterlite_auth::auth_admission::destinations::seed_request_destinations;
 use betterlite_auth::auth_admission::principal::PrincipalRequest;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
@@ -36,13 +34,6 @@ pub struct Authorized {
 #[error("internal job authentication failed")]
 pub struct InternalJobError {
     pub(super) failure: Box<StageFailure>,
-}
-
-impl InternalJobError {
-    #[must_use]
-    pub fn into_response(self) -> Response {
-        stage_failure_response(&self.failure)
-    }
 }
 
 pub async fn authorize(

@@ -11,9 +11,10 @@ use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 
 use crate::auth::auth_identity::StageFailure;
+use crate::auth::failures::stage_failure_response;
+use crate::virtual_key_auth::internal_job;
 use crate::virtual_key_auth::ports::InternalAdmission;
-use crate::virtual_key_auth::test_support::*;
-use crate::virtual_key_auth::{internal_job, test_support::job};
+use crate::virtual_key_auth::tests::support::*;
 
 struct StoredHashResolver {
     stored: &'static str,
@@ -244,7 +245,7 @@ async fn internal_raw_route_and_principal_error_propagates() {
     assert!(matches!(failure.failure.as_ref(), StageFailure::Unhandled));
     assert_eq!(principal.calls.load(Ordering::Acquire), 1_usize);
     assert_eq!(
-        failure.into_response().status(),
+        stage_failure_response(&failure.failure).status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
 }

@@ -24,7 +24,7 @@ use crate::virtual_key_auth::lifecycle;
 use crate::virtual_key_auth::ports::{
     AuthScopes, CustomAuth, IdentitySeal, PostCustomAuth, PrincipalProjection, Telemetry,
 };
-use crate::virtual_key_auth::test_support::*;
+use crate::virtual_key_auth::tests::support::*;
 
 #[tokio::test]
 async fn receive_span_before_body_then_preflight() {
