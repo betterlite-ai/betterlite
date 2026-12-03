@@ -1,8 +1,7 @@
 use super::Denied;
 use super::intake::Received;
 use super::lifecycle;
-use crate::auth::auth_context_sources::PreAuthenticated;
-use crate::auth::auth_context_sources::rewrite;
+use crate::auth::auth_context_sources::{PreAuthenticated, rewrite};
 use crate::auth::auth_errors::{FailureContext, ServerPorts};
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::auth_key_lookup::ConfiguredMasterKey;

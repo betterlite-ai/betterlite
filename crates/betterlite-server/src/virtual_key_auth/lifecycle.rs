@@ -13,9 +13,8 @@ use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use std::sync::Arc;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 pub(crate) fn prepare(auth: &mut UserAPIKeyAuth, headers: &HeaderMap) {
     let fields = request_identity(auth);
     *fields.reservation = None;

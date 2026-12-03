@@ -52,8 +52,11 @@ impl BodySource for Source<'_> {
             method: self.parts.method.to_string(),
             route_path: self.parts.uri.path().to_owned(),
             headers: lowercased_headers(&self.parts.headers),
+            query_params: BTreeMap::new(),
             body: self.bytes.to_vec(),
-            ..RequestBodyInput::default()
+            client_requested_model: None,
+            cached_body: None,
+            form_fields: None,
         };
         let parsed = match read_request_body(
             &input,
@@ -83,6 +86,8 @@ fn parse_exception(error: &RequestBodyError) -> ProxyException {
         error_type: facts.error_type.to_owned(),
         param: Some(facts.param.to_owned()),
         code: ExceptionCode::Text(facts.code.to_owned()),
-        ..ProxyExceptionInit::default()
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     })
 }

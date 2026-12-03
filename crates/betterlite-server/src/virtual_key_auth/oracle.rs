@@ -7,8 +7,7 @@ use self::database::DatabaseFixture;
 use self::error::OracleError;
 use crate::auth::failures::stage_failure_response;
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request};
@@ -25,9 +24,8 @@ use serde::{Deserialize, Serialize};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
-use crate::virtual_key_auth::Denied;
-use crate::virtual_key_auth::authorize;
 use crate::virtual_key_auth::websocket::{self, SocketAnswer, SocketRequest};
+use crate::virtual_key_auth::{Denied, authorize};
 
 pub(super) fn config(source: &str) -> Result<Config, OracleError> {
     ConfigLoader {

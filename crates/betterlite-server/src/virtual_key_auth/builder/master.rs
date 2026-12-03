@@ -19,7 +19,6 @@ pub(super) async fn credential_gate(
     }
 }
 
-// With no master key configured, the request answers as the internal user carrying the presented key.
 fn internal_user_identity(
     builder: &Builder<'_>,
     selected: Option<&SecretString>,
