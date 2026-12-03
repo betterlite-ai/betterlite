@@ -244,6 +244,17 @@ impl FakeStore {
         }
         Ok(())
     }
+
+    fn record_and_check(&self, entry: String, flag: &AtomicBool) -> Result<(), McpTableError> {
+        self.journal.record(entry);
+        Self::failed(flag)
+    }
+
+    fn decided_row(&self, server_id: &str, status: &str) -> McpServerTable {
+        let mut table = self.stored_row(server_id);
+        table.approval_status = Some(String::from(status));
+        table
+    }
 }
 
 #[async_trait]
@@ -269,12 +280,11 @@ impl DbReads for FakeStore {
         server_id: &str,
         touched_by: &str,
     ) -> Result<McpServerTable, McpTableError> {
-        self.journal
-            .record(format!("store.approve_mcp_server:{server_id}:{touched_by}"));
-        Self::failed(&self.fail_approve)?;
-        let mut table = self.stored_row(server_id);
-        table.approval_status = Some(String::from("active"));
-        Ok(table)
+        self.record_and_check(
+            format!("store.approve_mcp_server:{server_id}:{touched_by}"),
+            &self.fail_approve,
+        )?;
+        Ok(self.decided_row(server_id, "active"))
     }
 
     async fn reject_mcp_server(
@@ -283,16 +293,16 @@ impl DbReads for FakeStore {
         touched_by: &str,
         review_notes: Option<&str>,
     ) -> Result<McpServerTable, McpTableError> {
-        self.journal
-            .record(format!("store.reject_mcp_server:{server_id}:{touched_by}"));
+        self.record_and_check(
+            format!("store.reject_mcp_server:{server_id}:{touched_by}"),
+            &self.fail_reject,
+        )?;
         self.reject_calls.lock().unwrap().push(RejectCall {
             server_id: server_id.to_owned(),
             touched_by: touched_by.to_owned(),
             review_notes: review_notes.map(str::to_owned),
         });
-        Self::failed(&self.fail_reject)?;
-        let mut table = self.stored_row(server_id);
-        table.approval_status = Some(String::from("rejected"));
+        let mut table = self.decided_row(server_id, "rejected");
         if let Some(notes) = review_notes {
             table.review_notes = Some(notes.to_owned());
         }
