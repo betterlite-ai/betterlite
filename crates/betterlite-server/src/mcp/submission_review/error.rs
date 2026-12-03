@@ -3,7 +3,18 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_availability::chain::Chain;
+use betterlite_db::database_availability::classification::STALE_PLAN_MARKER;
+use betterlite_db::database_availability::projection::{
+    ServiceUnavailable, service_unavailable_error,
+};
+use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::mcp::table_access::types::McpTableError;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::server_payload::{PayloadError, RequestError};
 use betterlite_models::decisions::Json as JsonValue;
 use serde::Serialize;
@@ -32,17 +43,8 @@ const INTERNAL_MESSAGE: &str = "Internal server error";
 const INTERNAL_TYPE: &str = "internal_server_error";
 
 impl From<RequestError> for ReviewError {
-    fn from(error: RequestError) -> Self {
-        let message = match &error {
-            RequestError::Value(text) => format!("Value error, {text}"),
-            RequestError::Shape(source) => source.to_string(),
-        };
-        let issues = vec![Issue {
-            kind: "value_error",
-            loc: vec![String::from("body")],
-            msg: message,
-        }];
-        Self::InvalidBody { issues }
+    fn from(source: RequestError) -> Self {
+        Self::InvalidBody { source }
     }
 }
 
@@ -109,7 +111,7 @@ impl ReviewError {
             Self::Store(_)
             | Self::Registry(_)
             | Self::Redaction(_)
-            | Self::Catalog(CatalogFetchError::Failed)
+            | Self::Catalog(CatalogFetchError::Failed { .. })
             | Self::DefaultAuth(_) => FailureClass::Internal,
         }
     }
@@ -125,7 +127,7 @@ impl ReviewError {
     fn detail(self) -> ReviewDetail {
         match self {
             Self::Body(error) => ReviewDetail::Validation(error),
-            Self::InvalidBody { issues } => ReviewDetail::Issues(issues),
+            Self::InvalidBody { source } => ReviewDetail::Issues(validation_issues(&source)),
             Self::Database(error) => {
                 let fields = error
                     .detail()
@@ -138,7 +140,7 @@ impl ReviewError {
             Self::Store(_)
             | Self::Registry(_)
             | Self::Redaction(_)
-            | Self::Catalog(CatalogFetchError::Failed)
+            | Self::Catalog(CatalogFetchError::Failed { .. })
             | Self::DefaultAuth(_) => ReviewDetail::Generic,
             other @ (Self::Payload(_)
             | Self::SubmissionsForbidden
@@ -168,6 +170,95 @@ impl ReviewError {
             status.as_ref().map(StatusCode::as_u16),
         )
     }
+
+    // otel_unhandled_exception_handler answers an outage in the cause chain with B1217's 503, not this module's 500
+    fn database_outage(&self) -> Option<ServiceUnavailable> {
+        let store = match self {
+            Self::Store(source) => source,
+            Self::Registry(MutationError::Rows(source)) => source.as_ref(),
+            Self::Database(_)
+            | Self::Body(_)
+            | Self::InvalidBody { .. }
+            | Self::Payload(_)
+            | Self::Registry(MutationError::Build(_) | MutationError::Register(_))
+            | Self::Redaction(_)
+            | Self::Catalog(_)
+            | Self::SubmissionsForbidden
+            | Self::PinForbidden
+            | Self::UnpinForbidden
+            | Self::ApproveForbidden
+            | Self::RejectForbidden
+            | Self::RegisterAdminForbidden
+            | Self::TeamRequired
+            | Self::StdioForbidden
+            | Self::NotFoundInDatabase { .. }
+            | Self::NotFound { .. }
+            | Self::AlreadyActive
+            | Self::AlreadyRejected
+            | Self::EmptyCatalog { .. }
+            | Self::IdentifierConflict { .. }
+            | Self::RegisterFailed { .. }
+            | Self::DefaultAuth(_) => return None,
+        };
+        if !is_database_outage(native_fault(store)?) {
+            return None;
+        }
+        Some(service_unavailable_error(&Chain::default()))
+    }
+}
+
+// FastAPI's single body issue, built from the typed parse error only when the response is formatted
+fn validation_issues(error: &RequestError) -> Vec<Issue> {
+    let msg = match error {
+        RequestError::Value(text) => format!("Value error, {text}"),
+        RequestError::Shape(source) => source.to_string(),
+    };
+    vec![Issue {
+        kind: "value_error",
+        loc: vec![String::from("body")],
+        msg,
+    }]
+}
+
+// the driver failure inside a store or table error; decode, JSON and table failures are not outages
+fn native_fault(error: &McpTableError) -> Option<&DbError> {
+    match error {
+        McpTableError::Database(source) => Some(source),
+        McpTableError::Table(TableError::Database(source)) => Some(source),
+        McpTableError::Table(
+            TableError::Batch(_)
+            | TableError::Row(_)
+            | TableError::MissingRow
+            | TableError::RowCount { .. }
+            | TableError::Publish { .. },
+        )
+        | McpTableError::Decode(_)
+        | McpTableError::Json(_)
+        | McpTableError::MissingServerId
+        | McpTableError::ServerNotFound { .. } => None,
+    }
+}
+
+// B1217's native transport faults, plus the stale prepared plan the unhandled handler also answers 503 for
+fn is_database_outage(error: &DbError) -> bool {
+    if is_native_transport_error(error) {
+        return true;
+    }
+    let driver = match error {
+        DbError::Backend { source }
+        | DbError::SqlState { source, .. }
+        | DbError::UniqueViolation { source, .. } => &source.driver,
+        DbError::NoDbConnected
+        | DbError::Pool { .. }
+        | DbError::InvalidRecord { .. }
+        | DbError::CreateNull => return false,
+    };
+    driver.as_db_error().is_some_and(|database| {
+        database
+            .message()
+            .to_ascii_lowercase()
+            .contains(STALE_PLAN_MARKER)
+    })
 }
 
 enum ReviewDetail {
@@ -199,8 +290,25 @@ struct InternalMessage {
     error_type: &'static str,
 }
 
+// B1217's projection, whose message is the pinned transient outage text
+fn database_unavailable(unavailable: ServiceUnavailable) -> Response {
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: unavailable.message,
+            error_type: WireField::Text(unavailable.error_type.to_owned()),
+            param: WireField::Text(unavailable.param.to_owned()),
+            code: WireField::Text(unavailable.code.to_owned()),
+        },
+    };
+    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
+}
+
 impl IntoResponse for ReviewError {
     fn into_response(self) -> Response {
+        if let Some(unavailable) = self.database_outage() {
+            tracing::warn!(error = %self, "the MCP submission review database is unavailable");
+            return database_unavailable(unavailable);
+        }
         let status = self.status();
         if matches!(self.class(), FailureClass::Internal) {
             tracing::error!(error = %self, "the MCP submission review request failed");

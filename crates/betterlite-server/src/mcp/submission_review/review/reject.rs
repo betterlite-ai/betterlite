@@ -25,7 +25,7 @@ pub(crate) async fn reject_mcp_server_submission(
 ) -> Result<Json<McpServerTable>, ReviewError> {
     let request = decode_body::<RejectMcpServerRequest>(&body)?;
     let routes = &state;
-    let rejected = manage(caller, REJECT_FUNCTION, move |auth| async move {
+    let rejected = manage(routes, caller, REJECT_FUNCTION, move |auth| async move {
         reject_submission(routes, &auth, &server_id, request.review_notes.as_deref()).await
     })
     .await?;

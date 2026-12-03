@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use axum::http::StatusCode;
+use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use rstest::rstest;
 
@@ -134,6 +135,30 @@ async fn approve_answers_the_generic_500_when_the_read_fails() {
     let reply = call(fixture.router(), put(APPROVE_PATH, Some(&admin()), "")).await;
     assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(reply.error().kind, "internal_server_error");
+}
+
+#[tokio::test]
+async fn approve_answers_a_database_outage_with_no_db_connection() {
+    let fixture = Fixture::new();
+    fixture.store().fail_reads_with_outage();
+    let reply = call(fixture.router(), put(APPROVE_PATH, Some(&admin()), "")).await;
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = reply.error();
+    assert_eq!(body.message, TRANSIENT_MESSAGE);
+    assert_eq!(body.kind, "no_db_connection");
+    assert_eq!(body.param.as_deref(), Some("None"));
+    assert_eq!(body.code.as_deref(), Some("503"));
+}
+
+#[tokio::test]
+async fn approve_answers_a_write_outage_with_no_db_connection() {
+    let fixture = Fixture::new();
+    fixture.store().seed(PENDING_ROW);
+    fixture.store().fail_approve_with_outage();
+    let reply = call(fixture.router(), put(APPROVE_PATH, Some(&admin()), "")).await;
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.error().kind, "no_db_connection");
+    assert!(!fixture.journal().contains(&String::from("registry.reload")));
 }
 
 #[tokio::test]

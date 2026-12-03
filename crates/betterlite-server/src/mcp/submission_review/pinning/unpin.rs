@@ -19,7 +19,7 @@ pub(crate) async fn unpin_mcp_server_tools(
     Path(server_id): Path<String>,
 ) -> Result<Json<UnpinResponse>, ReviewError> {
     let routes = &state;
-    let reply = manage(caller, UNPIN_FUNCTION, move |auth| async move {
+    let reply = manage(routes, caller, UNPIN_FUNCTION, move |auth| async move {
         unpin_tools(routes, &auth, &server_id).await
     })
     .await?;

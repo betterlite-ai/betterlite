@@ -17,6 +17,7 @@ use chrono::Utc;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::failure_hook::ports::Clock as _;
 use crate::mcp::management_visibility::{redact_mcp_credentials_list, user_is_full_admin};
 // ast-grep-ignore: no-long-names - B4717's sanitizer keeps LiteLLM's name
 use crate::mcp::management_visibility::sanitize_mcp_server_list_for_non_admin;
@@ -48,9 +49,12 @@ pub(super) async fn get_mcp_server_submissions(
     caller: Option<Extension<AuthContext>>,
 ) -> Result<Json<SubmissionsPayload>, ReviewError> {
     let routes = &state;
-    let payload = manage(caller, SUBMISSIONS_FUNCTION, move |auth| async move {
-        list_submissions(routes, &auth).await
-    })
+    let payload = manage(
+        routes,
+        caller,
+        SUBMISSIONS_FUNCTION,
+        move |auth| async move { list_submissions(routes, &auth).await },
+    )
     .await?;
     Ok(Json(payload))
 }
@@ -101,7 +105,7 @@ pub(super) async fn register_mcp_server(
     let value = decode_body::<RequestJson>(&body)?;
     let mut payload = NewMCPServerRequest::from_value(&value, &state.rules.stdio)?;
     let routes = &state;
-    let created = manage(caller, REGISTER_FUNCTION, move |auth| async move {
+    let created = manage(routes, caller, REGISTER_FUNCTION, move |auth| async move {
         register(routes, &auth, &mut payload).await
     })
     .await?;
@@ -130,7 +134,7 @@ async fn register(
     validate_required_fields(payload, &state.required_fields)?;
     payload.approval_status = Some(MCPApprovalStatus::PendingReview.as_str().to_owned());
     payload.submitted_by = identity.user_id.clone();
-    payload.submitted_at = Some(Utc::now().to_rfc3339());
+    payload.submitted_at = Some(state.clock.now().with_timezone(&Utc).to_rfc3339());
     let author = identity
         .user_id
         .filter(|value| !value.is_empty())

@@ -1,17 +1,18 @@
 #![cfg(test)]
 
 use axum::http::StatusCode;
+use betterlite_db::database_availability::message::TRANSIENT_MESSAGE;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::server_payload::request::MCPApprovalStatus;
 use betterlite_mcp::server_record::OAuth2Flow;
-use chrono::{DateTime, Utc};
 use rstest::rstest;
 use serde::Deserialize;
 
 use super::super::tests::support::{
     ADMIN_KEY, CreateBehavior, Fixture, INTERNAL_KEY, NO_ROLE_KEY, NO_TEAM_KEY, PENDING_ROW,
-    REGISTER_BODY, REGISTER_CREDENTIALS_BODY, STDIO_BODY, TEAM_KEY, TEAM_NO_USER_KEY, VIEWER_KEY,
-    admin, call, context, error_text, get, post, row, summary, viewer,
+    REGISTER_BODY, REGISTER_CREDENTIALS_BODY, REGISTERED_AT, STDIO_BODY, TEAM_KEY,
+    TEAM_NO_USER_KEY, VIEWER_KEY, admin, call, context, error_text, get, post, row, summary,
+    viewer,
 };
 use super::{REGISTER_PATH, SUBMISSIONS_PATH};
 
@@ -129,6 +130,31 @@ async fn submissions_answer_the_generic_500_when_the_read_fails() {
 }
 
 #[tokio::test]
+async fn submissions_answer_a_database_outage_with_no_db_connection() {
+    let fixture = Fixture::new();
+    fixture.store().fail_summary_with_outage();
+    let reply = call(fixture.router(), get(SUBMISSIONS_PATH, Some(&admin()))).await;
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = reply.error();
+    assert_eq!(body.message, TRANSIENT_MESSAGE);
+    assert_eq!(body.kind, "no_db_connection");
+    assert_eq!(body.param.as_deref(), Some("None"));
+    assert_eq!(body.code.as_deref(), Some("503"));
+}
+
+// a native driver failure that is not an outage keeps this module's generic 500
+#[tokio::test]
+async fn submissions_answer_the_generic_500_for_a_non_outage_native_failure() {
+    let fixture = Fixture::new();
+    fixture.store().fail_summary_with_native_fault();
+    let reply = call(fixture.router(), get(SUBMISSIONS_PATH, Some(&admin()))).await;
+    assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = reply.error();
+    assert_eq!(body.message, "Internal server error");
+    assert_eq!(body.kind, "internal_server_error");
+}
+
+#[tokio::test]
 async fn submissions_refuse_a_non_admin_before_the_database_check() {
     let fixture = Fixture::new().without_database();
     let reply = call(
@@ -189,14 +215,7 @@ async fn register_creates_a_pending_row_and_returns_the_redacted_row() {
         Some(MCPApprovalStatus::PendingReview.as_str())
     );
     assert_eq!(stored.submitted_by.as_deref(), Some("test-submitter"));
-    let submitted_at =
-        DateTime::parse_from_rfc3339(stored.submitted_at.as_deref().unwrap()).unwrap();
-    assert!(
-        (Utc::now() - submitted_at.with_timezone(&Utc))
-            .num_seconds()
-            .abs()
-            < 60
-    );
+    assert_eq!(stored.submitted_at.as_deref(), Some(REGISTERED_AT));
     assert!(
         !fixture
             .journal()
@@ -356,6 +375,23 @@ async fn register_answers_a_write_failure_with_the_litellm_text() {
     assert_eq!(
         error_text(&reply),
         "Error registering mcp server: the MCP server update has no server_id"
+    );
+}
+
+// register catches every write failure itself, so even an outage keeps its own 500 text
+#[tokio::test]
+async fn register_answers_a_write_outage_with_its_own_500() {
+    let fixture = Fixture::new();
+    fixture.store().create_with(CreateBehavior::Outage);
+    let reply = call(
+        fixture.router(),
+        post(REGISTER_PATH, Some(&context(TEAM_KEY)), REGISTER_BODY),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        error_text(&reply),
+        "Error registering mcp server: database pool unavailable"
     );
 }
 

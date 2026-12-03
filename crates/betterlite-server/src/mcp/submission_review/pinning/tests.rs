@@ -229,6 +229,22 @@ async fn pin_answers_the_generic_500_when_the_reload_fails() {
     assert!(journal.contains(&String::from("registry.reload")));
 }
 
+// the reload reads the database, so its outage reaches the unhandled handler's 503
+#[tokio::test]
+async fn pin_answers_a_registry_outage_with_no_db_connection() {
+    let fixture = Fixture::new().with_registry_server(REGISTRY_SERVER);
+    fixture.store().seed(BASE_ROW);
+    fixture.view().seed(REGISTRY_SERVER);
+    fixture.catalog().returns(pinned_tools(CATALOG));
+    fixture.mutator().fail_reload_with_outage();
+    let reply = call(fixture.router(), post(PIN_PATH, Some(&admin()), "")).await;
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = reply.error();
+    assert_eq!(body.kind, "no_db_connection");
+    assert_eq!(body.param.as_deref(), Some("None"));
+    assert_eq!(body.code.as_deref(), Some("503"));
+}
+
 #[tokio::test]
 async fn pin_relays_an_upstream_http_exception() {
     let fixture = Fixture::new().with_registry_server(REGISTRY_SERVER);

@@ -13,6 +13,8 @@ use betterlite_auth::auth_identity::records::{Principal, SourceKey};
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::mcp_env_values::PayloadRules;
+use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::McpIdentifierConflict;
@@ -20,22 +22,33 @@ use betterlite_db::mcp::table_access::types::{
     IdentifierField, MCPSubmissionsSummary, McpTableError,
 };
 use betterlite_db::mcp_stored_contracts::PinnedMCPTool;
+use betterlite_db::postgres_store::diagnostics::PoolFailure;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::otel::service::management::ManagementPayload;
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_mcp::server_record::MCPServer;
+use chrono::{DateTime, FixedOffset};
+use deadpool_postgres::PoolError;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::RwLock;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
+use crate::failure_hook::ports::Clock;
+use crate::management_effects::fixtures::harness::parent_span;
+use crate::management_effects::fixtures::journal::Journal as FixtureJournal;
+use crate::management_effects::fixtures::transports::{RecordingSpanTransport, SentManagementSpan};
+use crate::management_payload::otel_span::ManagementSpanTransport;
 use crate::mcp::server_writes::{CreatedServer, ServerWriteError};
 
 use super::super::{
-    CatalogFetchError, CatalogFetcher, DbReads, RegistryReload, RegistryView, SubmissionReview,
-    SubmitterCache, routes,
+    CatalogFetchError, CatalogFetcher, DbReads, ManagementTracing, ManagementTracingError,
+    RegistryReload, RegistryView, SubmissionReview, SubmitterCache, routes,
 };
 
 pub(crate) const BASE_ROW: &str = r#"{"server_id":"test-srv-1","server_name":"test-server","transport":"sse","url":"https://mcp.example.test/sse"}"#;
@@ -59,6 +72,40 @@ pub(crate) const REGISTER_BODY: &str =
 pub(crate) const REGISTER_CREDENTIALS_BODY: &str = r#"{"server_name":"submitted_server","url":"https://mcp.example.test/sse","transport":"sse","credentials":{"client_secret":"client-secret","upstream_resource":"resource"}}"#;
 pub(crate) const STDIO_BODY: &str =
     r#"{"server_name":"stdio_server","transport":"stdio","command":"node","args":["server.js"]}"#;
+
+// every sample the fixture clock answers, so the wrapper's bracket and registration's stamp are one instant
+pub(crate) const REGISTERED_AT: &str = "2024-05-01T12:00:00+00:00";
+
+pub(crate) struct FixedClock {
+    instant: DateTime<FixedOffset>,
+}
+
+impl Default for FixedClock {
+    fn default() -> Self {
+        Self {
+            instant: DateTime::parse_from_rfc3339(REGISTERED_AT).unwrap(),
+        }
+    }
+}
+
+impl Clock for FixedClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        self.instant
+    }
+}
+
+// the native pool failure B1217 classifies as an unavailable database
+pub(crate) fn outage_error() -> McpTableError {
+    McpTableError::Database(DbError::Pool {
+        source: PoolFailure {
+            driver: PoolError::Closed,
+        },
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the fake catalog fetch failed")]
+pub(crate) struct FakeCatalogError;
 
 pub(crate) fn row(json: &str) -> McpServerTable {
     serde_json::from_str(json).unwrap()
@@ -142,6 +189,7 @@ pub(crate) enum CreateBehavior {
     Auto,
     Conflict,
     Fails,
+    Outage,
 }
 
 pub(crate) struct FakeStore {
@@ -154,6 +202,8 @@ pub(crate) struct FakeStore {
     fail_reject: AtomicBool,
     fail_pinned: AtomicBool,
     pinned_missing: AtomicBool,
+    outage: AtomicBool,
+    native_fault: AtomicBool,
     create_behavior: Mutex<CreateBehavior>,
     pinned_calls: Mutex<Vec<PinnedCall>>,
     reject_calls: Mutex<Vec<RejectCall>>,
@@ -172,6 +222,8 @@ impl FakeStore {
             fail_reject: AtomicBool::new(false),
             fail_pinned: AtomicBool::new(false),
             pinned_missing: AtomicBool::new(false),
+            outage: AtomicBool::new(false),
+            native_fault: AtomicBool::new(false),
             create_behavior: Mutex::new(CreateBehavior::Auto),
             pinned_calls: Mutex::new(Vec::new()),
             reject_calls: Mutex::new(Vec::new()),
@@ -211,6 +263,26 @@ impl FakeStore {
         self.fail_pinned.store(true, Ordering::SeqCst);
     }
 
+    pub(crate) fn fail_reads_with_outage(&self) {
+        self.outage.store(true, Ordering::SeqCst);
+        self.fail_reads.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn fail_summary_with_outage(&self) {
+        self.outage.store(true, Ordering::SeqCst);
+        self.fail_summary.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn fail_summary_with_native_fault(&self) {
+        self.native_fault.store(true, Ordering::SeqCst);
+        self.fail_summary.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn fail_approve_with_outage(&self) {
+        self.outage.store(true, Ordering::SeqCst);
+        self.fail_approve.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn pinned_missing(&self) {
         self.pinned_missing.store(true, Ordering::SeqCst);
     }
@@ -238,16 +310,22 @@ impl FakeStore {
             .unwrap_or_else(|| row(BASE_ROW))
     }
 
-    fn failed(flag: &AtomicBool) -> Result<(), McpTableError> {
-        if flag.load(Ordering::SeqCst) {
-            return Err(McpTableError::MissingServerId);
+    fn failed(&self, flag: &AtomicBool) -> Result<(), McpTableError> {
+        if !flag.load(Ordering::SeqCst) {
+            return Ok(());
         }
-        Ok(())
+        if self.outage.load(Ordering::SeqCst) {
+            return Err(outage_error());
+        }
+        if self.native_fault.load(Ordering::SeqCst) {
+            return Err(McpTableError::Database(DbError::CreateNull));
+        }
+        Err(McpTableError::MissingServerId)
     }
 
     fn record_and_check(&self, entry: String, flag: &AtomicBool) -> Result<(), McpTableError> {
         self.journal.record(entry);
-        Self::failed(flag)
+        self.failed(flag)
     }
 
     fn decided_row(&self, server_id: &str, status: &str) -> McpServerTable {
@@ -265,13 +343,13 @@ impl DbReads for FakeStore {
     ) -> Result<Option<McpServerTable>, McpTableError> {
         self.journal
             .record(format!("store.get_mcp_server:{server_id}"));
-        Self::failed(&self.fail_reads)?;
+        self.failed(&self.fail_reads)?;
         Ok(self.rows.lock().unwrap().get(server_id).cloned())
     }
 
     async fn get_mcp_submissions(&self) -> Result<MCPSubmissionsSummary, McpTableError> {
         self.journal.record("store.get_mcp_submissions".to_owned());
-        Self::failed(&self.fail_summary)?;
+        self.failed(&self.fail_summary)?;
         Ok(self.summary.lock().unwrap().clone())
     }
 
@@ -322,7 +400,7 @@ impl DbReads for FakeStore {
             tools: pinned_tools.cloned(),
             touched_by: touched_by.to_owned(),
         });
-        Self::failed(&self.fail_pinned)?;
+        self.failed(&self.fail_pinned)?;
         if self.pinned_missing.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -367,6 +445,7 @@ impl DbReads for FakeStore {
                 })))
             }
             CreateBehavior::Fails => Err(ServerWriteError::MissingServerId),
+            CreateBehavior::Outage => Err(ServerWriteError::Table(outage_error())),
         }
     }
 }
@@ -406,6 +485,7 @@ pub(crate) struct FakeMutator {
     journal: Journal,
     fail_update: AtomicBool,
     fail_reload: AtomicBool,
+    outage: AtomicBool,
 }
 
 impl FakeMutator {
@@ -414,6 +494,7 @@ impl FakeMutator {
             journal,
             fail_update: AtomicBool::new(false),
             fail_reload: AtomicBool::new(false),
+            outage: AtomicBool::new(false),
         }
     }
 
@@ -425,13 +506,21 @@ impl FakeMutator {
         self.fail_reload.store(true, Ordering::SeqCst);
     }
 
-    fn refusal(flag: &AtomicBool) -> Result<(), MutationError> {
-        if flag.load(Ordering::SeqCst) {
-            return Err(MutationError::Rows(Box::new(
-                McpTableError::MissingServerId,
-            )));
+    pub(crate) fn fail_reload_with_outage(&self) {
+        self.outage.store(true, Ordering::SeqCst);
+        self.fail_reload.store(true, Ordering::SeqCst);
+    }
+
+    fn refusal(&self, flag: &AtomicBool) -> Result<(), MutationError> {
+        if !flag.load(Ordering::SeqCst) {
+            return Ok(());
         }
-        Ok(())
+        if self.outage.load(Ordering::SeqCst) {
+            return Err(MutationError::Rows(Box::new(outage_error())));
+        }
+        Err(MutationError::Rows(Box::new(
+            McpTableError::MissingServerId,
+        )))
     }
 }
 
@@ -440,12 +529,12 @@ impl RegistryReload for FakeMutator {
     async fn update(&self, record: &McpServerTable) -> Result<(), MutationError> {
         self.journal
             .record(format!("registry.update:{}", record.server_id));
-        Self::refusal(&self.fail_update)
+        self.refusal(&self.fail_update)
     }
 
     async fn reload(&self) -> Result<(), MutationError> {
         self.journal.record("registry.reload".to_owned());
-        Self::refusal(&self.fail_reload)
+        self.refusal(&self.fail_reload)
     }
 }
 
@@ -545,9 +634,70 @@ impl CatalogFetcher for FakeCatalog {
             CatalogBehavior::Exception { status, message } => Err(CatalogFetchError::Exception {
                 status: *status,
                 message: message.clone(),
+                source: Box::new(FakeCatalogError),
             }),
-            CatalogBehavior::Failed => Err(CatalogFetchError::Failed),
+            CatalogBehavior::Failed => Err(CatalogFetchError::Failed {
+                source: Box::new(FakeCatalogError),
+            }),
         }
+    }
+}
+
+// B8625's management hooks and the caller's span, recorded by the shared span transport
+pub(crate) struct FixtureTracing {
+    spans: RecordingSpanTransport,
+    parent: LiveSpan,
+    parent_enabled: AtomicBool,
+}
+
+impl FixtureTracing {
+    fn new() -> Self {
+        Self {
+            spans: RecordingSpanTransport {
+                events: FixtureJournal::default(),
+                sent: FixtureJournal::default(),
+                fails: false,
+            },
+            parent: parent_span(),
+            parent_enabled: AtomicBool::new(true),
+        }
+    }
+
+    pub(crate) fn sent(&self) -> Vec<SentManagementSpan> {
+        self.spans.sent.entries()
+    }
+
+    pub(crate) fn parent(&self) -> &LiveSpan {
+        &self.parent
+    }
+}
+
+#[async_trait]
+impl ManagementTracing for FixtureTracing {
+    fn parent_span(&self, _auth: &UserAPIKeyAuth) -> Option<LiveSpan> {
+        self.parent_enabled
+            .load(Ordering::SeqCst)
+            .then(|| self.parent.clone())
+    }
+
+    async fn emit_success(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), ManagementTracingError> {
+        ManagementSpanTransport::success_hook(&self.spans, payload, parent_otel_span)
+            .await
+            .map_err(|error| ManagementTracingError::Hook(Box::new(error)))
+    }
+
+    async fn emit_failure(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), ManagementTracingError> {
+        ManagementSpanTransport::failure_hook(&self.spans, payload, parent_otel_span)
+            .await
+            .map_err(|error| ManagementTracingError::Hook(Box::new(error)))
     }
 }
 
@@ -558,7 +708,10 @@ pub(crate) struct Fixture {
     mutator: Arc<FakeMutator>,
     cache: Arc<FakeCache>,
     catalog: Arc<FakeCatalog>,
+    tracing: Arc<FixtureTracing>,
+    clock: Arc<FixedClock>,
     database: bool,
+    otel_v2_enabled: bool,
     rules: PayloadRules,
     required_fields: Vec<String>,
     public_servers: Vec<String>,
@@ -580,7 +733,10 @@ impl Fixture {
             mutator,
             cache,
             catalog,
+            tracing: Arc::new(FixtureTracing::new()),
+            clock: Arc::new(FixedClock::default()),
             database: true,
+            otel_v2_enabled: false,
             rules: PayloadRules::default(),
             required_fields: Vec::new(),
             public_servers: Vec::new(),
@@ -608,6 +764,16 @@ impl Fixture {
         self
     }
 
+    pub(crate) fn with_otel_v2(mut self) -> Self {
+        self.otel_v2_enabled = true;
+        self
+    }
+
+    pub(crate) fn without_caller_span(mut self) -> Self {
+        self.tracing.parent_enabled.store(false, Ordering::SeqCst);
+        self
+    }
+
     pub(crate) fn store(&self) -> &FakeStore {
         &self.store
     }
@@ -622,6 +788,10 @@ impl Fixture {
 
     pub(crate) fn catalog(&self) -> &FakeCatalog {
         &self.catalog
+    }
+
+    pub(crate) fn tracing(&self) -> &FixtureTracing {
+        &self.tracing
     }
 
     pub(crate) fn journal(&self) -> Vec<String> {
@@ -644,6 +814,8 @@ impl Fixture {
     }
 
     pub(crate) fn state(&self) -> SubmissionReview {
+        let tracing: Arc<dyn ManagementTracing> = Arc::clone(&self.tracing);
+        let clock: Arc<dyn Clock> = Arc::clone(&self.clock);
         SubmissionReview {
             database: self
                 .database
@@ -654,6 +826,11 @@ impl Fixture {
             mutator: Arc::clone(&self.mutator),
             submitter_cache: Arc::clone(&self.cache),
             catalog: Arc::clone(&self.catalog),
+            tracing,
+            otel_v2_enabled: self.otel_v2_enabled,
+            body_settings: RequestBodySettings::default(),
+            limits: ApiLimits::default(),
+            clock,
             rules: self.rules.clone(),
             required_fields: self.required_fields.clone(),
         }
@@ -799,6 +976,10 @@ pub(crate) struct ErrorPayload {
     pub(crate) message: String,
     #[serde(rename = "type")]
     pub(crate) kind: String,
+    #[serde(default)]
+    pub(crate) param: Option<String>,
+    #[serde(default)]
+    pub(crate) code: Option<String>,
 }
 
 pub(crate) fn error_text(reply: &Reply) -> String {

@@ -28,7 +28,7 @@ pub(super) async fn approve_mcp_server_submission(
     Path(server_id): Path<String>,
 ) -> Result<Json<McpServerTable>, ReviewError> {
     let routes = &state;
-    let approved = manage(caller, APPROVE_FUNCTION, move |auth| async move {
+    let approved = manage(routes, caller, APPROVE_FUNCTION, move |auth| async move {
         approve_submission(routes, &auth, &server_id).await
     })
     .await?;

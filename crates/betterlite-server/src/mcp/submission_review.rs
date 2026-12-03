@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,22 +9,26 @@ use axum::http::request::Parts;
 use axum::routing::{delete, get, post, put};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::mcp_env_values::PayloadRules;
+use betterlite_config::sections::request_body::Settings as RequestBodySettings;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::McpIdentifierConflict;
 use betterlite_db::mcp::table_access::types::{MCPSubmissionsSummary, McpTableError};
 use betterlite_db::mcp_stored_contracts::PinnedMCPTool;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::otel::service::management::ManagementPayload;
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::error::MutationError;
-use betterlite_mcp::server_payload::PayloadError;
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_mcp::server_payload::rules::identifier_conflict_message;
+use betterlite_mcp::server_payload::{PayloadError, RequestError};
 use betterlite_mcp::server_record::MCPServer;
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::failure_hook::ports::Clock;
 use crate::mcp::admin_credential_view::CredentialViewError;
-use crate::mcp::server_admin::error::Issue;
 use crate::mcp::server_writes::{CreatedServer, ServerWriteError};
 use crate::proxy_helpers::checks::ProxyCheckError;
 use crate::search_tool_routes::body::BodyError;
@@ -106,9 +111,17 @@ pub(crate) trait SubmitterCache: Send + Sync {
 #[derive(Debug, Error)]
 pub enum CatalogFetchError {
     #[error("{message}")]
-    Exception { status: StatusCode, message: String },
+    Exception {
+        status: StatusCode,
+        message: String,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
     #[error("the upstream tool catalog could not be fetched")]
-    Failed,
+    Failed {
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
 }
 
 // B4727's fetch_pinnable_tool_catalog over the registry record, the caller's request and its key
@@ -122,6 +135,31 @@ pub(crate) trait CatalogFetcher: Send + Sync {
     ) -> Result<BTreeMap<String, PinnedMCPTool>, CatalogFetchError>;
 }
 
+// B8625's legacy management hooks plus the caller's live span, which the auth record keeps as a marker only
+#[async_trait]
+pub(crate) trait ManagementTracing: Send + Sync {
+    fn parent_span(&self, auth: &UserAPIKeyAuth) -> Option<LiveSpan>;
+
+    async fn emit_success(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), ManagementTracingError>;
+
+    async fn emit_failure(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), ManagementTracingError>;
+}
+
+// A hook failure only reaches the wrapper's debug log, so its cause stays typed behind that message
+#[derive(Debug, Error)]
+pub enum ManagementTracingError {
+    #[error("the management span hook failed")]
+    Hook(#[source] Box<dyn StdError + Send + Sync>),
+}
+
 // The ports and values the six routes read; B8625 builds this once with a struct literal
 #[derive(Clone)]
 pub struct SubmissionReview {
@@ -132,6 +170,11 @@ pub struct SubmissionReview {
     pub(crate) mutator: Arc<dyn RegistryReload>,
     pub(crate) submitter_cache: Arc<dyn SubmitterCache>,
     pub(crate) catalog: Arc<dyn CatalogFetcher>,
+    pub(crate) tracing: Arc<dyn ManagementTracing>,
+    pub(crate) otel_v2_enabled: bool,
+    pub(crate) body_settings: RequestBodySettings,
+    pub(crate) limits: ApiLimits,
+    pub(crate) clock: Arc<dyn Clock>,
     pub(crate) rules: PayloadRules,
     pub(crate) required_fields: Vec<String>,
 }
@@ -166,7 +209,10 @@ pub(crate) enum ReviewError {
     #[error(transparent)]
     Body(#[from] BodyError),
     #[error("the request body failed FastAPI request validation")]
-    InvalidBody { issues: Vec<Issue> },
+    InvalidBody {
+        #[source]
+        source: RequestError,
+    },
     #[error(transparent)]
     Payload(#[from] PayloadError),
     #[error("the MCP server row could not be read or written")]

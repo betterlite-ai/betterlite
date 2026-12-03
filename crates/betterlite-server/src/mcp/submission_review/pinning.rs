@@ -39,7 +39,7 @@ pub(super) async fn pin_mcp_server_tools(
     request: Parts,
 ) -> Result<Json<BTreeMap<String, PinnedMCPTool>>, ReviewError> {
     let routes = &state;
-    let pinned = manage(caller, PIN_FUNCTION, move |auth| async move {
+    let pinned = manage(routes, caller, PIN_FUNCTION, move |auth| async move {
         pin_tools(routes, &auth, &server_id, &request).await
     })
     .await?;

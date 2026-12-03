@@ -4,12 +4,15 @@ pub(crate) mod support;
 
 use axum::http::StatusCode;
 use betterlite_db::mcp::table_access::types::McpTableError;
-use betterlite_mcp::server_payload::PayloadError;
+use betterlite_mcp::server_payload::{PayloadError, RequestError};
 use rstest::rstest;
 
 use self::support::{
-    ADMIN_KEY, Fixture, REGISTER_BODY, TEAM_KEY, admin, call, context, error_text, get, post, send,
+    ADMIN_KEY, FakeCatalogError, Fixture, INTERNAL_KEY, REGISTER_BODY, TEAM_KEY, admin, call,
+    context, error_text, get, post, send,
 };
+use crate::management_effects::fixtures::transports::SpanHook;
+
 use super::pinning::PIN_PATH;
 use super::review::{APPROVE_PATH, REJECT_PATH};
 use super::submissions::{REGISTER_PATH, SUBMISSIONS_PATH};
@@ -91,12 +94,12 @@ fn reject_requests_default_their_notes(#[case] body: &str, #[case] expected: Opt
 
 // The failure span takes LiteLLM's exception class and status; nothing on the route response shows them
 #[rstest]
-#[case(ReviewError::InvalidBody { issues: Vec::new() }, "RequestValidationError", Some(422))]
+#[case(ReviewError::InvalidBody { source: RequestError::Value(String::from("boom")) }, "RequestValidationError", Some(422))]
 #[case(ReviewError::TeamRequired, "HTTPException", Some(400))]
 #[case(ReviewError::Payload(PayloadError::SeparatorInName { separator: String::from("-"), name: String::from("bad-name") }), "HTTPException", Some(400))]
 #[case(ReviewError::NotFound { server_id: String::from("srv") }, "HTTPException", Some(404))]
-#[case(ReviewError::Catalog(CatalogFetchError::Exception { status: StatusCode::BAD_GATEWAY, message: String::from("upstream unreachable") }), "HTTPException", Some(502))]
-#[case(ReviewError::Catalog(CatalogFetchError::Failed), "Exception", None)]
+#[case(ReviewError::Catalog(CatalogFetchError::Exception { status: StatusCode::BAD_GATEWAY, message: String::from("upstream unreachable"), source: Box::new(FakeCatalogError) }), "HTTPException", Some(502))]
+#[case(ReviewError::Catalog(CatalogFetchError::Failed { source: Box::new(FakeCatalogError) }), "Exception", None)]
 #[case(ReviewError::Store(McpTableError::MissingServerId), "Exception", None)]
 fn failure_facts_name_the_exception_class_and_status(
     #[case] error: ReviewError,
@@ -107,4 +110,58 @@ fn failure_facts_name_the_exception_class_and_status(
     assert_eq!(facts.class_name, class_name);
     assert_eq!(facts.status_code, status);
     assert_eq!(facts.message.as_deref(), Some(error.to_string().as_str()));
+}
+
+// The legacy success hook fires for the caller's own span, with the handler name as the route
+#[tokio::test]
+async fn a_successful_route_emits_the_management_span_for_the_callers_parent() {
+    let fixture = Fixture::new();
+    let reply = call(fixture.router(), get(SUBMISSIONS_PATH, Some(&admin()))).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let spans = fixture.tracing().sent();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].hook, SpanHook::Success);
+    assert_eq!(spans[0].route, "get_mcp_server_submissions");
+    assert_eq!(
+        spans[0].parent,
+        Some(fixture.tracing().parent().context.clone())
+    );
+}
+
+// A refused route takes the failure hook, with LiteLLM's exception class and status
+#[tokio::test]
+async fn a_refused_route_emits_the_management_failure_span_for_the_callers_parent() {
+    let fixture = Fixture::new();
+    let reply = call(
+        fixture.router(),
+        get(SUBMISSIONS_PATH, Some(&context(INTERNAL_KEY))),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+    let spans = fixture.tracing().sent();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].hook, SpanHook::Failure);
+    let exception = spans[0].exception.as_ref().unwrap();
+    assert_eq!(exception.class_name, "HTTPException");
+    assert_eq!(exception.status_code, Some(403));
+    assert_eq!(
+        spans[0].parent,
+        Some(fixture.tracing().parent().context.clone())
+    );
+}
+
+#[tokio::test]
+async fn otel_v2_mode_skips_the_legacy_management_span() {
+    let fixture = Fixture::new().with_otel_v2();
+    let reply = call(fixture.router(), get(SUBMISSIONS_PATH, Some(&admin()))).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert!(fixture.tracing().sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_caller_without_a_parent_span_emits_no_management_span() {
+    let fixture = Fixture::new().without_caller_span();
+    let reply = call(fixture.router(), get(SUBMISSIONS_PATH, Some(&admin()))).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert!(fixture.tracing().sent().is_empty());
 }
