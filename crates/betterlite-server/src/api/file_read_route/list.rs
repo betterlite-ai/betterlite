@@ -70,7 +70,7 @@ where
         Err(failure) => {
             flow::failure::refuse(
                 Arc::clone(&flow.state.hooks),
-                flow.data.clone(),
+                flow.data,
                 flow.operation,
                 failure,
             )
