@@ -44,12 +44,6 @@ pub(crate) fn chat_routes_with_call_id(
     let errors = Arc::new(ErrorLayer::new()?);
     let executor = Arc::clone(&calls.executor);
     let call_port: Arc<dyn ChatCall> = calls;
-    let log = Arc::new(TracingCallLog);
-    let dispatch = Arc::new(Dispatch::new(
-        executor.deployments.clone(),
-        Arc::new(NoRules),
-        log,
-    ));
     let router = Router::new()
         .route("/chat/completions", post(chat_completion))
         .route("/v1/chat/completions", post(chat_completion))
@@ -61,7 +55,6 @@ pub(crate) fn chat_routes_with_call_id(
     Ok(router.with_state(ChatRouteState {
         executor,
         calls: call_port,
-        dispatch,
         include_call_id,
         errors,
     }))
@@ -115,7 +108,6 @@ impl ErrorLayer {
 struct ChatRouteState {
     executor: Arc<ChatExecutor>,
     calls: Arc<dyn ChatCall>,
-    dispatch: Arc<Dispatch>,
     include_call_id: bool,
     errors: Arc<ErrorLayer>,
 }
@@ -196,6 +188,9 @@ async fn execute_chat(
     deployment: &ChatDeployment,
     call: &CallContext<'_>,
 ) -> Response {
+    // Dispatch must resolve the request's routed deployment, including intake overrides.
+    let log = Arc::new(TracingCallLog);
+    let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
@@ -209,7 +204,7 @@ async fn execute_chat(
         deadline: None,
         privacy: false,
     });
-    match state.dispatch.execute(operation, &context).await {
+    match dispatch.execute(operation, &context).await {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             let response_headers = success_headers(
                 &answer.upstream_headers,

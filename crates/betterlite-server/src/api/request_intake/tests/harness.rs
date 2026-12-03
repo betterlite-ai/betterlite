@@ -140,7 +140,7 @@ pub(super) fn auth_for(key: UserAPIKeyAuth) -> AuthContext {
     }
 }
 
-fn router(fixture: &Fixture, auth: &AuthContext, peer: Option<SocketAddr>) -> Router {
+pub(super) fn router(fixture: &Fixture, auth: &AuthContext, peer: Option<SocketAddr>) -> Router {
     let calls = ChatCalls::new(
         &fixture.server.config,
         Arc::clone(&fixture.server.executor),
@@ -173,7 +173,7 @@ pub(super) struct Upstream {
     pub(super) body: IndexMap<String, Json>,
 }
 
-async fn upstream(listener: TcpListener) -> Option<Upstream> {
+pub(super) async fn upstream(listener: &TcpListener) -> Option<Upstream> {
     let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
         return None;
     };
@@ -193,14 +193,20 @@ async fn upstream(listener: TcpListener) -> Option<Upstream> {
         .unwrap_or(0);
     let mut body = vec![0_u8; length];
     stream.read_exact(&mut body).await.ok()?;
+    let decoded = object(serde_json::from_slice(&body).expect("the provider body is JSON"));
+    let (content_type, answer) = if decoded.get("stream") == Some(&Json::Bool(true)) {
+        ("text/event-stream", STREAM_ANSWER)
+    } else {
+        ("application/json", ANSWER)
+    };
     let reply = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{ANSWER}",
-        ANSWER.len()
+        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n{answer}",
+        answer.len()
     );
     stream.write_all(reply.as_bytes()).await.ok()?;
     Some(Upstream {
         head: head_text,
-        body: object(serde_json::from_slice(&body).expect("the provider body is JSON")),
+        body: decoded,
     })
 }
 
@@ -212,6 +218,8 @@ pub(super) async fn exchange(
     peer: Option<SocketAddr>,
 ) -> (Option<Upstream>, Response) {
     let answered = router(fixture, auth, peer).oneshot(request);
-    let (sent, response) = tokio::join!(upstream(listener), answered);
+    let (sent, response) = tokio::join!(upstream(&listener), answered);
     (sent, response.expect("the route answers"))
 }
+
+const STREAM_ANSWER: &str = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";

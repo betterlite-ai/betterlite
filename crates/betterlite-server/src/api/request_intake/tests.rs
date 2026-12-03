@@ -17,6 +17,7 @@ use harness::{
 };
 
 mod extra;
+mod forwarding;
 mod harness;
 mod principal;
 
@@ -453,7 +454,12 @@ async fn forwarded_by_module_setting() {
         &AUTH_HEADERS,
     )
     .await;
-    assert!(upstream_result.is_some(), "the provider is called");
+    let sent = upstream_result.expect("the provider is called");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer provider-key")
+    );
     assert_eq!(text(&result.data, "api_key"), Some("provider-key"));
 }
 
