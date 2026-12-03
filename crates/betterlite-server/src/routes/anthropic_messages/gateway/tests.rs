@@ -945,6 +945,21 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
     assert_eq!((host.clock)(), pinned);
 }
 
+#[test]
+fn the_gateway_host_knows_configured_model_group_names() {
+    let config = load(
+        "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n",
+    );
+    let state = state_for(&config);
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let host = dispatch
+        .parts
+        .host
+        .as_ref()
+        .expect("the Vertex Messages host builds");
+    assert!(host.anthropic.known_model_names.contains("vertex-messages"));
+}
+
 struct ExpandingMcp;
 
 impl McpExpansion for ExpandingMcp {

@@ -77,7 +77,11 @@ pub(super) fn build(
             patterns,
             provider_catalog: Catalog::new(),
             environment: environment.clone(),
-            known_model_names: BTreeSet::new(),
+            known_model_names: config
+                .model_list
+                .iter()
+                .map(|deployment| deployment.model_name.clone())
+                .collect::<BTreeSet<_>>(),
             custom_providers: BTreeSet::new(),
             credentials: GlobalCredentials::default(),
             hf: HfConfigClient {
