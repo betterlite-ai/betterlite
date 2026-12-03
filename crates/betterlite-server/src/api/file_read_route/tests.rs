@@ -134,12 +134,19 @@ async fn verify_provider_precedence() {
     .await;
     assert_eq!(path.kwargs.custom_llm_provider.0, "anthropic");
     let from_header = recorded_retrieve(
-        "/files/f?provider=azure&custom_llm_provider=hosted_vllm",
+        "/files/f?custom_llm_provider=hosted_vllm",
         r#"{"custom_llm_provider":"litellm_proxy"}"#,
         &[("custom-llm-provider", "manus")],
     )
     .await;
     assert_eq!(from_header.kwargs.custom_llm_provider.0, "manus");
+    let from_provider_query = recorded_retrieve(
+        "/files/f?provider=azure&custom_llm_provider=hosted_vllm",
+        "",
+        &[("custom-llm-provider", "manus")],
+    )
+    .await;
+    assert_eq!(from_provider_query.kwargs.custom_llm_provider.0, "azure");
     let from_query = recorded_retrieve(
         "/files/f?provider=azure&custom_llm_provider=hosted_vllm",
         "",
