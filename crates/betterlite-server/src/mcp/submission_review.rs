@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::error::Error as StdError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -20,6 +19,7 @@ use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::error::MutationError;
+use betterlite_mcp::registry_reload::ports::ToolListError;
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_mcp::server_payload::rules::identifier_conflict_message;
 use betterlite_mcp::server_payload::{PayloadError, RequestError};
@@ -115,12 +115,12 @@ pub enum CatalogFetchError {
         status: StatusCode,
         message: String,
         #[source]
-        source: Box<dyn StdError + Send + Sync>,
+        source: ToolListError,
     },
     #[error("the upstream tool catalog could not be fetched")]
     Failed {
         #[source]
-        source: Box<dyn StdError + Send + Sync>,
+        source: ToolListError,
     },
 }
 
@@ -135,29 +135,15 @@ pub(crate) trait CatalogFetcher: Send + Sync {
     ) -> Result<BTreeMap<String, PinnedMCPTool>, CatalogFetchError>;
 }
 
-// B8625's legacy management hooks plus the caller's live span, which the auth record keeps as a marker only
+// B8625's legacy management hooks plus the caller's live span, which the auth record keeps as a marker only;
+// B3858's hooks are infallible, so the hook itself has no failure to report
 #[async_trait]
 pub(crate) trait ManagementTracing: Send + Sync {
     fn parent_span(&self, auth: &UserAPIKeyAuth) -> Option<LiveSpan>;
 
-    async fn emit_success(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), ManagementTracingError>;
+    async fn emit_success(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>);
 
-    async fn emit_failure(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), ManagementTracingError>;
-}
-
-// A hook failure only reaches the wrapper's debug log, so its cause stays typed behind that message
-#[derive(Debug, Error)]
-pub enum ManagementTracingError {
-    #[error("the management span hook failed")]
-    Hook(#[source] Box<dyn StdError + Send + Sync>),
+    async fn emit_failure(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>);
 }
 
 // The ports and values the six routes read; B8625 builds this once with a struct literal

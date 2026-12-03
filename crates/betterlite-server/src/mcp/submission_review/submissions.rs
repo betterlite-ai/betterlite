@@ -17,7 +17,6 @@ use chrono::Utc;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::failure_hook::ports::Clock as _;
 use crate::mcp::management_visibility::{redact_mcp_credentials_list, user_is_full_admin};
 // ast-grep-ignore: no-long-names - B4717's sanitizer keeps LiteLLM's name
 use crate::mcp::management_visibility::sanitize_mcp_server_list_for_non_admin;
@@ -78,15 +77,16 @@ async fn list_submissions(
         .map_err(ReviewError::Store)?;
     let registry = state.registry.read().await;
     let public_ids = registry.public_mcp_servers();
-    let items = redact_mcp_credentials_list(&summary.items, &registry, public_ids)
+    let redacted = redact_mcp_credentials_list(&summary.items, &registry, public_ids)
         .map_err(ReviewError::Redaction)?;
     let items = if user_is_full_admin(auth) {
-        items
+        redacted
     } else {
         // ast-grep-ignore: no-long-names - B4717's sanitizer keeps LiteLLM's name
-        sanitize_mcp_server_list_for_non_admin(&items, &registry, public_ids)
+        sanitize_mcp_server_list_for_non_admin(&redacted, &registry, public_ids)
             .map_err(ReviewError::Redaction)?
     };
+    drop(registry);
     Ok(SubmissionsPayload {
         total: summary.total,
         pending_review: summary.pending_review,
@@ -139,23 +139,26 @@ async fn register(
         .user_id
         .filter(|value| !value.is_empty())
         .unwrap_or(team_id);
-    let created = match state
-        .store
-        .create_if_identifier_free(payload, &author)
-        .await
-    {
-        Ok(CreatedServer::Created(server)) => *server,
-        Ok(CreatedServer::Conflict(conflict)) => {
-            return Err(ReviewError::IdentifierConflict {
-                conflict: *conflict,
-            });
-        }
+    let created = create_submission(state, payload, &author).await?;
+    redacted_row(state, &created).await
+}
+
+// LiteLLM's create step: an identifier collision is the 409, any other write failure the 500
+async fn create_submission(
+    state: &SubmissionReview,
+    payload: &NewMCPServerRequest,
+    author: &str,
+) -> Result<McpServerTable, ReviewError> {
+    match state.store.create_if_identifier_free(payload, author).await {
+        Ok(CreatedServer::Created(server)) => Ok(*server),
+        Ok(CreatedServer::Conflict(conflict)) => Err(ReviewError::IdentifierConflict {
+            conflict: *conflict,
+        }),
         Err(error) => {
             tracing::error!("Error registering mcp server: {error}");
-            return Err(ReviewError::RegisterFailed { source: error });
+            Err(ReviewError::RegisterFailed { source: error })
         }
-    };
-    redacted_row(state, &created).await
+    }
 }
 
 mod tests;

@@ -61,8 +61,8 @@ async fn pin_tools(
         .get_mcp_server(server_id)
         .await
         .map_err(ReviewError::Store)?;
-    let server = state.view.server_by_id(server_id).await;
-    let (Some(_stored), Some(server)) = (stored, server) else {
+    let live = state.view.server_by_id(server_id).await;
+    let (Some(_stored), Some(server)) = (stored, live) else {
         return Err(ReviewError::NotFoundInDatabase {
             server_id: server_id.to_owned(),
         });
@@ -88,12 +88,12 @@ async fn store_pinned_tools(
     pinned: Option<&BTreeMap<String, PinnedMCPTool>>,
     auth: &UserAPIKeyAuth,
 ) -> Result<(), ReviewError> {
-    let record = state
+    let updated = state
         .store
         .set_mcp_server_pinned_tools(server_id, pinned, &touched_by(auth))
         .await
         .map_err(ReviewError::Store)?;
-    let Some(record) = record else {
+    let Some(record) = updated else {
         return Err(ReviewError::NotFoundInDatabase {
             server_id: server_id.to_owned(),
         });

@@ -27,6 +27,7 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry_reload::error::MutationError;
+use betterlite_mcp::registry_reload::ports::ToolListError;
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_mcp::server_record::MCPServer;
 use chrono::{DateTime, FixedOffset};
@@ -41,8 +42,8 @@ use crate::failure_hook::ports::Clock;
 use crate::mcp::server_writes::{CreatedServer, ServerWriteError};
 
 use super::super::{
-    CatalogFetchError, CatalogFetcher, DbReads, ManagementTracing, RegistryReload, RegistryView,
-    SubmissionReview, SubmitterCache, routes,
+    CatalogFetchError, CatalogFetcher, DbReads, RegistryReload, RegistryView, SubmissionReview,
+    SubmitterCache, routes,
 };
 
 mod span_fixture;
@@ -98,10 +99,6 @@ pub(crate) fn outage_error() -> McpTableError {
         },
     })
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("the fake catalog fetch failed")]
-pub(crate) struct FakeCatalogError;
 
 pub(crate) fn row(json: &str) -> McpServerTable {
     serde_json::from_str(json).unwrap()
@@ -630,10 +627,10 @@ impl CatalogFetcher for FakeCatalog {
             CatalogBehavior::Exception { status, message } => Err(CatalogFetchError::Exception {
                 status: *status,
                 message: message.clone(),
-                source: Box::new(FakeCatalogError),
+                source: ToolListError::Failed(message.clone()),
             }),
             CatalogBehavior::Failed => Err(CatalogFetchError::Failed {
-                source: Box::new(FakeCatalogError),
+                source: ToolListError::Failed(String::from("upstream tool list failed")),
             }),
         }
     }
@@ -707,7 +704,7 @@ impl Fixture {
         self
     }
 
-    pub(crate) fn without_caller_span(mut self) -> Self {
+    pub(crate) fn without_caller_span(self) -> Self {
         self.tracing.parent_enabled.store(false, Ordering::SeqCst);
         self
     }
@@ -752,18 +749,23 @@ impl Fixture {
     }
 
     pub(crate) fn state(&self) -> SubmissionReview {
-        let tracing: Arc<dyn ManagementTracing> = Arc::clone(&self.tracing);
-        let clock: Arc<dyn Clock> = Arc::clone(&self.clock);
+        let tracing = Arc::clone(&self.tracing);
+        let clock = Arc::clone(&self.clock);
+        let store = Arc::clone(&self.store);
+        let view = Arc::clone(&self.view);
+        let mutator = Arc::clone(&self.mutator);
+        let cache = Arc::clone(&self.cache);
+        let catalog = Arc::clone(&self.catalog);
         SubmissionReview {
             database: self
                 .database
                 .then(|| Arc::new(PostgresStore { pool: None })),
-            store: Arc::clone(&self.store),
+            store,
             registry: self.registry(),
-            view: Arc::clone(&self.view),
-            mutator: Arc::clone(&self.mutator),
-            submitter_cache: Arc::clone(&self.cache),
-            catalog: Arc::clone(&self.catalog),
+            view,
+            mutator,
+            submitter_cache: cache,
+            catalog,
             tracing,
             otel_v2_enabled: self.otel_v2_enabled,
             body_settings: RequestBodySettings::default(),

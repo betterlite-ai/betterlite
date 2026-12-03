@@ -12,7 +12,7 @@ use crate::management_effects::fixtures::transports::{
     RecordingSpanTransport, SentManagementSpan, SpanHook,
 };
 use crate::management_payload::otel_span::ManagementSpanTransport;
-use crate::mcp::submission_review::{ManagementTracing, ManagementTracingError};
+use crate::mcp::submission_review::ManagementTracing;
 
 // B8625's management hooks and the caller's span, recorded by the shared span transport
 pub(crate) struct FixtureTracing {
@@ -41,8 +41,8 @@ impl FixtureTracing {
         hook: SpanHook,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), ManagementTracingError> {
-        let outcome = match hook {
+    ) {
+        let recorded = match hook {
             SpanHook::Success => {
                 ManagementSpanTransport::success_hook(&self.spans, payload, parent_otel_span).await
             }
@@ -50,7 +50,7 @@ impl FixtureTracing {
                 ManagementSpanTransport::failure_hook(&self.spans, payload, parent_otel_span).await
             }
         };
-        outcome.map_err(|error| ManagementTracingError::Hook(Box::new(error)))
+        recorded.expect("the recording transport accepts every hook");
     }
 
     pub(crate) fn sent(&self) -> Vec<SentManagementSpan> {
@@ -70,19 +70,11 @@ impl ManagementTracing for FixtureTracing {
             .then(|| self.parent.clone())
     }
 
-    async fn emit_success(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), ManagementTracingError> {
-        self.emit(Success, payload, parent_otel_span).await
+    async fn emit_success(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
+        self.emit(Success, payload, parent_otel_span).await;
     }
 
-    async fn emit_failure(
-        &self,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) -> Result<(), ManagementTracingError> {
-        self.emit(Failure, payload, parent_otel_span).await
+    async fn emit_failure(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
+        self.emit(Failure, payload, parent_otel_span).await;
     }
 }

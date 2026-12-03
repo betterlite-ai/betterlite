@@ -4,12 +4,13 @@ pub(crate) mod support;
 
 use axum::http::StatusCode;
 use betterlite_db::mcp::table_access::types::McpTableError;
+use betterlite_mcp::registry_reload::ports::ToolListError;
 use betterlite_mcp::server_payload::{PayloadError, RequestError};
 use rstest::rstest;
 
 use self::support::{
-    ADMIN_KEY, FakeCatalogError, Fixture, INTERNAL_KEY, REGISTER_BODY, TEAM_KEY, admin, call,
-    context, error_text, get, post, send,
+    ADMIN_KEY, Fixture, INTERNAL_KEY, REGISTER_BODY, TEAM_KEY, admin, call, context, error_text,
+    get, post, send,
 };
 use crate::management_effects::fixtures::transports::SpanHook;
 
@@ -98,8 +99,8 @@ fn reject_requests_default_their_notes(#[case] body: &str, #[case] expected: Opt
 #[case(ReviewError::TeamRequired, "HTTPException", Some(400))]
 #[case(ReviewError::Payload(PayloadError::SeparatorInName { separator: String::from("-"), name: String::from("bad-name") }), "HTTPException", Some(400))]
 #[case(ReviewError::NotFound { server_id: String::from("srv") }, "HTTPException", Some(404))]
-#[case(ReviewError::Catalog(CatalogFetchError::Exception { status: StatusCode::BAD_GATEWAY, message: String::from("upstream unreachable"), source: Box::new(FakeCatalogError) }), "HTTPException", Some(502))]
-#[case(ReviewError::Catalog(CatalogFetchError::Failed { source: Box::new(FakeCatalogError) }), "Exception", None)]
+#[case(ReviewError::Catalog(CatalogFetchError::Exception { status: StatusCode::BAD_GATEWAY, message: String::from("upstream unreachable"), source: ToolListError::Failed(String::from("upstream unreachable")) }), "HTTPException", Some(502))]
+#[case(ReviewError::Catalog(CatalogFetchError::Failed { source: ToolListError::Failed(String::from("upstream unreachable")) }), "Exception", None)]
 #[case(ReviewError::Store(McpTableError::MissingServerId), "Exception", None)]
 fn failure_facts_name_the_exception_class_and_status(
     #[case] error: ReviewError,

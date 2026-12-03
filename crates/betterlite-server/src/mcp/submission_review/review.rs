@@ -44,12 +44,12 @@ async fn approve_submission(
         return Err(ReviewError::ApproveForbidden);
     }
     require_database(state.database.as_deref(), DATABASE_MESSAGE)?;
-    let existing = state
+    let stored = state
         .store
         .get_mcp_server(server_id)
         .await
         .map_err(ReviewError::Store)?;
-    let Some(existing) = existing else {
+    let Some(existing) = stored else {
         return Err(ReviewError::NotFound {
             server_id: server_id.to_owned(),
         });

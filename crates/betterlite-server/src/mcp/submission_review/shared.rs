@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,21 +23,21 @@ use crate::management_payload::otel_span::{ManagementSpanDeps, ManagementSpanTra
 use crate::mcp::admin_credential_view::redact_mcp_credentials;
 use crate::mcp::management_access::get_prisma_client_or_throw;
 
-use super::{ManagementTracing, ManagementTracingError, ReviewError, SubmissionReview};
+use super::{ManagementTracing, ReviewError, SubmissionReview};
 
 // B110's hooks behind this module's port, so the wrapper sees one sized transport type
 struct SpanTransport(Arc<dyn ManagementTracing>);
 
 #[async_trait]
 impl ManagementSpanTransport for SpanTransport {
-    type Error = ManagementTracingError;
+    type Error = Infallible;
 
     async fn success_hook(
         &self,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        self.0.emit_success(payload, parent_otel_span).await
+        Ok(self.0.emit_success(payload, parent_otel_span).await)
     }
 
     async fn failure_hook(
@@ -44,7 +45,28 @@ impl ManagementSpanTransport for SpanTransport {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        self.0.emit_failure(payload, parent_otel_span).await
+        Ok(self.0.emit_failure(payload, parent_otel_span).await)
+    }
+}
+
+// The wrapper's dependencies for these routes: no alert, no cache, the module's span transport and clock
+fn management_deps<'deps>(
+    state: &'deps SubmissionReview,
+    transport: &'deps SpanTransport,
+    effects: &'deps NoEffects,
+    auth: &'deps UserAPIKeyAuth,
+) -> ManagementDeps<'deps, NoEffects, SpanTransport, NoEffects> {
+    ManagementDeps {
+        alert: Option::<&NoEffects>::None,
+        span: ManagementSpanDeps {
+            transport: Some(transport),
+            otel_v2_enabled: state.otel_v2_enabled,
+            body_settings: &state.body_settings,
+            limits: &state.limits,
+        },
+        cache: effects,
+        default_auth: auth,
+        clock: Arc::clone(&state.clock),
     }
 }
 
@@ -69,18 +91,7 @@ where
             .and_then(|key| state.tracing.parent_span(key));
         let transport = SpanTransport(Arc::clone(&state.tracing));
         let effects = NoEffects;
-        let deps = ManagementDeps {
-            alert: Option::<&NoEffects>::None,
-            span: ManagementSpanDeps {
-                transport: Some(&transport),
-                otel_v2_enabled: state.otel_v2_enabled,
-                body_settings: &state.body_settings,
-                limits: &state.limits,
-            },
-            cache: &effects,
-            default_auth: &auth,
-            clock: Arc::clone(&state.clock),
-        };
+        let deps = management_deps(state, &transport, &effects, &auth);
         let call = ManagementCall {
             function_name,
             request_kwargs: JsonObject::new(),
@@ -122,5 +133,7 @@ pub(super) async fn redacted_row(
 ) -> Result<McpServerTable, ReviewError> {
     let registry = state.registry.read().await;
     let public_ids = registry.public_mcp_servers();
-    redact_mcp_credentials(server, &registry, public_ids).map_err(ReviewError::Redaction)
+    let redacted = redact_mcp_credentials(server, &registry, public_ids);
+    drop(registry);
+    redacted.map_err(ReviewError::Redaction)
 }

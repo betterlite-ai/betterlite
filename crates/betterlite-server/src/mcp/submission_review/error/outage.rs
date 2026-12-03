@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::classification::STALE_PLAN_MARKER;
@@ -51,10 +51,11 @@ pub(super) fn database_outage(error: &ReviewError) -> Option<ServiceUnavailable>
 }
 
 // the driver failure inside a store or table error; decode, JSON and table failures are not outages
-fn native_fault(error: &McpTableError) -> Option<&DbError> {
+const fn native_fault(error: &McpTableError) -> Option<&DbError> {
     match error {
-        McpTableError::Database(source) => Some(source),
-        McpTableError::Table(TableError::Database(source)) => Some(source),
+        McpTableError::Database(source) | McpTableError::Table(TableError::Database(source)) => {
+            Some(source)
+        }
         McpTableError::Table(
             TableError::Batch(_)
             | TableError::Row(_)
