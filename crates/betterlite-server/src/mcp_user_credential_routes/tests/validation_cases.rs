@@ -133,6 +133,42 @@ async fn an_array_body_is_not_a_dictionary() {
 }
 
 #[tokio::test]
+async fn a_populated_array_body_is_not_a_dictionary() {
+    let reply = call(
+        Harness::new().router(),
+        post(
+            &byok_uri("srv-byok"),
+            Some(&context(MEMBER)),
+            r#"["secret",true]"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.issues(),
+        one("model_attributes_type", &["body"], DICTIONARY_TYPE)
+    );
+}
+
+#[tokio::test]
+async fn a_populated_oauth_array_body_is_not_a_dictionary() {
+    let reply = call(
+        Harness::new().router(),
+        post(
+            &oauth_uri("srv-plain"),
+            Some(&context(MEMBER)),
+            r#"["token",null,null,null]"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.issues(),
+        one("model_attributes_type", &["body"], DICTIONARY_TYPE)
+    );
+}
+
+#[tokio::test]
 async fn malformed_json_is_reported_before_the_handler() {
     let reply = call(
         Harness::new().router(),

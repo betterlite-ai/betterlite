@@ -4,7 +4,7 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde_json::error::Category;
 use serde_path_to_error::Segment;
 use thiserror::Error;
@@ -92,6 +92,14 @@ where
     let Ok(text) = str::from_utf8(body) else {
         return Err(InputRefusal::Unreadable);
     };
+    // serde also reads a struct from a positional array, and FastAPI's model is an object only
+    if text.trim_start().starts_with('[') {
+        return Err(if serde_json::from_str::<IgnoredAny>(text).is_ok() {
+            not_a_dictionary()
+        } else {
+            InputRefusal::Validation(vec![issue("json_invalid", &["body"], JSON_DECODE_ERROR)])
+        });
+    }
     let mut deserializer = serde_json::Deserializer::from_str(text);
     let decoded = serde_path_to_error::deserialize(&mut deserializer)
         .map_err(|source| typed_refusal(&source))?;
