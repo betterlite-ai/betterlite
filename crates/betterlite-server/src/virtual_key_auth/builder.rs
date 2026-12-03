@@ -1,5 +1,3 @@
-mod failure;
-
 use super::intake::{Headers, Received};
 use super::ports::CustomRequest;
 use crate::auth::auth_headers::lowercased_headers;
@@ -28,12 +26,12 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::fmt::Display;
 use std::sync::Arc;
 #[derive(Debug)]
 pub(super) struct Resolved {
     pub(super) token: UserAPIKeyAuth,
     pub(super) context: Option<AuthContext>,
-    pub(super) presented: Option<SecretString>,
 }
 pub(super) struct Builder<'request> {
     pub(super) state: &'request Arc<ServerState>,
@@ -45,6 +43,24 @@ pub(super) struct Builder<'request> {
     pub(super) master: Option<&'request SecretString>,
 }
 impl Builder<'_> {
+    fn failure<M>(&self, message: M) -> StageFailure
+    where
+        M: Display,
+    {
+        self.failed(AuthFailure::Other {
+            message: message.to_string(),
+            param: None,
+        })
+    }
+
+    fn failed(&self, source: AuthFailure) -> StageFailure {
+        StageFailure::ResolvedKey(Box::new(ValidationFailure {
+            source: Box::new(source),
+            identity: None,
+            request_data: self.body.clone(),
+        }))
+    }
+
     pub(super) async fn run(mut self) -> Result<Resolved, StageFailure> {
         super::preflight(super::Preflight {
             state: self.state.as_ref(),
@@ -56,14 +72,14 @@ impl Builder<'_> {
         let values = lowercased_headers(&self.parts.headers);
         let query = self.parts.uri.query().map(str::to_owned);
         let input = self.credential_input(&values, query.as_deref());
-        let mut selected = match input.custom_key_header_name {
-            Some(name) => Some(custom_key_header(input.headers, name)),
-            None => get_api_key(&input).api_key,
-        };
+        let mut selected = input.custom_key_header_name.map_or_else(
+            || get_api_key(&input).api_key,
+            |name| Some(custom_key_header(input.headers, name)),
+        );
         if let Some(resolved) = self.custom(selected.as_ref()).await? {
             return Ok(resolved);
         }
-        if let Some(resolved) = self.public_route(selected.as_ref())? {
+        if let Some(resolved) = self.public_route()? {
             return Ok(resolved);
         }
         let dispatched = auth_backend_dispatch::run(
@@ -74,7 +90,7 @@ impl Builder<'_> {
         )
         .await?;
         if let Some(context) = dispatched {
-            return self.dispatched(context, selected);
+            return self.dispatched(context);
         }
         if let Some(resolved) = self.pass_through(&values, query.as_deref(), &mut selected)? {
             return Ok(resolved);
@@ -113,13 +129,9 @@ impl Builder<'_> {
         Ok(Some(Resolved {
             token,
             context: None,
-            presented: selected.cloned(),
         }))
     }
-    fn public_route(
-        &self,
-        presented: Option<&SecretString>,
-    ) -> Result<Option<Resolved>, StageFailure> {
+    fn public_route(&self) -> Result<Option<Resolved>, StageFailure> {
         let metrics_required = self.state.auth_headers.settings.metrics_required;
         if requires_auth_despite_public(self.route, metrics_required) {
             return Ok(None);
@@ -137,14 +149,9 @@ impl Builder<'_> {
         Ok(Some(Resolved {
             token,
             context: None,
-            presented: presented.cloned(),
         }))
     }
-    fn dispatched(
-        &self,
-        context: AuthContext,
-        presented: Option<SecretString>,
-    ) -> Result<Resolved, StageFailure> {
+    fn dispatched(&self, context: AuthContext) -> Result<Resolved, StageFailure> {
         let token = match context.principal.source_key.0.clone() {
             Some(token) => token,
             None => constructed_identity(None, None, None).map_err(|error| self.failure(error))?,
@@ -152,7 +159,6 @@ impl Builder<'_> {
         Ok(Resolved {
             token,
             context: Some(context),
-            presented,
         })
     }
     fn pass_through(
@@ -172,7 +178,6 @@ impl Builder<'_> {
                 Ok(Some(Resolved {
                     token,
                     context: None,
-                    presented: None,
                 }))
             }
             CheckedCredential::Key(key) => {
@@ -195,7 +200,6 @@ impl Builder<'_> {
             return Ok(Resolved {
                 token,
                 context: None,
-                presented: selected,
             });
         };
         self.master_gate(selected, master).await
@@ -214,7 +218,7 @@ impl Builder<'_> {
             return Err(self.failure(message));
         }
         if self.route == "/user/auth" {
-            return self.user_auth(presented);
+            return self.user_auth();
         }
         let request = MasterDatabaseRequest {
             presented: PresentedCredential::Text(presented.clone()),
@@ -237,17 +241,15 @@ impl Builder<'_> {
         Ok(Resolved {
             token: outcome.token,
             context: None,
-            presented: Some(presented),
         })
     }
-    fn user_auth(&self, presented: SecretString) -> Result<Resolved, StageFailure> {
+    fn user_auth(&self) -> Result<Resolved, StageFailure> {
         if self.state.config.sections.virtual_key_auth.allow_user_auth {
             let token =
                 constructed_identity(None, None, None).map_err(|error| self.failure(error))?;
             return Ok(Resolved {
                 token,
                 context: None,
-                presented: Some(presented),
             });
         }
         Err(self.failed(AuthFailure::Http {
@@ -272,7 +274,7 @@ impl Builder<'_> {
             server_root_path: &slot.server_root_path,
         }
     }
-    fn custom_request<'request>(
+    const fn custom_request<'request>(
         &'request self,
         key: Option<&'request SecretString>,
     ) -> CustomRequest<'request> {

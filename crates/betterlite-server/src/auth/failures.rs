@@ -81,47 +81,29 @@ impl From<ModelAccessRejection> for StageFailure {
 const UNHANDLED_ERROR: (StatusCode, &str) =
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error");
 
+#[rustfmt::skip]
 pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
     match failure {
-        StageFailure::ResolvedKey(failed) => {
-            denial_response(as_proxy_exception(&failed.source).exception())
-        }
+        StageFailure::ResolvedKey(failed) => denial_response(as_proxy_exception(&failed.source).exception()),
         StageFailure::Authentication(authentication) => authentication_error(authentication),
         StageFailure::ModelAccess(rejection) => rejection_response(rejection),
-        StageFailure::KeyLookup(exception)
-        | StageFailure::AuthModelGrants(exception)
-        | StageFailure::JwtKeys(exception)
-        | StageFailure::JwtVerification(exception)
-        | StageFailure::JwtTeamSelection(exception)
-        | StageFailure::JwtDbTeams(exception)
-        | StageFailure::EntityModelAccess(exception)
-        | StageFailure::AuthRequestPolicy(exception)
-        | StageFailure::TrustedNetwork(exception)
-        | StageFailure::AuthHeaders(exception)
-        | StageFailure::ResourceGrants(exception)
-        | StageFailure::Pricing(exception)
-        | StageFailure::TagBudgets(exception)
-        | StageFailure::RequestBodySafety(exception)
-        | StageFailure::JwtPermissions(exception)
-        | StageFailure::VirtualKeyRoutes(exception)
-        | StageFailure::KeyBudgets(exception)
-        | StageFailure::ModelBudgets(exception)
-        | StageFailure::TeamBudgets(exception)
-        | StageFailure::TenantBudgets(exception)
-        | StageFailure::OrganizationRoutePolicy(exception)
-        | StageFailure::AuthRoutePolicy(exception)
-        | StageFailure::OrgLookup(exception)
-        | StageFailure::EndUsers(exception)
-        | StageFailure::AuthPolicySupport(exception)
-        | StageFailure::ModelGrants(exception)
-        | StageFailure::OauthTokens(exception)
-        | StageFailure::AuthContextSources(exception)
-        | StageFailure::EndUserIdentity(exception)
-        | StageFailure::AuthCommonChecks(exception)
-        | StageFailure::AuthAdmission(exception)
-        | StageFailure::CentralAuthChecks(exception)
-        | StageFailure::KeyContext(exception)
-        | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
+        StageFailure::KeyLookup(exception) | StageFailure::AuthModelGrants(exception)
+        | StageFailure::JwtKeys(exception) | StageFailure::JwtVerification(exception)
+        | StageFailure::JwtTeamSelection(exception) | StageFailure::JwtDbTeams(exception)
+        | StageFailure::EntityModelAccess(exception) | StageFailure::AuthRequestPolicy(exception)
+        | StageFailure::TrustedNetwork(exception) | StageFailure::AuthHeaders(exception)
+        | StageFailure::ResourceGrants(exception) | StageFailure::Pricing(exception)
+        | StageFailure::TagBudgets(exception) | StageFailure::RequestBodySafety(exception)
+        | StageFailure::JwtPermissions(exception) | StageFailure::VirtualKeyRoutes(exception)
+        | StageFailure::KeyBudgets(exception) | StageFailure::ModelBudgets(exception)
+        | StageFailure::TeamBudgets(exception) | StageFailure::TenantBudgets(exception)
+        | StageFailure::OrganizationRoutePolicy(exception) | StageFailure::AuthRoutePolicy(exception)
+        | StageFailure::OrgLookup(exception) | StageFailure::EndUserIdentity(exception)
+        | StageFailure::EndUsers(exception) | StageFailure::AuthPolicySupport(exception)
+        | StageFailure::ModelGrants(exception) | StageFailure::AuthContextSources(exception)
+        | StageFailure::OauthTokens(exception) | StageFailure::AuthCommonChecks(exception)
+        | StageFailure::AuthAdmission(exception) | StageFailure::CentralAuthChecks(exception)
+        | StageFailure::KeyContext(exception) | StageFailure::BudgetAdmissionHandoff(exception) => denial_response(exception),
         StageFailure::Unhandled => UNHANDLED_ERROR.into_response(),
     }
 }

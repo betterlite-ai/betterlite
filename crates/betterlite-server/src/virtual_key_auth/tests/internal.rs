@@ -75,7 +75,7 @@ impl InternalAdmission for RecordingAdmission {
 
 fn internal_state(resolver: Arc<StoredHashResolver>) -> Arc<crate::state::ServerState> {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
-    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
+    let port: Arc<dyn MasterKeyResolver> = Arc::<StoredHashResolver>::clone(&resolver);
     let slot = Arc::get_mut(&mut state).expect("the state is unshared");
     slot.auth_key_validation.has_database = true;
     *slot
@@ -136,7 +136,7 @@ async fn internal_resolve_before_safety() {
     let mut state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  allowed_routes:\n    - /v1/embeddings\n",
     );
-    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
+    let port: Arc<dyn MasterKeyResolver> = Arc::<StoredHashResolver>::clone(&resolver);
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.auth_key_validation.has_database = true;
@@ -153,7 +153,10 @@ async fn internal_resolve_before_safety() {
     let failure = internal_job::authorize(&state, &master_key, job(&hash, &uri, &headers, b""))
         .await
         .expect_err("the pre-db route check rejects the job");
-    assert!(matches!(failure, StageFailure::AuthRequestPolicy(_)));
+    assert!(matches!(
+        failure.failure.as_ref(),
+        StageFailure::AuthRequestPolicy(_)
+    ));
     assert_eq!(
         resolver.calls.load(Ordering::Acquire),
         1_usize,
@@ -234,6 +237,6 @@ async fn internal_raw_route_and_principal_error_propagates() {
     let failure = internal_job::authorize(&state, &master_key, job(&hash, &uri, &headers, b""))
         .await
         .expect_err("a principal error propagates from the internal path");
-    assert!(matches!(failure, StageFailure::Unhandled));
+    assert!(matches!(failure.failure.as_ref(), StageFailure::Unhandled));
     assert_eq!(principal.calls.load(Ordering::Acquire), 1_usize);
 }

@@ -83,13 +83,13 @@ async fn websocket_header_precedence_and_case() {
     );
     let headers = header_map(&[
         ("authorization", "Bearer sk-master"),
-        ("x-litellm-api-key", "sk-other"),
+        ("x-litellm-api-key", "Bearer sk-other"),
     ]);
     let denial =
         denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
     match denial.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(*status, 403);
+            assert_eq!(status, 403);
             assert_eq!(detail, "No connected db.");
         }
         SocketException::WebSocket { code } => {
@@ -178,7 +178,7 @@ async fn websocket_missing_and_malformed_close1008_http403() {
 async fn websocket_invalid_key_quiet1008() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let resolver = Arc::new(FakeResolver::invalid());
-    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
+    let port: Arc<dyn MasterKeyResolver> = Arc::<FakeResolver>::clone(&resolver);
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.auth_key_validation.has_database = true;
@@ -213,7 +213,7 @@ async fn websocket_other_failure_logs_close403() {
     assert_eq!(denied.close_code, Some(1008));
     match &denied.exception {
         SocketException::Http { status, detail } => {
-            assert_eq!(status, 403);
+            assert_eq!(*status, 403);
             assert_eq!(detail, "No connected db.");
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),

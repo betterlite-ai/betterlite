@@ -1,6 +1,6 @@
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::virtual_key_auth::test_support::{ObserveInput, observe};
+use betterlite_server::virtual_key_auth::oracle_support::{ObserveInput, observe};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::runtime::Builder;

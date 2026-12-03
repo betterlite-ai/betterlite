@@ -59,7 +59,7 @@ use crate::auth::virtual_key_routes::VirtualKeyRouteStageInput;
 use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
 use crate::error_body::AuthenticationFailure;
 #[derive(Clone)]
-pub(crate) struct PipelineCredential(pub(crate) Option<SecretString>);
+pub(crate) struct PipelineCredential;
 #[derive(Clone, Debug)]
 pub struct CarriedStageInput {
     pub context: AuthContext,

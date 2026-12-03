@@ -1,14 +1,17 @@
 mod builder;
 pub(crate) mod intake;
-pub(crate) mod internal_job;
+pub mod internal_job;
 mod lifecycle;
+#[cfg(any(test, feature = "testing"))]
+#[path = "virtual_key_auth/oracle.rs"]
+pub mod oracle_support;
 mod pipeline;
 pub(crate) mod ports;
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 #[path = "virtual_key_auth/tests/support.rs"]
 pub mod test_support;
 mod tests;
-pub(crate) mod websocket;
+pub mod websocket;
 
 use self::builder::Builder;
 use self::intake::{Received, Source};
@@ -44,8 +47,8 @@ pub(crate) struct RouteScope {
     pub app_root_path: Option<String>,
 }
 pub(crate) struct Denied {
-    pub response: Response,
-    pub failure: Option<StageFailure>,
+    pub(crate) response: Box<Response>,
+    pub(crate) failure: Option<Box<StageFailure>>,
 }
 pub(crate) async fn authenticate(
     state: Arc<ServerState>,
@@ -57,9 +60,9 @@ pub(crate) async fn authenticate(
     if PUBLIC_HEALTH_PATHS.contains(&request.uri().path()) {
         return next.run(request).await;
     }
-    match authorize(state, master, request, failure_response).await {
-        Ok(request) => next.run(request).await,
-        Err(denied) => denied.response,
+    match Box::pin(authorize(state, master, request, failure_response)).await {
+        Ok(authenticated_request) => next.run(authenticated_request).await,
+        Err(denied) => *denied.response,
     }
 }
 pub(crate) async fn authorize(
@@ -68,17 +71,7 @@ pub(crate) async fn authorize(
     request: Request<Body>,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Denied> {
-    let limit = max_body_bytes(&request);
-    let (parts, stream) = request.into_parts();
-    let received = mark_received(&parts, &state);
-    let bytes = match read_body(stream, limit).await {
-        Ok(bytes) => bytes,
-        Err(error) => return Err(buffer_denied(error, limit)),
-    };
-    let mut parsed = match parsed_body(&state, &parts, &bytes).await {
-        Ok(parsed) => parsed,
-        Err(denied) => return Err(denied),
-    };
+    let (parts, bytes, received, mut parsed) = receive_request(&state, request).await?;
     let route = request_route(&parts);
     let builder = Builder {
         state: &state,
@@ -93,20 +86,32 @@ pub(crate) async fn authorize(
         Ok(resolved) => resolved,
         Err(failure) => return Err(deny(parts, &bytes, parsed, failure, failure_response).await),
     };
-    finish(Finish {
+    Box::pin(finish(Finish {
         state,
         parts,
         bytes,
         parsed,
         token: resolved.token,
         context: resolved.context,
-        presented: resolved.presented,
         route,
         received,
         master,
         failure_response,
-    })
+    }))
     .await
+}
+async fn receive_request(
+    state: &Arc<ServerState>,
+    request: Request<Body>,
+) -> Result<(Parts, Bytes, Received, DeferredBody), Denied> {
+    let limit = max_body_bytes(&request);
+    let (parts, stream) = request.into_parts();
+    let received = mark_received(&parts, state);
+    let bytes = read_body(stream, limit)
+        .await
+        .map_err(|error| buffer_denied(&error, limit))?;
+    let parsed = parsed_body(state, &parts, &bytes).await?;
+    Ok((parts, bytes, received, parsed))
 }
 fn mark_received(parts: &Parts, state: &ServerState) -> Received {
     let mut received = parts
@@ -115,10 +120,11 @@ fn mark_received(parts: &Parts, state: &ServerState) -> Received {
         .cloned()
         .unwrap_or_default();
     let values = lowercased_headers(&parts.headers);
-    let telemetry: Option<&dyn RequestTelemetry> = match &state.virtual_key_auth.telemetry {
-        Some(telemetry) => Some(&**telemetry),
-        None => None,
-    };
+    let telemetry: Option<&dyn RequestTelemetry> = state
+        .virtual_key_auth
+        .telemetry
+        .as_ref()
+        .map(|telemetry| -> &dyn RequestTelemetry { telemetry.as_ref() });
     ensure_parent_span(
         &mut received,
         &*state.virtual_key_auth.clock,
@@ -145,7 +151,7 @@ async fn parsed_body(
     read_body_deferred(&mut source)
         .await
         .map_err(|_failure| Denied {
-            response: unreadable_body_response(),
+            response: Box::new(unreadable_body_response()),
             failure: None,
         })
 }

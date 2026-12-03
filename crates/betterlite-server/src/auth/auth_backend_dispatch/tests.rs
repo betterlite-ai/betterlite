@@ -51,11 +51,11 @@ async fn backend_dispatch_flag_set_keeps_main_answer() {
         PreStage::Skipped => assert!(matches!(outcome, Ok(None))),
         PreStage::Authenticated(context) => match outcome {
             Ok(Some(answer)) => assert_eq!(answer.principal.subject, context.principal.subject),
-            outcome => panic!("the flag set keeps the pre-stage identity, got {outcome:?}"),
+            unexpected => panic!("the flag set keeps the pre-stage identity, got {unexpected:?}"),
         },
         PreStage::Rejected(failure) => match outcome {
             Err(answer) => assert_eq!(format!("{answer:?}"), format!("{failure:?}")),
-            outcome => panic!("the flag set keeps the pre-stage rejection, got {outcome:?}"),
+            unexpected => panic!("the flag set keeps the pre-stage rejection, got {unexpected:?}"),
         },
     }
 }

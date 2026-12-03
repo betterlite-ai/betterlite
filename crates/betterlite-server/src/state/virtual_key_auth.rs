@@ -15,14 +15,14 @@ impl ReceivedClock for SystemClock {
     }
 }
 pub struct Slot {
-    pub custom: Option<Arc<dyn CustomAuth>>,
-    pub post: Option<Arc<dyn PostCustomAuth>>,
-    pub telemetry: Option<Telemetry>,
-    pub clock: Clock,
-    pub principal: Arc<dyn PrincipalProjection>,
-    pub identity_seal: Arc<dyn IdentitySeal>,
-    pub scopes: Arc<dyn AuthScopes>,
-    pub internal_admission: Option<Arc<dyn InternalAdmission>>,
+    pub(crate) custom: Option<Arc<dyn CustomAuth>>,
+    pub(crate) post: Option<Arc<dyn PostCustomAuth>>,
+    pub(crate) telemetry: Option<Telemetry>,
+    pub(crate) clock: Clock,
+    pub(crate) principal: Arc<dyn PrincipalProjection>,
+    pub(crate) identity_seal: Arc<dyn IdentitySeal>,
+    pub(crate) scopes: Arc<dyn AuthScopes>,
+    pub(crate) internal_admission: Option<Arc<dyn InternalAdmission>>,
 }
 
 impl Slot {

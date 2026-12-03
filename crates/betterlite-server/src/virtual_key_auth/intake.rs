@@ -9,7 +9,7 @@ use betterlite_auth::auth_errors::request_state::{
 };
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::request_body::RequestBodyInput;
+use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
@@ -73,7 +73,7 @@ fn request_body_input(parts: &Parts, bytes: &Bytes) -> RequestBodyInput {
         form_fields: None,
     }
 }
-fn parse_exception(error: &betterlite_core::api::request_body::RequestBodyError) -> ProxyException {
+fn parse_exception(error: &RequestBodyError) -> ProxyException {
     let facts = error.facts();
     ProxyException::new(ProxyExceptionInit {
         message: error.to_string(),

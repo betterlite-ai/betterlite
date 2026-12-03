@@ -69,6 +69,9 @@ pub fn constructed_identity(
         );
     }
     let mut auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields))?;
+    if let Some(presented_key) = api_key {
+        auth.extra.api_key.0 = Some(presented_key.clone());
+    }
     auth.extra.parent_otel_span = parent_otel_span;
     Ok(auth)
 }

@@ -195,8 +195,9 @@ pub(crate) fn dispatch(
         StageInput::JwtVerification(_) => jwt_verification::run_stage(input),
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
-        StageInput::AuthBackendDispatch(stage) => Ok(stage.context.clone()),
-        StageInput::AuthCachedSessions(stage) => Ok(stage.context.clone()),
+        StageInput::AuthBackendDispatch(stage) | StageInput::AuthCachedSessions(stage) => {
+            Ok(stage.context.clone())
+        }
         StageInput::MasterKey(presented) => Ok(master_key_stage(presented.as_ref(), master_key)?),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage),

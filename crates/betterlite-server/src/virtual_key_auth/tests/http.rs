@@ -112,7 +112,7 @@ async fn receive_span_before_body_then_preflight() {
     .expect_err("the route preflight runs before any credential is selected");
     assert_eq!(denied_status(&denied), StatusCode::FORBIDDEN);
     assert!(matches!(
-        denied.failure,
+        denied.failure.as_deref(),
         Some(StageFailure::AuthRequestPolicy(_))
     ));
 }
@@ -367,7 +367,6 @@ async fn passthrough_auth_return() {
     let view = token_view(&resolved.token);
     assert!(view.api_key.is_none());
     assert!(view.user_role.is_none());
-    assert!(resolved.presented.is_none());
 
     let master_key = master("sk-master");
     let failure = build(
@@ -496,7 +495,7 @@ async fn master_stage_delegation() {
         "user_id",
         JsonData::String("user-1".to_owned()),
     )])));
-    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
+    let port: Arc<dyn MasterKeyResolver> = Arc::<FakeResolver>::clone(&resolver);
     *Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .master_database_auth
@@ -542,7 +541,10 @@ async fn malformed_body_wins_after_auth_failure() {
     .await
     .expect_err("the invalid key is recorded but the body error answers");
     assert_eq!(denied_status(&denied), StatusCode::BAD_REQUEST);
-    assert!(matches!(denied.failure, Some(StageFailure::ResolvedKey(_))));
+    assert!(matches!(
+        denied.failure.as_deref(),
+        Some(StageFailure::ResolvedKey(_))
+    ));
 }
 
 #[tokio::test]
@@ -822,7 +824,7 @@ async fn unauthorized_never_dispatches() {
 async fn revoked_key_no_dispatch() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let resolver = Arc::new(FakeResolver::invalid());
-    let port: Arc<dyn MasterKeyResolver> = resolver.clone();
+    let port: Arc<dyn MasterKeyResolver> = Arc::<FakeResolver>::clone(&resolver);
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.auth_key_validation.has_database = true;
