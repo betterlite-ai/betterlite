@@ -190,3 +190,33 @@ async fn failure_stops_downstream() {
         "an unavailable key must stop before the downstream handler"
     );
 }
+
+// A JWT bearer on a route outside the LLM API keeps the builder's user-auth answer instead of fetching signing keys.
+#[tokio::test]
+async fn non_llm_route_skips_the_early_key_fetch() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings:\n  master_key: secret-master-key\n")
+    .unwrap();
+    let application = routes::router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let http: Arc<dyn JwksHttp> = Arc::new(UnreachableJwks);
+    let request = Request::get("/user/auth")
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .extension(resolver_with(http))
+        .body(Body::empty())
+        .unwrap();
+    let response = application.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(
+        text.contains("'allow_user_auth' not set or set to False"),
+        "{text}"
+    );
+}

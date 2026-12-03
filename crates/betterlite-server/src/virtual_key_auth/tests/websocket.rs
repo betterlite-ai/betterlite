@@ -265,6 +265,29 @@ async fn websocket_invalid_key_quiet1008() {
 }
 
 #[tokio::test]
+async fn websocket_query_reaches_the_synthetic_uri() {
+    let state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let headers = header_map(&[("authorization", "Bearer sk-master")]);
+    let request = SocketRequest {
+        query: Some("model=bad query"),
+        ..socket(&headers)
+    };
+    let denial = denied(
+        websocket::authenticate(state, Some(SecretString::from("sk-master")), request).await,
+    );
+    assert_eq!(denial.close_code, Some(1008));
+    match &denial.exception {
+        SocketException::Http { status, detail } => {
+            assert_eq!(*status, 403);
+            assert_eq!(detail, "the WebSocket request URI is not valid");
+        }
+        SocketException::WebSocket { code } => {
+            panic!("an invalid URI rejects over HTTP, got {code}")
+        }
+    }
+}
+
+#[tokio::test]
 async fn websocket_other_failure_logs_close403() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[("authorization", "Bearer sk-unknown")]);
