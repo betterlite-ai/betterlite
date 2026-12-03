@@ -1,3 +1,6 @@
 task: B4725
-deviations: []
+deviations:
+  - what: Both MCP routers answer 408 after 30 seconds, so a body that stops arriving or a port call that never returns ends there. LiteLLM mounts no deadline on these management routes, and its wrapper waits for the handler without one.
+    why: A client that stalls mid-body, or a database call that never answers, must not hold a worker slot forever; betterlite's health routes carry the same deadline and the same 408 body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L755-L823
 kept_bugs: []

@@ -1,4 +1,6 @@
 use std::collections::BTreeSet;
+use std::error::Error as StdError;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -6,6 +8,10 @@ use betterlite_config::sections::mcp_toolset_storage::{
     MCPToolset, MCPToolsetStorageError, NewMCPToolsetRequest, ToolsetLookup,
     UpdateMCPToolsetRequest,
 };
+use betterlite_logging::otel::service::management::ManagementPayload;
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
+
+use crate::management_payload::otel_span::ManagementSpanTransport;
 
 use super::models::{MCPGatewaySessionsResponse, SessionsTerminateResponse};
 
@@ -55,4 +61,63 @@ pub(crate) trait SessionTermination: Send + Sync {
         session_id_prefix: Option<&str>,
         user_id: Option<&str>,
     ) -> SessionsTerminateResponse;
+}
+
+// The configured management span logger's success and failure hooks; B8701 and B9950 inject them here
+#[async_trait]
+pub(crate) trait ManagementSpanHooks: Send + Sync {
+    async fn success(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), SpanHookError>;
+
+    async fn failure(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), SpanHookError>;
+}
+
+// A hook failure is logged at debug and never fails the request, like LiteLLM's non-blocking except
+#[derive(Debug, thiserror::Error)]
+#[error("the management span hook failed")]
+pub(crate) struct SpanHookError(#[source] pub(crate) Box<dyn StdError + Send + Sync>);
+
+// One injected hook pair as B865's span transport; with no hooks configured nothing is sent
+pub(crate) struct InjectedSpan {
+    hooks: Option<Arc<dyn ManagementSpanHooks>>,
+}
+
+impl InjectedSpan {
+    pub(crate) fn new(hooks: Option<Arc<dyn ManagementSpanHooks>>) -> Self {
+        Self { hooks }
+    }
+}
+
+#[async_trait]
+impl ManagementSpanTransport for InjectedSpan {
+    type Error = SpanHookError;
+
+    async fn success_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Self::Error> {
+        match self.hooks.as_ref() {
+            Some(hooks) => hooks.success(payload, parent_otel_span).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn failure_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Self::Error> {
+        match self.hooks.as_ref() {
+            Some(hooks) => hooks.failure(payload, parent_otel_span).await,
+            None => Ok(()),
+        }
+    }
 }

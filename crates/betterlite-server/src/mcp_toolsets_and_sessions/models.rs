@@ -63,13 +63,24 @@ pub(crate) struct SessionsTerminateResponse {
 
 // The two optional query selectors DELETE /v1/mcp/sessions accepts
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct SessionSelectors {
+pub struct SessionSelectors {
     pub(crate) session_id_prefix: Option<String>,
     pub(crate) user_id: Option<String>,
 }
 
+// FastAPI's issues for a query that failed validation; the list stays inside this module
+pub struct SelectorRefusal {
+    issues: Vec<Issue>,
+}
+
+impl SelectorRefusal {
+    pub(crate) fn into_issues(self) -> Vec<Issue> {
+        self.issues
+    }
+}
+
 // FastAPI validates both Query declarations before the endpoint runs, prefix first, and a repeated parameter keeps its last value
-pub(crate) fn decode_selectors(raw: &str) -> Result<SessionSelectors, Vec<Issue>> {
+pub fn decode_selectors(raw: &str) -> Result<SessionSelectors, SelectorRefusal> {
     let values: BTreeMap<String, String> = form_urlencoded::parse(raw.as_bytes())
         .into_owned()
         .collect();
@@ -94,7 +105,7 @@ pub(crate) fn decode_selectors(raw: &str) -> Result<SessionSelectors, Vec<Issue>
         });
     }
     if !issues.is_empty() {
-        return Err(issues);
+        return Err(SelectorRefusal { issues });
     }
     Ok(SessionSelectors {
         session_id_prefix,

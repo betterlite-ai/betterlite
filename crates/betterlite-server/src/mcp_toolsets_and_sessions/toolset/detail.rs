@@ -4,7 +4,7 @@ use betterlite_config::sections::mcp_toolset_storage::MCPToolset;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp_toolsets_and_sessions::error::RouteError;
-use crate::mcp_toolsets_and_sessions::{ToolsetState, manage};
+use crate::mcp_toolsets_and_sessions::{RequestParentSpan, ToolsetState, manage};
 
 use super::operations::get_toolset;
 
@@ -15,10 +15,17 @@ pub(crate) async fn fetch_mcp_toolset(
     State(state): State<ToolsetState>,
     Path(toolset_id): Path<String>,
     caller: Option<Extension<AuthContext>>,
+    parent: Option<Extension<RequestParentSpan>>,
 ) -> Result<Json<MCPToolset>, RouteError> {
-    let toolset = manage(caller, FETCH_TOOLSET, move |auth| async move {
-        get_toolset(&state, &auth, &toolset_id).await
-    })
+    let parent_span = parent.as_ref().map(|extension| &extension.0.0);
+    let span = state.span.clone();
+    let toolset = manage(
+        span,
+        parent_span,
+        caller,
+        FETCH_TOOLSET,
+        move |auth| async move { get_toolset(&state, &auth, &toolset_id).await },
+    )
     .await?;
     Ok(Json(toolset))
 }

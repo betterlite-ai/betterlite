@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp_toolsets_and_sessions::error::RouteError;
-use crate::mcp_toolsets_and_sessions::{ToolsetState, manage};
+use crate::mcp_toolsets_and_sessions::{RequestParentSpan, ToolsetState, manage};
 
 use super::operations::delete_toolset;
 
@@ -15,14 +15,21 @@ pub(crate) async fn remove_mcp_toolset(
     State(state): State<ToolsetState>,
     Path(toolset_id): Path<String>,
     caller: Option<Extension<AuthContext>>,
+    parent: Option<Extension<RequestParentSpan>>,
 ) -> Result<StatusCode, RouteError> {
     let principal = caller
         .as_ref()
         .map(|extension| extension.0.principal.clone());
+    let parent_span = parent.as_ref().map(|extension| &extension.0.0);
+    let span = state.span.clone();
     let routes = &state;
-    manage(caller, REMOVE_TOOLSET, move |_auth| async move {
-        delete_toolset(routes, principal.as_ref(), &toolset_id).await
-    })
+    manage(
+        span,
+        parent_span,
+        caller,
+        REMOVE_TOOLSET,
+        move |_auth| async move { delete_toolset(routes, principal.as_ref(), &toolset_id).await },
+    )
     .await?;
     Ok(StatusCode::ACCEPTED)
 }

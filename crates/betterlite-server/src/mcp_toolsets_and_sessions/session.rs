@@ -7,7 +7,7 @@ use crate::auth::auth_identity::AuthContext;
 
 use super::error::RouteError;
 use super::models::{SessionSelectors, SessionsTerminateResponse, decode_selectors};
-use super::{SessionState, TERMINATE_SESSIONS, manage};
+use super::{RequestParentSpan, SessionState, TERMINATE_SESSIONS, manage};
 
 pub(crate) mod get;
 
@@ -15,16 +15,29 @@ pub(crate) mod get;
 pub(crate) async fn delete_mcp_gateway_sessions(
     State(state): State<SessionState>,
     caller: Option<Extension<AuthContext>>,
+    parent: Option<Extension<RequestParentSpan>>,
     RawQuery(raw_query): RawQuery,
 ) -> Result<Json<SessionsTerminateResponse>, RouteError> {
-    let selectors = decode_selectors(raw_query.as_deref().unwrap_or_default())
-        .map_err(|issues| RouteError::InvalidQuery { issues })?;
+    let selectors =
+        decode_selectors(raw_query.as_deref().unwrap_or_default()).map_err(|refusal| {
+            RouteError::InvalidQuery {
+                issues: refusal.into_issues(),
+            }
+        })?;
     let principal = caller
         .as_ref()
         .map(|extension| extension.0.principal.clone());
-    let terminated = manage(caller, TERMINATE_SESSIONS, move |_auth| async move {
-        terminate_sessions(&state, principal.as_ref(), &selectors).await
-    })
+    let parent_span = parent.as_ref().map(|extension| &extension.0.0);
+    let span = state.span.clone();
+    let terminated = manage(
+        span,
+        parent_span,
+        caller,
+        TERMINATE_SESSIONS,
+        move |_auth| async move {
+            terminate_sessions(&state, principal.as_ref(), &selectors).await
+        },
+    )
     .await?;
     Ok(Json(terminated))
 }

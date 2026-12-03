@@ -1,0 +1,11 @@
+#![no_main]
+
+use betterlite_server::mcp_toolsets_and_sessions::models::decode_selectors;
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|bytes: &[u8]| {
+    let Ok(raw) = std::str::from_utf8(bytes) else {
+        return;
+    };
+    let _selectors = decode_selectors(raw);
+});

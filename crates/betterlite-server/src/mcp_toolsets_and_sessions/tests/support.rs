@@ -17,9 +17,11 @@ use betterlite_config::sections::mcp_toolset_storage::{
 };
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::diagnostics::DriverError;
+use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::otel::service::management::ManagementPayload;
+use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
@@ -30,10 +32,11 @@ use crate::mcp_toolsets_and_sessions::models::{
     SessionsTerminateResponse,
 };
 use crate::mcp_toolsets_and_sessions::ports::{
-    GrantedToolsetIds, McpToolsetStore, SessionReport, SessionTermination, ToolsetCacheInvalidator,
+    GrantedToolsetIds, ManagementSpanHooks, McpToolsetStore, SessionReport, SessionTermination,
+    SpanHookError, ToolsetCacheInvalidator,
 };
 use crate::mcp_toolsets_and_sessions::{
-    SessionState, ToolsetState, session_routes, toolset_routes,
+    RequestParentSpan, SessionState, SpanEffects, ToolsetState, session_routes, toolset_routes,
 };
 
 pub(crate) const ADMIN_KEY: &str = r#"{"user_id":"test-admin","user_role":"proxy_admin"}"#;
@@ -108,6 +111,25 @@ pub(crate) fn duplicate_name_error() -> MCPToolsetStorageError {
     }))
 }
 
+// A pool that hands out no connection: LiteLLM's service-unavailable class
+pub(crate) fn pool_unavailable_error() -> MCPToolsetStorageError {
+    MCPToolsetStorageError::Table(TableError::Database(DbError::Pool {
+        source: PoolFailure {
+            driver: deadpool_postgres::PoolError::Closed,
+        },
+    }))
+}
+
+// A driver transport failure: the database connection went away mid-query
+pub(crate) fn transport_unavailable_error() -> MCPToolsetStorageError {
+    let driver = "unknown_option=on"
+        .parse::<tokio_postgres::Config>()
+        .unwrap_err();
+    MCPToolsetStorageError::Table(TableError::Database(DbError::Backend {
+        source: DriverError { driver },
+    }))
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Journal(Arc<Mutex<Vec<String>>>);
 
@@ -121,12 +143,75 @@ impl Journal {
     }
 }
 
+// The configured management span logger as the routes see it: the route, the exception and whether a parent arrived
+pub(crate) struct RecordingSpanHooks {
+    journal: Journal,
+    fails: bool,
+}
+
+impl RecordingSpanHooks {
+    pub(crate) fn new(journal: Journal) -> Arc<Self> {
+        Arc::new(Self {
+            journal,
+            fails: false,
+        })
+    }
+
+    pub(crate) fn failing(journal: Journal) -> Arc<Self> {
+        Arc::new(Self {
+            journal,
+            fails: true,
+        })
+    }
+
+    fn record(
+        &self,
+        kind: &str,
+        payload: &ManagementPayload,
+        parent: Option<&LiveSpan>,
+    ) -> Result<(), SpanHookError> {
+        self.journal.record(format!(
+            "{kind}:{}:exception={}:parent={}",
+            payload.route,
+            payload.exception.is_some(),
+            parent.is_some()
+        ));
+        if self.fails {
+            return Err(SpanHookError(Box::new(std::io::Error::other(
+                "span hook failed",
+            ))));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ManagementSpanHooks for RecordingSpanHooks {
+    async fn success(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), SpanHookError> {
+        self.record("span.success", payload, parent_otel_span)
+    }
+
+    async fn failure(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), SpanHookError> {
+        self.record("span.failure", payload, parent_otel_span)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum CreateBehavior {
     Auto,
     Duplicate,
     Fails,
     ToolsFails,
+    Unavailable,
+    Pending,
 }
 
 #[derive(Clone, Copy)]
@@ -135,12 +220,14 @@ pub(crate) enum UpdateBehavior {
     Missing,
     Duplicate,
     Fails,
+    Unavailable,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum GetBehavior {
     Auto,
     Fails,
+    Unavailable,
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +235,7 @@ pub(crate) enum DeleteBehavior {
     Auto,
     Missing,
     Fails,
+    Unavailable,
 }
 
 #[derive(Clone)]
@@ -270,6 +358,8 @@ impl McpToolsetStore for FakeToolsetStore {
             CreateBehavior::ToolsFails => Err(MCPToolsetStorageError::Tools(
                 serde_json::from_str::<MCPToolsetTool>("{").unwrap_err(),
             )),
+            CreateBehavior::Unavailable => Err(pool_unavailable_error()),
+            CreateBehavior::Pending => std::future::pending().await,
         }
     }
 
@@ -295,6 +385,7 @@ impl McpToolsetStore for FakeToolsetStore {
         match *self.get_behavior.lock().unwrap() {
             GetBehavior::Auto => Ok(self.rows.lock().unwrap().get(toolset_id).cloned()),
             GetBehavior::Fails => Err(store_failure()),
+            GetBehavior::Unavailable => Err(transport_unavailable_error()),
         }
     }
 
@@ -319,6 +410,9 @@ impl McpToolsetStore for FakeToolsetStore {
         if let UpdateBehavior::Fails = behavior {
             return Err(store_failure());
         }
+        if let UpdateBehavior::Unavailable = behavior {
+            return Err(pool_unavailable_error());
+        }
         Ok(Some(updated_toolset(data)))
     }
 
@@ -328,6 +422,7 @@ impl McpToolsetStore for FakeToolsetStore {
             DeleteBehavior::Auto => Ok(self.rows.lock().unwrap().remove(toolset_id)),
             DeleteBehavior::Missing => Ok(None),
             DeleteBehavior::Fails => Err(store_failure()),
+            DeleteBehavior::Unavailable => Err(transport_unavailable_error()),
         }
     }
 }
@@ -371,6 +466,7 @@ pub(crate) struct ToolsetFixture {
     cache: Arc<FakeCache>,
     grants: Arc<FakeGrants>,
     database: bool,
+    span: SpanEffects,
 }
 
 impl ToolsetFixture {
@@ -390,11 +486,22 @@ impl ToolsetFixture {
             cache,
             grants,
             database: true,
+            span: SpanEffects::default(),
         }
     }
 
     pub(crate) fn without_database(mut self) -> Self {
         self.database = false;
+        self
+    }
+
+    pub(crate) fn with_span_hooks(mut self, hooks: Arc<dyn ManagementSpanHooks>) -> Self {
+        self.span.hooks = Some(hooks);
+        self
+    }
+
+    pub(crate) fn with_otel_v2(mut self, enabled: bool) -> Self {
+        self.span.otel_v2_enabled = enabled;
         self
     }
 
@@ -410,6 +517,10 @@ impl ToolsetFixture {
         self.journal.entries()
     }
 
+    pub(crate) fn journal_handle(&self) -> Journal {
+        self.journal.clone()
+    }
+
     fn state(&self) -> ToolsetState {
         let store: Arc<dyn McpToolsetStore> = Arc::clone(&self.store);
         let cache: Arc<dyn ToolsetCacheInvalidator> = Arc::clone(&self.cache);
@@ -421,6 +532,7 @@ impl ToolsetFixture {
             store,
             cache,
             grants,
+            span: self.span.clone(),
         }
     }
 
@@ -495,6 +607,7 @@ pub(crate) struct FakeTerminate {
     journal: Journal,
     response: Mutex<SessionsTerminateResponse>,
     calls: Mutex<Vec<TerminateCall>>,
+    pending: Mutex<bool>,
 }
 
 impl FakeTerminate {
@@ -503,6 +616,7 @@ impl FakeTerminate {
             journal: journal.clone(),
             response: Mutex::new(response),
             calls: Mutex::new(Vec::new()),
+            pending: Mutex::new(false),
         })
     }
 }
@@ -519,6 +633,9 @@ impl SessionTermination for FakeTerminate {
             session_id_prefix.map(str::to_owned),
             user_id.map(str::to_owned),
         ));
+        if *self.pending.lock().unwrap() {
+            return std::future::pending().await;
+        }
         self.response.lock().unwrap().clone()
     }
 }
@@ -527,6 +644,7 @@ pub(crate) struct SessionFixture {
     journal: Journal,
     report: Arc<FakeReport>,
     terminate: Arc<FakeTerminate>,
+    span: SpanEffects,
 }
 
 impl SessionFixture {
@@ -546,7 +664,17 @@ impl SessionFixture {
             journal,
             report,
             terminate,
+            span: SpanEffects::default(),
         }
+    }
+
+    pub(crate) fn with_span_hooks(mut self, hooks: Arc<dyn ManagementSpanHooks>) -> Self {
+        self.span.hooks = Some(hooks);
+        self
+    }
+
+    pub(crate) fn pending_terminate(&self) {
+        *self.terminate.pending.lock().unwrap() = true;
     }
 
     pub(crate) fn calls(&self) -> Vec<TerminateCall> {
@@ -557,10 +685,18 @@ impl SessionFixture {
         self.journal.entries()
     }
 
+    pub(crate) fn journal_handle(&self) -> Journal {
+        self.journal.clone()
+    }
+
     fn state(&self) -> SessionState {
         let report: Arc<dyn SessionReport> = Arc::clone(&self.report);
         let terminate: Arc<dyn SessionTermination> = Arc::clone(&self.terminate);
-        SessionState { report, terminate }
+        SessionState {
+            report,
+            terminate,
+            span: self.span.clone(),
+        }
     }
 
     pub(crate) fn router(&self) -> Router {
@@ -579,6 +715,12 @@ pub(crate) fn post(uri: &str, caller: Option<&AuthContext>, body: &str) -> Reque
 pub(crate) fn with_changed_by(mut request: Request<Body>, header: &str) -> Request<Body> {
     let value = header.parse::<HeaderValue>().unwrap();
     request.headers_mut().insert("litellm-changed-by", value);
+    request
+}
+
+// The mount's tracing layer puts the request's live server span here
+pub(crate) fn with_parent_span(mut request: Request<Body>, span: LiveSpan) -> Request<Body> {
+    request.extensions_mut().insert(RequestParentSpan(span));
     request
 }
 
@@ -700,4 +842,6 @@ pub(crate) struct ErrorPayload {
     pub(crate) message: String,
     #[serde(rename = "type")]
     pub(crate) kind: String,
+    pub(crate) param: Option<String>,
+    pub(crate) code: Option<String>,
 }

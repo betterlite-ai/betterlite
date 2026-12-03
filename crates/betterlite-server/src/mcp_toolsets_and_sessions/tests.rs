@@ -11,8 +11,11 @@ use super::error::{
     TERMINATE_FORBIDDEN, UPDATE_FORBIDDEN, VIEW_FORBIDDEN,
 };
 
+mod corpus;
 mod session;
+mod spans;
 pub(crate) mod support;
+mod timeout;
 mod toolset;
 
 fn assert_facts(error: &RouteError, class_name: &str, status: Option<u16>, message: &str) {
@@ -116,6 +119,24 @@ fn conflict_not_found_and_store_errors() {
         &RouteError::Store(MCPToolsetStorageError::Table(TableError::MissingRow)),
         "Exception",
         None,
+        "the toolset store failed",
+    );
+}
+
+#[test]
+fn database_unavailable_store_failures_are_503() {
+    let pool = RouteError::Store(support::pool_unavailable_error());
+    assert_eq!(pool.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert_facts(&pool, "Exception", Some(503), "the toolset store failed");
+    let transport = RouteError::Store(support::transport_unavailable_error());
+    assert_eq!(
+        transport.status(),
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_facts(
+        &transport,
+        "Exception",
+        Some(503),
         "the toolset store failed",
     );
 }

@@ -8,7 +8,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::search_tool_routes::body::decode_body;
 
 use super::error::RouteError;
-use super::{ToolsetState, manage};
+use super::{RequestParentSpan, ToolsetState, manage};
 
 use self::operations::{create_toolset, list_toolsets};
 
@@ -24,6 +24,7 @@ const FETCH_TOOLSETS: &str = "fetch_mcp_toolsets";
 pub(crate) async fn add_mcp_toolset(
     State(state): State<ToolsetState>,
     caller: Option<Extension<AuthContext>>,
+    parent: Option<Extension<RequestParentSpan>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<MCPToolset>), RouteError> {
@@ -31,18 +32,26 @@ pub(crate) async fn add_mcp_toolset(
     let principal = caller
         .as_ref()
         .map(|extension| extension.0.principal.clone());
+    let parent_span = parent.as_ref().map(|extension| &extension.0.0);
     let changed_by = changed_by_header(&headers);
+    let span = state.span.clone();
     let routes = &state;
-    let created = manage(caller, ADD_TOOLSET, move |auth| async move {
-        create_toolset(
-            routes,
-            &auth,
-            principal.as_ref(),
-            &payload,
-            changed_by.as_deref(),
-        )
-        .await
-    })
+    let created = manage(
+        span,
+        parent_span,
+        caller,
+        ADD_TOOLSET,
+        move |auth| async move {
+            create_toolset(
+                routes,
+                &auth,
+                principal.as_ref(),
+                &payload,
+                changed_by.as_deref(),
+            )
+            .await
+        },
+    )
     .await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -51,10 +60,17 @@ pub(crate) async fn add_mcp_toolset(
 pub(crate) async fn fetch_mcp_toolsets(
     State(state): State<ToolsetState>,
     caller: Option<Extension<AuthContext>>,
+    parent: Option<Extension<RequestParentSpan>>,
 ) -> Result<Json<Vec<MCPToolset>>, RouteError> {
-    manage(caller, FETCH_TOOLSETS, move |auth| async move {
-        list_toolsets(&state, &auth).await
-    })
+    let parent_span = parent.as_ref().map(|extension| &extension.0.0);
+    let span = state.span.clone();
+    manage(
+        span,
+        parent_span,
+        caller,
+        FETCH_TOOLSETS,
+        move |auth| async move { list_toolsets(&state, &auth).await },
+    )
     .await
     .map(Json)
 }

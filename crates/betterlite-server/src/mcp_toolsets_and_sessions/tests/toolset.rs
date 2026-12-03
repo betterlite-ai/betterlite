@@ -15,7 +15,7 @@ use super::support::{
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp_toolsets_and_sessions::DATABASE_MESSAGE;
 use crate::mcp_toolsets_and_sessions::error::{
-    CREATE_FORBIDDEN, DELETE_FORBIDDEN, DETAIL_FORBIDDEN, UPDATE_FORBIDDEN,
+    CREATE_FORBIDDEN, DELETE_FORBIDDEN, DETAIL_FORBIDDEN, UNAVAILABLE_MESSAGE, UPDATE_FORBIDDEN,
 };
 
 const TOOLSET_URI: &str = "/v1/mcp/toolset";
@@ -566,6 +566,48 @@ async fn toolset_store_errors_on_update_get_delete_500() {
     assert_internal(&updated);
     assert_internal(&fetched);
     assert_internal(&removed);
+}
+
+fn assert_unavailable(reply: &Reply) {
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error = reply.error();
+    assert_eq!(error.message, UNAVAILABLE_MESSAGE);
+    assert_eq!(error.kind, "no_db_connection");
+    assert_eq!(error.param.as_deref(), Some("None"));
+    assert_eq!(error.code.as_deref(), Some("503"));
+}
+
+#[tokio::test]
+async fn toolset_store_pool_failures_answer_503() {
+    let fixture = ToolsetFixture::new();
+    fixture.store().create_with(CreateBehavior::Unavailable);
+    let created = call(
+        fixture.router(),
+        post(TOOLSET_URI, Some(&admin()), MINIMAL_CREATE_BODY),
+    )
+    .await;
+    assert_unavailable(&created);
+    fixture.store().update_with(UpdateBehavior::Unavailable);
+    let updated = call(
+        fixture.router(),
+        put(TOOLSET_URI, Some(&admin()), UPDATE_BODY),
+    )
+    .await;
+    assert_unavailable(&updated);
+}
+
+#[tokio::test]
+async fn toolset_store_connection_failures_answer_503() {
+    let fixture = ToolsetFixture::new();
+    fixture.store().get_with(GetBehavior::Unavailable);
+    let fetched = call(fixture.router(), get(DETAIL_URI, Some(&admin()))).await;
+    assert_unavailable(&fetched);
+    fixture
+        .store()
+        .seed(stored_toolset("test-toolset-1", "test-tools"));
+    fixture.store().delete_with(DeleteBehavior::Unavailable);
+    let removed = call(fixture.router(), delete(DETAIL_URI, Some(&admin()))).await;
+    assert_unavailable(&removed);
 }
 
 #[tokio::test]

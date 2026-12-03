@@ -1,22 +1,25 @@
-use std::collections::BTreeMap;
-
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_config::sections::mcp_toolset_storage::MCPToolsetStorageError;
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_mcp::auth::object_permission_hydration::record::AuthDecodeError;
-use betterlite_models::decisions::Json as JsonValue;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::mcp::server_admin::error::{Issue, error_object};
+use crate::mcp::server_admin::error::Issue;
 use crate::proxy_helpers::checks::ProxyCheckError;
 use crate::search_tool_routes::body::BodyError;
 
 const INTERNAL_MESSAGE: &str = "Internal server error";
 const INTERNAL_TYPE: &str = "internal_server_error";
+
+// LiteLLM's _TRANSIENT_DB_UNAVAILABLE_MESSAGE for a database the proxy could not reach
+pub(crate) const UNAVAILABLE_MESSAGE: &str = "Service Unavailable, the authentication database is temporarily unreachable. Please retry shortly.";
+const UNAVAILABLE_TYPE: &str = "no_db_connection";
 
 pub(crate) const CREATE_FORBIDDEN: &str = "Only proxy admins can create MCP toolsets.";
 pub(crate) const UPDATE_FORBIDDEN: &str = "Only proxy admins can update MCP toolsets.";
@@ -70,6 +73,7 @@ pub(crate) enum RouteError {
 enum FailureClass {
     Validation,
     Http(StatusCode),
+    Unavailable,
     Internal,
 }
 
@@ -82,27 +86,50 @@ impl FailureClass {
                 Some(StatusCode::UNPROCESSABLE_ENTITY),
             ),
             Self::Http(status) => ("HTTPException", Some(status)),
+            Self::Unavailable => ("Exception", Some(StatusCode::SERVICE_UNAVAILABLE)),
             Self::Internal => ("Exception", None),
         }
     }
 }
 
-// The details the two routers answer with: an object, FastAPI's issue list, or the generic 500
+// The details the two routers answer with: the {"error": string} object, FastAPI's issue list, or the generic 500
 enum Detail {
-    Object(BTreeMap<String, JsonValue>),
+    Error(ErrorDetail),
     Issues(Vec<Issue>),
     Validation(BodyError),
+    Unavailable,
     Generic,
+}
+
+// HTTPException(detail=...) and ProxyException both answer with one {"error": string} object
+#[derive(Serialize)]
+struct ErrorDetail {
+    error: String,
 }
 
 #[derive(Serialize)]
 struct DetailBody {
-    detail: BTreeMap<String, JsonValue>,
+    detail: ErrorDetail,
 }
 
 #[derive(Serialize)]
 struct IssuesBody {
     detail: Vec<Issue>,
+}
+
+#[derive(Serialize)]
+struct UnavailableBody {
+    error: UnavailableMessage,
+}
+
+// ProxyException.to_dict for the service_unavailable_proxy_exception: type no_db_connection, param "None", code "503"
+#[derive(Serialize)]
+struct UnavailableMessage {
+    message: &'static str,
+    #[serde(rename = "type")]
+    error_type: &'static str,
+    param: &'static str,
+    code: &'static str,
 }
 
 #[derive(Serialize)]
@@ -115,6 +142,16 @@ struct InternalMessage {
     message: &'static str,
     #[serde(rename = "type")]
     error_type: &'static str,
+}
+
+// LiteLLM's is_database_service_unavailable_error: a pool that hands out no connection, or a driver transport failure
+const fn database_unavailable(error: &MCPToolsetStorageError) -> bool {
+    matches!(
+        error,
+        MCPToolsetStorageError::Table(TableError::Database(
+            DbError::Pool { .. } | DbError::Backend { .. }
+        ))
+    )
 }
 
 impl RouteError {
@@ -131,6 +168,7 @@ impl RouteError {
             Self::NoSelectors => FailureClass::Http(StatusCode::BAD_REQUEST),
             Self::Duplicate { .. } => FailureClass::Http(StatusCode::CONFLICT),
             Self::NotFound { .. } => FailureClass::Http(StatusCode::NOT_FOUND),
+            Self::Store(error) if database_unavailable(error) => FailureClass::Unavailable,
             Self::Store(_) | Self::Caller(_) | Self::ObjectPermission(_) | Self::DefaultAuth(_) => {
                 FailureClass::Internal
             }
@@ -141,6 +179,7 @@ impl RouteError {
         match self.class() {
             FailureClass::Validation => StatusCode::UNPROCESSABLE_ENTITY,
             FailureClass::Http(status) => status,
+            FailureClass::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             FailureClass::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -149,12 +188,10 @@ impl RouteError {
         match self {
             Self::Body(error) => Detail::Validation(error),
             Self::InvalidQuery { issues } => Detail::Issues(issues),
-            Self::Database(error) => {
-                let fields = error
-                    .detail()
-                    .unwrap_or_else(|| error_object(error.to_string()));
-                Detail::Object(fields)
-            }
+            Self::Database(error) => Detail::Error(ErrorDetail {
+                error: error.to_string(),
+            }),
+            Self::Store(error) if database_unavailable(&error) => Detail::Unavailable,
             Self::Store(_) | Self::Caller(_) | Self::ObjectPermission(_) | Self::DefaultAuth(_) => {
                 Detail::Generic
             }
@@ -166,7 +203,9 @@ impl RouteError {
             | Self::TerminateForbidden
             | Self::NoSelectors
             | Self::Duplicate { .. }
-            | Self::NotFound { .. }) => Detail::Object(error_object(other.to_string())),
+            | Self::NotFound { .. }) => Detail::Error(ErrorDetail {
+                error: other.to_string(),
+            }),
         }
     }
 
@@ -210,13 +249,31 @@ fn exception_facts(
 impl IntoResponse for RouteError {
     fn into_response(self) -> Response {
         let status = self.status();
-        if matches!(self.class(), FailureClass::Internal) {
-            tracing::error!(error = %self, "the MCP toolset or session request failed");
+        match self.class() {
+            FailureClass::Internal => {
+                tracing::error!(error = %self, "the MCP toolset or session request failed");
+            }
+            FailureClass::Unavailable => {
+                tracing::warn!(error = %self, "the database is unavailable");
+            }
+            FailureClass::Validation | FailureClass::Http(_) => {}
         }
         match self.detail() {
-            Detail::Object(fields) => (status, Json(DetailBody { detail: fields })).into_response(),
+            Detail::Error(detail) => (status, Json(DetailBody { detail })).into_response(),
             Detail::Issues(issues) => (status, Json(IssuesBody { detail: issues })).into_response(),
             Detail::Validation(error) => error.into_response(),
+            Detail::Unavailable => (
+                status,
+                Json(UnavailableBody {
+                    error: UnavailableMessage {
+                        message: UNAVAILABLE_MESSAGE,
+                        error_type: UNAVAILABLE_TYPE,
+                        param: "None",
+                        code: "503",
+                    },
+                }),
+            )
+                .into_response(),
             Detail::Generic => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(InternalBody {
