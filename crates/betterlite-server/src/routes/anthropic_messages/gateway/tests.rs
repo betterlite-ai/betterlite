@@ -45,6 +45,7 @@ use super::service;
 use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
 
 mod cache_tests;
+mod chat_bridge_tests;
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 

@@ -66,7 +66,12 @@ pub(crate) enum GatewayChatError {
     Decode(#[source] serde_json::Error),
 }
 pub(crate) struct GatewayChatCompletion {
-    calls: Arc<ChatCalls>,
+    pub(super) calls: Arc<ChatCalls>,
+    pub(super) context: Option<ChatCallContext>,
+}
+
+pub(super) struct ChatCallContext {
+    pub(super) api_key: Option<SecretString>,
 }
 
 enum CallMode {
@@ -79,7 +84,6 @@ enum Exchange {
 }
 struct ChatOverrides {
     api_base: Option<String>,
-    api_key: Option<String>,
     timeout: Option<Duration>,
 }
 impl GatewayChatCompletion {
@@ -91,6 +95,7 @@ impl GatewayChatCompletion {
         let calls = ChatCalls::new(config, executor, state).map_err(GatewaySetupError::Chat)?;
         Ok(Self {
             calls: Arc::new(calls),
+            context: None,
         })
     }
     async fn exchange(
@@ -100,13 +105,19 @@ impl GatewayChatCompletion {
     ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
         let (request, overrides) = chat_request(&arguments.fields)?;
         let mut deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
-        if let Some(api_base) = overrides.api_base {
+        if let Some(api_base) = overrides.api_base
+            && api_base != deployment.api_base
+        {
             deployment.override_base(&api_base).map_err(|_error| {
                 GatewayChatError::Request(RequestError::FieldType { name: "api_base" })
             })?;
         }
-        if let Some(api_key) = overrides.api_key {
-            deployment.api_key = Some(SecretString::from(api_key));
+        if let Some(api_key) = self
+            .context
+            .as_ref()
+            .and_then(|context| context.api_key.as_ref())
+        {
+            deployment.api_key = Some(api_key.clone());
         }
         if let Some(timeout) = overrides.timeout {
             deployment.timeout = timeout;
@@ -153,7 +164,7 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
     let mut kept = fields.clone();
     let timeout = take_timeout(&mut kept)?;
     let api_base = take_text(&mut kept, "api_base")?;
-    let api_key = take_text(&mut kept, "api_key")?;
+    kept.shift_remove("api_key");
     if let Some(value) = kept.shift_remove("model_info") {
         match value {
             Json::Null => {}
@@ -181,14 +192,7 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), Gateway
     }
     let bytes = serde_json::to_vec(&kept).map_err(GatewayChatError::Encode)?;
     let request = ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)?;
-    Ok((
-        request,
-        ChatOverrides {
-            api_base,
-            api_key,
-            timeout,
-        },
-    ))
+    Ok((request, ChatOverrides { api_base, timeout }))
 }
 
 fn take_text(fields: &mut Object, name: &'static str) -> Result<Option<String>, GatewayChatError> {

@@ -1,3 +1,15 @@
+use std::sync::Arc;
+
+use self::failure::chat_failure;
+use super::chat::{ChatCallContext, GatewayChatCompletion};
+use super::chunk_source::GatewayChunkSource;
+use super::context::GatewayPolyfill;
+use super::host::{self, GatewayHost};
+use super::policies::{
+    GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata, GatewayParameters,
+};
+use super::{GatewayParts, render};
+use crate::messages_call::MessagesCallError;
 use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_core::api::messages_chat_call::ANTHROPIC_ADAPTER;
@@ -22,18 +34,6 @@ use betterlite_core::api::summary_execution::completion::{ExecutorCompletion, Su
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
-use secrecy::ExposeSecret as _;
-
-use self::failure::chat_failure;
-use super::chat::GatewayChatCompletion;
-use super::chunk_source::GatewayChunkSource;
-use super::context::GatewayPolyfill;
-use super::host::{self, GatewayHost};
-use super::policies::{
-    GatewayBridge, GatewayBridgeCapabilities, GatewayMetadata, GatewayParameters,
-};
-use super::{GatewayParts, render};
-use crate::messages_call::MessagesCallError;
 
 mod failure;
 pub(super) async fn chat_entry(
@@ -41,7 +41,13 @@ pub(super) async fn chat_entry(
     host: &GatewayHost,
     call: MessagesForwardCall,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
-    let (chat, polyfill) = ports(parts)?;
+    let (shared_chat, polyfill) = ports(parts)?;
+    let chat = GatewayChatCompletion {
+        calls: Arc::clone(&shared_chat.calls),
+        context: Some(ChatCallContext {
+            api_key: call.api_key.clone(),
+        }),
+    };
     let context = failure_context(parts, &call)?;
     let metadata = call.metadata.as_ref().map(AnthropicMetadata::to_json);
     let mut message_call = message_call(&call, metadata.as_ref());
@@ -63,7 +69,7 @@ pub(super) async fn chat_entry(
         policies,
         dispatcher: polyfill,
         proxy_router,
-        completion: chat,
+        completion: &chat,
     };
     let mut keys = ModelCostKeys::default();
     let resolution = host::resolution(&host.anthropic);
@@ -139,12 +145,6 @@ fn message_call<'call>(
     );
     if let Some(api_base) = &call.api_base {
         extras.insert("api_base".to_owned(), Json::Text(api_base.clone()));
-    }
-    if let Some(api_key) = &call.api_key {
-        extras.insert(
-            "api_key".to_owned(),
-            Json::Text(api_key.expose_secret().to_owned()),
-        );
     }
     MessagesChatCall {
         arguments,
