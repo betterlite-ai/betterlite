@@ -242,6 +242,61 @@ async fn unknown_body_fields_are_ignored() {
 }
 
 #[tokio::test]
+async fn a_non_json_application_subtype_is_not_read_as_json() {
+    let reply = call(
+        Harness::new().router(),
+        post_raw(
+            &byok_uri("srv-byok"),
+            Some(&context(MEMBER)),
+            Some("application/xml"),
+            br#"{"credential":"secret"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.issues(),
+        one("model_attributes_type", &["body"], DICTIONARY_TYPE)
+    );
+}
+
+#[tokio::test]
+async fn a_repeated_field_is_not_a_dictionary() {
+    let reply = call(
+        Harness::new().router(),
+        post(
+            &byok_uri("srv-byok"),
+            Some(&context(MEMBER)),
+            r#"{"credential":"one","credential":"two"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.issues(),
+        one("model_attributes_type", &["body"], DICTIONARY_TYPE)
+    );
+}
+
+#[tokio::test]
+async fn a_body_with_two_bad_fields_reports_the_first() {
+    let reply = call(
+        Harness::new().router(),
+        post(
+            &byok_uri("srv-byok"),
+            Some(&context(MEMBER)),
+            r#"{"credential":7,"save":"yes"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.issues(),
+        one("string_type", &["body", "credential"], STRING_TYPE)
+    );
+}
+
+#[tokio::test]
 async fn a_missing_access_token_is_a_422() {
     let reply = call(
         Harness::new().router(),
@@ -317,6 +372,24 @@ async fn a_fractional_expires_in_is_an_int_type() {
             &oauth_uri("srv-plain"),
             Some(&context(MEMBER)),
             r#"{"access_token":"at","expires_in":1.5}"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        reply.issues(),
+        one("int_type", &["body", "expires_in"], INT_TYPE)
+    );
+}
+
+#[tokio::test]
+async fn an_expires_in_past_i64_is_a_422() {
+    let reply = call(
+        Harness::new().router(),
+        post(
+            &oauth_uri("srv-plain"),
+            Some(&context(MEMBER)),
+            r#"{"access_token":"at","expires_in":9223372036854775808}"#,
         ),
     )
     .await;

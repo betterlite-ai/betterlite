@@ -13,7 +13,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp::management_visibility::resolve_credential_target_user_id; // ast-grep-ignore: no-long-names
 use crate::mcp_user_credential_routes::UserCredentialRoutesState;
-use crate::mcp_user_credential_routes::body::oauth::decode_oauth_request;
+use crate::mcp_user_credential_routes::body::decode_object;
 use crate::mcp_user_credential_routes::error::{HttpRefusal, RouteError, UserCredentialRouteError};
 use crate::mcp_user_credential_routes::types::{
     MCPOAuthUserCredentialRequest, MCPOAuthUserCredentialStatus,
@@ -46,7 +46,7 @@ where
             .await
             .map(Json);
     }
-    let request = decode_oauth_request(headers.get(CONTENT_TYPE), &body)?;
+    let request: MCPOAuthUserCredentialRequest = decode_object(headers.get(CONTENT_TYPE), &body)?;
     state
         .manage(caller, STORE_OAUTH, move |auth| async move {
             store_oauth(routes, &auth, &server_id, &request).await
@@ -123,5 +123,11 @@ where
         state.store.delete(&target, server_id).await?;
         state.tokens.invalidate(&target, server_id).await;
     }
-    Ok(MCPOAuthUserCredentialStatus::disconnected(server_id))
+    Ok(MCPOAuthUserCredentialStatus {
+        server_id: server_id.to_owned(),
+        has_credential: false,
+        expires_at: None,
+        is_expired: false,
+        connected_at: None,
+    })
 }

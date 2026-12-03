@@ -10,7 +10,7 @@ use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp::management_visibility::resolve_credential_target_user_id; // ast-grep-ignore: no-long-names
 use crate::mcp_user_credential_routes::UserCredentialRoutesState;
-use crate::mcp_user_credential_routes::body::user_credential::decode_user_credential_request;
+use crate::mcp_user_credential_routes::body::decode_object;
 use crate::mcp_user_credential_routes::error::{
     BYOK_NOT_SUPPORTED, HttpRefusal, RouteError, UserCredentialRouteError,
 };
@@ -21,6 +21,12 @@ use crate::mcp_user_credential_routes::types::{
 use super::{
     DELETE_BYOK, STORE_BYOK, authorized_server, caller_user_id, ensure_database, query_user_id,
 };
+
+// The one server-scoped path answers POST and DELETE, so the method picks the work B865's wrapper runs
+enum ByokSubmission<'request> {
+    Store(&'request MCPUserCredentialRequest),
+    Delete(Option<&'request str>),
+}
 
 // FastAPI validates the body and the user_id query before the handler, so a 422 never reaches B865's wrapper
 pub(super) async fn user_credential<Access, Sources>(
@@ -40,75 +46,68 @@ where
         let requested = query_user_id(raw.as_deref())?;
         return state
             .manage(caller, DELETE_BYOK, move |auth| async move {
-                delete_byok(routes, &auth, &server_id, requested.as_deref()).await
+                let submission = ByokSubmission::Delete(requested.as_deref());
+                user_credential_change(routes, &auth, &server_id, submission).await
             })
             .await
             .map(Json);
     }
-    let request = decode_user_credential_request(headers.get(CONTENT_TYPE), &body)?;
+    let request: MCPUserCredentialRequest = decode_object(headers.get(CONTENT_TYPE), &body)?;
     state
         .manage(caller, STORE_BYOK, move |auth| async move {
-            store_byok(routes, &auth, &server_id, &request).await
+            let submission = ByokSubmission::Store(&request);
+            user_credential_change(routes, &auth, &server_id, submission).await
         })
         .await
         .map(Json)
 }
 
-// LiteLLM's store_mcp_user_credential: database, authorization, the BYOK flag, the user id, then the write
-async fn store_byok<Access, Sources>(
+// LiteLLM's store and delete paths: database, the server only for a store, then the write and the invalidation
+async fn user_credential_change<Access, Sources>(
     state: &UserCredentialRoutesState<Access, Sources>,
     auth: &UserAPIKeyAuth,
     server_id: &str,
-    request: &MCPUserCredentialRequest,
+    submission: ByokSubmission<'_>,
 ) -> Result<MCPUserCredentialResponse, RouteError<Access, Sources>>
 where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
 {
     ensure_database(state)?;
-    let server = authorized_server(state, auth, server_id).await?;
-    if !server.is_byok.0 {
-        return Err(UserCredentialRouteError::Refusal(HttpRefusal::new(
-            StatusCode::BAD_REQUEST,
-            BYOK_NOT_SUPPORTED,
-        )));
-    }
-    let user_id = caller_user_id(auth).map_err(UserCredentialRouteError::Refusal)?;
-    if !request.save {
-        return Ok(credential_response(server_id, false));
-    }
-    state
-        .store
-        .store_byok(&user_id, server_id, &request.credential)
-        .await?;
+    let (user_id, has_credential) = match submission {
+        ByokSubmission::Store(request) => {
+            let server = authorized_server(state, auth, server_id).await?;
+            if !server.is_byok.0 {
+                return Err(UserCredentialRouteError::Refusal(HttpRefusal::new(
+                    StatusCode::BAD_REQUEST,
+                    BYOK_NOT_SUPPORTED,
+                )));
+            }
+            let user_id = caller_user_id(auth).map_err(UserCredentialRouteError::Refusal)?;
+            if !request.save {
+                return Ok(MCPUserCredentialResponse {
+                    server_id: server_id.to_owned(),
+                    has_credential: false,
+                });
+            }
+            state
+                .store
+                .store_byok(&user_id, server_id, &request.credential)
+                .await?;
+            (user_id, true)
+        }
+        ByokSubmission::Delete(requested) => {
+            // ast-grep-ignore: no-long-names - B4717 names the guard and its definition carries the same ignore
+            let target = resolve_credential_target_user_id(auth, requested)
+                .map_err(HttpRefusal::from_target)
+                .map_err(UserCredentialRouteError::Refusal)?;
+            state.store.delete(&target, server_id).await?;
+            (target, false)
+        }
+    };
     state.byok.invalidate(&user_id, server_id).await?;
-    Ok(credential_response(server_id, true))
-}
-
-// LiteLLM's delete_mcp_user_credential: database, the target user, the delete whatever the row holds
-async fn delete_byok<Access, Sources>(
-    state: &UserCredentialRoutesState<Access, Sources>,
-    auth: &UserAPIKeyAuth,
-    server_id: &str,
-    requested: Option<&str>,
-) -> Result<MCPUserCredentialResponse, RouteError<Access, Sources>>
-where
-    Access: ServerAccessCheck,
-    Sources: AccessibleServerSources,
-{
-    ensure_database(state)?;
-    // ast-grep-ignore: no-long-names - B4717 names the guard and its definition carries the same ignore
-    let target = resolve_credential_target_user_id(auth, requested)
-        .map_err(HttpRefusal::from_target)
-        .map_err(UserCredentialRouteError::Refusal)?;
-    state.store.delete(&target, server_id).await?;
-    state.byok.invalidate(&target, server_id).await?;
-    Ok(credential_response(server_id, false))
-}
-
-fn credential_response(server_id: &str, has_credential: bool) -> MCPUserCredentialResponse {
-    MCPUserCredentialResponse {
+    Ok(MCPUserCredentialResponse {
         server_id: server_id.to_owned(),
         has_credential,
-    }
+    })
 }

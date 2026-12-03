@@ -3,9 +3,10 @@ use std::str;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use betterlite_models::decisions::Json as JsonValue;
-use indexmap::IndexMap;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::error::Category;
+use serde_path_to_error::Segment;
 use thiserror::Error;
 
 const REQUIRED: &str = "Field required";
@@ -16,9 +17,6 @@ const BOOL_TYPE: &str = "Input should be a valid boolean";
 const INT_TYPE: &str = "Input should be a valid integer";
 const LIST_TYPE: &str = "Input should be a valid list";
 const UNREADABLE_BODY: &str = "There was an error parsing the body";
-
-pub mod oauth;
-pub mod user_credential;
 
 // FastAPI's items carry type, loc and msg; its input and ctx would echo a submitted secret (deviations)
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -76,13 +74,17 @@ impl IntoResponse for InputRefusal {
     }
 }
 
-fn object_body(
-    content_type: Option<&HeaderValue>,
-    body: &[u8],
-) -> Result<IndexMap<String, JsonValue>, InputRefusal> {
-    let missing = || InputRefusal::Validation(vec![issue("missing", &["body"], REQUIRED)]);
+// FastAPI reads the body into the declared shape, so each value goes straight into its field's type
+pub fn decode_object<T>(content_type: Option<&HeaderValue>, body: &[u8]) -> Result<T, InputRefusal>
+where
+    T: DeserializeOwned,
+{
     if body.is_empty() {
-        return Err(missing());
+        return Err(InputRefusal::Validation(vec![issue(
+            "missing",
+            &["body"],
+            REQUIRED,
+        )]));
     }
     if !reads_as_json(content_type) {
         return Err(not_a_dictionary());
@@ -90,20 +92,62 @@ fn object_body(
     let Ok(text) = str::from_utf8(body) else {
         return Err(InputRefusal::Unreadable);
     };
-    let Ok(parsed) = serde_json::from_str::<JsonValue>(text) else {
-        return Err(InputRefusal::Validation(vec![issue(
-            "json_invalid",
-            &["body"],
-            JSON_DECODE_ERROR,
-        )]));
-    };
-    match parsed {
-        JsonValue::Object(fields) => Ok(fields),
-        JsonValue::Null => Err(missing()),
-        JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Text(_) | JsonValue::List(_) => {
-            Err(not_a_dictionary())
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let decoded = serde_path_to_error::deserialize(&mut deserializer)
+        .map_err(|source| typed_refusal(&source))?;
+    deserializer.end().map_err(|_error| {
+        InputRefusal::Validation(vec![issue("json_invalid", &["body"], JSON_DECODE_ERROR)])
+    })?;
+    Ok(decoded)
+}
+
+// serde reports the failing field path and reason; this renders the issue FastAPI would raise
+fn typed_refusal(source: &serde_path_to_error::Error<serde_json::Error>) -> InputRefusal {
+    if matches!(source.inner().classify(), Category::Syntax | Category::Eof) {
+        return InputRefusal::Validation(vec![issue("json_invalid", &["body"], JSON_DECODE_ERROR)]);
+    }
+    let message = source.inner().to_string();
+    if let Some(field) = message
+        .strip_prefix("missing field `")
+        .and_then(|rest| rest.split_once('`'))
+        .map(|(field, _end)| field)
+    {
+        return InputRefusal::Validation(vec![issue("missing", &["body", field], REQUIRED)]);
+    }
+    let mut loc = vec![String::from("body")];
+    let mut kind = "model_attributes_type";
+    let mut msg = ATTRIBUTES_TYPE;
+    for segment in source.path() {
+        match segment {
+            Segment::Map { key } => {
+                loc.push(String::from(key.as_str()));
+                let (field_kind, field_msg) = match key.as_str() {
+                    "credential" | "access_token" | "refresh_token" => ("string_type", STRING_TYPE),
+                    "save" => ("bool_type", BOOL_TYPE),
+                    "expires_in" => ("int_type", INT_TYPE),
+                    "scopes" => ("list_type", LIST_TYPE),
+                    _ => (kind, msg),
+                };
+                kind = field_kind;
+                msg = field_msg;
+            }
+            Segment::Seq { index } => {
+                loc.push(index.to_string());
+                kind = "string_type";
+                msg = STRING_TYPE;
+            }
+            Segment::Enum { variant } => loc.push(String::from(variant.as_str())),
+            Segment::Unknown => {}
         }
     }
+    if loc.len() == 1 {
+        // pydantic reads a null body as a missing one, and any other scalar or list as no object
+        if message.starts_with("invalid type: null") {
+            return InputRefusal::Validation(vec![issue("missing", &["body"], REQUIRED)]);
+        }
+        return not_a_dictionary();
+    }
+    InputRefusal::Validation(vec![Issue { kind, loc, msg }])
 }
 
 fn not_a_dictionary() -> InputRefusal {
@@ -112,107 +156,6 @@ fn not_a_dictionary() -> InputRefusal {
         &["body"],
         ATTRIBUTES_TYPE,
     )])
-}
-
-// One field of the declared pydantic shape: what LiteLLM would accept, and the message it reports
-#[derive(Clone, Copy)]
-enum Want {
-    RequiredText,
-    OptionalText,
-    Bool,
-    Integer,
-    Texts,
-}
-
-fn take<T>(
-    fields: &mut IndexMap<String, JsonValue>,
-    name: &str,
-    want: Want,
-    issues: &mut Vec<Issue>,
-    convert: fn(JsonValue) -> Option<T>,
-) -> Option<T> {
-    let Some(value) = fields.shift_remove(name) else {
-        if matches!(want, Want::RequiredText) {
-            issues.push(issue("missing", &["body", name], REQUIRED));
-        }
-        return None;
-    };
-    // an optional field reads an explicit null as its default, except a bool, which is never null
-    if !matches!(want, Want::RequiredText | Want::Bool)
-        && let JsonValue::Null = value
-    {
-        return None;
-    }
-    match convert(value) {
-        Some(converted) => Some(converted),
-        None => {
-            let (kind, message) = match want {
-                Want::RequiredText | Want::OptionalText => ("string_type", STRING_TYPE),
-                Want::Bool => ("bool_type", BOOL_TYPE),
-                Want::Integer => ("int_type", INT_TYPE),
-                Want::Texts => ("list_type", LIST_TYPE),
-            };
-            issues.push(issue(kind, &["body", name], message));
-            None
-        }
-    }
-}
-
-fn text_value(value: JsonValue) -> Option<String> {
-    if let JsonValue::Text(text) = value {
-        return Some(text);
-    }
-    None
-}
-
-fn bool_value(value: JsonValue) -> Option<bool> {
-    if let JsonValue::Bool(flag) = value {
-        return Some(flag);
-    }
-    None
-}
-
-fn int_value(value: JsonValue) -> Option<i64> {
-    if let JsonValue::Number(number) = value {
-        return number.as_i64();
-    }
-    None
-}
-
-fn list_items(value: JsonValue) -> Option<Vec<JsonValue>> {
-    if let JsonValue::List(items) = value {
-        return Some(items);
-    }
-    None
-}
-
-fn texts_at(items: Vec<JsonValue>, name: &str, issues: &mut Vec<Issue>) -> Vec<String> {
-    let mut texts = Vec::new();
-    for (index, item) in items.into_iter().enumerate() {
-        match item {
-            JsonValue::Text(text) => texts.push(text),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::List(_)
-            | JsonValue::Object(_) => {
-                let position = index.to_string();
-                issues.push(issue(
-                    "string_type",
-                    &["body", name, position.as_str()],
-                    STRING_TYPE,
-                ));
-            }
-        }
-    }
-    texts
-}
-
-fn checked<T>(value: Option<T>, issues: Vec<Issue>) -> Result<T, InputRefusal> {
-    if !issues.is_empty() {
-        return Err(InputRefusal::Validation(issues));
-    }
-    value.ok_or_else(|| InputRefusal::Validation(Vec::new()))
 }
 
 // FastAPI's test: an absent or empty header parses JSON, and so does an application/*+json subtype

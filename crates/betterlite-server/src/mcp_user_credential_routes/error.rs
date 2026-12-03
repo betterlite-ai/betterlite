@@ -10,13 +10,12 @@ use betterlite_db::mcp_user_credentials::types::CredentialError;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_mcp::byok_token_exchange::ports::SinkError;
 use betterlite_mcp::registry::resolution::{ResolveError, ServerAccessCheck};
-use betterlite_models::decisions::Json as JsonValue;
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::error_handlers::request::failure_facts;
 use crate::mcp::management_server_access::AccessibleServerSources;
-use crate::mcp::management_visibility::CredentialTargetError;
+use crate::mcp::management_visibility::{ADMIN_REQUIRED, CredentialTargetError, MISSING_USER_ID};
 use crate::proxy_helpers::checks::ProxyCheckError;
 
 use super::body::InputRefusal;
@@ -37,75 +36,93 @@ pub(crate) type RouteError<Access, Sources> = UserCredentialRouteError<
     <Sources as AccessibleServerSources>::Error,
 >;
 
-// A FastAPI HTTPException: the status it raises and the object under "detail"
+// A FastAPI HTTPException: a typed shape for each detail these routes build
 #[derive(Debug)]
 pub(crate) struct HttpRefusal {
     status: StatusCode,
-    detail: BTreeMap<String, JsonValue>,
+    detail: RefusalDetail,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum RefusalDetail {
+    Message {
+        error: String,
+    },
+    BindingEnforced {
+        error: &'static str,
+        error_description: &'static str,
+        server_id: String,
+        credential_stored: bool,
+    },
+}
+
+impl RefusalDetail {
+    fn error_text(&self) -> Option<&str> {
+        match self {
+            Self::Message { error } => Some(error.as_str()),
+            Self::BindingEnforced { error, .. } => Some(*error),
+        }
+    }
 }
 
 impl HttpRefusal {
     pub(crate) fn new(status: StatusCode, message: &'static str) -> Self {
         Self {
             status,
-            detail: BTreeMap::from([("error".to_owned(), JsonValue::Text(String::from(message)))]),
+            detail: RefusalDetail::Message {
+                error: String::from(message),
+            },
         }
     }
 
     pub(crate) fn from_target(error: CredentialTargetError) -> Self {
-        Self {
-            status: error.status_code(),
-            detail: error.detail(),
-        }
+        let message = match error {
+            CredentialTargetError::AdminRequired => ADMIN_REQUIRED,
+            CredentialTargetError::MissingUserId => MISSING_USER_ID,
+        };
+        Self::new(error.status_code(), message)
     }
 
     pub(crate) fn from_detail(status: StatusCode, detail: BTreeMap<String, String>) -> Self {
-        let detail = detail
-            .into_iter()
-            .map(|(name, text)| (name, JsonValue::Text(text)))
-            .collect();
-        Self { status, detail }
+        let error = detail.into_values().next().unwrap_or_default();
+        Self {
+            status,
+            detail: RefusalDetail::Message { error },
+        }
     }
 
+    // ProxyCheckError's detail is {"error": <text>} and its Display writes the same text
     pub(crate) fn from_database(error: &ProxyCheckError) -> Self {
-        let detail = error.detail().unwrap_or_else(|| {
-            BTreeMap::from([("error".to_owned(), JsonValue::Text(error.to_string()))])
-        });
         Self {
             status: error.status_code(),
-            detail,
+            detail: RefusalDetail::Message {
+                error: error.to_string(),
+            },
         }
     }
 
     pub(crate) fn binding_enforced(server_id: &str) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
-            detail: BTreeMap::from([
-                (
-                    "error".to_owned(),
-                    JsonValue::Text(String::from(BINDING_REFUSED)),
-                ),
-                (
-                    "error_description".to_owned(),
-                    JsonValue::Text(String::from(BINDING_DESCRIPTION)),
-                ),
-                (
-                    "server_id".to_owned(),
-                    JsonValue::Text(String::from(server_id)),
-                ),
-                ("credential_stored".to_owned(), JsonValue::Bool(false)),
-            ]),
+            detail: RefusalDetail::BindingEnforced {
+                error: BINDING_REFUSED,
+                error_description: BINDING_DESCRIPTION,
+                server_id: String::from(server_id),
+                credential_stored: false,
+            },
         }
     }
 
     fn message(&self) -> String {
-        if let Some(JsonValue::Text(text)) = self.detail.get("error") {
-            return text.clone();
+        match self.detail.error_text() {
+            Some(text) => text.to_owned(),
+            None => self
+                .status
+                .canonical_reason()
+                .unwrap_or_default()
+                .to_owned(),
         }
-        self.status
-            .canonical_reason()
-            .unwrap_or_default()
-            .to_owned()
     }
 }
 
@@ -137,7 +154,7 @@ where
 
 #[derive(Serialize)]
 struct DetailBody {
-    detail: BTreeMap<String, JsonValue>,
+    detail: RefusalDetail,
 }
 
 #[derive(Serialize)]

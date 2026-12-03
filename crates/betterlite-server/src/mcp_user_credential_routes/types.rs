@@ -1,11 +1,18 @@
 use betterlite_db::mcp_user_credentials::types::CredentialType;
 use secrecy::SecretString;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 // LiteLLM's MCPUserCredentialRequest; credential is a secret, so the type carries no Debug at all
+#[derive(Deserialize)]
 pub struct MCPUserCredentialRequest {
     pub(crate) credential: SecretString,
+    #[serde(default = "default_save")]
     pub(crate) save: bool,
+}
+
+// pydantic's save: bool = True, which serde needs a named default for
+const fn default_save() -> bool {
+    true
 }
 
 #[derive(Debug, Serialize)]
@@ -15,6 +22,7 @@ pub struct MCPUserCredentialResponse {
 }
 
 // LiteLLM's MCPOAuthUserCredentialRequest; both tokens are secrets, so no Debug here either
+#[derive(Deserialize)]
 pub struct MCPOAuthUserCredentialRequest {
     pub access_token: SecretString,
     pub refresh_token: Option<SecretString>,
@@ -30,18 +38,6 @@ pub struct MCPOAuthUserCredentialStatus {
     pub expires_at: Option<String>,
     pub is_expired: bool,
     pub connected_at: Option<String>,
-}
-
-impl MCPOAuthUserCredentialStatus {
-    pub(crate) fn disconnected(server_id: &str) -> Self {
-        Self {
-            server_id: server_id.to_owned(),
-            has_credential: false,
-            expires_at: None,
-            is_expired: false,
-            connected_at: None,
-        }
-    }
 }
 
 // LiteLLM's MCPUserCredentialListItem: the per-user connection list entry, names blanked by visibility
