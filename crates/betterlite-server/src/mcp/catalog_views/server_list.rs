@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
@@ -7,6 +9,7 @@ use axum::{Extension, Json};
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_auth::ui_session_identity::is_ui_session_credential;
+use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
@@ -20,7 +23,6 @@ use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::management_server_access::{
     AccessibleServerSources,
     is_restricted_virtual_key_request as restricted_key_request, // ast-grep-ignore: no-long-names - LiteLLM's predicate name, the name the task sets
-    resolve_accessible_mcp_servers,
 };
 use crate::mcp::management_visibility::{
     redact_mcp_credentials_list,
@@ -43,15 +45,17 @@ fn refusal(detail: &str) -> HttpRefusal {
     }
 }
 
-async fn team_rows<Access, Sources>(
-    views: &CatalogViews<Access, Sources>,
+async fn team_rows<Access, Sources, ToolsFailure, HealthFailure>(
+    views: &CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
     auth: &UserAPIKeyAuth,
     team_id: &str,
     restricted: bool,
-) -> Result<Vec<McpServerTable>, CatalogRouteError<Access, Sources>>
+) -> Result<Vec<McpServerTable>, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     if restricted {
         return Err(CatalogError::Refusal(refusal(RESTRICTED_TEAM_DETAIL)));
@@ -91,31 +95,56 @@ where
     redact_mcp_credentials_list(&rows, &registry, public_ids).map_err(CatalogError::Redaction)
 }
 
-async fn accessible_rows<Access, Sources>(
-    views: &CatalogViews<Access, Sources>,
+async fn accessible_rows<Access, Sources, ToolsFailure, HealthFailure>(
+    views: &CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
     auth: &UserAPIKeyAuth,
-) -> Result<Vec<McpServerTable>, CatalogRouteError<Access, Sources>>
+) -> Result<Vec<McpServerTable>, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
+    let rows = if views.mode == ManagementMode::ViewAll && !restricted_key_request(auth) {
+        views.registry.read().await.all_server_tables()
+    } else {
+        let mut seen = BTreeSet::new();
+        let mut rows = Vec::new();
+        for context in views
+            .sources
+            .effective_auth_contexts(auth)
+            .await
+            .map_err(CatalogError::Sources)?
+        {
+            for table in views
+                .sources
+                .allowed_server_tables(&context)
+                .await
+                .map_err(CatalogError::Sources)?
+            {
+                if seen.insert(table.server_id.clone()) {
+                    rows.push(table);
+                }
+            }
+        }
+        rows
+    };
     let registry = views.registry.read().await;
-    let rows = resolve_accessible_mcp_servers(&registry, views.sources.as_ref(), auth, views.mode)
-        .await
-        .map_err(CatalogError::Sources)?;
     let public_ids = registry.public_mcp_servers();
     redact_mcp_credentials_list(&rows, &registry, public_ids).map_err(CatalogError::Redaction)
 }
 
 // The annotations are set before the sanitizers run; B4717 decides which of them survive
-async fn annotate_credentials<Access, Sources>(
-    views: &CatalogViews<Access, Sources>,
+async fn annotate_credentials<Access, Sources, ToolsFailure, HealthFailure>(
+    views: &CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
     auth: &UserAPIKeyAuth,
     rows: &mut [McpServerTable],
-) -> Result<(), CatalogRouteError<Access, Sources>>
+) -> Result<(), CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     let user_id = auth.request_quota_view().user_id.unwrap_or_default();
     if user_id.is_empty() {
@@ -141,14 +170,16 @@ where
     Ok(())
 }
 
-pub(crate) async fn list_servers<Access, Sources>(
-    State(views): State<Arc<CatalogViews<Access, Sources>>>,
+pub(crate) async fn list_servers<Access, Sources, ToolsFailure, HealthFailure>(
+    State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
-) -> Result<Response, CatalogRouteError<Access, Sources>>
+) -> Result<Response, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth = default_management_auth(source_key.as_ref())?;

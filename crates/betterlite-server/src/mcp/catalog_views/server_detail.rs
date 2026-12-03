@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::extract::{Path, RawQuery, Request, State};
@@ -13,11 +14,11 @@ use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_mcp::registry::resolution::{
     AuthorizeDetails, AuthorizeError, AuthorizeOptions, NonAdminMissing, ResolutionSource,
-    ResolveTarget, ServerAccessCheck, authorize_server, resolve_server,
+    ResolveError, ResolvedServer, ServerAccessCheck, authorize_server,
 };
+use betterlite_mcp::registry::table::ServerTables as _;
 use chrono::NaiveDateTime;
 
-use super::ports::DatabaseLookup;
 use super::refusal::HttpRefusal;
 use super::{CatalogError, CatalogRouteError, CatalogViews, request_facts, response_status};
 use crate::auth::auth_identity::AuthContext;
@@ -45,12 +46,13 @@ fn fallback_timestamp(now: NaiveDateTime) -> Option<RowTimestamp> {
     serde_json::from_str(&encoded).ok()
 }
 
-fn authorize_refusal<Access, Sources>(
+fn authorize_refusal<Access, Sources, ToolsFailure>(
     error: AuthorizeError<<Access as ServerAccessCheck>::Error>,
-) -> CatalogRouteError<Access, Sources>
+) -> CatalogRouteError<Access, Sources, ToolsFailure>
 where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
+    ToolsFailure: StdError + Send + Sync + 'static,
 {
     match error {
         AuthorizeError::NotFound(detail) => {
@@ -81,16 +83,18 @@ fn access_details(server_id: &str) -> AuthorizeDetails {
     }
 }
 
-pub(crate) async fn fetch_server<Access, Sources>(
-    State(views): State<Arc<CatalogViews<Access, Sources>>>,
+pub(crate) async fn fetch_server<Access, Sources, ToolsFailure, HealthFailure>(
+    State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     caller: Option<Extension<AuthContext>>,
     Path(server_id): Path<String>,
     RawQuery(raw_query): RawQuery,
     request: Request,
-) -> Result<Response, CatalogRouteError<Access, Sources>>
+) -> Result<Response, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth = default_management_auth(source_key.as_ref())?;
@@ -104,21 +108,32 @@ where
     let facts = request_facts(&parts, &views.network);
     let is_admin_view = user_api_key_has_admin_view(&auth);
     let restricted = restricted_key_request(&auth);
-    let lookup = DatabaseLookup(&**database);
+    let stored = database
+        .server(&server_id)
+        .await
+        .map_err(ResolveError::from)?;
     let (resolved, allow_catalog_view) = {
         let registry = views.registry.read().await;
-        let resolved = resolve_server(
-            &registry,
-            ResolveTarget {
-                server_id: &server_id,
-                id_client_ip: facts.client_ip.as_deref(),
-                name_client_ip: facts.client_ip.as_deref(),
-                match_name: true,
-            },
-            None,
-            Some(&lookup),
-        )
-        .await?;
+        let resolved = if let Some(table) = stored {
+            Some(ResolvedServer {
+                table,
+                runtime: None,
+                source: ResolutionSource::Db,
+            })
+        } else {
+            let found = registry
+                .server_by_id(&server_id, None)
+                .filter(|server| {
+                    facts.client_ip.is_none()
+                        || registry.is_accessible_from_ip(server, facts.client_ip.as_deref())
+                })
+                .or_else(|| registry.server_by_name(&server_id, facts.client_ip.as_deref()));
+            found.map(|server| ResolvedServer {
+                table: registry.server_table(server),
+                runtime: Some(server.clone()),
+                source: ResolutionSource::Registry,
+            })
+        };
         let allow_catalog_view = views.mode == ManagementMode::ViewAll
             && !restricted
             && resolved.as_ref().is_some_and(|found| {
@@ -143,7 +158,7 @@ where
         access_details(&server_id),
     )
     .await
-    .map_err(authorize_refusal::<Access, Sources>)?;
+    .map_err(authorize_refusal::<Access, Sources, ToolsFailure>)?;
     if matches!(&authorized.source, ResolutionSource::Db) {
         views.health.add_server(&authorized.table).await?;
     }
