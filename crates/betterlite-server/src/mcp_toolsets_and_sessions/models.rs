@@ -68,15 +68,9 @@ pub struct SessionSelectors {
     pub(crate) user_id: Option<String>,
 }
 
-// FastAPI's issues for a query that failed validation; the list stays inside this module
+// FastAPI's issues for a query that failed validation, read by the route that answers with them
 pub struct SelectorRefusal {
-    issues: Vec<Issue>,
-}
-
-impl SelectorRefusal {
-    pub(crate) fn into_issues(self) -> Vec<Issue> {
-        self.issues
-    }
+    pub(crate) issues: Vec<Issue>,
 }
 
 // FastAPI validates both Query declarations before the endpoint runs, prefix first, and a repeated parameter keeps its last value

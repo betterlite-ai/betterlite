@@ -84,13 +84,13 @@ pub(crate) trait ManagementSpanHooks: Send + Sync {
 #[error("the management span hook failed")]
 pub(crate) struct SpanHookError(#[source] pub(crate) Box<dyn StdError + Send + Sync>);
 
-// One injected hook pair as B865's span transport; with no hooks configured nothing is sent
+// One injected hook pair as B865's span transport; the wrapper builds one only when hooks are configured
 pub(crate) struct InjectedSpan {
-    hooks: Option<Arc<dyn ManagementSpanHooks>>,
+    hooks: Arc<dyn ManagementSpanHooks>,
 }
 
-impl InjectedSpan {
-    pub(crate) fn new(hooks: Option<Arc<dyn ManagementSpanHooks>>) -> Self {
+impl From<Arc<dyn ManagementSpanHooks>> for InjectedSpan {
+    fn from(hooks: Arc<dyn ManagementSpanHooks>) -> Self {
         Self { hooks }
     }
 }
@@ -104,10 +104,7 @@ impl ManagementSpanTransport for InjectedSpan {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        match self.hooks.as_ref() {
-            Some(hooks) => hooks.success(payload, parent_otel_span).await,
-            None => Ok(()),
-        }
+        self.hooks.success(payload, parent_otel_span).await
     }
 
     async fn failure_hook(
@@ -115,9 +112,6 @@ impl ManagementSpanTransport for InjectedSpan {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        match self.hooks.as_ref() {
-            Some(hooks) => hooks.failure(payload, parent_otel_span).await,
-            None => Ok(()),
-        }
+        self.hooks.failure(payload, parent_otel_span).await
     }
 }

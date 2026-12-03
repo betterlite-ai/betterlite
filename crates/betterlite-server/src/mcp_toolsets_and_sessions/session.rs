@@ -21,7 +21,7 @@ pub(crate) async fn delete_mcp_gateway_sessions(
     let selectors =
         decode_selectors(raw_query.as_deref().unwrap_or_default()).map_err(|refusal| {
             RouteError::InvalidQuery {
-                issues: refusal.into_issues(),
+                issues: refusal.issues,
             }
         })?;
     let principal = caller

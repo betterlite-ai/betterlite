@@ -27,6 +27,8 @@ use crate::management_effects::wrapper::{
 use crate::management_payload::otel_span::ManagementSpanDeps;
 
 use self::error::RouteError;
+use self::session::delete_mcp_gateway_sessions as delete_sessions;
+use self::session::get::get_mcp_gateway_sessions;
 
 pub(crate) mod error;
 pub mod models;
@@ -102,12 +104,11 @@ where
         let body_settings = RequestBodySettings::default();
         let limits = ApiLimits::default();
         let effects = NoEffects;
-        let configured = span.hooks.is_some();
-        let injected = ports::InjectedSpan::new(span.hooks);
+        let injected = span.hooks.map(ports::InjectedSpan::from);
         let deps = ManagementDeps {
             alert: Option::<&NoEffects>::None,
             span: ManagementSpanDeps {
-                transport: configured.then_some(&injected),
+                transport: injected.as_ref(),
                 otel_v2_enabled: span.otel_v2_enabled,
                 body_settings: &body_settings,
                 limits: &limits,
@@ -170,13 +171,9 @@ pub fn toolset_routes(state: ToolsetState) -> Router {
 
 // GET and DELETE /v1/mcp/sessions, mounted by B9950 over its SessionRegistry
 pub fn session_routes(state: SessionState) -> Router {
-    let sessions =
-        get(session::get::get_mcp_gateway_sessions).delete(session::delete_mcp_gateway_sessions);
-    with_request_timeout(
-        Router::new()
-            .route(SESSIONS_PATH, sessions)
-            .with_state(state),
-    )
+    let routes = get(get_mcp_gateway_sessions).delete(delete_sessions);
+    let router = Router::new().route(SESSIONS_PATH, routes).with_state(state);
+    with_request_timeout(router)
 }
 
 // A body still arriving or a port that never answers ends at the deadline, never at the worker's leisure

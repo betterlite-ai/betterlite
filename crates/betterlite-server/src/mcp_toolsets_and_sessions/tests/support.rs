@@ -122,9 +122,7 @@ pub(crate) fn pool_unavailable_error() -> MCPToolsetStorageError {
 
 // A driver transport failure: the database connection went away mid-query
 pub(crate) fn transport_unavailable_error() -> MCPToolsetStorageError {
-    let driver = "unknown_option=on"
-        .parse::<tokio_postgres::Config>()
-        .unwrap_err();
+    let driver = "x=y".parse::<tokio_postgres::Config>().unwrap_err();
     MCPToolsetStorageError::Table(TableError::Database(DbError::Backend {
         source: DriverError { driver },
     }))
@@ -418,12 +416,17 @@ impl McpToolsetStore for FakeToolsetStore {
 
     async fn delete(&self, toolset_id: &str) -> ToolsetLookup {
         self.journal.record(format!("store.delete:{toolset_id}"));
-        match *self.delete_behavior.lock().unwrap() {
-            DeleteBehavior::Auto => Ok(self.rows.lock().unwrap().remove(toolset_id)),
-            DeleteBehavior::Missing => Ok(None),
-            DeleteBehavior::Fails => Err(store_failure()),
-            DeleteBehavior::Unavailable => Err(transport_unavailable_error()),
-        }
+        let behavior = *self.delete_behavior.lock().unwrap();
+        delete_result(behavior, self.rows.lock().unwrap().remove(toolset_id))
+    }
+}
+
+fn delete_result(behavior: DeleteBehavior, removed: Option<MCPToolset>) -> ToolsetLookup {
+    match behavior {
+        DeleteBehavior::Auto => Ok(removed),
+        DeleteBehavior::Missing => Ok(None),
+        DeleteBehavior::Fails => Err(store_failure()),
+        DeleteBehavior::Unavailable => Err(transport_unavailable_error()),
     }
 }
 
@@ -606,8 +609,13 @@ pub(crate) type TerminateCall = (Option<String>, Option<String>);
 pub(crate) struct FakeTerminate {
     journal: Journal,
     response: Mutex<SessionsTerminateResponse>,
-    calls: Mutex<Vec<TerminateCall>>,
-    pending: Mutex<bool>,
+    state: Mutex<TerminateState>,
+}
+
+#[derive(Default)]
+struct TerminateState {
+    calls: Vec<TerminateCall>,
+    pending: bool,
 }
 
 impl FakeTerminate {
@@ -615,8 +623,7 @@ impl FakeTerminate {
         Arc::new(Self {
             journal: journal.clone(),
             response: Mutex::new(response),
-            calls: Mutex::new(Vec::new()),
-            pending: Mutex::new(false),
+            state: Mutex::default(),
         })
     }
 }
@@ -629,11 +636,15 @@ impl SessionTermination for FakeTerminate {
         user_id: Option<&str>,
     ) -> SessionsTerminateResponse {
         self.journal.record(String::from("sessions.terminate"));
-        self.calls.lock().unwrap().push((
-            session_id_prefix.map(str::to_owned),
-            user_id.map(str::to_owned),
-        ));
-        if *self.pending.lock().unwrap() {
+        let pending = {
+            let mut state = self.state.lock().unwrap();
+            state.calls.push((
+                session_id_prefix.map(str::to_owned),
+                user_id.map(str::to_owned),
+            ));
+            state.pending
+        };
+        if pending {
             return std::future::pending().await;
         }
         self.response.lock().unwrap().clone()
@@ -674,11 +685,11 @@ impl SessionFixture {
     }
 
     pub(crate) fn pending_terminate(&self) {
-        *self.terminate.pending.lock().unwrap() = true;
+        self.terminate.state.lock().unwrap().pending = true;
     }
 
     pub(crate) fn calls(&self) -> Vec<TerminateCall> {
-        self.terminate.calls.lock().unwrap().clone()
+        self.terminate.state.lock().unwrap().calls.clone()
     }
 
     pub(crate) fn journal(&self) -> Vec<String> {
@@ -690,11 +701,9 @@ impl SessionFixture {
     }
 
     fn state(&self) -> SessionState {
-        let report: Arc<dyn SessionReport> = Arc::clone(&self.report);
-        let terminate: Arc<dyn SessionTermination> = Arc::clone(&self.terminate);
         SessionState {
-            report,
-            terminate,
+            report: Arc::clone(&self.report),
+            terminate: Arc::clone(&self.terminate),
             span: self.span.clone(),
         }
     }
