@@ -1,0 +1,18 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-grant-bridging-finish-unrepresentable",
+  "call": {
+    "b4666": {
+      "function": "finish",
+      "response": {
+        "access_token": "a",
+        "expires_in": 1e+100
+      },
+      "now": "2026-06-01T00:00:00+00:00"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
