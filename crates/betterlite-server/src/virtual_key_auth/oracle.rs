@@ -29,19 +29,19 @@ pub(super) fn config(source: &str) -> Result<Config, Error> {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(source)
-    .map_err(|source| Error::Config(Box::new(source)))
+    .map_err(|cause| Error::Config(Box::new(cause)))
 }
 
 pub(super) fn state(config: Config) -> Result<Arc<ServerState>, Error> {
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .map_err(|source| Error::Setup(Box::new(source)))?;
+        .map_err(|cause| Error::Setup(Box::new(cause)))?;
     let shared = Arc::new(
         shared(
             Arc::clone(&executor.bundled_catalog),
             executor.client.clone(),
             BTreeMap::new(),
         )
-        .map_err(|source| Error::Shared(Box::new(source)))?,
+        .map_err(|cause| Error::Shared(Box::new(cause)))?,
     );
     Ok(Arc::new(ServerState::new(
         &config,
