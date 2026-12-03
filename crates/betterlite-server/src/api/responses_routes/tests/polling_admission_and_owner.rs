@@ -118,7 +118,7 @@ async fn admission_failure_precedes_polling_identity_and_cache() {
     let cache = Arc::new(Cache::default());
     let mut server = state_for(&config);
     Arc::get_mut(&mut server).unwrap().responses_polling = Arc::new(ResponsePollingStore {
-        cache: Some(Arc::clone(&cache)),
+        cache: Some(Arc::<Cache>::clone(&cache)),
         ttl: 17,
         limits: ApiLimits::default(),
     });
@@ -174,7 +174,7 @@ async fn polling_requires_input_and_tracked_worker(
     let cache = Arc::new(Cache::default());
     let mut server = state_for(&config);
     Arc::get_mut(&mut server).unwrap().responses_polling = Arc::new(ResponsePollingStore {
-        cache: Some(Arc::clone(&cache)),
+        cache: Some(Arc::<Cache>::clone(&cache)),
         ttl: 17,
         limits: ApiLimits::default(),
     });
@@ -310,7 +310,7 @@ fn polling_fixture() -> (Router, Serving, Arc<Cache>, TaskTracker) {
     let mut state = state_for(&config);
     let cache = Arc::new(Cache::default());
     Arc::get_mut(&mut state).unwrap().responses_polling = Arc::new(ResponsePollingStore {
-        cache: Some(Arc::clone(&cache)),
+        cache: Some(Arc::<Cache>::clone(&cache)),
         ttl: config.sections.responses_poll_state.ttl,
         limits: ApiLimits::default(),
     });

@@ -147,7 +147,7 @@ fn blocked_app(fail: bool) -> (Router, Arc<Failure>) {
         data: Mutex::new(None),
         fail,
     });
-    state.failure = Some(Arc::clone(&failure));
+    state.failure = Some(Arc::<Failure>::clone(&failure));
     let app = Router::new()
         .route("/v1/responses", post(create))
         .with_state(Arc::new(state));
