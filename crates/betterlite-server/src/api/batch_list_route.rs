@@ -72,6 +72,11 @@ pub(crate) async fn list(
     if let Err(error) = validate_batch_list_limit(query.limit) {
         return response::limit_failure(&error);
     }
+    let after = query.after.as_deref().unwrap_or("None");
+    let limit = query
+        .limit
+        .map_or_else(|| String::from("None"), |value| value.to_string());
+    tracing::debug!("GET /v1/batches after={after} limit={limit}");
     if state.server.executor.deployments.is_empty() {
         return response::no_router_failure();
     }
@@ -99,6 +104,7 @@ pub(crate) async fn list(
         provider: path_provider,
     };
     if managed::listing_enabled(&state) {
+        tracing::debug!("Using managed objects table for batch listing");
         match managed::list(&state, &input, principal.as_ref()).await {
             Ok(Some(page)) => return Json(page).into_response(),
             Ok(None) => {}
