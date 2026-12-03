@@ -206,8 +206,8 @@ fn broken_body() -> Body {
 }
 
 #[tokio::test]
-async fn rejected_keys_answer_before_the_body_read() {
-    // a broken body under a rejected key never reaches the body read, so the master key stage answers first
+async fn unreadable_body_answers_before_authentication() {
+    // the body is read before the builder runs, so a failed stream answers the buffering 400 even under a rejected key
     let rejected = Request::builder()
         .method("POST")
         .uri(MODEL_ROUTE)
@@ -226,14 +226,7 @@ async fn rejected_keys_answer_before_the_body_read() {
         .expect("the response body is readable");
     let rejected_text =
         String::from_utf8(rejected_body.to_vec()).expect("the response body is UTF-8");
-    assert!(
-        rejected_text.contains("no_db_connection"),
-        "{rejected_text}"
-    );
-    assert!(
-        !rejected_text.contains("Failed to buffer the request body"),
-        "{rejected_text}"
-    );
+    assert_eq!(rejected_text, "Failed to buffer the request body");
     assert!(!reached.load(Ordering::Acquire));
 }
 
