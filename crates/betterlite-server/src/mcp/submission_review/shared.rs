@@ -37,7 +37,7 @@ impl ManagementSpanTransport for SpanTransport {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        Ok(self.0.emit_success(payload, parent_otel_span).await)
+        self.0.emit_success(payload, parent_otel_span).await
     }
 
     async fn failure_hook(
@@ -45,28 +45,7 @@ impl ManagementSpanTransport for SpanTransport {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        Ok(self.0.emit_failure(payload, parent_otel_span).await)
-    }
-}
-
-// The wrapper's dependencies for these routes: no alert, no cache, the module's span transport and clock
-fn management_deps<'deps>(
-    state: &'deps SubmissionReview,
-    transport: &'deps SpanTransport,
-    effects: &'deps NoEffects,
-    auth: &'deps UserAPIKeyAuth,
-) -> ManagementDeps<'deps, NoEffects, SpanTransport, NoEffects> {
-    ManagementDeps {
-        alert: Option::<&NoEffects>::None,
-        span: ManagementSpanDeps {
-            transport: Some(transport),
-            otel_v2_enabled: state.otel_v2_enabled,
-            body_settings: &state.body_settings,
-            limits: &state.limits,
-        },
-        cache: effects,
-        default_auth: auth,
-        clock: Arc::clone(&state.clock),
+        self.0.emit_failure(payload, parent_otel_span).await
     }
 }
 
@@ -91,7 +70,18 @@ where
             .and_then(|key| state.tracing.parent_span(key));
         let transport = SpanTransport(Arc::clone(&state.tracing));
         let effects = NoEffects;
-        let deps = management_deps(state, &transport, &effects, &auth);
+        let deps = ManagementDeps {
+            alert: Option::<&NoEffects>::None,
+            span: ManagementSpanDeps {
+                transport: Some(&transport),
+                otel_v2_enabled: state.otel_v2_enabled,
+                body_settings: &state.body_settings,
+                limits: &state.limits,
+            },
+            cache: &effects,
+            default_auth: &auth,
+            clock: Arc::clone(&state.clock),
+        };
         let call = ManagementCall {
             function_name,
             request_kwargs: JsonObject::new(),
@@ -102,18 +92,14 @@ where
         };
         let body_auth = auth.clone();
         // the wrapper future is past clippy's 16 KiB limit, so it lives on the heap here
-        let wrapped =
-            management_endpoint_wrapper::<R, ReviewError, _, NoEffects, SpanTransport, NoEffects>(
-                call,
-                deps,
-                async move {
-                    body(body_auth).await.map_err(|error| {
-                        let exception = error.facts();
-                        ManagementFailure { exception, error }
-                    })
-                },
-            );
-        Box::pin(wrapped).await
+        let wrapped: Pin<Box<dyn Future<Output = Result<R, ReviewError>> + Send + '_>> =
+            Box::pin(management_endpoint_wrapper(call, deps, async move {
+                body(body_auth).await.map_err(|error| {
+                    let exception = error.facts();
+                    ManagementFailure { exception, error }
+                })
+            }));
+        wrapped.await
     })
 }
 

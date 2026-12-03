@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
@@ -11,7 +12,7 @@ use crate::management_effects::fixtures::transports::SpanHook::{Failure, Success
 use crate::management_effects::fixtures::transports::{
     RecordingSpanTransport, SentManagementSpan, SpanHook,
 };
-use crate::management_payload::otel_span::ManagementSpanTransport;
+use crate::management_payload::otel_span::ManagementSpanTransport as _;
 use crate::mcp::submission_review::ManagementTracing;
 
 // B8625's management hooks and the caller's span, recorded by the shared span transport
@@ -41,12 +42,12 @@ impl FixtureTracing {
         hook: SpanHook,
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
-    ) {
+    ) -> Result<(), Infallible> {
         let recorded = match hook {
             Success => self.spans.success_hook(payload, parent_otel_span).await,
             Failure => self.spans.failure_hook(payload, parent_otel_span).await,
         };
-        recorded.expect("the recording transport accepts every hook");
+        recorded.map_err(|error| panic!("the recording transport accepts every hook: {error}"))
     }
 
     pub(crate) fn sent(&self) -> Vec<SentManagementSpan> {
@@ -66,11 +67,19 @@ impl ManagementTracing for FixtureTracing {
             .then(|| self.parent.clone())
     }
 
-    async fn emit_success(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
-        self.emit(Success, payload, parent_otel_span).await;
+    async fn emit_success(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        self.emit(Success, payload, parent_otel_span).await
     }
 
-    async fn emit_failure(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
-        self.emit(Failure, payload, parent_otel_span).await;
+    async fn emit_failure(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        self.emit(Failure, payload, parent_otel_span).await
     }
 }

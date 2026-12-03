@@ -191,29 +191,20 @@ async fn register_creates_a_pending_row_and_returns_the_redacted_row() {
     assert_eq!(reply.status(), StatusCode::CREATED);
     let body: McpServerTable = reply.json();
     assert_eq!(body.server_id, "test-generated");
-    assert_eq!(
-        body.approval_status.as_deref(),
-        Some(MCPApprovalStatus::PendingReview.as_str())
-    );
+    let pending = Some(MCPApprovalStatus::PendingReview.as_str());
+    assert_eq!(body.approval_status.as_deref(), pending);
     assert_eq!(body.submitted_by.as_deref(), Some("test-submitter"));
     let credentials = body.credentials.as_ref().unwrap();
     assert!(credentials.client_secret.is_none());
     assert_eq!(
-        credentials
-            .upstream_resource
-            .as_ref()
-            .and_then(Option::as_ref)
-            .map(String::as_str),
+        credentials.upstream_resource.as_ref().unwrap().as_deref(),
         Some("resource")
     );
     let calls = fixture.store().create_calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].touched_by, "test-submitter");
     let stored = &calls[0].payload;
-    assert_eq!(
-        stored.approval_status.as_deref(),
-        Some(MCPApprovalStatus::PendingReview.as_str())
-    );
+    assert_eq!(stored.approval_status.as_deref(), pending);
     assert_eq!(stored.submitted_by.as_deref(), Some("test-submitter"));
     assert_eq!(stored.submitted_at.as_deref(), Some(REGISTERED_AT));
     assert!(
