@@ -1,15 +1,13 @@
 task: B10246
 deviations:
   - what: >-
-      A Claude model on bedrock_mantle, vertex_ai, azure_ai or github_copilot answers a 500 whose message names the
-      anthropic_messages_<provider> entry; LiteLLM serves those four with their own native messages configs.
+      A Claude model on bedrock_mantle, vertex_ai, azure_ai or github_copilot answers a 500 whose message names the anthropic_messages_<provider> entry; LiteLLM serves those four with their own native messages configs.
     why: >-
       The task files these arms under Unbuilt until their ports land; the entries are the ones the selector names, and
       every non-Claude model on the same providers still falls through to the chat bridge as LiteLLM does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L8949-L8997
   - what: >-
-      A JSON provider whose registry entry lists /v1/messages answers the not-built 500; LiteLLM builds a
-      JSONProviderAnthropicMessagesConfig for it and sends the call.
+      A JSON provider whose registry entry lists /v1/messages answers the not-built 500; LiteLLM builds a JSONProviderAnthropicMessagesConfig for it and sends the call.
     why: >-
       B1440 owns the JSON messages port; this task only selects the provider and names it in the failure.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9003-L9009
