@@ -57,6 +57,33 @@ impl FakePorts {
         }
         Ok(())
     }
+
+    fn discover(&self, server: MCPServer) -> Result<MCPServer, McpHttpError> {
+        self.record("discover", &server.fields.server_id)?;
+        Ok(self.discovered.clone().unwrap_or(server))
+    }
+
+    fn list_allowed(&self, scope: &RequestScope<'_>) -> Result<Vec<MCPServer>, McpHttpError> {
+        assert_eq!(scope.client_ip, Some("test-ip"));
+        self.record("allowed", &scope.mcp_servers.unwrap_or_default().join(","))?;
+        Ok(self.allowed.clone())
+    }
+
+    fn merged_instructions(&self, allowed: &[MCPServer]) -> Result<Option<String>, McpHttpError> {
+        assert_eq!(allowed, self.allowed);
+        self.record("merge", "test-instructions")?;
+        let mut warmed = self
+            .warmed
+            .lock()
+            .map_err(|_poisoned| port_error())?
+            .clone();
+        warmed.sort();
+        if warmed.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(warmed.join("\n")))
+        }
+    }
 }
 
 impl ChallengePorts for FakePorts {
@@ -78,10 +105,7 @@ impl ChallengePorts for FakePorts {
         &self,
         server: MCPServer,
     ) -> impl Future<Output = Result<MCPServer, McpHttpError>> + Send {
-        ready(
-            self.record("discover", &server.fields.server_id)
-                .map(|()| self.discovered.clone().unwrap_or(server)),
-        )
+        ready(self.discover(server))
     }
 
     fn has_user_oauth_token(
@@ -134,11 +158,7 @@ impl ChallengePorts for FakePorts {
         &self,
         scope: &RequestScope<'_>,
     ) -> impl Future<Output = Result<Vec<MCPServer>, McpHttpError>> + Send {
-        assert_eq!(scope.client_ip, Some("test-ip"));
-        ready(
-            self.record("allowed", &scope.mcp_servers.unwrap_or_default().join(","))
-                .map(|()| self.allowed.clone()),
-        )
+        ready(self.list_allowed(scope))
     }
 
     fn refuse_empty_initialize(
@@ -170,20 +190,7 @@ impl ChallengePorts for FakePorts {
         &self,
         allowed: &[MCPServer],
     ) -> impl Future<Output = Result<Option<String>, McpHttpError>> + Send {
-        assert_eq!(allowed, self.allowed);
-        ready(self.record("merge", "test-instructions").and_then(|()| {
-            let mut warmed = self
-                .warmed
-                .lock()
-                .map_err(|_poisoned| port_error())?
-                .clone();
-            warmed.sort();
-            if warmed.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(warmed.join("\n")))
-            }
-        }))
+        ready(self.merged_instructions(allowed))
     }
 
     async fn probe(
