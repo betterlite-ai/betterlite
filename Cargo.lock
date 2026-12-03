@@ -2849,6 +2849,7 @@ dependencies = [
  "betterlite-error",
  "betterlite-http",
  "betterlite-logging",
+ "betterlite-mcp",
  "betterlite-models",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",

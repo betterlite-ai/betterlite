@@ -1,0 +1,20 @@
+{
+  "kind": "helper",
+  "name": "scrub-mcp-auth-header",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "scrub",
+      "admitted": false,
+      "headers": {
+        "oauth2_headers": {},
+        "raw_headers": [],
+        "mcp_auth_header": "Bearer llm_refresh_x",
+        "mcp_server_auth_headers": {}
+      }
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}
