@@ -9,6 +9,7 @@ use betterlite_openai::chat::response::{
 };
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
 use indexmap::IndexMap;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 // LiteLLM's mock_completion answer when the caller and the operator both leave mock_response unset
@@ -142,6 +143,7 @@ fn object_response(object: &MockChatObject, model: &str, id: &str, created: u64)
             .usage
             .as_ref()
             .map_or_else(ChatUsage::default, |usage| ChatUsage {
+                passthrough: BTreeMap::new(),
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,
