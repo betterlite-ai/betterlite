@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::future::{Ready, ready};
+use std::future::{Future, Ready, ready};
 use std::sync::{Mutex, PoisonError};
 
 #[derive(Default)]
@@ -62,7 +62,7 @@ impl CredentialRows for Fake {
         &self,
         user_id: &str,
         server_id: &str,
-    ) -> Ready<Result<Option<JsonData>, McpTableError>> {
+    ) -> impl Future<Output = Result<Option<JsonData>, McpTableError>> + Send {
         self.store_reply(
             format!("get:{user_id}:{server_id}"),
             Some(self.stored.lock().unwrap().clone().unwrap_or_else(row)),
@@ -71,7 +71,7 @@ impl CredentialRows for Fake {
     fn find_credentials(
         &self,
         scope: CredentialScope<'_>,
-    ) -> Ready<Result<Vec<JsonData>, McpTableError>> {
+    ) -> impl Future<Output = Result<Vec<JsonData>, McpTableError>> + Send {
         let CredentialScope::User(user) = scope else {
             panic!("expected user credentials")
         };
@@ -82,7 +82,7 @@ impl CredentialRows for Fake {
         user_id: &str,
         server_id: &str,
         credential_b64: &str,
-    ) -> Ready<Result<(), McpTableError>> {
+    ) -> impl Future<Output = Result<(), McpTableError>> + Send {
         let saved = JsonData::Object(BTreeMap::from([
             (
                 "server_id".to_owned(),
@@ -100,7 +100,7 @@ impl CredentialRows for Fake {
         &self,
         user_id: &str,
         server_id: &str,
-    ) -> Ready<Result<(), McpTableError>> {
+    ) -> impl Future<Output = Result<(), McpTableError>> + Send {
         self.store_reply(format!("delete:{user_id}:{server_id}"), ())
     }
 }
@@ -111,7 +111,7 @@ impl OauthBindingPort for Fake {
     fn enforce(
         &self,
         request: &EnforceRequest<'_, MCPServer, SecretString>,
-    ) -> Ready<Result<Option<String>, Infallible>> {
+    ) -> impl Future<Output = Result<Option<String>, Infallible>> + Send {
         assert_eq!(request.server.fields.server_id, "test-id");
         assert_eq!(request.grant_type, "refresh_token");
         assert_eq!(request.ownership.unwrap().expose_secret(), "test-refresh");
@@ -127,7 +127,7 @@ impl OauthBindingPort for Fake {
         server: &MCPServer,
         user_id: &str,
         stored_proof: Option<&str>,
-    ) -> Ready<bool> {
+    ) -> impl Future<Output = bool> + Send {
         self.calls.lock().unwrap().push(format!(
             "proof:{user_id}:{}:{stored_proof:?}",
             server.fields.server_id
@@ -155,7 +155,7 @@ impl TokenEndpointPost for Fake {
         url: &str,
         headers: &BTreeMap<String, SecretString>,
         form: &BTreeMap<String, SecretString>,
-    ) -> Ready<Result<TokenResponse, Infallible>> {
+    ) -> impl Future<Output = Result<TokenResponse, Infallible>> + Send {
         assert_eq!(headers["Accept"].expose_secret(), "application/json");
         assert_eq!(form["refresh_token"].expose_secret(), "test-refresh");
         self.calls.lock().unwrap().push(format!("post:{url}"));

@@ -6,7 +6,7 @@ use crate::rest_access::tests::{auth as fixture_auth, registry, server};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use rstest::rstest;
 use std::collections::BTreeSet;
-use std::future::{Ready, ready};
+use std::future::{Future, Ready, ready};
 use std::sync::Mutex;
 
 struct Fake {
@@ -27,7 +27,7 @@ impl AccessContexts for Fake {
     fn contexts(
         &self,
         auth: &UserAPIKeyAuth,
-    ) -> Ready<Result<Vec<UserAPIKeyAuth>, RestAccessError>> {
+    ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, RestAccessError>> + Send {
         assert_eq!(
             serde_json::to_string(auth).unwrap(),
             serde_json::to_string(&fixture_auth("test-caller")).unwrap()
@@ -41,7 +41,7 @@ impl AccessContexts for Fake {
     fn allowed_servers(
         &self,
         context: &UserAPIKeyAuth,
-    ) -> Ready<Result<Vec<String>, RestAccessError>> {
+    ) -> impl Future<Output = Result<Vec<String>, RestAccessError>> + Send {
         let encoded = serde_json::to_string(context).unwrap();
         let ids = if encoded == serde_json::to_string(&fixture_auth("test-first")).unwrap() {
             vec!["test-extra".to_owned(), "test-unknown".to_owned()]

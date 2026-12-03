@@ -33,13 +33,13 @@ where
         &self,
         user_id: &str,
         server_id: &str,
-    ) -> impl Future<Output = Result<Option<JsonData>, McpTableError>> {
+    ) -> impl Future<Output = Result<Option<JsonData>, McpTableError>> + Send {
         self.run(move |rows| rows.find_credential(user_id, server_id))
     }
     fn find_credentials(
         &self,
         scope: CredentialScope<'_>,
-    ) -> impl Future<Output = Result<Vec<JsonData>, McpTableError>> {
+    ) -> impl Future<Output = Result<Vec<JsonData>, McpTableError>> + Send {
         self.run(move |rows| rows.find_credentials(scope))
     }
     fn upsert_credential(
@@ -47,14 +47,14 @@ where
         user_id: &str,
         server_id: &str,
         credential_b64: &str,
-    ) -> impl Future<Output = Result<(), McpTableError>> {
+    ) -> impl Future<Output = Result<(), McpTableError>> + Send {
         self.run(move |rows| rows.upsert_credential(user_id, server_id, credential_b64))
     }
     fn delete_credential(
         &self,
         user_id: &str,
         server_id: &str,
-    ) -> impl Future<Output = Result<(), McpTableError>> {
+    ) -> impl Future<Output = Result<(), McpTableError>> + Send {
         self.run(move |rows| rows.delete_credential(user_id, server_id))
     }
 }

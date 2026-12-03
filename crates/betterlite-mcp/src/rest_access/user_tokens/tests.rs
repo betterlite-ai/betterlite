@@ -13,7 +13,7 @@ use betterlite_db::oauth_token_resolution::ports::TokenServer;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::{Ready, ready};
+use std::future::{Future, ready};
 use std::sync::Mutex;
 use tracing::instrument::WithSubscriber as _;
 mod logs;
@@ -28,7 +28,7 @@ impl UserTokenReads for Fake {
         &self,
         user_id: &str,
         server_id: &str,
-    ) -> Ready<Result<Option<OAuthCredentialPayload>, RestAccessError>> {
+    ) -> impl Future<Output = Result<Option<OAuthCredentialPayload>, RestAccessError>> + Send {
         self.calls
             .lock()
             .unwrap()
@@ -45,7 +45,8 @@ impl UserTokenReads for Fake {
     fn user_credentials(
         &self,
         user_id: &str,
-    ) -> Ready<Result<Vec<(String, OAuthCredentialPayload)>, RestAccessError>> {
+    ) -> impl Future<Output = Result<Vec<(String, OAuthCredentialPayload)>, RestAccessError>> + Send
+    {
         self.calls.lock().unwrap().push(format!("list:{user_id}"));
         if self.fault == Some("list") {
             return ready(Err(RestAccessError::Port("test-list-failed".to_owned())));
@@ -60,7 +61,7 @@ impl UserTokenReads for Fake {
         user_id: &str,
         server: &MCPServer,
         credential: Option<OAuthCredentialPayload>,
-    ) -> Ready<Result<Option<OAuthCredentialPayload>, RestAccessError>> {
+    ) -> impl Future<Output = Result<Option<OAuthCredentialPayload>, RestAccessError>> + Send {
         let encoded = credential.map(|value| serde_json::to_string(&value).unwrap());
         self.calls.lock().unwrap().push(format!(
             "valid:{user_id}:{}:{encoded:?}",

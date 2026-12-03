@@ -4,7 +4,7 @@ use crate::rest_access::error::{RestAccessError, RestDetail};
 use crate::rest_access::tests::auth as fixture_auth;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use rstest::rstest;
-use std::future::{Ready, ready};
+use std::future::{Future, Ready, ready};
 use std::sync::Mutex;
 
 struct Fake {
@@ -35,10 +35,13 @@ impl ActingPorts for Fake {
     fn acting_user_auth(
         &self,
         auth: &UserAPIKeyAuth,
-    ) -> Ready<Result<UserAPIKeyAuth, RestAccessError>> {
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, RestAccessError>> + Send {
         self.identity(auth, "acting".to_owned(), "test-acting")
     }
-    fn toolset_by_name(&self, name: &str) -> Ready<Result<Option<ToolsetRef>, RestAccessError>> {
+    fn toolset_by_name(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Result<Option<ToolsetRef>, RestAccessError>> + Send {
         self.calls.lock().unwrap().push(format!("lookup:{name}"));
         ready(self.lookup.clone())
     }
@@ -46,7 +49,7 @@ impl ActingPorts for Fake {
         &self,
         auth: &UserAPIKeyAuth,
         toolset_id: &str,
-    ) -> Ready<Result<UserAPIKeyAuth, RestAccessError>> {
+    ) -> impl Future<Output = Result<UserAPIKeyAuth, RestAccessError>> + Send {
         self.identity(auth, format!("scope:{toolset_id}"), "test-scoped")
     }
 }
