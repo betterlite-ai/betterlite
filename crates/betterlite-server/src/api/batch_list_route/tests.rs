@@ -37,6 +37,7 @@ use betterlite_error::proxy_error_types::ModelAccessObject;
 use betterlite_models::decisions::Json as ProjectedJson;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
+use betterlite_openai::xai_batches::transformation::BatchListObject;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -227,6 +228,57 @@ async fn batch_list_provider_page() {
     )
     .await;
     assert_provider_page_response(response, &captured).await;
+    upstream_tasks.abort_all();
+}
+
+#[tokio::test]
+async fn xai_batch_list_uses_the_xai_transport() {
+    let response_body = r#"{"batches":[],"pagination_token":null}"#;
+    let upstream = Router::new().route(
+        "/v1/batches",
+        any(move |_request: Request<Body>| async move {
+            (
+                StatusCode::OK,
+                [(CONTENT_TYPE, "application/json")],
+                response_body,
+            )
+        }),
+    );
+    let (address, mut upstream_tasks) = start_upstream(upstream).await;
+    let config = managed_config();
+    let server = state_for(&config);
+    let route_state = super::BatchListRouteState::new(&server);
+    let input = BatchListRouteInput {
+        data: JsonObject::new(),
+        query: BatchListQuery {
+            model: None,
+            target_model_names: None,
+            provider: None,
+            custom_llm_provider: None,
+            after: Some(String::from("cursor")),
+            limit: Some(7),
+        },
+        headers: BatchListHeaders::default(),
+        provider: None,
+    };
+    let request = super::transport::provider_input(
+        "xai",
+        &input,
+        Some(format!("http://{address}")),
+        Some(SecretString::from("xai-test-key")),
+        None,
+    );
+    let page = super::transport::list(
+        &server.shared.client,
+        &route_state.provider_settings,
+        &route_state.xai_settings,
+        request,
+    )
+    .await
+    .expect("the XAI batch page decodes");
+    assert_eq!(page.object, Some(BatchListObject::List));
+    assert_eq!(page.data.len(), 0);
+    assert_eq!(page.has_more, Some(false));
     upstream_tasks.abort_all();
 }
 
