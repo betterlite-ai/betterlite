@@ -228,11 +228,5 @@ pub(crate) fn failure_response(error: &ProviderError) -> Response {
         return super::response::limit_failure(limit);
     }
     let code = status.as_u16().to_string();
-    super::response::proxy_failure(
-        status,
-        "internal_server_error",
-        None,
-        &code,
-        &error.to_string(),
-    )
+    super::response::proxy_failure("internal_server_error", None, &code, &error.to_string())
 }

@@ -122,10 +122,10 @@ async fn dispatch_input(
     model_rule: Arc<ModelPatternRule>,
     max_recurse_depth: i64,
 ) -> Response {
-    let principal = principal.as_ref().map(|caller| &caller.principal);
+    let caller = principal.as_ref().map(|context| &context.principal);
     if managed::listing_enabled(&state) {
         tracing::debug!("Using managed objects table for batch listing");
-        match managed::list(&state, &input, principal).await {
+        match managed::list(&state, &input, caller).await {
             Ok(Some(page)) => return Json(page).into_response(),
             Ok(None) => {}
             Err(error) => return managed::failure_response(&error),
@@ -135,7 +135,7 @@ async fn dispatch_input(
     dispatch_plan(
         state,
         input,
-        principal,
+        caller,
         model_rule,
         max_recurse_depth,
         route_plan,

@@ -18,7 +18,6 @@ pub(super) fn typed_input_failure(error: &BatchListRouteError) -> Response {
 }
 pub(super) fn limit_failure(error: &BatchListLimitError) -> Response {
     proxy_failure(
-        StatusCode::BAD_REQUEST,
         "invalid_request_error",
         Some("limit"),
         "400",
@@ -26,15 +25,7 @@ pub(super) fn limit_failure(error: &BatchListLimitError) -> Response {
     )
 }
 pub(super) fn body_failure(error: &RequestBodyError) -> Response {
-    let facts = error.facts();
-    let status = StatusCode::from_u16(facts.status).unwrap_or(StatusCode::BAD_REQUEST);
-    proxy_failure(
-        status,
-        facts.error_type,
-        Some(facts.param),
-        facts.code,
-        &error.to_string(),
-    )
+    crate::api::genai_routes::error::request_body_failure(error)
 }
 pub(super) fn validation_failure(
     location: &str,
@@ -56,7 +47,6 @@ pub(super) fn validation_failure(
 }
 pub(super) fn no_router_failure() -> Response {
     proxy_failure(
-        StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
@@ -65,16 +55,11 @@ pub(super) fn no_router_failure() -> Response {
 }
 pub(super) fn model_failure(model: &str) -> Response {
     let error = ProxyModelNotFoundError::new("batch listing", model, false);
-    let (status, error_type, message) = (
-        StatusCode::BAD_REQUEST,
-        "internal_server_error",
-        error.to_string(),
-    );
+    let status = StatusCode::BAD_REQUEST;
     let code = status.as_u16().to_string();
-    proxy_failure(status, error_type, None, &code, &message)
+    proxy_failure("internal_server_error", None, &code, &error.to_string())
 }
 pub(super) fn proxy_failure(
-    status: StatusCode,
     error_type: &str,
     param: Option<&str>,
     code: &str,

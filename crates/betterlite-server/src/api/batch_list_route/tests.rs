@@ -26,6 +26,7 @@ use betterlite_config::types::Config;
 use betterlite_core::api::batch_list_route::BatchListRouteError;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
+use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::batch_list_route::{BatchListHeaders, BatchListQuery};
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
@@ -240,10 +241,7 @@ fn xai_list_upstream() -> Router {
     )
 }
 
-async fn xai_list_page(
-    server: &Arc<ServerState>,
-    address: &str,
-) -> super::page::BatchListRouteResult {
+async fn xai_list_page(server: &Arc<ServerState>, address: &str) -> BatchListRouteResult {
     let route_state = super::BatchListRouteState::new(server);
     let input = BatchListRouteInput {
         data: JsonObject::new(),
@@ -954,7 +952,7 @@ async fn assert_route_denies_target(
             input: &target_input,
             model: "forbidden-model",
             principal: Some(&principal),
-            rule: arc_rule,
+            rule,
             max_recurse_depth: 100,
             kind: super::dispatch::ModelListKind::Target,
         },

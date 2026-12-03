@@ -2,7 +2,6 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -146,15 +145,9 @@ pub(super) async fn list_provider_page(
     }
     let data = match provider_data(state, input, provider, principal) {
         Ok(data) => data,
-        Err(message) => {
-            let message = message.to_string();
-            return response::proxy_failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_server_error",
-                None,
-                "500",
-                &message,
-            );
+        Err(error) => {
+            let text = error.to_string();
+            return response::proxy_failure("internal_server_error", None, "500", &text);
         }
     };
     list_credential_page(state, input, provider, data, None).await
