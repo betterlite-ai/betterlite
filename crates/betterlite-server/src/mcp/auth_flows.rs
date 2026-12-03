@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use betterlite_mcp::bridge_mint::finish::{BridgeMintReady, BridgeRefreshReady, BridgeTokenBody};
+use betterlite_mcp::bridge_mint::grant::TokenResponse as MintTokenResponse;
 use betterlite_mcp::credential_contracts::token_endpoint_auth::TokenEndpointClientAuth;
 use betterlite_mcp::gateway_dcr::oauth_error::{OauthError, OauthErrorResponse as _};
 use betterlite_mcp::oauth_identity_binding::{BindingDenied, EnforceCall, RefreshOwnership};
@@ -26,7 +27,7 @@ use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use self::exchange::json::TokenResponse;
+use self::exchange::json::UpstreamToken;
 use crate::failure_hook::ports::Clock;
 use crate::mcp::dcr_flows::{StoreFailure, TransportFailure, UpstreamReply};
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply, RequestParts, TokenArgs};
@@ -84,7 +85,7 @@ pub trait BridgeMint: Send + Sync {
         &self,
         ready: &BridgeMintReady,
         server: &MCPServer,
-        token_response: &Json,
+        token_response: &MintTokenResponse,
         now: DateTime<Utc>,
     ) -> Result<BridgeTokenBody, OauthError>;
 }
@@ -107,13 +108,21 @@ pub trait UpstreamForm: Send + Sync {
     ) -> impl Future<Output = Result<UpstreamReply, TransportFailure>> + Send;
 }
 
+// _store_per_user_token_server_side's usable values (L636-L648), as B4713's credential row takes them.
+pub struct StoredToken<'token> {
+    pub access_token: &'token SecretString,
+    pub refresh_token: Option<&'token SecretString>,
+    pub expires_in: Option<i64>,
+    pub scopes: Option<Vec<String>>,
+}
+
 // B4713's per-user credential row and B4715's token cache.
 pub trait UserTokenStore: Send + Sync {
     fn store(
         &self,
         server: &MCPServer,
         user_id: &str,
-        token_response: &Json,
+        token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send;
 
@@ -121,7 +130,7 @@ pub trait UserTokenStore: Send + Sync {
         &self,
         server: &MCPServer,
         user_id: &str,
-        access_token: &str,
+        access_token: &SecretString,
         expires_in: Option<i64>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send;
@@ -180,7 +189,7 @@ pub(crate) enum GrantPrep {
 
 // The upstream call either yields a token body or a reply the flow returns as is.
 pub(crate) enum TokenOutcome {
-    Body(TokenResponse),
+    Body(UpstreamToken),
     Reply(FlowReply),
 }
 

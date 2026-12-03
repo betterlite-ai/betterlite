@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use betterlite_db::mcp_stored_contracts::JsonValue;
-use betterlite_mcp::oauth_identity_binding::{BindingDenied, JsonFields};
+use betterlite_mcp::bridge_mint::grant::TokenResponse as MintTokenResponse;
+use betterlite_mcp::oauth_identity_binding::BindingDenied;
 use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -11,15 +12,7 @@ use serde_json::Number;
 
 use crate::mcp::oauth_routes::ports::FlowError;
 
-// The upstream token endpoint's 2xx body: the RFC 6749 5.1 fields, or a body that is not a JSON object.
-#[derive(Deserialize)]
-#[serde(untagged)]
-pub(crate) enum TokenResponse {
-    Fields(Box<TokenFields>),
-    Other(IgnoredAny),
-}
-
-// The fields the flows read; provider_fields carries the rest for the token_validation rules.
+// The upstream token endpoint's modeled fields; a body that is not a JSON object has none of them.
 #[derive(Clone, Deserialize)]
 pub(crate) struct TokenFields {
     #[serde(default)]
@@ -32,8 +25,33 @@ pub(crate) struct TokenFields {
     pub(crate) refresh_token: Option<TokenText>,
     #[serde(default)]
     pub(crate) scope: Option<TextValue>,
-    #[serde(flatten)]
-    pub(crate) provider_fields: IndexMap<String, Json>,
+}
+
+// The 2xx body in the three shapes the flows read: typed fields, the whole body as stored JSON, the mint input.
+pub(crate) struct UpstreamToken {
+    pub(crate) fields: Option<TokenFields>,
+    pub(crate) raw: JsonValue,
+    pub(crate) mint: MintTokenResponse,
+}
+
+impl UpstreamToken {
+    pub(crate) fn parse(body: &str) -> Result<Self, serde_json::Error> {
+        let raw = serde_json::from_str::<JsonValue>(body)?;
+        let (fields, mint) = match &raw {
+            JsonValue::Object(_) => {
+                // a serde struct also reads a JSON array positionally, so the field parse needs the object gate
+                let fields = serde_json::from_str::<TokenFields>(body)?;
+                let mint = serde_json::from_str::<MintTokenResponse>(body)?;
+                (Some(fields), mint)
+            }
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::String(_)
+            | JsonValue::Array(_) => (None, MintTokenResponse::Other(IgnoredAny)),
+        };
+        Ok(Self { fields, raw, mint })
+    }
 }
 
 // A bearer or refresh token: a text stays a SecretString, any other JSON type is not a token.
@@ -61,72 +79,6 @@ pub(crate) enum ExpiresIn {
     Other(IgnoredAny),
 }
 
-impl TokenResponse {
-    pub(crate) fn fields(&self) -> Option<&TokenFields> {
-        match self {
-            Self::Fields(fields) => Some(fields.as_ref()),
-            Self::Other(_) => None,
-        }
-    }
-
-    // The body the store and bridge ports read; a non-object body has no token fields at all.
-    pub(crate) fn to_json(&self) -> Json {
-        match self {
-            Self::Fields(fields) => Json::Object(fields.wire_fields()),
-            Self::Other(_) => Json::Null,
-        }
-    }
-
-    // _validate_token_response reads every provider key, and a non-object body has none of them.
-    pub(crate) fn validation_value(&self) -> JsonValue {
-        match self {
-            Self::Fields(fields) => stored_value(&Json::Object(fields.wire_fields())),
-            Self::Other(_) => JsonValue::Null,
-        }
-    }
-}
-
-impl TokenFields {
-    // The upstream object as the ports receive it: the modeled fields, then the provider's own keys.
-    pub(crate) fn wire_fields(&self) -> IndexMap<String, Json> {
-        let mut fields = IndexMap::new();
-        if let Some(TokenText::Text(text)) = &self.access_token {
-            fields.insert(
-                "access_token".to_owned(),
-                Json::Text(text.expose_secret().clone()),
-            );
-        }
-        if let Some(TextValue::Text(text)) = &self.token_type {
-            fields.insert("token_type".to_owned(), Json::Text(text.clone()));
-        }
-        if let Some(expires_in) = self.expires_in.as_ref().and_then(ExpiresIn::to_json) {
-            fields.insert("expires_in".to_owned(), expires_in);
-        }
-        if let Some(TokenText::Text(text)) = &self.refresh_token {
-            fields.insert(
-                "refresh_token".to_owned(),
-                Json::Text(text.expose_secret().clone()),
-            );
-        }
-        if let Some(TextValue::Text(text)) = &self.scope {
-            fields.insert("scope".to_owned(), Json::Text(text.clone()));
-        }
-        for (key, value) in &self.provider_fields {
-            fields.insert(key.clone(), value.clone());
-        }
-        fields
-    }
-
-    // enforce_oauth_identity_binding reads the same keys off a plain map.
-    pub(crate) fn json_fields(&self) -> JsonFields {
-        let mut fields = JsonFields::new();
-        for (key, value) in self.wire_fields() {
-            fields.insert(key, stored_value(&value));
-        }
-        fields
-    }
-}
-
 impl TokenText {
     pub(crate) fn secret_non_empty(&self) -> Option<&SecretString> {
         match self {
@@ -146,15 +98,6 @@ impl TextValue {
 }
 
 impl ExpiresIn {
-    pub(crate) fn to_json(&self) -> Option<Json> {
-        match self {
-            Self::Flag(flag) => Some(Json::Bool(*flag)),
-            Self::Text(text) => Some(Json::Text(text.clone())),
-            Self::Number(number) => Some(Json::Number(number.clone())),
-            Self::Other(_) => None,
-        }
-    }
-
     // int(raw_expires): the integer value, a numeric text, or None where Python's int() raises.
     pub(crate) fn seconds(&self) -> Option<i64> {
         match self {
@@ -162,23 +105,6 @@ impl ExpiresIn {
             Self::Text(text) => text.trim().parse::<i64>().ok(),
             Self::Flag(_) | Self::Other(_) => None,
         }
-    }
-}
-
-// The upstream body as the crates that compare and persist it read it.
-pub(super) fn stored_value(value: &Json) -> JsonValue {
-    match value {
-        Json::Null => JsonValue::Null,
-        Json::Bool(flag) => JsonValue::Bool(*flag),
-        Json::Number(number) => JsonValue::Number(number.clone()),
-        Json::Text(text) => JsonValue::String(text.clone()),
-        Json::List(items) => JsonValue::Array(items.iter().map(stored_value).collect()),
-        Json::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(key, value)| (key.clone(), stored_value(value)))
-                .collect(),
-        ),
     }
 }
 

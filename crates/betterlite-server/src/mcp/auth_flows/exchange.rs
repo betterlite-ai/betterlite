@@ -1,4 +1,5 @@
 use axum::http::StatusCode;
+use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_mcp::bridge_mint::error::BridgeMintError;
 use betterlite_mcp::oauth_identity_binding::{EnforceCall, JsonFields};
 use betterlite_mcp::oauth_state::token_rules::validate_token_response;
@@ -7,7 +8,7 @@ use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 use tracing::info;
 
-use self::json::{TokenFields, TokenResponse, binding_rejection, validation_rejection};
+use self::json::{UpstreamToken, binding_rejection, validation_rejection};
 use super::authorize::enforce_mode;
 use super::token_request::{client_auth, credential_source};
 use super::{
@@ -133,7 +134,7 @@ where
         if !(200..300).contains(&reply.status) {
             return Ok(self.rejected_token(context, grant, &reply));
         }
-        let Ok(body) = serde_json::from_str::<TokenResponse>(&reply.body) else {
+        let Ok(body) = UpstreamToken::parse(&reply.body) else {
             return Ok(TokenOutcome::Reply(
                 self.faults.protocol_fault(INVALID_JSON_BODY),
             ));
@@ -169,20 +170,26 @@ where
         &self,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        body: TokenResponse,
+        body: UpstreamToken,
     ) -> Result<FlowReply, FlowError> {
         let rules = context.server.fields.token_validation.as_ref();
         if let Some(rules) = rules.filter(|rules| !rules.is_empty()) {
-            validate_token_response(
-                &body.validation_value(),
-                rules,
-                &context.server.fields.server_id,
-            )
-            .map_err(validation_rejection)?;
+            validate_token_response(&body.raw, rules, &context.server.fields.server_id)
+                .map_err(validation_rejection)?;
         }
-        let proof = match body.fields() {
-            Some(fields) => self.bind_token(context, grant, fields).await?,
-            None => None,
+        let proof = match &body.raw {
+            JsonValue::Object(fields) => {
+                let token_response: JsonFields = fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect();
+                self.bind_token(context, grant, &token_response).await?
+            }
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::String(_)
+            | JsonValue::Array(_) => None,
         };
         if context.server.needs_user_oauth_token() {
             self.store_per_user_token(context, grant, &body, proof.as_deref())
@@ -198,9 +205,8 @@ where
         &self,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        fields: &TokenFields,
+        token_response: &JsonFields,
     ) -> Result<Option<String>, FlowError> {
-        let token_response: JsonFields = fields.json_fields();
         let identity_user = grant
             .bridge_identity
             .as_ref()
@@ -211,7 +217,7 @@ where
             .and_then(|identity| identity.oauth_nonce.as_deref());
         let call = EnforceCall {
             server: context.server,
-            token_response: &token_response,
+            token_response,
             litellm_user_id: identity_user.or(context.request_user_id),
             grant_type: context.args.grant_type,
             refresh_ownership: grant.refresh_ownership.as_ref(),

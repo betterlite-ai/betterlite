@@ -1,22 +1,12 @@
 use betterlite_mcp::server_record::MCPServer;
-use secrecy::{ExposeSecret as _, SecretString};
 use tracing::{info, warn};
 
-use super::exchange::json::{ExpiresIn, TextValue, TokenResponse, TokenText};
-use super::{AuthFlows, GrantContext, PreparedGrant, UserAccess, UserTokenStore};
-
-// The values _store_per_user_token_server_side hands B4713's typed credential row.
-pub(crate) struct StoredTokenFields<'token> {
-    pub(crate) access_token: &'token SecretString,
-    pub(crate) refresh_token: Option<&'token SecretString>,
-    pub(crate) expires_in: Option<i64>,
-    pub(crate) scopes: Option<Vec<String>>,
-}
+use super::exchange::json::{ExpiresIn, TextValue, TokenFields, TokenText, UpstreamToken};
+use super::{AuthFlows, GrantContext, PreparedGrant, StoredToken, UserAccess, UserTokenStore};
 
 // _store_per_user_token_server_side's field extraction (L637-L648); no usable access_token gives None.
 #[must_use]
-pub(crate) fn stored_token_fields(token_response: &TokenResponse) -> Option<StoredTokenFields<'_>> {
-    let fields = token_response.fields()?;
+pub(crate) fn stored_token_fields(fields: &TokenFields) -> Option<StoredToken<'_>> {
     let access_token = fields
         .access_token
         .as_ref()
@@ -31,7 +21,7 @@ pub(crate) fn stored_token_fields(token_response: &TokenResponse) -> Option<Stor
         .as_ref()
         .and_then(TextValue::text_non_empty)
         .map(|scope| scope.split_whitespace().map(str::to_owned).collect());
-    Some(StoredTokenFields {
+    Some(StoredToken {
         access_token,
         refresh_token,
         expires_in,
@@ -44,17 +34,16 @@ pub(crate) async fn store_user_token<Tokens>(
     tokens: &Tokens,
     server: &MCPServer,
     user_id: &str,
-    token_response: &TokenResponse,
+    fields: Option<&TokenFields>,
     identity_binding_proof: Option<&str>,
 ) where
     Tokens: UserTokenStore,
 {
-    let Some(token) = stored_token_fields(token_response) else {
+    let Some(token) = fields.and_then(stored_token_fields) else {
         return;
     };
-    let stored = token_response.to_json();
     if let Err(failure) = tokens
-        .store(server, user_id, &stored, identity_binding_proof)
+        .store(server, user_id, &token, identity_binding_proof)
         .await
     {
         warn!(
@@ -71,7 +60,7 @@ pub(crate) async fn store_user_token<Tokens>(
         .warm_cache(
             server,
             user_id,
-            token.access_token.expose_secret(),
+            token.access_token,
             token.expires_in,
             identity_binding_proof,
         )
@@ -95,7 +84,7 @@ where
         &self,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        body: &TokenResponse,
+        body: &UpstreamToken,
         proof: Option<&str>,
     ) {
         let sealed_user = grant
@@ -128,7 +117,14 @@ where
             warn!("OAuth credential storage not authorized for user={user_id} server={server_id}");
             return;
         }
-        store_user_token(&self.tokens, context.server, user_id, body, proof).await;
+        store_user_token(
+            &self.tokens,
+            context.server,
+            user_id,
+            body.fields.as_ref(),
+            proof,
+        )
+        .await;
     }
 }
 
