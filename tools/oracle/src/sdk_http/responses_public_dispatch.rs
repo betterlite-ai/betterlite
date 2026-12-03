@@ -42,34 +42,35 @@ impl CallKind for Call {
         let mut runs = Vec::new();
         for run in &self.runs {
             let request = projected(run)?;
-            let outcome = match run.mode {
+            match run.mode {
                 EntryPoint::Sync => {
-                    SyncCall {
+                    let outcome = SyncCall {
                         runs: vec![request],
                     }
                     .send(api_base, env)
-                    .await?
+                    .await?;
+                    let SdkResult::ResponsesCreate { value } = outcome else {
+                        return Err(SdkHttpError::Invalid(String::from(
+                            "unexpected sync result",
+                        )));
+                    };
+                    runs.extend(value.runs);
                 }
                 EntryPoint::Async => {
-                    AsyncCall {
+                    let outcome = AsyncCall {
                         runs: vec![request],
                     }
                     .send(api_base, env)
-                    .await?
-                }
-            };
-            match outcome {
-                SdkResult::ResponsesCreate { value } => runs.extend(value.runs),
-                SdkResult::ResponsesAsyncCreate { value } => {
+                    .await?;
+                    let SdkResult::ResponsesAsyncCreate { value } = outcome else {
+                        return Err(SdkHttpError::Invalid(String::from(
+                            "unexpected async result",
+                        )));
+                    };
                     runs.extend(value.runs.into_iter().map(|result| RunOutcome {
                         result: result.result,
                         failure: result.failure,
                     }));
-                }
-                other => {
-                    return Err(SdkHttpError::Invalid(format!(
-                        "unexpected result: {other:?}"
-                    )));
                 }
             }
         }

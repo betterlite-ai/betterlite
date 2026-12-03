@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
-use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use crate::api::response_id_traversal::response_id::transcode;
@@ -23,15 +21,6 @@ text_format tool_choice tools top_p truncation user service_tier safety_identifi
 extra_query extra_body timeout custom_llm_provider";
 
 const REQUIRED_PARAMETERS: [&str; 2] = ["input", "model"];
-const MODEL: &str = "model";
-const ARESPONSES: &str = "aresponses";
-const API_KEY: &str = "api_key";
-const API_BASE: &str = "api_base";
-const BASE_URL: &str = "base_url";
-const EXTRA_HEADERS: &str = "extra_headers";
-const CUSTOM_PROVIDER: &str = "custom_llm_provider";
-const STREAM: &str = "stream";
-
 // The legacy signature a public call binds against; aresponses' omits allowed_openai_params
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicSignature {
@@ -85,13 +74,15 @@ pub struct PublicConnection {
 impl PublicProjection {
     // The create call the native entrypoint runs; a null or missing input is the route's required-parameter error
     pub fn create_call(&self) -> Result<ResponsesCreateCall, PublicDecline> {
-        let mut encoded = IndexMap::with_capacity(self.parameters.len());
-        for (name, value) in &self.parameters {
-            let value = transcode(value).map_err(|_error| PublicDecline::Request)?;
-            encoded.insert(name.clone(), value);
-        }
+        let mut fields = self.parameters.clone();
+        fields.insert(
+            "stream".to_owned(),
+            self.connection
+                .stream
+                .map_or(JsonValue::Null, JsonValue::Bool),
+        );
         let mut call: ResponsesCreateCall =
-            transcode(&Json::Object(encoded)).map_err(|_error| PublicDecline::Request)?;
+            transcode(&fields).map_err(|_error| PublicDecline::Request)?;
         call.api_key = self.connection.api_key.clone();
         call.api_base = self.connection.api_base.clone();
         call.kwargs = self.kwargs.clone();
@@ -134,7 +125,7 @@ impl PublicDispatch {
             Ok(projection)
                 if self.bypass_internal_async
                     && matches!(
-                        projection.kwargs.get(ARESPONSES),
+                        projection.kwargs.get("aresponses"),
                         Some(JsonValue::Bool(true))
                     ) =>
             {
@@ -162,19 +153,19 @@ pub fn public_request(
     keyword: &BTreeMap<String, JsonValue>,
 ) -> Result<PublicProjection, PublicDecline> {
     let fields = bind(signature, args, keyword)?;
-    let Some(JsonValue::Text(model)) = fields.get(MODEL) else {
+    let Some(JsonValue::Text(model)) = fields.get("model") else {
         return Err(PublicDecline::Model);
     };
     let kwargs = extras(signature, keyword);
     let connection = PublicConnection {
         model: model.clone(),
-        stream: optional_bool(fields.get(STREAM)),
-        api_key: optional_text(kwargs.get(API_KEY)).map(SecretString::from),
-        api_base: optional_text(kwargs.get(API_BASE))
+        stream: optional_bool(fields.get("stream")),
+        api_key: optional_text(kwargs.get("api_key")).map(SecretString::from),
+        api_base: optional_text(kwargs.get("api_base"))
             .filter(|value| !value.is_empty())
-            .or_else(|| optional_text(kwargs.get(BASE_URL))),
-        custom_llm_provider: optional_text(fields.get(CUSTOM_PROVIDER)),
-        extra_headers: headers(fields.get(EXTRA_HEADERS))?,
+            .or_else(|| optional_text(kwargs.get("base_url"))),
+        custom_llm_provider: optional_text(fields.get("custom_llm_provider")),
+        extra_headers: headers(fields.get("extra_headers"))?,
     };
     Ok(PublicProjection {
         parameters: fields,
@@ -247,16 +238,7 @@ fn headers(value: Option<&JsonValue>) -> Result<Option<Headers>, PublicDecline> 
     let Some(JsonValue::Object(fields)) = value else {
         return Ok(None);
     };
-    fields
-        .iter()
-        .map(|(name, value)| match value {
-            JsonValue::Text(text) => Ok((name.clone(), text.clone())),
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_) => Err(PublicDecline::Request),
-        })
-        .collect::<Result<Headers, PublicDecline>>()
+    transcode(fields)
         .map(Some)
+        .map_err(|_error| PublicDecline::Request)
 }

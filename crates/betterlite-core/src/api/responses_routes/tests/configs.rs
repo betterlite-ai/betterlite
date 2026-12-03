@@ -44,7 +44,10 @@ fn request(provider: &str) -> ConfigRequest<'_> {
 #[test]
 fn the_factory_answers_the_two_provider_bindings_only() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs { environment: &env };
+    let configs = ResponsesConfigs {
+        environment: &env,
+        normalize: std::convert::identity,
+    };
     assert!(configs.create_config(&request("openai")).is_some());
     assert!(configs.create_config(&request("hosted_vllm")).is_some());
     assert!(configs.create_config(&request("anthropic")).is_none());
@@ -53,7 +56,10 @@ fn the_factory_answers_the_two_provider_bindings_only() {
 #[test]
 fn the_lookup_marks_encrypted_agent_messages_per_provider() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs { environment: &env };
+    let configs = ResponsesConfigs {
+        environment: &env,
+        normalize: std::convert::identity,
+    };
     let openai = configs
         .responses_api_config("test-model", "openai", None)
         .unwrap();
@@ -72,7 +78,10 @@ fn the_lookup_marks_encrypted_agent_messages_per_provider() {
 #[test]
 fn the_supported_params_are_the_responses_request_fields() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs { environment: &env };
+    let configs = ResponsesConfigs {
+        environment: &env,
+        normalize: std::convert::identity,
+    };
     let provider = configs.create_config(&request("openai")).unwrap();
     let params = provider.supported_params("test-model").unwrap().unwrap();
     assert!(params.iter().any(|name| name == "input"));
@@ -85,7 +94,10 @@ fn the_supported_params_are_the_responses_request_fields() {
 #[test]
 fn the_token_minimum_clamps_small_requests() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs { environment: &env };
+    let configs = ResponsesConfigs {
+        environment: &env,
+        normalize: std::convert::identity,
+    };
     let provider = configs.create_config(&request("openai")).unwrap();
     let mut params = Params::new();
     params.insert(
@@ -111,7 +123,10 @@ fn the_token_minimum_clamps_small_requests() {
 #[test]
 fn the_capabilities_describe_the_native_binding() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs { environment: &env };
+    let configs = ResponsesConfigs {
+        environment: &env,
+        normalize: std::convert::identity,
+    };
     let provider = configs.create_config(&request("hosted_vllm")).unwrap();
     assert!(provider.supports_native_file_search());
     assert!(!provider.should_fake_stream("test-model", Some(true), "hosted_vllm"));
@@ -119,24 +134,20 @@ fn the_capabilities_describe_the_native_binding() {
 }
 
 #[test]
-fn a_custom_tool_call_loses_its_namespace() {
+fn normalization_calls_the_supplied_provider_port() {
     let env = environment(&[]);
-    let configs = ResponsesConfigs { environment: &env };
+    let configs = ResponsesConfigs {
+        environment: &env,
+        normalize: |data| {
+            assert_eq!(data.get("input"), Some(&Json::Text(String::from("before"))));
+            IndexMap::from([(String::from("input"), Json::Text(String::from("after")))])
+        },
+    };
     let provider = configs.create_config(&request("openai")).unwrap();
-    let mut item = IndexMap::new();
-    item.insert(
-        String::from("type"),
-        Json::Text(String::from("custom_tool_call")),
-    );
-    item.insert(String::from("namespace"), Json::Text(String::from("ns")));
-    let mut data = IndexMap::new();
-    data.insert(String::from("input"), Json::List(vec![Json::Object(item)]));
+    let data = IndexMap::from([(String::from("input"), Json::Text(String::from("before")))]);
     let normalized = provider.normalize_request(data).unwrap();
-    let Some(Json::List(items)) = normalized.get("input") else {
-        panic!("the normalized request should keep its input list");
-    };
-    let Some(Json::Object(fields)) = items.first() else {
-        panic!("the normalized input should keep its item object");
-    };
-    assert!(!fields.contains_key("namespace"));
+    assert_eq!(
+        normalized.get("input"),
+        Some(&Json::Text(String::from("after")))
+    );
 }

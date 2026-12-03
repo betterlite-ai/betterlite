@@ -30,6 +30,7 @@ use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -99,6 +100,11 @@ impl Provider {
     ) -> Result<Created<()>, AsyncCreateError> {
         let configs = ResponsesConfigs {
             environment: &self.server.shared.environment,
+            normalize: |data| {
+                normalize_responses_request(&data.into_iter().collect())
+                    .into_iter()
+                    .collect()
+            },
         };
         let mut headers = HeaderMap::new();
         if let Some(key) = &call.api_key

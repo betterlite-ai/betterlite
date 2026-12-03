@@ -13,7 +13,6 @@ use betterlite_openai::response_events::{
 };
 use betterlite_openai::response_input::transform_responses_request;
 use betterlite_prompts::arguments::json::Object;
-use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use secrecy::SecretString;
 
 use crate::api::responses_compact_http::error::ConfigFailure;
@@ -45,6 +44,7 @@ enum Kind {
 pub struct ResponsesProviderConfig<'env> {
     environment: &'env dyn EnvironmentLookup,
     kind: Kind,
+    normalize: fn(Object) -> Object,
 }
 
 impl ResponsesProviderConfig<'_> {
@@ -148,9 +148,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     // BaseResponsesAPIConfig.normalize_responses_api_request_dict removes a custom_tool_call namespace
     fn normalize_request(&self, data: Object) -> Result<Object, ConfigFailure> {
-        Ok(normalize_responses_request(&data.into_iter().collect())
-            .into_iter()
-            .collect())
+        Ok((self.normalize)(data))
     }
 
     // BaseResponsesAPIConfig.sign_request is a no-op that returns the headers and no signed body
@@ -239,6 +237,7 @@ impl CreateCapabilities for ResponsesProviderConfig<'_> {
 // The factory the route hands B1078: OpenAI and hosted_vllm are the two bindings this task owns
 pub struct ResponsesConfigs<'env> {
     pub environment: &'env dyn EnvironmentLookup,
+    pub normalize: fn(Object) -> Object,
 }
 
 impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
@@ -253,6 +252,7 @@ impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
         Some(ResponsesProviderConfig {
             environment: self.environment,
             kind,
+            normalize: self.normalize,
         })
     }
 }

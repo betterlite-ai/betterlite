@@ -100,12 +100,15 @@ fn stream_projects_only_true_and_false() {
     keyword.insert(String::from("stream"), number(1));
     let integer_stream = project(PublicSignature::Sync, &[], &keyword);
     assert_eq!(integer_stream.connection.stream, None);
+    assert_eq!(integer_stream.create_call().unwrap().stream, None);
     keyword.insert(String::from("stream"), JsonValue::Bool(true));
     let true_stream = project(PublicSignature::Sync, &[], &keyword);
     assert_eq!(true_stream.connection.stream, Some(true));
+    assert_eq!(true_stream.create_call().unwrap().stream, Some(true));
     keyword.insert(String::from("stream"), JsonValue::Bool(false));
     let false_stream = project(PublicSignature::Sync, &[], &keyword);
     assert_eq!(false_stream.connection.stream, Some(false));
+    assert_eq!(false_stream.create_call().unwrap().stream, Some(false));
 }
 
 #[test]
