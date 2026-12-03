@@ -84,6 +84,11 @@ enum CredentialInput {
     Team(String),
 }
 
+enum CredentialTarget<'target> {
+    Model(&'target str),
+    Team(String),
+}
+
 impl<Catalog, Grants> Flow<'_, Catalog, Grants>
 where
     Catalog: FileListCatalog,
@@ -139,27 +144,30 @@ where
             .flatten()
         {
             Some(credentials) => CredentialInput::Model(credentials),
-            None => self.target_credentials(provider_path, query).await?,
+            None => match self.target_credentials(provider_path, query)? {
+                CredentialTarget::Model(target) => {
+                    Self::credentials_for_target(self.state, self.principal, target).await?
+                }
+                CredentialTarget::Team(provider) => CredentialInput::Team(provider),
+            },
         };
         let reply = self.credential_read(query, credentials).await?;
         Ok((model, reply))
     }
 
-    async fn target_credentials(
-        &mut self,
+    fn target_credentials<'query>(
+        &self,
         provider_path: Option<&str>,
-        query: &Query,
-    ) -> Result<CredentialInput, Failure> {
+        query: &'query Query,
+    ) -> Result<CredentialTarget<'query>, Failure> {
         match select_target(query.target_model_names.as_deref()) {
-            TargetSelection::One(target) => {
-                Self::credentials_for_target(self.state, self.principal, target).await
-            }
+            TargetSelection::One(target) => Ok(CredentialTarget::Model(target)),
             TargetSelection::Many => Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE))),
             TargetSelection::Missing => {
                 let provider = self
                     .provider(provider_path, query, None)?
                     .unwrap_or_else(|| String::from("openai"));
-                Ok(CredentialInput::Team(provider))
+                Ok(CredentialTarget::Team(provider))
             }
         }
     }
