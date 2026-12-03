@@ -599,8 +599,8 @@ async fn target_model_names_merge_all_deployments_without_encoding_ids() {
     let upstream = Router::new().route(
         "/v1/batches",
         any(move |request: Request<Body>| {
-            let requests = Arc::clone(&upstream_requests);
-            async move { batch_list_upstream(request, requests) }
+            let request_capture = Arc::clone(&upstream_requests);
+            async move { batch_list_upstream(request, request_capture) }
         }),
     );
     let (address, mut upstream_tasks) = start_upstream(upstream).await;
