@@ -32,6 +32,7 @@ pub(super) struct Finish {
 }
 struct FinalizedStages {
     staged: Request<Body>,
+    authenticated: Option<AuthContext>,
     rewritten: Option<Bytes>,
     token: UserAPIKeyAuth,
     route: String,
@@ -131,20 +132,16 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
         return Ok(staged);
     }
     drop(scope);
-    Box::pin(finalize_stages(
-        &state,
-        FinalizedStages {
-            staged,
-            rewritten,
-            token,
-            route,
-            parsed,
-            received,
-        },
+    let output = FinalizedStages {
+        staged,
         authenticated,
-        failure_response,
-    ))
-    .await
+        rewritten,
+        token,
+        route,
+        parsed,
+        received,
+    };
+    Box::pin(finalize_stages(&state, output, failure_response)).await
 }
 
 fn staged_request(
@@ -171,11 +168,11 @@ fn staged_request(
 async fn finalize_stages(
     state: &Arc<ServerState>,
     output: FinalizedStages,
-    authenticated: Option<AuthContext>,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Denied> {
     let FinalizedStages {
         mut staged,
+        authenticated,
         rewritten,
         mut token,
         route,
