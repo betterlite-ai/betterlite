@@ -38,6 +38,17 @@ fn loads_requirements(#[case] text: &str, #[case] expected: (bool, bool)) {
 #[case::empty(Some(""), false)]
 #[case::true_value(Some("true"), true)]
 #[case::false_value(Some("false"), false)]
+#[case::one(Some("1"), true)]
+#[case::zero(Some("0"), false)]
+#[case::yes(Some("yes"), true)]
+#[case::no(Some("no"), false)]
+#[case::on(Some("on"), true)]
+#[case::off(Some("off"), false)]
+#[case::uppercase(Some("TRUE"), true)]
+#[case::mixed_case(Some("FaLsE"), false)]
+#[case::padded_true(Some("  yes\t"), true)]
+#[case::padded_false(Some("\tOFF  "), false)]
+#[case::whitespace(Some(" \t "), false)]
 fn environment_flags(#[case] value: Option<&str>, #[case] expected: bool) {
     let lookup = value
         .map(|text| ("FLAG".to_owned(), text.to_owned()))
@@ -82,9 +93,9 @@ fn invalid_environment_bool_is_not_truthy() {
     let error = ConfigLoader { lookup }
         .load("general_settings: {require_end_user_mcp_access_defined: os.environ/FLAG}")
         .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("require_end_user_mcp_access_defined")
+    assert_eq!(error.category(), "environment");
+    assert_eq!(
+        error.to_string(),
+        "environment variable FLAG must be a bool"
     );
 }

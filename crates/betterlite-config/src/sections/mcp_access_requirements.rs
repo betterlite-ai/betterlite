@@ -61,7 +61,7 @@ fn flag<L: EnvironmentLookup>(
             let Some(text) = lookup.lookup(variable).filter(|text| !text.is_empty()) else {
                 return Ok(false);
             };
-            text.parse().map_err(|_| invalid())
+            Ok(betterlite_env::flag(variable, &text)?.unwrap_or(false))
         }
     }
 }
