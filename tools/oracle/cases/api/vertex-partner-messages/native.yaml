@@ -47,4 +47,3 @@ compare:
   ignore:
     - pointer: /upstream/0/body
       why: google-auth posts the refresh as a form body and betterlite's Google auth posts it as JSON.
-

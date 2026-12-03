@@ -54,4 +54,3 @@ compare:
       why: LiteLLM repeats its generated stream id.
     - pointer: /2/created
       why: LiteLLM timestamps stream chunks.
-
