@@ -25,7 +25,8 @@
           "authorization",
           "content-type"
         ],
-        "ignore": []
+        "ignore": [],
+        "headers_present": []
       }
     },
     {
@@ -50,7 +51,8 @@
           "authorization",
           "content-type"
         ],
-        "ignore": []
+        "ignore": [],
+        "headers_present": []
       }
     },
     {
@@ -74,7 +76,8 @@
           "authorization",
           "content-type"
         ],
-        "ignore": []
+        "ignore": [],
+        "headers_present": []
       }
     },
     {
@@ -99,7 +102,8 @@
           "authorization",
           "content-type"
         ],
-        "ignore": []
+        "ignore": [],
+        "headers_present": []
       }
     },
     {
@@ -124,7 +128,8 @@
           "authorization",
           "content-type"
         ],
-        "ignore": []
+        "ignore": [],
+        "headers_present": []
       }
     }
   ]

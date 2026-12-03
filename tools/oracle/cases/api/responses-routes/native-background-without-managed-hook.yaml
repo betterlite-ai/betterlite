@@ -136,7 +136,8 @@
           "authorization",
           "content-type"
         ],
-        "ignore": []
+        "ignore": [],
+        "headers_present": []
       }
     },
     {
@@ -162,7 +163,8 @@
           "authorization",
           "content-type"
         ],
-        "ignore": []
+        "ignore": [],
+        "headers_present": []
       }
     },
     {
@@ -193,7 +195,8 @@
             "pointer": "/id",
             "why": "Response ID encryption uses a fresh random nonce."
           }
-        ]
+        ],
+        "headers_present": []
       }
     }
   ]

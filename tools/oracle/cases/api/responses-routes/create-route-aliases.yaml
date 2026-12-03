@@ -140,7 +140,8 @@
             "pointer": "/id",
             "why": "Response ID encryption uses a fresh random nonce."
           }
-        ]
+        ],
+        "headers_present": []
       }
     },
     {
@@ -170,7 +171,8 @@
             "pointer": "/id",
             "why": "Response ID encryption uses a fresh random nonce."
           }
-        ]
+        ],
+        "headers_present": []
       }
     },
     {
@@ -200,7 +202,8 @@
             "pointer": "/id",
             "why": "Response ID encryption uses a fresh random nonce."
           }
-        ]
+        ],
+        "headers_present": []
       }
     }
   ]
