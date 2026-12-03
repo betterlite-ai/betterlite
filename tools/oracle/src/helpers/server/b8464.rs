@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -65,7 +66,7 @@ struct KernelAccess {
 
 #[async_trait]
 impl KeyTeamToolAccess for KernelAccess {
-    type Error = std::io::Error;
+    type Error = io::Error;
 
     async fn is_tool_allowed_for_server(
         &self,
@@ -165,20 +166,20 @@ fn result_view(result: &PreCallHookResult) -> Result<Value, Box<HelperError>> {
     Ok(json!({"ok": true, "result": {}}))
 }
 
-fn denial_view(error: &PreCheckError<std::io::Error>) -> Result<Value, Box<HelperError>> {
-    match error.denial() {
-        Some(denial) => Ok(json!({
-            "ok": false,
-            "status": denial.status,
-            "detail": denial.detail,
-        })),
-        None => Err(Box::new(HelperError {
+fn denial_view(error: &PreCheckError<io::Error>) -> Result<Value, Box<HelperError>> {
+    let Some(denial) = error.denial() else {
+        return Err(Box::new(HelperError {
             class: "B8464".to_owned(),
             status: None,
             error_type: None,
             param: None,
             code: None,
             message: format!("the scenario failed outside a denial: {error}"),
-        })),
-    }
+        }));
+    };
+    Ok(json!({
+        "ok": false,
+        "status": denial.status,
+        "detail": denial.detail,
+    }))
 }

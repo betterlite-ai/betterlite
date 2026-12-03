@@ -1,6 +1,5 @@
 use rstest::rstest;
 
-use super::json;
 use super::*;
 
 fn guardrail_raised(guardrail_name: Option<&str>) -> ProxyHookError {
@@ -535,7 +534,7 @@ async fn run_during_with_logger(
     let shared_logging: Arc<FakeLogger> = Arc::clone(&logging);
     let hook_trait: Arc<dyn McpGuardrailHooks> = shared_hooks;
     let logger: Arc<dyn RequestLogger> = shared_logging;
-    let tracker = TaskTracker::new();
+    let tasks = TaskTracker::new();
     let call = DuringHookCall {
         name: "weather",
         arguments,
@@ -545,7 +544,7 @@ async fn run_during_with_logger(
         logging: Some(logger),
         guardrail_context: None,
     };
-    let handle = spawn_during_hook_task(call, &tracker).unwrap();
+    let handle = spawn_during_hook_task(call, &tasks).unwrap();
     handle.await.unwrap().unwrap();
     (tracked, logging)
 }

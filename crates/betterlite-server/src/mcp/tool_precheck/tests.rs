@@ -47,7 +47,6 @@ macro_rules! json {
         serde_json::from_str::<JsonValue>(stringify!($($part)*)).unwrap()
     };
 }
-pub(crate) use json;
 
 mod hooks;
 
@@ -96,7 +95,7 @@ struct FakeHooks {
 
 impl FakeHooks {
     fn recording(records: JsonValue, failure: Option<ProxyHookError>) -> Self {
-        FakeHooks {
+        Self {
             seen: Mutex::new(None),
             key_present: Mutex::new(None),
             arguments: None,
