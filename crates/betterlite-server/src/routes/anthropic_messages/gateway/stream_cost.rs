@@ -8,7 +8,7 @@ use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::token_cost::GenericCostRequest;
 use betterlite_models::token_cost::generic_cost_per_token;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 
 pub(super) struct GatewayStreamCosts {
@@ -17,7 +17,7 @@ pub(super) struct GatewayStreamCosts {
 }
 
 impl GatewayStreamCosts {
-    pub(super) fn new(state: &ServerState) -> Self {
+    pub(super) fn new(state: &ServerState, moment: DateTime<Utc>) -> Self {
         let mut costs = Self {
             by_deployment: BTreeMap::new(),
             by_model: BTreeMap::new(),
@@ -28,6 +28,7 @@ impl GatewayStreamCosts {
         let calculator = CatalogStreamCostCalculator {
             lookup: &service.lookup,
             database: &service.database,
+            moment,
         };
         for deployment in &state.executor.deployments {
             let Some(cost) =
@@ -44,16 +45,17 @@ impl GatewayStreamCosts {
     }
 
     pub(super) fn for_call(&self, deployment_id: Option<&str>, model: &str) -> Option<Decimal> {
-        deployment_id
-            .and_then(|id| self.by_deployment.get(id))
-            .or_else(|| self.by_model.get(model))
-            .copied()
+        match deployment_id {
+            Some(id) => self.by_deployment.get(id).copied(),
+            None => self.by_model.get(model).copied(),
+        }
     }
 }
 
 struct CatalogStreamCostCalculator<'lookup> {
     lookup: &'lookup dyn PriceLookup,
     database: &'lookup jiff::tz::TimeZoneDatabase,
+    moment: DateTime<Utc>,
 }
 
 impl StreamCostCalculator for CatalogStreamCostCalculator<'_> {
@@ -74,7 +76,7 @@ impl StreamCostCalculator for CatalogStreamCostCalculator<'_> {
             service_tier,
             data_residency: None,
             vertex_location: None,
-            moment: Utc::now(),
+            moment: self.moment,
         };
         let cost = generic_cost_per_token(&request, self.lookup, self.database).ok()?;
         cost.prompt_cost.checked_add(cost.completion_cost)

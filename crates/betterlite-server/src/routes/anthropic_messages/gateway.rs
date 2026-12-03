@@ -84,6 +84,7 @@ impl GatewayMessagesDispatch {
     ) -> Self {
         let config = &state.config;
         let executor = Arc::clone(&state.executor);
+        let pricing_moment = clock().with_timezone(&chrono::Utc);
         let host = host::build(
             config,
             executor.client.clone(),
@@ -103,7 +104,7 @@ impl GatewayMessagesDispatch {
                 chat: GatewayChatCompletion::new(config, executor, state),
                 polyfill: context::GatewayPolyfill::new(config, &state.executor),
                 cache: cache::GatewayCache::new(config, &state.shared.environment),
-                stream_costs: stream_cost::GatewayStreamCosts::new(state),
+                stream_costs: stream_cost::GatewayStreamCosts::new(state, pricing_moment),
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                     .map(Arc::new)
                     .map_err(GatewaySetupError::Redactor),
