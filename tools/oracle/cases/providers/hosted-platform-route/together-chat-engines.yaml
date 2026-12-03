@@ -1,0 +1,27 @@
+name: hosted-together-chat-engines
+config: |
+  model_list:
+    - model_name: llama
+      litellm_params:
+        model: together_ai/meta-llama/Llama-3.3-70B-Instruct-Turbo
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-together-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /engines/llama/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: llama, messages: [{role: user, content: hi}]}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: together-reply, object: chat.completion, created: 1700000000, model: meta-llama/Llama-3.3-70B-Instruct-Turbo, choices: [{index: 0, message: {role: assistant, content: hello}, finish_reason: stop}], prompt: [hello]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: Response ids are generated independently.}
+    - {pointer: /created, why: Response timestamps are generated independently.}
+    - {pointer: /choices/0/message/provider_specific_fields, why: "betterlite's shared message type always writes the refusal holder, and LiteLLM writes it only when the reply carries a refusal."}

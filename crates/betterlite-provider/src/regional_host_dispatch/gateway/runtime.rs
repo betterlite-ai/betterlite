@@ -22,6 +22,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 
 use crate::embedding_rerank_providers::FamilySettings;
+use crate::hosted_platform_dispatch::gateway::HostedSettings;
 use crate::regional_host_dispatch::gigachat::{
     self, GigachatFilesSettings, GigachatTokenBearer, GigachatUploadDeps, ProxiedGigachatTransport,
 };
@@ -38,11 +39,13 @@ pub struct RegionalRuntime {
     pub(super) client: ProxiedClient,
     // the one bundled model cost map, for the capability answers a provider config asks the catalog
     pub(super) catalog: Arc<ModelCatalog>,
-    pub(super) redactor: Redactor,
+    pub(crate) redactor: Redactor,
     pub(crate) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<HashMap<String, Uploader>>,
     // the three config sections the embedding and rerank family reads per request
     pub(crate) embedding_rerank: FamilySettings,
+    // the six hosted platforms' keys, handler flag and cost map
+    pub(crate) hosted: HostedSettings,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
@@ -63,6 +66,12 @@ impl RegionalRuntime {
             client.client.clone(),
             SystemRuntime,
         ));
+        let hosted = HostedSettings {
+            keys: config.sections.hosted_platform_keys.clone(),
+            experimental_handler: config.sections.openai_provider.experimental_handler,
+            catalog: Arc::clone(&catalog),
+            embedding_format: config.sections.openai_provider.embedding_format.clone(),
+        };
         Ok(Self {
             keys: config.sections.regional_host_keys.clone(),
             gigachat_route: config.sections.gigachat_route.clone(),
@@ -77,6 +86,7 @@ impl RegionalRuntime {
                 host: config.sections.embedding_host_settings.clone(),
                 voyage: config.sections.voyage_credentials.clone(),
             },
+            hosted,
         })
     }
 
