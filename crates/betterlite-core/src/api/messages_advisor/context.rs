@@ -190,7 +190,7 @@ pub fn build_advisor_context(
         }
         result.push(message.clone());
     }
-    let advisor_blocks = executor_text_blocks(response)?;
+    let advisor_blocks = without_provider_fields(text_blocks(response)?);
     if !advisor_blocks.is_empty() {
         result.push(to_contract(&Turn {
             role: "assistant",
@@ -204,13 +204,12 @@ pub fn build_advisor_context(
     Ok(result)
 }
 
-fn executor_text_blocks(response: &Json) -> Result<Vec<ContentBlock>, MessagesExecuteError> {
-    let mut blocks = text_blocks(response)?;
+// The blocks as the advisor sees them: the provider's own bookkeeping field is dropped.
+fn without_provider_fields(mut blocks: Vec<ContentBlock>) -> Vec<ContentBlock> {
     for block in &mut blocks {
-        // The advisor sees only the block's own fields, never the provider's bookkeeping.
         let _removed = block.extensions.shift_remove("provider_specific_fields");
     }
-    Ok(blocks)
+    blocks
 }
 
 pub fn inject_advisor_turn(
