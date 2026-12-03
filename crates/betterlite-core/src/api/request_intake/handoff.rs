@@ -22,9 +22,9 @@ use super::error::RequestIntakeError;
 use super::input::{IntakePrincipal, text_map};
 use super::settings::{IntakeClock, IntakeEvent, IntakeSetup};
 
-const SUCCESS_CALLBACK_KEY: &str = "success_callback";
-const FAILURE_CALLBACK_KEY: &str = "failure_callback";
-const TRUSTED_CALLBACK_VARS_FIELD: &str = "litellm_trusted_callback_vars";
+pub const SUCCESS_CALLBACK_KEY: &str = "success_callback";
+pub const FAILURE_CALLBACK_KEY: &str = "failure_callback";
+pub const TRUSTED_CALLBACK_VARS_FIELD: &str = "litellm_trusted_callback_vars";
 const DISABLED_CALLBACKS_KEY: &str = "litellm_disabled_callbacks";
 const GUARDRAILS_KEY: &str = "guardrails";
 const POLICIES_KEY: &str = "policies";

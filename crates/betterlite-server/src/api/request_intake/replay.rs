@@ -1,8 +1,11 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use betterlite_core::api::request_intake::UNTRUSTED_ROOT_CONTROL_FIELDS;
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
+use betterlite_core::api::request_intake::{
+    FAILURE_CALLBACK_KEY, SUCCESS_CALLBACK_KEY, TRUSTED_CALLBACK_VARS_FIELD,
+    UNTRUSTED_ROOT_CONTROL_FIELDS,
+};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -39,9 +42,17 @@ fn replay_passthrough(
     original: &ChatRequest,
 ) -> Result<IndexMap<String, serde_json::Value>, IntakeFailure> {
     let mut passthrough = original.passthrough.clone();
+    let callback_vars = result.data.get(TRUSTED_CALLBACK_VARS_FIELD);
     passthrough.retain(|name, _| {
+        let is_callback_secret = matches!(
+            callback_vars,
+            Some(Json::Object(variables)) if variables.contains_key(name)
+        );
         result.data.contains_key(name)
             && (!UNTRUSTED_ROOT_CONTROL_FIELDS.contains(&name.as_str())
+                && name != SUCCESS_CALLBACK_KEY
+                && name != FAILURE_CALLBACK_KEY
+                && !is_callback_secret
                 || CLIENT_MOCK_KEYS.contains(&name.as_str())
                 || name == "litellm_disabled_callbacks")
     });

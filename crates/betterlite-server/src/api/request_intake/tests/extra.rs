@@ -232,6 +232,33 @@ async fn replay_drops_proxy_secret_fields() {
     assert!(!upstream_body.contains("Bearer auth-secret"));
 }
 
+#[tokio::test]
+async fn replay_drops_callback_secrets() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let fixture = listener_fixture(
+        &listener,
+        "litellm_settings:\n  default_team_settings:\n    - team_id: team-1\n      success_callback: [langfuse]\n      failure_callback: [langfuse]\n      callback_vars:\n        langfuse_secret: team-secret\n",
+    );
+    let auth = auth_for(key(r#"{"api_key":"sk-callback","team_id":"team-1"}"#));
+    let body = json(
+        r#"{"model":"g","messages":[],"langfuse_secret":"forged","success_callback":["forged"],"failure_callback":["forged"]}"#,
+    );
+    let (sent, response) = exchange(
+        &fixture,
+        listener,
+        &auth,
+        post("/v1/chat/completions", &body, &[]),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let upstream = sent.expect("the provider is called");
+    assert!(!upstream.body.contains_key("langfuse_secret"));
+    assert!(!upstream.body.contains_key("success_callback"));
+    assert!(!upstream.body.contains_key("failure_callback"));
+    assert!(!json_text(&upstream.body).contains("team-secret"));
+}
+
 #[test]
 fn replay_carries_intake_user() {
     let fixture = request_fixture(
