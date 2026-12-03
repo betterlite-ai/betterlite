@@ -21,6 +21,7 @@ const REPEATED_CHUNK_LIMIT: usize = 100;
 
 pub(crate) struct GatewayChunkSource {
     chunks: ProviderStream<StreamFailure>,
+    ended: bool,
 }
 impl GatewayChunkSource {
     pub(super) fn new(
@@ -56,7 +57,10 @@ impl GatewayChunkSource {
             },
             chunk_failure,
         );
-        Self { chunks }
+        Self {
+            chunks,
+            ended: false,
+        }
     }
 }
 
@@ -84,7 +88,11 @@ fn chunk_failure(error: PumpError) -> StreamFailure {
 #[async_trait]
 impl AsyncChunkSource for GatewayChunkSource {
     async fn next_chunk(&mut self) -> Result<Option<StreamChunk>, StreamFailure> {
+        if self.ended {
+            return Ok(None);
+        }
         let Some(item) = self.chunks.next().await else {
+            self.ended = true;
             return Ok(None);
         };
         item.map(Some)

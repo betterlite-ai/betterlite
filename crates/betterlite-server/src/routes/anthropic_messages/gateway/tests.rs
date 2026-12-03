@@ -338,8 +338,9 @@ async fn an_upstream_failure_becomes_the_calls_own_failure() {
     let state = state_for(&config);
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = anthropic_request(&format!("http://{}", upstream.address), "");
-    let message = entry_of(error_of(dispatch.dispatch(data).await));
-    assert!(message.contains("upstream exploded"));
+    let failure = failure_of(dispatch.dispatch(data).await);
+    assert_eq!(failure.status, Some(500_u16));
+    assert_eq!(failure.error_type.as_deref(), Some("InternalServerError"));
     let _request = upstream.finish().unwrap();
 }
 
@@ -364,7 +365,7 @@ async fn a_minimax_deployment_goes_through_the_host_steps() {
 }
 
 #[tokio::test]
-async fn a_classified_host_failure_keeps_its_error_class() {
+async fn a_raw_host_failure_is_classified_by_the_continuation() {
     let upstream = serve(
         reply(
             "400 Bad Request",
@@ -382,7 +383,7 @@ async fn a_classified_host_failure_keeps_its_error_class() {
     ));
     let failure = failure_of(dispatch.dispatch(data).await);
     assert_eq!(failure.status, Some(400_u16));
-    assert_eq!(failure.error_type.as_deref(), Some("BaseLLMException"));
+    assert_eq!(failure.error_type.as_deref(), Some("BadRequestError"));
     assert!(failure.message.contains("prompt is too long"));
     let _request = upstream.finish().unwrap();
 }
@@ -527,7 +528,10 @@ async fn an_openai_deployment_with_the_setting_bridges_to_chat_completions() {
     )
     .unwrap();
     let api_base = format!("http://{}/v1", upstream.address);
-    let state = state_for(&chat_config(&api_base));
+    let config = load(
+        "litellm_settings:\n  use_chat_completions_url_for_anthropic_messages: true\nmodel_list:\n  - model_name: messages-test\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: config-key\n",
+    );
+    let state = state_for(&config);
     let model_id = state.executor.deployments[0].model_id.clone();
     let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
     let data = openai_request(&format!(
@@ -537,6 +541,14 @@ async fn an_openai_deployment_with_the_setting_bridges_to_chat_completions() {
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
+    assert!(
+        request
+            .head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-upstream")
+    );
+    assert!(!request.body.contains("api_base"));
+    assert!(!request.body.contains("sk-upstream"));
 }
 
 #[tokio::test]
@@ -886,10 +898,9 @@ fn additional_drop_params_removes_top_level_and_nested_host_params() {
     let kwargs: IndexMap<String, Json> =
         serde_json::from_str(r#"{"additional_drop_params":["top_p","extra.inner"]}"#).unwrap();
     let dropped = drop_host_params(params, &kwargs).unwrap();
-    assert_eq!(
-        serde_json::to_string(&dropped).unwrap(),
-        r#"{"temperature":1.0,"extra":{"keep":"y"}}"#
-    );
+    let expected: PromptObject =
+        serde_json::from_str(r#"{"temperature":1.0,"extra":{"keep":"y"}}"#).unwrap();
+    assert_eq!(dropped, expected);
     let invalid: IndexMap<String, Json> =
         serde_json::from_str(r#"{"additional_drop_params":"top_p"}"#).unwrap();
     let refused = drop_host_params(PromptObject::new(), &invalid).unwrap_err();
@@ -952,7 +963,7 @@ fn cache_control_marks(environment: &BTreeMap<String, String>) -> String {
             messages: &messages,
             system: None,
             kwargs: &mut kwargs,
-            model: "anthropic/claude-3-haiku-20240307",
+            model: "anthropic/claude-sonnet-4-5",
             custom_llm_provider: None,
             tools: None,
             api_base: None,

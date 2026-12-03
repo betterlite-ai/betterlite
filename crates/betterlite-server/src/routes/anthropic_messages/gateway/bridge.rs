@@ -30,6 +30,7 @@ use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_openai::chat::RequestError;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
+use secrecy::ExposeSecret as _;
 
 use super::chat::{GatewayChatCompletion, GatewayChatError};
 use super::chunk_source::GatewayChunkSource;
@@ -141,6 +142,15 @@ fn message_call<'call>(
         "custom_llm_provider".to_owned(),
         Json::Text(call.custom_llm_provider.clone()),
     );
+    if let Some(api_base) = &call.api_base {
+        extras.insert("api_base".to_owned(), Json::Text(api_base.clone()));
+    }
+    if let Some(api_key) = &call.api_key {
+        extras.insert(
+            "api_key".to_owned(),
+            Json::Text(api_key.expose_secret().to_owned()),
+        );
+    }
     MessagesChatCall {
         arguments,
         extras,

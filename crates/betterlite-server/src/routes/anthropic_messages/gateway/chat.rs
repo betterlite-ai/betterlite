@@ -17,10 +17,11 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_prompts::arguments::json::{Json, Object};
 use futures_util::stream::BoxStream;
+use secrecy::SecretString;
 use thiserror::Error;
 
 // acompletion's own kwargs: the deployment choice, the deadline, the provider, the proxy objects
-const CALL_KEYS: [&str; 11] = [
+const CALL_KEYS: [&str; 13] = [
     "custom_llm_provider",
     "litellm_metadata",
     "context_management",
@@ -32,6 +33,8 @@ const CALL_KEYS: [&str; 11] = [
     "_litellm_messages_presanitized",
     "_skip_mcp_handler",
     "enable_tag_filtering",
+    "api_base",
+    "api_key",
 ];
 // a call control the chat call cannot apply is refused by name instead of reaching the provider body
 const REFUSED_KEYS: [&str; 10] = [
@@ -74,6 +77,11 @@ enum Exchange {
     Complete(Vec<u8>),
     Stream(BoxStream<'static, Result<Vec<u8>, HttpError>>),
 }
+struct ChatOverrides {
+    api_base: Option<String>,
+    api_key: Option<String>,
+    timeout: Option<Duration>,
+}
 impl GatewayChatCompletion {
     pub(super) fn new(
         config: &Config,
@@ -90,9 +98,17 @@ impl GatewayChatCompletion {
         arguments: &CompletionArguments,
         mode: CallMode,
     ) -> Result<(ChatRequest, Exchange), GatewayChatError> {
-        let (request, timeout_override) = chat_request(&arguments.fields)?;
+        let (request, overrides) = chat_request(&arguments.fields)?;
         let mut deployment = pick_deployment(&self.calls.executor, &arguments.fields, &request)?;
-        if let Some(timeout) = timeout_override {
+        if let Some(api_base) = overrides.api_base {
+            deployment.override_base(&api_base).map_err(|_error| {
+                GatewayChatError::Request(RequestError::FieldType { name: "api_base" })
+            })?;
+        }
+        if let Some(api_key) = overrides.api_key {
+            deployment.api_key = Some(SecretString::from(api_key));
+        }
+        if let Some(timeout) = overrides.timeout {
             deployment.timeout = timeout;
             deployment.timeout_seconds = timeout.as_secs_f64();
         }
@@ -133,9 +149,11 @@ impl ChatCompletion for GatewayChatCompletion {
     }
 }
 
-fn chat_request(fields: &Object) -> Result<(ChatRequest, Option<Duration>), GatewayChatError> {
+fn chat_request(fields: &Object) -> Result<(ChatRequest, ChatOverrides), GatewayChatError> {
     let mut kept = fields.clone();
     let timeout = take_timeout(&mut kept)?;
+    let api_base = take_text(&mut kept, "api_base")?;
+    let api_key = take_text(&mut kept, "api_key")?;
     if let Some(value) = kept.shift_remove("model_info") {
         match value {
             Json::Null => {}
@@ -163,7 +181,27 @@ fn chat_request(fields: &Object) -> Result<(ChatRequest, Option<Duration>), Gate
     }
     let bytes = serde_json::to_vec(&kept).map_err(GatewayChatError::Encode)?;
     let request = ChatRequest::parse(&bytes).map_err(GatewayChatError::Request)?;
-    Ok((request, timeout))
+    Ok((
+        request,
+        ChatOverrides {
+            api_base,
+            api_key,
+            timeout,
+        },
+    ))
+}
+
+fn take_text(fields: &mut Object, name: &'static str) -> Result<Option<String>, GatewayChatError> {
+    let Some(value) = fields
+        .shift_remove(name)
+        .filter(|value| !matches!(value, Json::Null))
+    else {
+        return Ok(None);
+    };
+    let Json::Text(text) = value else {
+        return Err(GatewayChatError::Request(RequestError::FieldType { name }));
+    };
+    Ok(Some(text))
 }
 
 // LiteLLM's acompletion reads timeout in seconds; the chat call applies it to the deployment it picked
