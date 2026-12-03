@@ -39,6 +39,8 @@ scope:
     - "crates/betterlite-server/src/mcp/dcr_flows.rs"
     - "crates/betterlite-server/src/mcp/oauth_routes/ports.rs"
     - crates/betterlite-server/src/mcp/oauth_routes/wire.rs
+    - crates/betterlite-mcp/src/oauth_identity_binding.rs
+    - crates/betterlite-mcp/src/oauth_identity_binding/**
     - "crates/betterlite-server/src/mcp/dcr_flows/mint.rs"
     - crates/betterlite-server/src/mcp/auth_flows.rs
     - crates/betterlite-server/src/mcp/auth_flows/**
@@ -91,7 +93,8 @@ deviations:
 out_of_scope:
   - "State, sealed codes, state cookie, validate_token_response, append_query_params: B7530. require_s256, endpoint gates, ephemeral client, register and persisted clients: B7531."
   - "ensure_oauth2: B4719. The routes and the OauthFlows implementation: B4719 (routes) and B7321 (implementation)."
-  - "bridge_token_flow.py functions (prepare, finish, error mapping, credential checks): B4658 and B4666. enforce_oauth_identity_binding: B4659."
+  - "bridge_token_flow.py functions (prepare, finish, error mapping, credential checks): B4658 and B4666. enforce_oauth_identity_binding: B4659, with one change this task makes (architect, 12-04): BindingRequest and EnforceCall carry the id_token as Option<&SecretString>, set only for a non-empty string id_token as enforce.rs reads it today, instead of the whole token response, so no token travels through the binding port as plain JSON. The one untyped provider passthrough field may carry the budgeted #[expect(clippy::disallowed_types)] the way crates/betterlite-core/src/api/mcp_client_resources.rs does."
+  - "validate_token_response stays B7530's function as it is (architect, 12-04): no constant-time comparison and no change to its 403 message. The flow hands it the validation view that docs/deviations/B7532.yaml already describes, without access_token, refresh_token or id_token, so no token value reaches the comparison or the diagnostic, and the rules compare provider claims against admin-configured values."
   - "The faults package and normalize of upstream rejections: B7970, which implements the FaultRenderer port; this task only uses the port."
   - "The /callback route that receives the upstream code: B7971."
 
@@ -108,5 +111,5 @@ pitfalls:
 review_level: security
 
 budget:
-  max_changed_lines: 2100
-  max_new_expects: 0
+  max_changed_lines: 2300
+  max_new_expects: 1
