@@ -1,0 +1,12 @@
+task: B4672
+deviations:
+  - what: Authorization reads use injected typed ports, including a locally declared RegistryTools port for the future server manager implementation.
+    why: betterlite has no proxy globals; the registry body and route wiring belong to other tasks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L2305
+  - what: Dashboard dependency overrides are instance fields and toolset contexts are read sequentially into a sorted set.
+    why: The ports replace optional callables; context failures are isolated and ordering has no effect on the returned set.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/ui_session_utils.py#L259
+  - what: Tool grant unions and intersections return deterministic sorted names where LiteLLM uses unordered sets.
+    why: B4668 already supplies sorted union_tool_grants; no client can rely on Python set ordering.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L2348
+kept_bugs: []
