@@ -132,6 +132,13 @@ pub(super) fn headers(
             response_timing_metrics: Some(transcode(&logging.response_timing_metrics)?),
         }),
         read_timing_from_logging: true,
-        ..CustomHeadersInput::default()
+        model_id: None,
+        cache_key: None,
+        api_base: None,
+        response_cost: None,
+        hidden_params: Default::default(),
+        fastest_batch: None,
+        timeout: None,
+        extra: Vec::new(),
     })
 }
