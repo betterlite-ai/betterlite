@@ -67,9 +67,27 @@ async fn the_reply_debug_hides_the_token_values() {
         .with_body(r#"{"access_token":"up-access-secret","refresh_token":"up-refresh-secret"}"#);
     let reply = exchange(&world, args).await.expect("the token is relayed");
     let rendered = format!("{reply:?}");
-    assert!(rendered.contains("Json(<redacted>)"));
+    assert!(rendered.contains("Token(<redacted>)"));
     assert!(!rendered.contains("up-access-secret"));
     assert!(!rendered.contains("up-refresh-secret"));
+}
+
+#[tokio::test]
+async fn the_minted_reply_debug_hides_the_envelope_values() {
+    let bridge = bridge_callback_server();
+    let request = request();
+    let mut world = World::default();
+    let sealed = sealed_code(&world, "user-1");
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","refresh_token":"up-r"}"#);
+    let mut args = token_args(&request, &bridge);
+    args.code = Some(&sealed);
+    let reply = exchange(&world, args)
+        .await
+        .expect("the envelope is minted");
+    let rendered = format!("{reply:?}");
+    assert!(rendered.contains("Token(<redacted>)"));
+    assert!(!rendered.contains("bridge-access"));
+    assert!(!rendered.contains("bridge-refresh"));
 }
 
 #[tokio::test]
@@ -486,9 +504,12 @@ async fn a_sealed_identity_stores_the_token_for_its_user() {
     let stores = world.tokens.recorded_stores();
     assert_eq!(stores.len(), 1);
     assert_eq!(stores[0].user_id, "user-1");
+    assert_eq!(stores[0].access_token, "up-1");
+    assert_eq!(stores[0].refresh_token.as_deref(), Some("r-1"));
+    assert_eq!(stores[0].expires_in, Some(3600));
     assert_eq!(
-        field(&stores[0].token_response, "access_token"),
-        Json::Text("up-1".to_owned())
+        stores[0].scopes,
+        Some(vec!["read".to_owned(), "write".to_owned()])
     );
     let warms = world.tokens.recorded_warms();
     assert_eq!(warms.len(), 1);
@@ -626,12 +647,9 @@ async fn the_bridge_code_returns_the_minted_envelope() {
         Json::Text("bridge-refresh".to_owned())
     );
     assert!(world.tokens.recorded_stores().is_empty());
-    let finished = world.bridge.finished_bodies();
+    let finished = world.bridge.finished_mints();
     assert_eq!(finished.len(), 1);
-    assert_eq!(
-        field(&finished[0], "access_token"),
-        Json::Text("up-1".to_owned())
-    );
+    assert_eq!(finished[0].access_token.as_deref(), Some("up-1"));
 }
 
 #[tokio::test]
@@ -700,8 +718,8 @@ async fn the_refresh_scope_is_added_to_the_minted_body() {
     exchange(&world, args)
         .await
         .expect("the envelope is minted");
-    let finished = world.bridge.finished_bodies();
-    assert_eq!(field(&finished[0], "scope"), Json::Text("read".to_owned()));
+    let finished = world.bridge.finished_mints();
+    assert_eq!(finished[0].scope.as_deref(), Some("read"));
     let calls = world.form.recorded();
     assert_eq!(
         calls[0].form.last(),
@@ -722,11 +740,35 @@ async fn the_upstream_scope_is_kept_when_present() {
     exchange(&world, args)
         .await
         .expect("the envelope is minted");
-    let finished = world.bridge.finished_bodies();
+    let finished = world.bridge.finished_mints();
+    assert_eq!(finished[0].scope.as_deref(), Some("openid"));
+}
+
+#[tokio::test]
+async fn expires_in_keeps_the_json_type_the_upstream_sent() {
+    let plain = flow_server("");
+    let request = request();
+    let args = token_args(&request, &plain);
+    let mut world = World::default();
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":"60"}"#);
+    let text = exchange(&world, args).await.expect("the token is relayed");
     assert_eq!(
-        field(&finished[0], "scope"),
-        Json::Text("openid".to_owned())
+        field(&json_body(&text), "expires_in"),
+        Json::Text("60".to_owned())
     );
+    let mut world = World::default();
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":true}"#);
+    let flag = exchange(&world, args).await.expect("the token is relayed");
+    assert_eq!(field(&json_body(&flag), "expires_in"), Json::Bool(true));
+    let mut world = World::default();
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
+    let number = exchange(&world, args).await.expect("the token is relayed");
+    assert_eq!(field(&json_body(&number), "expires_in"), json("3600"));
+    let mut world = World::default();
+    world.form =
+        FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":{"seconds":5}}"#);
+    let object = exchange(&world, args).await.expect("the token is relayed");
+    assert_eq!(field(&json_body(&object), "expires_in"), Json::Null);
 }
 
 #[tokio::test]

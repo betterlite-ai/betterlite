@@ -3,6 +3,9 @@ use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_mcp::bridge_mint::finish::{BridgeMintReady, BridgeRefreshReady, BridgeTokenBody};
+use betterlite_mcp::bridge_mint::grant::{
+    TextValue as MintTextValue, TokenResponse as MintTokenResponse, TokenText as MintTokenText,
+};
 use betterlite_mcp::credential_contracts::token_endpoint_auth::{
     TokenEndpointAuthMethod, TokenEndpointClientAuth,
 };
@@ -21,8 +24,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::failure_hook::ports::Clock;
 use crate::mcp::auth_flows::{
-    AuthFlows, BridgeMint, IdentityBinding, Random, RequestBase, UpstreamForm, UserAccess,
-    UserTokenStore,
+    AuthFlows, BridgeMint, IdentityBinding, Random, RequestBase, StoredToken, UpstreamForm,
+    UserAccess, UserTokenStore,
 };
 use crate::mcp::dcr_flows::mint::EphemeralDcrClient;
 use crate::mcp::dcr_flows::tests::testing::{
@@ -207,6 +210,10 @@ pub(crate) fn field(body: &Json, name: &str) -> Json {
 pub(crate) fn json_body(reply: &FlowReply) -> Json {
     match &reply.body {
         FlowBody::Json(body) => body.clone(),
+        FlowBody::Token(body) => {
+            let text = serde_json::to_string(body.as_ref()).expect("the token reply serializes");
+            serde_json::from_str(&text).expect("the token reply is JSON")
+        }
         FlowBody::Redirect => panic!("the reply is a redirect, not a JSON body"),
     }
 }
@@ -322,6 +329,13 @@ pub(crate) fn oauth_error(status: u16, code: OauthErrorCode, description: &str) 
     }
 }
 
+// The mint input the fake keeps; the real type stays inside the port and has no Debug or Clone.
+#[derive(Clone, Default)]
+pub(crate) struct FinishedMint {
+    pub(crate) access_token: Option<String>,
+    pub(crate) scope: Option<String>,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct FakeBridge {
     pub(crate) mint_error: Option<OauthError>,
@@ -330,7 +344,7 @@ pub(crate) struct FakeBridge {
     pub(crate) upstream_scope: Option<String>,
     pub(crate) finish_error: Option<OauthError>,
     pub(crate) calls: Calls,
-    pub(crate) finished: Arc<Mutex<Vec<Json>>>,
+    pub(crate) finished: Arc<Mutex<Vec<FinishedMint>>>,
 }
 
 impl FakeBridge {
@@ -354,11 +368,30 @@ impl FakeBridge {
         self
     }
 
-    pub(crate) fn finished_bodies(&self) -> Vec<Json> {
+    pub(crate) fn finished_mints(&self) -> Vec<FinishedMint> {
         self.finished
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+}
+
+// The recorded fields of the typed mint input, with the tokens exposed only for the assertions.
+fn finished_mint(response: &MintTokenResponse) -> FinishedMint {
+    let MintTokenResponse::Fields(fields) = response else {
+        return FinishedMint::default();
+    };
+    let access_token = match fields.access_token.as_ref() {
+        Some(MintTokenText::Text(secret)) => Some(secret.expose_secret().to_owned()),
+        Some(MintTokenText::Other(_)) | None => None,
+    };
+    let scope = match fields.scope.as_ref() {
+        Some(MintTextValue::Text(text)) => Some(text.clone()),
+        Some(MintTextValue::Other(_)) | None => None,
+    };
+    FinishedMint {
+        access_token,
+        scope,
     }
 }
 
@@ -406,7 +439,7 @@ impl BridgeMint for FakeBridge {
         &self,
         ready: &BridgeMintReady,
         server: &MCPServer,
-        token_response: &Json,
+        token_response: &MintTokenResponse,
         _now: DateTime<Utc>,
     ) -> Result<BridgeTokenBody, OauthError> {
         self.calls.push(format!(
@@ -416,7 +449,7 @@ impl BridgeMint for FakeBridge {
         self.finished
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(token_response.clone());
+            .push(finished_mint(token_response));
         if let Some(error) = &self.finish_error {
             return Err(error.clone());
         }
@@ -561,7 +594,10 @@ impl UpstreamForm for FakeForm {
 pub(crate) struct StoredCall {
     pub(crate) server: String,
     pub(crate) user_id: String,
-    pub(crate) token_response: Json,
+    pub(crate) access_token: String,
+    pub(crate) refresh_token: Option<String>,
+    pub(crate) expires_in: Option<i64>,
+    pub(crate) scopes: Option<Vec<String>>,
     pub(crate) proof: Option<String>,
 }
 
@@ -620,13 +656,18 @@ impl UserTokenStore for FakeTokens {
         &self,
         server: &MCPServer,
         user_id: &str,
-        token_response: &Json,
+        token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
         let call = StoredCall {
             server: server.fields.server_id.clone(),
             user_id: user_id.to_owned(),
-            token_response: token_response.clone(),
+            access_token: token.access_token.expose_secret().to_owned(),
+            refresh_token: token
+                .refresh_token
+                .map(|secret| secret.expose_secret().to_owned()),
+            expires_in: token.expires_in,
+            scopes: token.scopes.clone(),
             proof: identity_binding_proof.map(str::to_owned),
         };
         self.stores
@@ -643,7 +684,7 @@ impl UserTokenStore for FakeTokens {
         &self,
         server: &MCPServer,
         user_id: &str,
-        access_token: &str,
+        access_token: &SecretString,
         expires_in: Option<i64>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
@@ -653,7 +694,7 @@ impl UserTokenStore for FakeTokens {
             .push(WarmCall {
                 server: server.fields.server_id.clone(),
                 user_id: user_id.to_owned(),
-                access_token: access_token.to_owned(),
+                access_token: access_token.expose_secret().to_owned(),
                 expires_in,
                 proof: identity_binding_proof.map(str::to_owned),
             });

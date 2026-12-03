@@ -1,26 +1,23 @@
 #![cfg(test)]
 
 use axum::http::StatusCode;
+use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_mcp::oauth_identity_binding::{BindingDenied, RejectionCode};
 use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
 use betterlite_models::decisions::Json;
 
 use super::{
-    ExpiresIn, TextValue, TokenFields, TokenResponse, TokenText, binding_rejection, stored_value,
+    ExpiresIn, TextValue, TokenFields, TokenText, UpstreamToken, binding_rejection,
     validation_rejection,
 };
 use crate::mcp::auth_flows::tests::testing::field;
-use crate::mcp::dcr_flows::tests::testing::{blob, json};
 
-fn body(raw: &str) -> TokenResponse {
-    serde_json::from_str(raw).expect("the body is a token response")
+fn body(raw: &str) -> UpstreamToken {
+    UpstreamToken::parse(raw).expect("the body is JSON")
 }
 
 fn fields(raw: &str) -> TokenFields {
-    match body(raw) {
-        TokenResponse::Fields(fields) => *fields,
-        TokenResponse::Other(_) => panic!("the body is a JSON object"),
-    }
+    body(raw).fields.expect("the body is a JSON object")
 }
 
 fn seconds(raw: &str) -> Option<i64> {
@@ -28,86 +25,37 @@ fn seconds(raw: &str) -> Option<i64> {
 }
 
 #[test]
-fn stored_value_mirrors_nested_json() {
-    let text = r#"{"a":[1,true,null,"x"],"b":{"c":2.5}}"#;
-    assert_eq!(stored_value(&json(text)), blob(text));
-}
-
-#[test]
-fn stored_value_keeps_a_top_level_scalar() {
-    assert_eq!(stored_value(&json("\"text\"")), blob("\"text\""));
-    assert_eq!(stored_value(&json("false")), blob("false"));
-    assert_eq!(stored_value(&json("null")), blob("null"));
-}
-
-#[test]
-fn a_token_object_keeps_the_modeled_and_provider_fields() {
-    let raw = r#"{"access_token":"a","token_type":"Bearer","expires_in":3600,"refresh_token":"r","scope":"read","audience":"api"}"#;
-    assert_eq!(body(raw).to_json(), json(raw));
-}
-
-#[test]
 fn a_non_object_body_has_no_token_fields() {
     let response = body("[1,2]");
-    assert!(response.fields().is_none());
-    assert_eq!(response.to_json(), Json::Null);
-    assert_eq!(response.validation_value(), blob("null"));
+    assert!(response.fields.is_none());
+    assert!(matches!(&response.raw, JsonValue::Array(_)));
+}
+
+#[test]
+fn a_positional_array_is_not_a_token_body() {
+    let response = body(r#"["a","Bearer","60","r","read"]"#);
+    assert!(response.fields.is_none());
 }
 
 #[test]
 fn an_object_body_is_a_token_body() {
     let response = body("{}");
-    assert!(response.fields().is_some());
+    assert!(response.fields.is_some());
 }
 
 #[test]
-fn the_validation_value_is_the_wire_object() {
+fn the_raw_body_keeps_the_provider_keys_for_validation() {
     let response = body(r#"{"access_token":"a","audience":"api"}"#);
+    let JsonValue::Object(fields) = &response.raw else {
+        panic!("the body is a JSON object");
+    };
     assert_eq!(
-        response.validation_value(),
-        blob(r#"{"access_token":"a","audience":"api"}"#)
-    );
-}
-
-#[test]
-fn json_fields_keep_the_provider_keys() {
-    let fields = fields(r#"{"access_token":"a","audience":"api"}"#);
-    assert_eq!(
-        fields.json_fields().get("access_token"),
-        Some(&blob("\"a\""))
-    );
-    assert_eq!(fields.json_fields().get("audience"), Some(&blob("\"api\"")));
-}
-
-#[test]
-fn expires_in_echoes_the_type_it_arrived_with() {
-    assert_eq!(
-        field(
-            &body(r#"{"access_token":"a","expires_in":5}"#).to_json(),
-            "expires_in"
-        ),
-        json("5")
+        fields.get("access_token"),
+        Some(&JsonValue::String("a".to_owned()))
     );
     assert_eq!(
-        field(
-            &body(r#"{"access_token":"a","expires_in":"5"}"#).to_json(),
-            "expires_in"
-        ),
-        Json::Text("5".to_owned())
-    );
-    assert_eq!(
-        field(
-            &body(r#"{"access_token":"a","expires_in":true}"#).to_json(),
-            "expires_in"
-        ),
-        Json::Bool(true)
-    );
-    assert_eq!(
-        field(
-            &body(r#"{"access_token":"a","expires_in":{"seconds":5}}"#).to_json(),
-            "expires_in"
-        ),
-        Json::Null
+        fields.get("audience"),
+        Some(&JsonValue::String("api".to_owned()))
     );
 }
 
@@ -125,68 +73,88 @@ fn expires_in_seconds_reads_an_integer_or_a_numeric_text() {
 
 #[test]
 fn a_wrong_typed_boundary_value_is_not_a_token_text() {
-    let fields = fields(r#"{"access_token":42,"refresh_token":43,"scope":44,"token_type":45}"#);
+    let token = fields(r#"{"access_token":42,"refresh_token":43,"scope":44,"token_type":45}"#);
     assert!(
-        fields
+        token
             .access_token
             .as_ref()
             .and_then(TokenText::secret_non_empty)
             .is_none()
     );
     assert!(
-        fields
+        token
             .refresh_token
             .as_ref()
             .and_then(TokenText::secret_non_empty)
             .is_none()
     );
     assert!(
-        fields
+        token
             .scope
             .as_ref()
             .and_then(TextValue::text_non_empty)
             .is_none()
     );
     assert!(
-        fields
+        token
             .token_type
             .as_ref()
             .and_then(TextValue::text_non_empty)
             .is_none()
     );
-    assert!(fields.json_fields().is_empty());
 }
 
 #[test]
 fn an_empty_text_is_not_a_usable_token_or_scope() {
-    let fields = fields(r#"{"access_token":"","refresh_token":"","scope":"","token_type":""}"#);
+    let token = fields(r#"{"access_token":"","refresh_token":"","scope":"","token_type":""}"#);
     assert!(
-        fields
+        token
             .access_token
             .as_ref()
             .and_then(TokenText::secret_non_empty)
             .is_none()
     );
     assert!(
-        fields
+        token
             .refresh_token
             .as_ref()
             .and_then(TokenText::secret_non_empty)
             .is_none()
     );
     assert!(
-        fields
+        token
             .scope
             .as_ref()
             .and_then(TextValue::text_non_empty)
             .is_none()
     );
     assert_eq!(
-        fields
+        token
             .token_type
             .as_ref()
             .and_then(TextValue::text_non_empty),
         Some("")
+    );
+}
+
+#[test]
+fn the_body_depth_stops_at_the_stored_limit() {
+    let at_limit = format!("{}{}", "[".repeat(64), "]".repeat(64));
+    let parsed = UpstreamToken::parse(&at_limit).expect("64 nested arrays are within the limit");
+    assert!(parsed.fields.is_none());
+    let over_limit = format!("{}{}", "[".repeat(65), "]".repeat(65));
+    assert!(
+        UpstreamToken::parse(&over_limit).is_err(),
+        "65 nested arrays exceed the stored depth limit"
+    );
+}
+
+#[test]
+fn a_body_over_the_stored_size_limit_does_not_parse() {
+    let padded = format!(r#"{{"access_token":"{}"}}"#, "a".repeat(0x0010_0000));
+    assert!(
+        UpstreamToken::parse(&padded).is_err(),
+        "a body over 1 MiB exceeds the stored size limit"
     );
 }
 
