@@ -194,8 +194,9 @@ fn request_fixture(base: &str, extra: &str) -> Fixture {
         Arc::new(shared),
     ));
     let recorder = Arc::new(Recorder::default());
-    let observer: Arc<dyn IntakeObserver> = recorder.clone();
-    server.request_intake.set_observer(observer);
+    server
+        .request_intake
+        .set_observer(Arc::clone(&recorder) as Arc<dyn IntakeObserver>);
     server
         .request_intake
         .set_clock(Arc::new(FixedClock(FIXED_TIME)));

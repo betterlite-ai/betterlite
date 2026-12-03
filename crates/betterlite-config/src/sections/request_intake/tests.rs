@@ -37,6 +37,10 @@ mod loads_settings {
         ));
     }
 
+    fn assert_yaml_error(yaml: &str) {
+        assert!(matches!(load(yaml), Err(ConfigError::Yaml { .. })));
+    }
+
     #[test]
     fn omitted_keys_take_defaults() {
         assert_eq!(load("{}").unwrap(), defaults());
@@ -122,6 +126,9 @@ litellm_settings:
             "litellm_settings: {overwrite_user_with_key_hash: []}",
             "litellm_settings.overwrite_user_with_key_hash",
         );
+        assert_yaml_error("general_settings: {litellm_key_header_name: 7}");
+        assert_yaml_error("general_settings: {use_x_forwarded_for: \"true\"}");
+        assert_yaml_error("litellm_settings: {turn_off_message_logging: []}");
         assert_invalid_integer(
             "general_settings: {global_max_parallel_requests: many}",
             "general_settings.global_max_parallel_requests",
