@@ -5,7 +5,6 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::http::StatusCode;
-use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use betterlite_auth::auth_key_lookup::key_identity;
@@ -33,7 +32,6 @@ use self::server_list::list_servers;
 use self::small_reads::{access_groups, client_ip, tools};
 use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::management_server_access::AccessibleServerSources;
-use crate::mcp::oauth_browser::reply::request_context;
 use crate::proxy_helpers::checks::ProxyCheckError;
 
 pub(crate) mod discovery;
@@ -202,12 +200,6 @@ where
         .with_state(Arc::new(state))
 }
 
-pub(crate) fn role_text(auth: &UserAPIKeyAuth) -> String {
-    key_identity(auth)
-        .user_role
-        .map_or_else(|| String::from("None"), |role| role.to_string())
-}
-
 pub(crate) fn require_admin_view<Access, Sources, ToolsFailure>(
     auth: &UserAPIKeyAuth,
     message: &str,
@@ -220,7 +212,10 @@ where
     if user_api_key_has_admin_view(auth) {
         return Ok(());
     }
-    let detail = format!("{message} Your role={}", role_text(auth));
+    let role = key_identity(auth)
+        .user_role
+        .map_or_else(|| String::from("None"), |name| name.to_string());
+    let detail = format!("{message} Your role={role}");
     Err(CatalogError::Refusal(HttpRefusal::object(
         StatusCode::FORBIDDEN,
         BTreeMap::from([(String::from("error"), detail)]),
@@ -236,18 +231,4 @@ pub(crate) fn response_status(
         return Some(McpStatus::Unknown);
     }
     status
-}
-
-pub(crate) struct RequestFacts {
-    pub(crate) client_ip: Option<String>,
-    pub(crate) base_url: String,
-}
-
-pub(crate) fn request_facts(parts: &Parts, settings: &TrustedNetworkSettings) -> RequestFacts {
-    let context = request_context(parts, settings);
-    let client_ip = context.snapshot.client_ip;
-    RequestFacts {
-        client_ip,
-        base_url: context.base_url,
-    }
 }

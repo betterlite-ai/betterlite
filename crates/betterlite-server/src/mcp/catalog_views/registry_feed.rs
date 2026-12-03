@@ -11,8 +11,9 @@ use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, get_server_prefix};
 use serde::{Deserialize, Serialize};
 
 use super::refusal::HttpRefusal;
-use super::{CatalogError, CatalogRouteError, CatalogViews, request_facts};
+use super::{CatalogError, CatalogRouteError, CatalogViews};
 use crate::mcp::management_server_access::AccessibleServerSources;
+use crate::mcp::oauth_browser::reply::request_context;
 
 mod tests;
 
@@ -55,13 +56,8 @@ fn registry_name(server: &MCPServer) -> &str {
 }
 
 fn registry_remote_url(base_url: &str, path: &str) -> String {
-    let normalized_base = base_url.trim_end_matches('/');
-    let normalized_path = if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    };
-    format!("{normalized_base}{normalized_path}")
+    let separator = if path.starts_with('/') { "" } else { "/" };
+    format!("{}{separator}{path}", base_url.trim_end_matches('/'))
 }
 
 fn server_entry(
@@ -118,7 +114,7 @@ where
         }));
     }
     let (parts, _body) = request.into_parts();
-    let facts = request_facts(&parts, &views.network);
+    let facts = request_context(&parts, &views.network);
     let mut servers = vec![RegistryItem {
         server: builtin_entry(
             &views.gateway_name,
@@ -127,7 +123,7 @@ where
         ),
     }];
     let registry = views.registry.read().await;
-    let mut records = registry.filtered_registry(facts.client_ip.as_deref());
+    let mut records = registry.filtered_registry(facts.snapshot.client_ip.as_deref());
     records.sort_by_cached_key(|(_server_id, server)| registry_name(server).to_owned());
     for (_server_id, server) in records {
         let Some(entry) = server_entry(server, &facts.base_url, &views.prefix_policy) else {

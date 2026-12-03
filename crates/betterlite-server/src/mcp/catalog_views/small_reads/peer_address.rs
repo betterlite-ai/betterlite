@@ -5,10 +5,11 @@ use axum::extract::{Request, State};
 use axum::{Extension, Json};
 use betterlite_mcp::registry::resolution::ServerAccessCheck;
 
-use super::super::{CatalogRouteError, CatalogViews, request_facts};
+use super::super::{CatalogRouteError, CatalogViews};
 use super::ClientIpResponse;
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_server_access::AccessibleServerSources;
+use crate::mcp::oauth_browser::reply::request_context;
 
 pub(crate) async fn client_ip<Access, Sources, ToolsFailure, HealthFailure>(
     State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
@@ -22,8 +23,8 @@ where
     HealthFailure: StdError + Send + Sync + 'static,
 {
     let (parts, _body) = request.into_parts();
-    let facts = request_facts(&parts, &views.network);
+    let facts = request_context(&parts, &views.network);
     Ok(Json(ClientIpResponse {
-        ip: facts.client_ip,
+        ip: facts.snapshot.client_ip,
     }))
 }

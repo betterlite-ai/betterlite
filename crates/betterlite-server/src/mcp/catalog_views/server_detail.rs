@@ -21,7 +21,7 @@ use betterlite_mcp::registry::table::ServerTables as _;
 use chrono::NaiveDateTime;
 
 use super::refusal::HttpRefusal;
-use super::{CatalogError, CatalogRouteError, CatalogViews, request_facts, response_status};
+use super::{CatalogError, CatalogRouteError, CatalogViews, response_status};
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::admin_credential_view::redact_mcp_credentials;
@@ -35,6 +35,7 @@ use crate::mcp::management_visibility::{
     sanitize_mcp_server_for_virtual_key as sanitize_virtual_key, // ast-grep-ignore: no-long-names - LiteLLM's sanitizer name, kept for the MCP management routes
     user_is_full_admin,
 };
+use crate::mcp::oauth_browser::reply::request_context;
 use crate::mcp_user_env_routes::error::DATABASE_NOT_CONNECTED;
 use crate::model_query::read_query;
 
@@ -45,25 +46,6 @@ fn fallback_timestamp(now: NaiveDateTime) -> Option<RowTimestamp> {
     let text = now.format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
     let encoded = serde_json::to_string(&text).ok()?;
     serde_json::from_str(&encoded).ok()
-}
-
-fn authorize_refusal<Access, Sources, ToolsFailure>(
-    error: AuthorizeError<<Access as ServerAccessCheck>::Error>,
-) -> CatalogRouteError<Access, Sources, ToolsFailure>
-where
-    Access: ServerAccessCheck,
-    Sources: AccessibleServerSources,
-    ToolsFailure: StdError + Send + Sync + 'static,
-{
-    match error {
-        AuthorizeError::NotFound(detail) => {
-            CatalogError::Refusal(HttpRefusal::object(StatusCode::NOT_FOUND, detail))
-        }
-        AuthorizeError::Forbidden(detail) => {
-            CatalogError::Refusal(HttpRefusal::object(StatusCode::FORBIDDEN, detail))
-        }
-        AuthorizeError::Access(failure) => CatalogError::Access(failure),
-    }
 }
 
 fn access_details(server_id: &str) -> AuthorizeDetails {
@@ -143,7 +125,7 @@ where
     ToolsFailure: StdError + Send + Sync + 'static,
     HealthFailure: StdError + Send + Sync + 'static,
 {
-    let authorized = authorize_server(
+    let authorized = match authorize_server(
         resolved,
         auth,
         views.access.as_ref(),
@@ -155,7 +137,22 @@ where
         access_details(server_id),
     )
     .await
-    .map_err(authorize_refusal::<Access, Sources, ToolsFailure>)?;
+    {
+        Ok(authorized) => authorized,
+        Err(AuthorizeError::NotFound(detail)) => {
+            return Err(CatalogError::Refusal(HttpRefusal::object(
+                StatusCode::NOT_FOUND,
+                detail,
+            )));
+        }
+        Err(AuthorizeError::Forbidden(detail)) => {
+            return Err(CatalogError::Refusal(HttpRefusal::object(
+                StatusCode::FORBIDDEN,
+                detail,
+            )));
+        }
+        Err(AuthorizeError::Access(failure)) => return Err(CatalogError::Access(failure)),
+    };
     if matches!(&authorized.source, ResolutionSource::Db) {
         views.health.add_server(&authorized.table).await?;
     }
@@ -246,7 +243,7 @@ where
         };
     let database = get_prisma_client_or_throw(views.database.as_ref(), DATABASE_NOT_CONNECTED)?;
     let (parts, _body) = request.into_parts();
-    let facts = request_facts(&parts, &views.network);
+    let facts = request_context(&parts, &views.network);
     let restricted = restricted_key_request(&auth);
     let stored = database
         .server(&server_id)
@@ -254,8 +251,12 @@ where
         .map_err(ResolveError::from)?;
     let (resolved, allow_catalog_view) = {
         let registry = views.registry.read().await;
-        let resolved =
-            resolve_server_row(&registry, stored, &server_id, facts.client_ip.as_deref());
+        let resolved = resolve_server_row(
+            &registry,
+            stored,
+            &server_id,
+            facts.snapshot.client_ip.as_deref(),
+        );
         let view_all = views.mode == ManagementMode::ViewAll && !restricted;
         let allow = catalog_view_allowed(&registry, resolved.as_ref(), view_all);
         drop(registry);
