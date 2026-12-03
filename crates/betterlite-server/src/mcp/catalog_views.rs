@@ -8,10 +8,10 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
-use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpStatus;
 use betterlite_db::mcp::table_access::types::McpTableError;
@@ -19,8 +19,9 @@ use betterlite_mcp::access::AccessError;
 use betterlite_mcp::registry::resolution::{ResolveError, ServerAccessCheck};
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::error::MutationError;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_server_management::resource_delegation::team_read::TeamReadError;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use thiserror::Error;
 
 use self::refusal::HttpRefusal;
@@ -40,21 +41,24 @@ mod server_list;
 mod small_reads;
 mod tests;
 
-pub struct CatalogViews<Access, Sources>
+pub struct CatalogViews<Access, Sources, ToolsFailure, HealthFailure>
 where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     pub(crate) registry: SharedRegistry,
-    pub(crate) health: Arc<dyn ports::CatalogHealth>,
+    pub(crate) health: Arc<dyn ports::CatalogHealth<Error = HealthFailure>>,
     pub(crate) database: Option<Arc<dyn ports::CatalogDatabase>>,
     pub(crate) teams: Arc<dyn ports::CatalogTeams>,
     pub(crate) access: Arc<Access>,
     pub(crate) sources: Arc<Sources>,
     pub(crate) connections: Arc<dyn ports::CatalogConnections>,
-    pub(crate) tools: Arc<dyn ports::ToolLister>,
+    pub(crate) tools: Arc<dyn ports::ToolLister<Error = ToolsFailure>>,
     pub(crate) mode: ManagementMode,
     pub(crate) enable_mcp_registry: bool,
+    pub(crate) prefix_policy: PrefixPolicy,
     pub(crate) clock: Arc<dyn ports::CatalogClock>,
     pub(crate) network: TrustedNetworkSettings,
     pub(crate) gateway_name: String,
@@ -62,21 +66,25 @@ where
     pub(crate) discovery: discovery::DiscoveryCatalog,
 }
 
-pub(crate) type CatalogRouteError<Access, Sources> =
-    CatalogError<<Access as ServerAccessCheck>::Error, <Sources as AccessibleServerSources>::Error>;
+pub(crate) type CatalogRouteError<Access, Sources, ToolsFailure> = CatalogError<
+    <Access as ServerAccessCheck>::Error,
+    <Sources as AccessibleServerSources>::Error,
+    ToolsFailure,
+>;
 
 #[derive(Debug, Error)]
-pub(crate) enum CatalogError<AccessFailure, SourcesFailure>
+pub(crate) enum CatalogError<AccessFailure, SourcesFailure, ToolsFailure>
 where
     AccessFailure: StdError + Send + Sync + 'static,
     SourcesFailure: StdError + Send + Sync + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
 {
     #[error("the request was refused")]
     Refusal(HttpRefusal),
     #[error(transparent)]
     Database(#[from] ProxyCheckError),
-    #[error(transparent)]
-    Tools(#[from] ports::ListToolsError),
+    #[error("the MCP tool listing failed")]
+    Tools(#[source] ToolsFailure),
     #[error(transparent)]
     Lookup(#[from] ResolveError),
     #[error("the MCP server access check failed")]
@@ -104,10 +112,12 @@ struct InternalBody {
     error: BTreeMap<&'static str, &'static str>,
 }
 
-impl<AccessFailure, SourcesFailure> IntoResponse for CatalogError<AccessFailure, SourcesFailure>
+impl<AccessFailure, SourcesFailure, ToolsFailure> IntoResponse
+    for CatalogError<AccessFailure, SourcesFailure, ToolsFailure>
 where
     AccessFailure: StdError + Send + Sync + 'static,
     SourcesFailure: StdError + Send + Sync + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
 {
     fn into_response(self) -> Response {
         match self {
@@ -128,10 +138,14 @@ where
     }
 }
 
-pub fn routes<Access, Sources>(state: CatalogViews<Access, Sources>) -> Router
+pub fn routes<Access, Sources, ToolsFailure, HealthFailure>(
+    state: CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
+) -> Router
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     use self::discovery::{discover, openapi_registry_route};
     use self::health_routes::health_check_servers;
@@ -140,60 +154,59 @@ where
     use self::server_list::list_servers;
     use self::small_reads::{access_groups, client_ip, tools};
     Router::new()
-        .route("/v1/mcp/tools", get(tools::<Access, Sources>))
+        .route(
+            "/v1/mcp/tools",
+            get(tools::<Access, Sources, ToolsFailure, HealthFailure>),
+        )
         .route(
             "/v1/mcp/access_groups",
-            get(access_groups::<Access, Sources>),
+            get(access_groups::<Access, Sources, ToolsFailure, HealthFailure>),
         )
         .route(
             "/v1/mcp/network/client-ip",
-            get(client_ip::<Access, Sources>),
+            get(client_ip::<Access, Sources, ToolsFailure, HealthFailure>),
         )
         .route(
             "/v1/mcp/registry.json",
-            get(mcp_registry::<Access, Sources>),
+            get(mcp_registry::<Access, Sources, ToolsFailure, HealthFailure>),
         )
-        .route("/v1/mcp/server", get(list_servers::<Access, Sources>))
+        .route(
+            "/v1/mcp/server",
+            get(list_servers::<Access, Sources, ToolsFailure, HealthFailure>),
+        )
         .route(
             "/v1/mcp/server/health",
-            get(health_check_servers::<Access, Sources>),
+            get(health_check_servers::<Access, Sources, ToolsFailure, HealthFailure>),
         )
         .route(
             "/v1/mcp/server/{server_id}",
-            get(fetch_server::<Access, Sources>),
+            get(fetch_server::<Access, Sources, ToolsFailure, HealthFailure>),
         )
-        .route("/v1/mcp/discover", get(discover::<Access, Sources>))
+        .route(
+            "/v1/mcp/discover",
+            get(discover::<Access, Sources, ToolsFailure, HealthFailure>),
+        )
         .route(
             "/v1/mcp/openapi-registry",
-            get(openapi_registry_route::<Access, Sources>),
+            get(openapi_registry_route::<Access, Sources, ToolsFailure, HealthFailure>),
         )
         .with_state(Arc::new(state))
 }
 
-#[derive(Deserialize)]
-struct KeyRoleText {
-    #[serde(default)]
-    user_role: Option<UserRole>,
-}
-
 pub(crate) fn role_text(auth: &UserAPIKeyAuth) -> String {
-    let Ok(encoded) = serde_json::to_string(auth) else {
-        return String::from("None");
-    };
-    let Ok(view) = serde_json::from_str::<KeyRoleText>(&encoded) else {
-        return String::from("None");
-    };
-    view.user_role
+    key_identity(auth)
+        .user_role
         .map_or_else(|| String::from("None"), |role| role.to_string())
 }
 
-pub(crate) fn require_admin_view<Access, Sources>(
+pub(crate) fn require_admin_view<Access, Sources, ToolsFailure>(
     auth: &UserAPIKeyAuth,
     message: &str,
-) -> Result<(), CatalogRouteError<Access, Sources>>
+) -> Result<(), CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
+    ToolsFailure: StdError + Send + Sync + 'static,
 {
     if user_api_key_has_admin_view(auth) {
         return Ok(());

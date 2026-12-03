@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
@@ -26,14 +27,16 @@ pub(crate) struct HealthRow {
     pub(crate) status: Option<McpStatus>,
 }
 
-pub(crate) async fn health_check_servers<Access, Sources>(
-    State(views): State<Arc<CatalogViews<Access, Sources>>>,
+pub(crate) async fn health_check_servers<Access, Sources, ToolsFailure, HealthFailure>(
+    State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
-) -> Result<Response, CatalogRouteError<Access, Sources>>
+) -> Result<Response, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth = default_management_auth(source_key.as_ref())?;

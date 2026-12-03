@@ -1,3 +1,4 @@
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::Json;
@@ -63,8 +64,12 @@ fn registry_remote_url(base_url: &str, path: &str) -> String {
     format!("{normalized_base}{normalized_path}")
 }
 
-fn server_entry(server: &MCPServer, base_url: &str) -> Option<RegistryEntry> {
-    let prefix = get_server_prefix(server, &PrefixPolicy::default());
+fn server_entry(
+    server: &MCPServer,
+    base_url: &str,
+    policy: &PrefixPolicy,
+) -> Option<RegistryEntry> {
+    let prefix = get_server_prefix(server, policy);
     if prefix.is_empty() {
         return None;
     }
@@ -96,13 +101,15 @@ fn builtin_entry(name: &str, description: &str, base_url: &str) -> RegistryEntry
     }
 }
 
-pub(crate) async fn mcp_registry<Access, Sources>(
-    State(views): State<Arc<CatalogViews<Access, Sources>>>,
+pub(crate) async fn mcp_registry<Access, Sources, ToolsFailure, HealthFailure>(
+    State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     request: Request,
-) -> Result<Json<RegistryFeed>, CatalogRouteError<Access, Sources>>
+) -> Result<Json<RegistryFeed>, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     if !views.enable_mcp_registry {
         return Err(CatalogError::Refusal(HttpRefusal::Text {
@@ -123,7 +130,7 @@ where
     let mut records = registry.filtered_registry(facts.client_ip.as_deref());
     records.sort_by_cached_key(|(_server_id, server)| registry_name(*server).to_owned());
     for (_server_id, server) in records {
-        let Some(entry) = server_entry(server, &facts.base_url) else {
+        let Some(entry) = server_entry(server, &facts.base_url, &views.prefix_policy) else {
             tracing::debug!(
                 "Skipping MCP server {} in registry: MCP server prefix is missing",
                 server.fields.server_id

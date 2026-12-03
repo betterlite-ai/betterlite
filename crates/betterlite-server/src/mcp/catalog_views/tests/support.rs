@@ -24,6 +24,7 @@ use betterlite_mcp::registry::resolution::ServerAccessCheck;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_server_management::mcp_permission_ids::decode::McpToolGrantsJsonError;
 use betterlite_server_management::mcp_permission_ids::team::TeamAllowedServersError;
@@ -37,8 +38,7 @@ use tower::ServiceExt as _;
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::catalog_views::discovery::DiscoveryCatalog;
 use crate::mcp::catalog_views::ports::{
-    CatalogClock, CatalogConnections, CatalogDatabase, CatalogHealth, CatalogTeams,
-    HealthCheckError, ListToolsError, ToolLister,
+    CatalogClock, CatalogConnections, CatalogDatabase, CatalogHealth, CatalogTeams, ToolLister,
 };
 use crate::mcp::catalog_views::{CatalogViews, routes};
 use crate::mcp::management_server_access::AccessibleServerSources;
@@ -257,6 +257,13 @@ pub(crate) struct ContextCall {
     pub(crate) checked: Vec<String>,
 }
 
+// The typed failure the fake tool lister and health port answer with; the catalogs render it as a 500
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct FakePortFailure {
+    pub(crate) message: String,
+}
+
 #[derive(Default)]
 pub(crate) struct FakeHealth {
     unfiltered: Mutex<Vec<McpServerTable>>,
@@ -318,6 +325,8 @@ impl FakeHealth {
 
 #[async_trait]
 impl CatalogHealth for FakeHealth {
+    type Error = FakePortFailure;
+
     async fn with_health_and_teams(
         &self,
         auth: Option<&UserAPIKeyAuth>,
@@ -355,11 +364,11 @@ impl CatalogHealth for FakeHealth {
         }
     }
 
-    async fn check_server(&self, server_id: &str) -> Result<McpServerTable, HealthCheckError> {
+    async fn check_server(&self, server_id: &str) -> Result<McpServerTable, FakePortFailure> {
         record(&self.checked, server_id.to_owned(), "the checked ids lock");
         match take(&self.check_answer, "the check answer lock") {
             Some(Ok(row)) => Ok(row),
-            Some(Err(message)) => Err(HealthCheckError { message }),
+            Some(Err(message)) => Err(FakePortFailure { message }),
             None => Ok(row(&format!(
                 r#"{{"server_id":"{server_id}","transport":"http"}}"#
             ))),
@@ -587,14 +596,16 @@ impl FakeTools {
 
 #[async_trait]
 impl ToolLister for FakeTools {
-    async fn list_tools(&self, auth: &UserAPIKeyAuth) -> Result<Vec<McpTool>, ListToolsError> {
+    type Error = FakePortFailure;
+
+    async fn list_tools(&self, auth: &UserAPIKeyAuth) -> Result<Vec<McpTool>, FakePortFailure> {
         self.calls
             .lock()
             .expect("the tools calls lock")
             .push(auth.request_quota_view().user_id.map(str::to_owned));
         match self.answer.lock().expect("the tools answer lock").take() {
             Some(Ok(tools)) => Ok(tools),
-            Some(Err(message)) => Err(ListToolsError { message }),
+            Some(Err(message)) => Err(FakePortFailure { message }),
             None => Ok(Vec::new()),
         }
     }
@@ -623,6 +634,7 @@ pub(crate) struct Fixture {
     pub(crate) tools: Arc<FakeTools>,
     pub(crate) mode: ManagementMode,
     pub(crate) enable_mcp_registry: bool,
+    pub(crate) prefix_policy: PrefixPolicy,
     pub(crate) clock: Arc<FixedClock>,
     pub(crate) network: TrustedNetworkSettings,
     pub(crate) gateway_name: String,
@@ -650,6 +662,7 @@ impl Fixture {
             tools: Arc::new(FakeTools::default()),
             mode: ManagementMode::Restricted,
             enable_mcp_registry: true,
+            prefix_policy: PrefixPolicy::default(),
             clock: Arc::new(clock),
             network: TrustedNetworkSettings {
                 proxy_base_url: String::from("https://gateway.example.test"),
@@ -694,6 +707,14 @@ impl Fixture {
         self
     }
 
+    pub(crate) fn with_short_prefixes(mut self) -> Self {
+        self.prefix_policy = PrefixPolicy {
+            separator: String::from("-"),
+            short_prefix_enabled: true,
+        };
+        self
+    }
+
     pub(crate) fn with_discovery(mut self, catalog: DiscoveryCatalog) -> Self {
         self.discovery = catalog;
         self
@@ -718,11 +739,13 @@ impl Fixture {
         )))
     }
 
-    pub(crate) fn views(&self) -> CatalogViews<FakeAccess, FakeSources> {
-        let health: Arc<dyn CatalogHealth> = Arc::clone(&self.health);
+    pub(crate) fn views(
+        &self,
+    ) -> CatalogViews<FakeAccess, FakeSources, FakePortFailure, FakePortFailure> {
+        let health: Arc<dyn CatalogHealth<Error = FakePortFailure>> = Arc::clone(&self.health);
         let teams: Arc<dyn CatalogTeams> = Arc::clone(&self.teams);
         let connections: Arc<dyn CatalogConnections> = Arc::clone(&self.connections);
-        let tools: Arc<dyn ToolLister> = Arc::clone(&self.tools);
+        let tools: Arc<dyn ToolLister<Error = FakePortFailure>> = Arc::clone(&self.tools);
         let clock: Arc<dyn CatalogClock> = Arc::clone(&self.clock);
         let database = match &self.database {
             Some(database) => {
@@ -742,6 +765,7 @@ impl Fixture {
             tools,
             mode: self.mode,
             enable_mcp_registry: self.enable_mcp_registry,
+            prefix_policy: self.prefix_policy.clone(),
             clock,
             network: self.network.clone(),
             gateway_name: self.gateway_name.clone(),

@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 
 use axum::http::StatusCode;
+use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
 
 use super::super::tests::support::{Fixture, SERVER_ONE, call, get_anonymous, with_peer};
 use super::RegistryFeed;
@@ -85,6 +86,47 @@ async fn the_alias_wins_over_the_server_name() {
     assert_eq!(
         feed.servers[1].server.remotes[0].url,
         "https://gateway.example.test/first/mcp"
+    );
+}
+
+#[tokio::test]
+async fn a_cached_short_prefix_is_advertised_when_short_prefixes_are_enabled() {
+    let fixture = Fixture::new()
+        .with_config_server(
+            r#"{"server_id":"test-srv-1","name":"test_weather","server_name":"test_weather","alias":"test_weather","transport":"http","short_prefix":"Ab3"}"#,
+        )
+        .with_short_prefixes();
+    let reply = call(fixture.router(), get_anonymous("/v1/mcp/registry.json")).await;
+    let feed: RegistryFeed = reply.json();
+    let entry = &feed.servers[1].server;
+    assert_eq!(entry.name, "test_weather");
+    assert_eq!(entry.remotes[0].url, "https://gateway.example.test/Ab3/mcp");
+}
+
+#[tokio::test]
+async fn a_computed_short_prefix_is_advertised_when_none_is_cached() {
+    let fixture = Fixture::new()
+        .with_config_server(r#"{"server_id":"srv-short","name":"n-short","transport":"http"}"#)
+        .with_short_prefixes();
+    let reply = call(fixture.router(), get_anonymous("/v1/mcp/registry.json")).await;
+    let feed: RegistryFeed = reply.json();
+    let computed = compute_short_server_prefix("srv-short", 0).expect("the prefix computes");
+    assert_eq!(
+        feed.servers[1].server.remotes[0].url,
+        format!("https://gateway.example.test/{computed}/mcp")
+    );
+}
+
+#[tokio::test]
+async fn short_prefixes_stay_off_by_default() {
+    let fixture = Fixture::new().with_config_server(
+        r#"{"server_id":"test-srv-1","name":"test_weather","alias":"test_weather","transport":"http","short_prefix":"Ab3"}"#,
+    );
+    let reply = call(fixture.router(), get_anonymous("/v1/mcp/registry.json")).await;
+    let feed: RegistryFeed = reply.json();
+    assert_eq!(
+        feed.servers[1].server.remotes[0].url,
+        "https://gateway.example.test/test_weather/mcp"
     );
 }
 

@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
@@ -126,18 +127,23 @@ fn category_name(server: &DiscoveryServer) -> String {
     }
 }
 
-pub(crate) async fn discover<Access, Sources>(
-    State(views): State<Arc<CatalogViews<Access, Sources>>>,
+pub(crate) async fn discover<Access, Sources, ToolsFailure, HealthFailure>(
+    State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
-) -> Result<Json<DiscoveryResponse>, CatalogRouteError<Access, Sources>>
+) -> Result<Json<DiscoveryResponse>, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth = default_management_auth(source_key.as_ref())?;
-    require_admin_view::<Access, Sources>(&auth, "Only proxy admins can access MCP discovery.")?;
+    require_admin_view::<Access, Sources, ToolsFailure>(
+        &auth,
+        "Only proxy admins can access MCP discovery.",
+    )?;
     let query = query::all_values(raw_query.as_deref(), "query").pop();
     let category = query::all_values(raw_query.as_deref(), "category").pop();
     let servers = views
@@ -150,17 +156,19 @@ where
     }))
 }
 
-pub(crate) async fn openapi_registry_route<Access, Sources>(
-    State(_views): State<Arc<CatalogViews<Access, Sources>>>,
+pub(crate) async fn openapi_registry_route<Access, Sources, ToolsFailure, HealthFailure>(
+    State(_views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     caller: Option<Extension<AuthContext>>,
-) -> Result<Json<OpenApiRegistry>, CatalogRouteError<Access, Sources>>
+) -> Result<Json<OpenApiRegistry>, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let auth = default_management_auth(source_key.as_ref())?;
-    require_admin_view::<Access, Sources>(
+    require_admin_view::<Access, Sources, ToolsFailure>(
         &auth,
         "Only proxy admins can access the OpenAPI registry.",
     )?;

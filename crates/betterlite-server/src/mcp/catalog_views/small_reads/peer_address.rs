@@ -1,3 +1,4 @@
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -9,14 +10,16 @@ use super::ClientIpResponse;
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_server_access::AccessibleServerSources;
 
-pub(crate) async fn client_ip<Access, Sources>(
-    State(views): State<Arc<CatalogViews<Access, Sources>>>,
+pub(crate) async fn client_ip<Access, Sources, ToolsFailure, HealthFailure>(
+    State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     _caller: Option<Extension<AuthContext>>,
     request: Request,
-) -> Result<Json<ClientIpResponse>, CatalogRouteError<Access, Sources>>
+) -> Result<Json<ClientIpResponse>, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     let (parts, _body) = request.into_parts();
     let facts = request_facts(&parts, &views.network);

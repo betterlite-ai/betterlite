@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -11,13 +12,15 @@ use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_server_access::AccessibleServerSources;
 
 // The access group union reads config-declared records and every stored row; a table error is swallowed
-pub(crate) async fn access_groups<Access, Sources>(
-    State(views): State<Arc<CatalogViews<Access, Sources>>>,
+pub(crate) async fn access_groups<Access, Sources, ToolsFailure, HealthFailure>(
+    State(views): State<Arc<CatalogViews<Access, Sources, ToolsFailure, HealthFailure>>>,
     _caller: Option<Extension<AuthContext>>,
-) -> Result<Json<AccessGroupsResponse>, CatalogRouteError<Access, Sources>>
+) -> Result<Json<AccessGroupsResponse>, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+    HealthFailure: StdError + Send + Sync + 'static,
 {
     let mut names = BTreeSet::new();
     {
