@@ -191,7 +191,7 @@ impl<K: Send + Sync + 'static> Slot<K> {
         let signal = self.completed.clone();
         let job_derive = Arc::clone(shared_derive);
         state.tasks.spawn_blocking(move || {
-            run_job(&job_derive, key, &outcomes, &in_flight, &signal);
+            run_job(job_derive.as_ref(), key, &outcomes, &in_flight, &signal);
         });
         None
     }

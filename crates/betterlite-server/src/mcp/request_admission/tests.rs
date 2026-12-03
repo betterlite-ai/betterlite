@@ -328,23 +328,26 @@ pub(crate) async fn admit(
     headers: &[(&str, &str)],
     route: &str,
 ) -> Result<Admitted, Problem> {
-    let owned: Vec<(Vec<u8>, Vec<u8>)> = headers
-        .iter()
-        .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
-        .collect();
-    let pairs: Vec<(&[u8], &[u8])> = owned
-        .iter()
-        .map(|(name, value)| (name.as_slice(), value.as_slice()))
-        .collect();
-    // The admission future is larger than clippy's large-futures ceiling, so the await is boxed
-    Box::pin(harness.admission().admit_mcp_request(McpRequest {
-        headers: &pairs,
-        route,
-        client_ip: None,
-        challenge: challenge_context(route),
-        admission: admission_request(route),
-        registry: &harness.registry,
-    }))
+    // Box both: the admission future trips clippy's large-futures lint, and the block keeps the fixture state out of callers
+    Box::pin(async move {
+        let owned: Vec<(Vec<u8>, Vec<u8>)> = headers
+            .iter()
+            .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
+            .collect();
+        let pairs: Vec<(&[u8], &[u8])> = owned
+            .iter()
+            .map(|(name, value)| (name.as_slice(), value.as_slice()))
+            .collect();
+        Box::pin(harness.admission().admit_mcp_request(McpRequest {
+            headers: &pairs,
+            route,
+            client_ip: None,
+            challenge: challenge_context(route),
+            admission: admission_request(route),
+            registry: &harness.registry,
+        }))
+        .await
+    })
     .await
 }
 
