@@ -9,7 +9,6 @@ use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use super::IntakeFailure;
@@ -23,8 +22,7 @@ pub(crate) fn replay(
     let mut request = original.clone();
     request.model = replay_text(result.data.get("model"), original.model.as_deref());
     request.user = replay_text(result.data.get("user"), original.user.as_deref());
-    request.passthrough = replay_passthrough(result, original)?;
-    Ok(request)
+    replay_passthrough(result, request)
 }
 
 fn replay_text(value: Option<&Json>, original: Option<&str>) -> Option<String> {
@@ -39,24 +37,21 @@ fn replay_text(value: Option<&Json>, original: Option<&str>) -> Option<String> {
 
 fn replay_passthrough(
     result: &RequestIntakeResult,
-    original: &ChatRequest,
-) -> Result<IndexMap<String, serde_json::Value>, IntakeFailure> {
-    let mut passthrough = original.passthrough.clone();
+    mut request: ChatRequest,
+) -> Result<ChatRequest, IntakeFailure> {
+    let passthrough = &mut request.passthrough;
+    let provider_value = |value: &Json| {
+        serde_json::to_value(value).map_err(|error| {
+            IntakeFailure::error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_server_error",
+                &error,
+            )
+        })
+    };
     let callback_vars = result.data.get(TRUSTED_CALLBACK_VARS_FIELD);
-    passthrough.retain(|name, _| {
-        let is_callback_secret = matches!(
-            callback_vars,
-            Some(Json::Object(variables)) if variables.contains_key(name)
-        );
-        result.data.contains_key(name)
-            && (!UNTRUSTED_ROOT_CONTROL_FIELDS.contains(&name.as_str())
-                && name != SUCCESS_CALLBACK_KEY
-                && name != FAILURE_CALLBACK_KEY
-                && !is_callback_secret
-                || CLIENT_MOCK_KEYS.contains(&name.as_str())
-                || name == "litellm_disabled_callbacks")
-    });
-    for (name, value) in &mut passthrough {
+    passthrough.retain(|name, _| keep_passthrough(result, callback_vars, name));
+    for (name, value) in passthrough.iter_mut() {
         if let Some(data_value) = result.data.get(name) {
             *value = provider_value(data_value)?;
         }
@@ -72,17 +67,25 @@ fn replay_passthrough(
             passthrough.shift_remove(key);
         }
     }
-    Ok(passthrough)
+    Ok(request)
 }
 
-fn provider_value(value: &Json) -> Result<serde_json::Value, IntakeFailure> {
-    serde_json::to_value(value).map_err(|error| {
-        IntakeFailure::error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_server_error",
-            &error,
-        )
-    })
+fn keep_passthrough(
+    result: &RequestIntakeResult,
+    callback_vars: Option<&Json>,
+    name: &str,
+) -> bool {
+    let is_callback_secret = matches!(
+        callback_vars,
+        Some(Json::Object(variables)) if variables.contains_key(name)
+    );
+    result.data.contains_key(name)
+        && (!UNTRUSTED_ROOT_CONTROL_FIELDS.contains(&name)
+            && name != SUCCESS_CALLBACK_KEY
+            && name != FAILURE_CALLBACK_KEY
+            && !is_callback_secret
+            || CLIENT_MOCK_KEYS.contains(&name)
+            || name == "litellm_disabled_callbacks")
 }
 
 // the lifted x-api-key replaces the configured credential, and header timeouts replace the deployment's
