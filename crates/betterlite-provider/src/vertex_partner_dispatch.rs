@@ -110,6 +110,8 @@ pub struct EndpointCall {
     pub messages: Vec<ChatMessage>,
     pub optional_params: Object,
     pub api_base: Option<String>,
+    pub vertex_project: Option<String>,
+    pub vertex_location: Option<String>,
     pub access_token: AccessToken,
     pub headers: BTreeMap<String, String>,
     pub timeout: Option<Duration>,
@@ -124,7 +126,7 @@ pub enum VertexPartnerResult {
 
 pub struct ProductionHandlers {
     pub client: ProxiedClient,
-    pub credentials: Option<CredentialCache>,
+    pub credentials: CredentialCache,
 }
 
 // LiteLLM's partner completion selects a partner before it forms the URL, and only then strips a versioned model
@@ -227,6 +229,8 @@ fn endpoint(input: VertexPartnerInput, access_token: AccessToken) -> EndpointCal
         messages: input.messages,
         optional_params: input.optional_params,
         api_base: input.api_base,
+        vertex_project: input.vertex_project,
+        vertex_location: input.vertex_location,
         access_token,
         headers: input.extra_headers,
         timeout: input.timeout,
@@ -338,7 +342,7 @@ impl VertexPartnerHandlers for ProductionHandlers {
         &self,
         call: &EndpointCall,
     ) -> Result<VertexPartnerResult, VertexAiError> {
-        post_endpoint(&self.client, call).await
+        post_model_garden(&self.client, call).await
     }
 
     async fn count_tokens(
@@ -393,6 +397,41 @@ async fn post_endpoint(
     send_json(
         client,
         url,
+        Value::Object(body),
+        &call.access_token.token,
+        &call.headers,
+        call.timeout,
+    )
+    .await
+}
+
+async fn post_model_garden(
+    client: &ProxiedClient,
+    call: &EndpointCall,
+) -> Result<VertexPartnerResult, VertexAiError> {
+    let target = betterlite_vertex::model_garden::model_garden_target(
+        &betterlite_vertex::model_garden::ModelGardenTargetInput {
+            model: &call.model,
+            api_base: call.api_base.as_deref(),
+            vertex_location: call.vertex_location.as_deref(),
+            vertex_project: call.vertex_project.as_deref(),
+            resolved_project: &call.access_token.project,
+        },
+    )
+    .map_err(internal_error)?;
+    let messages = serde_json::to_value(&call.messages).map_err(internal_error)?;
+    let mut body = Object::from_iter([
+        (String::from("model"), Value::String(target.model)),
+        (String::from("messages"), messages),
+    ]);
+    body.extend(
+        call.optional_params
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    send_json(
+        client,
+        &target.api_base,
         Value::Object(body),
         &call.access_token.token,
         &call.headers,
@@ -502,11 +541,8 @@ pub async fn completion(
                 headers: None,
             }
         })?;
-    let credential_cache = handlers
+    let access_token = handlers
         .credentials
-        .as_ref()
-        .ok_or_else(|| internal_error("Vertex credential cache is unavailable"))?;
-    let access_token = credential_cache
         .get_access_token(configured.as_ref(), input.vertex_project.as_deref())
         .await
         .map_err(|error| VertexAiError {

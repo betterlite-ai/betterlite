@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -13,8 +14,13 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::model_policy::error::VertexAiError;
+use betterlite_vertex::token_cache::CredentialCache;
+use betterlite_vertex::token_cache::error::CredentialCacheError;
+use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
 use betterlite_vertex::token_cache::probe::AccessToken;
+use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
@@ -43,7 +49,38 @@ fn production_handlers() -> ProductionHandlers {
     let client = ProxiedClient::outbound(&proxy).expect("the proxy client builds");
     ProductionHandlers {
         client,
-        credentials: None,
+        credentials: CredentialCache::new(Arc::new(TestClock), Arc::new(TestExecutor)),
+    }
+}
+
+struct TestClock;
+
+impl CredentialClock for TestClock {
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+}
+
+struct TestExecutor;
+
+impl CredentialExecutor for TestExecutor {
+    fn load<'borrow>(
+        &'borrow self,
+        _credentials: Option<&'borrow betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials>,
+        _project: Option<&'borrow str>,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
+    > {
+        Box::pin(ready(Err(CredentialCacheError::MissingCredentials)))
+    }
+
+    fn refresh<'borrow>(
+        &'borrow self,
+        _credential: &'borrow CredentialSnapshot,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<CredentialSnapshot, CredentialCacheError>> + Send + 'borrow>,
+    > {
+        Box::pin(ready(Err(CredentialCacheError::MissingCredentials)))
     }
 }
 
@@ -368,7 +405,7 @@ async fn each_route_is_a_distinct_operation_arm(
     assert_eq!(status, 429_u16);
 }
 
-async fn capture_endpoint(route: VertexPartnerRoute, model: &str) {
+async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind local upstream");
@@ -398,20 +435,28 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str) {
             }
         }
         let request = String::from_utf8(request).expect("request is UTF-8");
-        assert!(request.starts_with(&format!("POST /vertex/{model} HTTP/1.1")));
+        assert!(request.starts_with("POST "));
+        assert!(request.contains("HTTP/1.1"));
+        assert!(request.contains(&format!("POST /vertex/{model}")));
         assert!(
             request
                 .to_ascii_lowercase()
                 .contains("authorization: bearer partner-token")
         );
         assert!(request.contains(&format!(r#""model":"{model}""#)));
+        if model.starts_with("claude-") {
+            assert!(request.contains(":streamRawPredict?alt=sse"));
+        }
         let response = b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 6\r\nconnection: close\r\n\r\ndenied";
         stream
             .write_all(response)
             .await
             .expect("write failure response");
     });
-    let mut request = routed(route, model);
+    let mut request = VertexPartnerInput {
+        optional_params: object(params),
+        ..routed(route, model)
+    };
     request.api_base = Some(endpoint);
     let prepared = prepare(request, &ModelCatalog::default()).expect("the endpoint prepares");
     let handlers = production_handlers();
@@ -426,12 +471,32 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str) {
 
 #[tokio::test]
 async fn gemma_reaches_the_captured_upstream() {
-    capture_endpoint(VertexPartnerRoute::Gemma, "gemma/gemma-3-12b-it").await;
+    capture_endpoint(VertexPartnerRoute::Gemma, "gemma/gemma-3-12b-it", "{}").await;
 }
 
 #[tokio::test]
 async fn model_garden_reaches_the_captured_upstream() {
-    capture_endpoint(VertexPartnerRoute::ModelGarden, "openai/123").await;
+    capture_endpoint(VertexPartnerRoute::ModelGarden, "openai/123", "{}").await;
+}
+
+#[tokio::test]
+async fn openai_like_partner_reaches_the_captured_upstream() {
+    capture_endpoint(
+        VertexPartnerRoute::Partner,
+        "meta/llama-3.3-70b-instruct-maas",
+        "{}",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn claude_stream_reaches_the_captured_upstream() {
+    capture_endpoint(
+        VertexPartnerRoute::Partner,
+        "claude-sonnet-4-6",
+        r#"{"stream":true}"#,
+    )
+    .await;
 }
 
 #[test]
