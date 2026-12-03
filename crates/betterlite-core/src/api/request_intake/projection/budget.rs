@@ -20,15 +20,16 @@ const USER_MAX_BUDGET_KEY: &str = "user_api_key_user_max_budget";
 const USER_MODEL_MAX_BUDGET_KEY: &str = "user_api_key_user_model_max_budget";
 
 macro_rules! project_budget_fields {
-    ($data:ident, $slot:ident, $principal:ident, $logged:ident) => {
+    ($data:ident, $slot:ident, $principal:ident) => {
+        let logged = UserKeyLogMetadata::from(&$principal.facts);
         let fields = [
             (
                 TEAM_MAX_BUDGET_KEY,
-                $logged.team_max_budget.map_or(Json::Null, decimal_json),
+                logged.team_max_budget.map_or(Json::Null, decimal_json),
             ),
             (
                 TEAM_SPEND_KEY,
-                $logged.team_spend.map_or(Json::Null, decimal_json),
+                logged.team_spend.map_or(Json::Null, decimal_json),
             ),
             (
                 TEAM_MODEL_MAX_BUDGET_KEY,
@@ -45,10 +46,10 @@ macro_rules! project_budget_fields {
                     .clone()
                     .map_or(Json::Null, Json::Text),
             ),
-            (KEY_SPEND_KEY, decimal_json($logged.key_spend)),
+            (KEY_SPEND_KEY, decimal_json(logged.key_spend)),
             (
                 KEY_MAX_BUDGET_KEY,
-                $logged.key_max_budget.map_or(Json::Null, decimal_json),
+                logged.key_max_budget.map_or(Json::Null, decimal_json),
             ),
             (
                 KEY_MODEL_MAX_BUDGET_KEY,
@@ -61,10 +62,10 @@ macro_rules! project_budget_fields {
                     .clone()
                     .unwrap_or(Json::Null),
             ),
-            (USER_SPEND_KEY, decimal_json($logged.user_spend)),
+            (USER_SPEND_KEY, decimal_json(logged.user_spend)),
             (
                 USER_MAX_BUDGET_KEY,
-                $logged.user_max_budget.map_or(Json::Null, decimal_json),
+                logged.user_max_budget.map_or(Json::Null, decimal_json),
             ),
             (
                 USER_MODEL_MAX_BUDGET_KEY,
@@ -80,14 +81,7 @@ macro_rules! project_budget_fields {
     };
 }
 
-pub(super) fn write_budget_fields(
-    data: &mut RequestData,
-    slot: MetadataField,
-    principal: &IntakePrincipal,
-) {
-    let logged = UserKeyLogMetadata::from(&principal.facts);
-    project_budget_fields!(data, slot, principal, logged);
-}
+pub(super) use project_budget_fields;
 
 // UserAPIKeyAuth declares spend and budgets as floats, and a float prints a whole amount as 10.0
 fn decimal_json(value: Decimal) -> Json {

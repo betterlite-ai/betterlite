@@ -19,8 +19,6 @@ use super::json_ext::{as_list, as_object, as_text};
 use super::metadata_flow::{headers_object, take_bucket, write_slot};
 use super::settings::IntakeSettings;
 
-use budget::write_budget_fields;
-
 mod budget;
 
 const LITELLM_API_VERSION_KEY: &str = "litellm_api_version";
@@ -138,7 +136,7 @@ fn project_budget(
     principal: &IntakePrincipal,
     carried_budget: &IndexMap<String, Json>,
 ) {
-    write_budget_fields(data, slot, principal);
+    budget::project_budget_fields!(data, slot, principal);
     write_principal_bucket(data, slot, principal, carried_budget);
 }
 
