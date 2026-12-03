@@ -4702,6 +4702,7 @@ dependencies = [
  "betterlite-redis",
  "betterlite-router",
  "indexmap 2.14.2",
+ "rstest",
  "secrecy",
  "serde_json",
  "thiserror",
