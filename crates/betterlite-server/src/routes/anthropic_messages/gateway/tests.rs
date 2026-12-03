@@ -570,8 +570,8 @@ async fn the_chat_bridge_consumes_model_info_without_forwarding_it() {
 
 #[tokio::test]
 async fn routed_deployment_id_wins_over_conflicting_top_level_model_info() {
-    let first = answering(&COMPLETION.replace("bridged", "routed deployment"));
-    let second = answering(&COMPLETION.replace("bridged", "top-level deployment"));
+    let first = answering(&COMPLETION.replace("bridged", "top-level deployment"));
+    let second = answering(&COMPLETION.replace("bridged", "routed deployment"));
     let first_base = format!("http://{}/v1", first.address);
     let second_base = format!("http://{}/v1", second.address);
     let state = state_for(&two_chat_config(&first_base, &second_base));
@@ -579,21 +579,21 @@ async fn routed_deployment_id_wins_over_conflicting_top_level_model_info() {
     let body = answer_of(
         dispatch
             .dispatch(openai_request(
-                r#", "model_info":{"id":"second-deployment"},"litellm_metadata":{"model_info":{"id":"first-deployment"}}"#,
+                r#", "model_info":{"id":"first-deployment"},"litellm_metadata":{"model_info":{"id":"second-deployment"}}"#,
             ))
             .await
             .unwrap(),
     );
     assert_eq!(text_of(&body), Some("routed deployment"));
-    let request = first.finish().unwrap();
+    let request = second.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
-    assert!(second.finish().is_err());
+    assert!(first.finish().is_err());
 }
 
 #[tokio::test]
 async fn empty_top_level_model_info_does_not_hide_routed_deployment_id() {
-    let first = answering(&COMPLETION.replace("bridged", "routed deployment"));
-    let second = answering(&COMPLETION.replace("bridged", "fallback deployment"));
+    let first = answering(&COMPLETION.replace("bridged", "fallback deployment"));
+    let second = answering(&COMPLETION.replace("bridged", "routed deployment"));
     let first_base = format!("http://{}/v1", first.address);
     let second_base = format!("http://{}/v1", second.address);
     let state = state_for(&two_chat_config(&first_base, &second_base));
@@ -601,14 +601,14 @@ async fn empty_top_level_model_info_does_not_hide_routed_deployment_id() {
     let body = answer_of(
         dispatch
             .dispatch(openai_request(
-                r#", "model_info":{},"litellm_metadata":{"model_info":{"id":"first-deployment"}}"#,
+                r#", "model_info":{},"litellm_metadata":{"model_info":{"id":"second-deployment"}}"#,
             ))
             .await
             .unwrap(),
     );
     assert_eq!(text_of(&body), Some("routed deployment"));
-    first.finish().unwrap();
-    assert!(second.finish().is_err());
+    second.finish().unwrap();
+    assert!(first.finish().is_err());
 }
 
 #[tokio::test]
