@@ -1,9 +1,10 @@
 use super::RESPONSE;
 use crate::api::responses_routes::handler::create;
+use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
-use crate::routes::{router, tests::state_for};
+use crate::routes::tests::state_for;
 use async_trait::async_trait;
 use axum::routing::post;
 use axum::{
@@ -22,7 +23,6 @@ use betterlite_core::api::responses_poll_state::{
 use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_models::decisions::Json;
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::task::TaskTracker;
@@ -81,15 +81,25 @@ async fn queued_owner_ttl_and_detached_provider() {
         limits: ApiLimits::default(),
     });
     let tasks = TaskTracker::new();
-    let app = router(
-        state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
-    .layer(Extension(tasks.clone()));
-    let response = app.oneshot(Request::post("/v1/responses").header("authorization", "Bearer sk-test-master")
-        .header("content-type", "application/json").body(Body::from(r#"{"model":"gpt-4o","input":"hello","background":true,"metadata":{"trace":"a","owner":"forged"}}"#)).unwrap()).await.unwrap();
+    let mut services = super::blocked_create_body_and_stream::services(&config);
+    services.server = state;
+    let app = Router::new()
+        .route("/v1/responses", post(create))
+        .with_state(Arc::new(services))
+        .layer(Extension(tasks.clone()));
+    let caller = caller_through_key_stage(r#"{"user_id":"owner-a","team_id":"team-a"}"#);
+    let fingerprint = caller
+        .principal
+        .credential_ref
+        .key_id
+        .as_deref()
+        .or(caller.principal.credential_ref.token_id.as_deref())
+        .unwrap_or_default()
+        .to_owned();
+    let mut request = Request::post("/v1/responses").header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"gpt-4o","input":"hello","background":true,"metadata":{"trace":"a","owner":"forged"}}"#)).unwrap();
+    request.extensions_mut().insert(caller);
+    let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status().as_u16(), 200);
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     let Json::Object(queued) = serde_json::from_slice::<Json>(&bytes).unwrap() else {
@@ -136,9 +146,9 @@ async fn queued_owner_ttl_and_detached_provider() {
         Some(&Json::Number(serde_json::Number::from(5)))
     );
     let owner = record.owner.unwrap();
-    assert_ne!(owner.user_id, "forged");
-    assert_ne!(owner.team_id, "forged");
-    assert_ne!(owner.key_fingerprint, "forged");
+    assert_eq!(owner.user_id, "owner-a");
+    assert_eq!(owner.team_id, "team-a");
+    assert_eq!(owner.key_fingerprint, fingerprint);
     let Some(Json::Object(metadata)) = queued.get("metadata") else {
         panic!("metadata lost")
     };

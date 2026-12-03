@@ -165,7 +165,7 @@ async fn create_auth_and_required_input(
     #[case] message: &str,
 ) {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
-        .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n").unwrap();
+        .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\nrouter_settings:\n  redis_url: redis://127.0.0.1:1\n").unwrap();
     let app = router(
         state_for(&config),
         Arc::new(AtomicBool::new(false)),

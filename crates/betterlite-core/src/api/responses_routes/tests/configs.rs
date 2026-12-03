@@ -248,3 +248,38 @@ fn signing_and_provider_errors_preserve_transport_fields() {
     assert_eq!(error.headers, error_headers);
     assert!(!error.status_code_is_synthesized);
 }
+
+#[rstest]
+#[case::openai("openai", false)]
+#[case::hosted_vllm("hosted_vllm", true)]
+fn provider_binding_prepares_input_ids(#[case] name: &str, #[case] retains_id: bool) {
+    use crate::api::responses_create_http::config::CreateTransformRequest;
+    use betterlite_openai::response_input::ResponsesInput;
+    let env = environment(&[]);
+    let factory = ResponsesConfigs {
+        environment: &env,
+        normalize: Ok,
+    };
+    let provider = factory.create_config(&request(name)).unwrap();
+    let input: ResponsesInput = serde_json::from_str(r#"[{"type":"function_call","id":"foreign_a","call_id":"call_a","name":"lookup","arguments":"{}"}]"#).unwrap();
+    let prepared = provider
+        .transform_request(&CreateTransformRequest {
+            model: "test-model",
+            input: &input,
+            optional_params: &IndexMap::new(),
+            params: &CreateParams::default(),
+            headers: &Headers::new(),
+        })
+        .unwrap();
+    let Some(Json::List(items)) = prepared.get("input") else {
+        panic!("expected input items")
+    };
+    let Json::Object(first) = &items[0] else {
+        panic!("expected function call")
+    };
+    assert_eq!(first.contains_key("id"), retains_id);
+    assert_eq!(
+        first.get("call_id"),
+        Some(&Json::Text(String::from("call_a")))
+    );
+}
