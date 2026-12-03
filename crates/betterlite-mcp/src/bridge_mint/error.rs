@@ -107,13 +107,13 @@ pub const fn mint_error_from_failure(failure: ReloadUserFailure) -> BridgeMintEr
 }
 #[must_use]
 pub const fn refresh_error_from_failure(failure: ReloadUserFailure) -> BridgeMintError {
-    match failure {
-        ReloadUserFailure::NoActiveKey => BridgeMintError::InvalidRefresh,
-        ReloadUserFailure::Unavailable => BridgeMintError::IdentityUnavailable,
-        ReloadUserFailure::Faulted => BridgeMintError::IdentityFaulted,
-        ReloadUserFailure::Unresolvable => BridgeMintError::IdentityUnresolvable,
+    if matches!(failure, ReloadUserFailure::NoActiveKey) {
+        BridgeMintError::InvalidRefresh
+    } else {
+        mint_error_from_failure(failure)
     }
 }
+
 #[must_use]
 pub const fn mint_error_from_rejection(rejection: UpstreamGrantRejection) -> BridgeMintError {
     match rejection {

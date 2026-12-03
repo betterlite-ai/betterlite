@@ -2,14 +2,30 @@ from datetime import datetime
 from typing import Literal, TypeAlias, TypedDict
 
 from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
-    _BridgeMintReady as Ready,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L637
     _bridge_grant_from_token_response as grant,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L573
+)
+from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
     _bridge_mint_error_response as error_response,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L649
+)
+from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
+    _BridgeMintReady as Ready,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L637
+)
+from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
     _classify_upstream_lifetime as lifetime,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L551
+)
+from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
     _finish_bridge_mint as finish_mint,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L894
+)
+from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
     _key_resolution_failure_to_mint_error as mint_failure,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L734
+)
+from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
     _refresh_key_failure_to_mint_error as refresh_failure,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L838
+)
+from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
     _upstream_refresh_credential as refresh,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L936
+)
+from litellm.proxy._experimental.mcp_server.bridge_token_flow import (
     _upstream_rejection_to_mint_error as rejection,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L751
 )
 from litellm.proxy._experimental.mcp_server.outbound_credentials.bridge_credentials import (
@@ -22,7 +38,6 @@ from litellm.proxy._experimental.mcp_server.outbound_credentials.envelope import
 from litellm.types.mcp import MCPTransport
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from pydantic import JsonValue, TypeAdapter
-from starlette.responses import JSONResponse
 
 ErrorName: TypeAlias = Literal[
     "no_identity", "jwt_client_policy_unsupported", "invalid_refresh",
@@ -107,10 +122,10 @@ def finish(call: FinishCall) -> JsonValue:
         datetime.fromisoformat(call["now"]),
     )
     match result:
-        case JSONResponse():
-            return TypeAdapter(JsonValue).validate_json(bytes(result.body))
         case str():
             return result
+        case response:
+            return TypeAdapter(JsonValue).validate_json(bytes(response.body))
 
 
 def run(value: Input) -> JsonValue:
