@@ -9,7 +9,8 @@ from litellm.proxy._experimental.mcp_server.rest_endpoints import list_tool_rest
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from mcp.types import Tool
-from pydantic import JsonValue as Json, TypeAdapter
+from pydantic import JsonValue as Json
+from pydantic import TypeAdapter
 from starlette.requests import Request
 from starlette.types import Scope
 from typing_extensions import override
