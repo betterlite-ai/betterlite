@@ -1,0 +1,26 @@
+kind: helper
+name: conversion-validation
+call:
+  b939:
+    calls:
+      # a list item that is not a message fails in the input conversion
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: [1]}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # tools that are not a list of objects fail the token-count validation
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: hi, tools: not-a-list}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/0/body/error/message, why: "betterlite reports the serde conversion error where LiteLLM reports its Python exception text; the status, type, param and code match"}
+    - {pointer: /value/1/body/error/message, why: "betterlite reports the serde conversion error where LiteLLM reports its pydantic validation text; the status, type, param and code match"}
