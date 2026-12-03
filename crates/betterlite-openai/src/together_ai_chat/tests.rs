@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_error::error::ErrorClass;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Value;
@@ -620,4 +621,50 @@ fn unsupported_and_null_params_are_filtered_before_the_overrides() {
     assert!(!mapped.contains_key("unknown_param"));
     assert_eq!(mapped.get("temperature"), Some(&value("0.2")));
     assert_eq!(mapped.get("stream"), Some(&Value::Bool(true)));
+}
+
+const MODEL_CATALOG: &str = r#"{
+  "together_ai/capable-model": {"litellm_provider": "together_ai", "mode": "chat", "supports_function_calling": true, "reasoning_effort_levels": ["low", "medium", "high"]},
+  "together_ai/plain-model": {"litellm_provider": "together_ai", "mode": "chat", "supports_function_calling": false}
+}"#;
+
+fn model_catalog() -> ModelCatalog {
+    ModelCatalog::parse(MODEL_CATALOG.as_bytes(), UnknownFields::Reject).expect("the catalog")
+}
+
+#[test]
+fn the_catalog_answers_the_together_capabilities() {
+    let catalog = model_catalog();
+    assert!(
+        catalog
+            .check(TogetherFlag::SupportsFunctionCalling, "capable-model")
+            .unwrap()
+    );
+    assert!(
+        !catalog
+            .check(TogetherFlag::SupportsFunctionCalling, "plain-model")
+            .unwrap()
+    );
+}
+
+#[test]
+fn the_catalog_reads_stored_together_flags_and_levels() {
+    let catalog = model_catalog();
+    assert_eq!(
+        catalog.registry_flag(TogetherFlag::SupportsFunctionCalling, "capable-model"),
+        Some(true)
+    );
+    assert_eq!(
+        catalog.registry_flag(TogetherFlag::SupportsFunctionCalling, "plain-model"),
+        Some(false)
+    );
+    assert_eq!(
+        catalog.declared_reasoning_efforts("capable-model"),
+        Some(vec![
+            String::from("low"),
+            String::from("medium"),
+            String::from("high")
+        ])
+    );
+    assert_eq!(catalog.declared_reasoning_efforts("plain-model"), None);
 }
