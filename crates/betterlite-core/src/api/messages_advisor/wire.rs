@@ -29,6 +29,19 @@ pub(crate) fn project<T: DeserializeOwned>(value: &Json) -> Result<T, MessagesEx
         .map_err(MessagesExecuteError::from)
 }
 
+// A modeled field's typed value, or the value that arrived in another shape.
+pub(crate) fn owned<T: Clone>(
+    value: Option<&Wire<T>>,
+    field: &'static str,
+    expected: &'static str,
+) -> Result<Option<T>, MessagesExecuteError> {
+    match value {
+        None => Ok(None),
+        Some(Wire::Value(value)) => Ok(Some(value.clone())),
+        Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType { field, expected }),
+    }
+}
+
 pub(crate) fn forwarded(kwargs: &IndexMap<String, Json>) -> IndexMap<String, Json> {
     let mut forwarded = kwargs.clone();
     let _removed = forwarded.shift_remove("litellm_call_id");

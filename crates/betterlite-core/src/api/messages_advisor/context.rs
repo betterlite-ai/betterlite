@@ -81,6 +81,13 @@ fn block_record(block: &Json) -> Result<Option<BlockRecord>, MessagesExecuteErro
     }
 }
 
+fn block_is(record: &BlockRecord, kind: &str) -> bool {
+    matches!(
+        &record.kind,
+        Some(Wire::Value(value)) if value.as_str() == kind
+    )
+}
+
 pub fn find_advisor_tool_use(
     response: &Json,
 ) -> Result<Option<AdvisorToolUse>, MessagesExecuteError> {
@@ -119,15 +126,23 @@ fn advisor_question(input: Option<Wire<QuestionInput>>) -> Result<String, Messag
     }
 }
 
-pub fn extract_response_text(response: &Json) -> Result<String, MessagesExecuteError> {
-    let mut parts: Vec<String> = Vec::new();
+// The response's text blocks, each with the record read from it.
+fn text_blocks(response: &Json) -> Result<Vec<(Json, BlockRecord)>, MessagesExecuteError> {
+    let mut text = Vec::new();
     for block in content_blocks(response)? {
         let Some(record) = block_record(&block)? else {
             continue;
         };
-        if !matches!(&record.kind, Some(Wire::Value(kind)) if kind.as_str() == "text") {
-            continue;
+        if block_is(&record, "text") {
+            text.push((block, record));
         }
+    }
+    Ok(text)
+}
+
+pub fn extract_response_text(response: &Json) -> Result<String, MessagesExecuteError> {
+    let mut parts: Vec<String> = Vec::new();
+    for (_, record) in text_blocks(response)? {
         match record.text {
             None => parts.push(String::new()),
             Some(Wire::Value(value)) => parts.push(value),
@@ -155,11 +170,11 @@ pub fn build_advisor_context(
         }
         result.push(message.clone());
     }
-    let text_blocks = executor_text_blocks(response)?;
-    if !text_blocks.is_empty() {
+    let advisor_blocks = executor_text_blocks(response)?;
+    if !advisor_blocks.is_empty() {
         let mut assistant = IndexMap::new();
         assistant.insert("role".to_owned(), Json::Text("assistant".to_owned()));
-        assistant.insert("content".to_owned(), Json::List(text_blocks));
+        assistant.insert("content".to_owned(), Json::List(advisor_blocks));
         result.push(Json::Object(assistant));
     }
     let mut user = IndexMap::new();
@@ -169,25 +184,24 @@ pub fn build_advisor_context(
     Ok(result)
 }
 
+// The block as the advisor sees it: the provider's own bookkeeping fields are dropped.
+fn without_provider_fields(block: Json) -> Option<Json> {
+    let Json::Object(fields) = block else {
+        return None;
+    };
+    Some(Json::Object(
+        fields
+            .into_iter()
+            .filter(|(key, _value)| key.as_str() != "provider_specific_fields")
+            .collect(),
+    ))
+}
+
 fn executor_text_blocks(response: &Json) -> Result<Vec<Json>, MessagesExecuteError> {
-    let mut blocks = Vec::new();
-    for block in content_blocks(response)? {
-        let Json::Object(fields) = &block else {
-            continue;
-        };
-        let record: BlockRecord = project(&block)?;
-        if !matches!(&record.kind, Some(Wire::Value(kind)) if kind.as_str() == "text") {
-            continue;
-        }
-        let mut kept = IndexMap::with_capacity(fields.len());
-        for (key, value) in fields {
-            if key != "provider_specific_fields" {
-                kept.insert(key.clone(), value.clone());
-            }
-        }
-        blocks.push(Json::Object(kept));
-    }
-    Ok(blocks)
+    Ok(text_blocks(response)?
+        .into_iter()
+        .filter_map(|(block, _record)| without_provider_fields(block))
+        .collect())
 }
 
 pub fn inject_advisor_turn(

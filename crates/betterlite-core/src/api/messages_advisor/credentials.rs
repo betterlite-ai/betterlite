@@ -8,6 +8,7 @@ use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::error::raised;
 use super::settings::AdvisorSettings;
 use super::tool::AdvisorConfig;
+use super::wire::owned;
 
 const API_BASE_WITHOUT_KEY: &str = concat!(
     "advisor tool definition sets 'api_base' without 'api_key'. A ",
@@ -72,11 +73,11 @@ pub async fn resolve(
     if !settings.allow_client_side_credentials {
         return Ok(AdvisorCredentials::default());
     }
-    let api_key = config.api_key()?;
-    let api_base = config.api_base()?;
+    let api_key = owned(config.api_key.as_ref(), "api_key", "a string")?;
+    let api_base = owned(config.api_base.as_ref(), "api_base", "a string")?;
     let Some(base) = api_base else {
         return Ok(AdvisorCredentials {
-            api_key: api_key.cloned(),
+            api_key,
             api_base: None,
         });
     };
@@ -98,7 +99,7 @@ pub async fn resolve(
         return Err(raised("SSRFError", error.to_string()));
     }
     Ok(AdvisorCredentials {
-        api_key: Some(key.clone()),
+        api_key: Some(key),
         api_base: Some(base),
     })
 }

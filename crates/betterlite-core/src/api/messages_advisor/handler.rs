@@ -18,8 +18,8 @@ use super::credentials::{self, AdvisorUrlValidation};
 use super::error::raised;
 use super::settings::AdvisorSettings;
 use super::sub_call::{AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls};
-use super::tool::{ADVISOR_MAX_USES, advisor_config, executor_tools};
-use super::wire::{forwarded, max_uses_message, metadata_base, sub_call_metadata};
+use super::tool::{ADVISOR_MAX_USES, advisor_config, advisor_model, executor_tools};
+use super::wire::{forwarded, max_uses_message, metadata_base, owned, sub_call_metadata};
 use super::{MessagesAdvisorInput, MessagesAdvisorResult};
 
 // advisor.py's AdvisorOrchestrationHandler: the tool loop for providers without advisor support.
@@ -51,22 +51,29 @@ impl AdvisorOrchestrationHandler {
         input: &InterceptorRequest<'_>,
     ) -> Result<MessagesAdvisorInput, MessagesExecuteError> {
         let config = advisor_config(input.tools)?.ok_or_else(no_advisor_tool)?;
-        let advisor_model = config.model()?;
-        let max_uses = config.max_uses()?.unwrap_or(ADVISOR_MAX_USES);
-        let credentials =
+        let model = advisor_model(&config)?;
+        let max_uses =
+            owned(config.max_uses.as_ref(), "max_uses", "an integer")?.unwrap_or(ADVISOR_MAX_USES);
+        let resolved =
             credentials::resolve(&config, &self.settings, self.url_validation.as_ref()).await?;
-        let routed = !credentials.supplied() && self.transports.serves(&advisor_model);
+        let routed = !resolved.supplied() && self.transports.serves(&model);
+        let executor_tool_list = executor_tools(input.tools.unwrap_or(&[]));
+        let stripped_messages = strip_prior_advisor_blocks(input.messages)?;
+        let base_metadata = metadata_base(input.metadata)?;
+        let caller_extras = forwarded(input.kwargs);
+        let request_id = self.parent_request_id(input.kwargs)?;
+        let extras = IndexMap::new();
         Ok(MessagesAdvisorInput {
-            tools: executor_tools(input.tools.unwrap_or(&[])),
-            messages: strip_prior_advisor_blocks(input.messages)?,
-            metadata_base: metadata_base(input.metadata)?,
-            forwarded: forwarded(input.kwargs),
-            parent_request_id: self.parent_request_id(input.kwargs)?,
-            credentials,
-            routed,
+            advisor_model: model,
             max_uses,
-            advisor_model,
-            no_extras: IndexMap::new(),
+            credentials: resolved,
+            routed,
+            tools: executor_tool_list,
+            messages: stripped_messages,
+            metadata_base: base_metadata,
+            forwarded: caller_extras,
+            parent_request_id: request_id,
+            no_extras: extras,
         })
     }
 

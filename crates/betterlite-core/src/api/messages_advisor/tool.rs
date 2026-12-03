@@ -6,7 +6,7 @@ use serde::Deserialize;
 use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::super::messages_native_execute::seams::ADVISOR_TOOL_TYPE;
 use super::error::raised;
-use super::wire::{Wire, project};
+use super::wire::{Wire, owned, project};
 
 pub const ADVISOR_MAX_USES: i64 = 5;
 pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
@@ -22,11 +22,11 @@ const MODEL_MISSING: &str =
 #[serde(default)]
 pub struct AdvisorConfig {
     #[serde(rename = "type")]
-    kind: Option<Wire<String>>,
-    model: Option<Wire<String>>,
-    max_uses: Option<Wire<i64>>,
-    api_key: Option<Wire<SecretString>>,
-    api_base: Option<Wire<String>>,
+    pub(crate) kind: Option<Wire<String>>,
+    pub(crate) model: Option<Wire<String>>,
+    pub(crate) max_uses: Option<Wire<i64>>,
+    pub(crate) api_key: Option<Wire<SecretString>>,
+    pub(crate) api_base: Option<Wire<String>>,
 }
 
 // t.get("type") == ANTHROPIC_ADVISOR_TOOL_TYPE, read through the config record.
@@ -44,49 +44,11 @@ pub fn advisor_config(
     Ok(None)
 }
 
-impl AdvisorConfig {
-    pub fn model(&self) -> Result<String, MessagesExecuteError> {
-        match &self.model {
-            Some(Wire::Value(value)) if !value.is_empty() => Ok(value.clone()),
-            Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType {
-                field: "model",
-                expected: "a string",
-            }),
-            None | Some(Wire::Value(_)) => Err(raised("ValueError", MODEL_MISSING.to_owned())),
-        }
-    }
-
-    pub fn max_uses(&self) -> Result<Option<i64>, MessagesExecuteError> {
-        match &self.max_uses {
-            None => Ok(None),
-            Some(Wire::Value(value)) => Ok(Some(*value)),
-            Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType {
-                field: "max_uses",
-                expected: "an integer",
-            }),
-        }
-    }
-
-    pub fn api_key(&self) -> Result<Option<&SecretString>, MessagesExecuteError> {
-        match &self.api_key {
-            None => Ok(None),
-            Some(Wire::Value(value)) => Ok(Some(value)),
-            Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType {
-                field: "api_key",
-                expected: "a string",
-            }),
-        }
-    }
-
-    pub fn api_base(&self) -> Result<Option<String>, MessagesExecuteError> {
-        match &self.api_base {
-            None => Ok(None),
-            Some(Wire::Value(value)) => Ok(Some(value.clone())),
-            Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType {
-                field: "api_base",
-                expected: "a string",
-            }),
-        }
+// advisor_tool.get("model") or "", refused when the tool names no model.
+pub fn advisor_model(config: &AdvisorConfig) -> Result<String, MessagesExecuteError> {
+    match owned(config.model.as_ref(), "model", "a string")? {
+        Some(value) if !value.is_empty() => Ok(value),
+        Some(_) | None => Err(raised("ValueError", MODEL_MISSING.to_owned())),
     }
 }
 
