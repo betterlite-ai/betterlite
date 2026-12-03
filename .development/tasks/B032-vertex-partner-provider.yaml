@@ -39,7 +39,7 @@ description: >-
 
   The Messages gateway arm. B10246 left the vertex_ai Claude arm of the Messages gateway Unbuilt for the provider task, and this is that task: GatewaySelector in crates/betterlite-server/src/routes/anthropic_messages/gateway/selector.rs answers Unbuilt("anthropic_messages_vertex_ai") for provider vertex_ai with a claude model, and GatewayNativePort in gateway/port.rs turns that into the not-built 500, so native.yaml and gateway.yaml can't reach the partner adapter. Give vertex_ai Claude its own GatewayMessagesConfig variant (bedrock_mantle, azure_ai and github_copilot stay Unbuilt), and let the port run it through core's NativeMessagesBinding from api::vertex_partner_bindings, the way the Anthropic arm runs AnthropicMessagesHost::send (LiteLLM utils.py L8959-L8965 picks VertexAIPartnerModelsAnthropicMessagesConfig there). If a model group still can't reach its vertex_ai deployment because the gateway host builds AnthropicMessagesHost with an empty known_model_names (gateway/host.rs L80), fill it from the router's model names in host.rs. Test the arm in routes::anthropic_messages::gateway::tests. B8634's selector chain later moves the arms it lists; this arm is one of them.
 
-  The gemma and model-garden cases need LiteLLM's vertexai SDK on the reference side, which LiteLLM's proxy images install through its google extra. The oracle venv gets that extra on main in a dev PR, so keep both cases and change none of the oracle tooling here.
+  Gemma and Model Garden have no oracle case. The reference venv installs litellm without its google extra, so LiteLLM answers both with VertexAIError 400 "vertexai import failed" (vertex_gemma_models/main.py L63-L72, vertex_model_garden/main.py L80-L86) before any call, while LiteLLM's proxy images, which bundle google-cloud-aiplatform, make the call; betterlite needs no SDK and makes it too. Adding the extra to the venv would change the oracle answer cache key for every helper case and the helpers' static types, so it stays out. Delete tools/oracle/cases/chat/vertex-partner/gemma.yaml and model-garden.yaml, test both arms in vertex_partner_dispatch::tests against a captured local upstream (URL, body, auth, and a failed call), which the partner-dispatch check runs, and add a docs/deviations/B032.yaml row: betterlite serves vertex_ai/gemma and Model Garden models without the vertexai SDK where a LiteLLM install without google-cloud-aiplatform answers 400, with the two LiteLLM links above pinned at d665dc1a.
 scope:
   paths:
     - crates/betterlite-server/src/routes/anthropic_messages/gateway/selector.rs
@@ -90,8 +90,6 @@ oracle_cases:
   - tools/oracle/cases/chat/vertex-partner/claude.yaml
   - tools/oracle/cases/chat/vertex-partner/llama-stream.yaml
   - tools/oracle/cases/chat/vertex-partner/jamba.yaml
-  - tools/oracle/cases/chat/vertex-partner/gemma.yaml
-  - tools/oracle/cases/chat/vertex-partner/model-garden.yaml
   - tools/oracle/cases/chat/vertex-partner/upstream-error.yaml
   - tools/oracle/cases/api/vertex-partner-messages/native.yaml
   - tools/oracle/cases/api/vertex-partner-messages/gateway.yaml
