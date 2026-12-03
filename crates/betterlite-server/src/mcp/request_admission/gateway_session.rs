@@ -3,11 +3,10 @@ use std::error::Error;
 use betterlite_auth::admitted_user::{AdmittedUserReload, TeamLimits, UserReads};
 // ast-grep-ignore: no-long-names - B10126's setter, named by the task
 use betterlite_auth::admitted_user::with_session_resource_server_id;
+use betterlite_auth::auth_errors::conversion::AuthFailure as GateAuthFailure;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_mcp::session_credentials::{
-    SessionBearerResult, resolve_session_bearer, resolve_session_signing_keys,
-};
+use betterlite_mcp::session_credentials::{SessionBearerResult, resolve_session_bearer};
 use betterlite_mcp::types::SessionPrincipal;
 
 use super::{
@@ -16,7 +15,10 @@ use super::{
 };
 use crate::mcp::admission_fallback::challenge::gateway_dcr_challenge;
 use crate::mcp::admission_fallback::targets::TargetQuery;
-use crate::mcp::live_admission::envelope_match::is_auth_admission_status;
+use crate::mcp::live_admission::envelope_match::{
+    is_auth_admission_code, is_auth_admission_status,
+};
+use crate::mcp::live_admission::live_gates::mapping::GateRejection;
 use crate::mcp::live_admission::live_policy::map_gate_failure;
 use crate::mcp::live_admission::{AdmissionGates, AdmissionRejection, AdmittedKeyStore};
 
@@ -27,6 +29,7 @@ where
     A: KeyAuthenticator,
     K: AdmittedKeyStore,
     G: AdmissionGates,
+    G::Rejection: GateStatus,
     U: UserReads,
     T: TeamLimits,
 {
@@ -42,8 +45,11 @@ where
             .pre_db_read_checks(&ctx.admission)
             .await
             .map_err(|failure| RequestAdmissionError::Live(map_gate_failure(failure)))?;
-        let keys =
-            resolve_session_signing_keys(master_key, &self.settings.signing).map_err(|error| {
+        let keys = self
+            .derived_keys
+            .session(master_key, &self.settings.signing)
+            .await
+            .map_err(|error| {
                 tracing::error!("mcp gateway session admission rejected: {error}");
                 RequestAdmissionError::Http {
                     status: 500,
@@ -106,11 +112,39 @@ where
     RequestAdmissionError::Challenge(challenge)
 }
 
-fn rejection_is_401<K, G>(rejection: &AdmissionRejection<K, G>) -> bool {
+// The live gates wrap a refused credential in a GateRejection, whose status the generic hides
+pub trait GateStatus {
+    fn is_auth_admission_failure(&self) -> bool;
+}
+
+impl GateStatus for GateRejection {
+    fn is_auth_admission_failure(&self) -> bool {
+        match self {
+            // _admit_gateway_session's `except HTTPException as e: if e.status_code == 401`
+            Self::Auth(failure) => match failure.as_ref() {
+                GateAuthFailure::Http { status_code, .. }
+                | GateAuthFailure::ModelAccessDenied { status_code, .. } => {
+                    is_auth_admission_status(*status_code)
+                }
+                GateAuthFailure::Proxy { exception, .. } => {
+                    is_auth_admission_code(Some(exception.code.as_str()))
+                }
+                GateAuthFailure::BudgetExceeded { .. }
+                | GateAuthFailure::Database(_)
+                | GateAuthFailure::Other { .. } => false,
+            },
+            Self::Body(_) => false,
+        }
+    }
+}
+
+fn rejection_is_401<K, G>(rejection: &AdmissionRejection<K, G>) -> bool
+where
+    G: GateStatus,
+{
     match rejection {
         AdmissionRejection::Http { status, .. } => is_auth_admission_status(*status),
-        AdmissionRejection::Gate(_)
-        | AdmissionRejection::Subject(_)
-        | AdmissionRejection::KeyRead(_) => false,
+        AdmissionRejection::Gate(error) => error.is_auth_admission_failure(),
+        AdmissionRejection::Subject(_) | AdmissionRejection::KeyRead(_) => false,
     }
 }

@@ -28,6 +28,8 @@ use http::{HeaderMap, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::RwLock;
 
+use super::derived_keys::DerivedKeys;
+use super::gateway_session::GateStatus;
 use super::{
     Admitted, ArmContext, AuthFailure, BridgeSelection, KeyAuthenticator, McpRequest,
     PerServerHeaders, RequestAdmission, RequestAdmissionError, RequestAdmissionSettings,
@@ -164,6 +166,13 @@ fn gate_result(script: GateScript) -> Result<(), GateFailure<io::Error>> {
     }
 }
 
+// The fake gates reject with a plain error, which never carries an HTTP status of its own
+impl GateStatus for io::Error {
+    fn is_auth_admission_failure(&self) -> bool {
+        false
+    }
+}
+
 impl AdmissionGates for Gates {
     type Rejection = io::Error;
 
@@ -249,6 +258,7 @@ pub(crate) struct Harness {
     pub users: UserStore,
     pub calls: Calls,
     pub registry: SharedRegistry,
+    pub derived_keys: Arc<DerivedKeys>,
 }
 
 pub(crate) fn harness(servers: &[&str]) -> Harness {
@@ -279,11 +289,22 @@ pub(crate) fn harness(servers: &[&str]) -> Harness {
         },
         calls,
         registry: registry(servers),
+        derived_keys: Arc::new(DerivedKeys::default()),
     }
 }
 
 impl Harness {
     pub(crate) fn admission(&self) -> TestAdmission {
+        self.admission_with(self.gates.clone())
+    }
+
+    pub(crate) fn admission_with<G>(
+        &self,
+        gates: G,
+    ) -> RequestAdmission<AuthScript, Store, G, UserStore, NoLimits>
+    where
+        G: AdmissionGates,
+    {
         RequestAdmission {
             settings: RequestAdmissionSettings {
                 master_key: self.master_key.clone(),
@@ -293,13 +314,14 @@ impl Harness {
             authenticator: self.auth.clone(),
             live: LiveAdmission {
                 store: self.store.clone(),
-                gates: self.gates.clone(),
+                gates,
                 settings: LiveAdmissionSettings::default(),
             },
             users: AdmittedUserReload {
                 users: self.users.clone(),
                 team_limits: NoLimits,
             },
+            derived_keys: Arc::clone(&self.derived_keys),
         }
     }
 }

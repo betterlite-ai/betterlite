@@ -5,8 +5,7 @@ use betterlite_auth::admitted_user::{TeamLimits, UserReads};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::bridge_credentials::{
-    BridgeEnvelopeResult, envelope_keys_from_master_key, is_bridge_envelope_shaped,
-    resolve_bridge_envelope,
+    BridgeEnvelopeResult, is_bridge_envelope_shaped, resolve_bridge_envelope,
 };
 use betterlite_mcp::envelope::{EnvelopeIdentity, models::SubjectType};
 use betterlite_mcp::server_record::MCPServer;
@@ -54,12 +53,14 @@ where
             .pre_db_read_checks(&ctx.admission)
             .await
             .map_err(|failure| RequestAdmissionError::Live(map_gate_failure(failure)))?;
-        let keys = envelope_keys_from_master_key(master_key).map_err(|error| {
-            RequestAdmissionError::Http {
+        let keys = self
+            .derived_keys
+            .envelope(master_key)
+            .await
+            .map_err(|error| RequestAdmissionError::Http {
                 status: 500,
                 detail: JsonValue::String(error.to_string()),
-            }
-        })?;
+            })?;
         match resolve_bridge_envelope(
             authorization_value,
             &keys,

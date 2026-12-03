@@ -18,4 +18,7 @@ deviations:
   - what: A failure deriving the gateway session keys from master_key is answered as Http 500 with the mcp_session_token_signing detail.
     why: The configured signing defect path is LiteLLM's own 500, and a derivation failure is an unhandled 500 there. betterlite keeps the 500 status. With the fixed derivation the extra branch is unreachable.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1008
+  - what: The envelope keys and the default session key are derived on the blocking pool and cached in the shared Arc<DerivedKeys> every RequestAdmission carries, keyed by the master key.
+    why: LiteLLM keeps both master-key KDFs in a process-global lru_cache, which betterlite has no place for (no globals) and must not run on an async worker. B8621 must hold one Arc<DerivedKeys> per settings generation so every request of that generation shares it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/outbound_credentials/bridge_credentials.py#L50-L52
 kept_bugs: []

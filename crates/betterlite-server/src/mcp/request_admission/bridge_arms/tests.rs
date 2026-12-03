@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::admitted_user::ReadFault;
@@ -15,8 +16,8 @@ use crate::mcp::live_admission::AdmissionRejection;
 use crate::mcp::request_admission::ExplicitCredential;
 use crate::mcp::request_admission::bridge_arms::inject;
 use crate::mcp::request_admission::tests::{
-    ArmFixture, GateScript, KeyScript, bridge_selection, challenge_of, envelope_for, harness,
-    http_failure, key_auth, proxy_failure, recorded, server,
+    ArmFixture, GateScript, KeyScript, MASTER_KEY, bridge_selection, challenge_of, envelope_for,
+    harness, http_failure, key_auth, proxy_failure, recorded, server,
 };
 use crate::mcp::request_admission::{AuthFailure, RequestAdmissionError};
 
@@ -353,4 +354,17 @@ async fn bridge_authorization_success_keeps_the_old_headers() {
         .unwrap();
     assert_eq!(key_identity(&auth).user_id, Some("test-user"));
     assert_eq!(headers["github"]["Authorization"], "Bearer caller");
+}
+
+#[tokio::test]
+async fn bridge_envelope_keys_are_cached_per_master_key() {
+    let h = harness(&[]);
+    let admission = h.admission();
+    let key = SecretString::from(MASTER_KEY.to_owned());
+    let first = admission.derived_keys.envelope(&key).await.unwrap();
+    let second = admission.derived_keys.envelope(&key).await.unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    let other = SecretString::from(String::from("another-master-key-long-enough"));
+    let third = admission.derived_keys.envelope(&other).await.unwrap();
+    assert!(!Arc::ptr_eq(&first, &third));
 }

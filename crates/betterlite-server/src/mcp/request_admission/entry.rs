@@ -11,6 +11,7 @@ use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::session_credentials::is_session_bearer_shaped;
 use secrecy::ExposeSecret as _;
 
+use super::gateway_session::GateStatus;
 use super::{
     Admitted, ArmContext, AuthFailure, BridgeSelection, ExplicitCredential, KeyAuthenticator,
     McpRequest, PerServerHeaders, RequestAdmission, RequestAdmissionError, auth_failure_is_401,
@@ -34,6 +35,7 @@ where
     A: KeyAuthenticator,
     K: AdmittedKeyStore,
     G: AdmissionGates,
+    G::Rejection: GateStatus,
     U: UserReads,
     T: TeamLimits,
 {
