@@ -119,40 +119,24 @@ impl<K: Send + 'static> Slot<K> {
         if let Some(keys) = Self::drain(&mut state, master_key).await? {
             return Ok(keys);
         }
-        spawn_derivation(&mut state, master_key, derive);
-        match state.tasks.join_next().await {
-            Some(Ok((key, Ok(material)))) => {
-                let keys = Arc::new(material);
-                state.ready = Some(Cached {
-                    master_key: key,
-                    keys: Arc::clone(&keys),
-                });
-                Ok(keys)
-            }
-            Some(Ok((_key, Err(error)))) => Err(error),
-            Some(Err(error)) => Err(DerivedKeyError::Task(error)),
-            None => Err(DerivedKeyError::Lost),
-        }
+        let (key, outcome) = collect_job(&mut state, master_key, derive).await?;
+        let keys = Arc::new(outcome?);
+        state.ready = Some(Cached {
+            master_key: key,
+            keys: Arc::clone(&keys),
+        });
+        Ok(keys)
     }
 
     // A configured signing key is not cached, as in LiteLLM, but its job outlives its request
-    pub(crate) async fn once<D>(
+    pub(crate) async fn once(
         &self,
         master_key: &SecretString,
-        derive: D,
-    ) -> Result<Arc<K>, DerivedKeyError>
-    where
-        D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
-    {
+        derive: impl FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
+    ) -> Result<Arc<K>, DerivedKeyError> {
         let mut state = self.state.lock().await;
-        if state.tasks.is_empty() {
-            spawn_derivation(&mut state, master_key, derive);
-        }
-        match state.tasks.join_next().await {
-            Some(Ok((_key, outcome))) => outcome.map(Arc::new),
-            Some(Err(error)) => Err(DerivedKeyError::Task(error)),
-            None => Err(DerivedKeyError::Lost),
-        }
+        let (_key, outcome) = collect_job(&mut state, master_key, derive).await?;
+        outcome.map(Arc::new)
     }
 
     // Collect jobs an earlier caller left in the slot until the cache answers or no work remains
@@ -185,6 +169,26 @@ impl<K: Send + 'static> Slot<K> {
                 None => return Ok(None),
             }
         }
+    }
+}
+
+// The next settled job, spawning the caller's when the slot has none in flight
+async fn collect_job<K, D>(
+    state: &mut SlotState<K>,
+    master_key: &SecretString,
+    derive: D,
+) -> Result<Derived<K>, DerivedKeyError>
+where
+    K: Send + 'static,
+    D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
+{
+    if state.tasks.is_empty() {
+        spawn_derivation(state, master_key, derive);
+    }
+    match state.tasks.join_next().await {
+        Some(Ok(job)) => Ok(job),
+        Some(Err(error)) => Err(DerivedKeyError::Task(error)),
+        None => Err(DerivedKeyError::Lost),
     }
 }
 
