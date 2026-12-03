@@ -22,4 +22,7 @@ deviations:
       Responses MCP waits on the MCP gateway and the file search loop on vector stores (value split, 2026-11-19);
       refusing keeps a gateway tool from reaching the provider as if it were native.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L967-L1124
-kept_bugs: []
+kept_bugs:
+  - what: Native queued or in-progress background creation fails with the missing enterprise module error.
+    why: This is the observable result of the pinned open-source proxy without its managed-files hook.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L389-L393

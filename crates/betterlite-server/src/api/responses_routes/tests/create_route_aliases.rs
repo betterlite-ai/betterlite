@@ -187,3 +187,44 @@ async fn continuation_uses_the_responses_dispatcher() {
     assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
     assert!(captured.body.contains("follow-up"));
 }
+
+#[rstest]
+#[case::disabled(false, 400)]
+#[case::enabled(true, 200)]
+#[tokio::test]
+async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status: u16) {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: {allowed}\n"
+    )).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":"hello","mock_response":"mocked"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    let body = String::from_utf8(
+        to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    if allowed {
+        assert!(body.contains("mocked"));
+    } else {
+        assert!(body.contains("mock_response"));
+    }
+}

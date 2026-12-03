@@ -60,7 +60,7 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
                 .header("content-type", "application/json")
                 .header("x-litellm-call-id", "call-a")
                 .body(Body::from(format!(
-                    r#"{{"model":"{model}","input":"hello","tools":[{{"type":"file_search","vector_store_ids":["vs_a"]}}]}}"#
+                    r#"{{"model":"{model}","input":"hello","enable_tag_filtering":true,"tools":[{{"type":"file_search","vector_store_ids":["vs_a"]}}]}}"#
                 )))
                 .unwrap(),
         )
@@ -99,6 +99,7 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
     assert!(captured.body.contains("hello"));
     assert!(captured.body.contains("file_search"));
     assert!(captured.body.contains("vs_a"));
+    assert!(!captured.body.contains("enable_tag_filtering"));
     assert!(
         captured
             .head
