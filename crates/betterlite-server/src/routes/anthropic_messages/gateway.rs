@@ -73,7 +73,7 @@ pub(super) struct GatewayParts {
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
-    pub(super) stream_costs: stream_cost::GatewayStreamCosts,
+    stream_costs: stream_cost::GatewayStreamCosts,
     pub(super) redactor: Result<Arc<Redactor>, GatewaySetupError>,
 }
 impl GatewayMessagesDispatch {

@@ -43,14 +43,11 @@ pub(super) async fn dispatch_with(
         .redactor
         .as_ref()
         .map_err(|error| render::plain(error.to_string()))?;
-    let deployment_id = match data
+    let deployment_id = data
         .get("litellm_metadata")
         .and_then(|metadata| metadata.get("model_info"))
         .and_then(|model_info| model_info.get("id"))
-    {
-        Some(value) => value.as_str(),
-        None => None,
-    };
+        .and_then(|value| value.as_str());
     let (context, errors) = tracking(parts, redactor, &model, provider.as_deref(), deployment_id);
     let host = parts
         .host

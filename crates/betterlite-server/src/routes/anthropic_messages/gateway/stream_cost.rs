@@ -9,6 +9,7 @@ use betterlite_models::token_cost::GenericCostRequest;
 use betterlite_models::token_cost::generic_cost_per_token;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 pub(super) struct GatewayStreamCosts {
@@ -45,16 +46,16 @@ impl GatewayStreamCosts {
     }
 
     pub(super) fn for_call(&self, deployment_id: Option<&str>, model: &str) -> Option<Decimal> {
-        match deployment_id {
-            Some(id) => self.by_deployment.get(id).copied(),
-            None => self.by_model.get(model).copied(),
-        }
+        deployment_id.map_or_else(
+            || self.by_model.get(model).copied(),
+            |id| self.by_deployment.get(id).copied(),
+        )
     }
 }
 
 struct CatalogStreamCostCalculator<'lookup> {
     lookup: &'lookup CatalogLookup,
-    database: &'lookup jiff::tz::TimeZoneDatabase,
+    database: &'lookup TimeZoneDatabase,
     moment: DateTime<Utc>,
 }
 
