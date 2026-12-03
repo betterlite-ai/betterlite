@@ -22,6 +22,7 @@ use betterlite_models::decisions::Json;
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
 
+use self::recorded::StoredCall;
 use crate::failure_hook::ports::Clock;
 use crate::mcp::auth_flows::{
     AuthFlows, BridgeMint, IdentityBinding, Random, RequestBase, StoredToken, UpstreamForm,
@@ -34,6 +35,8 @@ use crate::mcp::dcr_flows::tests::testing::{
 };
 use crate::mcp::dcr_flows::{StoreFailure, TransportFailure, UpstreamReply};
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply, RequestParts, TokenArgs};
+
+mod recorded;
 
 pub(crate) const CLIENT_REDIRECT: &str = "https://proxy.example.test/client/cb";
 pub(crate) const TOKEN_URL: &str = "https://idp.example.test/token";
@@ -199,12 +202,10 @@ pub(crate) fn exposed(values: &[(String, SecretString)]) -> Vec<(String, String)
 }
 
 pub(crate) fn field(body: &Json, name: &str) -> Json {
-    match body {
-        Json::Object(fields) => fields.get(name).cloned().unwrap_or(Json::Null),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
-            panic!("the value is not a JSON object")
-        }
-    }
+    let Json::Object(fields) = body else {
+        panic!("the value is not a JSON object");
+    };
+    fields.get(name).cloned().unwrap_or(Json::Null)
 }
 
 pub(crate) fn json_body(reply: &FlowReply) -> Json {
@@ -591,31 +592,11 @@ impl UpstreamForm for FakeForm {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct StoredCall {
-    pub(crate) server: String,
-    pub(crate) user_id: String,
-    pub(crate) access_token: String,
-    pub(crate) refresh_token: Option<String>,
-    pub(crate) expires_in: Option<i64>,
-    pub(crate) scopes: Option<Vec<String>>,
-    pub(crate) proof: Option<String>,
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct WarmCall {
-    pub(crate) server: String,
-    pub(crate) user_id: String,
-    pub(crate) access_token: String,
-    pub(crate) expires_in: Option<i64>,
-    pub(crate) proof: Option<String>,
-}
-
-#[derive(Clone, Default)]
 pub(crate) struct FakeTokens {
     pub(crate) store_error: Option<StoreFailure>,
     pub(crate) warm_error: Option<StoreFailure>,
     pub(crate) stores: Arc<Mutex<Vec<StoredCall>>>,
-    pub(crate) warms: Arc<Mutex<Vec<WarmCall>>>,
+    pub(crate) warms: Arc<Mutex<Vec<StoredCall>>>,
 }
 
 impl FakeTokens {
@@ -643,7 +624,7 @@ impl FakeTokens {
             .clone()
     }
 
-    pub(crate) fn recorded_warms(&self) -> Vec<WarmCall> {
+    pub(crate) fn recorded_warms(&self) -> Vec<StoredCall> {
         self.warms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -659,21 +640,15 @@ impl UserTokenStore for FakeTokens {
         token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        let call = StoredCall {
-            server: server.fields.server_id.clone(),
-            user_id: user_id.to_owned(),
-            access_token: token.access_token.expose_secret().to_owned(),
-            refresh_token: token
-                .refresh_token
-                .map(|secret| secret.expose_secret().to_owned()),
-            expires_in: token.expires_in,
-            scopes: token.scopes.clone(),
-            proof: identity_binding_proof.map(str::to_owned),
-        };
         self.stores
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
+            .push(StoredCall::of(
+                token,
+                server,
+                user_id,
+                identity_binding_proof,
+            ));
         match &self.store_error {
             Some(error) => ready(Err(error.clone())),
             None => ready(Ok(())),
@@ -688,16 +663,21 @@ impl UserTokenStore for FakeTokens {
         expires_in: Option<i64>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let token = StoredToken {
+            access_token,
+            refresh_token: None,
+            expires_in,
+            scopes: None,
+        };
         self.warms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(WarmCall {
-                server: server.fields.server_id.clone(),
-                user_id: user_id.to_owned(),
-                access_token: access_token.expose_secret().to_owned(),
-                expires_in,
-                proof: identity_binding_proof.map(str::to_owned),
-            });
+            .push(StoredCall::of(
+                &token,
+                server,
+                user_id,
+                identity_binding_proof,
+            ));
         if let Some(error) = &self.warm_error {
             return ready(Err(error.clone()));
         }
