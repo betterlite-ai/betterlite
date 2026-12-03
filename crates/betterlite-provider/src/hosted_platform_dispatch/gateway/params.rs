@@ -79,14 +79,11 @@ pub(super) fn optional_params(
     provider_fields.retain(|name, _value| name != STREAM_ABSENT);
     merge_provider_fields(&mut optional, provider_fields)?;
     body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
-    // the text route's bridge leaves this key only when its client named no stream, and LiteLLM's text arm then sends none
+    // the text bridge leaves this key only when its client named no stream; the httpx handler names the flag and a custom OpenAI client pops it
     let absent = !request.stream && request.passthrough.contains_key(STREAM_ABSENT);
-    let custom_openai = matches!(
-        platform,
-        HostedPlatform::Perplexity | HostedPlatform::NvidiaNim
-    );
-    // base_llm_http_handler names the flag on every call, and a custom OpenAI deployment's client pops it
-    if !absent && (request.stream || !custom_openai || context.hosted.experimental_handler) {
+    let pops_stream =
+        platform == HostedPlatform::Perplexity || platform == HostedPlatform::NvidiaNim;
+    if !absent && (request.stream || !pops_stream || context.hosted.experimental_handler) {
         optional.insert(String::from("stream"), Json::Bool(request.stream));
     }
     Ok(optional)
