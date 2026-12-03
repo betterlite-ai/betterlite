@@ -1,3 +1,4 @@
+mod admission;
 mod answer;
 pub(crate) mod blocked;
 mod chat;

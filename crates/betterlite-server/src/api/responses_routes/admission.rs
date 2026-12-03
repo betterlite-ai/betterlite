@@ -1,0 +1,130 @@
+use super::handler::CreateState;
+use super::{blocked, polling, processing};
+use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
+use crate::api::request_payload::{RequestJson, request_json};
+use crate::api::responses_read_routes::error::{failure_response, internal};
+use crate::api::responses_read_routes::processor::ProviderFailure;
+use crate::auth::auth_identity::AuthContext;
+use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
+use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::management_effects::wrapper::default_management_auth;
+use crate::messages_call::steps::{mock_params_disallowed, required_param_missing};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use axum::extract::{Extension, Request, State};
+use axum::response::Response;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::envelope::WireField;
+use betterlite_openai::openai_base_config::Object;
+use http::request::Parts;
+use std::sync::Arc;
+
+pub(crate) async fn create(
+    State(state): State<Arc<CreateState>>,
+    caller: Option<Extension<AuthContext>>,
+    request: Request,
+) -> Response {
+    let context = caller.map(|Extension(value)| value);
+    if state.server.config.general_settings.master_key.is_some() && context.is_none() {
+        return missing_key_response();
+    }
+    let source_key = context
+        .as_ref()
+        .and_then(|value| value.principal.source_key.0.as_ref());
+    let Ok(auth) = default_management_auth(source_key) else {
+        return internal("invalid admitted key");
+    };
+    let (parts, data) = match body(&state, request).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
+    };
+    admitted(state, context, auth, parts, data).await
+}
+
+async fn body(state: &CreateState, request: Request) -> Result<(Parts, Object), Response> {
+    let limit = max_body_bytes(&request);
+    let (parts, body) = request.into_parts();
+    let bytes = match read_body(body, limit).await {
+        Ok(bytes) => bytes,
+        Err(BufferError::TooLarge { observed }) => {
+            return Err(body_too_large_response(observed, limit));
+        }
+        Err(BufferError::Unreadable(_error)) => return Err(unreadable_body_response()),
+    };
+    let data = match request_json(&parts, &bytes, &state.read.request_body, &state.read.limits) {
+        Ok(RequestJson::Object(data)) => data,
+        Ok(RequestJson::NonObject(_kind)) => return Err(internal("expected an object")),
+        Err(response) => return Err(*response),
+    };
+    Ok((parts, data))
+}
+
+async fn admitted(
+    state: Arc<CreateState>,
+    context: Option<AuthContext>,
+    auth: UserAPIKeyAuth,
+    parts: Parts,
+    data: Object,
+) -> Response {
+    let poll = polling::selected(&state, &data);
+    let input = PreCallInput {
+        data,
+        request: &parts,
+        key: &auth,
+        route_type: RouteType::Responses,
+        version: Some(&state.read.version),
+        model: None,
+        skip_guardrails: false,
+    };
+    match state.pre_call.pre_call(input).await {
+        Ok(mut prepared) => {
+            prepared.data.remove("enable_tag_filtering");
+            if let Some(response) = validate(&state, &prepared) {
+                return response;
+            }
+            if poll {
+                return polling::admit(Arc::clone(&state), prepared, context, &parts).await;
+            }
+            normal(state, prepared, context, &auth).await
+        }
+        Err(error) => processing::admission_failure(error),
+    }
+}
+
+fn validate(state: &CreateState, prepared: &PreCallOutput) -> Option<Response> {
+    let call_id = prepared.logging.litellm_call_id.as_str();
+    if let Err(error) = required_param_missing("aresponses", &prepared.data) {
+        let mut failure = ProviderFailure::status(400, error.to_string());
+        failure.param = WireField::Text(String::from("input"));
+        return Some(failure_response(&failure, Some(call_id)));
+    }
+    if let Err(error) = mock_params_disallowed(
+        &prepared.data,
+        state.server.config.sections.mock_testing_params.allowed,
+    ) {
+        return Some(failure_response(
+            &ProviderFailure::status(400, error.to_string()),
+            Some(call_id),
+        ));
+    }
+    None
+}
+
+async fn normal(
+    state: Arc<CreateState>,
+    prepared: PreCallOutput,
+    context: Option<AuthContext>,
+    auth: &UserAPIKeyAuth,
+) -> Response {
+    if let Some(guardrail) = &state.guardrail
+        && let Err(error) = guardrail.check(&prepared.data).await
+    {
+        let stream = prepared
+            .data
+            .get("stream")
+            .and_then(|value| value.as_bool())
+            == Some(true);
+        return blocked::answer(&error, stream, auth, state.failure.as_deref()).await;
+    }
+    processing::respond(Arc::clone(&state), prepared, context).await
+}
