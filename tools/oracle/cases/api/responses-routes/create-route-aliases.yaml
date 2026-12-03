@@ -18,6 +18,7 @@
         }
       },
       "compare": {
+        "body": "whole",
         "headers": [
           "content-type"
         ],
@@ -88,6 +89,7 @@
         }
       },
       "compare": {
+        "body": "whole",
         "headers": [
           "content-type"
         ],
@@ -158,6 +160,7 @@
         }
       },
       "compare": {
+        "body": "whole",
         "headers": [
           "content-type"
         ],
