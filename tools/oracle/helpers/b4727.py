@@ -4,7 +4,7 @@ from contextlib import redirect_stdout
 from typing import Final, Protocol, TypedDict, cast
 
 from litellm.proxy._experimental.mcp_server import operations, rest_endpoints
-from litellm.proxy._experimental.mcp_server.rest_endpoints import list_tool_rest_api  # noqa: E501  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L948
+from litellm.proxy._experimental.mcp_server.rest_endpoints import list_tool_rest_api  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L948
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from mcp.types import Tool
@@ -45,7 +45,7 @@ class Input(TypedDict):
     tools: list[dict[str, Json]]
 
 
-ENDPOINT: Final[Endpoint] = cast(Endpoint, list_tool_rest_api)  # noqa: E501  # pyright: ignore[reportAny, reportArgumentType, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L948
+ENDPOINT: Final[Endpoint] = cast(Endpoint, list_tool_rest_api)  # pyright: ignore[reportAny, reportArgumentType, reportUnknownArgumentType, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L948
 SERVER: Final[TypeAdapter[MCPServer]] = TypeAdapter(MCPServer)
 TOOLS: Final[TypeAdapter[list[Tool]]] = TypeAdapter(list[Tool])
 RESPONSE: Final[TypeAdapter[list[ToolResponse]]] = TypeAdapter(list[ToolResponse])
@@ -82,7 +82,7 @@ def run(input_value: Input) -> list[ToolResponse]:
     setattr(rest_endpoints, "global_mcp_server_manager", StubManager(server, tools))  # ast-grep-ignore: no-reflection  # noqa: B010  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1020-L1032
     scope: Scope = {
         "type": "http", "method": "GET", "path": "/mcp-rest/tools/list",
-        "headers": [], "query_string": b"",
+        "headers": list[tuple[bytes, bytes]](), "query_string": b"",
     }
     with redirect_stdout(io.StringIO()):
         call = ENDPOINT(
