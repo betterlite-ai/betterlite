@@ -487,6 +487,27 @@ async fn empty_token_validation_rules_are_skipped() {
 }
 
 #[tokio::test]
+async fn token_validation_on_a_non_object_body_is_forbidden() {
+    let plain = flow_server(r#","token_validation":{"audience":"api"}"#);
+    let request = request();
+    let args = token_args(&request, &plain);
+    let mut world = World::default();
+    world.form = FakeForm::default().with_body(r#"["up-1"]"#);
+    let error = exchange(&world, args)
+        .await
+        .expect_err("a list body has no audience");
+    assert_eq!(error.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        field(&error.detail, "error"),
+        Json::Text("token_validation_failed".to_owned())
+    );
+    assert_eq!(
+        field(&error.detail, "field"),
+        Json::Text("audience".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn a_sealed_identity_stores_the_token_for_its_user() {
     let plain = flow_server("");
     let request = request();
@@ -742,6 +763,28 @@ async fn the_upstream_scope_is_kept_when_present() {
         .expect("the envelope is minted");
     let finished = world.bridge.finished_mints();
     assert_eq!(finished[0].scope.as_deref(), Some("openid"));
+}
+
+#[tokio::test]
+async fn a_non_text_scope_does_not_take_the_refresh_scope() {
+    let bridge = bridge_callback_server();
+    let request = request();
+    let mut args = token_args(&request, &bridge);
+    args.grant_type = "refresh_token";
+    args.refresh_token = Some("sealed-envelope");
+    let mut world = World::default();
+    world.bridge = FakeBridge::default().with_upstream_scope("read");
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","scope":0}"#);
+    exchange(&world, args)
+        .await
+        .expect("the envelope is minted");
+    let finished = world.bridge.finished_mints();
+    assert_eq!(finished[0].scope, None);
+    let calls = world.form.recorded();
+    assert_eq!(
+        calls[0].form.last(),
+        Some(&("scope".to_owned(), "read".to_owned()))
+    );
 }
 
 #[tokio::test]
