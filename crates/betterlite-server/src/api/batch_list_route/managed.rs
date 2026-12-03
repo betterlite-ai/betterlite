@@ -12,6 +12,7 @@ use betterlite_db::auxiliary_repository::decoder::decode_managed_batch_record;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
+use betterlite_models::decisions::Json;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::xai_batches::transformation::BatchListObject;
 use thiserror::Error;
@@ -73,7 +74,14 @@ pub(super) async fn list(
             input
                 .data
                 .get("target_model_names")
-                .and_then(|value| value.as_str())
+                .and_then(|value| match value {
+                    Json::Text(names) => Some(names.as_str()),
+                    Json::Null
+                    | Json::Bool(_)
+                    | Json::Number(_)
+                    | Json::List(_)
+                    | Json::Object(_) => None,
+                })
         })
         .map(|names| names.split(',').next().unwrap_or_default());
     if let Some(target) = target_model {
@@ -122,18 +130,12 @@ async fn read_batches(
     let rows = client
         .query(USER_BATCHES_SQL, &[&user_id, &api_key, &team_ids])
         .await
-        .map_err(|source| ManagedListError::Row { source })?;
+        .map_err(ManagedListError::Row)?;
     let mut batches = Vec::with_capacity(rows.len());
     for row in rows {
-        let unified_id: String = row
-            .try_get(0)
-            .map_err(|source| ManagedListError::Row { source })?;
-        let model_object_id: String = row
-            .try_get(1)
-            .map_err(|source| ManagedListError::Row { source })?;
-        let file_object: String = row
-            .try_get(2)
-            .map_err(|source| ManagedListError::Row { source })?;
+        let unified_id: String = row.try_get(0).map_err(ManagedListError::Row)?;
+        let model_object_id: String = row.try_get(1).map_err(ManagedListError::Row)?;
+        let file_object: String = row.try_get(2).map_err(ManagedListError::Row)?;
         let Some(mut batch) = decode_managed_batch_record::<BatchObject>(file_object.as_bytes())?
         else {
             continue;

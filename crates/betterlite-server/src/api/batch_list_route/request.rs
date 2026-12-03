@@ -3,7 +3,7 @@ use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_core::api::batch_list_route::BatchListQuery;
-use betterlite_core::api::request_body::DecodedJson;
+use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
 use betterlite_models::model_registration::JsonObject;
 
 use super::BatchListRouteState;
@@ -25,10 +25,13 @@ pub(super) async fn request_body(
     let decoded = decode_request_body(&bytes, &state.limits)
         .map_err(|error| response::body_failure(&error))?;
     match decoded {
-        DecodedJson::Parsed { body, .. } => Ok(body),
-        DecodedJson::Unreadable(_) => Err(response::body_failure(
-            &betterlite_core::api::request_body::RequestBodyError::InvalidJson,
-        )),
+        DecodedJson::Parsed { body, .. } => {
+            let json = serde_json::to_string(&body)
+                .map_err(|_error| response::body_failure(&RequestBodyError::InvalidJson))?;
+            serde_json::from_str::<JsonObject>(&json)
+                .map_err(|_error| response::body_failure(&RequestBodyError::InvalidJson))
+        }
+        DecodedJson::Unreadable(_) => Err(response::body_failure(&RequestBodyError::InvalidJson)),
     }
 }
 

@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
@@ -178,8 +179,8 @@ pub(super) fn failure_response(
                 .code
                 .parse::<u16>()
                 .ok()
-                .and_then(|code| axum::http::StatusCode::from_u16(code).ok())
-                .unwrap_or(axum::http::StatusCode::FORBIDDEN);
+                .and_then(|code| StatusCode::from_u16(code).ok())
+                .unwrap_or(StatusCode::FORBIDDEN);
             response::ProxyErrorEnvelope {
                 status,
                 error: exception.to_body(),
