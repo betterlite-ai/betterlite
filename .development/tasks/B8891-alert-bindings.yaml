@@ -23,6 +23,8 @@ description: >-
   LiteLLM's class and bound-method identifiers. Neither is named slack: that would redirect the
   health service probe into its generic mock-completion branch before it tests the webhook.
 
+  install also sets the central checks slot's `alerts: OnceLock<Arc<ProxyAlerts>>` (B10249, crates/betterlite-server/src/state/central_auth_checks.rs) once, with the ProxyAlerts over this runtime, and changes nothing else in that file. Until it is set, the budget alert sinks of B10249 and B10250 send nothing, as LiteLLM does with alerting unset. A binding test asserts the cell holds that instance after install.
+
   AlertMetricsLogger implements only the asynchronous success and failure methods of B8740's
   CallbackLogger. Project LoggerEvent.payload into the typed input B8656's SlackAlertingEvents
   accepts: model_id (empty when absent), start/end seconds, completion token count and response
@@ -73,6 +75,7 @@ scope:
   paths:
     - crates/betterlite-server/src/alerting/bindings.rs
     - crates/betterlite-server/src/alerting/bindings/**
+    - crates/betterlite-server/src/state/central_auth_checks.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L1685-L1749
@@ -97,6 +100,8 @@ dod:
   - text: Legacy email uses the actual SMTP sender and B10092 invitation port, preserving missing-configuration errors, swallowed transport errors and the no-database fallback.
     proof: [binding-tests]
   - text: Mail secrets reach only the configured SMTP destination and never adapter diagnostics.
+    proof: [binding-tests]
+  - text: install sets the central checks slot's alerts cell once, so the admission budget alerts reach the configured destinations.
     proof: [binding-tests]
 checks:
   optional: []
