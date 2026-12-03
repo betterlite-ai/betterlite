@@ -1,0 +1,703 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderValue, Request, StatusCode};
+use betterlite_auth::auth_identity::records::{Principal, SourceKey};
+use betterlite_auth::auth_key_lookup::{key_identity, key_roles};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::mcp_toolset_storage::table::Patch;
+use betterlite_config::sections::mcp_toolset_storage::{
+    MCPToolset, MCPToolsetStorageError, MCPToolsetTool, NewMCPToolsetRequest, ToolsetLookup,
+    UpdateMCPToolsetRequest,
+};
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::diagnostics::DriverError;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::session::PostgresStore;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use tower::ServiceExt as _;
+
+use crate::auth::auth_identity::AuthContext;
+use crate::mcp_toolsets_and_sessions::models::{
+    MCPGatewaySession, MCPGatewaySessionGroupCount, MCPGatewaySessionsResponse,
+    SessionsTerminateResponse,
+};
+use crate::mcp_toolsets_and_sessions::ports::{
+    GrantedToolsetIds, McpToolsetStore, SessionReport, SessionTermination, ToolsetCacheInvalidator,
+};
+use crate::mcp_toolsets_and_sessions::{
+    SessionState, ToolsetState, session_routes, toolset_routes,
+};
+
+pub(crate) const ADMIN_KEY: &str = r#"{"user_id":"test-admin","user_role":"proxy_admin"}"#;
+pub(crate) const VIEWER_KEY: &str = r#"{"user_id":"test-viewer","user_role":"proxy_admin_viewer"}"#;
+pub(crate) const USER_KEY: &str = r#"{"user_id":"test-user","user_role":"internal_user"}"#;
+pub(crate) const NO_ROLE_KEY: &str = r#"{"user_id":"test-nobody"}"#;
+pub(crate) const NO_USER_KEY: &str = r#"{"user_role":"proxy_admin"}"#;
+pub(crate) const HEADER_ADMIN_KEY: &str = r#"{"user_id":"test-admin","user_role":"proxy_admin","metadata":{"allow_litellm_changed_by_header":true}}"#;
+pub(crate) const TEAM_HEADER_ADMIN_KEY: &str = r#"{"user_id":"test-admin","user_role":"proxy_admin","team_metadata":{"allow_litellm_changed_by_header":true}}"#;
+pub(crate) const VIEWER_PERMISSION_KEY: &str = r#"{"user_id":"test-viewer","user_role":"proxy_admin_viewer","object_permission":{"object_permission_id":"perm-1","mcp_toolsets":["toolset-b","toolset-a"]}}"#;
+pub(crate) const VIEWER_EMPTY_PERMISSION_KEY: &str = r#"{"user_id":"test-viewer","user_role":"proxy_admin_viewer","object_permission":{"object_permission_id":"perm-1","mcp_toolsets":[]}}"#;
+pub(crate) const VIEWER_NULL_PERMISSION_KEY: &str = r#"{"user_id":"test-viewer","user_role":"proxy_admin_viewer","object_permission":{"object_permission_id":"perm-1","mcp_toolsets":null}}"#;
+pub(crate) const VIEWER_NO_TOOLSETS_PERMISSION_KEY: &str = r#"{"user_id":"test-viewer","user_role":"proxy_admin_viewer","object_permission":{"object_permission_id":"perm-1"}}"#;
+
+fn key(fields: &str) -> UserAPIKeyAuth {
+    let decoded: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
+    UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).unwrap()
+}
+
+// A caller whose principal roles are the ones the auth pipeline derives from the key's role
+pub(crate) fn context(fields: &str) -> AuthContext {
+    let auth = key(fields);
+    let roles = serde_json::to_string(&key_roles(key_identity(&auth).user_role)).unwrap();
+    let raw = format!(
+        r#"{{"principal_type":"human","subject":"caller","roles":{roles},"auth_method":"api_key"}}"#
+    );
+    let mut principal: Principal = serde_json::from_str(&raw).unwrap();
+    principal.source_key = SourceKey(Some(auth));
+    AuthContext { principal }
+}
+
+pub(crate) fn admin() -> AuthContext {
+    context(ADMIN_KEY)
+}
+
+pub(crate) fn viewer() -> AuthContext {
+    context(VIEWER_KEY)
+}
+
+pub(crate) fn user() -> AuthContext {
+    context(USER_KEY)
+}
+
+pub(crate) fn no_role() -> AuthContext {
+    context(NO_ROLE_KEY)
+}
+
+pub(crate) fn stored_toolset(toolset_id: &str, toolset_name: &str) -> MCPToolset {
+    MCPToolset {
+        toolset_id: toolset_id.to_owned(),
+        toolset_name: toolset_name.to_owned(),
+        description: Some(String::from("a toolset")),
+        tools: vec![MCPToolsetTool {
+            server_id: String::from("test-srv-1"),
+            tool_name: String::from("search"),
+        }],
+        created_at: None,
+        created_by: Some(String::from("test-admin")),
+        updated_at: None,
+        updated_by: Some(String::from("test-admin")),
+    }
+}
+
+// The UniqueViolation toolset_db.py turns into the 409, built without a database connection
+pub(crate) fn duplicate_name_error() -> MCPToolsetStorageError {
+    let driver = "unknown_option=on"
+        .parse::<tokio_postgres::Config>()
+        .unwrap_err();
+    MCPToolsetStorageError::Table(TableError::Database(DbError::UniqueViolation {
+        constraint: Some(String::from("LiteLLM_MCPToolsetTable_toolset_name_key")),
+        source: DriverError { driver },
+    }))
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Journal(Arc<Mutex<Vec<String>>>);
+
+impl Journal {
+    pub(crate) fn record(&self, event: String) {
+        self.0.lock().unwrap().push(event);
+    }
+
+    pub(crate) fn entries(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CreateBehavior {
+    Auto,
+    Duplicate,
+    Fails,
+    ToolsFails,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum UpdateBehavior {
+    Auto,
+    Missing,
+    Duplicate,
+    Fails,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum GetBehavior {
+    Auto,
+    Fails,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DeleteBehavior {
+    Auto,
+    Missing,
+    Fails,
+}
+
+#[derive(Clone)]
+pub(crate) struct CreateCall {
+    pub(crate) data: NewMCPToolsetRequest,
+    pub(crate) touched_by: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct UpdateCall {
+    pub(crate) data: UpdateMCPToolsetRequest,
+    pub(crate) touched_by: String,
+}
+
+pub(crate) struct FakeToolsetStore {
+    journal: Journal,
+    rows: Mutex<BTreeMap<String, MCPToolset>>,
+    listed_rows: Mutex<Vec<MCPToolset>>,
+    create_behavior: Mutex<CreateBehavior>,
+    update_behavior: Mutex<UpdateBehavior>,
+    get_behavior: Mutex<GetBehavior>,
+    delete_behavior: Mutex<DeleteBehavior>,
+    created: Mutex<Vec<CreateCall>>,
+    updated: Mutex<Vec<UpdateCall>>,
+    listed: Mutex<Vec<Option<Vec<String>>>>,
+}
+
+impl FakeToolsetStore {
+    fn new(journal: Journal) -> Self {
+        Self {
+            journal,
+            rows: Mutex::new(BTreeMap::new()),
+            listed_rows: Mutex::new(Vec::new()),
+            create_behavior: Mutex::new(CreateBehavior::Auto),
+            update_behavior: Mutex::new(UpdateBehavior::Auto),
+            get_behavior: Mutex::new(GetBehavior::Auto),
+            delete_behavior: Mutex::new(DeleteBehavior::Auto),
+            created: Mutex::new(Vec::new()),
+            updated: Mutex::new(Vec::new()),
+            listed: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn seed(&self, toolset: MCPToolset) {
+        self.rows
+            .lock()
+            .unwrap()
+            .insert(toolset.toolset_id.clone(), toolset.clone());
+        self.listed_rows.lock().unwrap().push(toolset);
+    }
+
+    pub(crate) fn create_with(&self, behavior: CreateBehavior) {
+        *self.create_behavior.lock().unwrap() = behavior;
+    }
+
+    pub(crate) fn update_with(&self, behavior: UpdateBehavior) {
+        *self.update_behavior.lock().unwrap() = behavior;
+    }
+
+    pub(crate) fn get_with(&self, behavior: GetBehavior) {
+        *self.get_behavior.lock().unwrap() = behavior;
+    }
+
+    pub(crate) fn delete_with(&self, behavior: DeleteBehavior) {
+        *self.delete_behavior.lock().unwrap() = behavior;
+    }
+
+    pub(crate) fn created(&self) -> Vec<CreateCall> {
+        self.created.lock().unwrap().clone()
+    }
+
+    pub(crate) fn updated(&self) -> Vec<UpdateCall> {
+        self.updated.lock().unwrap().clone()
+    }
+
+    pub(crate) fn listed(&self) -> Vec<Option<Vec<String>>> {
+        self.listed.lock().unwrap().clone()
+    }
+}
+
+fn created_row(data: &NewMCPToolsetRequest) -> MCPToolset {
+    MCPToolset {
+        description: data.description.clone(),
+        tools: data.tools.clone(),
+        ..stored_toolset("test-toolset-1", &data.toolset_name)
+    }
+}
+
+fn updated_toolset(data: &UpdateMCPToolsetRequest) -> MCPToolset {
+    let stored = stored_toolset(&data.toolset_id, "test-tools");
+    match &data.toolset_name {
+        Patch::Set(name) => MCPToolset {
+            toolset_name: name.clone(),
+            ..stored
+        },
+        Patch::Keep | Patch::Clear => stored,
+    }
+}
+
+fn store_failure() -> MCPToolsetStorageError {
+    MCPToolsetStorageError::Table(TableError::MissingRow)
+}
+
+#[async_trait]
+impl McpToolsetStore for FakeToolsetStore {
+    async fn create(
+        &self,
+        data: &NewMCPToolsetRequest,
+        touched_by: &str,
+    ) -> Result<MCPToolset, MCPToolsetStorageError> {
+        self.journal.record(String::from("store.create"));
+        self.created.lock().unwrap().push(CreateCall {
+            data: data.clone(),
+            touched_by: touched_by.to_owned(),
+        });
+        match *self.create_behavior.lock().unwrap() {
+            CreateBehavior::Auto => Ok(created_row(data)),
+            CreateBehavior::Duplicate => Err(duplicate_name_error()),
+            CreateBehavior::Fails => Err(store_failure()),
+            CreateBehavior::ToolsFails => Err(MCPToolsetStorageError::Tools(
+                serde_json::from_str::<MCPToolsetTool>("{").unwrap_err(),
+            )),
+        }
+    }
+
+    async fn list(&self, toolset_ids: Option<&[String]>) -> Vec<MCPToolset> {
+        let ids = toolset_ids.map(<[String]>::to_vec);
+        let label = match &ids {
+            Some(ids) => ids.join(","),
+            None => String::from("*"),
+        };
+        self.journal.record(format!("store.list:{label}"));
+        self.listed.lock().unwrap().push(ids.clone());
+        self.listed_rows
+            .lock()
+            .unwrap()
+            .clone()
+            .into_iter()
+            .filter(|row| ids.as_ref().is_none_or(|ids| ids.contains(&row.toolset_id)))
+            .collect()
+    }
+
+    async fn get(&self, toolset_id: &str) -> ToolsetLookup {
+        self.journal.record(format!("store.get:{toolset_id}"));
+        match *self.get_behavior.lock().unwrap() {
+            GetBehavior::Auto => Ok(self.rows.lock().unwrap().get(toolset_id).cloned()),
+            GetBehavior::Fails => Err(store_failure()),
+        }
+    }
+
+    async fn update(
+        &self,
+        data: &UpdateMCPToolsetRequest,
+        touched_by: &str,
+    ) -> Result<Option<MCPToolset>, MCPToolsetStorageError> {
+        self.journal
+            .record(format!("store.update:{}", data.toolset_id));
+        self.updated.lock().unwrap().push(UpdateCall {
+            data: data.clone(),
+            touched_by: touched_by.to_owned(),
+        });
+        let behavior = *self.update_behavior.lock().unwrap();
+        if let UpdateBehavior::Missing = behavior {
+            return Ok(None);
+        }
+        if let UpdateBehavior::Duplicate = behavior {
+            return Err(duplicate_name_error());
+        }
+        if let UpdateBehavior::Fails = behavior {
+            return Err(store_failure());
+        }
+        Ok(Some(updated_toolset(data)))
+    }
+
+    async fn delete(&self, toolset_id: &str) -> ToolsetLookup {
+        self.journal.record(format!("store.delete:{toolset_id}"));
+        match *self.delete_behavior.lock().unwrap() {
+            DeleteBehavior::Auto => Ok(self.rows.lock().unwrap().remove(toolset_id)),
+            DeleteBehavior::Missing => Ok(None),
+            DeleteBehavior::Fails => Err(store_failure()),
+        }
+    }
+}
+
+pub(crate) struct FakeCache {
+    journal: Journal,
+}
+
+impl ToolsetCacheInvalidator for FakeCache {
+    fn invalidate(&self, toolset_id: Option<&str>) {
+        let label = toolset_id.map_or_else(|| String::from("*"), str::to_owned);
+        self.journal.record(format!("cache.invalidate:{label}"));
+    }
+}
+
+pub(crate) struct FakeGrants {
+    journal: Journal,
+    granted: Mutex<BTreeSet<String>>,
+}
+
+impl FakeGrants {
+    pub(crate) fn grant(&self, toolset_ids: &[&str]) {
+        *self.granted.lock().unwrap() = toolset_ids
+            .iter()
+            .map(|toolset_id| (*toolset_id).to_owned())
+            .collect();
+    }
+}
+
+#[async_trait]
+impl GrantedToolsetIds for FakeGrants {
+    async fn granted_toolset_ids(&self, _auth: &UserAPIKeyAuth) -> BTreeSet<String> {
+        self.journal.record(String::from("grants"));
+        self.granted.lock().unwrap().clone()
+    }
+}
+
+pub(crate) struct ToolsetFixture {
+    journal: Journal,
+    store: Arc<FakeToolsetStore>,
+    cache: Arc<FakeCache>,
+    grants: Arc<FakeGrants>,
+    database: bool,
+}
+
+impl ToolsetFixture {
+    pub(crate) fn new() -> Self {
+        let journal = Journal::default();
+        let store = Arc::new(FakeToolsetStore::new(journal.clone()));
+        let cache = Arc::new(FakeCache {
+            journal: journal.clone(),
+        });
+        let grants = Arc::new(FakeGrants {
+            journal: journal.clone(),
+            granted: Mutex::new(BTreeSet::new()),
+        });
+        Self {
+            journal,
+            store,
+            cache,
+            grants,
+            database: true,
+        }
+    }
+
+    pub(crate) fn without_database(mut self) -> Self {
+        self.database = false;
+        self
+    }
+
+    pub(crate) fn store(&self) -> &FakeToolsetStore {
+        &self.store
+    }
+
+    pub(crate) fn grants(&self) -> &FakeGrants {
+        &self.grants
+    }
+
+    pub(crate) fn journal(&self) -> Vec<String> {
+        self.journal.entries()
+    }
+
+    fn state(&self) -> ToolsetState {
+        let store: Arc<dyn McpToolsetStore> = Arc::clone(&self.store);
+        let cache: Arc<dyn ToolsetCacheInvalidator> = Arc::clone(&self.cache);
+        let grants: Arc<dyn GrantedToolsetIds> = Arc::clone(&self.grants);
+        ToolsetState {
+            database: self
+                .database
+                .then(|| Arc::new(PostgresStore { pool: None })),
+            store,
+            cache,
+            grants,
+        }
+    }
+
+    pub(crate) fn router(&self) -> Router {
+        toolset_routes(self.state())
+    }
+}
+
+pub(crate) fn sample_session() -> MCPGatewaySession {
+    MCPGatewaySession {
+        session_id_prefix: String::from("12345678"),
+        client_name: Some(String::from("test-client")),
+        client_version: Some(String::from("1.0")),
+        user_id: Some(String::from("test-user")),
+        user_email: Some(String::from("test@example.test")),
+        key_alias: Some(String::from("test-key")),
+        team_id: Some(String::from("test-team")),
+        team_alias: Some(String::from("test team")),
+        client_ip: Some(String::from("192.0.2.1")),
+        idle_seconds: 1.5,
+        in_flight_requests: 2,
+    }
+}
+
+pub(crate) fn session_report() -> MCPGatewaySessionsResponse {
+    let session = sample_session();
+    MCPGatewaySessionsResponse {
+        worker_pid: 4242,
+        total_sessions: 1,
+        by_client: vec![group_count(session.client_name.clone())],
+        by_user: vec![group_count(session.user_id.clone())],
+        sessions: vec![session],
+    }
+}
+
+fn group_count(label: Option<String>) -> MCPGatewaySessionGroupCount {
+    MCPGatewaySessionGroupCount { label, count: 1 }
+}
+
+pub(crate) fn terminate_response() -> SessionsTerminateResponse {
+    SessionsTerminateResponse {
+        worker_pid: 4242,
+        terminated_sessions: 1,
+        sessions: vec![sample_session()],
+    }
+}
+
+pub(crate) struct FakeReport {
+    journal: Journal,
+    response: Mutex<MCPGatewaySessionsResponse>,
+}
+
+impl FakeReport {
+    fn new(journal: &Journal, response: MCPGatewaySessionsResponse) -> Arc<Self> {
+        Arc::new(Self {
+            journal: journal.clone(),
+            response: Mutex::new(response),
+        })
+    }
+}
+
+impl SessionReport for FakeReport {
+    fn report(&self) -> MCPGatewaySessionsResponse {
+        self.journal.record(String::from("sessions.report"));
+        self.response.lock().unwrap().clone()
+    }
+}
+
+pub(crate) type TerminateCall = (Option<String>, Option<String>);
+
+pub(crate) struct FakeTerminate {
+    journal: Journal,
+    response: Mutex<SessionsTerminateResponse>,
+    calls: Mutex<Vec<TerminateCall>>,
+}
+
+impl FakeTerminate {
+    fn new(journal: &Journal, response: SessionsTerminateResponse) -> Arc<Self> {
+        Arc::new(Self {
+            journal: journal.clone(),
+            response: Mutex::new(response),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+#[async_trait]
+impl SessionTermination for FakeTerminate {
+    async fn terminate(
+        &self,
+        session_id_prefix: Option<&str>,
+        user_id: Option<&str>,
+    ) -> SessionsTerminateResponse {
+        self.journal.record(String::from("sessions.terminate"));
+        self.calls.lock().unwrap().push((
+            session_id_prefix.map(str::to_owned),
+            user_id.map(str::to_owned),
+        ));
+        self.response.lock().unwrap().clone()
+    }
+}
+
+pub(crate) struct SessionFixture {
+    journal: Journal,
+    report: Arc<FakeReport>,
+    terminate: Arc<FakeTerminate>,
+}
+
+impl SessionFixture {
+    pub(crate) fn new() -> Self {
+        let journal = Journal::default();
+        let report = FakeReport::new(&journal, session_report());
+        let terminate = FakeTerminate::new(&journal, terminate_response());
+        Self::from_parts(journal, report, terminate)
+    }
+
+    fn from_parts(
+        journal: Journal,
+        report: Arc<FakeReport>,
+        terminate: Arc<FakeTerminate>,
+    ) -> Self {
+        Self {
+            journal,
+            report,
+            terminate,
+        }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<TerminateCall> {
+        self.terminate.calls.lock().unwrap().clone()
+    }
+
+    pub(crate) fn journal(&self) -> Vec<String> {
+        self.journal.entries()
+    }
+
+    fn state(&self) -> SessionState {
+        let report: Arc<dyn SessionReport> = Arc::clone(&self.report);
+        let terminate: Arc<dyn SessionTermination> = Arc::clone(&self.terminate);
+        SessionState { report, terminate }
+    }
+
+    pub(crate) fn router(&self) -> Router {
+        session_routes(self.state())
+    }
+}
+
+pub(crate) fn get(uri: &str, caller: Option<&AuthContext>) -> Request<Body> {
+    request("GET", uri, caller, None, &[])
+}
+
+pub(crate) fn post(uri: &str, caller: Option<&AuthContext>, body: &str) -> Request<Body> {
+    request("POST", uri, caller, Some(body), &[])
+}
+
+pub(crate) fn with_changed_by(mut request: Request<Body>, header: &str) -> Request<Body> {
+    let value = header.parse::<HeaderValue>().unwrap();
+    request.headers_mut().insert("litellm-changed-by", value);
+    request
+}
+
+pub(crate) fn put(uri: &str, caller: Option<&AuthContext>, body: &str) -> Request<Body> {
+    request("PUT", uri, caller, Some(body), &[])
+}
+
+pub(crate) fn delete(uri: &str, caller: Option<&AuthContext>) -> Request<Body> {
+    request("DELETE", uri, caller, None, &[])
+}
+
+pub(crate) fn send(
+    method: &str,
+    uri: &str,
+    caller: Option<&AuthContext>,
+    body: &str,
+) -> Request<Body> {
+    match method {
+        "POST" => post(uri, caller, body),
+        "PUT" => put(uri, caller, body),
+        "DELETE" => delete(uri, caller),
+        "GET" => get(uri, caller),
+        other => panic!("unsupported method {other}"),
+    }
+}
+
+fn request(
+    method: &str,
+    uri: &str,
+    caller: Option<&AuthContext>,
+    body: Option<&str>,
+    headers: &[(&str, &str)],
+) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let mut built = builder
+        .body(body.map_or_else(Body::empty, |text| Body::from(text.to_owned())))
+        .unwrap();
+    if let Some(context) = caller {
+        built.extensions_mut().insert(context.clone());
+    }
+    built
+}
+
+pub(crate) async fn call(app: Router, request: Request<Body>) -> Reply {
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    Reply {
+        status,
+        body: body.to_vec(),
+    }
+}
+
+pub(crate) struct Reply {
+    status: StatusCode,
+    body: Vec<u8>,
+}
+
+impl Reply {
+    pub(crate) const fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.body.is_empty()
+    }
+
+    pub(crate) fn json<T>(&self) -> T
+    where
+        T: DeserializeOwned,
+    {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+
+    pub(crate) fn detail(&self) -> BTreeMap<String, String> {
+        self.json::<TextMapDetail>().detail
+    }
+
+    pub(crate) fn issues(&self) -> Vec<TestIssue> {
+        self.json::<IssuesDetail>().detail
+    }
+
+    pub(crate) fn error(&self) -> ErrorPayload {
+        self.json::<ErrorEnvelope>().error
+    }
+}
+
+#[derive(Deserialize)]
+struct TextMapDetail {
+    detail: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct IssuesDetail {
+    detail: Vec<TestIssue>,
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq)]
+pub(crate) struct TestIssue {
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+    pub(crate) loc: Vec<String>,
+    pub(crate) msg: String,
+}
+
+#[derive(Deserialize)]
+struct ErrorEnvelope {
+    error: ErrorPayload,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ErrorPayload {
+    pub(crate) message: String,
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+}
