@@ -374,12 +374,11 @@ impl VertexPartnerHandlers for ProductionHandlers {
     }
 
     async fn claude(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
-        post_chat(
+        post_claude(
             &self.client,
-            call.url.as_str(),
-            &call.model,
-            &call.messages,
             &call.optional_params,
+            &call.messages,
+            &call.url,
             &call.access_token,
             &call.headers,
             call.timeout,
@@ -615,6 +614,22 @@ async fn post_chat(
             .iter()
             .map(|(key, value)| (key.clone(), value.clone())),
     );
+    send_json(client, url, Value::Object(body), token, headers, timeout).await
+}
+
+async fn post_claude(
+    client: &ProxiedClient,
+    options: &Object,
+    messages: &[ChatMessage],
+    url: &str,
+    token: &SecretString,
+    headers: &BTreeMap<String, String>,
+    timeout: Option<Duration>,
+) -> Result<VertexPartnerResult, VertexAiError> {
+    let messages = serde_json::to_value(messages).map_err(internal_error)?;
+    let mut body = options.clone();
+    body.shift_remove(MODEL);
+    body.insert(String::from("messages"), messages);
     send_json(client, url, Value::Object(body), token, headers, timeout).await
 }
 

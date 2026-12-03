@@ -31,7 +31,7 @@ use tokio::time::timeout;
 use super::{
     EndpointCall, HandlerCall, ProductionHandlers, VertexPartnerHandlers, VertexPartnerInput,
     VertexPartnerPrepared, VertexPartnerRequest, VertexPartnerResult, VertexPartnerRoute,
-    chat_operation, execute, prepare_with_token,
+    chat_operation, completion, execute, prepare_with_token,
 };
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
 
@@ -445,6 +445,9 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
         );
         if model.starts_with("gemma/") {
             assert!(request.contains(r#""@requestFormat":"chatCompletions""#));
+        } else if model.starts_with("claude-") {
+            assert!(request.contains(r#""anthropic_version":"vertex-2023-10-16""#));
+            assert!(request.contains(r#""is_vertex_request":true"#));
         } else {
             assert!(request.contains(&format!(r#""model":"{model}""#)));
         }
@@ -556,4 +559,18 @@ fn unsupported_operation() {
             .model,
         "meta/llama-3.3-70b-instruct-maas"
     );
+}
+
+#[tokio::test]
+async fn completion_resolves_credentials_before_selecting_a_handler() {
+    let handlers = production_handlers();
+    let error = completion(
+        input("claude-sonnet-4-6", "{}"),
+        &ModelCatalog::default(),
+        &handlers,
+    )
+    .await
+    .expect_err("the credential executor rejects missing credentials");
+    assert_eq!(error.status_code, 500_u16);
+    assert_eq!(error.message, "Could not resolve credentials");
 }
