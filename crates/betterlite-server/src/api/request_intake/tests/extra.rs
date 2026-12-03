@@ -413,11 +413,12 @@ pub(super) fn assert_provenance(slot: &IndexMap<String, Json>) {
     assert_eq!(text(spend_logs, "request"), Some("wins"));
     assert_eq!(text(spend_logs, "team"), Some("adds"));
     assert_eq!(text(spend_logs, "key"), Some("adds"));
+    let auth_metadata = object_field(slot, "user_api_key_auth_metadata");
     assert_eq!(
-        text(slot, "otel_service_name_override"),
+        text(auth_metadata, "otel_service_name_override"),
         Some("key-override")
     );
-    assert_eq!(text(slot, "otel_service_name"), Some("key"));
+    assert_eq!(text(auth_metadata, "otel_service_name"), Some("key"));
 }
 
 pub(super) fn assert_budget_fields(result: &RequestIntakeResult) {

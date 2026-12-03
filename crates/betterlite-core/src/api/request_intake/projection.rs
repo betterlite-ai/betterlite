@@ -127,8 +127,14 @@ fn project_metadata_sources(
     let facts = &principal.facts;
     write_inherited_tags(data, slot, principal);
     add_management_metadata(data, slot, &facts.team_metadata.clone().unwrap_or_default());
-    apply_otel_service_names(data, slot, facts.team_metadata.as_ref());
-    apply_otel_service_names(data, slot, Some(&facts.metadata));
+    let key_service_names: Metadata = OTEL_SERVICE_NAME_KEYS
+        .into_iter()
+        .filter_map(|name| {
+            let text = facts.metadata.get(name).and_then(as_text)?;
+            (!text.is_empty()).then(|| (name.to_owned(), Json::Text(text.to_owned())))
+        })
+        .collect();
+    add_management_metadata(data, slot, &key_service_names);
 }
 
 fn project_budget(
@@ -238,25 +244,6 @@ fn list_of(source: Option<&Metadata>, key: &str) -> Vec<Json> {
         .and_then(as_list)
         .cloned()
         .unwrap_or_default()
-}
-
-fn apply_otel_service_names(
-    data: &mut RequestData,
-    slot: MetadataField,
-    metadata: Option<&Metadata>,
-) {
-    let service_names: Metadata = OTEL_SERVICE_NAME_KEYS
-        .into_iter()
-        .filter_map(|name| {
-            let text = metadata?.get(name).and_then(as_text)?;
-            (!text.trim().is_empty()).then(|| (name.to_owned(), Json::Text(text.to_owned())))
-        })
-        .collect();
-    if !service_names.is_empty() {
-        let mut bucket = take_bucket(data, slot);
-        bucket.extend(service_names);
-        data.insert(slot.as_str().to_owned(), Json::Object(bucket));
-    }
 }
 
 fn write_principal_bucket(
