@@ -71,7 +71,7 @@ impl CredentialExecutor for TestExecutor {
     ) -> Pin<
         Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
     > {
-        Box::pin(ready(Err(CredentialCacheError::MissingCredentials)))
+        Box::pin(async { Err(CredentialCacheError::MissingCredentials) })
     }
 
     fn refresh<'borrow>(
