@@ -449,6 +449,22 @@ fn base_url_without_query_keeps_the_fragment() {
 }
 
 #[tokio::test]
+async fn enforce_binding_requires_s256() {
+    let server = enforced(flow_server(""));
+    let world = World::default();
+    let flows = world.flows();
+    let request = request();
+    let mut args = authorize_args(&request, &server);
+    args.code_challenge = None;
+    let error = flows
+        .authorize_with_server(args)
+        .await
+        .expect_err("identity binding needs PKCE");
+    assert_eq!(error.status, StatusCode::BAD_REQUEST);
+    assert_eq!(error.detail, Json::Text(PKCE_REQUIRED.to_owned()));
+}
+
+#[tokio::test]
 async fn a_true_passthrough_bridge_resolves_no_subject() {
     let server = dcr_server(
         SERVER,
