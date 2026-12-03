@@ -548,9 +548,9 @@ async fn invalid_metadata_field(field: &str, body: Json) {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(sent.is_none(), "the provider is never called");
-    let response = serde_json::to_value(response_json(response).await)
+    let error_body = serde_json::to_value(response_json(response).await)
         .expect("the response serializes as JSON");
-    let reply: ErrorReply = serde_json::from_value(response).expect("the error body");
+    let reply: ErrorReply = serde_json::from_value(error_body).expect("the error body");
     assert_eq!(reply.error.error_type, "bad_request_error");
     assert_eq!(reply.error.code, "400");
     assert_eq!(reply.error.param.as_deref(), Some(field));
