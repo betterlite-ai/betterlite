@@ -84,11 +84,10 @@ impl Helper for Op {
             permission_context: input.permission_context.clone(),
             parent_request: input.parent_request.clone(),
         };
-        let runtime = Builder::new_current_thread()
+        let result = Builder::new_current_thread()
             .enable_all()
             .build()
-            .or_value_error()?;
-        let result = runtime
+            .or_value_error()?
             .block_on(service.select(&selection))
             .or_value_error()?;
         let value: Value = serde_json::to_value(&result).or_value_error()?;
