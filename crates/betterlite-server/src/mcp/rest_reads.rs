@@ -8,9 +8,8 @@ use betterlite_db::mcp_user_credentials::types::{CredentialError, OAuthCredentia
 use betterlite_db::oauth_token_resolution::ports::{
     TokenEndpointPost, TokenRequestBuilder, TokenServices,
 };
-use betterlite_db::oauth_token_resolution::{OauthBindingPort, TokenResolutionError};
-// ast-grep-ignore: no-long-names - B4715 owns this public resolver
 use betterlite_db::oauth_token_resolution::resolve_valid_user_oauth_token as resolve_token;
+use betterlite_db::oauth_token_resolution::{OauthBindingPort, TokenResolutionError};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::rest_access::error::RestAccessError;

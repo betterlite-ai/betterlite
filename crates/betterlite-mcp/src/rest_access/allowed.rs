@@ -12,11 +12,11 @@ pub trait AccessContexts: Send + Sync {
     fn contexts(
         &self,
         auth: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, String>> + Send;
+    ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, RestAccessError>> + Send;
     fn allowed_servers(
         &self,
         context: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<Vec<String>, String>> + Send;
+    ) -> impl Future<Output = Result<Vec<String>, RestAccessError>> + Send;
 }
 
 #[derive(Debug)]
@@ -52,14 +52,10 @@ pub async fn resolve_allowed_servers_with_ip_filter<P: AccessContexts>(
     requested: &str,
     client_ip: Option<&str>,
 ) -> Result<AllowedForCall, RestAccessError> {
-    let contexts = port.contexts(auth).await.map_err(RestAccessError::Port)?;
+    let contexts = port.contexts(auth).await?;
     let mut union = BTreeSet::new();
     for context in contexts {
-        union.extend(
-            port.allowed_servers(&context)
-                .await
-                .map_err(RestAccessError::Port)?,
-        );
+        union.extend(port.allowed_servers(&context).await?);
     }
     let ids: Vec<String> = union.into_iter().collect();
     let allowed: BTreeSet<String> = filter_server_ids_by_ip(registry, &ids, client_ip)

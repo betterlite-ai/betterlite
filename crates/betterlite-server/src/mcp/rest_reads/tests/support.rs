@@ -27,6 +27,7 @@ use std::sync::Mutex;
 pub(super) struct Fake {
     pub(super) calls: Mutex<Vec<String>>,
     pub(super) fail: bool,
+    pub(super) stored: Mutex<Option<JsonData>>,
 }
 impl Fake {
     pub(super) fn resolver(&self) -> TokenResolver<'_, Self, Self, Self> {
@@ -56,7 +57,9 @@ impl CredentialRows for Fake {
         if self.fail {
             Err(table_error())
         } else {
-            Ok(Some(row()))
+            Ok(Some(
+                self.stored.lock().unwrap().clone().unwrap_or_else(row),
+            ))
         }
     }
     async fn find_credentials(
@@ -77,8 +80,16 @@ impl CredentialRows for Fake {
         &self,
         user: &str,
         id: &str,
-        _text: &str,
+        text: &str,
     ) -> Result<(), McpTableError> {
+        let saved = JsonData::Object(BTreeMap::from([
+            ("server_id".to_owned(), JsonData::String(id.to_owned())),
+            (
+                "credential_b64".to_owned(),
+                JsonData::String(text.to_owned()),
+            ),
+        ]));
+        *self.stored.lock().unwrap() = Some(saved);
         self.calls.lock().unwrap().push(format!("save:{user}:{id}"));
         Ok(())
     }

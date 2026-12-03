@@ -135,6 +135,7 @@ async fn live_store_failures_are_ports() {
     let fake = Fake {
         calls: Mutex::new(Vec::new()),
         fail: true,
+        stored: Mutex::new(None),
     };
     let cipher = cipher();
     let live = LiveRestReads {
@@ -171,7 +172,10 @@ async fn refresh_uses_store_only_when_needed() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(token.access_token.unwrap().expose_secret(), "test-token");
+    assert_eq!(
+        token.access_token.unwrap().expose_secret(),
+        "test-refreshed"
+    );
     assert_eq!(
         *fake.calls.lock().unwrap(),
         [

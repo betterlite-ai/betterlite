@@ -14,22 +14,28 @@ struct Fake {
     ids: Vec<String>,
 }
 impl AccessContexts for Fake {
-    async fn contexts(&self, caller: &UserAPIKeyAuth) -> Result<Vec<UserAPIKeyAuth>, String> {
+    async fn contexts(
+        &self,
+        caller: &UserAPIKeyAuth,
+    ) -> Result<Vec<UserAPIKeyAuth>, RestAccessError> {
         assert_eq!(
             serde_json::to_string(caller).unwrap(),
             serde_json::to_string(&auth("test-caller")).unwrap()
         );
         self.calls.lock().unwrap().push("contexts".to_owned());
         if self.fault == Some("contexts") {
-            return Err("test-contexts".to_owned());
+            return Err(RestAccessError::Port("test-contexts".to_owned()));
         }
         Ok(vec![auth("test-first"), auth("test-second")])
     }
-    async fn allowed_servers(&self, context: &UserAPIKeyAuth) -> Result<Vec<String>, String> {
+    async fn allowed_servers(
+        &self,
+        context: &UserAPIKeyAuth,
+    ) -> Result<Vec<String>, RestAccessError> {
         let encoded = serde_json::to_string(context).unwrap();
         self.calls.lock().unwrap().push(encoded.clone());
         if self.fault == Some("allowed") {
-            return Err("test-allowed".to_owned());
+            return Err(RestAccessError::Port("test-allowed".to_owned()));
         }
         if encoded == serde_json::to_string(&auth("test-first")).unwrap() {
             Ok(vec!["test-extra".to_owned(), "test-unknown".to_owned()])

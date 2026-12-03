@@ -11,19 +11,27 @@ struct Fake {
     lookup: Result<Option<ToolsetRef>, RestAccessError>,
     refusal: Option<RestAccessError>,
 }
-impl ActingPorts for Fake {
-    async fn acting_user_auth(
+impl Fake {
+    fn identity(
         &self,
         caller: &UserAPIKeyAuth,
+        event: String,
+        user: &str,
     ) -> Result<UserAPIKeyAuth, RestAccessError> {
         assert_eq!(
             serde_json::to_string(caller).unwrap(),
             serde_json::to_string(&auth("test-caller")).unwrap()
         );
-        self.calls.lock().unwrap().push("acting".to_owned());
-        self.refusal
-            .clone()
-            .map_or_else(|| Ok(auth("test-acting")), Err)
+        self.calls.lock().unwrap().push(event);
+        self.refusal.clone().map_or_else(|| Ok(auth(user)), Err)
+    }
+}
+impl ActingPorts for Fake {
+    async fn acting_user_auth(
+        &self,
+        caller: &UserAPIKeyAuth,
+    ) -> Result<UserAPIKeyAuth, RestAccessError> {
+        self.identity(caller, "acting".to_owned(), "test-acting")
     }
     async fn toolset_by_name(&self, name: &str) -> Result<Option<ToolsetRef>, RestAccessError> {
         self.calls.lock().unwrap().push(format!("lookup:{name}"));
@@ -34,14 +42,7 @@ impl ActingPorts for Fake {
         caller: &UserAPIKeyAuth,
         id: &str,
     ) -> Result<UserAPIKeyAuth, RestAccessError> {
-        assert_eq!(
-            serde_json::to_string(caller).unwrap(),
-            serde_json::to_string(&auth("test-caller")).unwrap()
-        );
-        self.calls.lock().unwrap().push(format!("scope:{id}"));
-        self.refusal
-            .clone()
-            .map_or_else(|| Ok(auth("test-scoped")), Err)
+        self.identity(caller, format!("scope:{id}"), "test-scoped")
     }
 }
 
