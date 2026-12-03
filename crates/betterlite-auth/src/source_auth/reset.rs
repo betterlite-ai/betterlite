@@ -46,26 +46,30 @@ fn clear_team(view: &mut VerificationTokenView) {
 
 fn clear_token(token: &mut LiteLLMVerificationToken) {
     clear_token_policy(token);
+    for id in [
+        &mut token.key_name,
+        &mut token.key_alias,
+        &mut token.user_id,
+        &mut token.team_id,
+        &mut token.agent_id,
+        &mut token.project_id,
+        &mut token.org_id,
+        &mut token.created_by,
+        &mut token.updated_by,
+        &mut token.object_permission_id,
+        &mut token.rotation_interval,
+    ] {
+        *id = None;
+    }
     token.token = None;
-    token.key_name = None;
-    token.key_alias = None;
-    token.user_id = None;
-    token.team_id = None;
-    token.agent_id = None;
-    token.project_id = None;
-    token.org_id = None;
     token.created_at = None;
-    token.created_by = None;
     token.updated_at = None;
-    token.updated_by = None;
     token.settings_updated_at = None;
     token.last_active = None;
-    token.object_permission_id = None;
     token.object_permission = None;
     token.access_group_ids = None;
     token.rotation_count = Default::default();
     token.auto_rotate = Default::default();
-    token.rotation_interval = None;
     token.last_rotation_at = None;
     token.key_rotation_at = None;
 }

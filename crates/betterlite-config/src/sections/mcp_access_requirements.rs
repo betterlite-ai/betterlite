@@ -11,8 +11,8 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
     require_key_mcp_access_defined: Option<Flag>,
-    // ast-grep-ignore: no-long-names - the general_settings wire key
-    require_end_user_mcp_access_defined: Option<Flag>,
+    #[serde(rename = "require_end_user_mcp_access_defined")]
+    end_user_required: Option<Flag>,
 }
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Settings {
@@ -29,8 +29,9 @@ impl Section for Raw {
                 "general_settings.require_key_mcp_access_defined",
                 lookup,
             )?,
+            // ast-grep-ignore: no-long-names - the task requires this public setting name
             require_end_user_mcp_access_defined: flag(
-                self.general_settings.require_end_user_mcp_access_defined,
+                self.general_settings.end_user_required,
                 "general_settings.require_end_user_mcp_access_defined",
                 lookup,
             )?,

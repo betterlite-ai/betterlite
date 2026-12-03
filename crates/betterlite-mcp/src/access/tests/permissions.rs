@@ -5,6 +5,7 @@ use crate::auth::object_permission_hydration::reads::{
 };
 use crate::server_grants::error::GrantReadError;
 use crate::server_grants::{GrantReads, RegistryGrantReads, TeamRecord, ToolGrants};
+use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
@@ -115,6 +116,9 @@ impl GrantReads for Reads {
     ) -> Result<Option<Vec<String>>, GrantReadError> {
         let mut state = self.0.lock().unwrap();
         state.calls.push(format!("roster:{id}:{fresh}"));
+        if state.fault.as_deref() == Some("roster") {
+            return Err(GrantReadError::User(UserLookupError::NoDatabase));
+        }
         Ok(Some(state.roster.clone()))
     }
     async fn access_group_server_ids(

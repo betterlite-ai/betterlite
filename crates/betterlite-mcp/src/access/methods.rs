@@ -64,20 +64,26 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         if !source_identity(auth).has_managed_agent_policy {
             return Ok(Vec::new());
         }
-        managed_agents::resolve(self, auth).await.map_err(|error| {
-            warn!("Agent MCP policy is unavailable: {error}");
-            AccessError::Identity(AgentIdentityFailure {
-                code: FailureCode::PolicyUnavailable,
-                message: "Agent MCP policy is unavailable".to_owned(),
-            })
-        })
+        match managed_agents::resolve(self, auth).await {
+            Ok(servers) => Ok(servers),
+            Err(error) => {
+                warn!("Agent MCP policy is unavailable: {error}");
+                Err(AccessError::Identity(AgentIdentityFailure {
+                    code: FailureCode::PolicyUnavailable,
+                    message: "Agent MCP policy is unavailable".to_owned(),
+                }))
+            }
+        }
     }
     pub async fn delegated_resource_subject(
         &self,
         user_id: &str,
     ) -> Result<UserAPIKeyAuth, AccessError> {
-        let human = self.human.reload_admitted_user(user_id, true).await?;
-        Ok(with_explicit_grants_only(human))
+        self.human
+            .reload_admitted_user(user_id, true)
+            .await
+            .map(with_explicit_grants_only)
+            .map_err(AccessError::from)
     }
     pub async fn admitted_subject_sources(
         &self,
@@ -162,11 +168,9 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         auth: &UserAPIKeyAuth,
         allowed_team_ids: Option<&BTreeSet<String>>,
     ) -> Result<Vec<String>, AccessError> {
-        let mut servers = IndexSet::new();
-        for grant in self.admitted_source_grants(auth, allowed_team_ids).await? {
-            servers.extend(grant.servers);
-        }
-        Ok(servers.into_iter().collect())
+        let grants = self.admitted_source_grants(auth, allowed_team_ids).await?;
+        let union: IndexSet<String> = grants.into_iter().flat_map(|grant| grant.servers).collect();
+        Ok(union.into_iter().collect())
     }
     pub async fn billing_auth_for_tool_call(
         &self,

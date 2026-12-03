@@ -1,5 +1,6 @@
 use super::{
-    AccessError, AccessReadError, AccessReads, AccessScope, McpAccess, RegistryReads, ServerAccess,
+    AccessError, AccessReadError, AccessReads, AccessScope, AccessSettings, McpAccess,
+    RegistryReads, ServerAccess,
 };
 use crate::auth::object_permission_hydration::reads::ObjectPermissionReads;
 use crate::ceilings::agent::{AgentCeilings as _, agent_capped_servers};
@@ -9,7 +10,7 @@ use crate::ceilings::error::CeilingsError;
 use crate::ceilings::org::OrgCeilings as _;
 use crate::ceilings::reads::CeilingReads;
 use crate::ceilings::user::UserCeilings as _;
-use crate::ceilings::{Capped, CeilingSource};
+use crate::ceilings::{Capped, CeilingSource, Ceilings};
 use crate::server_grants::auth::{GrantAuth, GrantAuthError};
 use crate::server_grants::error::ServerGrantsError;
 use crate::server_grants::{GrantReads, NO_MCP_SERVERS};
@@ -99,19 +100,27 @@ async fn resolve<
     auth: Option<&UserAPIKeyAuth>,
     keyless: bool,
 ) -> StepResult<ServerAccess, G, C> {
+    let empty_scope = ServerAccess {
+        server_ids: Vec::new(),
+        scope: AccessScope::Scoped,
+    };
     let Some(base) = key_and_team(access, auth, keyless).await? else {
-        return Ok(ServerAccess {
-            server_ids: Vec::new(),
-            scope: AccessScope::Scoped,
-        });
+        return Ok(empty_scope);
     };
-    let Some(lower) = end_and_agent(access, auth, base).await? else {
-        return Ok(ServerAccess {
-            server_ids: Vec::new(),
-            scope: AccessScope::Scoped,
-        });
+    let Some(lower) = end_and_agent(&access.ceilings, &access.settings, auth, base).await? else {
+        return Ok(empty_scope);
     };
-    finish(access, auth, lower, keyless).await
+    let capped = finish(&access.ceilings, auth, lower, keyless).await?;
+    let scoped = capped.restricts || access.reads.key_declares_mcp_scope(auth).await?;
+    let unique: IndexSet<String> = capped.servers.into_iter().collect();
+    Ok(ServerAccess {
+        server_ids: unique.into_iter().collect(),
+        scope: if scoped {
+            AccessScope::Scoped
+        } else {
+            AccessScope::Unscoped
+        },
+    })
 }
 
 async fn key_and_team<
@@ -153,20 +162,13 @@ async fn key_and_team<
     }))
 }
 
-async fn finish<
-    R: AccessReads,
-    V: RegistryReads,
-    G: GrantReads,
-    C: CeilingReads,
-    H: DelegatedHuman,
->(
-    access: &McpAccess<R, V, G, C, H>,
+async fn finish<C: CeilingReads>(
+    ceilings: &Ceilings<C>,
     auth: Option<&UserAPIKeyAuth>,
     lower: Capped,
     keyless: bool,
-) -> StepResult<ServerAccess, G, C> {
-    let caller = access
-        .ceilings
+) -> Result<Capped, CeilingsError<C::Error>> {
+    let caller = ceilings
         .apply_agent_caller_ceiling(lower.servers, auth)
         .await?;
     let source = if keyless {
@@ -174,24 +176,16 @@ async fn finish<
     } else {
         CeilingSource::Key
     };
-    let user = access
-        .ceilings
+    let user = ceilings
         .apply_user_server_ceiling(caller.servers, auth, source)
         .await?;
     let restricted = lower.restricts || caller.restricts || user.restricts;
-    let org = access
-        .ceilings
+    let org = ceilings
         .apply_primary_org_ceiling(user.servers, auth, restricted, source)
         .await?;
-    let scoped = restricted || org.restricts || access.reads.key_declares_mcp_scope(auth).await?;
-    let unique: IndexSet<String> = org.servers.into_iter().collect();
-    Ok(ServerAccess {
-        server_ids: unique.into_iter().collect(),
-        scope: if scoped {
-            AccessScope::Scoped
-        } else {
-            AccessScope::Unscoped
-        },
+    Ok(Capped {
+        servers: org.servers,
+        restricts: restricted || org.restricts,
     })
 }
 
@@ -207,20 +201,16 @@ fn key_team(key: Vec<String>, team: Vec<String>, require_key: bool) -> Vec<Strin
     }
 }
 
-async fn end_and_agent<
-    R: AccessReads,
-    V: RegistryReads,
-    G: GrantReads,
-    C: CeilingReads,
-    H: DelegatedHuman,
->(
-    access: &McpAccess<R, V, G, C, H>,
+async fn end_and_agent<C: CeilingReads>(
+    ceilings: &Ceilings<C>,
+    settings: &AccessSettings,
     auth: Option<&UserAPIKeyAuth>,
     mut allowed: Capped,
-) -> StepResult<Option<Capped>, G, C> {
+) -> Result<Option<Capped>, CeilingsError<C::Error>> {
     if auth.is_some_and(|caller| source_identity(caller).end_user_id.is_some()) {
-        let end = access.ceilings.end_user_servers(auth).await?;
-        if end.is_empty() && access.settings.require_end_user_mcp_access_defined {
+        let end = ceilings.end_user_servers(auth).await?;
+        // ast-grep-ignore: no-long-names - the task requires this public setting name
+        if end.is_empty() && settings.require_end_user_mcp_access_defined {
             return Ok(None);
         }
         if !end.is_empty() {
@@ -229,8 +219,8 @@ async fn end_and_agent<
         }
     }
     if auth.is_some_and(|caller| source_identity(caller).agent_id.is_some()) {
-        let agent = access.ceilings.agent_servers(auth, None).await?;
-        let groups = access.ceilings.agent_access_group_ceiling(auth).await?;
+        let agent = ceilings.agent_servers(auth, None).await?;
+        let groups = ceilings.agent_access_group_ceiling(auth).await?;
         if let Some(capped) = agent_capped_servers(&allowed.servers, &agent, groups.as_deref()) {
             allowed.servers = capped;
             allowed.restricts = true;

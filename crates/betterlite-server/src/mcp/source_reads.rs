@@ -103,10 +103,7 @@ impl<Permissions: ObjectPermissionReads, Groups: AccessGroupReads + Send> Access
         &self,
         auth: Option<&UserAPIKeyAuth>,
     ) -> Result<bool, AccessReadError> {
-        let record = auth
-            .map(|caller| McpAuth::from_auth(&copy_for_cache(caller)))
-            .transpose()
-            .map_err(|error| AccessReadError::Failed(error.to_string()))?;
+        let record = permission_record(auth)?;
         Ok(record
             .and_then(|key| key.object_permission)
             .is_some_and(|permission| permission.mcp_servers.0.is_some()))
@@ -115,10 +112,7 @@ impl<Permissions: ObjectPermissionReads, Groups: AccessGroupReads + Send> Access
         &self,
         auth: Option<&UserAPIKeyAuth>,
     ) -> Result<bool, AccessReadError> {
-        let record = auth
-            .map(|caller| McpAuth::from_auth(&copy_for_cache(caller)))
-            .transpose()
-            .map_err(|error| AccessReadError::Failed(error.to_string()))?;
+        let record = permission_record(auth)?;
         Ok(key_or_team_declares_toolsets(&self.permissions, record.as_ref()).await)
     }
     async fn managed_agent_ceilings(
@@ -195,4 +189,10 @@ fn org_budget(result: Result<(), TenantBudgetError>) -> BudgetState {
         Err(TenantBudgetError::Denied(_)) => BudgetState::Exceeded,
         Err(error) => BudgetState::Failed(error.to_string()),
     }
+}
+
+fn permission_record(auth: Option<&UserAPIKeyAuth>) -> Result<Option<McpAuth>, AccessReadError> {
+    auth.map(|caller| McpAuth::from_auth(&copy_for_cache(caller)))
+        .transpose()
+        .map_err(|error| AccessReadError::Failed(error.to_string()))
 }

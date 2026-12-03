@@ -182,3 +182,28 @@ async fn own_opt_out_does_not_remove_team_grants() {
     assert_eq!(result.scope, AccessScope::Unscoped);
     assert_eq!(result.server_ids, strings(&["team-server"]));
 }
+
+#[tokio::test]
+async fn roster_lookup_failure_preserves_own_grants() {
+    let resolver = access();
+    resolver.reads.0.lock().unwrap().fault = Some("roster".to_owned());
+    let subject = auth(
+        r#"{"user_id":"human","object_permission":{"object_permission_id":"own","mcp_servers":["own-server"]}}"#,
+    );
+    assert_eq!(
+        resolver
+            .resolve_admitted_subject_servers(&subject, None)
+            .await
+            .unwrap(),
+        strings(&["own-server"])
+    );
+    assert!(
+        resolver
+            .reads
+            .0
+            .lock()
+            .unwrap()
+            .calls
+            .contains(&"roster:human:false".to_owned())
+    );
+}
