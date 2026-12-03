@@ -147,32 +147,33 @@ where
         provider_path: Option<&str>,
         query: &Query,
     ) -> Result<CredentialInput, Failure> {
-        let selection = select_target(query.target_model_names.as_deref());
-        if let TargetSelection::One(target) = selection {
-            if self.state.catalog.is_none() {
-                return Err(Failure::Refused(errors::http(
-                    500,
-                    ROUTER_NOT_INITIALIZED_MESSAGE,
-                )));
+        match select_target(query.target_model_names.as_deref()) {
+            TargetSelection::One(target) => {
+                if self.state.catalog.is_none() {
+                    return Err(Failure::Refused(errors::http(
+                        500,
+                        ROUTER_NOT_INITIALIZED_MESSAGE,
+                    )));
+                }
+                let credentials = authorized_credentials(
+                    self.state.catalog.as_deref(),
+                    self.state.grants.as_ref(),
+                    target,
+                    self.principal,
+                    "file list",
+                )
+                .await
+                .map_err(|error| Failure::Refused(errors::routing(error)))?;
+                Ok(CredentialInput::Model(credentials))
             }
-            let credentials = authorized_credentials(
-                self.state.catalog.as_deref(),
-                self.state.grants.as_ref(),
-                target,
-                self.principal,
-                "file list",
-            )
-            .await
-            .map_err(|error| Failure::Refused(errors::routing(error)))?;
-            return Ok(CredentialInput::Model(credentials));
+            TargetSelection::Many => Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE))),
+            TargetSelection::Missing => {
+                let provider = self
+                    .provider(provider_path, query, None)?
+                    .unwrap_or_else(|| String::from("openai"));
+                Ok(CredentialInput::Team(provider))
+            }
         }
-        if let TargetSelection::Many = selection {
-            return Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE)));
-        }
-        let provider = self
-            .provider(provider_path, query, None)?
-            .unwrap_or_else(|| String::from("openai"));
-        Ok(CredentialInput::Team(provider))
     }
     async fn credential_read(
         &mut self,

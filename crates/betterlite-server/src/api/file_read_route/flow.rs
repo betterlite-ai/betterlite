@@ -173,17 +173,18 @@ impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
 }
 
 pub(super) fn routed_debug(operation: Operation, model: &str, original_file_id: Option<&str>) {
-    if let Operation::Retrieve = operation {
-        if let Some(original) = original_file_id.filter(|original| !original.is_empty()) {
-            tracing::debug!(
-                "Retrieved file using model: {}, original_id: {}",
-                model,
-                original
-            );
-        } else {
-            tracing::debug!("Retrieved file using model: {}", model);
+    match operation {
+        Operation::Retrieve => {
+            if let Some(original) = original_file_id.filter(|original| !original.is_empty()) {
+                tracing::debug!(
+                    "Retrieved file using model: {}, original_id: {}",
+                    model,
+                    original
+                );
+            } else {
+                tracing::debug!("Retrieved file using model: {}", model);
+            }
         }
-    } else {
-        tracing::debug!("Listed files using model: {}", model);
+        Operation::List => tracing::debug!("Listed files using model: {}", model),
     }
 }

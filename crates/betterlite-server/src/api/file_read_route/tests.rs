@@ -216,16 +216,21 @@ async fn verify_encoded_file_routing() {
     );
 
     let empty = r#"{"id":"","object":"file","bytes":3,"created_at":1,"filename":"a.txt","purpose":"assistants"}"#;
-    let sdk_2 = Arc::new(Sdk::replying(Some(file_reply(file(empty)))));
-    let state_2 = Setup::new(Arc::clone(&sdk_2))
+    let empty_id_sdk = Arc::new(Sdk::replying(Some(file_reply(file(empty)))));
+    let empty_id_state = Setup::new(Arc::clone(&empty_id_sdk))
         .with_catalog(catalog(&[(
             "m",
             credentials("openai", "sk-routed", "https://routed.mock"),
         )]))
         .state();
-    let reply_2 = call(&state_2, Some(&caller()), &format!("/files/{encoded}")).await;
-    assert_eq!(reply_2.status, StatusCode::OK);
-    assert_eq!(text(&reply_2.body, "/id"), "");
+    let empty_id_reply = call(
+        &empty_id_state,
+        Some(&caller()),
+        &format!("/files/{encoded}"),
+    )
+    .await;
+    assert_eq!(empty_id_reply.status, StatusCode::OK);
+    assert_eq!(text(&empty_id_reply.body, "/id"), "");
 }
 
 async fn verify_unmanaged_team_credentials() {
@@ -261,22 +266,27 @@ async fn retrieve_managed_requirement() {
     assert_managed_model_routing_behavior().await;
 }
 
-type ManagedCase = (
-    Setup,
-    String,
-    (StatusCode, &'static str, &'static str),
-    &'static str,
-    Option<Arc<Sdk>>,
-);
-const INTERNAL_ERROR: (StatusCode, &str, &str) = (
-    StatusCode::INTERNAL_SERVER_ERROR,
-    "internal_server_error",
-    "500",
-);
+#[derive(Clone, Copy)]
+struct RouteExpectation {
+    status: StatusCode,
+    error_type: &'static str,
+    param: Option<&'static str>,
+    code: &'static str,
+    message: &'static str,
+}
+
+type ManagedCase = (Setup, String, RouteExpectation, Option<Arc<Sdk>>);
+const INTERNAL_ERROR: RouteExpectation = RouteExpectation {
+    status: StatusCode::INTERNAL_SERVER_ERROR,
+    error_type: "internal_server_error",
+    param: None,
+    code: "500",
+    message: MANAGED_HOOK_MISSING_MESSAGE,
+};
 
 async fn assert_managed_cases(unified: &str) {
-    for (setup, uri, (status, error_type, code), message, sdk) in managed_cases(unified) {
-        assert_managed_route_error(setup, &uri, status, error_type, code, message, sdk).await;
+    for (setup, uri, expectation, sdk) in managed_cases(unified) {
+        assert_managed_route_error(setup, &uri, expectation, sdk).await;
     }
     assert_raw_file_requires_managed_id().await;
 }
@@ -289,28 +299,33 @@ fn managed_cases(unified: &str) -> [ManagedCase; 4] {
             Setup::new(Arc::clone(&sdk)),
             id.clone(),
             INTERNAL_ERROR,
-            MANAGED_HOOK_MISSING_MESSAGE,
             Some(sdk),
         ),
         (
             Setup::new(Arc::new(Sdk::default())).requiring_managed_files(),
             id.clone(),
-            INTERNAL_ERROR,
-            OWNERSHIP_UNAVAILABLE,
+            RouteExpectation {
+                message: OWNERSHIP_UNAVAILABLE,
+                ..INTERNAL_ERROR
+            },
             None,
         ),
         (
             Setup::new(Arc::new(Sdk::default())).with_checker(CheckerAccess::Denied, true),
             id.clone(),
-            (StatusCode::FORBIDDEN, "permission_error", "403"),
-            "The caller does not have access to this managed file id.",
+            RouteExpectation {
+                status: StatusCode::FORBIDDEN,
+                error_type: "permission_error",
+                param: None,
+                code: "403",
+                message: "The caller does not have access to this managed file id.",
+            },
             None,
         ),
         (
             Setup::new(Arc::new(Sdk::default())).with_checker(CheckerAccess::Allowed, true),
             id,
             INTERNAL_ERROR,
-            MANAGED_HOOK_MISSING_MESSAGE,
             None,
         ),
     ]
@@ -319,14 +334,11 @@ fn managed_cases(unified: &str) -> [ManagedCase; 4] {
 async fn assert_managed_route_error(
     setup: Setup,
     uri: &str,
-    status: StatusCode,
-    error_type: &str,
-    code: &str,
-    message: &str,
+    expectation: RouteExpectation,
     sdk: Option<Arc<Sdk>>,
 ) {
     let state = setup.state();
-    assert_route_error(&state, uri, status, error_type, None, code, message).await;
+    assert_route_error(&state, uri, expectation).await;
     if let Some(sdk) = sdk {
         assert!(sdk.answers().is_empty());
     }
@@ -337,10 +349,13 @@ async fn assert_raw_file_requires_managed_id() {
     assert_managed_route_error(
         setup,
         "/files/f",
-        StatusCode::BAD_REQUEST,
-        "invalid_request_error",
-        "400",
-        RAW_FILE,
+        RouteExpectation {
+            status: StatusCode::BAD_REQUEST,
+            error_type: "invalid_request_error",
+            param: None,
+            code: "400",
+            message: RAW_FILE,
+        },
         None,
     )
     .await;
@@ -353,15 +368,17 @@ async fn assert_managed_model_routing_behavior() {
 
 async fn assert_missing_model_router() {
     let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
-    let state = Setup::new(Arc::clone(&sdk)).state();
+    let missing_model_router_state = Setup::new(Arc::clone(&sdk)).state();
     assert_route_error(
-        &state,
+        &missing_model_router_state,
         "/files/f?model=m",
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal_server_error",
-        None,
-        "500",
-        "{'error': 'Router not initialized. Cannot use model-based routing.'}",
+        RouteExpectation {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            error_type: "internal_server_error",
+            param: None,
+            code: "500",
+            message: "{'error': 'Router not initialized. Cannot use model-based routing.'}",
+        },
     )
     .await;
     assert!(sdk.answers().is_empty());
@@ -378,7 +395,7 @@ async fn assert_forbidden_model_grant() {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })));
-    let state = Setup::new(Arc::clone(&sdk))
+    let forbidden_model_grant_state = Setup::new(Arc::clone(&sdk))
         .with_catalog(catalog(&[(
             "m",
             credentials("openai", "sk-m", "https://m.mock"),
@@ -386,13 +403,15 @@ async fn assert_forbidden_model_grant() {
         .with_grants(grants)
         .state();
     assert_route_error(
-        &state,
+        &forbidden_model_grant_state,
         "/files/f?model=m",
-        StatusCode::FORBIDDEN,
-        "permission_error",
-        None,
-        "403",
-        "",
+        RouteExpectation {
+            status: StatusCode::FORBIDDEN,
+            error_type: "permission_error",
+            param: None,
+            code: "403",
+            message: "",
+        },
     )
     .await;
     assert!(sdk.answers().is_empty());
@@ -401,16 +420,18 @@ async fn assert_forbidden_model_grant() {
 async fn assert_route_error(
     state: &Arc<FileReadState<support::Catalog, Grants>>,
     uri: &str,
-    status: StatusCode,
-    error_type: &str,
-    param: Option<&str>,
-    code: &str,
-    message: &str,
+    expectation: RouteExpectation,
 ) {
     let response = call(state, Some(&caller()), uri).await;
-    assert_envelope(&response, status, error_type, param, code);
-    if !message.is_empty() {
-        assert_eq!(text(&response.body, "/error/message"), message);
+    assert_envelope(
+        &response,
+        expectation.status,
+        expectation.error_type,
+        expectation.param,
+        expectation.code,
+    );
+    if !expectation.message.is_empty() {
+        assert_eq!(text(&response.body, "/error/message"), expectation.message);
     }
 }
 
@@ -423,27 +444,36 @@ async fn list_limits_and_ignored_cursor() {
 
 async fn assert_provider_ignores_list_parameters() {
     let listing = FileListing::Files(vec![file(FILE), file(SECOND)]);
-    let sdk_1 = Arc::new(Sdk::replying(Some(listing_reply(listing.clone()))));
+    let listing_sdk = Arc::new(Sdk::replying(Some(listing_reply(listing.clone()))));
     let pre_call = Arc::new(PreCallFake::default());
-    let state_1 = Setup::new(Arc::clone(&sdk_1))
+    let listing_state = Setup::new(Arc::clone(&listing_sdk))
         .with_pre_call(Arc::clone(&pre_call))
         .state();
-    let reply_1 = call(&state_1, Some(&caller()), "/files").await;
-    assert_eq!(reply_1.status, StatusCode::OK, "/files");
-    assert_eq!(text(&reply_1.body, "/data/1/id"), "g");
-    assert_eq!(text(&reply_1.body, "/first_id"), "f");
-    assert_eq!(text(&reply_1.body, "/last_id"), "g");
-    let reply_2 = call(&state_1, Some(&caller()), "/files?limit=1").await;
-    assert_eq!(reply_2.status, StatusCode::OK, "/files?limit=1");
-    assert_eq!(text(&reply_2.body, "/data/1/id"), "g");
-    assert_eq!(text(&reply_2.body, "/first_id"), "f");
-    assert_eq!(text(&reply_2.body, "/last_id"), "g");
-    let reply_3 = call(&state_1, Some(&caller()), "/files?limit=10000&after=f").await;
-    assert_eq!(reply_3.status, StatusCode::OK, "/files?limit=10000&after=f");
-    assert_eq!(text(&reply_3.body, "/data/1/id"), "g");
-    assert_eq!(text(&reply_3.body, "/first_id"), "f");
-    assert_eq!(text(&reply_3.body, "/last_id"), "g");
-    let recorded = sdk_1.answers();
+    let default_list_reply = call(&listing_state, Some(&caller()), "/files").await;
+    assert_eq!(default_list_reply.status, StatusCode::OK, "/files");
+    assert_eq!(text(&default_list_reply.body, "/data/1/id"), "g");
+    assert_eq!(text(&default_list_reply.body, "/first_id"), "f");
+    assert_eq!(text(&default_list_reply.body, "/last_id"), "g");
+    let limited_list_reply = call(&listing_state, Some(&caller()), "/files?limit=1").await;
+    assert_eq!(limited_list_reply.status, StatusCode::OK, "/files?limit=1");
+    assert_eq!(text(&limited_list_reply.body, "/data/1/id"), "g");
+    assert_eq!(text(&limited_list_reply.body, "/first_id"), "f");
+    assert_eq!(text(&limited_list_reply.body, "/last_id"), "g");
+    let cursor_list_reply = call(
+        &listing_state,
+        Some(&caller()),
+        "/files?limit=10000&after=f",
+    )
+    .await;
+    assert_eq!(
+        cursor_list_reply.status,
+        StatusCode::OK,
+        "/files?limit=10000&after=f"
+    );
+    assert_eq!(text(&cursor_list_reply.body, "/data/1/id"), "g");
+    assert_eq!(text(&cursor_list_reply.body, "/first_id"), "f");
+    assert_eq!(text(&cursor_list_reply.body, "/last_id"), "g");
+    let recorded = listing_sdk.answers();
     assert_eq!(recorded[0].kwargs.limit, None);
     assert_eq!(recorded[0].kwargs.after, None);
     assert_eq!(recorded[0].purpose, None);
@@ -457,40 +487,52 @@ async fn assert_provider_ignores_list_parameters() {
 
 async fn assert_invalid_list_limits() {
     let limit_pre_call = Arc::new(PreCallFake::default());
-    let state_2 = Setup::new(Arc::new(Sdk::default()))
+    let limit_state = Setup::new(Arc::new(Sdk::default()))
         .with_pre_call(Arc::clone(&limit_pre_call))
         .state();
-    let reply_4 = call(&state_2, Some(&caller()), "/files?limit=0").await;
+    let below_minimum_reply = call(&limit_state, Some(&caller()), "/files?limit=0").await;
     assert_envelope(
-        &reply_4,
+        &below_minimum_reply,
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
         Some("limit"),
         "400",
     );
     assert_eq!(
-        text(&reply_4.body, "/error/message"),
+        text(&below_minimum_reply.body, "/error/message"),
         "Invalid 'limit': integer below minimum value. Expected a value >= 1, but got 0 instead."
     );
-    let reply_5 = call(&state_2, Some(&caller()), "/files?limit=10001").await;
+    let above_maximum_reply = call(&limit_state, Some(&caller()), "/files?limit=10001").await;
     assert_envelope(
-        &reply_5,
+        &above_maximum_reply,
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
         Some("limit"),
         "400",
     );
     assert_eq!(
-        text(&reply_5.body, "/error/message"),
+        text(&above_maximum_reply.body, "/error/message"),
         "Invalid 'limit': integer above maximum value. Expected a value <= 10000, but got 10001 instead."
     );
-    let reply_6 = call(&state_2, Some(&caller()), "/files?limit=abc").await;
-    assert_eq!(reply_6.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(text(&reply_6.body, "/detail/0/loc/0"), "query");
-    assert_eq!(text(&reply_6.body, "/detail/0/loc/1"), "limit");
-    assert_eq!(text(&reply_6.body, "/detail/0/type"), "int_parsing");
-    assert_eq!(text(&reply_6.body, "/detail/0/input"), "abc");
-    assert!(reply_6.body.pointer("/error").is_none());
+    let unparsable_limit_reply = call(&limit_state, Some(&caller()), "/files?limit=abc").await;
+    assert_eq!(
+        unparsable_limit_reply.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        text(&unparsable_limit_reply.body, "/detail/0/loc/0"),
+        "query"
+    );
+    assert_eq!(
+        text(&unparsable_limit_reply.body, "/detail/0/loc/1"),
+        "limit"
+    );
+    assert_eq!(
+        text(&unparsable_limit_reply.body, "/detail/0/type"),
+        "int_parsing"
+    );
+    assert_eq!(text(&unparsable_limit_reply.body, "/detail/0/input"), "abc");
+    assert!(unparsable_limit_reply.body.pointer("/error").is_none());
     assert!(limit_pre_call.calls().is_empty());
 }
 
@@ -561,16 +603,16 @@ async fn assert_invalid_list_targets() {
         assert_eq!(text(&reply.body, "/error/message"), TARGET_NAMES_MESSAGE);
     }
     let no_router = Setup::new(Arc::new(Sdk::default())).state();
-    let reply_2 = call(&no_router, Some(&caller()), "/files?target_model_names=a").await;
+    let no_router_reply = call(&no_router, Some(&caller()), "/files?target_model_names=a").await;
     assert_envelope(
-        &reply_2,
+        &no_router_reply,
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
     );
     assert_eq!(
-        text(&reply_2.body, "/error/message"),
+        text(&no_router_reply.body, "/error/message"),
         ROUTER_NOT_INITIALIZED_MESSAGE
     );
 }
@@ -751,17 +793,17 @@ async fn assert_list_hook_replacements() {
     assert_eq!(text(&reply.body, "/id"), "g");
     assert_eq!(hooks.successes().len(), 1);
 
-    let hooks_2 = Arc::new(Hooks::replacing(ListedResponse::Built(built_page(&[
+    let built_page_hooks = Arc::new(Hooks::replacing(ListedResponse::Built(built_page(&[
         file(SECOND),
     ]))));
-    let state_2 = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
+    let built_page_state = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
         FileListing::Files(vec![file(FILE)]),
     )))))
-    .with_hooks(hooks_2)
+    .with_hooks(built_page_hooks)
     .state();
-    let reply_2 = call(&state_2, Some(&caller()), "/files").await;
-    assert_eq!(reply_2.status, StatusCode::OK);
-    assert_eq!(text(&reply_2.body, "/data/0/id"), "f");
+    let built_page_reply = call(&built_page_state, Some(&caller()), "/files").await;
+    assert_eq!(built_page_reply.status, StatusCode::OK);
+    assert_eq!(text(&built_page_reply.body, "/data/0/id"), "f");
 }
 
 #[tokio::test]
@@ -780,8 +822,8 @@ async fn assert_hidden_response_headers() {
             ("api_base", "https://mock.test/v1?secret=x"),
         ]),
     };
-    let state = Setup::new(Arc::new(Sdk::replying(Some(hidden_reply)))).state();
-    let reply = call(&state, Some(&caller()), "/files/f").await;
+    let hidden_response_state = Setup::new(Arc::new(Sdk::replying(Some(hidden_reply)))).state();
+    let reply = call(&hidden_response_state, Some(&caller()), "/files/f").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(header(&reply, "x-litellm-model-id"), "d");
     assert_eq!(header(&reply, "x-litellm-cache-key"), "c");
@@ -792,8 +834,8 @@ async fn assert_hidden_response_headers() {
     assert_eq!(header(&reply, "x-litellm-version"), VERSION);
     assert_eq!(header(&reply, "content-type"), "application/json");
 
-    let owner = context(r#"{"api_key":"sk-test","allowed_model_region":"eu"}"#);
-    let owner_reply = call(&state, Some(&owner), "/files/f").await;
+    let owner_context = context(r#"{"api_key":"sk-test","allowed_model_region":"eu"}"#);
+    let owner_reply = call(&hidden_response_state, Some(&owner_context), "/files/f").await;
     assert_eq!(header(&owner_reply, "x-litellm-model-region"), "eu");
 
     let missing = Setup::new(Arc::new(Sdk::replying(Some(file_reply(file(FILE)))))).state();
@@ -832,14 +874,14 @@ async fn assert_upstream_status_and_http_errors() {
     );
     assert_eq!(hooks.failures(), vec![String::from("status 404")]);
 
-    let state_2 = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Http {
+    let http_failure_state = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Http {
         status: 403,
         detail: String::from("forbidden"),
     })))
     .state();
-    let reply_2 = call(&state_2, Some(&caller()), "/files/f").await;
+    let http_failure_reply = call(&http_failure_state, Some(&caller()), "/files/f").await;
     assert_envelope(
-        &reply_2,
+        &http_failure_reply,
         StatusCode::FORBIDDEN,
         "permission_error",
         None,
@@ -870,13 +912,13 @@ async fn assert_raised_proxy_and_normalized_errors() {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     });
-    let state_2 = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Proxy(Box::new(
+    let proxy_failure_state = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Proxy(Box::new(
         proxy,
     )))))
     .state();
-    let reply_2 = call(&state_2, Some(&caller()), "/files").await;
+    let proxy_failure_reply = call(&proxy_failure_state, Some(&caller()), "/files").await;
     assert_envelope(
-        &reply_2,
+        &proxy_failure_reply,
         StatusCode::FORBIDDEN,
         "permission_error",
         None,
