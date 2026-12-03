@@ -813,11 +813,11 @@ async fn a_wrong_typed_advisor_field_names_the_field(
     };
     match error {
         MessagesExecuteError::FieldType {
-            field,
-            expected: text,
+            field: named_field,
+            expected: named_expected,
         } => {
-            assert_eq!(field, named);
-            assert_eq!(text, expected);
+            assert_eq!(named_field, named);
+            assert_eq!(named_expected, expected);
         }
         other => panic!("a wrong-typed advisor field raises a field error, not {other}"),
     }
