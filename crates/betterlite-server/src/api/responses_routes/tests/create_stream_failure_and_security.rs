@@ -293,3 +293,57 @@ async fn synthetic_events_preserve_output_and_usage() {
         Some(&Json::Number(serde_json::Number::from(5)))
     );
 }
+
+#[test]
+fn response_headers_preserve_admission_and_logging() {
+    use crate::api::responses_routes::processing::headers;
+    use crate::custom_headers::custom_headers;
+    use crate::pre_call_step::PreCallOutput;
+    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+    use betterlite_config::sections::detailed_timing::DetailedTiming;
+    use betterlite_logging::logging_state::correlation::{
+        CorrelationContext, CorrelationSettings, CorrelationSetup,
+    };
+    use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+    use betterlite_redact::secret::Redactor;
+
+    let init: LoggingInit = serde_json::from_str(
+        r#"{"model":"gpt-4o","call_type":"aresponses","start_time":"2026-01-01T00:00:00Z","litellm_call_id":"call-headers","function_id":"function-a","litellm_params":{"metadata":{"deployment":"deployment-a"}}}"#,
+    )
+    .unwrap();
+    let mut context = CorrelationContext::default();
+    let mut logging = LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut context,
+            settings: CorrelationSettings::default(),
+        },
+        &Redactor::new(8).unwrap(),
+        || String::from("trace-a"),
+        || Duration::ZERO,
+    )
+    .unwrap();
+    logging
+        .response_timing_metrics
+        .insert(String::from("litellm_overhead_time_ms"), 12.5);
+    let prepared = PreCallOutput {
+        data: serde_json::from_str(
+            r#"{"metadata":{"model_group":"group-a","litellm-key-remaining-requests-group-a":7}}"#,
+        )
+        .unwrap(),
+        logging,
+    };
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(
+        serde_json::from_str(r#"{"tpm_limit":100,"allowed_model_region":"eu"}"#).unwrap(),
+    ))
+    .unwrap();
+    let input = headers("version-a", &prepared, Some(&key)).unwrap();
+    let wire = custom_headers(&input, DetailedTiming::default());
+    assert_eq!(wire["x-litellm-call-id"], "call-headers");
+    assert_eq!(wire["x-litellm-version"], "version-a");
+    assert_eq!(wire["x-litellm-key-tpm-limit"], "100");
+    assert_eq!(wire["x-litellm-model-region"], "eu");
+    assert_eq!(wire["x-litellm-key-remaining-requests-group-a"], "7");
+    assert_eq!(wire["x-litellm-model-name"], "deployment-a");
+    assert_eq!(wire["x-litellm-overhead-duration-ms"], "12.5");
+}
