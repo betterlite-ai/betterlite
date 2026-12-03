@@ -25,9 +25,12 @@ pub(crate) struct SubjectCall<'flow, Users> {
 }
 
 // _resolve_oauth_authorization_user (L895-L918): no cookie grant replaces a denied credential.
-pub(crate) async fn resolve_authorization_user<Users: UserAccess>(
+pub(crate) async fn resolve_authorization_user<Users>(
     call: &SubjectCall<'_, Users>,
-) -> Result<Subject, FlowError> {
+) -> Result<Subject, FlowError>
+where
+    Users: UserAccess,
+{
     let use_gateway =
         call.enforce_binding && call.users.uses_gateway_credential(call.request).await;
     let request_user_id = if use_gateway {

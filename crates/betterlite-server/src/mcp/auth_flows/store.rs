@@ -40,13 +40,15 @@ pub(crate) fn stored_token_fields(token_response: &TokenResponse) -> Option<Stor
 }
 
 // The per-user row and the cache warm never fail the token reply.
-pub(crate) async fn store_user_token<Tokens: UserTokenStore>(
+pub(crate) async fn store_user_token<Tokens>(
     tokens: &Tokens,
     server: &MCPServer,
     user_id: &str,
     token_response: &TokenResponse,
     identity_binding_proof: Option<&str>,
-) {
+) where
+    Tokens: UserTokenStore,
+{
     let Some(token) = stored_token_fields(token_response) else {
         return;
     };
@@ -105,7 +107,7 @@ where
             .filter(|user_id| !user_id.is_empty());
         let Some(user_id) = resolved_user else {
             warn!(
-                "exchange_token_with_server: could not resolve a LiteLLM user_id for the request, so the per-user token for server={} was NOT stored. The authorization_code egress requires the stored token, so the client will be challenged with 401 on reconnect. Ensure the request carries a valid LiteLLM key or enabled JWT identity (x-litellm-api-key or Authorization), or store it via POST /v1/mcp/server/{id}/oauth-user-credential.",
+                "exchange_token_with_server: could not resolve a LiteLLM user_id for the request, so the per-user token for server={} was NOT stored. The authorization_code egress requires the stored token, so the client will be challenged with 401 on reconnect. Ensure the request carries a valid LiteLLM key or enabled JWT identity (x-litellm-api-key or Authorization), or store it via POST /v1/mcp/server/{{id}}/oauth-user-credential.",
                 context.server.fields.server_id
             );
             return;

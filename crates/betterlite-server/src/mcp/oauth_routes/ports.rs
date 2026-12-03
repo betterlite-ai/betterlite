@@ -27,7 +27,7 @@ pub struct RequestParts {
 }
 
 // A DCR client minted for one authorize round trip; B7531 owns the shape, including its secret.
-pub use crate::mcp::dcr_flows::mint::EphemeralDcrClient;
+pub type EphemeralDcrClient = crate::mcp::dcr_flows::mint::EphemeralDcrClient;
 
 #[derive(Clone, Debug)]
 pub struct SealedCode {

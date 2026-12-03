@@ -13,7 +13,7 @@ use crate::mcp::auth_flows::tests::testing::{
 };
 use crate::mcp::auth_flows::{GrantContext, GrantPrep};
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, SERVER, request};
-use crate::mcp::oauth_routes::ports::{RequestParts, TokenArgs};
+use crate::mcp::oauth_routes::ports::TokenArgs;
 
 fn code_context<'flow>(
     server: &'flow MCPServer,

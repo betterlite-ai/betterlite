@@ -7,10 +7,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use super::super::{
-    AuthFlows, BridgeMint, FaultRenderer, GrantContext, PreparedGrant, no_cache_headers,
-    oauth_error_reply,
+    AuthFlows, BridgeMint, GrantContext, PreparedGrant, no_cache_headers, oauth_error_reply,
 };
 use super::json::{ExpiresIn, TextValue, TokenFields, TokenResponse, TokenText};
+use crate::mcp::dcr_flows::FaultRenderer;
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowReply};
 
 const NO_ACCESS_TOKEN: &str = "the upstream token response has no usable access_token";

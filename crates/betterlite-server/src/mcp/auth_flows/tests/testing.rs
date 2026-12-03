@@ -29,10 +29,7 @@ use crate::mcp::dcr_flows::tests::testing::{
     Calls, FakeClock, FakeFaults, FakeJoin, PROXY_BASE, SERVER, fixed_now, oauth_server, server,
     upstream,
 };
-use crate::mcp::dcr_flows::{
-    CredentialSource, FaultRenderer, StoreFailure, TokenFaultOutcome, TransportFailure,
-    UpstreamReply,
-};
+use crate::mcp::dcr_flows::{StoreFailure, TransportFailure, UpstreamReply};
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply, RequestParts, TokenArgs};
 
 pub(crate) const CLIENT_REDIRECT: &str = "https://proxy.example.test/client/cb";

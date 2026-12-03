@@ -7,14 +7,13 @@ use betterlite_mcp::oauth_state::sealed::seal_bridge_code;
 use betterlite_models::decisions::Json;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBinding, FakeBridge, FakeFaults, FakeForm, FakeTokens, World, bridge_callback_server,
-    enforced, field, flow_server, header_value, json_body, oauth_error, stored_client_server,
-    token_args,
+    FakeBinding, FakeBridge, FakeForm, FakeTokens, World, bridge_callback_server, enforced, field,
+    flow_server, header_value, json_body, oauth_error, stored_client_server, token_args,
 };
 use crate::mcp::dcr_flows::shared::endpoint_not_configured_detail;
 use crate::mcp::dcr_flows::tests::testing::{
-    PROXY_BASE, SERVER, json, request, server as dcr_server, store_failure, transport_failure,
-    upstream,
+    FakeFaults, PROXY_BASE, SERVER, json, request, server as dcr_server, store_failure,
+    transport_failure, upstream,
 };
 use crate::mcp::oauth_routes::ports::{FlowError, FlowReply, TokenArgs};
 
