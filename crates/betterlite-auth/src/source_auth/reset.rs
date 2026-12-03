@@ -49,15 +49,19 @@ fn clear_team(view: &mut VerificationTokenView) {
 
 fn clear_token(token: &mut LiteLLMVerificationToken) {
     clear_token_policy(token);
-    token.key_name = None;
-    token.key_alias = None;
     // scoped_source_auth replaces user_id, team_id and org_id immediately after this reset.
-    token.agent_id = None;
-    token.project_id = None;
-    token.created_by = None;
-    token.updated_by = None;
-    token.object_permission_id = None;
-    token.rotation_interval = None;
+    for field in [
+        &mut token.key_name,
+        &mut token.key_alias,
+        &mut token.agent_id,
+        &mut token.project_id,
+        &mut token.created_by,
+        &mut token.updated_by,
+        &mut token.object_permission_id,
+        &mut token.rotation_interval,
+    ] {
+        *field = None;
+    }
     token.token = None;
     token.created_at = None;
     token.updated_at = None;

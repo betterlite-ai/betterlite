@@ -51,10 +51,9 @@ fn flag<L>(value: Option<Flag>, path: &str, lookup: &L) -> Result<bool, ConfigEr
 where
     L: EnvironmentLookup,
 {
-    match value {
-        None => Ok(false),
-        Some(Flag::Literal(enabled)) => Ok(enabled),
-        Some(Flag::Reference(reference)) => {
+    match value.unwrap_or(Flag::Literal(false)) {
+        Flag::Literal(enabled) => Ok(enabled),
+        Flag::Reference(reference) => {
             let invalid = || ConfigError::InvalidScalar {
                 path: path.to_owned(),
                 value: false,

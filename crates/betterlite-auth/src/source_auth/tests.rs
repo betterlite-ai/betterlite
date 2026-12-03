@@ -13,7 +13,7 @@ use crate::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
 #[case::team(false)]
 fn source_carries_only_source_fields(#[case] carry: bool) {
     let mut auth = UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(
-        r#"{"user_id":"human","team_id":"old","org_id":"home","api_key":"secret","user_role":"proxy_admin","spend":12,"team_spend":7,"team_blocked":true,"team_models":["model"],"end_user_id":"end","rpm_limit":10,"object_permission_id":"own","object_permission":{"object_permission_id":"own","mcp_servers":["server"]},"access_group_ids":["group"]}"#,
+        r#"{"user_id":"human","team_id":"old","org_id":"home","api_key":"secret","user_role":"proxy_admin","spend":12,"team_spend":7,"team_blocked":true,"team_models":["model"],"key_name":"secret-name","key_alias":"secret-alias","agent_id":"agent","project_id":"project","created_by":"creator","updated_by":"updater","rotation_interval":"30d","end_user_id":"end","rpm_limit":10,"object_permission_id":"own","object_permission":{"object_permission_id":"own","mcp_servers":["server"]},"access_group_ids":["group"]}"#,
     ).unwrap())).unwrap();
     auth.extra.requires_fresh_policy = true;
     auth.extra.mcp_access.mcp_admitted_user_subject = true;

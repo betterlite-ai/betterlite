@@ -150,17 +150,14 @@ fn map_team(team: LiteLLMTeamTable) -> Result<SourceTeam, AccessReadError> {
         .metadata
         .as_ref()
         .and_then(|metadata| metadata.get("mcp_rpm_limit"));
+    let invalid = || AccessReadError::Failed("mcp_rpm_limit must contain integers".to_owned());
     let mut rpm = BTreeMap::new();
     if let Some(JsonData::Object(entries)) = limits {
         for (name, value) in entries {
             let JsonData::Number(number) = value else {
-                return Err(AccessReadError::Failed(
-                    "mcp_rpm_limit must contain integers".to_owned(),
-                ));
+                return Err(invalid());
             };
-            let limit = number.as_i64().ok_or_else(|| {
-                AccessReadError::Failed("mcp_rpm_limit must contain integers".to_owned())
-            })?;
+            let limit = number.as_i64().ok_or_else(invalid)?;
             rpm.insert(name.clone(), limit);
         }
     }

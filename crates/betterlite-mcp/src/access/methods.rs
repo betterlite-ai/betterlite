@@ -114,15 +114,14 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
     pub async fn roster_team(&self, team_id: &str, auth: &UserAPIKeyAuth) -> Option<SourceTeam> {
         let identity = source_identity(auth);
         let user_id = identity.user_id.filter(|_| self.reads.has_database())?;
-        match roster::checked(&self.reads, team_id, auth, user_id).await {
-            Ok(team) => team,
-            Err(error) => {
+        roster::checked(&self.reads, team_id, auth, user_id)
+            .await
+            .unwrap_or_else(|error| {
                 warn!(
                     "MCP admitted-subject source team {team_id:?} unresolvable, skipping: {error}"
                 );
                 None
-            }
-        }
+            })
     }
     pub async fn admitted_source_grants(
         &self,
