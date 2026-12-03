@@ -14,6 +14,7 @@ use betterlite_auth::source_auth::{
 };
 use indexmap::IndexSet;
 use std::collections::BTreeSet;
+use std::mem::take;
 use tracing::warn;
 
 impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: DelegatedHuman>
@@ -165,13 +166,12 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         auth: &UserAPIKeyAuth,
         allowed_team_ids: Option<&BTreeSet<String>>,
     ) -> Result<Vec<String>, AccessError> {
-        self.admitted_source_grants(auth, allowed_team_ids)
-            .await
-            .map(|grants| {
-                let union: IndexSet<_> =
-                    grants.into_iter().flat_map(|grant| grant.servers).collect();
-                union.into_iter().collect()
-            })
+        let mut grants = self.admitted_source_grants(auth, allowed_team_ids).await?;
+        if let [source] = grants.as_mut_slice() {
+            return Ok(take(&mut source.servers).into_iter().collect());
+        }
+        let union: IndexSet<_> = grants.into_iter().flat_map(|grant| grant.servers).collect();
+        Ok(union.into_iter().collect())
     }
     pub async fn billing_auth_for_tool_call(
         &self,

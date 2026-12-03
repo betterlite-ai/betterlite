@@ -35,13 +35,16 @@ impl ObjectPermissionReads for Reads {
         id: &str,
         _fresh: bool,
     ) -> Result<Option<ObjectPermission>, Infallible> {
-        Ok(self
-            .0
-            .lock()
-            .unwrap()
-            .grants
-            .get(id)
-            .map(|ids| permission(ids)))
+        let state = self.0.lock().unwrap();
+        match state.fault.as_deref() {
+            Some("unloadable") => Ok(Some(
+                serde_json::from_str(
+                    r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#,
+                )
+                .unwrap(),
+            )),
+            Some(_) | None => Ok(state.grants.get(id).map(|ids| permission(ids))),
+        }
     }
     async fn org_object_permission_link(&self, _id: &str) -> Result<OrgPermissionLink, Infallible> {
         Ok(OrgPermissionLink::NoPermission)
@@ -91,18 +94,8 @@ impl GrantReads for Reads {
         self
     }
     async fn team(&self, id: &str, fresh: bool) -> Result<Option<TeamRecord>, GrantReadError> {
-        let unreadable =
-            self.record(format!("grant:{id}:{fresh}")).fault.as_deref() == Some("unloadable");
-        let object_permission = if unreadable {
-            Some(
-                serde_json::from_str(
-                    r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#,
-                )
-                .unwrap(),
-            )
-        } else {
-            self.team_permission(id, fresh).await.unwrap()
-        };
+        drop(self.record(format!("grant:{id}:{fresh}")));
+        let object_permission = self.team_permission(id, fresh).await.unwrap();
         Ok(Some(TeamRecord {
             blocked: false,
             access_group_ids: Vec::new(),
