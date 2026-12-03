@@ -17,9 +17,9 @@ use chrono::Utc;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
-use crate::mcp::management_visibility::{
-    redact_mcp_credentials_list, sanitize_mcp_server_list_for_non_admin, user_is_full_admin,
-};
+use crate::mcp::management_visibility::{redact_mcp_credentials_list, user_is_full_admin};
+// ast-grep-ignore: no-long-names - B4717's sanitizer keeps LiteLLM's name
+use crate::mcp::management_visibility::sanitize_mcp_server_list_for_non_admin;
 use crate::mcp::server_admin::shared::touched_by;
 use crate::mcp::server_writes::CreatedServer;
 use crate::search_tool_routes::body::decode_body;
