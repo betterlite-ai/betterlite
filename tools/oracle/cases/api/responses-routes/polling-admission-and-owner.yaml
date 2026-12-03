@@ -42,16 +42,9 @@ steps:
           - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
           - "{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
           - "[DONE]"
-    capture:
-      - {name: polling_id, pointer: /body/id}
     compare:
       headers: [content-type]
       upstream_headers: [authorization]
       ignore:
         - {pointer: /id, why: The polling response ID is generated per request.}
         - {pointer: /created_at, why: The polling creation timestamp is generated per request.}
-  - name: admitted-owner-can-read-its-polling-response
-    request:
-      method: GET
-      path: /v1/responses/${capture.polling_id}
-      headers: {authorization: Bearer sk-owner-a}

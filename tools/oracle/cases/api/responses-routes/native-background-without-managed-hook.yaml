@@ -1,117 +1,7 @@
 {
   "name": "native-background-without-managed-hook",
-  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\n",
+  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\n  database_url: \"{{postgres}}\"\n  coordination_redis: {url: \"{{redis}}\"}\n",
   "env": {},
-  "upstream": [
-    {
-      "status": 200,
-      "headers": {
-        "content-type": "application/json"
-      },
-      "body": {
-        "id": "resp_a",
-        "object": "response",
-        "created_at": 1741476542,
-        "status": "queued",
-        "model": "gpt-4o",
-        "output": [
-          {
-            "type": "message",
-            "id": "msg_a",
-            "status": "completed",
-            "role": "assistant",
-            "content": [
-              {
-                "type": "output_text",
-                "text": "hello",
-                "annotations": []
-              }
-            ]
-          }
-        ],
-        "parallel_tool_calls": true,
-        "tools": [],
-        "tool_choice": "auto",
-        "usage": {
-          "input_tokens": 2,
-          "output_tokens": 3,
-          "total_tokens": 5
-        }
-      }
-    },
-    {
-      "status": 200,
-      "headers": {
-        "content-type": "application/json"
-      },
-      "body": {
-        "id": "resp_a",
-        "object": "response",
-        "created_at": 1741476542,
-        "status": "in_progress",
-        "model": "gpt-4o",
-        "output": [
-          {
-            "type": "message",
-            "id": "msg_a",
-            "status": "completed",
-            "role": "assistant",
-            "content": [
-              {
-                "type": "output_text",
-                "text": "hello",
-                "annotations": []
-              }
-            ]
-          }
-        ],
-        "parallel_tool_calls": true,
-        "tools": [],
-        "tool_choice": "auto",
-        "usage": {
-          "input_tokens": 2,
-          "output_tokens": 3,
-          "total_tokens": 5
-        }
-      }
-    },
-    {
-      "status": 200,
-      "headers": {
-        "content-type": "application/json"
-      },
-      "body": {
-        "id": "resp_a",
-        "object": "response",
-        "created_at": 1741476542,
-        "status": "completed",
-        "model": "gpt-4o",
-        "output": [
-          {
-            "type": "message",
-            "id": "msg_a",
-            "status": "completed",
-            "role": "assistant",
-            "content": [
-              {
-                "type": "output_text",
-                "text": "hello",
-                "annotations": []
-              }
-            ]
-          }
-        ],
-        "parallel_tool_calls": true,
-        "tools": [],
-        "tool_choice": "auto",
-        "usage": {
-          "input_tokens": 2,
-          "output_tokens": 3,
-          "total_tokens": 5
-        }
-      }
-    }
-  ],
   "steps": [
     {
       "request": {
@@ -138,7 +28,46 @@
         ],
         "ignore": [],
         "headers_present": []
-      }
+      },
+      "name": "native-background-without-managed-hook-1",
+      "upstream": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": {
+            "id": "resp_a",
+            "object": "response",
+            "created_at": 1741476542,
+            "status": "queued",
+            "model": "gpt-4o",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_a",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "hello",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "parallel_tool_calls": true,
+            "tools": [],
+            "tool_choice": "auto",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "total_tokens": 5
+            }
+          }
+        }
+      ]
     },
     {
       "request": {
@@ -165,7 +94,46 @@
         ],
         "ignore": [],
         "headers_present": []
-      }
+      },
+      "name": "native-background-without-managed-hook-2",
+      "upstream": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": {
+            "id": "resp_a",
+            "object": "response",
+            "created_at": 1741476542,
+            "status": "in_progress",
+            "model": "gpt-4o",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_a",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "hello",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "parallel_tool_calls": true,
+            "tools": [],
+            "tool_choice": "auto",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "total_tokens": 5
+            }
+          }
+        }
+      ]
     },
     {
       "request": {
@@ -197,7 +165,47 @@
           }
         ],
         "headers_present": []
-      }
+      },
+      "name": "native-background-without-managed-hook-3",
+      "upstream": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": {
+            "id": "resp_a",
+            "object": "response",
+            "created_at": 1741476542,
+            "status": "completed",
+            "model": "gpt-4o",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_a",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "hello",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "parallel_tool_calls": true,
+            "tools": [],
+            "tool_choice": "auto",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "total_tokens": 5
+            }
+          }
+        }
+      ]
     }
-  ]
+  ],
+  "kind": "http_scenario"
 }
