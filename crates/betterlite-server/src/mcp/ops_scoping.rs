@@ -41,18 +41,20 @@ where
             selected.insert(server.fields.server_id.clone(), server.clone());
             continue;
         }
-        match groups(name.clone()).await {
-            Ok(ids) => {
-                for id in ids {
-                    for server in allowed
-                        .iter()
-                        .filter(|server| server.fields.server_id == id)
-                    {
-                        selected.insert(id.clone(), server.clone());
-                    }
-                }
+        let ids = match groups(name.clone()).await {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::debug!(%error, "MCP scope group lookup failed");
+                continue;
             }
-            Err(error) => tracing::debug!(%error, "MCP scope group lookup failed"),
+        };
+        for id in ids {
+            for server in allowed
+                .iter()
+                .filter(|server| server.fields.server_id == id)
+            {
+                selected.insert(id.clone(), server.clone());
+            }
         }
     }
     selected.into_values().collect()

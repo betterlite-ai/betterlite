@@ -57,17 +57,17 @@ struct Publisher<'cache> {
 }
 #[async_trait]
 impl InvalidationTransport for Publisher<'_> {
-    async fn publish(&self, key: &str, value: Option<f64>, ttl: Option<f64>) {
+    async fn publish(&self, cache_key: &str, new_value: Option<f64>, ttl: Option<f64>) {
         assert!(
             self.cache
                 .get_cached_byok_credential("user", "server")
                 .is_none()
         );
-        assert_eq!(value, None);
+        assert_eq!(new_value, None);
         assert_eq!(ttl, None);
-        self.published.lock().unwrap().push(key.to_owned());
+        self.published.lock().unwrap().push(cache_key.to_owned());
     }
-    async fn evict_and_broadcast(&self, _keys: &[String], _local: &dyn LocalEviction) {
+    async fn evict_and_broadcast(&self, _cache_keys: &[String], _local: &dyn LocalEviction) {
         panic!("only publish is needed")
     }
 }

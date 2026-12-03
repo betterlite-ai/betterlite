@@ -14,6 +14,7 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use fixtures::Fake;
 use rstest::rstest;
 use std::future::ready;
+use std::io::Error;
 
 #[tokio::test]
 async fn scope_order_and_precedence() {
@@ -28,7 +29,7 @@ async fn scope_order_and_precedence() {
         &PrefixPolicy::default(),
         |name| {
             assert_eq!(name, "group");
-            ready(Ok::<_, std::io::Error>(vec![
+            ready(Ok::<_, Error>(vec![
                 "third".to_owned(),
                 "id".to_owned(),
                 "second".to_owned(),
@@ -102,7 +103,7 @@ async fn allowed_calls_union(#[case] fail: bool) {
         policy: &policy,
     };
     let result = allowed_servers(&union, Some(&auth), &request, |_| {
-        ready(Ok::<_, std::io::Error>(Vec::new()))
+        ready(Ok::<_, Error>(Vec::new()))
     })
     .await
     .unwrap();

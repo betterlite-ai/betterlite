@@ -11,6 +11,7 @@ use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::future::ready;
+use std::io::Error;
 
 fn server() -> MCPServer {
     serde_json::from_str(r#"{"server_id":"id","name":"not-a-prefix","transport":"http","alias":"my-server","server_name":"Long Name","short_prefix":"AbC","access_groups":["group"]}"#).unwrap()
@@ -171,7 +172,7 @@ async fn scopes_fail_closed(#[case] names: Option<Vec<&str>>, #[case] expected: 
         |group| {
             ready(match group.as_str() {
                 "group" => Ok(vec!["unavailable".to_owned(), "id".to_owned()]),
-                "failure" => Err(std::io::Error::other("lookup failed")),
+                "failure" => Err(Error::other("lookup failed")),
                 _ => Ok(Vec::new()),
             })
         },
