@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "shape-none",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "shape",
+      "value": null
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}
