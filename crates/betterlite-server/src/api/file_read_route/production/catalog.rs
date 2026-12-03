@@ -121,7 +121,9 @@ impl CredentialCatalog for ConfigCatalog {
     }
 }
 
-pub(crate) struct ConfigGrants;
+pub(crate) struct ConfigGrants {
+    pub(in crate::api::file_read_route) max_recurse_depth: i64,
+}
 
 #[async_trait]
 impl ModelGrant<ConfigCatalog> for ConfigGrants {
@@ -141,7 +143,7 @@ impl ModelGrant<ConfigCatalog> for ConfigGrants {
             global_model_aliases: &aliases,
             compaction: None,
             provider: &UnresolvedProviderInference,
-            max_recurse_depth: 0,
+            max_recurse_depth: self.max_recurse_depth,
         };
         let deps = ResolvedDeps {
             teams: None,

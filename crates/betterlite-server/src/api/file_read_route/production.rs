@@ -66,7 +66,9 @@ pub(crate) fn state(config: &Config, shared: &Shared) -> ProductionState {
             },
         }),
         catalog,
-        grants: Arc::new(ConfigGrants),
+        grants: Arc::new(ConfigGrants {
+            max_recurse_depth: config.sections.database_reencryption.max_recurse_depth,
+        }),
         hooks: Arc::new(NoHooks),
         managed_files: None,
         require_managed_files: config.sections.file_upload_options.require_managed_files,

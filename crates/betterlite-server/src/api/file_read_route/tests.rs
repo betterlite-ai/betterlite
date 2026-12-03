@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod grants;
 mod support;
 
 use std::collections::BTreeMap;
