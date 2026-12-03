@@ -73,6 +73,7 @@ pub(crate) async fn authorize(
 ) -> Result<Request<Body>, Denied> {
     let (parts, bytes, received, mut parsed) = receive_request(&state, request).await?;
     let route = request_route(&parts);
+    let scope = state.virtual_key_auth.scopes.enter();
     let builder = Builder {
         state: &state,
         route: &route,
@@ -86,18 +87,21 @@ pub(crate) async fn authorize(
         Ok(resolved) => resolved,
         Err(failure) => return Err(deny(parts, &bytes, parsed, failure, failure_response).await),
     };
-    Box::pin(finish(Finish {
-        state,
-        parts,
-        bytes,
-        parsed,
-        token: resolved.token,
-        context: resolved.context,
-        route,
-        received,
-        master,
-        failure_response,
-    }))
+    Box::pin(finish(
+        Finish {
+            state: Arc::clone(&state),
+            parts,
+            bytes,
+            parsed,
+            token: resolved.token,
+            context: resolved.context,
+            route,
+            received,
+            master,
+            failure_response,
+        },
+        scope,
+    ))
     .await
 }
 async fn receive_request(

@@ -36,58 +36,42 @@ pub(super) struct Finish {
 }
 struct FinalizedStages {
     staged: Request<Body>,
-    authenticated: Option<AuthContext>,
     rewritten: Option<Bytes>,
     token: UserAPIKeyAuth,
     route: String,
     parsed: DeferredBody,
     received: Received,
 }
-pub(super) async fn finish(answer: Finish) -> Result<Request<Body>, Denied> {
-    let Finish {
-        state,
-        parts,
-        bytes,
-        parsed,
-        mut token,
-        context: dispatched,
-        route,
-        received,
-        master,
-        failure_response,
-    } = answer;
-    let scope = state.virtual_key_auth.scopes.enter();
-    lifecycle::prepare(&mut token, &parts.headers);
+pub(super) async fn finish(
+    mut answer: Finish,
+    scope: Box<dyn Send + '_>,
+) -> Result<Request<Body>, Denied> {
+    lifecycle::prepare(&mut answer.token, &answer.parts.headers);
     seed_request_destinations(
-        state.auth_admission.destinations.as_deref(),
-        &token,
-        Some(&parts.headers),
+        answer.state.auth_admission.destinations.as_deref(),
+        &answer.token,
+        Some(&answer.parts.headers),
     );
-    if let Some(exception) = parsed.parse_failure.as_ref() {
+    if let Some(exception) = answer.parsed.parse_failure.as_ref() {
         drop(scope);
-        return Err(
-            reject_parse_failure(&state, &mut token, &route, &parsed.body, exception).await,
-        );
+        return Err(reject_parse_failure(
+            &answer.state,
+            &mut answer.token,
+            &answer.route,
+            &answer.parsed.body,
+            exception,
+        )
+        .await);
     }
-    if let Some(context) = dispatched {
-        return Ok(dispatched_request(parts, bytes, token, context));
+    if let Some(context) = answer.context.take() {
+        return Ok(dispatched_request(
+            answer.parts,
+            answer.bytes,
+            answer.token,
+            context,
+        ));
     }
-    finish_stages(
-        Finish {
-            state: Arc::clone(&state),
-            parts,
-            bytes,
-            parsed,
-            token,
-            context: None,
-            route,
-            received,
-            master,
-            failure_response,
-        },
-        scope,
-    )
-    .await
+    finish_stages(answer, scope).await
 }
 
 fn dispatched_request(
@@ -155,7 +139,6 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
         &state,
         FinalizedStages {
             staged,
-            authenticated,
             rewritten,
             token,
             route,
@@ -194,7 +177,6 @@ async fn finalize_stages(
 ) -> Result<Request<Body>, Denied> {
     let FinalizedStages {
         mut staged,
-        authenticated,
         rewritten,
         mut token,
         route,
@@ -206,9 +188,6 @@ async fn finalize_stages(
     lifecycle::seal_and_route(state, &mut token, &route, &parsed.body);
     let principal = lifecycle::project_or_warn(state, &staged, &token);
     staged.extensions_mut().remove::<AuthContext>();
-    if let Some(identity) = authenticated {
-        staged.extensions_mut().insert(identity);
-    }
     staged.extensions_mut().insert(token);
     if let Some(projected) = principal {
         staged.extensions_mut().insert(projected);

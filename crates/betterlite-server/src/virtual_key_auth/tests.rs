@@ -3,6 +3,7 @@
 mod http;
 mod internal;
 mod oracle_adapter;
+mod scopes;
 mod websocket;
 
 use crate::routes;
