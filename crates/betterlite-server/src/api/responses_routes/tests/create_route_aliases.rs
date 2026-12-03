@@ -30,15 +30,24 @@ async fn create_route_aliases(#[case] path: &str) {
     provider_exchange("openai/gpt-4o", path, Some("sk-provider")).await;
 }
 
+#[rstest]
+#[case::body(false)]
+#[case::stream(true)]
 #[tokio::test]
-async fn chat_bridge_reaches_the_provider() {
+async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
     let completion = r#"{"id":"chat_a","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"bridged"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
+    let chunks = concat!(
+        "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"bridged\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3,\"total_tokens\":5}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (content_type, body) = if streaming {
+        ("text/event-stream", chunks)
+    } else {
+        ("application/json", completion)
+    };
     let upstream = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "application/json")],
-            completion,
-        ),
+        reply("200 OK", &[("content-type", content_type)], body),
         Duration::ZERO,
     )
     .unwrap();
@@ -56,9 +65,9 @@ async fn chat_bridge_reaches_the_provider() {
             Request::post("/v1/responses")
                 .header("authorization", "Bearer sk-test-master")
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"model":"gpt-4o","input":"hello","use_chat_completions_api":true}"#,
-                ))
+                .body(Body::from(format!(
+                    r#"{{"model":"gpt-4o","input":"hello","use_chat_completions_api":true,"stream":{streaming}}}"#,
+                )))
                 .unwrap(),
         )
         .await
@@ -68,6 +77,10 @@ async fn chat_bridge_reaches_the_provider() {
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(text.contains("bridged"));
     assert!(text.contains("output_text"));
+    if streaming {
+        assert!(text.contains("response.completed"));
+        assert_eq!(text.matches("data: [DONE]\n\n").count(), 1);
+    }
     let captured = upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/chat/completions HTTP/1.1");
     assert!(captured.body.contains("hello"));
