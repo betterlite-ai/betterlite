@@ -6,7 +6,7 @@ mod lifecycle;
 #[path = "virtual_key_auth/oracle.rs"]
 pub mod oracle_support;
 mod pipeline;
-pub(crate) mod ports;
+pub mod ports;
 #[cfg(test)]
 #[path = "virtual_key_auth/tests/support.rs"]
 pub mod test_support;

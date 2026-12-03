@@ -183,7 +183,16 @@ async fn finalize_stages(
         parsed,
         received,
     } = output;
-    run_budget_handoff(&staged, rewritten.as_ref(), failure_response).await?;
+    if let Some(handoff) = budget_admission_handoff::run(&staged, rewritten.as_ref())
+        && let Err(failure) = handoff.execute().await
+    {
+        let context = FailureContext::of(&staged, rewritten.as_ref());
+        let response = context.respond(&failure, failure_response).await;
+        return Err(Denied {
+            response: Box::new(response),
+            failure: Some(Box::new(failure)),
+        });
+    }
     token = lifecycle::final_token(&staged, token);
     lifecycle::seal_and_route(state, &mut token, &route, &parsed.body);
     let principal = lifecycle::project_or_warn(state, &staged, &token);
@@ -197,24 +206,6 @@ async fn finalize_stages(
     Ok(staged)
 }
 
-async fn run_budget_handoff(
-    staged: &Request<Body>,
-    rewritten: Option<&Bytes>,
-    failure_response: fn(&StageFailure) -> Response,
-) -> Result<(), Denied> {
-    let Some(handoff) = budget_admission_handoff::run(staged, rewritten) else {
-        return Ok(());
-    };
-    if let Err(failure) = handoff.execute().await {
-        let failure_context = FailureContext::of(staged, rewritten);
-        let response = failure_context.respond(&failure, failure_response).await;
-        return Err(Denied {
-            response: Box::new(response),
-            failure: Some(Box::new(failure)),
-        });
-    }
-    Ok(())
-}
 pub(super) async fn deny(
     parts: Parts,
     bytes: &Bytes,

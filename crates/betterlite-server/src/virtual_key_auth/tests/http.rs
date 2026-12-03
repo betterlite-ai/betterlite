@@ -5,7 +5,7 @@ use axum::Router;
 use axum::body::{Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderValue, Request, StatusCode};
-use axum::routing::get;
+use axum::routing::post;
 use betterlite_auth::auth_errors::request_state::BodySource;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
@@ -34,7 +34,7 @@ async fn receive_span_before_body_then_preflight() {
         .expect("the fixed instant exists");
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let telemetry = Arc::new(RecordingTelemetry::default());
-    let recorded: Telemetry = telemetry.clone();
+    let recorded: Telemetry = Arc::<RecordingTelemetry>::clone(&telemetry);
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.virtual_key_auth.clock = Arc::new(FixedClock(moment));
@@ -199,7 +199,7 @@ async fn mit_custom_structured_string_and_postcheck() {
         "user_id",
         JsonData::String("custom-user".to_owned()),
     )]));
-    let port: Arc<dyn CustomAuth> = answer.clone();
+    let port: Arc<dyn CustomAuth> = Arc::<CustomAnswer>::clone(&answer);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -240,7 +240,7 @@ async fn mit_custom_structured_string_and_postcheck() {
 
     let mut post_state = state_yaml("litellm_settings:\n  enable_post_custom_auth_checks: true\n");
     let post_check = Arc::new(PostCheck::new(Some("post-user")));
-    let post_port: Arc<dyn PostCustomAuth> = post_check.clone();
+    let post_port: Arc<dyn PostCustomAuth> = Arc::<PostCheck>::clone(&post_check);
     let custom_port: Arc<dyn CustomAuth> = Arc::new(CustomAnswer::fields(vec![(
         "user_id",
         JsonData::String("custom-user".to_owned()),
@@ -551,7 +551,7 @@ async fn malformed_body_wins_after_auth_failure() {
 async fn malformed_body_no_admission_or_reservation() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let hook = Arc::new(RecordingHook::default());
-    let hook_port: Arc<dyn AuthFailureHook> = hook.clone();
+    let hook_port: Arc<dyn AuthFailureHook> = Arc::<RecordingHook>::clone(&hook);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .auth_errors
@@ -649,7 +649,7 @@ async fn scopes_close_before_identity_baggage() {
 async fn deferred_body_failure_logging() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let hook = Arc::new(RecordingHook::default());
-    let hook_port: Arc<dyn AuthFailureHook> = hook.clone();
+    let hook_port: Arc<dyn AuthFailureHook> = Arc::<RecordingHook>::clone(&hook);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .auth_errors
@@ -696,7 +696,7 @@ async fn deferred_body_failure_logging() {
 async fn principal_projection_warns_without_second_lookup() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let principal = Arc::new(FailingPrincipal::new());
-    let port: Arc<dyn PrincipalProjection> = principal.clone();
+    let port: Arc<dyn PrincipalProjection> = Arc::<FailingPrincipal>::clone(&principal);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -795,7 +795,7 @@ fn application(state: Arc<ServerState>, called: Arc<AtomicBool>) -> Router {
     routes::router(
         state,
         Arc::new(AtomicBool::new(false)),
-        Router::new().route("/v1/models", get(downstream)),
+        Router::new().route("/v1/chat/completions", post(downstream)),
         Router::new(),
     )
     .layer(Extension(called))
@@ -810,7 +810,7 @@ async fn unauthorized_never_dispatches() {
     );
     let response = application
         .oneshot(
-            Request::get("/v1/models")
+            Request::post("/v1/chat/completions")
                 .body(axum::body::Body::empty())
                 .expect("the request builds"),
         )
@@ -837,7 +837,7 @@ async fn revoked_key_no_dispatch() {
     let called = Arc::new(AtomicBool::new(false));
     let response = application(state, Arc::clone(&called))
         .oneshot(
-            Request::get("/v1/models")
+            Request::post("/v1/chat/completions")
                 .header("authorization", "Bearer sk-revoked")
                 .body(axum::body::Body::empty())
                 .expect("the request builds"),

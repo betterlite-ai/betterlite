@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, Uri};
+use axum::http::{HeaderMap, Request, StatusCode, Uri};
 use betterlite_auth::agent_policy::caller::AgentCaller;
 use betterlite_auth::agent_policy::inference::InferenceModelKind;
 use betterlite_auth::auth_admission::input::{CentralChecksGate, CommonChecksRun};
@@ -25,7 +25,6 @@ use betterlite_auth::managed_admission::error::AdmissionError;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
 use betterlite_auth::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
-use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
@@ -34,8 +33,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 
 use super::oracle_support;
-use super::websocket::{self, SocketAnswer, SocketRequest};
-use super::{Denied, Received, Source, authorize, builder, internal_job};
+use super::{Denied, Received, Source, builder, internal_job};
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::failures::stage_failure_response;
@@ -507,15 +505,6 @@ pub(super) fn no_db_exception() -> ProxyException {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
-}
-
-#[must_use]
-pub(super) fn config(source: &str) -> Config {
-    oracle_support::config(source).unwrap()
-}
-
-pub(super) fn state(config: &Config) -> Arc<ServerState> {
-    oracle_support::state(config.clone()).unwrap()
 }
 
 pub(super) fn state_yaml(source: &str) -> Arc<ServerState> {

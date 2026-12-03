@@ -11,11 +11,11 @@ use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-pub(crate) struct CustomRequest<'request> {
-    pub(crate) headers: &'request HeaderMap,
-    pub(crate) route: &'request str,
-    pub(crate) body: &'request JsonObject,
-    pub(crate) api_key: Option<&'request SecretString>,
+pub struct CustomRequest<'request> {
+    pub headers: &'request HeaderMap,
+    pub route: &'request str,
+    pub body: &'request JsonObject,
+    pub api_key: Option<&'request SecretString>,
 }
 #[async_trait]
 pub(crate) trait CustomAuth: Send + Sync {

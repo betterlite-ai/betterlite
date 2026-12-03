@@ -172,7 +172,7 @@ async fn internal_forced_admission_recovery() {
         "user_id",
         JsonData::String("recovered-user".to_owned()),
     )])));
-    let port: Arc<dyn InternalAdmission> = admission.clone();
+    let port: Arc<dyn InternalAdmission> = Arc::<RecoveringAdmission>::clone(&admission);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -197,7 +197,7 @@ async fn internal_raw_route_and_principal_error_propagates() {
     let resolver = Arc::new(StoredHashResolver::new("stored-hash"));
     let mut state = internal_state(Arc::clone(&resolver));
     let admission = Arc::new(RecordingAdmission::new());
-    let port: Arc<dyn InternalAdmission> = admission.clone();
+    let port: Arc<dyn InternalAdmission> = Arc::<RecordingAdmission>::clone(&admission);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -225,7 +225,8 @@ async fn internal_raw_route_and_principal_error_propagates() {
     let resolver = Arc::new(StoredHashResolver::new("stored-hash"));
     let mut state = internal_state(Arc::clone(&resolver));
     let principal = Arc::new(FailingPrincipal::new());
-    let port: Arc<dyn crate::virtual_key_auth::ports::PrincipalProjection> = principal.clone();
+    let port: Arc<dyn crate::virtual_key_auth::ports::PrincipalProjection> =
+        Arc::<FailingPrincipal>::clone(&principal);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -239,4 +240,8 @@ async fn internal_raw_route_and_principal_error_propagates() {
         .expect_err("a principal error propagates from the internal path");
     assert!(matches!(failure.failure.as_ref(), StageFailure::Unhandled));
     assert_eq!(principal.calls.load(Ordering::Acquire), 1_usize);
+    assert_eq!(
+        failure.into_response().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
 }
