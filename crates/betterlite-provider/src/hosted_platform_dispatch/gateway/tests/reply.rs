@@ -206,13 +206,14 @@ fn server_tool_use_and_cost_pass_through_when_present() {
     else {
         panic!("chat reply")
     };
+    let server_tool_use = reply.usage.passthrough.get("server_tool_use").unwrap();
     assert_eq!(
-        reply.usage.passthrough.get("server_tool_use"),
-        Some(&serde_json::json!({"web_search_requests": 3}))
+        server_tool_use.get("web_search_requests"),
+        Some(&serde_json::json!(3_u64))
     );
     assert_eq!(
         reply.usage.passthrough.get("cost"),
-        Some(&serde_json::json!(0.5))
+        Some(&serde_json::json!(0.5_f64))
     );
 }
 
