@@ -32,7 +32,10 @@ impl Write for Output {
 #[case::missing_name(Fault::NoLogger, "WARN", "Tool call missing name")]
 #[case::initialization(Fault::Initialize, "DEBUG", "Failed to initialize logging")]
 #[case::failure_logging(Fault::FailureHook, "ERROR", "Failed to log MCP tool call failure")]
-#[case::ordinary_failure(Fault::Guardrail, "ERROR", "Error executing MCP tool call")]
+#[case::guardrail(Fault::Guardrail, "ERROR", "GuardrailRaisedException in MCP tool call")]
+#[case::pii(Fault::Pii, "ERROR", "BlockedPiiEntityError in MCP tool call")]
+#[case::http(Fault::FailureHook, "ERROR", "HTTPException in MCP tool call")]
+#[case::ordinary_failure(Fault::Transport, "ERROR", "Error executing MCP tool call")]
 #[tokio::test]
 async fn diagnostics_keep_levels_without_secrets(
     #[case] fault: Fault,
@@ -69,6 +72,10 @@ async fn diagnostics_keep_levels_without_secrets(
     assert_eq!(
         log.contains("Failed to log MCP tool call failure"),
         fault == Fault::FailureHook
+    );
+    assert_eq!(
+        log.contains("Error executing MCP tool call"),
+        fault == Fault::Transport
     );
 }
 

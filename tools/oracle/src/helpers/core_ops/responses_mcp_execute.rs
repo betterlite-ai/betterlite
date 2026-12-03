@@ -49,7 +49,9 @@ impl Helper for Op {
         let mut output = runtime.block_on(execute(&script)).map_err(failure)?;
         if input.status.is_some() {
             for result in &mut output.tool_results {
-                result.result = "failure".to_owned();
+                if result.result.starts_with("Tool call failed:") {
+                    result.result = "failure".to_owned();
+                }
             }
         }
         let effects = script.effects.into_inner().map_err(failure)?;

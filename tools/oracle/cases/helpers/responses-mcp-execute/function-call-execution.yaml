@@ -1,6 +1,17 @@
 kind: helper
 name: function-call-execution
 call:
-  responses_mcp_execute: {"tool_server_map": {"weather-lookup": "weather"}, "tool_calls": [{"id": "call-1", "name": "weather-lookup", "arguments": "{\"city\":\"Paris\"}"}], "response": {"content": [{"type": "text", "text": "sunny"}], "isError": false}, "status": null}
+  responses_mcp_execute:
+    tool_server_map: {weather-lookup: weather}
+    tool_calls:
+      - {id: call-1, name: weather-lookup, arguments: '{"city":"Paris"}'}
+      - {id: missing-name}
+      - id: call-2
+        function: {name: weather-lookup, arguments: '{"city":"Berlin"}'}
+      - {call_id: call-3, name: weather-lookup, input: '{"city":"London"}'}
+    response:
+      content: [{type: text, text: sunny}]
+      isError: false
+    status: null
 env: {}
 compare: {ignore: []}

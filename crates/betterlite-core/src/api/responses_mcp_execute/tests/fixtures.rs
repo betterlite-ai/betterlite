@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,6 +34,7 @@ pub(super) enum Fault {
     FailureHook,
     Pii,
     Guardrail,
+    Transport,
     Slow,
 }
 
@@ -127,6 +129,11 @@ impl McpToolExecution for Script {
                 guardrail: "privacy".to_owned(),
             });
         }
+        if self.fault == Fault::Transport {
+            return Err(ExecuteError::Transport {
+                source: io::Error::other("secret-value"),
+            });
+        }
         if self.denied {
             Err(ExecuteError::Http { status: 403 })
         } else {
@@ -209,7 +216,8 @@ impl ToolLog for Logger {
     fn set_tool_metadata(&self, metadata: ToolMetadata) {
         self.metadata.lock().unwrap().push(metadata);
     }
-    async fn pre_call(&self, _request: &LogRequest) -> Result<(), ExecuteError> {
+    async fn pre_call(&self, request: &LogRequest) -> Result<(), ExecuteError> {
+        assert!(request.data.contains_key("arguments"));
         self.events.lock().unwrap().push("pre".to_owned());
         if self.fault == Fault::Pre {
             Err(ExecuteError::Logging)

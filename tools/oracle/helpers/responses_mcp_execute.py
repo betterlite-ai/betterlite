@@ -1,13 +1,16 @@
 import asyncio
-from typing import TypedDict
+from typing import Final, TypedDict, TypeVar
 
+from fastapi import HTTPException
 from litellm.proxy._experimental.mcp_server import mcp_server_manager
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import MCPServerManager
 from litellm.responses.mcp.litellm_proxy_mcp_handler import LiteLLM_Proxy_MCP_Handler
 from mcp.types import CallToolResult
 from pydantic import JsonValue, TypeAdapter
-from starlette.exceptions import HTTPException
 from typing_extensions import override
+
+# The manager accepts arbitrary argument values; validate JSON before recording effects.
+Argument = TypeVar("Argument")
 
 
 class Input(TypedDict):
@@ -37,7 +40,7 @@ class Output(TypedDict):
 class Script(MCPServerManager):
     def __init__(self, spec: Input) -> None:
         super().__init__()
-        self.spec = spec
+        self.spec: Final = spec
         self.effects: list[Effect] = []
 
     @override
@@ -45,9 +48,9 @@ class Script(MCPServerManager):
         self,
         server_name: str,
         name: str,
-        arguments: dict[str, object],
-        *_args: object,
-        **_kwargs: object,
+        arguments: dict[str, Argument],
+        *_args: Argument,
+        **_kwargs: Argument,
     ) -> CallToolResult:
         self.effects.append(
             Effect(
@@ -63,12 +66,21 @@ class Script(MCPServerManager):
 
 
 async def execute(spec: Input, script: Script) -> Output:
-    results = await LiteLLM_Proxy_MCP_Handler._execute_tool_calls(tool_server_map=spec["tool_server_map"], tool_calls=spec["tool_calls"], user_api_key_auth=None, litellm_call_id="oracle-call")  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L687
+    results = await LiteLLM_Proxy_MCP_Handler._execute_tool_calls(  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L687
+        tool_server_map=spec["tool_server_map"],
+        tool_calls=spec["tool_calls"],
+        user_api_key_auth=None,
+        litellm_call_id="oracle-call",
+    )
     views = [
         ToolResult(
             tool_call_id=result["tool_call_id"],
             name=result["name"],
-            result="failure" if spec["status"] is not None else result["result"],
+            result=(
+                "failure"
+                if spec["status"] is not None and result["result"].startswith("Tool call failed:")
+                else result["result"]
+            ),
         )
         for result in results
     ]

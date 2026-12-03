@@ -131,11 +131,6 @@ impl ResponsesMcpExecute<'_> {
                 None
             }
         };
-        if let Some(active) = &logger
-            && active.pre_call(log).await.is_err()
-        {
-            tracing::error!("Failed to run pre_call for MCP tool logging");
-        }
         let encoded_args = serde_json::to_string(&prepared.arguments)
             .map_err(|source| ExecuteError::Metadata { source })?;
         log.data.insert(
@@ -143,6 +138,11 @@ impl ResponsesMcpExecute<'_> {
             serde_json::from_str(&encoded_args)
                 .map_err(|source| ExecuteError::Metadata { source })?,
         );
+        if let Some(active) = &logger
+            && active.pre_call(log).await.is_err()
+        {
+            tracing::error!("Failed to run pre_call for MCP tool logging");
+        }
         if let Some(active) = &logger {
             active.set_tool_metadata(Self::tool_metadata(prepared)?);
         }
@@ -248,7 +248,22 @@ impl ResponsesMcpExecute<'_> {
                 tracing::error!("Failed to log MCP tool call failure");
             }
         }
-        tracing::error!("Error executing MCP tool call");
+        match failure {
+            ExecuteError::Pii { .. } => tracing::error!("BlockedPiiEntityError in MCP tool call"),
+            ExecuteError::Guardrail { .. } => {
+                tracing::error!("GuardrailRaisedException in MCP tool call")
+            }
+            ExecuteError::Http { .. } => tracing::error!("HTTPException in MCP tool call"),
+            ExecuteError::Metadata { .. }
+            | ExecuteError::Principal(_)
+            | ExecuteError::Limit(_)
+            | ExecuteError::Selection(_)
+            | ExecuteError::ArgumentType
+            | ExecuteError::UnofferedTool
+            | ExecuteError::Timeout { .. }
+            | ExecuteError::Transport { .. }
+            | ExecuteError::Logging => tracing::error!("Error executing MCP tool call"),
+        }
         failure.result_text()
     }
 }

@@ -46,6 +46,8 @@ fn malformed_arguments(#[case] bytes: &[u8]) {
     r#"[{"type":"text","text":"hello"},{"type":"image","data":"eA==","mimeType":"image/png"}]"#,
     "hello [Generated Image]"
 )]
+#[case::empty_text(r#"[{"type":"text","text":""}]"#, "Tool executed successfully")]
+#[case::blank_text(r#"[{"type":"text","text":" "}]"#, " ")]
 fn structured_tool_content(#[case] content: &str, #[case] expected: &str) {
     let result: CallToolResult = serde_json::from_str(&format!(
         r#"{{"content":{content},"structuredContent":{{"ignored":true}}}}"#
@@ -286,3 +288,4 @@ fn loads_settings(#[case] value: Option<&str>, #[case] expected: i64) {
 }
 
 mod diagnostics;
+mod ordering;
