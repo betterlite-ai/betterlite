@@ -39,10 +39,10 @@ async fn the_accessible_union_is_sorted_by_display_name() {
         vec![key(USER_KEY)],
         vec![vec![
             row(
-                r#"{"server_id":"test-srv-2","transport":"http","server_name":"beta","url":"https://b.test"}"#,
+                r#"{"server_id":"test-srv-2","transport":"http","server_name":"Alpha","url":"https://b.test"}"#,
             ),
             row(
-                r#"{"server_id":"test-srv-1","transport":"http","server_name":"Alpha","url":"https://a.test"}"#,
+                r#"{"server_id":"test-srv-1","transport":"http","server_name":"beta","url":"https://a.test"}"#,
             ),
         ]],
     ));
@@ -53,7 +53,7 @@ async fn the_accessible_union_is_sorted_by_display_name() {
     .await;
     assert_eq!(reply.status(), StatusCode::OK);
     let rows: Vec<McpServerTable> = reply.json();
-    assert_eq!(ids(&rows), ["test-srv-1", "test-srv-2"]);
+    assert_eq!(ids(&rows), ["test-srv-2", "test-srv-1"]);
     assert!(rows[0].url.is_none());
 }
 

@@ -149,6 +149,28 @@ async fn a_pending_row_in_view_all_still_runs_the_access_check() {
 }
 
 #[tokio::test]
+async fn an_active_row_outside_view_all_still_runs_the_access_check() {
+    let fixture = Fixture::new().with_config_server(SERVER_ONE);
+    let database = Arc::clone(
+        fixture
+            .database
+            .as_ref()
+            .expect("the fixture has a database"),
+    );
+    database.answering_server(Some(row(
+        r#"{"server_id":"test-srv-1","transport":"http"}"#,
+    )));
+    let reply = call(
+        fixture.router(),
+        get_for("/v1/mcp/server/test-srv-1", &context(USER_KEY)),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+    assert_eq!(reply.object_error(), FORBIDDEN_DETAIL);
+    assert_eq!(fixture.access.asked(), ["test-srv-1"]);
+}
+
+#[tokio::test]
 async fn an_active_row_known_to_the_registry_is_a_catalog_view() {
     let fixture = Fixture::new().with_config_server(SERVER_ONE).view_all();
     let database = Arc::clone(
