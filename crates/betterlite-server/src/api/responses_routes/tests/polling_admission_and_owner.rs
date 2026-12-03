@@ -17,10 +17,13 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_poll_state::{
     cache::{PollingCache, PollingCacheError},
-    record::PollRecord,
+    record::{PollRecord, PolledResponse},
     store::ResponsePollingStore,
 };
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
 use betterlite_models::decisions::Json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -62,102 +65,20 @@ impl PollingCache for Cache {
 
 #[tokio::test]
 async fn queued_owner_ttl_and_detached_provider() {
-    let stream = format!(
-        "data: {{\"type\":\"response.completed\",\"response\":{RESPONSE}}}\n\ndata: [DONE]\n\n"
-    );
-    let upstream = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
-        Duration::from_millis(20),
-    )
-    .unwrap();
-    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n      ttl: 17\n", upstream.address
-    )).unwrap();
-    let mut state = state_for(&config);
-    let cache = Arc::new(Cache::default());
-    Arc::get_mut(&mut state).unwrap().responses_polling = Arc::new(ResponsePollingStore {
-        cache: Some(cache.clone()),
-        ttl: config.sections.responses_poll_state.ttl,
-        limits: ApiLimits::default(),
-    });
-    let tasks = TaskTracker::new();
-    let mut services = super::blocked_create_body_and_stream::services(&config);
-    services.server = state;
-    let app = Router::new()
-        .route("/v1/responses", post(create))
-        .with_state(Arc::new(services))
-        .layer(Extension(tasks.clone()));
-    let caller = caller_through_key_stage(r#"{"user_id":"owner-a","team_id":"team-a"}"#);
-    let fingerprint = caller
-        .principal
-        .credential_ref
-        .key_id
-        .as_deref()
-        .or(caller.principal.credential_ref.token_id.as_deref())
-        .unwrap_or_default()
-        .to_owned();
-    let mut request = Request::post("/v1/responses").header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"gpt-4o","input":"hello","background":true,"metadata":{"trace":"a","owner":"forged"}}"#)).unwrap();
-    request.extensions_mut().insert(caller);
+    let (app, upstream, cache, tasks) = polling_fixture();
+    let (request, fingerprint) = owner_request();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status().as_u16(), 200);
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     let Json::Object(queued) = serde_json::from_slice::<Json>(&bytes).unwrap() else {
         panic!("expected queued response")
     };
-    assert_eq!(
-        queued.get("status"),
-        Some(&Json::Text(String::from("queued")))
-    );
-    assert_eq!(queued.get("output"), Some(&Json::List(Vec::new())));
-    assert_eq!(queued.get("usage"), Some(&Json::Null));
-    let Some(Json::Text(id)) = queued.get("id") else {
-        panic!("expected polling id")
-    };
-    uuid::Uuid::parse_str(id.strip_prefix("litellm_poll_").unwrap()).unwrap();
+    let id = assert_queued_response(&queued);
     tasks.close();
     tokio::time::timeout(Duration::from_secs(5), tasks.wait())
         .await
         .unwrap();
-    let writes = cache.writes.lock().unwrap();
-    assert!(writes.iter().all(|(_, _, ttl)| *ttl == 17));
-    let (key, initial, _) = writes.first().unwrap();
-    assert_eq!(key, &format!("litellm:polling:response:{id}"));
-    let record: PollRecord = serde_json::from_str(initial).unwrap();
-    assert_eq!(record.response, queued);
-    let completed: PollRecord = serde_json::from_str(&writes.last().unwrap().1).unwrap();
-    assert_eq!(
-        completed.response.get("status"),
-        Some(&Json::Text(String::from("completed")))
-    );
-    let Some(Json::Object(usage)) = completed.response.get("usage") else {
-        panic!("expected usage")
-    };
-    assert_eq!(
-        usage.get("input_tokens"),
-        Some(&Json::Number(serde_json::Number::from(2)))
-    );
-    assert_eq!(
-        usage.get("output_tokens"),
-        Some(&Json::Number(serde_json::Number::from(3)))
-    );
-    assert_eq!(
-        usage.get("total_tokens"),
-        Some(&Json::Number(serde_json::Number::from(5)))
-    );
-    let owner = record.owner.unwrap();
-    assert_eq!(owner.user_id, "owner-a");
-    assert_eq!(owner.team_id, "team-a");
-    assert_eq!(owner.key_fingerprint, fingerprint);
-    let Some(Json::Object(metadata)) = queued.get("metadata") else {
-        panic!("metadata lost")
-    };
-    assert_eq!(metadata.get("trace"), Some(&Json::Text(String::from("a"))));
-    assert_eq!(
-        metadata.get("owner"),
-        Some(&Json::Text(String::from("forged")))
-    );
-    drop(writes);
+    assert_poll_records(&cache, &queued, id, &fingerprint);
     let captured = upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
     let Json::Object(fields) = serde_json::from_str::<Json>(&captured.body).unwrap() else {
@@ -294,13 +215,7 @@ async fn redis_polling_round_trip_and_ttl(#[case] location: &str) {
     let mut polling = store(&config);
     Arc::get_mut(&mut polling).unwrap().ttl = 17;
     let id = "litellm_poll_round_trip";
-    assert!(
-        polling
-            .get_state(id, PollAccess::AuthDisabled)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_poll_absent(&polling, id).await;
     let queued = polling
         .create_initial_state(NewPollRequest {
             polling_id: id,
@@ -316,25 +231,9 @@ async fn redis_polling_round_trip_and_ttl(#[case] location: &str) {
         .unwrap()
         .unwrap();
     assert_eq!(loaded, queued);
-    let mut connection = redis::Client::open(redis.as_ref())
-        .unwrap()
-        .get_multiplexed_async_connection()
-        .await
-        .unwrap();
-    let ttl: i64 = redis::cmd("TTL")
-        .arg(format!("litellm:polling:response:{id}"))
-        .query_async(&mut connection)
-        .await
-        .unwrap();
-    assert!((16..=17).contains(&ttl));
+    assert_redis_ttl(redis.as_ref(), id).await;
     assert!(polling.delete_polling(id).await.unwrap());
-    assert!(
-        polling
-            .get_state(id, PollAccess::AuthDisabled)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert_poll_absent(&polling, id).await;
 }
 
 #[rstest::rstest]
@@ -399,4 +298,134 @@ async fn detached_inbound_never_observes_client_disconnect() {
     use betterlite_core::api::responses_poll_stream::ports::ClientInbound as _;
     use futures_util::FutureExt as _;
     assert!(Disconnected.receive().now_or_never().is_none());
+}
+
+fn polling_fixture() -> (Router, Serving, Arc<Cache>, TaskTracker) {
+    let stream = format!(
+        "data: {{\"type\":\"response.completed\",\"response\":{RESPONSE}}}\n\ndata: [DONE]\n\n"
+    );
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n      ttl: 17\n", upstream.address
+    )).unwrap();
+    let mut state = state_for(&config);
+    let cache = Arc::new(Cache::default());
+    Arc::get_mut(&mut state).unwrap().responses_polling = Arc::new(ResponsePollingStore {
+        cache: Some(cache.clone()),
+        ttl: config.sections.responses_poll_state.ttl,
+        limits: ApiLimits::default(),
+    });
+    let tasks = TaskTracker::new();
+    let mut services = super::blocked_create_body_and_stream::services(&config);
+    services.server = state;
+    let app = Router::new()
+        .route("/v1/responses", post(create))
+        .with_state(Arc::new(services))
+        .layer(Extension(tasks.clone()));
+    (app, upstream, cache, tasks)
+}
+
+fn owner_request() -> (Request<Body>, String) {
+    let caller = caller_through_key_stage(r#"{"user_id":"owner-a","team_id":"team-a"}"#);
+    let fingerprint = caller
+        .principal
+        .credential_ref
+        .key_id
+        .as_deref()
+        .or(caller.principal.credential_ref.token_id.as_deref())
+        .unwrap_or_default()
+        .to_owned();
+    let mut request = Request::post("/v1/responses").header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"gpt-4o","input":"hello","background":true,"metadata":{"trace":"a","owner":"forged"}}"#)).unwrap();
+    request.extensions_mut().insert(caller);
+    (request, fingerprint)
+}
+
+fn assert_queued_response(queued: &PolledResponse) -> &str {
+    assert_eq!(
+        queued.get("status"),
+        Some(&Json::Text(String::from("queued")))
+    );
+    assert_eq!(queued.get("output"), Some(&Json::List(Vec::new())));
+    assert_eq!(queued.get("usage"), Some(&Json::Null));
+    let Some(Json::Text(id)) = queued.get("id") else {
+        panic!("expected polling id")
+    };
+    uuid::Uuid::parse_str(id.strip_prefix("litellm_poll_").unwrap()).unwrap();
+    id
+}
+
+fn assert_poll_records(cache: &Cache, queued: &PolledResponse, id: &str, fingerprint: &str) {
+    let writes = cache.writes.lock().unwrap();
+    assert!(writes.iter().all(|(_, _, ttl)| *ttl == 17));
+    let (key, initial, _) = writes.first().unwrap();
+    assert_eq!(key, &format!("litellm:polling:response:{id}"));
+    let record: PollRecord = serde_json::from_str(initial).unwrap();
+    assert_eq!(&record.response, queued);
+    let completed: PollRecord = serde_json::from_str(&writes.last().unwrap().1).unwrap();
+    assert_completed_record(&completed);
+    let owner = record.owner.unwrap();
+    assert_eq!(owner.user_id, "owner-a");
+    assert_eq!(owner.team_id, "team-a");
+    assert_eq!(owner.key_fingerprint, fingerprint);
+    let Some(Json::Object(metadata)) = queued.get("metadata") else {
+        panic!("metadata lost")
+    };
+    assert_eq!(metadata.get("trace"), Some(&Json::Text(String::from("a"))));
+    assert_eq!(
+        metadata.get("owner"),
+        Some(&Json::Text(String::from("forged")))
+    );
+    drop(writes);
+}
+
+fn assert_completed_record(completed: &PollRecord) {
+    assert_eq!(
+        completed.response.get("status"),
+        Some(&Json::Text(String::from("completed")))
+    );
+    let Some(Json::Object(usage)) = completed.response.get("usage") else {
+        panic!("expected usage")
+    };
+    assert_eq!(
+        usage.get("input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(2)))
+    );
+    assert_eq!(
+        usage.get("output_tokens"),
+        Some(&Json::Number(serde_json::Number::from(3)))
+    );
+    assert_eq!(
+        usage.get("total_tokens"),
+        Some(&Json::Number(serde_json::Number::from(5)))
+    );
+}
+
+async fn assert_redis_ttl(url: &str, id: &str) {
+    let mut connection = redis::Client::open(url)
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let ttl: i64 = redis::cmd("TTL")
+        .arg(format!("litellm:polling:response:{id}"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert!((16..=17).contains(&ttl));
+}
+
+async fn assert_poll_absent(polling: &ResponsePollingStore, id: &str) {
+    use betterlite_core::api::responses_poll_state::access::PollAccess;
+    assert!(
+        polling
+            .get_state(id, PollAccess::AuthDisabled)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

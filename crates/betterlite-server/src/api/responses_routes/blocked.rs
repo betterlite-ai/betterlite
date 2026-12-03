@@ -107,6 +107,10 @@ pub(super) async fn answer(
     {
         return failure_response(&failure, None);
     }
+    stamped_answer(error, stream)
+}
+
+fn stamped_answer(error: &ModifyResponseFailure, stream: bool) -> Response {
     let original = match error.original_response.as_ref().map(transcode).transpose() {
         Ok(original) => original,
         Err(error) => return internal(&error.to_string()),

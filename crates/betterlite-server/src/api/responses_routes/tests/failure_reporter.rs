@@ -155,6 +155,22 @@ async fn failure_reporter_calls_b8399_once(#[case] reject: bool) {
         calls: AtomicUsize::new(0),
         reject,
     });
+    let reporter = failure_reporter(Arc::clone(&callback));
+    let error = Block.check(&Object::new()).await.unwrap_err();
+    let result = reporter
+        .report(&error, &default_management_auth(None).unwrap())
+        .await;
+    if reject {
+        let failure = result.unwrap_err();
+        assert_eq!(failure.status, 429);
+        assert_eq!(failure.message, "callback rejected");
+    } else if let Err(failure) = result {
+        panic!("{}", failure.message);
+    }
+    assert_eq!(callback.calls.load(Ordering::SeqCst), 1);
+}
+
+fn failure_reporter(callback: Arc<Callback>) -> FailureReporter {
     let alerts = ProxyAlerts {
         alerting: None,
         alert_types: Vec::new(),
@@ -169,7 +185,7 @@ async fn failure_reporter_calls_b8399_once(#[case] reject: bool) {
         clock: Arc::new(Unused),
         tasks: TaskTracker::new(),
     };
-    let reporter = FailureReporter {
+    FailureReporter {
         hook: Arc::new(FailureHook {
             alerts: Arc::new(alerts),
             logging_factory: Arc::new(Unused),
@@ -179,18 +195,6 @@ async fn failure_reporter_calls_b8399_once(#[case] reject: bool) {
             new_call_id: Arc::new(|| String::from("failure-a")),
             log_client_error_tracebacks: false,
         }),
-        callbacks: vec![callback.clone()],
-    };
-    let error = Block.check(&Object::new()).await.unwrap_err();
-    let result = reporter
-        .report(&error, &default_management_auth(None).unwrap())
-        .await;
-    if reject {
-        let failure = result.unwrap_err();
-        assert_eq!(failure.status, 429);
-        assert_eq!(failure.message, "callback rejected");
-    } else if let Err(failure) = result {
-        panic!("{}", failure.message);
+        callbacks: vec![callback],
     }
-    assert_eq!(callback.calls.load(Ordering::SeqCst), 1);
 }

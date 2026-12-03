@@ -100,22 +100,7 @@ impl FailureDispatch for Failure {
 #[case::failure_hook("true", true)]
 #[tokio::test]
 async fn blocked_create_body_and_stream(#[case] stream: &str, #[case] fail: bool) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("{}")
-    .unwrap();
-    let mut state = services(&config);
-    state.guardrail = Some(Arc::new(Block));
-    let failure = Arc::new(Failure {
-        calls: AtomicUsize::new(0),
-        data: Mutex::new(None),
-        fail,
-    });
-    state.failure = Some(failure.clone());
-    let app = Router::new()
-        .route("/v1/responses", post(create))
-        .with_state(Arc::new(state));
+    let (app, failure) = blocked_app(fail);
     let response = app
         .oneshot(
             Request::post("/v1/responses")
@@ -141,48 +126,76 @@ async fn blocked_create_body_and_stream(#[case] stream: &str, #[case] fail: bool
         return;
     }
     if stream == "true" {
-        assert_eq!(text.matches("data: [DONE]\n\n").count(), 1);
-        let kinds: Vec<_> = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("data: "))
-            .filter(|payload| *payload != "[DONE]")
-            .map(|payload| {
-                let Json::Object(fields) = serde_json::from_str::<Json>(payload).unwrap() else {
-                    panic!("expected event")
-                };
-                fields.get("type").cloned().unwrap()
-            })
-            .collect();
-        let expected = [
-            "response.created",
-            "response.in_progress",
-            "response.output_item.added",
-            "response.content_part.added",
-            "response.output_text.delta",
-            "response.output_text.done",
-            "response.content_part.done",
-            "response.output_item.done",
-            "response.completed",
-        ];
-        assert_eq!(kinds, expected.map(|kind| Json::Text(kind.to_owned())));
+        assert_blocked_stream(&text);
     } else {
-        let Json::Object(fields) = serde_json::from_str::<Json>(&text).unwrap() else {
-            panic!("expected response")
-        };
-        assert_eq!(
-            fields.get("status"),
-            Some(&Json::Text(String::from("completed")))
-        );
-        assert_eq!(
-            fields.get("usage"),
-            Some(
-                &serde_json::from_str::<Json>(
-                    r#"{"input_tokens":2,"output_tokens":3,"total_tokens":5}"#
-                )
-                .unwrap()
-            )
-        );
-        assert!(text.contains("blocked"));
-        assert!(!text.contains("[DONE]"));
+        assert_blocked_body(&text);
     }
+}
+
+fn blocked_app(fail: bool) -> (Router, Arc<Failure>) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let mut state = services(&config);
+    state.guardrail = Some(Arc::new(Block));
+    let failure = Arc::new(Failure {
+        calls: AtomicUsize::new(0),
+        data: Mutex::new(None),
+        fail,
+    });
+    state.failure = Some(failure.clone());
+    let app = Router::new()
+        .route("/v1/responses", post(create))
+        .with_state(Arc::new(state));
+    (app, failure)
+}
+
+fn assert_blocked_stream(text: &str) {
+    assert_eq!(text.matches("data: [DONE]\n\n").count(), 1);
+    let kinds: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|payload| *payload != "[DONE]")
+        .map(|payload| {
+            let Json::Object(fields) = serde_json::from_str::<Json>(payload).unwrap() else {
+                panic!("expected event")
+            };
+            fields.get("type").cloned().unwrap()
+        })
+        .collect();
+    let expected = [
+        "response.created",
+        "response.in_progress",
+        "response.output_item.added",
+        "response.content_part.added",
+        "response.output_text.delta",
+        "response.output_text.done",
+        "response.content_part.done",
+        "response.output_item.done",
+        "response.completed",
+    ];
+    assert_eq!(kinds, expected.map(|kind| Json::Text(kind.to_owned())));
+}
+
+fn assert_blocked_body(text: &str) {
+    let Json::Object(fields) = serde_json::from_str::<Json>(text).unwrap() else {
+        panic!("expected response")
+    };
+    assert_eq!(
+        fields.get("status"),
+        Some(&Json::Text(String::from("completed")))
+    );
+    assert_eq!(
+        fields.get("usage"),
+        Some(
+            &serde_json::from_str::<Json>(
+                r#"{"input_tokens":2,"output_tokens":3,"total_tokens":5}"#
+            )
+            .unwrap()
+        )
+    );
+    assert!(text.contains("blocked"));
+    assert!(!text.contains("[DONE]"));
 }

@@ -2,6 +2,7 @@ use super::RESPONSE;
 use crate::api::responses_routes::handler::create;
 use crate::auth::auth_key_lookup::tests::{caller_through_key_stage, master_caller};
 use crate::cache_settings_read::route::stored_cipher;
+use crate::pre_call_step::PreCallOutput;
 use crate::routes::{router, tests::state_for};
 use axum::routing::post;
 use axum::{
@@ -9,14 +10,19 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::{loader::ConfigLoader, types::Config};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_id_codecs::response::decode_response_id;
+use betterlite_core::api::responses_create_http::service::CreateLive;
 use betterlite_core::api::responses_id_security::owned_id::{
     DecodedResponseId, decode_owned_response_id,
 };
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use rstest::rstest;
 use std::{
     collections::BTreeMap,
@@ -34,116 +40,12 @@ async fn create_stream_failure_and_security(#[case] terminal: bool, #[case] dela
 }
 
 pub(super) async fn stream_exchange(terminal: bool, delayed: bool) {
-    let created =
-        format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
-    let last = if terminal {
-        format!(r#"{{"type":"response.completed","sequence_number":1,"response":{RESPONSE}}}"#)
-    } else {
-        String::from("not-json")
-    };
-    let stream = format!("data: {created}\n\ndata: {last}\n\n");
-    let upstream = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
-        if delayed {
-            Duration::from_millis(100)
-        } else {
-            Duration::ZERO
-        },
-    )
-    .unwrap();
-    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 0.01\n", upstream.address
-    )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
-    let response = app
-        .oneshot(
-            Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"model":"gpt-4o","input":"hello","stream":true}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        response
-            .headers()
-            .get("content-type")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream")
-    );
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let (app, upstream) = stream_fixture(terminal, delayed);
+    let text = stream_text(app).await;
     if delayed {
         assert!(text.starts_with(": ping\n\n"));
     }
-    let events: Vec<Json> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .filter(|payload| *payload != "[DONE]")
-        .map(|payload| serde_json::from_str(payload).unwrap())
-        .collect();
-    assert_eq!(events.len(), 2);
-    let Json::Object(first) = &events[0] else {
-        panic!("expected event")
-    };
-    let Json::Object(last_event) = &events[1] else {
-        panic!("expected event")
-    };
-    assert_eq!(
-        last_event.get("type"),
-        Some(&Json::Text(String::from(if terminal {
-            "response.completed"
-        } else {
-            "response.failed"
-        })))
-    );
-    let Some(Json::Object(first_response)) = first.get("response") else {
-        panic!("expected response")
-    };
-    let Some(Json::Object(last_response)) = last_event.get("response") else {
-        panic!("expected response")
-    };
-    assert_eq!(first_response.get("id"), last_response.get("id"));
-    assert_eq!(
-        first.get("type"),
-        Some(&Json::Text(String::from("response.created")))
-    );
-    if terminal {
-        let Json::Object(original) = serde_json::from_str::<Json>(RESPONSE).unwrap() else {
-            panic!("expected fixture")
-        };
-        assert_eq!(last_response.get("output"), original.get("output"));
-        let Some(Json::Object(usage)) = last_response.get("usage") else {
-            panic!("expected usage")
-        };
-        assert_eq!(
-            usage.get("input_tokens"),
-            Some(&Json::Number(serde_json::Number::from(2)))
-        );
-        assert_eq!(
-            usage.get("output_tokens"),
-            Some(&Json::Number(serde_json::Number::from(3)))
-        );
-        assert_eq!(
-            usage.get("total_tokens"),
-            Some(&Json::Number(serde_json::Number::from(5)))
-        );
-    }
-    assert_eq!(
-        last_event.get("sequence_number"),
-        Some(&Json::Number(serde_json::Number::from(1_i64)))
-    );
+    assert_stream_events(&text, terminal);
     assert_eq!(
         upstream.finish().unwrap().line,
         "POST /v1/responses HTTP/1.1"
@@ -199,7 +101,6 @@ async fn managed_id_decodes_to_the_admitted_owner() {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
-    let cipher = stored_cipher(config.general_settings.cipher.clone());
     let state = super::blocked_create_body_and_stream::services(&config);
     let caller = caller_through_key_stage(r#"{"user_id":"owner-a","team_id":"team-a"}"#);
     let app = Router::new()
@@ -213,7 +114,191 @@ async fn managed_id_decodes_to_the_admitted_owner() {
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-    let Json::Object(body) = serde_json::from_slice::<Json>(&bytes).unwrap() else {
+    assert_managed_id(&bytes, &config);
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/responses HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn synthetic_events_preserve_output_and_usage() {
+    use crate::api::responses_routes::stream::{StreamState, synthetic};
+    use betterlite_core::api::response_synthetic_events::stamping::{
+        CostTarget, ResponsesCostCalculator as _,
+    };
+    use betterlite_core::api::responses_create_http::service::{CreateSynthetic, StreamSetup};
+    assert_eq!(
+        StreamState
+            .response_cost(&CostTarget::Object(&IndexMap::new()))
+            .unwrap(),
+        None
+    );
+    let live = synthetic(CreateSynthetic {
+        setup: StreamSetup {
+            model: String::from("gpt-4o"),
+            custom_llm_provider: String::from("openai"),
+            litellm_metadata: None,
+            request_data: None,
+            call_type: Some(String::from("responses")),
+        },
+        response: serde_json::from_str(RESPONSE).unwrap(),
+    })
+    .unwrap();
+    assert_eq!(live.setup.model, "gpt-4o");
+    let events = collect_payloads(live).await;
+    assert_synthetic_terminal(&events);
+}
+
+#[test]
+fn response_headers_preserve_admission_and_logging() {
+    use crate::api::responses_routes::processing::headers;
+    use crate::custom_headers::custom_headers;
+    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+    use betterlite_config::sections::detailed_timing::DetailedTiming;
+    let prepared = header_output();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(
+        serde_json::from_str(r#"{"tpm_limit":100,"allowed_model_region":"eu"}"#).unwrap(),
+    ))
+    .unwrap();
+    let input = headers("version-a", &prepared, Some(&key)).unwrap();
+    let wire = custom_headers(&input, DetailedTiming::default());
+    assert_eq!(wire["x-litellm-call-id"], "call-headers");
+    assert_eq!(wire["x-litellm-version"], "version-a");
+    assert_eq!(wire["x-litellm-key-tpm-limit"], "100");
+    assert_eq!(wire["x-litellm-model-region"], "eu");
+    assert_eq!(wire["x-litellm-key-remaining-requests-group-a"], "7");
+    assert_eq!(wire["x-litellm-model-name"], "deployment-a");
+    assert_eq!(wire["x-litellm-overhead-duration-ms"], "12.5");
+}
+
+fn stream_fixture(terminal: bool, delayed: bool) -> (Router, Serving) {
+    let created =
+        format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
+    let last = if terminal {
+        format!(r#"{{"type":"response.completed","sequence_number":1,"response":{RESPONSE}}}"#)
+    } else {
+        String::from("not-json")
+    };
+    let stream = format!("data: {created}\n\ndata: {last}\n\n");
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        if delayed {
+            Duration::from_millis(100)
+        } else {
+            Duration::ZERO
+        },
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 0.01\n", upstream.address
+    )).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    (app, upstream)
+}
+
+async fn stream_text(app: Router) -> String {
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":"hello","stream":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn assert_stream_events(text: &str, terminal: bool) {
+    let events = parse_events(text);
+    assert_eq!(events.len(), 2);
+    let Json::Object(first) = &events[0] else {
+        panic!("expected event")
+    };
+    let Json::Object(last_event) = &events[1] else {
+        panic!("expected event")
+    };
+    assert_eq!(
+        last_event.get("type"),
+        Some(&Json::Text(String::from(if terminal {
+            "response.completed"
+        } else {
+            "response.failed"
+        })))
+    );
+    let Some(Json::Object(first_response)) = first.get("response") else {
+        panic!("expected response")
+    };
+    let Some(Json::Object(last_response)) = last_event.get("response") else {
+        panic!("expected response")
+    };
+    assert_eq!(first_response.get("id"), last_response.get("id"));
+    assert_eq!(
+        first.get("type"),
+        Some(&Json::Text(String::from("response.created")))
+    );
+    if terminal {
+        assert_output_usage(last_response);
+    }
+    assert_eq!(
+        last_event.get("sequence_number"),
+        Some(&Json::Number(serde_json::Number::from(1_i64)))
+    );
+}
+
+fn parse_events(text: &str) -> Vec<Json> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|payload| *payload != "[DONE]")
+        .map(|payload| serde_json::from_str(payload).unwrap())
+        .collect()
+}
+
+fn assert_output_usage(last_response: &IndexMap<String, Json>) {
+    let Json::Object(original) = serde_json::from_str::<Json>(RESPONSE).unwrap() else {
+        panic!("expected fixture")
+    };
+    assert_eq!(last_response.get("output"), original.get("output"));
+    let Some(Json::Object(usage)) = last_response.get("usage") else {
+        panic!("expected usage")
+    };
+    assert_eq!(
+        usage.get("input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(2)))
+    );
+    assert_eq!(
+        usage.get("output_tokens"),
+        Some(&Json::Number(serde_json::Number::from(3)))
+    );
+    assert_eq!(
+        usage.get("total_tokens"),
+        Some(&Json::Number(serde_json::Number::from(5)))
+    );
+}
+
+fn assert_managed_id(bytes: &[u8], config: &Config) {
+    let cipher = stored_cipher(config.general_settings.cipher.clone());
+    let Json::Object(body) = serde_json::from_slice::<Json>(bytes).unwrap() else {
         panic!("expected response");
     };
     let Some(Json::Text(id)) = body.get("id") else {
@@ -235,42 +320,17 @@ async fn managed_id_decodes_to_the_admitted_owner() {
         decode_response_id(&original_id).response_id.as_deref(),
         Some("resp_a")
     );
-    assert_eq!(
-        upstream.finish().unwrap().line,
-        "POST /v1/responses HTTP/1.1"
-    );
 }
 
-#[tokio::test]
-async fn synthetic_events_preserve_output_and_usage() {
-    use crate::api::responses_routes::stream::{StreamState, synthetic};
-    use betterlite_core::api::response_synthetic_events::stamping::{
-        CostTarget, ResponsesCostCalculator as _,
-    };
-    use betterlite_core::api::responses_create_http::service::{CreateSynthetic, StreamSetup};
-    use indexmap::IndexMap;
-    assert_eq!(
-        StreamState
-            .response_cost(&CostTarget::Object(&IndexMap::new()))
-            .unwrap(),
-        None
-    );
-    let mut live = synthetic(CreateSynthetic {
-        setup: StreamSetup {
-            model: String::from("gpt-4o"),
-            custom_llm_provider: String::from("openai"),
-            litellm_metadata: None,
-            request_data: None,
-            call_type: Some(String::from("responses")),
-        },
-        response: serde_json::from_str(RESPONSE).unwrap(),
-    })
-    .unwrap();
-    assert_eq!(live.setup.model, "gpt-4o");
+async fn collect_payloads(mut live: CreateLive) -> Vec<Json> {
     let mut events = Vec::new();
     while let Some(payload) = live.source.next_payload().await {
         events.push(serde_json::from_slice::<Json>(&payload.unwrap()).unwrap());
     }
+    events
+}
+
+fn assert_synthetic_terminal(events: &[Json]) {
     let Some(Json::Object(last)) = events.last() else {
         panic!("missing terminal event")
     };
@@ -294,13 +354,7 @@ async fn synthetic_events_preserve_output_and_usage() {
     );
 }
 
-#[test]
-fn response_headers_preserve_admission_and_logging() {
-    use crate::api::responses_routes::processing::headers;
-    use crate::custom_headers::custom_headers;
-    use crate::pre_call_step::PreCallOutput;
-    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-    use betterlite_config::sections::detailed_timing::DetailedTiming;
+fn header_output() -> PreCallOutput {
     use betterlite_logging::logging_state::correlation::{
         CorrelationContext, CorrelationSettings, CorrelationSetup,
     };
@@ -326,24 +380,11 @@ fn response_headers_preserve_admission_and_logging() {
     logging
         .response_timing_metrics
         .insert(String::from("litellm_overhead_time_ms"), 12.5);
-    let prepared = PreCallOutput {
+    PreCallOutput {
         data: serde_json::from_str(
             r#"{"metadata":{"model_group":"group-a","litellm-key-remaining-requests-group-a":7}}"#,
         )
         .unwrap(),
         logging,
-    };
-    let key = UserAPIKeyAuth::construct(AuthInput::Dict(
-        serde_json::from_str(r#"{"tpm_limit":100,"allowed_model_region":"eu"}"#).unwrap(),
-    ))
-    .unwrap();
-    let input = headers("version-a", &prepared, Some(&key)).unwrap();
-    let wire = custom_headers(&input, DetailedTiming::default());
-    assert_eq!(wire["x-litellm-call-id"], "call-headers");
-    assert_eq!(wire["x-litellm-version"], "version-a");
-    assert_eq!(wire["x-litellm-key-tpm-limit"], "100");
-    assert_eq!(wire["x-litellm-model-region"], "eu");
-    assert_eq!(wire["x-litellm-key-remaining-requests-group-a"], "7");
-    assert_eq!(wire["x-litellm-model-name"], "deployment-a");
-    assert_eq!(wire["x-litellm-overhead-duration-ms"], "12.5");
+    }
 }

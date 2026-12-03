@@ -11,12 +11,16 @@ use betterlite_context::agentic_loop_plan::FollowupMessage;
 use betterlite_core::api::responses_agentic_execution::executor::{
     ContinuationExecutor as _, ResponsesContinuation,
 };
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::value::RawValue;
 use std::{
     collections::BTreeMap,
+    net::SocketAddr,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -35,22 +39,7 @@ async fn create_route_aliases(#[case] path: &str) {
 #[case::stream(true)]
 #[tokio::test]
 async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
-    let completion = r#"{"id":"chat_a","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"bridged"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
-    let chunks = concat!(
-        "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"bridged\"},\"finish_reason\":null}]}\n\n",
-        "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3,\"total_tokens\":5}}\n\n",
-        "data: [DONE]\n\n",
-    );
-    let (content_type, body) = if streaming {
-        ("text/event-stream", chunks)
-    } else {
-        ("application/json", completion)
-    };
-    let upstream = serve(
-        reply("200 OK", &[("content-type", content_type)], body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let upstream = chat_fixture(streaming);
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
@@ -60,27 +49,7 @@ async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
         Router::new(),
         Router::new(),
     );
-    let response = app
-        .oneshot(
-            Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(format!(
-                    r#"{{"model":"gpt-4o","input":"hello","use_chat_completions_api":true,"stream":{streaming}}}"#,
-                )))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-    assert!(text.contains("bridged"));
-    assert!(text.contains("output_text"));
-    if streaming {
-        assert!(text.contains("response.completed"));
-        assert_eq!(text.matches("data: [DONE]\n\n").count(), 1);
-    }
+    assert_chat_exchange(app, streaming).await;
     let captured = upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/chat/completions HTTP/1.1");
     assert!(captured.body.contains("hello"));
@@ -134,42 +103,8 @@ async fn continuation_uses_the_responses_dispatcher() {
         Duration::ZERO,
     )
     .unwrap();
-    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\n", upstream.address
-    )).unwrap();
-    let server = state_for(&config);
-    let deployment = server.executor.deployments.first().unwrap().clone();
-    let continuation = Continuation {
-        provider: Provider { server, deployment },
-        call_id: String::from("recursive-a"),
-    };
-    use betterlite_core::api::responses_agentic_execution::executor::AnthropicContinuation;
-    use betterlite_core::api::responses_hook_policy::callbacks::{
-        DeploymentHookDispatcher as _, NamedCallbackResolver as _,
-    };
-    assert!(continuation.provider.resolve("uninstalled").is_none());
-    assert!(
-        continuation
-            .provider
-            .pre_call_deployment_hook(IndexMap::new(), "aresponses")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let unsupported = continuation
-        .anthropic_messages(&AnthropicContinuation {
-            model: String::from("claude"),
-            messages: Vec::new(),
-            max_tokens: 16,
-            stream: false,
-            params: IndexMap::new(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        unsupported.to_string(),
-        "an Anthropic continuation requires the messages executor"
-    );
+    let continuation = continuation_for(upstream.address);
+    assert_uninstalled_ports(&continuation).await;
     let answer = continuation
         .responses(&ResponsesContinuation {
             model: String::from("gpt-4o"),
@@ -227,4 +162,89 @@ async fn mock_fields_follow_configuration(#[case] allowed: bool, #[case] status:
     } else {
         assert!(body.contains("mock_response"));
     }
+}
+
+fn chat_fixture(streaming: bool) -> Serving {
+    let completion = r#"{"id":"chat_a","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"bridged"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
+    let chunks = concat!(
+        "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"bridged\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chunk\",\"created\":1741476542,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3,\"total_tokens\":5}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (content_type, body) = if streaming {
+        ("text/event-stream", chunks)
+    } else {
+        ("application/json", completion)
+    };
+    serve(
+        reply("200 OK", &[("content-type", content_type)], body),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+async fn assert_chat_exchange(app: Router, streaming: bool) {
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"model":"gpt-4o","input":"hello","use_chat_completions_api":true,"stream":{streaming}}}"#,
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.contains("bridged"));
+    assert!(text.contains("output_text"));
+    if streaming {
+        assert!(text.contains("response.completed"));
+        assert_eq!(text.matches("data: [DONE]\n\n").count(), 1);
+    }
+}
+
+fn continuation_for(address: SocketAddr) -> Continuation {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\n", address
+    )).unwrap();
+    let server = state_for(&config);
+    let deployment = server.executor.deployments.first().unwrap().clone();
+    Continuation {
+        provider: Provider { server, deployment },
+        call_id: String::from("recursive-a"),
+    }
+}
+
+async fn assert_uninstalled_ports(continuation: &Continuation) {
+    use betterlite_core::api::responses_agentic_execution::executor::AnthropicContinuation;
+    use betterlite_core::api::responses_hook_policy::callbacks::{
+        DeploymentHookDispatcher as _, NamedCallbackResolver as _,
+    };
+    assert!(continuation.provider.resolve("uninstalled").is_none());
+    assert!(
+        continuation
+            .provider
+            .pre_call_deployment_hook(IndexMap::new(), "aresponses")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let unsupported = continuation
+        .anthropic_messages(&AnthropicContinuation {
+            model: String::from("claude"),
+            messages: Vec::new(),
+            max_tokens: 16,
+            stream: false,
+            params: IndexMap::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unsupported.to_string(),
+        "an Anthropic continuation requires the messages executor"
+    );
 }

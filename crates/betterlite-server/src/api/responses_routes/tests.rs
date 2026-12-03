@@ -11,9 +11,11 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::request::Request as CapturedRequest;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 use tower::ServiceExt as _;
@@ -38,21 +40,7 @@ async fn hosted_vllm_provider_operation() {
 }
 
 async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
-    let upstream = serve(
-        reply("200 OK", &[("content-type", "application/json")], RESPONSE),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let credentials = key.map_or_else(String::new, |value| format!(", api_key: {value}"));
-    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: '{model}'\n    litellm_params: {{model: '{model}', api_base: 'http://{}/v1/'{credentials}}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
-    )).unwrap();
-    let router = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let (router, upstream) = provider_fixture(model, key);
     let response = router
         .oneshot(
             Request::post(path)
@@ -66,45 +54,8 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers().get("x-litellm-call-id").unwrap(),
-        "call-a"
-    );
-    assert_eq!(
-        response.headers().get("x-litellm-version").unwrap(),
-        env!("CARGO_PKG_VERSION")
-    );
-    assert!(
-        response
-            .headers()
-            .get("x-litellm-model-api-base")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .ends_with("/v1/")
-    );
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-    let body: Json = serde_json::from_slice(&bytes).unwrap();
-    let expected: Json = serde_json::from_str(RESPONSE).unwrap();
-    let Json::Object(fields) = body else {
-        panic!("expected a Responses object")
-    };
-    let Json::Object(original) = expected else {
-        panic!("expected a fixture object")
-    };
-    assert_eq!(fields.get("output"), original.get("output"));
-    let captured = upstream.finish().unwrap();
-    assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
-    assert!(captured.body.contains("hello"));
-    assert!(captured.body.contains("file_search"));
-    assert!(captured.body.contains("vs_a"));
-    assert!(!captured.body.contains("enable_tag_filtering"));
-    assert!(
-        captured
-            .head
-            .contains(&format!("Bearer {}", key.unwrap_or("fake-api-key")))
-    );
+    assert_provider_response(response).await;
+    assert_provider_request(&upstream.finish().unwrap(), key);
 }
 
 #[rstest]
@@ -207,23 +158,7 @@ async fn native_background_without_managed_hook(
     #[case] expected: u16,
     #[case] streaming: bool,
 ) {
-    let body = if streaming {
-        format!(
-            "data: {{\"type\":\"response.completed\",\"sequence_number\":0,\"response\":{RESPONSE}}}\n\ndata: [DONE]\n\n"
-        )
-    } else {
-        RESPONSE.replace("completed", status)
-    };
-    let content_type = if streaming {
-        "text/event-stream"
-    } else {
-        "application/json"
-    };
-    let upstream = serve(
-        reply("200 OK", &[("content-type", content_type)], &body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let upstream = background_fixture(status, streaming);
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
     )).unwrap();
@@ -248,10 +183,7 @@ async fn native_background_without_managed_hook(
     assert_eq!(response.status().as_u16(), expected);
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     if expected == 500 {
-        let actual: Json = serde_json::from_slice(&bytes).unwrap();
-        let message = format!("No module named '{}{}'", "litellm_", "enterprise");
-        let failure: Json = serde_json::from_str(&format!(r#"{{"error":{{"message":"{message}","type":"internal_server_error","param":null,"code":"500"}}}}"#)).unwrap();
-        assert_eq!(actual, failure);
+        assert_enterprise_failure(&bytes);
     }
     let captured = upstream.finish().unwrap();
     let sent: Json = serde_json::from_str(&captured.body).unwrap();
@@ -259,4 +191,94 @@ async fn native_background_without_managed_hook(
         panic!("expected a request object")
     };
     assert_eq!(fields.get("background"), Some(&Json::Bool(true)));
+}
+
+fn provider_fixture(model: &str, key: Option<&str>) -> (Router, Serving) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESPONSE),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let credentials = key.map_or_else(String::new, |value| format!(", api_key: {value}"));
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: '{model}'\n    litellm_params: {{model: '{model}', api_base: 'http://{}/v1/'{credentials}}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let router = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    (router, upstream)
+}
+
+async fn assert_provider_response(response: Response) {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get("x-litellm-call-id").unwrap(),
+        "call-a"
+    );
+    assert_eq!(
+        response.headers().get("x-litellm-version").unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        response
+            .headers()
+            .get("x-litellm-model-api-base")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("/v1/")
+    );
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let body: Json = serde_json::from_slice(&bytes).unwrap();
+    let expected: Json = serde_json::from_str(RESPONSE).unwrap();
+    let Json::Object(fields) = body else {
+        panic!("expected a Responses object")
+    };
+    let Json::Object(original) = expected else {
+        panic!("expected a fixture object")
+    };
+    assert_eq!(fields.get("output"), original.get("output"));
+}
+
+fn assert_provider_request(captured: &CapturedRequest, key: Option<&str>) {
+    assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
+    assert!(captured.body.contains("hello"));
+    assert!(captured.body.contains("file_search"));
+    assert!(captured.body.contains("vs_a"));
+    assert!(!captured.body.contains("enable_tag_filtering"));
+    assert!(
+        captured
+            .head
+            .contains(&format!("Bearer {}", key.unwrap_or("fake-api-key")))
+    );
+}
+
+fn background_fixture(status: &str, streaming: bool) -> Serving {
+    let body = if streaming {
+        format!(
+            "data: {{\"type\":\"response.completed\",\"sequence_number\":0,\"response\":{RESPONSE}}}\n\ndata: [DONE]\n\n"
+        )
+    } else {
+        RESPONSE.replace("completed", status)
+    };
+    let content_type = if streaming {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    serve(
+        reply("200 OK", &[("content-type", content_type)], &body),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+fn assert_enterprise_failure(bytes: &[u8]) {
+    let actual: Json = serde_json::from_slice(bytes).unwrap();
+    let message = format!("No module named '{}{}'", "litellm_", "enterprise");
+    let failure: Json = serde_json::from_str(&format!(r#"{{"error":{{"message":"{message}","type":"internal_server_error","param":null,"code":"500"}}}}"#)).unwrap();
+    assert_eq!(actual, failure);
 }
