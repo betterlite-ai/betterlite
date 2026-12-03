@@ -132,7 +132,7 @@ async fn hosted_text_completion_streams_use_the_gateway_runtime(
 
 #[rstest]
 #[case::perplexity("perplexity", "perplexity/sonar")]
-#[case::nvidia_nim("nvidia_nim", "nvidia/nemotron-4-340b-instruct")]
+#[case::nvidia_nim("nvidia_nim", "nvidia_nim/nvidia/nemotron-4-340b-instruct")]
 #[tokio::test]
 async fn hosted_text_completion_streams_carry_usage_when_asked(
     #[case] name: &str,
