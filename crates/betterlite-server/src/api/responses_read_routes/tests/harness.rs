@@ -645,8 +645,8 @@ pub(super) async fn timed_provider_exchange(
         answer_provider_after(listener, response.status, response.body, response.delay)
     );
     let (answer, elapsed) = answer_and_time;
-    let call = call.expect("the provider received the request");
-    (answer, call, elapsed)
+    let provider_call = call.expect("the provider received the request");
+    (answer, provider_call, elapsed)
 }
 
 pub(super) async fn exchange(
