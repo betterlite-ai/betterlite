@@ -3,9 +3,12 @@ deviations:
   - what: >-
       The six routes reach the catalog fetcher, the registry update and reload, the submitter cache
       invalidation and the database through ports injected on SubmissionReview, where LiteLLM reads
-      global_mcp_server_manager and imports rest_endpoints inside the handlers.
+      global_mcp_server_manager and imports rest_endpoints inside the handlers; the legacy management
+      span hooks and the clock are injected the same way, where LiteLLM calls the OTEL logger and
+      datetime.now() directly.
     why: >-
       betterlite has no globals, and the owners of those calls are B4727, B6765, B6591 and B4711,
-      so B8625 supplies the adapters and the handlers keep LiteLLM's order and answers.
+      so B8625 and B865 supply the adapters and the handlers keep LiteLLM's order and answers; the
+      injected clock keeps registration's submitted_at deterministic in tests.
     link: ""
 kept_bugs: []
