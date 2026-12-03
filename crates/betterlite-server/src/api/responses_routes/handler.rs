@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{blocked, dispatch, polling, stream};
+use super::{blocked, dispatch, polling, processing, stream};
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::SseDataGenerator;
 use axum::Json;
@@ -22,11 +22,8 @@ use indexmap::IndexMap;
 
 use super::provider::Provider;
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
-use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::request_payload::{RequestJson, request_json};
-use crate::api::responses_read_routes::error::{
-    denial_response, failure_response, internal, pre_call_failure,
-};
+use crate::api::responses_read_routes::error::{denial_response, failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::auth::auth_identity::AuthContext;
@@ -35,13 +32,15 @@ use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::messages_call::steps::{mock_params_disallowed, required_param_missing};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
 pub(crate) struct CreateState {
     pub(crate) server: Arc<ServerState>,
     pub(crate) read: ResponsesReadState,
+    pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) generator: SseDataGenerator<()>,
     pub(crate) guardrail: Option<Arc<dyn blocked::CreateGuardrail>>,
     pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
@@ -62,9 +61,6 @@ pub(crate) async fn create(
     let Ok(auth) = default_management_auth(source_key) else {
         return internal("invalid admitted key");
     };
-    let Ok(key) = MessagesKey::new(&auth) else {
-        return internal("invalid key fields");
-    };
     let limit = max_body_bytes(&request);
     let (parts, body) = request.into_parts();
     let bytes = match read_body(body, limit).await {
@@ -81,14 +77,15 @@ pub(crate) async fn create(
     let input = PreCallInput {
         data,
         request: &parts,
-        key: &key,
+        key: &auth,
         route_type: RouteType::Responses,
         version: Some(&state.read.version),
         model: None,
         skip_guardrails: false,
     };
-    match state.read.pre_call.pre_call(input).await {
-        Ok(prepared) => {
+    match state.pre_call.pre_call(input).await {
+        Ok(mut prepared) => {
+            prepared.data.remove("enable_tag_filtering");
             if let Some(response) = validate(&state, &prepared) {
                 return response;
             }
@@ -107,7 +104,7 @@ pub(crate) async fn create(
             }
             execute(&state, prepared, context).await
         }
-        Err(error) => pre_call_failure(error),
+        Err(error) => processing::admission_failure(error),
     }
 }
 
@@ -205,21 +202,20 @@ async fn answer(
     background: bool,
 ) -> Response {
     match created {
-        ResponsesAnswer::Response {
-            mut response,
-            hidden: _,
-        } => {
+        ResponsesAnswer::Responses(mut stamped) => {
+            let response = &mut stamped.response;
             if background && matches!(response.status.as_deref(), Some("queued" | "in_progress")) {
                 let missing = format!("No module named '{}{}'", "litellm_", "enterprise");
                 return failure_response(&ProviderFailure::status(500, missing), None);
             }
             if let Some(context) = context
-                && let Err(error) = state.read.policy.encrypt(&mut response, &context.principal)
+                && let Err(error) = state.read.policy.encrypt(response, &context.principal)
             {
                 return denial_response(error.to_string(), error.status_code(), None);
             }
             Json(response).into_response()
         }
+        ResponsesAnswer::Chat(_) => internal("unexpected unadapted chat response"),
         ResponsesAnswer::Raw(raw) => Json(raw).into_response(),
         ResponsesAnswer::Live(live) => {
             stream_response(stream::answer(*live, state, context.cloned()).await)
@@ -255,7 +251,11 @@ fn dispatch_failure(error: DispatchError, call_id: &str) -> Response {
         ProviderFailure {
             status,
             message,
-            error_type: WireField::Text(error_type),
+            error_type: if error_type.is_empty() {
+                ProviderFailure::status(status, String::new()).error_type
+            } else {
+                WireField::Text(error_type)
+            },
             param: param.map_or(WireField::Null, WireField::Text),
             code: WireField::Text(code),
         }

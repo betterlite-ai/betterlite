@@ -31,7 +31,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use http::request::Parts;
-use redis::{Client, RedisResult, aio::MultiplexedConnection};
+use redis::{Client, Cmd, FromRedisValue, RedisResult, aio::MultiplexedConnection};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::sync::{Arc, Mutex};
 use tokio::sync::OnceCell;
@@ -43,51 +43,35 @@ struct RedisPollCache {
     connection: OnceCell<MultiplexedConnection>,
 }
 impl RedisPollCache {
-    async fn connection(&self) -> RedisResult<MultiplexedConnection> {
-        self.connection
+    async fn query<T: FromRedisValue>(&self, command: &Cmd) -> RedisResult<T> {
+        let mut connection = self
+            .connection
             .get_or_try_init(|| async {
                 Client::open(self.url.expose_secret())?
                     .get_multiplexed_async_connection()
                     .await
             })
-            .await
-            .cloned()
+            .await?
+            .clone();
+        command.query_async(&mut connection).await
     }
 }
 #[async_trait]
 impl PollingCache for RedisPollCache {
     async fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PollingCacheError> {
-        let result: RedisResult<Option<Vec<u8>>> = async {
-            redis::cmd("GET")
-                .arg(key)
-                .query_async(&mut self.connection().await?)
-                .await
-        }
-        .await;
-        result.map_err(|error| PollingCacheError::Read(error.to_string()))
+        self.query(redis::cmd("GET").arg(key))
+            .await
+            .map_err(|error| PollingCacheError::Read(error.to_string()))
     }
     async fn write(&self, key: &str, value: &str, ttl: i64) -> Result<(), PollingCacheError> {
-        let result: RedisResult<()> = async {
-            redis::cmd("SET")
-                .arg(key)
-                .arg(value)
-                .arg("EX")
-                .arg(ttl)
-                .query_async(&mut self.connection().await?)
-                .await
-        }
-        .await;
-        result.map_err(|error| PollingCacheError::Write(error.to_string()))
+        self.query(redis::cmd("SET").arg(key).arg(value).arg("EX").arg(ttl))
+            .await
+            .map_err(|error| PollingCacheError::Write(error.to_string()))
     }
     async fn delete(&self, key: &str) -> Result<i64, PollingCacheError> {
-        let result: RedisResult<i64> = async {
-            redis::cmd("DEL")
-                .arg(key)
-                .query_async(&mut self.connection().await?)
-                .await
-        }
-        .await;
-        result.map_err(|error| PollingCacheError::Delete(error.to_string()))
+        self.query(redis::cmd("DEL").arg(key))
+            .await
+            .map_err(|error| PollingCacheError::Delete(error.to_string()))
     }
 }
 
@@ -149,7 +133,6 @@ pub(super) async fn admit(
     context: Option<AuthContext>,
     parts: &Parts,
 ) -> Response {
-    let polling_id = generate_polling_id(Uuid::new_v4());
     let metadata = prepared.data.get("metadata").map(transcode).transpose();
     let Ok(metadata) = metadata else {
         return internal("invalid polling metadata");
@@ -164,6 +147,7 @@ pub(super) async fn admit(
                 .as_deref()),
         )
     });
+    let polling_id = generate_polling_id(Uuid::new_v4());
     let response = state
         .server
         .responses_polling

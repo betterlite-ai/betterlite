@@ -12,6 +12,9 @@ use betterlite_openai::response_events::{
     get_complete_url, transform_response, validate_environment,
 };
 use betterlite_openai::response_input::transform_responses_request;
+use betterlite_openai::response_params::{
+    OPENAI_RESPONSES_API_MIN_MAX_OUTPUT_TOKENS, params::supported_openai_params,
+};
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
@@ -25,15 +28,6 @@ use crate::api::responses_parameters::provider::ResponsesParamProvider;
 use crate::api::responses_provider_selection::provider_config::{ConfigLookup, NativeConfig};
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
 
-// The params OpenAIResponsesAPIConfig.get_supported_openai_params answers from ResponsesAPIRequestParams
-const SUPPORTED_PARAMS: &str = "input model extra_headers extra_query extra_body timeout include \
-instructions max_output_tokens metadata parallel_tool_calls previous_response_id reasoning store \
-background stream temperature text tool_choice tools top_p truncation user service_tier \
-safety_identifier prompt max_tool_calls prompt_cache_key prompt_cache_retention \
-prompt_cache_options stream_options top_logprobs partial_images context_management";
-
-const MIN_MAX_OUTPUT_TOKENS: i64 = 16;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     OpenAi,
@@ -44,7 +38,7 @@ enum Kind {
 pub struct ResponsesProviderConfig<'env> {
     environment: &'env dyn EnvironmentLookup,
     kind: Kind,
-    normalize: fn(Object) -> Object,
+    normalize: fn(Object) -> Result<Object, ConfigFailure>,
 }
 
 impl ResponsesProviderConfig<'_> {
@@ -148,7 +142,7 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     // BaseResponsesAPIConfig.normalize_responses_api_request_dict removes a custom_tool_call namespace
     fn normalize_request(&self, data: Object) -> Result<Object, ConfigFailure> {
-        Ok((self.normalize)(data))
+        (self.normalize)(data)
     }
 
     // BaseResponsesAPIConfig.sign_request is a no-op that returns the headers and no signed body
@@ -190,8 +184,8 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
 
     fn supported_params(&self, _model: &str) -> Result<Option<Vec<String>>, Self::Error> {
         Ok(Some(
-            SUPPORTED_PARAMS
-                .split_whitespace()
+            supported_openai_params()
+                .into_iter()
                 .map(str::to_owned)
                 .collect(),
         ))
@@ -205,14 +199,11 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
         _drop_params: bool,
     ) -> Result<Params, Self::Error> {
         let mut mapped = params.clone();
-        if let Some(JsonValue::Number(tokens)) = mapped.get("max_output_tokens")
-            && tokens
-                .as_i64()
-                .is_some_and(|count| count < MIN_MAX_OUTPUT_TOKENS)
+        if let Some(JsonValue::Number(tokens)) = mapped.get_mut("max_output_tokens")
+            && let Some(count) = tokens.as_i64()
         {
-            mapped.insert(
-                String::from("max_output_tokens"),
-                JsonValue::Number(serde_json::Number::from(MIN_MAX_OUTPUT_TOKENS)),
+            *tokens = serde_json::Number::from(
+                count.max(i64::from(OPENAI_RESPONSES_API_MIN_MAX_OUTPUT_TOKENS)),
             );
         }
         Ok(mapped)
@@ -237,7 +228,7 @@ impl CreateCapabilities for ResponsesProviderConfig<'_> {
 // The factory the route hands B1078: OpenAI and hosted_vllm are the two bindings this task owns
 pub struct ResponsesConfigs<'env> {
     pub environment: &'env dyn EnvironmentLookup,
-    pub normalize: fn(Object) -> Object,
+    pub normalize: fn(Object) -> Result<Object, ConfigFailure>,
 }
 
 impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {
@@ -265,11 +256,8 @@ impl ConfigLookup for ResponsesConfigs<'_> {
         _api_base: Option<&str>,
     ) -> Option<NativeConfig> {
         match provider {
-            "openai" => Some(NativeConfig {
-                encrypted_agent_messages: true,
-            }),
-            "hosted_vllm" => Some(NativeConfig {
-                encrypted_agent_messages: false,
+            "openai" | "hosted_vllm" => Some(NativeConfig {
+                encrypted_agent_messages: provider == "openai",
             }),
             _ => None,
         }

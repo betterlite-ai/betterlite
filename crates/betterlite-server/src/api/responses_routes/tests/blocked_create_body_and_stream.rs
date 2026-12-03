@@ -1,4 +1,5 @@
 use crate::api::responses_read_routes::{processor::ProviderFailure, state::ResponsesReadState};
+use crate::api::responses_routes::processing::Admission;
 use crate::api::responses_routes::{
     blocked::{CreateGuardrail, FailureDispatch},
     handler::{CreateState, create},
@@ -27,8 +28,10 @@ use tower::ServiceExt as _;
 
 pub(super) fn services(config: &betterlite_config::types::Config) -> CreateState {
     let server = state_for(config);
+    let read = ResponsesReadState::from_server(&server);
     CreateState {
-        read: ResponsesReadState::from_server(&server),
+        pre_call: Arc::new(Admission(Arc::clone(&read.pre_call))),
+        read,
         server,
         guardrail: None,
         failure: None,

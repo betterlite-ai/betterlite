@@ -5,15 +5,18 @@ use axum::routing::post;
 
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::responses_routes::handler::{CreateState, create};
+use crate::api::responses_routes::processing::Admission;
 use crate::api::responses_routes::stream::StreamState;
 use crate::shared_stream::passthrough::PassThroughHooks;
 use crate::sse_data_generator::types::SseDataGenerator;
 use crate::state::ServerState;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    let read = ResponsesReadState::from_server(state);
     let services = Arc::new(CreateState {
+        pre_call: Arc::new(Admission(Arc::clone(&read.pre_call))),
         server: Arc::clone(state),
-        read: ResponsesReadState::from_server(state),
+        read,
         guardrail: None,
         failure: None,
         generator: SseDataGenerator {
@@ -21,7 +24,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             error_state: Arc::new(StreamState),
             cleanup: Arc::new(StreamState),
             router: None,
-            global_keepalive: None,
+            global_keepalive: state
+                .config
+                .sections
+                .assistant_keepalive
+                .sse_keepalive_ping_interval_seconds
+                .clone(),
             expose_fallback_errors: false,
             is_model_router: |_model| false,
         },

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
+use betterlite_prompts::arguments::json::Json;
 use indexmap::IndexMap;
 use serde_json::Number;
 
@@ -46,7 +46,7 @@ fn the_factory_answers_the_two_provider_bindings_only() {
     let env = environment(&[]);
     let configs = ResponsesConfigs {
         environment: &env,
-        normalize: std::convert::identity,
+        normalize: Ok,
     };
     assert!(configs.create_config(&request("openai")).is_some());
     assert!(configs.create_config(&request("hosted_vllm")).is_some());
@@ -58,7 +58,7 @@ fn the_lookup_marks_encrypted_agent_messages_per_provider() {
     let env = environment(&[]);
     let configs = ResponsesConfigs {
         environment: &env,
-        normalize: std::convert::identity,
+        normalize: Ok,
     };
     let openai = configs
         .responses_api_config("test-model", "openai", None)
@@ -80,7 +80,7 @@ fn the_supported_params_are_the_responses_request_fields() {
     let env = environment(&[]);
     let configs = ResponsesConfigs {
         environment: &env,
-        normalize: std::convert::identity,
+        normalize: Ok,
     };
     let provider = configs.create_config(&request("openai")).unwrap();
     let params = provider.supported_params("test-model").unwrap().unwrap();
@@ -96,7 +96,7 @@ fn the_token_minimum_clamps_small_requests() {
     let env = environment(&[]);
     let configs = ResponsesConfigs {
         environment: &env,
-        normalize: std::convert::identity,
+        normalize: Ok,
     };
     let provider = configs.create_config(&request("openai")).unwrap();
     let mut params = Params::new();
@@ -125,7 +125,7 @@ fn the_capabilities_describe_the_native_binding() {
     let env = environment(&[]);
     let configs = ResponsesConfigs {
         environment: &env,
-        normalize: std::convert::identity,
+        normalize: Ok,
     };
     let provider = configs.create_config(&request("hosted_vllm")).unwrap();
     assert!(provider.supports_native_file_search());
@@ -140,7 +140,10 @@ fn normalization_calls_the_supplied_provider_port() {
         environment: &env,
         normalize: |data| {
             assert_eq!(data.get("input"), Some(&Json::Text(String::from("before"))));
-            IndexMap::from([(String::from("input"), Json::Text(String::from("after")))])
+            Ok(IndexMap::from([(
+                String::from("input"),
+                Json::Text(String::from("after")),
+            )]))
         },
     };
     let provider = configs.create_config(&request("openai")).unwrap();

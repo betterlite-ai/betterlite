@@ -1,11 +1,17 @@
 use super::RESPONSE;
+use crate::api::responses_routes::handler::create;
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes::{router, tests::state_for};
 use async_trait::async_trait;
+use axum::routing::post;
 use axum::{
     Extension, Router,
     body::{Body, to_bytes},
     http::Request,
 };
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::responses_poll_state::{
@@ -129,4 +135,65 @@ async fn queued_owner_ttl_and_detached_provider() {
     };
     assert_eq!(fields.get("stream"), Some(&Json::Bool(true)));
     assert!(!fields.contains_key("background"));
+}
+
+struct RejectAdmission;
+#[async_trait]
+impl PreCall<UserAPIKeyAuth> for RejectAdmission {
+    async fn pre_call(
+        &self,
+        input: PreCallInput<'_, UserAPIKeyAuth>,
+    ) -> Result<PreCallOutput, PreCallError> {
+        assert_eq!(input.route_type, RouteType::Responses);
+        assert!(input.model.is_none());
+        Err(PreCallError {
+            data: input.data,
+            failure: PreCallFailure::Http {
+                status: 429,
+                detail: serde_json::from_str(r#""slow down""#).unwrap(),
+            },
+        })
+    }
+}
+
+#[tokio::test]
+async fn admission_failure_precedes_polling_identity_and_cache() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n")
+    .unwrap();
+    let mut services = super::blocked_create_body_and_stream::services(&config);
+    services.pre_call = Arc::new(RejectAdmission);
+    let cache = Arc::new(Cache::default());
+    let mut server = state_for(&config);
+    Arc::get_mut(&mut server).unwrap().responses_polling = Arc::new(ResponsePollingStore {
+        cache: Some(cache.clone()),
+        ttl: 17,
+        limits: ApiLimits::default(),
+    });
+    services.server = server;
+    let app = Router::new()
+        .route("/v1/responses", post(create))
+        .with_state(Arc::new(services));
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":"hello","background":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 429);
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let actual: Json = serde_json::from_slice(&bytes).unwrap();
+    let expected: Json = serde_json::from_str(
+        r#"{"error":{"message":"slow down","type":"rate_limit_error","param":null,"code":"429"}}"#,
+    )
+    .unwrap();
+    assert_eq!(actual, expected);
+    assert!(cache.writes.lock().unwrap().is_empty());
 }

@@ -1,9 +1,7 @@
 use super::provider::Provider;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
-use betterlite_core::api::responses_create::{
-    bridge::Created, call::ResponsesCreateCall, error::CreateError,
-};
+use betterlite_core::api::responses_create::{call::ResponsesCreateCall, error::CreateError};
 use betterlite_core::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use betterlite_core::api::responses_routes::interception::refusal_entry;
 use betterlite_core::dispatch::{
@@ -84,21 +82,10 @@ impl ResponsesCall for Pipeline {
             state: &mut logging,
             env: &env,
         };
-        let result = self
-            .provider
+        self.provider
             .invoke(call, &mut log)
             .await
-            .map_err(|error| self.error(&error))?;
-        match result {
-            Created::Responses(stamped) => Ok(ResponsesAnswer::Response {
-                response: Box::new(stamped.response),
-                hidden: stamped.hidden,
-            }),
-            Created::Raw(raw) => Ok(ResponsesAnswer::Raw(raw)),
-            Created::Live(live) => Ok(ResponsesAnswer::Live(live)),
-            Created::Synthetic(value) => Ok(ResponsesAnswer::Synthetic(value)),
-            Created::Chat(_) => Err(failure(String::from("unexpected unadapted chat response"))),
-        }
+            .map_err(|error| self.error(&error))
     }
 }
 

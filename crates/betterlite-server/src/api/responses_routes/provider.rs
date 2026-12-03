@@ -3,7 +3,9 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_agentic_execution::http::ResponsesHttpExecutor;
+use betterlite_core::api::responses_compact_http::error::ConfigFailure;
 use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
@@ -101,9 +103,8 @@ impl Provider {
         let configs = ResponsesConfigs {
             environment: &self.server.shared.environment,
             normalize: |data| {
-                normalize_responses_request(&data.into_iter().collect())
-                    .into_iter()
-                    .collect()
+                let params = transcode(&data).map_err(ConfigFailure::new)?;
+                transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
             },
         };
         let mut headers = HeaderMap::new();

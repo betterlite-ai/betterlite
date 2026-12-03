@@ -216,21 +216,17 @@ fn extras(signature: PublicSignature, keyword: &BTreeMap<String, JsonValue>) -> 
 }
 
 fn optional_text(value: Option<&JsonValue>) -> Option<String> {
-    match value {
-        Some(JsonValue::Text(text)) => Some(text.clone()),
-        Some(JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_))
-        | Some(JsonValue::Object(_))
-        | None => None,
-    }
+    let Some(JsonValue::Text(text)) = value else {
+        return None;
+    };
+    Some(text.clone())
 }
 
 fn optional_bool(value: Option<&JsonValue>) -> Option<bool> {
-    match value {
-        Some(JsonValue::Bool(flag)) => Some(*flag),
-        Some(JsonValue::Null | JsonValue::Text(_) | JsonValue::Number(_) | JsonValue::Array(_))
-        | Some(JsonValue::Object(_))
-        | None => None,
-    }
+    let Some(JsonValue::Bool(flag)) = value else {
+        return None;
+    };
+    Some(*flag)
 }
 
 // optional_mapping: a mapping survives whole; the wire headers must hold strings

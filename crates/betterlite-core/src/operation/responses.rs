@@ -1,12 +1,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_models::decisions::HiddenParams;
-use betterlite_openai::api::responses_objects::ResponsesApiResponse;
-use serde_json::value::RawValue;
 
+use crate::api::responses_create::bridge::Created;
 use crate::api::responses_create::call::ResponsesCreateCall;
-use crate::api::responses_create_http::service::{CreateLive, CreateSynthetic};
 use crate::dispatch::Dispatch;
 
 // The call and the port to the create pipeline; the route assembles both and the dispatch entry drives them
@@ -24,16 +21,7 @@ pub trait ResponsesCall: Send + Sync {
     -> Result<ResponsesAnswer, ResponsesFailure>;
 }
 
-// What B1078's create returns once the route has unwrapped its own request context
-pub enum ResponsesAnswer {
-    Response {
-        response: Box<ResponsesApiResponse>,
-        hidden: HiddenParams,
-    },
-    Raw(Box<RawValue>),
-    Live(Box<CreateLive>),
-    Synthetic(Box<CreateSynthetic>),
-}
+pub type ResponsesAnswer = Created<()>;
 
 // The route-shaped failure a create answers with; not_built carries the interception entry the route refuses
 #[derive(Debug)]
