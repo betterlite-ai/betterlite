@@ -7,8 +7,11 @@ use crate::api::file_read_route::production as file_read_route_production;
 use crate::state::ServerState;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    file_read_route_api::routes(Arc::new(file_read_route_production::state(
-        &state.config,
-        &state.shared,
-    )))
+    file_read_route_api::routes(
+        Arc::new(file_read_route_production::state(
+            &state.config,
+            &state.shared,
+        )),
+        super::file_content::state(state),
+    )
 }

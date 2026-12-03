@@ -415,8 +415,7 @@ pub(crate) fn request(
 }
 
 pub(crate) async fn send(fixture: &Fixture, request: Request<Body>) -> Response {
-    Arc::clone(&fixture.state)
-        .router()
+    crate::api::file_read_route::content_routes(Arc::clone(&fixture.state))
         .oneshot(request)
         .await
         .unwrap()

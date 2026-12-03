@@ -34,7 +34,7 @@ mod customer_read;
 mod customer_update;
 mod debug_report;
 pub(crate) mod embeddings;
-mod file_content;
+pub(crate) mod file_content;
 mod file_read;
 mod file_upload;
 mod image;
@@ -216,7 +216,6 @@ macro_rules! stub_router {
             .merge(claude_plugin_access::routes($state))
             .merge(claude_skill_write::routes($state))
             .merge(customer_create::routes($state))
-            .merge(file_content::routes($state))
             .merge(jwt_mapping_api::routes($state))
             .merge(key_info::routes($state))
             .merge(key_update::routes($state))

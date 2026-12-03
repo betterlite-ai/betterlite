@@ -17,13 +17,13 @@ use crate::auth::auth_model_patterns::max_recurse_depth_for_request;
 use crate::passthrough_route_helpers::body::read_failure;
 
 #[derive(Deserialize)]
-pub(super) struct ContentPath {
+pub(crate) struct ContentPath {
     #[serde(default)]
     provider: Option<String>,
     rest: String,
 }
 
-pub(super) async fn content<Catalog, Grants>(
+pub(crate) async fn content<Catalog, Grants>(
     State(state): State<Arc<FileContentState<Catalog, Grants>>>,
     authenticated: Authenticated,
     Path(path): Path<ContentPath>,
