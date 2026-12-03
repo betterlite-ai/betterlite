@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::{Future, ready};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
@@ -293,17 +294,70 @@ impl VertexPartnerHandlers for ProductionHandlers {
         &self,
         call: &HandlerCall,
     ) -> Result<VertexPartnerResult, VertexAiError> {
-        post_chat(
-            &self.client,
-            call.url.as_str(),
-            &call.model,
-            &call.messages,
-            &call.optional_params,
-            &call.access_token,
-            &call.headers,
-            call.timeout,
-        )
+        use betterlite_openai::codestral_call::execute::CodestralCall;
+        use betterlite_openai::codestral_call::log::{
+            CallLogger, PostCallLogger, PreCall, StreamPostCall,
+        };
+        use betterlite_openai::codestral_call::plan::{CodestralRequest, Mode, prepare};
+        use betterlite_openai::codestral_records::RecordSource;
+        use betterlite_openai::codestral_records::options::CodestralSettings;
+        use betterlite_prompts::factory::PromptFactory;
+        use betterlite_prompts::factory::hub::{Hub, builtin_entries};
+
+        #[derive(Default)]
+        struct Discard;
+        impl PostCallLogger for Discard {
+            fn post_call(
+                &mut self,
+                _call: betterlite_openai::codestral_records::reply::PostCall<'_>,
+            ) {
+            }
+        }
+        impl CallLogger for Discard {
+            fn pre_call(&mut self, _call: PreCall<'_>) {}
+            fn stream_post_call(&mut self, _call: StreamPostCall<'_>) {}
+        }
+
+        let messages =
+            serde_json::from_value(serde_json::to_value(&call.messages).map_err(internal_error)?)
+                .map_err(internal_error)?;
+        let prompts = PromptFactory {
+            cache: Mutex::new(builtin_entries()),
+            hub: Hub::Unreachable,
+        };
+        let settings = CodestralSettings::default();
+        let headers = call.headers.clone();
+        let request = CodestralRequest {
+            api_key: Some(&call.access_token),
+            headers: &headers,
+            model: &call.model,
+            messages: &messages,
+            api_base: Some(&call.url),
+            custom_prompts: &BTreeMap::new(),
+            optional_params: &call.optional_params,
+            settings: &settings,
+            mode: Mode::Async,
+            timeout: call.timeout.unwrap_or(self.client.limits.read_timeout),
+        };
+        let mut logger = Discard;
+        let plan = prepare(&request, &prompts, chrono::Utc::now(), &mut logger)
+            .await
+            .map_err(internal_error)?;
+        let source = RecordSource {
+            id: Uuid::new_v4(),
+            created: betterlite_openai::compatible_wire::system_clock(),
+        };
+        let reply = CodestralCall {
+            client: self.client.clone(),
+        }
+        .complete(&plan, source, &mut logger)
         .await
+        .map_err(|error| VertexAiError {
+            status_code: error.status_code().unwrap_or(500),
+            message: error.to_string(),
+            headers: None,
+        })?;
+        Ok(VertexPartnerResult::Text(Box::new(reply)))
     }
 
     async fn claude(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {

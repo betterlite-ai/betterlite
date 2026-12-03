@@ -461,6 +461,11 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
         optional_params: object(params),
         ..routed(route, model)
     };
+    if model.contains("codestral") {
+        request
+            .litellm_params
+            .insert(String::from("text_completion"), Value::Bool(true));
+    }
     request.api_base = Some(endpoint);
     let prepared = prepare(request, &ModelCatalog::default()).expect("the endpoint prepares");
     let handlers = production_handlers();
@@ -469,7 +474,16 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
         .expect("upstream request completes");
     let error = result.expect_err("the upstream failure is returned");
     assert_eq!(error.status_code, 429_u16);
-    assert_eq!(error.message, "denied");
+    match route {
+        VertexPartnerRoute::Gemma => assert_eq!(error.message, "Request failed: denied"),
+        VertexPartnerRoute::CountTokens => assert_eq!(
+            error.message,
+            "Token counting request failed with status 429: denied"
+        ),
+        VertexPartnerRoute::Partner | VertexPartnerRoute::ModelGarden => {
+            assert_eq!(error.message, "denied");
+        }
+    }
     server.await.expect("upstream fixture completes");
 }
 
@@ -515,6 +529,11 @@ async fn claude_stream_reaches_the_captured_upstream() {
 #[tokio::test]
 async fn count_tokens_reaches_the_captured_upstream() {
     capture_endpoint(VertexPartnerRoute::CountTokens, "mistral-large", "{}").await;
+}
+
+#[tokio::test]
+async fn codestral_fim_reaches_the_captured_upstream() {
+    capture_endpoint(VertexPartnerRoute::Partner, "codestral", "{}").await;
 }
 
 #[test]
