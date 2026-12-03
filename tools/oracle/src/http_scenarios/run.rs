@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use betterlite_postgres_fixture::fixtures::http_scenarios::{ScenarioSetup, SetupJournalEntry};
 use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::Value;
 
 use self::peer::{PeerRun, check_deadline, run_peer};
-use super::artifacts::{self, ArtifactInput};
+use super::artifacts::{self, ArtifactInput, redact_text};
 use super::compare::{self, Difference};
 use super::error::ScenarioError;
 use super::model::{CapturedValue, HttpScenario};
@@ -192,18 +193,59 @@ impl<'input> ScenarioRun<'input> {
             difference: difference.as_ref().err(),
             secrets: &secrets,
         })?;
-        report(self.scenario, difference.as_ref().err())?;
+        report(self.scenario, difference.as_ref().err(), &secrets)?;
         check_deadline(self.clock, self.deadline)?;
         Ok(difference.is_err())
     }
 }
 
-fn report(scenario: &HttpScenario, difference: Option<&Difference>) -> Result<(), ScenarioError> {
+fn report(
+    scenario: &HttpScenario,
+    difference: Option<&Difference>,
+    secrets: &[SecretString],
+) -> Result<(), ScenarioError> {
     let outcome = difference.map_or_else(
         || format!("PASS {}", scenario.name),
-        |error| format!("FAIL {}: {}", scenario.name, error.pointer),
+        |error| failure_lines(&scenario.name, error, secrets).join("\n"),
     );
     writeln!(io::stdout().lock(), "{outcome}").map_err(ScenarioError::Io)
+}
+
+pub(super) fn failure_lines(
+    name: &str,
+    difference: &Difference,
+    secrets: &[SecretString],
+) -> Vec<String> {
+    let step_tail = difference
+        .pointer
+        .strip_prefix("/steps/")
+        .and_then(|rest| rest.split_once('/'))
+        .map_or_else(String::new, |(_, tail)| format!("/{tail}"));
+    // a response pointer names the compared error projection, the body in the side
+    let inner = match step_tail.strip_prefix("/response") {
+        Some(rest) if rest.starts_with("/headers") => rest.to_owned(),
+        Some(rest) => format!("/body{rest}"),
+        None => step_tail,
+    };
+    let mut lines = vec![format!("FAIL {name}: {}", difference.pointer)];
+    for (label, side) in [
+        ("litellm", &difference.reference),
+        ("betterlite", &difference.rust),
+    ] {
+        let at = side
+            .pointer(&inner)
+            .map_or_else(|| "absent".to_owned(), Value::to_string);
+        let body = side
+            .pointer("/body")
+            .filter(|_| !inner.starts_with("/body"))
+            .map_or_else(String::new, |body| format!(", body {body}"));
+        let shown = redact_text(&format!("{at}{body}"), secrets);
+        lines.push(format!(
+            "     {label}: {}",
+            shown.chars().take(400).collect::<String>()
+        ));
+    }
+    lines
 }
 
 fn ensure_matching(first: &PeerTranscript, second: &PeerTranscript) -> Result<(), ScenarioError> {
