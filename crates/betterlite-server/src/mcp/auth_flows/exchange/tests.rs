@@ -386,7 +386,7 @@ async fn enforce_binding_checks_the_refresh_ownership_before_the_upstream() {
     args.refresh_token = Some("rt-1");
     let mut world = World::default();
     world.users.extracted = Some("user-1".to_owned());
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","id_token":"up-id"}"#);
     let reply = exchange(&world, args)
         .await
         .expect("the refresh is relayed");
@@ -397,7 +397,7 @@ async fn enforce_binding_checks_the_refresh_ownership_before_the_upstream() {
     assert!(seen[0].token_fields.is_empty());
     assert_eq!(seen[0].refresh_ownership.as_deref(), Some("presented"));
     assert_eq!(seen[0].user_id.as_deref(), Some("user-1"));
-    assert_eq!(seen[1].token_fields, vec!["access_token".to_owned()]);
+    assert_eq!(seen[1].token_fields, vec!["id_token".to_owned()]);
     assert_eq!(seen[1].user_id.as_deref(), Some("user-1"));
 }
 
@@ -504,6 +504,31 @@ async fn token_validation_on_a_non_object_body_is_forbidden() {
     assert_eq!(
         field(&error.detail, "field"),
         Json::Text("audience".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn token_validation_cannot_read_a_token() {
+    let plain = flow_server(r#","token_validation":{"access_token":"up-1"}"#);
+    let request = request();
+    let args = token_args(&request, &plain);
+    let mut world = World::default();
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","audience":"api"}"#);
+    let error = exchange(&world, args)
+        .await
+        .expect_err("the access token is not part of the validation view");
+    assert_eq!(error.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        field(&error.detail, "error"),
+        Json::Text("token_validation_failed".to_owned())
+    );
+    assert_eq!(
+        field(&error.detail, "field"),
+        Json::Text("access_token".to_owned())
+    );
+    assert_eq!(
+        field(&error.detail, "message"),
+        Json::Text("OAuth token rejected: required field 'access_token' is absent".to_owned())
     );
 }
 
@@ -679,7 +704,7 @@ async fn the_bridge_identity_scopes_the_binding_and_nonce() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","id_token":"up-id"}"#);
     let mut args = token_args(&request, &bridge);
     args.code = Some(&sealed);
     exchange(&world, args)
@@ -690,7 +715,7 @@ async fn the_bridge_identity_scopes_the_binding_and_nonce() {
     assert_eq!(seen[0].user_id.as_deref(), Some("user-1"));
     assert_eq!(seen[0].expected_nonce.as_deref(), Some("nonce-1"));
     assert_eq!(seen[0].grant_type, "authorization_code");
-    assert_eq!(seen[0].token_fields, vec!["access_token".to_owned()]);
+    assert_eq!(seen[0].token_fields, vec!["id_token".to_owned()]);
 }
 
 #[tokio::test]

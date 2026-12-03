@@ -5,6 +5,7 @@ use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_mcp::oauth_identity_binding::{BindingDenied, RejectionCode};
 use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
 use betterlite_models::decisions::Json;
+use serde_json::Number;
 
 use super::{
     ExpiresIn, TextValue, TokenFields, TokenText, UpstreamToken, binding_rejection,
@@ -28,7 +29,8 @@ fn seconds(raw: &str) -> Option<i64> {
 fn a_non_object_body_has_no_token_fields() {
     let response = body("[1,2]");
     assert!(response.fields.is_none());
-    assert!(matches!(&response.raw, JsonValue::Array(_)));
+    assert!(response.provider_fields.is_empty());
+    assert_eq!(response.validation_input(), JsonValue::Null);
 }
 
 #[test]
@@ -44,18 +46,83 @@ fn an_object_body_is_a_token_body() {
 }
 
 #[test]
-fn the_raw_body_keeps_the_provider_keys_for_validation() {
-    let response = body(r#"{"access_token":"a","audience":"api"}"#);
-    let JsonValue::Object(fields) = &response.raw else {
-        panic!("the body is a JSON object");
+fn the_validation_input_keeps_the_provider_keys_and_drops_the_tokens() {
+    let response =
+        body(r#"{"access_token":"secret","refresh_token":"r","id_token":"jwt","audience":"api"}"#);
+    let JsonValue::Object(view) = response.validation_input() else {
+        panic!("an object body has a validation view");
     };
     assert_eq!(
-        fields.get("access_token"),
-        Some(&JsonValue::String("a".to_owned()))
+        view.get("audience"),
+        Some(&JsonValue::String("api".to_owned()))
+    );
+    for token_key in ["access_token", "refresh_token", "id_token"] {
+        assert!(
+            view.get(token_key).is_none(),
+            "{token_key} must not reach token_validation"
+        );
+    }
+    assert_eq!(
+        response.provider_fields.get("audience"),
+        Some(&JsonValue::String("api".to_owned()))
+    );
+    assert!(response.provider_fields.get("access_token").is_none());
+}
+
+#[test]
+fn the_validation_input_carries_the_modeled_non_secret_fields() {
+    let response = body(r#"{"access_token":"a","token_type":"Bearer","scope":"read"}"#);
+    let JsonValue::Object(view) = response.validation_input() else {
+        panic!("an object body has a validation view");
+    };
+    assert_eq!(
+        view.get("token_type"),
+        Some(&JsonValue::String("Bearer".to_owned()))
     );
     assert_eq!(
-        fields.get("audience"),
+        view.get("scope"),
+        Some(&JsonValue::String("read".to_owned()))
+    );
+    assert!(
+        view.get("access_token").is_none(),
+        "the access token stays out of the validation view"
+    );
+}
+
+#[test]
+fn a_provider_number_stays_a_json_number_in_the_validation_input() {
+    let response = body(r#"{"access_token":"a","ratio":0.5}"#);
+    let JsonValue::Object(view) = response.validation_input() else {
+        panic!("an object body has a validation view");
+    };
+    let ratio = Number::from_f64(0.5).expect("0.5 is a JSON number");
+    assert_eq!(view.get("ratio"), Some(&JsonValue::Number(ratio)));
+}
+
+#[test]
+fn a_modeled_key_never_reaches_the_provider_fields() {
+    let response = body(r#"{"access_token":{"token":"secret"},"audience":"api"}"#);
+    let JsonValue::Object(view) = response.validation_input() else {
+        panic!("an object body has a validation view");
+    };
+    assert_eq!(view.len(), 1);
+    assert_eq!(
+        view.get("audience"),
         Some(&JsonValue::String("api".to_owned()))
+    );
+}
+
+#[test]
+fn the_binding_input_carries_only_the_id_token() {
+    let token = fields(r#"{"access_token":"a","refresh_token":"r","id_token":"jwt"}"#);
+    let input = token.binding_fields();
+    assert_eq!(
+        input.keys().cloned().collect::<Vec<_>>(),
+        vec!["id_token".to_owned()]
+    );
+    assert_eq!(
+        input.get("id_token"),
+        Some(&JsonValue::String("jwt".to_owned()))
     );
 }
 
@@ -146,6 +213,25 @@ fn the_body_depth_stops_at_the_stored_limit() {
     assert!(
         UpstreamToken::parse(&over_limit).is_err(),
         "65 nested arrays exceed the stored depth limit"
+    );
+}
+
+#[test]
+fn a_provider_value_stops_at_the_stored_depth_limit() {
+    let at_limit = format!(
+        r#"{{"access_token":"a","audience":{}{}}}"#,
+        "[".repeat(64),
+        "]".repeat(64)
+    );
+    UpstreamToken::parse(&at_limit).expect("64 nested provider arrays are within the limit");
+    let over_limit = format!(
+        r#"{{"access_token":"a","audience":{}{}}}"#,
+        "[".repeat(65),
+        "]".repeat(65)
+    );
+    assert!(
+        UpstreamToken::parse(&over_limit).is_err(),
+        "65 nested provider arrays exceed the stored depth limit"
     );
 }
 

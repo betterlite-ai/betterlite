@@ -1,5 +1,4 @@
 use axum::http::StatusCode;
-use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_mcp::bridge_mint::error::BridgeMintError;
 use betterlite_mcp::oauth_identity_binding::{EnforceCall, JsonFields};
 use betterlite_mcp::oauth_state::token_rules::validate_token_response;
@@ -174,29 +173,23 @@ where
     ) -> Result<FlowReply, FlowError> {
         let rules = context.server.fields.token_validation.as_ref();
         if let Some(rules) = rules.filter(|rules| !rules.is_empty()) {
-            validate_token_response(&body.raw, rules, &context.server.fields.server_id)
+            let validation = body.validation_input();
+            validate_token_response(&validation, rules, &context.server.fields.server_id)
                 .map_err(validation_rejection)?;
         }
-        let proof = match &body.raw {
-            JsonValue::Object(fields) => {
-                let token_response: JsonFields = fields
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
+        let proof = match body.fields.as_ref() {
+            Some(fields) => {
+                let token_response = fields.binding_fields();
                 self.bind_token(context, grant, &token_response).await?
             }
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Array(_) => None,
+            None => None,
         };
         if context.server.needs_user_oauth_token() {
             self.store_per_user_token(context, grant, &body, proof.as_deref())
                 .await;
         }
         match grant.mint_ready.as_ref() {
-            Some(ready) => Ok(self.finish_bridge(ready, context, grant, &body)),
+            Some(ready) => Ok(self.finish_bridge(ready, context, grant, body)),
             None => Ok(self.plain_token_reply(&body)),
         }
     }

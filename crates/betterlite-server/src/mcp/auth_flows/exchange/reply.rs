@@ -1,7 +1,8 @@
 use axum::http::StatusCode;
-use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_mcp::bridge_mint::finish::{BridgeMintReady, BridgeTokenBody};
-use betterlite_mcp::bridge_mint::grant::TokenResponse as MintTokenResponse;
+use betterlite_mcp::bridge_mint::grant::{
+    TextValue as MintTextValue, TokenResponse as MintTokenResponse,
+};
 use chrono::Utc;
 use serde_json::Number;
 
@@ -26,20 +27,24 @@ where
         ready: &BridgeMintReady,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        body: &UpstreamToken,
+        body: UpstreamToken,
     ) -> FlowReply {
-        let injected = match &body.fields {
-            Some(fields) if !has_scope(fields.scope.as_ref()) => grant
-                .refresh_scope
-                .as_deref()
-                .and_then(|scope| mint_with_refresh_scope(&body.raw, scope)),
-            Some(_) | None => None,
+        let inject_scope = match body.fields.as_ref() {
+            Some(fields) => !has_scope(fields.scope.as_ref()),
+            None => false,
         };
-        let response = injected.as_ref().unwrap_or(&body.mint);
+        let response = if inject_scope {
+            match grant.refresh_scope.as_deref() {
+                Some(scope) => mint_with_scope(body.mint, scope),
+                None => body.mint,
+            }
+        } else {
+            body.mint
+        };
         let now = self.clock.now().with_timezone(&Utc);
         match self
             .bridge
-            .finish_mint(ready, context.server, response, now)
+            .finish_mint(ready, context.server, &response, now)
         {
             Ok(minted) => minted_reply(&minted),
             Err(error) => oauth_error_reply(&error),
@@ -115,15 +120,12 @@ fn minted_reply(minted: &BridgeTokenBody) -> FlowReply {
     }
 }
 
-// The refresh request scope answers a mint input whose body has none (L1328).
-fn mint_with_refresh_scope(raw: &JsonValue, scope: &str) -> Option<MintTokenResponse> {
-    let JsonValue::Object(fields) = raw else {
-        return None;
-    };
-    let mut with_scope = fields.clone();
-    with_scope.insert("scope".to_owned(), JsonValue::String(scope.to_owned()));
-    let text = serde_json::to_string(&JsonValue::Object(with_scope)).ok()?;
-    serde_json::from_str(&text).ok()
+// The refresh request scope answers a mint input whose body has none (L1328), set on the typed grant.
+fn mint_with_scope(mut mint: MintTokenResponse, scope: &str) -> MintTokenResponse {
+    if let MintTokenResponse::Fields(fields) = &mut mint {
+        fields.scope = Some(MintTextValue::Text(scope.to_owned()));
+    }
+    mint
 }
 
 fn has_scope(scope: Option<&TextValue>) -> bool {
