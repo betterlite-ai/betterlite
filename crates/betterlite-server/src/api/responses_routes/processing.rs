@@ -17,7 +17,6 @@ use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
-use betterlite_openai::openai_base_config::Object;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::error::{failure_response, pre_call_failure};
@@ -94,6 +93,7 @@ fn keepalive(state: &CreateState, prepared: &PreCallOutput) -> Option<PingSettin
             .config
             .sections
             .assistant_keepalive
+            // ast-grep-ignore: no-long-names - the shared config field retains its wire name
             .sse_keepalive_ping_interval_seconds
             .as_ref(),
     )
@@ -111,39 +111,27 @@ pub(super) enum HeaderError {
 }
 
 pub(super) fn headers(
-    state: &CreateState,
+    version: &str,
     prepared: &PreCallOutput,
-    context: Option<&AuthContext>,
+    source_key: Option<&UserAPIKeyAuth>,
 ) -> Result<CustomHeadersInput, HeaderError> {
-    let auth =
-        default_management_auth(context.and_then(|caller| caller.principal.source_key.0.as_ref()))?;
+    let auth = default_management_auth(source_key)?;
+    let PreCallOutput { data, logging, .. } = prepared;
     let key = KeyHeaderView::from_key(&auth)?;
     let model_region = key.allowed_model_region.clone();
     Ok(CustomHeadersInput {
         key,
-        call_id: Some(prepared.logging.litellm_call_id.clone()),
-        model_id: None,
-        cache_key: None,
-        api_base: None,
-        version: Some(state.read.version.clone()),
+        call_id: Some(logging.litellm_call_id.clone()),
+        version: Some(version.to_owned()),
         model_region,
-        response_cost: None,
-        hidden_params: Object::new(),
-        fastest_batch: None,
-        request_data: prepared.data.clone(),
-        timeout: None,
+        request_data: data.clone(),
         logging: Some(LoggingHeaderView {
-            cost_breakdown: prepared
-                .logging
-                .cost_breakdown
-                .as_ref()
-                .map(transcode)
-                .transpose()?,
-            call_type: prepared.logging.call_type.clone(),
-            litellm_params: Some(transcode(&prepared.logging.litellm_params)?),
-            response_timing_metrics: Some(transcode(&prepared.logging.response_timing_metrics)?),
+            cost_breakdown: logging.cost_breakdown.as_ref().map(transcode).transpose()?,
+            call_type: logging.call_type.clone(),
+            litellm_params: Some(transcode(&logging.litellm_params)?),
+            response_timing_metrics: Some(transcode(&logging.response_timing_metrics)?),
         }),
         read_timing_from_logging: true,
-        extra: Vec::new(),
+        ..CustomHeadersInput::default()
     })
 }

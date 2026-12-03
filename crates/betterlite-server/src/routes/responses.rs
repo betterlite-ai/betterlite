@@ -28,6 +28,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
                 .config
                 .sections
                 .assistant_keepalive
+                // ast-grep-ignore: no-long-names - the shared config field retains its wire name
                 .sse_keepalive_ping_interval_seconds
                 .clone(),
             expose_fallback_errors: false,

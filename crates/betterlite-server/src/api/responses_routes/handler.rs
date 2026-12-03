@@ -54,7 +54,10 @@ pub(super) async fn execute(
     mut prepared: PreCallOutput,
     context: Option<AuthContext>,
 ) -> ProducedResponse {
-    let mut headers = match processing::headers(state, &prepared, context.as_ref()) {
+    let source_key = context
+        .as_ref()
+        .and_then(|caller| caller.principal.source_key.0.as_ref());
+    let mut headers = match processing::headers(&state.read.version, &prepared, source_key) {
         Ok(headers) => headers,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
     };

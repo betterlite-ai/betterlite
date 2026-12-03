@@ -13,7 +13,9 @@ use betterlite_openai::response_events::{
 };
 use betterlite_openai::response_input::transform_responses_request;
 use betterlite_openai::response_params::{
-    OPENAI_RESPONSES_API_MIN_MAX_OUTPUT_TOKENS, params::supported_openai_params,
+    // ast-grep-ignore: no-long-names - alias the shared OpenAI token minimum
+    OPENAI_RESPONSES_API_MIN_MAX_OUTPUT_TOKENS as MIN_OUTPUT_TOKENS,
+    params::supported_openai_params,
 };
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
@@ -202,9 +204,7 @@ impl ResponsesParamProvider for ResponsesProviderConfig<'_> {
         if let Some(JsonValue::Number(tokens)) = mapped.get_mut("max_output_tokens")
             && let Some(count) = tokens.as_i64()
         {
-            *tokens = serde_json::Number::from(
-                count.max(i64::from(OPENAI_RESPONSES_API_MIN_MAX_OUTPUT_TOKENS)),
-            );
+            *tokens = serde_json::Number::from(count.max(i64::from(MIN_OUTPUT_TOKENS)));
         }
         Ok(mapped)
     }
