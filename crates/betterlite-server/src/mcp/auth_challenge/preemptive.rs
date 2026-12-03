@@ -86,11 +86,17 @@ pub async fn preemptive_challenge<P: ChallengePorts>(
             continue;
         }
         let server = ports.ensure_discovered(found).await?;
-        let challenge = if server.fields.auth_type == Some(MCPAuth::Oauth2) {
-            oauth2_challenge(ports, input, &server).await?
-        } else {
-            exchange_preflight(ports, input, &server).await?;
-            forwarded_challenge(ports, input, &server).await
+        let challenge = match auth_step(input, &server) {
+            AuthStep::Admit => None,
+            AuthStep::Challenge(challenge) => Some(challenge),
+            AuthStep::UserToken(challenge) => (!ports
+                .has_user_oauth_token(&server, input.scope.auth)
+                .await?)
+                .then_some(challenge),
+            AuthStep::Exchange => {
+                exchange_preflight(ports, input, &server).await?;
+                forwarded_challenge(ports, input, &server).await
+            }
         };
         if let Some(refusal) = challenge {
             return Err(refusal.into_http(&input.view, name));
@@ -99,37 +105,40 @@ pub async fn preemptive_challenge<P: ChallengePorts>(
     Ok(())
 }
 
-async fn oauth2_challenge<P: ChallengePorts>(
-    ports: &P,
-    input: &PreemptiveInput<'_>,
-    server: &MCPServer,
-) -> Result<Option<Challenge>, McpHttpError> {
+enum AuthStep {
+    Admit,
+    Challenge(Challenge),
+    UserToken(Challenge),
+    Exchange,
+}
+
+fn auth_step(input: &PreemptiveInput<'_>, server: &MCPServer) -> AuthStep {
+    if server.fields.auth_type != Some(MCPAuth::Oauth2) {
+        return AuthStep::Exchange;
+    }
     match (
         effective_oauth2_flow(server),
         server.fields.delegate_auth_to_upstream,
     ) {
-        (Some(OAuth2Flow::ClientCredentials), _) => Ok(None),
-        (Some(OAuth2Flow::AuthorizationCode) | None, true) => Ok(input
-            .oauth2_headers
-            .is_none()
-            .then_some(Challenge::Resource {
+        (Some(OAuth2Flow::ClientCredentials), _) => AuthStep::Admit,
+        (Some(OAuth2Flow::AuthorizationCode) | None, true) => match input.oauth2_headers {
+            Some(_) => AuthStep::Admit,
+            None => AuthStep::Challenge(Challenge::Resource {
                 invalid_token: false,
-            })),
+            }),
+        },
         (Some(OAuth2Flow::AuthorizationCode) | None, false) => {
-            if ports.has_user_oauth_token(server, input.scope.auth).await? {
-                return Ok(None);
-            }
             let admitted = input
                 .scope
                 .auth
                 .is_some_and(|auth| key_identity(auth).mcp_admitted_user_subject);
-            Ok(Some(if admitted {
+            AuthStep::UserToken(if admitted {
                 Challenge::Resource {
                     invalid_token: false,
                 }
             } else {
                 Challenge::AuthorizationServer
-            }))
+            })
         }
     }
 }
