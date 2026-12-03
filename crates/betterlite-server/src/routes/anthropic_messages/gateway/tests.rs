@@ -1,10 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
-use std::net::TcpListener;
 use std::sync::Arc;
-use std::thread;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,7 +18,6 @@ use betterlite_core::api::messages_native_execute::seams::{
     InterceptorRequest, MessagesInterceptor,
 };
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::request::{Request as FixtureRequest, read_request};
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
@@ -32,6 +28,8 @@ use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
@@ -88,29 +86,61 @@ fn answering(answer: &str) -> Serving {
     .unwrap()
 }
 
-fn vertex_messages_upstream() -> (String, thread::JoinHandle<Vec<FixtureRequest>>) {
+async fn vertex_messages_upstream() -> (
+    String,
+    tokio::task::JoinHandle<Vec<(String, String, String)>>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let server = thread::spawn(move || {
+    let server = tokio::spawn(async move {
         let mut requests = Vec::new();
-        for _ in 0..2 {
-            let (mut stream, _peer) = listener.accept().unwrap();
-            let request = read_request(&mut stream).unwrap();
-            let (status, body) = if request.line.contains("/token ") {
+        for _ in 0..4 {
+            let (stream, _peer) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut raw_head = Vec::new();
+            loop {
+                let mut line = Vec::new();
+                reader.read_until(b'\n', &mut line).await.unwrap();
+                let ended = line == b"\r\n";
+                raw_head.extend_from_slice(&line);
+                if ended {
+                    break;
+                }
+            }
+            let head = String::from_utf8(raw_head).unwrap();
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())?
+                })
+                .unwrap_or_default();
+            let mut request_body = vec![0_u8; length];
+            reader.read_exact(&mut request_body).await.unwrap();
+            let request_body = String::from_utf8(request_body).unwrap();
+            let line = head.lines().next().unwrap_or_default().to_owned();
+            let (status, content_type, body) = if line.contains("/token ") {
                 (
                     "200 OK",
+                    "application/json",
                     r#"{"access_token":"vertex-access-token","expires_in":3600,"token_type":"Bearer"}"#,
                 )
+            } else if line.contains("streamRawPredict") {
+                ("200 OK", "text/event-stream", STREAM)
             } else {
-                ("200 OK", MESSAGE)
+                ("200 OK", "application/json", MESSAGE)
             };
-            write!(
-                stream,
-                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            let response = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
-            )
-            .unwrap();
-            requests.push(request);
+            );
+            reader
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            requests.push((line, head, request_body));
         }
         requests
     });
@@ -484,14 +514,14 @@ async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
         r#"{"model":"vertex_ai/claude-3-5-sonnet@20240620","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
     );
     let failure = failure_of(dispatch.dispatch(data).await);
-    assert_eq!(failure.status, Some(400_u16));
+    assert_eq!(failure.status, Some(500_u16));
     assert_eq!(failure.error_type.as_deref(), Some("VertexAIError"));
     assert!(!failure.message.contains("anthropic_messages_vertex_ai"));
 }
 
 #[tokio::test]
 async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
-    let (api_base, upstream) = vertex_messages_upstream();
+    let (api_base, upstream) = vertex_messages_upstream().await;
     let config = load(&format!(
         "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n      api_base: {api_base}\n      vertex_project: vertex-project\n      vertex_location: us-central1\n      vertex_credentials:\n        type: authorized_user\n        client_id: client-id\n        client_secret: client-secret\n        refresh_token: refresh-token\n        token_uri: {api_base}/token\n"
     ));
@@ -506,25 +536,47 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
             .unwrap(),
     );
     assert_eq!(text_of(&body), Some("hello"));
-    let requests = upstream.join().unwrap();
-    assert_eq!(requests.len(), 2);
-    assert!(requests[0].line.contains("/token"));
+    let MessagesOutcome::Stream { mut source, .. } = dispatch
+        .dispatch(object(
+            r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true}"#,
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("the Vertex Messages stream answered as a message");
+    };
+    let mut frames = Vec::new();
+    while let Some(item) = source.items.next().await {
+        match item.unwrap() {
+            StreamItem::Bytes(bytes) => frames.extend_from_slice(&bytes),
+            StreamItem::Chunk(_) | StreamItem::Text(_) => {
+                panic!("the Vertex Messages stream yielded a shaped item")
+            }
+        }
+    }
+    let stream = String::from_utf8(frames).unwrap();
+    assert!(stream.contains("message_start"));
+    let requests = upstream.await.unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[0].0.contains("/token"));
     let partner = &requests[1];
-    assert!(partner.line.contains(
+    assert!(partner.0.contains(
         "/v1/projects/vertex-project/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6:rawPredict"
     ));
     assert!(
         partner
-            .head
+            .1
             .to_ascii_lowercase()
             .contains("authorization: bearer vertex-access-token")
     );
     assert!(
         partner
-            .body
+            .2
             .contains("\"anthropic_version\":\"vertex-2023-10-16\"")
     );
-    assert!(!partner.body.contains("\"model\""));
+    assert!(!partner.2.contains("\"model\""));
+    let streamed = &requests[3];
+    assert!(streamed.0.contains("streamRawPredict?alt=sse"));
 }
 
 #[tokio::test]

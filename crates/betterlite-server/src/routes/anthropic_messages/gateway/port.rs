@@ -209,7 +209,13 @@ async fn vertex_messages(
     .adapt(&mut capabilities, &mut overrides)
     .await
     .map_err(|error| {
-        MessagesFailure::with_status(400_u16, "BadRequestError", error.to_string()).into_native()
+        let status = error.status_code();
+        let class = if status == 400_u16 {
+            "BadRequestError"
+        } else {
+            "InternalServerError"
+        };
+        MessagesFailure::with_status(status, class, error.to_string()).into_native()
     })?;
     let headers = forwarded_headers(&call.kwargs, VERTEX_PROVIDER)
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
@@ -254,7 +260,12 @@ async fn vertex_messages(
     })
     .await
     .map_err(|error| {
-        MessagesFailure::with_status(400_u16, "VertexAIError", error.to_string()).into_native()
+        MessagesFailure::with_status(
+            error.status_code().unwrap_or(500_u16),
+            "VertexAIError",
+            error.to_string(),
+        )
+        .into_native()
     })?;
     let body = serde_json::to_value(body)
         .and_then(serde_json::from_value)
