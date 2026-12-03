@@ -124,6 +124,7 @@ struct AdvisorGateway {
 
 #[async_trait]
 impl AdvisorSubCalls for AdvisorGateway {
+    // no in-scope test reaches this wiring; B10246 owns the route's tests
     #[cfg_attr(test, mutants::skip)]
     fn serves(&self, model: &str) -> bool {
         let routing = self.routing.lock().ok().and_then(|slot| slot.clone());
