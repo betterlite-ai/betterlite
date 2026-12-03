@@ -1,4 +1,3 @@
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
@@ -9,16 +8,12 @@ use crate::mcp::catalog_guard::guard::GuardrailHook;
 
 use super::ToolListState;
 use super::error::{ToolFetchError, ToolListError};
-use super::facts::{CallerFacts, RequestFacts};
 use super::fetch::{ToolFetchContext, fetch_server_tools};
 use super::ports::{ToolListDeps, ToolListPorts};
 use super::reply::ToolListReply;
 use super::types::{ToolResponseObject, ToolsBody};
 
 pub struct SingleRequest<'request> {
-    pub facts: &'request RequestFacts,
-    pub auth: &'request UserAPIKeyAuth,
-    pub caller: &'request CallerFacts,
     pub requested: &'request str,
     pub allowed: &'request [String],
 }
@@ -26,7 +21,7 @@ pub struct SingleRequest<'request> {
 pub async fn list_single<P, H>(
     state: &ToolListState<P, H>,
     request: SingleRequest<'_>,
-    apply_filters: bool,
+    context: &ToolFetchContext<'_>,
 ) -> Result<ToolListReply, ToolListError>
 where
     P: ToolListDeps,
@@ -38,7 +33,7 @@ where
             &registry,
             request.requested,
             request.allowed,
-            request.facts.client_ip.as_deref(),
+            context.facts.client_ip.as_deref(),
         )
     };
     let Some(server) = resolved? else {
@@ -51,15 +46,7 @@ where
             },
         ));
     };
-    let context = ToolFetchContext {
-        facts: request.facts,
-        auth: request.auth,
-        caller: request.caller,
-        apply_filters,
-        guardrails: true,
-        prefetched: None,
-    };
-    match fetch_server_tools(state.ports.as_ref(), &context, &server).await {
+    match fetch_server_tools(state.ports.as_ref(), context, &server).await {
         Ok(tools) => Ok(ToolListReply::success(tools)),
         Err(error) => single_error(state.ports.as_ref(), &server, &state.server_prefix, error),
     }
@@ -147,7 +134,11 @@ where
                 },
             }));
         }
-        ToolListError::Access(_) | ToolListError::Filter(_) | ToolListError::Internal(_) => {
+        ToolListError::Access(_)
+        | ToolListError::Filter(_)
+        | ToolListError::AuthDecode(_)
+        | ToolListError::Serde(_)
+        | ToolListError::Pinned(_) => {
             return Ok(ToolListReply::json(
                 200,
                 &ToolsBody::<ToolResponseObject> {

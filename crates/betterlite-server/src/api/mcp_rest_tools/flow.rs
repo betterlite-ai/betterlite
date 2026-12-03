@@ -12,9 +12,10 @@ use crate::mcp::catalog_guard::guard::GuardrailHook;
 use crate::model_query::read_query;
 
 use super::ToolListState;
-use super::aggregate::{AggregateRequest, list_aggregate};
+use super::aggregate::list_aggregate;
 use super::error::{ToolFetchError, ToolListError};
 use super::facts::{CallerFacts, RequestFacts};
+use super::fetch::ToolFetchContext;
 use super::ports::ToolListDeps;
 use super::reply::{DetailBody, ToolListReply};
 use super::single::{SingleRequest, list_single};
@@ -102,61 +103,41 @@ where
     )
     .await
     .map_err(|error| (error, server_present))?;
-    let targets = ListTargets {
+    let context = ToolFetchContext {
         facts,
         auth: &acting,
         caller: &caller,
-        params,
-        allowed: &allowed,
         apply_filters: apply_tool_filters,
-        server_present,
+        guardrails: true,
+        prefetched: None,
     };
-    list_targets(state, targets).await
-}
-
-struct ListTargets<'request> {
-    facts: &'request RequestFacts,
-    auth: &'request UserAPIKeyAuth,
-    caller: &'request CallerFacts,
-    params: &'request QueryParams,
-    allowed: &'request IpFilteredIds,
-    apply_filters: bool,
-    server_present: bool,
+    list_targets(state, &context, &allowed, params, server_present).await
 }
 
 async fn list_targets<P, H>(
     state: &ToolListState<P, H>,
-    targets: ListTargets<'_>,
+    context: &ToolFetchContext<'_>,
+    allowed: &IpFilteredIds,
+    params: &QueryParams,
+    server_present: bool,
 ) -> Result<ToolListReply, (ToolListError, bool)>
 where
     P: ToolListDeps,
     H: GuardrailHook + Send + Sync,
 {
-    match targets.params.merged().filter(|value| !value.is_empty()) {
+    match params.merged().filter(|value| !value.is_empty()) {
         Some(requested) => {
             let request = SingleRequest {
-                facts: targets.facts,
-                auth: targets.auth,
-                caller: targets.caller,
                 requested,
-                allowed: &targets.allowed.server_ids,
+                allowed: &allowed.server_ids,
             };
-            list_single(state, request, targets.apply_filters)
+            list_single(state, request, context)
                 .await
-                .map_err(|error| (error, targets.server_present))
+                .map_err(|error| (error, server_present))
         }
-        None => {
-            let request = AggregateRequest {
-                facts: targets.facts,
-                auth: targets.auth,
-                caller: targets.caller,
-                filtered: targets.allowed,
-                apply_filters: targets.apply_filters,
-            };
-            list_aggregate(state, request)
-                .await
-                .map_err(|error| (error, false))
-        }
+        None => list_aggregate(state, &allowed, context)
+            .await
+            .map_err(|error| (error, false)),
     }
 }
 
@@ -200,14 +181,14 @@ fn failure_reply(
                 ToolListReply::unexpected(format!("An unexpected error occurred: {detail}"))
             }
         }
-        ToolListError::Access(RestAccessError::Port(message))
-        | ToolListError::Internal(message) => {
+        ToolListError::Access(RestAccessError::Port(message)) => {
             ToolListReply::unexpected(format!("An unexpected error occurred: {message}"))
         }
-        ToolListError::Filter(error) => {
-            ToolListReply::unexpected(format!("An unexpected error occurred: {error}"))
-        }
-        ToolListError::Fetch(ToolFetchError::Listed(error)) => {
+        ToolListError::AuthDecode(_)
+        | ToolListError::Serde(_)
+        | ToolListError::Pinned(_)
+        | ToolListError::Filter(_)
+        | ToolListError::Fetch(ToolFetchError::Listed(_)) => {
             ToolListReply::unexpected(format!("An unexpected error occurred: {error}"))
         }
     }

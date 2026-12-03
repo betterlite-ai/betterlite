@@ -14,8 +14,6 @@ use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
 use betterlite_mcp::rest_access::headers::{McpRequestHeaders, extract_mcp_headers};
 use serde::Deserialize;
 
-use crate::mcp::catalog_guard::guard::CallerContext;
-
 use super::error::ToolListError;
 use super::flow::ToolListRequest;
 
@@ -38,15 +36,9 @@ pub struct CallerFacts {
 impl CallerFacts {
     pub fn read(auth: &UserAPIKeyAuth) -> Result<Self, ToolListError> {
         // UserAPIKeyAuth is Serialize-only, so its MCP view and hashed key are read through the wire form
-        let mcp = McpAuth::from_auth(auth).map_err(|error| {
-            ToolListError::Internal(format!("the caller's auth record is not readable: {error}"))
-        })?;
-        let text = serde_json::to_string(auth).map_err(|error| {
-            ToolListError::Internal(format!("the caller's auth record is not readable: {error}"))
-        })?;
-        let key: KeyHash = serde_json::from_str(&text).map_err(|error| {
-            ToolListError::Internal(format!("the caller's auth record is not readable: {error}"))
-        })?;
+        let mcp = McpAuth::from_auth(auth)?;
+        let text = serde_json::to_string(auth)?;
+        let key: KeyHash = serde_json::from_str(&text)?;
         Ok(Self {
             user_id: mcp.user_id,
             team_id: mcp.team_id,
@@ -57,16 +49,6 @@ impl CallerFacts {
                 .and_then(|permission| permission.mcp_tool_search_enabled)
                 .unwrap_or(false),
         })
-    }
-
-    #[must_use]
-    pub fn context(&self) -> CallerContext {
-        CallerContext {
-            user_id: self.user_id.clone(),
-            team_id: self.team_id.clone(),
-            end_user_id: self.end_user_id.clone(),
-            api_key_hash: self.api_key_hash.clone(),
-        }
     }
 }
 

@@ -1,6 +1,5 @@
 use indexmap::IndexMap;
 
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::oauth_token_resolution::ports::PrefetchedCredentials;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry_ip_filter::IpFilteredIds;
@@ -12,53 +11,45 @@ use crate::mcp::catalog_guard::guard::GuardrailHook;
 
 use super::ToolListState;
 use super::error::ToolListError;
-use super::facts::{CallerFacts, RequestFacts};
+use super::facts::CallerFacts;
 use super::fetch::{ToolFetchContext, fetch_server_tools};
 use super::ports::{FaultTag, ListFault, ServerOutcome, ToolListDeps, ToolListPorts};
 use super::reply::ToolListReply;
 use super::types::{AggregateBody, ToolResponseObject};
 
-pub struct AggregateRequest<'request> {
-    pub facts: &'request RequestFacts,
-    pub auth: &'request UserAPIKeyAuth,
-    pub caller: &'request CallerFacts,
-    pub filtered: &'request IpFilteredIds,
-    pub apply_filters: bool,
-}
-
 pub async fn list_aggregate<P, H>(
     state: &ToolListState<P, H>,
-    request: AggregateRequest<'_>,
+    filtered: &IpFilteredIds,
+    context: &ToolFetchContext<'_>,
 ) -> Result<ToolListReply, ToolListError>
 where
     P: ToolListDeps,
     H: GuardrailHook + Send + Sync,
 {
-    if request.filtered.server_ids.is_empty() {
+    if filtered.server_ids.is_empty() {
         return Err(ToolListError::Access(empty_access(
-            request.filtered.ip_blocked_count,
-            request.facts.client_ip.as_deref(),
+            filtered.ip_blocked_count,
+            context.facts.client_ip.as_deref(),
         )));
     }
-    let prefetched = prefetch_credentials(state, request.filtered, request.caller).await?;
+    let prefetched = prefetch_credentials(state, filtered, context.caller).await?;
     let servers: Vec<MCPServer> = {
         let guard = state.registry.read().await;
-        request
-            .filtered
+        filtered
             .server_ids
             .iter()
             .filter_map(|id| guard.server_by_id(id, None).cloned())
             .collect()
     };
-    let context = ToolFetchContext {
-        facts: request.facts,
-        auth: request.auth,
-        caller: request.caller,
-        apply_filters: request.apply_filters,
+    let fetch_context = ToolFetchContext {
+        facts: context.facts,
+        auth: context.auth,
+        caller: context.caller,
+        apply_filters: context.apply_filters,
         guardrails: true,
         prefetched: prefetched.as_ref(),
     };
-    let (tools, outcomes) = fetch_all(state.ports.as_ref(), &context, &servers).await;
+    let (tools, outcomes) = fetch_all(state.ports.as_ref(), &fetch_context, &servers).await;
     Ok(aggregate_reply(state.ports.as_ref(), tools, &outcomes))
 }
 
@@ -71,10 +62,7 @@ where
     P: ToolListDeps,
     H: GuardrailHook + Send + Sync,
 {
-    let oauth_ids = {
-        let registry = state.registry.read().await;
-        v1_oauth2_server_ids(&registry, &filtered.server_ids)?
-    };
+    let oauth_ids = v1_oauth2_server_ids(&state.registry.read().await, &filtered.server_ids)?;
     if oauth_ids.is_empty() {
         return Ok(None);
     }
@@ -109,7 +97,9 @@ where
                     ToolListError::Fetch(fetch_error) => ports.classify_list_failure(fetch_error),
                     ToolListError::Access(_)
                     | ToolListError::Filter(_)
-                    | ToolListError::Internal(_) => ListFault {
+                    | ToolListError::AuthDecode(_)
+                    | ToolListError::Serde(_)
+                    | ToolListError::Pinned(_) => ListFault {
                         tag: FaultTag::Internal,
                         status_code: None,
                     },
