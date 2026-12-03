@@ -120,21 +120,26 @@ fn filter_target_model(
                 })
         })
         .map(|names| names.split(',').next().unwrap_or_default());
-    if let Some(target) = target_model {
-        batches.retain(|(model_name, _batch)| model_name.as_deref() == Some(target));
-    }
+    batches.retain(|(model_name, _batch)| {
+        target_model.is_none_or(|target| model_name.as_deref() == Some(target))
+    });
 }
 
 fn drop_before_cursor(
     batches: &mut Vec<(Option<String>, BatchObject)>,
     input: &BatchListRouteInput,
 ) {
-    let cursor = input.query.after.as_deref().map(get_original_file_id);
-    if let Some(cursor) = cursor.as_deref()
-        && let Some(position) = batches
-            .iter()
-            .position(|(_model, batch)| batch.id == cursor)
-    {
+    let position = input
+        .query
+        .after
+        .as_deref()
+        .map(get_original_file_id)
+        .and_then(|cursor| {
+            batches
+                .iter()
+                .position(|(_model, batch)| batch.id == cursor)
+        });
+    if let Some(position) = position {
         batches.drain(..=position);
     }
 }

@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
@@ -9,7 +10,7 @@ use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_credentials::routing::authorized_credentials;
-use betterlite_core::api::file_credentials::team::apply_team_credentials;
+use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 
@@ -111,17 +112,7 @@ async fn list_model_page(
 ) -> Response {
     let provider = credentials::text_field(&credentials, "custom_llm_provider")
         .unwrap_or_else(|| String::from("openai"));
-    let provider_input = transport::provider_input(
-        &provider,
-        input,
-        credentials::text_field(&credentials, "api_base"),
-        credentials::text_field(&credentials, "api_key").map(secrecy::SecretString::from),
-        credentials::text_field(&credentials, "organization"),
-    );
-    match run_provider_page(state, provider_input).await {
-        Ok(page) => Json(page.encode_for_model(model)).into_response(),
-        Err(error) => transport::failure_response(&error),
-    }
+    list_credential_page(state, input, &provider, credentials, Some(model)).await
 }
 
 async fn authorized_model_credentials(
@@ -161,6 +152,7 @@ pub(super) async fn list_provider_page(
     let data = match provider_data(state, input, provider, principal) {
         Ok(data) => data,
         Err(message) => {
+            let message = message.to_string();
             return response::proxy_failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal_server_error",
@@ -170,6 +162,16 @@ pub(super) async fn list_provider_page(
             );
         }
     };
+    list_credential_page(state, input, provider, data, None).await
+}
+
+async fn list_credential_page(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    provider: &str,
+    data: JsonObject,
+    model: Option<&str>,
+) -> Response {
     let provider_input = transport::provider_input(
         provider,
         input,
@@ -178,7 +180,10 @@ pub(super) async fn list_provider_page(
         credentials::text_field(&data, "organization"),
     );
     match run_provider_page(state, provider_input).await {
-        Ok(page) => Json(page).into_response(),
+        Ok(page) => match model {
+            Some(model) => Json(page.encode_for_model(model)).into_response(),
+            None => Json(page).into_response(),
+        },
         Err(error) => transport::failure_response(&error),
     }
 }
@@ -188,7 +193,7 @@ fn provider_data(
     input: &BatchListRouteInput,
     provider: &str,
     principal: Option<&Principal>,
-) -> Result<JsonObject, String> {
+) -> Result<JsonObject, ProviderDataError> {
     let mut data = input.data.clone();
     if let Some(caller) = principal {
         let catalog = credentials::RouteCatalog {
@@ -200,9 +205,15 @@ fn provider_data(
             deployments: None,
         };
         apply_team_credentials(&mut data, Some(&catalog), caller, provider, &expansion)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| ProviderDataError::TeamCredentials(Box::new(error)))?;
     }
     Ok(data)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ProviderDataError {
+    #[error("team provider credential resolution failed")]
+    TeamCredentials(#[source] Box<TeamCredentialError<Infallible>>),
 }
 
 async fn run_provider_page(

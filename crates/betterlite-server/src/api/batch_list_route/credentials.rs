@@ -39,8 +39,13 @@ impl CredentialSource for RouteCatalog<'_> {
         model_id: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Infallible> {
-        let Some(deployment) = self
-            .server
+        Ok(self.deployment(model_id).map(credentials_for_deployment))
+    }
+}
+
+impl RouteCatalog<'_> {
+    fn deployment(&self, model_id: &str) -> Option<&ChatDeployment> {
+        self.server
             .executor
             .deployments
             .iter()
@@ -52,34 +57,28 @@ impl CredentialSource for RouteCatalog<'_> {
                     .iter()
                     .find(|deployment| deployment.model_group == model_id)
             })
-        else {
-            return Ok(None);
-        };
-        Ok(Some(credentials_for_deployment(deployment)))
     }
 }
 
 fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
-    let mut credentials = JsonObject::new();
-    credentials.insert(
-        "model".to_owned(),
-        Json::Text(deployment.litellm_model.clone()),
-    );
-    credentials.insert(
-        "custom_llm_provider".to_owned(),
-        Json::Text(provider_name(&deployment.provider)),
-    );
-    credentials.insert(
-        "api_base".to_owned(),
-        Json::Text(deployment.api_base.clone()),
-    );
-    credentials.insert(
-        "api_key".to_owned(),
-        deployment
-            .api_key
-            .as_ref()
-            .map_or(Json::Null, |key| Json::Text(key.expose_secret().to_owned())),
-    );
+    let mut credentials: JsonObject = [
+        ("model", Json::Text(deployment.litellm_model.clone())),
+        (
+            "custom_llm_provider",
+            Json::Text(provider_name(&deployment.provider)),
+        ),
+        ("api_base", Json::Text(deployment.api_base.clone())),
+        (
+            "api_key",
+            deployment
+                .api_key
+                .as_ref()
+                .map_or(Json::Null, |key| Json::Text(key.expose_secret().to_owned())),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
     if let Some(organization) = &deployment.organization {
         credentials.insert("organization".to_owned(), Json::Text(organization.clone()));
     }
@@ -107,13 +106,11 @@ impl CredentialCatalog for RouteCatalog<'_> {
             .executor
             .deployments
             .iter()
-            .map(|deployment| {
-                let mut model_info = JsonObject::new();
-                model_info.insert("id".to_owned(), Json::Text(deployment.model_id.clone()));
-                DeploymentRow {
-                    model_name: deployment.model_group.clone(),
-                    model_info,
-                }
+            .map(|deployment| DeploymentRow {
+                model_name: deployment.model_group.clone(),
+                model_info: [("id".to_owned(), Json::Text(deployment.model_id.clone()))]
+                    .into_iter()
+                    .collect(),
             })
             .collect())
     }

@@ -101,22 +101,29 @@ async fn run_openai_list(
     window: BatchListWindow,
     provider: OpenAiBatchListCall,
 ) -> Result<BatchListRouteResult, ProviderError> {
-    let connection = Connection {
+    let page = batches_api(client)
+        .list_batches(
+            openai_connection(&window, provider),
+            window.after.as_deref(),
+            window.limit,
+        )
+        .await
+        .map_err(ProviderError::OpenAi)?;
+    BatchListRouteResult::from_openai_page(page).map_err(ProviderError::Page)
+}
+
+fn openai_connection(window: &BatchListWindow, provider: OpenAiBatchListCall) -> Connection {
+    Connection {
         is_async: true,
         settings: ClientSettings {
             api_key: provider.api_key,
             api_base: Some(provider.api_base),
-            timeout: Some(window.timeout),
+            timeout: Some(window.timeout.clone()),
             max_retries: provider.max_retries,
             organization: provider.organization,
         },
         client: None,
-    };
-    let page = batches_api(client)
-        .list_batches(connection, window.after.as_deref(), window.limit)
-        .await
-        .map_err(ProviderError::OpenAi)?;
-    BatchListRouteResult::from_openai_page(page).map_err(ProviderError::Page)
+    }
 }
 
 async fn run_xai_list(
@@ -126,22 +133,30 @@ async fn run_xai_list(
     provider: XaiBatchListCall,
     limits: WireDecodeLimits,
 ) -> Result<BatchListRouteResult, ProviderError> {
-    let batches = XaiBatches {
-        transport: client.clone(),
-        settings: settings.clone(),
-        limits,
-    };
     let timeout = window.timeout.duration().map_err(ProviderError::Timeout)?;
     let context = CallContext {
         api_base: provider.api_base.as_deref(),
         api_key: provider.api_key.as_ref(),
         timeout,
     };
+    let batches = xai_batches(client, settings, limits);
     batches
         .list_batches(context, window.after.as_deref(), window.limit)
         .await
         .map(BatchListRouteResult::from_xai_page)
         .map_err(ProviderError::Xai)
+}
+
+fn xai_batches(
+    client: &ProxiedClient,
+    settings: &XaiSettings,
+    limits: WireDecodeLimits,
+) -> XaiBatches<ProxiedClient> {
+    XaiBatches {
+        transport: client.clone(),
+        settings: settings.clone(),
+        limits,
+    }
 }
 
 fn provider_request(input: ProviderInput) -> BatchProviderListInput {

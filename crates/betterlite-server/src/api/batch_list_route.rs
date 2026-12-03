@@ -17,7 +17,7 @@ use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::limit::validate_batch_list_limit;
 use betterlite_core::api::batch_list_route::{
-    BatchListHeaders, BatchListPlan, BatchListQuery, BatchListRouteInput, plan,
+    BatchListHeaders, BatchListPlan, BatchListQuery, BatchListRouteError, BatchListRouteInput, plan,
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 
@@ -134,7 +134,16 @@ async fn dispatch_input(
             Err(error) => return managed::failure_response(&error),
         }
     }
-    dispatch_plan(state, input, principal, model_rule, max_recurse_depth).await
+    let route_plan = plan(&input);
+    dispatch_plan(
+        state,
+        input,
+        principal,
+        model_rule,
+        max_recurse_depth,
+        route_plan,
+    )
+    .await
 }
 
 async fn dispatch_plan(
@@ -143,8 +152,9 @@ async fn dispatch_plan(
     principal: Option<&Principal>,
     model_rule: Arc<ModelPatternRule>,
     max_recurse_depth: i64,
+    route_plan: Result<BatchListPlan, BatchListRouteError>,
 ) -> Response {
-    let plan = match plan(&input) {
+    let plan = match route_plan {
         Ok(plan) => plan,
         Err(error) => return response::typed_input_failure(&error),
     };
