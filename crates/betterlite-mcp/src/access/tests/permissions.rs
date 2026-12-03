@@ -13,13 +13,18 @@ use std::future::ready;
 type PermissionAnswer = Result<Option<ObjectPermission>, Infallible>;
 type GrantAnswer<T> = Result<T, GrantReadError>;
 
-fn team_permission(state: &State, id: &str) -> Option<ObjectPermission> {
-    match state.fault.as_deref() {
+fn team_grant(state: &State, id: &str) -> TeamRecord {
+    let object_permission = match state.fault.as_deref() {
         Some("unloadable") => Some(
             serde_json::from_str(r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#)
                 .unwrap(),
         ),
         Some(_) | None => state.grants.get(id).map(|ids| permission(ids)),
+    };
+    TeamRecord {
+        blocked: false,
+        access_group_ids: Vec::new(),
+        object_permission,
     }
 }
 
@@ -53,7 +58,9 @@ impl ObjectPermissionReads for Reads {
         team_id: &str,
         _fresh: bool,
     ) -> impl Future<Output = PermissionAnswer> + Send {
-        ready(Ok(team_permission(&self.0.lock().unwrap(), team_id)))
+        ready(Ok(
+            team_grant(&self.0.lock().unwrap(), team_id).object_permission
+        ))
     }
     fn org_object_permission_link(
         &self,
@@ -114,29 +121,32 @@ impl GrantReads for Reads {
     fn registry(&self) -> &Self {
         self
     }
-    fn team(
+    async fn team(
         &self,
         team_id: &str,
         requires_fresh_policy: bool,
-    ) -> impl Future<Output = GrantAnswer<Option<TeamRecord>>> + Send {
-        let state = self.record(format!("grant:{team_id}:{requires_fresh_policy}"));
-        ready(Ok(Some(TeamRecord {
-            blocked: false,
-            access_group_ids: Vec::new(),
-            object_permission: team_permission(&state, team_id),
-        })))
+    ) -> GrantAnswer<Option<TeamRecord>> {
+        self.query(
+            format!("grant:{team_id}:{requires_fresh_policy}"),
+            |state| Ok(Some(team_grant(state, team_id))),
+        )
+        .await
     }
-    fn user_team_ids(
+    async fn user_team_ids(
         &self,
         user_id: &str,
         requires_fresh_policy: bool,
-    ) -> impl Future<Output = GrantAnswer<Option<Vec<String>>>> + Send {
-        let state = self.record(format!("roster:{user_id}:{requires_fresh_policy}"));
-        ready(if state.fault.as_deref() == Some("roster") {
-            Err(GrantReadError::User(UserLookupError::NoDatabase))
-        } else {
-            Ok(Some(state.roster.clone()))
-        })
+    ) -> GrantAnswer<Option<Vec<String>>> {
+        self.query(
+            format!("roster:{user_id}:{requires_fresh_policy}"),
+            |state| {
+                if state.fault.as_deref() == Some("roster") {
+                    return Err(GrantReadError::User(UserLookupError::NoDatabase));
+                }
+                Ok(Some(state.roster.clone()))
+            },
+        )
+        .await
     }
     fn access_group_server_ids(
         &self,

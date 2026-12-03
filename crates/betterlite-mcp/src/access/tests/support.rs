@@ -15,7 +15,7 @@ use betterlite_auth::source_auth::source_identity;
 use betterlite_db::budget_permission_rows::LiteLLMObjectPermissionTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use std::collections::BTreeMap;
-use std::future::ready;
+use std::future::{Ready, ready};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Default)]
@@ -51,6 +51,15 @@ impl State {
 #[derive(Clone, Default)]
 pub(crate) struct Reads(pub Arc<Mutex<State>>);
 impl Reads {
+    pub(crate) fn query<T, F>(&self, event: String, read: F) -> Ready<T>
+    where
+        F: FnOnce(&State) -> T,
+    {
+        let mut state = self.0.lock().unwrap();
+        state.calls.push(event);
+        ready(read(&state))
+    }
+
     pub(crate) fn record(&self, event: String) -> MutexGuard<'_, State> {
         let mut state = self.0.lock().unwrap();
         state.calls.push(event);
@@ -118,24 +127,24 @@ impl AccessReads for Reads {
     fn has_database(&self) -> bool {
         self.0.lock().unwrap().database
     }
-    fn team(
-        &self,
-        team_id: &str,
-        fresh: bool,
-    ) -> impl Future<Output = ReadAnswer<Option<SourceTeam>>> + Send {
-        let state = self.record(format!("team:{team_id}:{fresh}"));
-        ready(state.checked(team_id, |row| row.teams.get(team_id).cloned()))
+    async fn team(&self, team_id: &str, fresh: bool) -> ReadAnswer<Option<SourceTeam>> {
+        self.query(format!("team:{team_id}:{fresh}"), |state| {
+            state.checked(team_id, |row| row.teams.get(team_id).cloned())
+        })
+        .await
     }
-    fn team_budget_state(
+    async fn team_budget_state(
         &self,
         team_id: &str,
         org_id: Option<&str>,
         _auth: &UserAPIKeyAuth,
-    ) -> impl Future<Output = ReadAnswer<BudgetState>> + Send {
-        let state = self.record(format!("budget:{team_id}:{org_id:?}"));
-        ready(state.checked("budget", |row| {
-            row.budget.get(team_id).cloned().unwrap_or(BudgetState::Ok)
-        }))
+    ) -> ReadAnswer<BudgetState> {
+        self.query(format!("budget:{team_id}:{org_id:?}"), |state| {
+            state.checked("budget", |row| {
+                row.budget.get(team_id).cloned().unwrap_or(BudgetState::Ok)
+            })
+        })
+        .await
     }
     fn key_declares_mcp_scope(
         &self,
@@ -183,13 +192,11 @@ impl RegistryReads for Reads {
             .map(|name| name.strip_prefix("alias:").unwrap_or(name).to_owned())
             .collect())
     }
-    fn resolve_toolset_scope(
-        &self,
-        ids: &[String],
-        fresh: bool,
-    ) -> impl Future<Output = ReadAnswer<ToolsetScope>> + Send {
-        let state = self.record(format!("scope:{ids:?}:{fresh}"));
-        ready(state.checked("scope", |row| row.scope.clone()))
+    async fn resolve_toolset_scope(&self, ids: &[String], fresh: bool) -> ReadAnswer<ToolsetScope> {
+        self.query(format!("scope:{ids:?}:{fresh}"), |state| {
+            state.checked("scope", |row| row.scope.clone())
+        })
+        .await
     }
     fn server_id_for_tool(&self, name: &str) -> Result<Option<String>, AccessReadError> {
         if self
@@ -206,18 +213,21 @@ impl RegistryReads for Reads {
     }
 }
 impl DelegatedHuman for Reads {
-    fn reload_admitted_user(
+    async fn reload_admitted_user(
         &self,
         user_id: &str,
         requires_fresh_policy: bool,
-    ) -> impl Future<Output = Result<UserAPIKeyAuth, AdmittedUserError>> + Send {
-        let state = self.record(format!("human:{user_id}:{requires_fresh_policy}"));
-        ready(
-            state
-                .human
-                .clone()
-                .ok_or(AdmittedUserError::InvalidCredential),
+    ) -> Result<UserAPIKeyAuth, AdmittedUserError> {
+        self.query(
+            format!("human:{user_id}:{requires_fresh_policy}"),
+            |state| {
+                state
+                    .human
+                    .clone()
+                    .ok_or(AdmittedUserError::InvalidCredential)
+            },
         )
+        .await
     }
 }
 impl UserReads for Reads {
