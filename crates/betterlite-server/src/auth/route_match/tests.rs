@@ -84,6 +84,17 @@ async fn encoded_separator_is_decoded_before_template_admission(#[case] path: &s
 }
 
 #[rstest]
+#[case::metadata("/files/nested/slash-id")]
+#[case::v1_metadata("/v1/files/nested/slash-id")]
+#[case::provider_metadata("/openai/v1/files/nested/slash-id")]
+#[case::content("/files/nested/slash-id/content")]
+#[case::v1_content("/v1/files/nested/slash-id/content")]
+#[case::provider_content("/openai/v1/files/nested/slash-id/content")]
+fn nested_file_paths_are_admitted(#[case] path: &str) {
+    admit(path, "GET").unwrap();
+}
+
+#[rstest]
 #[case::list("/auto_router/shadow_eval", "GET", true)]
 #[case::start("/auto_router/shadow_eval/start", "POST", true)]
 #[case::start_get("/auto_router/shadow_eval/start", "GET", true)]
