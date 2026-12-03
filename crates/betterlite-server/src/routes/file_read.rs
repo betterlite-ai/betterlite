@@ -8,10 +8,10 @@ use crate::state::ServerState;
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     file_read_route_api::routes(
-        Arc::new(file_read_route_production::state(
+        Some(Arc::new(file_read_route_production::state(
             &state.config,
             &state.shared,
-        )),
+        ))),
         super::file_content::state(state),
     )
 }

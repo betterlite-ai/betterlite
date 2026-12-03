@@ -44,40 +44,14 @@ struct SharedRoutesState<ContentCatalog, ContentGrants> {
 }
 
 pub(crate) fn routes<ContentCatalog, ContentGrants>(
-    read: Arc<production::ProductionState>,
+    read: Option<Arc<production::ProductionState>>,
     content: Arc<FileContentState<ContentCatalog, ContentGrants>>,
 ) -> Router
 where
     ContentCatalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
     ContentGrants: ModelGrant<ContentCatalog, Error = ProxyException> + Send + Sync + 'static,
 {
-    shared_routes(Arc::new(SharedRoutesState {
-        read: Some(read),
-        content,
-    }))
-}
-
-#[cfg(test)]
-pub(crate) fn content_routes<ContentCatalog, ContentGrants>(
-    content: Arc<FileContentState<ContentCatalog, ContentGrants>>,
-) -> Router
-where
-    ContentCatalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
-    ContentGrants: ModelGrant<ContentCatalog, Error = ProxyException> + Send + Sync + 'static,
-{
-    shared_routes(Arc::new(SharedRoutesState {
-        read: None,
-        content,
-    }))
-}
-
-fn shared_routes<ContentCatalog, ContentGrants>(
-    state: Arc<SharedRoutesState<ContentCatalog, ContentGrants>>,
-) -> Router
-where
-    ContentCatalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
-    ContentGrants: ModelGrant<ContentCatalog, Error = ProxyException> + Send + Sync + 'static,
-{
+    let state = Arc::new(SharedRoutesState { read, content });
     Router::new()
         .route(
             FILES_PATH,
