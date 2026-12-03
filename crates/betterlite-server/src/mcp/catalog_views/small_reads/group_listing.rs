@@ -23,19 +23,17 @@ where
     HealthFailure: StdError + Send + Sync + 'static,
 {
     let mut names = BTreeSet::new();
-    {
-        let registry = views.registry.read().await;
-        for server in registry.get_registry() {
-            if !registry.is_config_declared_server(&server.fields.server_id) {
-                continue;
-            }
-            let Some(groups) = &server.fields.access_groups else {
-                continue;
-            };
-            names.extend(groups.iter().cloned());
+    let registry = views.registry.read().await;
+    for server in registry.get_registry() {
+        if !registry.is_config_declared_server(&server.fields.server_id) {
+            continue;
         }
-        drop(registry);
+        let Some(groups) = &server.fields.access_groups else {
+            continue;
+        };
+        names.extend(groups.iter().cloned());
     }
+    drop(registry);
     if let Some(database) = views.database.as_ref() {
         match database.server_tables().await {
             Ok(rows) => {

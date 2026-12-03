@@ -148,16 +148,16 @@ where
             Self::Refusal(refusal) => refusal.into_response(),
             Self::Database(error) => HttpRefusal::from_database(&error).into_response(),
             Self::Teams(error) => refusal::team_refusal(&error),
-            internal @ Self::Tools(_)
-            | internal @ Self::Lookup(_)
-            | internal @ Self::Access(_)
-            | internal @ Self::Sources(_)
-            | internal @ Self::TeamGrants(_)
-            | internal @ Self::Tables(_)
-            | internal @ Self::Redaction(_)
-            | internal @ Self::Registry(_)
-            | internal @ Self::Connections(_)
-            | internal @ Self::DefaultAuth(_) => {
+            internal @ (Self::Tools(_)
+            | Self::Lookup(_)
+            | Self::Access(_)
+            | Self::Sources(_)
+            | Self::TeamGrants(_)
+            | Self::Tables(_)
+            | Self::Redaction(_)
+            | Self::Registry(_)
+            | Self::Connections(_)
+            | Self::DefaultAuth(_)) => {
                 tracing::error!(error = %internal, "the MCP catalog request failed");
                 let body = InternalBody {
                     error: BTreeMap::from([

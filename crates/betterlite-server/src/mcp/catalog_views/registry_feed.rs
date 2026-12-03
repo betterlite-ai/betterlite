@@ -55,11 +55,6 @@ fn registry_name(server: &MCPServer) -> &str {
     &server.fields.server_id
 }
 
-fn registry_remote_url(base_url: &str, path: &str) -> String {
-    let separator = if path.starts_with('/') { "" } else { "/" };
-    format!("{}{separator}{path}", base_url.trim_end_matches('/'))
-}
-
 fn server_entry(
     server: &MCPServer,
     base_url: &str,
@@ -70,7 +65,7 @@ fn server_entry(
         return None;
     }
     let name = registry_name(server);
-    let url = registry_remote_url(base_url, &format!("/{prefix}/mcp"));
+    let url = format!("{}/{prefix}/mcp", base_url.trim_end_matches('/'));
     Some(RegistryEntry {
         name: name.to_owned(),
         title: name.to_owned(),
@@ -84,7 +79,7 @@ fn server_entry(
 }
 
 fn builtin_entry(name: &str, description: &str, base_url: &str) -> RegistryEntry {
-    let url = registry_remote_url(base_url, "/mcp");
+    let url = format!("{}/mcp", base_url.trim_end_matches('/'));
     RegistryEntry {
         name: name.to_owned(),
         title: name.to_owned(),

@@ -162,7 +162,9 @@ fn take<T>(answer: &Mutex<Option<T>>, label: &str) -> Option<T> {
 }
 
 fn database_port(database: &Arc<FakeDatabase>) -> Arc<dyn CatalogDatabase> {
-    Arc::clone(database)
+    let cloned = Arc::clone(database);
+    let port: Arc<dyn CatalogDatabase> = cloned;
+    port
 }
 
 pub(crate) struct FakeSources {

@@ -124,7 +124,7 @@ fn category_name(server: &DiscoveryServer) -> String {
     server
         .category
         .as_ref()
-        .map_or_else(|| String::from("Other"), |category| category.clone())
+        .map_or_else(|| String::from("Other"), Clone::clone)
 }
 
 pub(crate) async fn discover<Access, Sources, ToolsFailure, HealthFailure>(
