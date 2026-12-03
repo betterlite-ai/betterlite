@@ -36,6 +36,19 @@ pub struct PreemptiveInput<'request> {
     pub raw_headers: Option<&'request HeaderMap>,
 }
 
+impl PreemptiveInput<'_> {
+    fn needs_auth_check(&self, server: &MCPServer) -> bool {
+        if self
+            .allowed_server_ids
+            .is_some_and(|ids| !ids.contains(&server.fields.server_id))
+        {
+            return false;
+        }
+        server.fields.auth_type != Some(MCPAuth::Oauth2)
+            || server.fields.oauth2_flow != Some(OAuth2Flow::ClientCredentials)
+    }
+}
+
 #[must_use]
 pub fn passthrough_metadata_url(view: &RequestView<'_>, server_name: &str) -> String {
     metadata_url(
@@ -69,15 +82,7 @@ pub async fn preemptive_challenge<P: ChallengePorts>(
         let Some(found) = ports.server_by_name(name, input.scope.client_ip).await? else {
             continue;
         };
-        if input
-            .allowed_server_ids
-            .is_some_and(|ids| !ids.contains(&found.fields.server_id))
-        {
-            continue;
-        }
-        if found.fields.auth_type == Some(MCPAuth::Oauth2)
-            && found.fields.oauth2_flow == Some(OAuth2Flow::ClientCredentials)
-        {
+        if !input.needs_auth_check(&found) {
             continue;
         }
         let server = ports.ensure_discovered(found).await?;
