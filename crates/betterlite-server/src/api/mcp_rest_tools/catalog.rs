@@ -28,7 +28,7 @@ pub async fn fetch_pinnable_tool_catalog<P, H>(
 ) -> Result<BTreeMap<String, PinnedMCPTool>, ToolListError>
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     let facts = RequestFacts::read(&request, &state.network)?;
     let caller = CallerFacts::read(auth)?;
@@ -58,7 +58,7 @@ async fn fetch_live_catalog<P, H>(
 ) -> Result<Vec<MCPTool>, ToolListError>
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     let mut cleared = server.clone();
     cleared.fields.pinned_tools = None;

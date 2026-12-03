@@ -18,7 +18,6 @@ use super::facts::{CallerFacts, RequestFacts};
 use super::ports::ToolListDeps;
 use super::reply::{DetailBody, ToolListReply};
 use super::single::{SingleRequest, list_single};
-use super::types::ToolsBody;
 
 pub struct ToolListRequest<'request> {
     pub query: Option<&'request str>,
@@ -37,7 +36,7 @@ pub async fn respond<P, H>(
 ) -> ToolListReply
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     let params = match QueryParams::read(request.query) {
         Ok(params) => params,
@@ -75,7 +74,7 @@ async fn run<P, H>(
 ) -> Result<ToolListReply, (ToolListError, bool)>
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     // Before the mcp_server_name fallback the query's own server_id is what the error path decides on
     let server_id = params.server_id.as_deref();
@@ -131,7 +130,7 @@ async fn list_targets<P, H>(
 ) -> Result<ToolListReply, (ToolListError, bool)>
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     match targets.params.merged().filter(|value| !value.is_empty()) {
         Some(requested) => {

@@ -10,7 +10,7 @@ use crate::mcp::catalog_guard::types::MCPTool;
 use super::enrich;
 use super::error::ToolListError;
 use super::facts::{CallerFacts, RequestFacts};
-use super::ports::{ServerToolsRequest, ToolListPorts};
+use super::ports::{ServerToolsRequest, ToolListDeps, ToolListPorts};
 use super::types::ToolResponseObject;
 
 pub struct ToolFetchContext<'context> {
@@ -28,7 +28,7 @@ pub async fn fetch_raw_tools<P>(
     server: &MCPServer,
 ) -> Result<Vec<MCPTool>, ToolListError>
 where
-    P: ToolListPorts,
+    P: ToolListDeps,
 {
     let mcp_auth_header = context
         .facts
@@ -69,7 +69,7 @@ pub async fn fetch_server_tools<P>(
     server: &MCPServer,
 ) -> Result<Vec<ToolResponseObject>, ToolListError>
 where
-    P: ToolListPorts,
+    P: ToolListDeps,
 {
     let fetched = fetch_raw_tools(ports, context, server).await?;
     let permitted = permitted_tools(ports, context, server, fetched).await?;

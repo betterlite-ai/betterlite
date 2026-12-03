@@ -18,7 +18,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Extension, OriginalUri, Request, State};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_mcp::registry::servers::SharedRegistry;
@@ -84,7 +84,7 @@ async fn handler<P, H>(
 ) -> Response
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     let (parts, _body) = request.into_parts();
     let base_url = RequestHost::read(&parts.uri, &parts.headers).base_url("");

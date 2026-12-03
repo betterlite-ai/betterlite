@@ -32,7 +32,7 @@ pub async fn list_aggregate<P, H>(
 ) -> Result<ToolListReply, ToolListError>
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     if request.filtered.server_ids.is_empty() {
         return Err(ToolListError::Access(empty_access(
@@ -69,7 +69,7 @@ async fn prefetch_credentials<P, H>(
 ) -> Result<Option<PrefetchedCredentials>, ToolListError>
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     let oauth_ids = {
         let registry = state.registry.read().await;
@@ -89,7 +89,7 @@ async fn fetch_all<P>(
     servers: &[MCPServer],
 ) -> (Vec<ToolResponseObject>, IndexMap<String, ServerOutcome>)
 where
-    P: ToolListPorts,
+    P: ToolListDeps,
 {
     let mut tools = Vec::new();
     let mut outcomes = IndexMap::new();

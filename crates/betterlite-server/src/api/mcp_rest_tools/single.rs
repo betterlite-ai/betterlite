@@ -30,7 +30,7 @@ pub async fn list_single<P, H>(
 ) -> Result<ToolListReply, ToolListError>
 where
     P: ToolListDeps,
-    H: GuardrailHook + Sync,
+    H: GuardrailHook + Send + Sync,
 {
     let resolved = {
         let registry = state.registry.read().await;
