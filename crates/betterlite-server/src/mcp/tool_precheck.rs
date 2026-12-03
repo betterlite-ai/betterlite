@@ -61,9 +61,8 @@ impl Eq for PreCallHookResult {}
 
 // a hook-injected header can carry a live credential, so Debug prints credential values redacted
 impl fmt::Debug for PreCallHookResult {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("PreCallHookResult")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreCallHookResult")
             .field("arguments", &self.arguments)
             .field(
                 "extra_headers",
@@ -95,12 +94,10 @@ fn headers_equal(
     equal
 }
 
-fn printable_headers<'headers>(
-    headers: Option<&'headers BTreeMap<String, SecretString>>,
-) -> Option<BTreeMap<&'headers str, &'headers str>> {
-    let Some(entries) = headers else {
-        return None;
-    };
+fn printable_headers(
+    headers: Option<&BTreeMap<String, SecretString>>,
+) -> Option<BTreeMap<&str, &str>> {
+    let entries = headers?;
     let mut printable = BTreeMap::new();
     for (name, value) in entries {
         printable.insert(name.as_str(), printable_header_value(name, value));

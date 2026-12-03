@@ -28,7 +28,7 @@ pub enum CheckError {
 
 impl CheckError {
     #[must_use]
-    pub fn denial(&self) -> Option<&McpHttpError> {
+    pub const fn denial(&self) -> Option<&McpHttpError> {
         match self {
             Self::Denied(error) => Some(error),
             Self::Hooks(_)
@@ -43,7 +43,10 @@ impl CheckError {
 
 // the key and team permission failure keeps its concrete type, so a caller can match what the access read returned
 #[derive(Debug, Error)]
-pub enum PreCheckError<Access: StdError + Send + Sync + 'static> {
+pub enum PreCheckError<Access>
+where
+    Access: StdError + Send + Sync + 'static,
+{
     #[error(transparent)]
     Check(#[from] CheckError),
     // Access can be CheckError, so this variant has no From impl and its call site names it

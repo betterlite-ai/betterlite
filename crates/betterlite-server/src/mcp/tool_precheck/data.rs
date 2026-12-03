@@ -2,7 +2,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 
 use crate::mcp::hook_payloads::to_llm::{
@@ -71,7 +71,7 @@ fn request_map(request: &McpGuardrailRequest) -> Result<JsonMap, CheckError> {
         incoming_bearer_token: request
             .incoming_bearer_token
             .as_ref()
-            .map(|token| token.expose_secret()),
+            .map(SecretString::expose_secret),
         metadata: &request.metadata,
     };
     let value = serde_json::to_value(view).map_err(CheckError::Data)?;

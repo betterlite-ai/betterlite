@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -64,8 +65,8 @@ impl McpGuardrailHooks for ProxyLoggingHooks {
         data: &mut JsonMap,
     ) -> Result<(), ProxyHookError> {
         let record = hook_key(key)?;
-        let passed = std::mem::take(data);
-        let returned = route_hooks::pre_call_hook(
+        let passed = take(data);
+        let hook_output = route_hooks::pre_call_hook(
             self.logging.as_ref(),
             &record,
             Some(passed),
@@ -73,8 +74,8 @@ impl McpGuardrailHooks for ProxyLoggingHooks {
             EndpointType::Generic,
         )
         .await?;
-        if let Some(returned) = returned {
-            *data = returned;
+        if let Some(updated) = hook_output {
+            *data = updated;
         }
         Ok(())
     }
@@ -96,14 +97,14 @@ impl McpGuardrailHooks for ProxyLoggingHooks {
 
 // route_hooks needs a key, and LiteLLM hands the hook None; an empty auth record is the anonymous principal
 fn hook_key(key: Option<&UserAPIKeyAuth>) -> Result<UserAPIKeyAuth, ProxyHookError> {
-    let Some(key) = key else {
+    let Some(record) = key else {
         return UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
-            .map_err(anonymous_key_error);
+            .map_err(|error| anonymous_key_error(&error));
     };
-    Ok(key.clone())
+    Ok(record.clone())
 }
 
-fn anonymous_key_error(error: AuthError) -> ProxyHookError {
+fn anonymous_key_error(error: &AuthError) -> ProxyHookError {
     ProxyHookError::Other(format!(
         "the anonymous MCP guardrail principal could not be built: {error}"
     ))

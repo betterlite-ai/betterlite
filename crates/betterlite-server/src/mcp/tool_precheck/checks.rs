@@ -3,12 +3,13 @@ use std::error::Error as StdError;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::analytics::python::repr;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::allowlist::server_applies_tool_allowlist;
 use betterlite_mcp::server_utils::names::match_known_tool_name;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
-use serde_json::json;
+use serde::Serialize;
 
 use crate::mcp::hook_payloads::ToolArguments;
 use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
@@ -35,7 +36,7 @@ pub fn check_tool_allowed(
         !matches_any(name, server, policy, banned.iter().map(String::as_str))
     };
     if !listed {
-        return Err(denial(format!(
+        return Err(denial(&format!(
             "Tool {name} is not allowed for server {}. Contact proxy admin to allow this tool.",
             server.fields.name
         )));
@@ -44,7 +45,7 @@ pub fn check_tool_allowed(
         return Ok(());
     };
     if !pinned.is_empty() && !matches_any(name, server, policy, pinned.keys().map(String::as_str)) {
-        return Err(denial(format!(
+        return Err(denial(&format!(
             "Tool {name} is not in the pinned tool list for server {}. Contact proxy admin to re-pin this server.",
             server.fields.name
         )));
@@ -77,7 +78,7 @@ pub fn check_allowed_params(
     }
     let denied = repr(&disallowed)?;
     let allowed = repr(permitted)?;
-    Err(denial(format!(
+    Err(denial(&format!(
         "Parameters {denied} are not allowed for tool {name}. Allowed parameters: {allowed}. Contact proxy admin to allow these parameters."
     )))
 }
@@ -101,7 +102,7 @@ where
     if permitted {
         return Ok(());
     }
-    Err(PreCheckError::Check(denial(format!(
+    Err(PreCheckError::Check(denial(&format!(
         "Tool '{name}' is not allowed for your key/team on server '{}'. Contact proxy admin for access.",
         server.fields.name
     ))))
@@ -152,10 +153,18 @@ fn is_openapi(server: &MCPServer) -> bool {
         .is_some_and(|path| !path.is_empty())
 }
 
-fn denial(message: String) -> CheckError {
+#[derive(Serialize)]
+struct DenialBody {
+    error: String,
+}
+
+fn denial(message: &str) -> CheckError {
+    let body = DenialBody {
+        error: message.to_owned(),
+    };
     CheckError::Denied(McpHttpError {
         status: DENIED_STATUS,
-        detail: json!({"error": message}),
+        detail: serde_json::to_value(body).unwrap_or(JsonValue::Null),
         headers: Vec::new(),
     })
 }
