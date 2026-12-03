@@ -237,7 +237,7 @@ async fn xai_batch_list_uses_the_xai_transport() {
     let server = state_for(&managed_config());
     let page = xai_list_page(&server, &address).await;
     assert_eq!(page.object, Some(BatchListObject::List));
-    assert_eq!(page.data.len(), 0);
+    assert!(page.data.is_empty());
     assert_eq!(page.has_more, Some(false));
     upstream_tasks.abort_all();
 }
