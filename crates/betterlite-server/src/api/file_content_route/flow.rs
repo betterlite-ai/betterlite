@@ -105,13 +105,17 @@ where
     }
 }
 
-async fn streamed<Catalog: Send + Sync, Grants: Send + Sync>(
+async fn streamed<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,
     resolved: ResolvedStreamingParams,
     outcome: &RoutingOutcome,
     tasks: &TaskTracker,
-) -> Response {
+) -> Response
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
     tracing::debug!(
         custom_llm_provider = resolved.provider.as_str(),
         original_file_id = outcome.original_file_id.as_deref().unwrap_or_default(),

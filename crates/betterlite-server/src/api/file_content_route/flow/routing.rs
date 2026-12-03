@@ -55,13 +55,13 @@ where
             envelope: ErrorEnvelope::new(500, error.to_string()),
         })?);
     }
-    let grants = match rule.as_deref() {
-        Some(entity) => ContentGrants::Entity {
+    let grants = rule.as_deref().map_or_else(
+        || ContentGrants::Shared(state.grants.as_ref()),
+        |entity| ContentGrants::Entity {
             rule: entity,
             max_recurse_depth: request.max_recurse_depth,
         },
-        None => ContentGrants::Shared(state.grants.as_ref()),
-    };
+    );
     handle_model_based_routing(catalog, &grants, &routing, caller.principal)
         .await
         .map_err(|error| Refusal {
@@ -125,13 +125,15 @@ where
         .outcome
         .model
         .as_deref()
-        .and_then(|model| catalog.and_then(|source| source.provider_secret(model, None)));
+        .and_then(|model| catalog?.provider_secret(model, None));
     if let Some(key) = secret {
         let snapshot = resolved.trusted_credentials.get_or_insert_default();
         snapshot.values.insert(String::from("api_key"), key);
     }
     if resolved.trusted_credentials.is_none() {
-        resolved.trusted_credentials = chosen.team_credentials.clone();
+        resolved
+            .trusted_credentials
+            .clone_from(&chosen.team_credentials);
     }
     Ok(resolved)
 }

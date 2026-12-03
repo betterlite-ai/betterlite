@@ -11,8 +11,6 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
 use super::support;
-use crate::routes::file_content::routes;
-use crate::routes::tests::state_for;
 
 #[tokio::test]
 async fn provider_only_stream_uses_team_key_with_global_wildcard() {
@@ -26,16 +24,14 @@ async fn provider_only_stream_uses_team_key_with_global_wildcard() {
     }
     .load(&source)
     .unwrap();
-    let state = state_for(&config);
-    let app = routes(&state);
-    let mut request = support::request(
+    let app = support::production_app(&config);
+    let request = support::request(
         "GET",
         "/v1/files/file-1/content",
         Some(r#"{"team_id":"team","models":["team-model"]}"#),
         &[],
         None,
     );
-    request.extensions_mut().insert(state);
     let stop = CancellationToken::new();
     let provider = axum::serve(
         listener,

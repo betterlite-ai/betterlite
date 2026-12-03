@@ -106,13 +106,17 @@ where
     ))
 }
 
-pub(super) async fn open_answered<Catalog: Send + Sync, Grants: Send + Sync>(
+pub(super) async fn open_answered<Catalog, Grants>(
     state: &FileContentState<Catalog, Grants>,
     caller: &Caller<'_>,
     call: OpenCall,
     failure_data: JsonObject,
     tasks: &TaskTracker,
-) -> Response {
+) -> Response
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
     match state.opener.open(call).await {
         Ok(OpenedContent::Buffered(Some(reply), _display)) => {
             buffered_answered(state, &failure_data, reply)

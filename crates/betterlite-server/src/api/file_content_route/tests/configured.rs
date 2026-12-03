@@ -16,8 +16,6 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
 use super::support;
-use crate::routes::file_content::routes;
-use crate::routes::tests::state_for;
 
 #[derive(Clone, Copy)]
 enum ModelReference {
@@ -90,16 +88,14 @@ fn configured_request(
         }
     };
     let encoded = encode_file_id_with_model("file-7", &model, RoutingIdType::File);
-    let state = state_for(&config);
-    let app = routes(&state);
-    let mut request = support::request(
+    let app = support::production_app(&config);
+    let request = support::request(
         "GET",
         &format!("/v1/files/{encoded}/content"),
         Some(&format!(r#"{{"models":["{grant}"]}}"#)),
         &[],
         None,
     );
-    request.extensions_mut().insert(state);
     (app, request)
 }
 
