@@ -16,7 +16,6 @@ pub(super) fn typed_input_failure(error: &BatchListRouteError) -> Response {
         }
     }
 }
-
 pub(super) fn limit_failure(error: &BatchListLimitError) -> Response {
     proxy_failure(
         StatusCode::BAD_REQUEST,
@@ -26,7 +25,6 @@ pub(super) fn limit_failure(error: &BatchListLimitError) -> Response {
         &error.to_string(),
     )
 }
-
 pub(super) fn body_failure(error: &RequestBodyError) -> Response {
     let facts = error.facts();
     let status = StatusCode::from_u16(facts.status).unwrap_or(StatusCode::BAD_REQUEST);
@@ -38,7 +36,6 @@ pub(super) fn body_failure(error: &RequestBodyError) -> Response {
         &error.to_string(),
     )
 }
-
 pub(super) fn validation_failure(
     location: &str,
     parameter: &str,
@@ -57,7 +54,6 @@ pub(super) fn validation_failure(
     )
         .into_response()
 }
-
 pub(super) fn no_router_failure() -> Response {
     proxy_failure(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -67,7 +63,6 @@ pub(super) fn no_router_failure() -> Response {
         "No LLM router configured",
     )
 }
-
 pub(super) fn model_failure(model: &str) -> Response {
     let error = ProxyModelNotFoundError::new("batch listing", model, false);
     let (status, error_type, message) = (
@@ -78,7 +73,6 @@ pub(super) fn model_failure(model: &str) -> Response {
     let code = status.as_u16().to_string();
     proxy_failure(status, error_type, None, &code, &message)
 }
-
 pub(super) fn proxy_failure(
     status: StatusCode,
     error_type: &str,
