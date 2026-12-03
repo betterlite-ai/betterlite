@@ -2,10 +2,10 @@ mod tests;
 
 #[must_use]
 pub fn tool_is_granted(bare_tool_name: &str, allowed_tool_names: Option<&[String]>) -> bool {
-    match allowed_tool_names {
-        None => true,
-        Some(names) => names.iter().any(|name| name == bare_tool_name),
-    }
+    let Some(names) = allowed_tool_names else {
+        return true;
+    };
+    names.iter().any(|name| name == bare_tool_name)
 }
 
 #[must_use]

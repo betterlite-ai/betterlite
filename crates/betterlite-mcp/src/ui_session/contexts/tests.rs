@@ -5,6 +5,7 @@ use crate::ui_session::tests::session;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::source_auth::source_identity;
 use rstest::rstest;
+use std::future::ready;
 
 #[rstest]
 #[case::key(r#"{"user_id":"human"}"#, false)]
@@ -47,17 +48,17 @@ async fn admin_session_keeps_operator() {
 use crate::ui_session::{ContextServers, SessionReadError, UiSessionError};
 struct Lister;
 impl ContextServers for Lister {
-    async fn allowed_servers(
+    fn allowed_servers(
         &self,
-        caller: &UserAPIKeyAuth,
-    ) -> Result<Vec<String>, UiSessionError> {
-        match source_identity(caller).team_id {
+        auth: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<Vec<String>, UiSessionError>> + Send {
+        ready(match source_identity(auth).team_id {
             Some("fault") => Err(UiSessionError::Read(SessionReadError::Failed(
                 "fault".to_owned(),
             ))),
             Some(team) => Ok(vec![team.to_owned()]),
             None => Ok(Vec::new()),
-        }
+        })
     }
 }
 #[tokio::test]
@@ -66,8 +67,8 @@ async fn context_walk_stops_and_propagates() {
     {
         let mut state = dashboard.teams.0.lock().unwrap();
         state.database = true;
-        state.roster = vec!["server".to_owned(), "fault".to_owned()];
-    }
+        state.roster = vec!["server".to_owned(), "fault".to_owned()]
+    };
     let caller = auth(r#"{"user_id":"human","team_id":"litellm-dashboard"}"#);
     assert!(
         dashboard
@@ -75,11 +76,12 @@ async fn context_walk_stops_and_propagates() {
             .await
             .unwrap()
     );
+    let error = dashboard
+        .can_access_mcp_server(&caller, "other", &Lister)
+        .await
+        .unwrap_err();
     assert!(
-        dashboard
-            .can_access_mcp_server(&caller, "other", &Lister)
-            .await
-            .is_err()
+        matches!(error, UiSessionError::Read(SessionReadError::Failed(message)) if message == "fault")
     );
     assert!(
         !dashboard

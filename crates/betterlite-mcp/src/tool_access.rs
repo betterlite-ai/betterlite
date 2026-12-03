@@ -144,8 +144,8 @@ impl<
             .admitted_source_grants(auth, allowed_team_ids)
             .await?
         {
-            if !grant.servers.contains(server_id)
-                && !(open && source_identity(&grant.source).team_id.is_none())
+            if !(grant.servers.contains(server_id)
+                || open && source_identity(&grant.source).team_id.is_none())
             {
                 continue;
             }

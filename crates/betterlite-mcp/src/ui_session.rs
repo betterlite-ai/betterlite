@@ -77,12 +77,15 @@ impl<
             .await
             .unwrap_or_else(|| auth.clone())
     }
-    pub async fn can_access_mcp_server<L: ContextServers>(
+    pub async fn can_access_mcp_server<L>(
         &self,
         auth: &UserAPIKeyAuth,
         server_id: &str,
         lister: &L,
-    ) -> Result<bool, UiSessionError> {
+    ) -> Result<bool, UiSessionError>
+    where
+        L: ContextServers,
+    {
         for context in build_effective_auth_contexts(auth, &self.teams, &self.access.human).await {
             if lister
                 .allowed_servers(&context)

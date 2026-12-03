@@ -17,11 +17,15 @@ use betterlite_auth::source_auth::source_identity;
 use std::error::Error as StdError;
 mod tests;
 
-pub(super) fn guard<Read: StdError + 'static, Ceiling: StdError + 'static>(
+pub(super) fn guard<Read, Ceiling>(
     result: Result<Option<Vec<String>>, ToolAccessError<Read, Ceiling>>,
     auth: &UserAPIKeyAuth,
     keyless: bool,
-) -> Option<Vec<String>> {
+) -> Option<Vec<String>>
+where
+    Read: StdError + 'static,
+    Ceiling: StdError + 'static,
+{
     match result {
         Ok(tools) => tools,
         Err(error) => {
@@ -35,19 +39,20 @@ pub(super) fn guard<Read: StdError + 'static, Ceiling: StdError + 'static>(
         }
     }
 }
-pub(super) async fn resolve<
+pub(super) async fn resolve<R, V, G, C, H, T>(
+    handler: &ToolAccess<R, V, G, C, H, T>,
+    server: &str,
+    auth: &UserAPIKeyAuth,
+    keyless: bool,
+) -> ToolResult<Option<Vec<String>>, T, C>
+where
     R: AccessReads,
     V: RegistryReads,
     G: GrantReads,
     C: CeilingReads,
     H: DelegatedHuman,
     T: ToolReads,
->(
-    handler: &ToolAccess<R, V, G, C, H, T>,
-    server: &str,
-    auth: &UserAPIKeyAuth,
-    keyless: bool,
-) -> ToolResult<Option<Vec<String>>, T, C> {
+{
     let combined =
         key_team::<T, V, C::Error>(&handler.tools, &handler.access.registry, server, auth).await?;
     let ceilings = &handler.access.ceilings;
@@ -69,12 +74,17 @@ pub(super) async fn resolve<
         .apply_agent_and_org_tool_ceilings(caller, server, Some(auth), source)
         .await?)
 }
-async fn key_team<T: ToolReads, V: RegistryReads, Ceiling: StdError + 'static>(
+async fn key_team<T, V, Ceiling>(
     tools: &T,
     registry: &V,
     server: &str,
     auth: &UserAPIKeyAuth,
-) -> Result<Option<Vec<String>>, ToolAccessError<T::Error, Ceiling>> {
+) -> Result<Option<Vec<String>>, ToolAccessError<T::Error, Ceiling>>
+where
+    T: ToolReads,
+    V: RegistryReads,
+    Ceiling: StdError + 'static,
+{
     let key = tools.key_object_permission(auth);
     let team = tools.team_object_permission(auth).await?;
     let direct = tools.expand_tool_permissions(

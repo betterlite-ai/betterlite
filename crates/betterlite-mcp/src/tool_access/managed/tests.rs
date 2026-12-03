@@ -21,24 +21,22 @@ async fn own_and_delegated_tools(#[case] context: &str, #[case] expected: Option
             .insert("agent".to_owned(), strings(&["server", "b", "a"]));
         state.human = Some(auth(
             r#"{"user_id":"human","object_permission":{"object_permission_id":"p","mcp_servers":["server"],"mcp_tool_permissions":{"server":["b","c"]}}}"#,
-        ));
-    }
+        ))
+    };
     assert_eq!(
-        super::resolve(&handler, "server", &managed(context))
+        Box::pin(super::resolve(&handler, "server", &managed(context)))
             .await
             .unwrap(),
         expected.as_ref().map(|names| strings(names))
     );
     assert_eq!(
-        handler
-            .managed_agent_tools("server", &managed(context))
+        Box::pin(handler.managed_agent_tools("server", &managed(context)))
             .await
             .unwrap(),
         expected.map(|names| strings(&names))
     );
     assert_eq!(
-        handler
-            .managed_agent_tools("outside", &managed(context))
+        Box::pin(handler.managed_agent_tools("outside", &managed(context)))
             .await
             .unwrap(),
         Some(vec![])
@@ -59,13 +57,13 @@ async fn managed_failure_is_returned(#[case] fault: &'static str, #[case] messag
             .insert("agent".to_owned(), strings(&["server"]));
         state.human = Some(auth(
             r#"{"user_id":"human","object_permission":{"object_permission_id":"p","mcp_servers":["server"]}}"#,
-        ));
-    }
+        ))
+    };
     let caller = managed(r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#);
-    let ToolAccessError::Access(AccessError::Identity(failure)) = handler
-        .allowed_tools_for_server("server", Some(&caller), false)
-        .await
-        .unwrap_err()
+    let ToolAccessError::Access(AccessError::Identity(failure)) =
+        Box::pin(handler.allowed_tools_for_server("server", Some(&caller), false))
+            .await
+            .unwrap_err()
     else {
         panic!("expected identity failure");
     };
@@ -90,11 +88,13 @@ async fn unrestricted_managed_sides(
             .insert("agent".to_owned(), serde_json::from_str(agent).unwrap());
         state.human = Some(auth(&format!(
             r#"{{"user_id":"human","object_permission":{{"object_permission_id":"p","mcp_servers":["server"],"mcp_tool_permissions":{human}}}}}"#
-        )));
-    }
+        )))
+    };
     let caller = managed(r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#);
     assert_eq!(
-        super::resolve(&handler, "server", &caller).await.unwrap(),
+        Box::pin(super::resolve(&handler, "server", &caller))
+            .await
+            .unwrap(),
         expected.map(|names| strings(&names))
     );
 }
@@ -108,12 +108,14 @@ async fn delegated_team_is_included() {
         state
             .ceilings
             .insert("agent".to_owned(), strings(&["b", "a"]));
-        state.human = Some(auth(r#"{"user_id":"human"}"#));
-    }
+        state.human = Some(auth(r#"{"user_id":"human"}"#))
+    };
     let key = managed(r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#);
     let caller = billed_auth(&key, "team", None);
     assert_eq!(
-        super::resolve(&handler, "server", &caller).await.unwrap(),
+        Box::pin(super::resolve(&handler, "server", &caller))
+            .await
+            .unwrap(),
         Some(strings(&["a", "b"]))
     );
 }

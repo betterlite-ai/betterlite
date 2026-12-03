@@ -87,17 +87,21 @@ impl<P: ObjectPermissionReads> SessionReads for LiveSessionReads<P> {
         read_permission(&self.permissions, auth, Principal::Team).await
     }
 }
-fn tool_fault<Source: StdError + 'static>(
-    error: EntitlementError<Source>,
-) -> ToolReadError<Source> {
+fn tool_fault<Source>(error: EntitlementError<Source>) -> ToolReadError<Source>
+where
+    Source: StdError + 'static,
+{
     match error {
         EntitlementError::Unloadable(unloadable) => ToolReadError::Unloadable(unloadable),
         EntitlementError::Read { source } => ToolReadError::Failed(source.to_string()),
     }
 }
-fn session_permission<Source: StdError>(
+fn session_permission<Source>(
     result: Result<Option<ObjectPermission>, Source>,
-) -> Result<Option<ObjectPermission>, SessionReadError> {
+) -> Result<Option<ObjectPermission>, SessionReadError>
+where
+    Source: StdError,
+{
     match result {
         Ok(row) => Ok(row),
         Err(error) => Err(SessionReadError::Failed(error.to_string())),
@@ -108,11 +112,14 @@ enum Principal {
     Key,
     Team,
 }
-async fn read_permission<Reads: ObjectPermissionReads>(
+async fn read_permission<Reads>(
     reads: &Reads,
     auth: &UserAPIKeyAuth,
     principal: Principal,
-) -> Result<Option<ObjectPermission>, SessionReadError> {
+) -> Result<Option<ObjectPermission>, SessionReadError>
+where
+    Reads: ObjectPermissionReads,
+{
     let record = McpAuth::from_auth(&copy_for_cache(auth))
         .map_err(|error| SessionReadError::Failed(error.to_string()))?;
     let result = match principal {

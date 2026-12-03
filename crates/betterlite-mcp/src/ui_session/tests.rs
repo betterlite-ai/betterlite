@@ -8,6 +8,7 @@ use crate::tool_access::tests::tools::Tools;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::ui_session_identity::UiSessionTeams;
+use std::future::ready;
 
 #[async_trait::async_trait]
 impl UiSessionTeams for Reads {
@@ -23,21 +24,21 @@ impl UiSessionTeams for Reads {
     }
 }
 impl SessionReads for Tools {
-    async fn key_object_permission_hydrated(
+    fn key_object_permission_hydrated(
         &self,
-        caller: &UserAPIKeyAuth,
-    ) -> Result<Option<ObjectPermission>, SessionReadError> {
+        auth: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<Option<ObjectPermission>, SessionReadError>> + Send {
         self.calls.lock().unwrap().push("own".to_owned());
         if self.fault == Some("own") {
-            return Err(SessionReadError::Failed("own".to_owned()));
+            return ready(Err(SessionReadError::Failed("own".to_owned())));
         }
-        Ok(McpAuth::from_auth(caller).unwrap().object_permission)
+        ready(Ok(McpAuth::from_auth(auth).unwrap().object_permission))
     }
     async fn team_object_permission(
         &self,
-        caller: &UserAPIKeyAuth,
+        auth: &UserAPIKeyAuth,
     ) -> Result<Option<ObjectPermission>, SessionReadError> {
-        ToolReads::team_object_permission(self, caller)
+        ToolReads::team_object_permission(self, auth)
             .await
             .map_err(|error| SessionReadError::Failed(error.to_string()))
     }

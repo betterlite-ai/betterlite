@@ -10,16 +10,14 @@ async fn open_own_source_keeps_ceiling() {
     handler.tools.open = strings(&["server"]);
     let caller = key(r#"["b","a"]"#);
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, None)
+        Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
             .unwrap(),
         Some(strings(&["a", "b"]))
     );
     handler.tools.open.clear();
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, None)
+        Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
             .unwrap(),
         Some(vec![])
@@ -32,16 +30,14 @@ async fn admitted_dispatch_skips_key_team() {
     handler.tools.fault = Some("admitted");
     let caller = admitted(false).await;
     assert_eq!(
-        handler
-            .allowed_tools_for_server("server", Some(&caller), false)
+        Box::pin(handler.allowed_tools_for_server("server", Some(&caller), false))
             .await
             .unwrap(),
         None
     );
     handler.tools.fault = Some("open");
     assert_eq!(
-        handler
-            .allowed_tools_for_server("server", Some(&caller), false)
+        Box::pin(handler.allowed_tools_for_server("server", Some(&caller), false))
             .await
             .unwrap(),
         Some(vec![])
@@ -53,15 +49,13 @@ async fn team_grant_and_unrestricted_union() {
     handler.access = team_access(&["server"]);
     let caller = admitted(false).await;
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, None)
+        Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
             .unwrap(),
         None
     );
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, Some(&BTreeSet::new()))
+        Box::pin(handler.admitted_subject_tools("server", &caller, Some(&BTreeSet::new())))
             .await
             .unwrap(),
         Some(vec![])
@@ -102,8 +96,7 @@ async fn scope_narrows_both_return_paths() {
     );
     handler.tools.open = strings(&["server"]);
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, None)
+        Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
             .unwrap(),
         Some(strings(&["a", "b"]))
@@ -115,8 +108,7 @@ async fn source_fault_cannot_win_union() {
     handler.access = team_access(&["server"]);
     handler.tools.fault = Some("team");
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &admitted(false).await, None)
+        Box::pin(handler.admitted_subject_tools("server", &admitted(false).await, None))
             .await
             .unwrap(),
         Some(vec![])
@@ -128,8 +120,7 @@ async fn unrestricted_source_skips_later_tools() {
     handler.access = team_access(&["server"]);
     let caller = admitted_subject(serde_json::from_str(r#"{"user_id":"human","object_permission":{"object_permission_id":"p","mcp_servers":["server"]}}"#).unwrap(), None, false).unwrap();
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, None)
+        Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
             .unwrap(),
         None
@@ -146,8 +137,7 @@ async fn admin_open_reaches_only_own_source() {
     handler.access = team_access(&["other"]);
     let caller = auth(r#"{"user_id":"human","user_role":"proxy_admin"}"#);
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, None)
+        Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
             .unwrap(),
         None
@@ -155,8 +145,7 @@ async fn admin_open_reaches_only_own_source() {
     handler.tools.open = strings(&["server"]);
     handler.tools.fault = Some("team");
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, None)
+        Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
             .unwrap(),
         Some(vec![])
@@ -184,8 +173,7 @@ async fn source_union_is_sorted_and_scoped() {
     let fields = serde_json::from_str(r#"{"user_id":"human","object_permission":{"object_permission_id":"p","mcp_servers":["server"],"mcp_tool_permissions":{"server":["z","b"]}}}"#).unwrap();
     let caller = admitted_subject(fields, None, false).unwrap();
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &caller, None)
+        Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
             .unwrap(),
         Some(strings(&["a", "b", "z"]))
@@ -201,8 +189,7 @@ async fn source_union_is_sorted_and_scoped() {
         .scope
         .insert("server".to_owned(), strings(&["b"]));
     assert_eq!(
-        handler
-            .admitted_subject_tools("server", &scoped, None)
+        Box::pin(handler.admitted_subject_tools("server", &scoped, None))
             .await
             .unwrap(),
         Some(strings(&["b"]))

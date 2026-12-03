@@ -25,49 +25,52 @@ pub(crate) struct Tools {
 }
 impl ToolReads for Tools {
     type Error = Infallible;
-    fn key_object_permission(&self, caller: &UserAPIKeyAuth) -> Option<ObjectPermission> {
+    fn key_object_permission(&self, auth: &UserAPIKeyAuth) -> Option<ObjectPermission> {
         if self.fault == Some("admitted") {
-            assert!(!key_identity(caller).mcp_admitted_user_subject);
+            assert!(!key_identity(auth).mcp_admitted_user_subject);
         }
         self.calls
             .lock()
             .unwrap()
-            .push(format!("key:{:?}", source_identity(caller).team_id));
-        McpAuth::from_auth(caller).unwrap().object_permission
+            .push(format!("key:{:?}", source_identity(auth).team_id));
+        McpAuth::from_auth(auth).unwrap().object_permission
     }
-    async fn team_object_permission(
+    fn team_object_permission(
         &self,
-        caller: &UserAPIKeyAuth,
-    ) -> Result<Option<ObjectPermission>, ToolReadError<Infallible>> {
+        auth: &UserAPIKeyAuth,
+    ) -> impl Future<Output = Result<Option<ObjectPermission>, ToolReadError<Infallible>>> + Send
+    {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("team:{:?}", source_identity(caller).team_id));
+            .push(format!("team:{:?}", source_identity(auth).team_id));
         if self.fault == Some("team") {
-            return Err(ToolReadError::Failed("team".to_owned()));
+            return ready(Err(ToolReadError::Failed("team".to_owned())));
         }
-        Ok(source_identity(caller).team_id.and(self.team.clone()))
+        ready(Ok(source_identity(auth)
+            .team_id
+            .and_then(|_| self.team.clone())))
     }
-    async fn toolset_tools_for_server(
+    fn toolset_tools_for_server(
         &self,
         permission: Option<&ObjectPermission>,
-        server: &str,
+        server_id: &str,
         fresh: bool,
-    ) -> Result<Option<Vec<String>>, ToolReadError<Infallible>> {
+    ) -> impl Future<Output = Result<Option<Vec<String>>, ToolReadError<Infallible>>> + Send {
         self.calls.lock().unwrap().push(format!("sets:{fresh}"));
         if self.fault == Some("unloadable") {
-            return Err(ToolReadError::Unloadable(
+            return ready(Err(ToolReadError::Unloadable(
                 UnloadableEntitlementError::toolsets(&["lost".to_owned()]),
-            ));
+            )));
         }
-        Ok(permission
+        ready(Ok(permission
             .and_then(|row| row.mcp_toolsets.as_ref())
-            .and_then(|_| self.sets.get(server))
-            .cloned())
+            .and_then(|_| self.sets.get(server_id))
+            .cloned()))
     }
     fn operator_open_server_ids(
         &self,
-        _caller: &UserAPIKeyAuth,
+        _auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<String>, ToolReadError<Infallible>>> + Send {
         ready(if self.fault == Some("open") {
             Err(ToolReadError::Failed("open".to_owned()))

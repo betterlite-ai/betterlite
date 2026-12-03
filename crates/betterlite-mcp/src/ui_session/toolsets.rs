@@ -30,11 +30,14 @@ pub(super) enum GrantSource {
     Own,
     Team,
 }
-pub(super) async fn load_permission<Reads: SessionReads>(
+pub(super) async fn load_permission<Reads>(
     reads: &Reads,
     context: &UserAPIKeyAuth,
     source: GrantSource,
-) -> Option<ObjectPermission> {
+) -> Option<ObjectPermission>
+where
+    Reads: SessionReads,
+{
     let result = match source {
         GrantSource::Own => reads.key_object_permission_hydrated(context).await,
         GrantSource::Team => reads.team_object_permission(context).await,

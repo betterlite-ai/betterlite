@@ -10,18 +10,19 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::source_auth::{managed_context, source_identity};
 mod tests;
 
-pub(super) async fn resolve<
+pub(super) async fn resolve<R, V, G, C, H, T>(
+    handler: &ToolAccess<R, V, G, C, H, T>,
+    server: &str,
+    auth: &UserAPIKeyAuth,
+) -> ToolResult<Option<Vec<String>>, T, C>
+where
     R: AccessReads,
     V: RegistryReads,
     G: GrantReads,
     C: CeilingReads,
     H: DelegatedHuman,
     T: ToolReads,
->(
-    handler: &ToolAccess<R, V, G, C, H, T>,
-    server: &str,
-    auth: &UserAPIKeyAuth,
-) -> ToolResult<Option<Vec<String>>, T, C> {
+{
     let ceilings = &handler.access.ceilings;
     let granted = ceilings
         .agent_tool_permissions_for_server(server, Some(auth), None)

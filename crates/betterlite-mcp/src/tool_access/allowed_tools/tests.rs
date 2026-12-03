@@ -22,8 +22,7 @@ async fn combines_key_and_team(
         ))
         .unwrap(),
     );
-    let result = handler
-        .allowed_tools_for_server("server", Some(&key(own)), false)
+    let result = Box::pin(handler.allowed_tools_for_server("server", Some(&key(own)), false))
         .await
         .unwrap();
     assert_eq!(result, expected.map(|names| strings(&names)));
@@ -41,8 +40,7 @@ async fn guards_read_faults(
     let mut handler = resolver();
     handler.tools.fault = Some(fault);
     assert_eq!(
-        handler
-            .allowed_tools_for_server("server", Some(&auth("{}")), keyless)
+        Box::pin(handler.allowed_tools_for_server("server", Some(&auth("{}")), keyless))
             .await
             .unwrap(),
         expected
@@ -52,21 +50,18 @@ async fn guards_read_faults(
 async fn no_auth_and_exact_tool_check() {
     let handler = resolver();
     assert_eq!(
-        handler
-            .allowed_tools_for_server("server", None, false)
+        Box::pin(handler.allowed_tools_for_server("server", None, false))
             .await
             .unwrap(),
         None
     );
     assert!(
-        handler
-            .is_tool_allowed_for_server("a", "server", Some(&key(r#"["a"]"#)))
+        Box::pin(handler.is_tool_allowed_for_server("a", "server", Some(&key(r#"["a"]"#))))
             .await
             .unwrap()
     );
     assert!(
-        !handler
-            .is_tool_allowed_for_server("server-a", "server", Some(&key(r#"["a"]"#)))
+        !Box::pin(handler.is_tool_allowed_for_server("server-a", "server", Some(&key(r#"["a"]"#))))
             .await
             .unwrap()
     );
@@ -91,11 +86,10 @@ async fn toolsets_and_ceiling_order() {
             .insert("agent".to_owned(), strings(&["b", "c"]));
         state
             .ceilings
-            .insert("org".to_owned(), strings(&["b", "z"]));
-    }
+            .insert("org".to_owned(), strings(&["b", "z"]))
+    };
     assert_eq!(
-        handler
-            .allowed_tools_for_server("server", Some(&caller), false)
+        Box::pin(handler.allowed_tools_for_server("server", Some(&caller), false))
             .await
             .unwrap(),
         Some(strings(&["b"]))
@@ -144,19 +138,14 @@ async fn direct_and_toolset_grants_union() {
     let subject = admitted_subject(serde_json::from_str(r#"{"object_permission":{"object_permission_id":"own","mcp_tool_permissions":{"server":["a"]},"mcp_toolsets":["key-set"]}}"#).unwrap(), None, true).unwrap();
     let caller = scoped_source_auth(&subject, Some("team"), None, true);
     assert_eq!(
-        handler
-            .allowed_tools_for_server("server", Some(&caller), false)
+        Box::pin(handler.allowed_tools_for_server("server", Some(&caller), false))
             .await
             .unwrap(),
         Some(strings(&["a", "b"]))
     );
+    let registry = handler.access.reads.0.lock().unwrap();
     assert!(
-        handler
-            .access
-            .reads
-            .0
-            .lock()
-            .unwrap()
+        registry
             .calls
             .contains(&"scope:[\"key-set\"]:true".to_owned())
     );
