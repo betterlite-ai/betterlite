@@ -14,6 +14,8 @@ description: >-
 
   4. B732's `BudgetAdmission` port. Its `admit(&AuthContext, &RequestScope)` has only the `AlwaysAdmits` test double, and nothing in production calls it: LiteLLM's admission after auth is `_reserve_budget_after_common_checks`, which B1225 builds as the real stage over B8480 with the request body, token objects and settings that `admit` cannot carry. Remove the trait from crates/betterlite-server/src/auth/auth_identity.rs and the double from auth_identity/tests.rs. Remove `AdmissionLease` and `RequestScope` too when nothing else uses them (grep the crate first); keep `AuthContext`.
 
+  5. The central checks cells. B10249 and B10250 land before Shared holds these values, so the central checks slot (crates/betterlite-server/src/state/central_auth_checks.rs) keeps `router: OnceLock<Arc<RouterViews>>` and `budget: OnceLock<Arc<BudgetServices>>`, empty until set; an empty budget cell answers every spend read with SpendReadError::Unverifiable, a 503 for any key, team or tag budget. Where that slot is built, set router from shared.router_views and budget from shared.budget, the same Arcs the steps above use, once each, and change nothing else in that file. A budget_ test builds the slot from Shared and asserts with Arc::ptr_eq that both cells hold the shared instances.
+
   HTTP oracle cases, through the booted proxy with B860's Postgres fixtures and the oracle's mock provider, in tools/oracle/cases/budget-services/ (B8481 handed them here because the limiter reaches auth only after step 1). A key whose `model_max_budget` gives the requested model `{"max_budget": 0, "budget_duration": "1d"}` is refused on `/v1/chat/completions` with the status, error type, param and code LiteLLM answers. The same key asking for a model outside its map gets 200. A team with the same zero cap on the model refuses its team key. Each case compares status, body and the error fields.
 
   Tests in crates/betterlite-server/src/app/spend/budget/tests.rs (names start with `budget_`): build Shared with a `BudgetServices` over fake engines, build B753's and B2326's slots from it, charge a model through the limiter's callback port and assert the key, user, team and end-user ports see that charge (one instance); assert B1225's slot passes None with no router and Some after a router is installed on the same handle; and assert the shadow pair reads and writes through the shared counter cache.
@@ -24,6 +26,7 @@ scope:
     - crates/betterlite-server/src/state/auth_model_budgets.rs
     - crates/betterlite-server/src/state/auth_key_validation.rs
     - crates/betterlite-server/src/state/budget_admission_handoff.rs
+    - crates/betterlite-server/src/state/central_auth_checks.rs
     - crates/betterlite-server/src/auth/auth_identity.rs
     - crates/betterlite-server/src/auth/auth_identity/tests.rs
     - tools/oracle/cases/budget-services/**
@@ -48,6 +51,8 @@ dod:
     proof: [admission-removed]
   - text: A key or team with a zero model cap is refused on /v1/chat/completions for that model and a key is served for a model outside its map, the same as LiteLLM.
     proof: [new-cases, oracle]
+  - text: The central checks slot's router and budget cells hold shared.router_views and shared.budget, so key, team and tag budget reads answer instead of refusing with 503.
+    proof: [budget-tests]
 checks:
   optional: []
   commands:
