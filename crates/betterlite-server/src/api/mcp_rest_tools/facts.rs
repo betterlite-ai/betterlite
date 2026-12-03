@@ -106,7 +106,7 @@ impl RequestFacts {
     }
 }
 
-fn duplicate_authorization(error: DuplicateAuthorization) -> ToolListError {
+fn duplicate_authorization(_error: DuplicateAuthorization) -> ToolListError {
     ToolListError::Access(RestAccessError::Http {
         status: DuplicateAuthorization::STATUS.as_u16(),
         detail: RestDetail::Text(DUPLICATE_AUTHORIZATION_DETAIL.to_owned()),

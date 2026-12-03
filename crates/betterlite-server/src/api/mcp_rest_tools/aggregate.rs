@@ -62,7 +62,8 @@ where
     P: ToolListDeps,
     H: GuardrailHook + Send + Sync,
 {
-    let oauth_ids = v1_oauth2_server_ids(&state.registry.read().await, &filtered.server_ids)?;
+    // the guard is an awaited temporary, so its deref has to be explicit
+    let oauth_ids = v1_oauth2_server_ids(&*state.registry.read().await, &filtered.server_ids)?;
     if oauth_ids.is_empty() {
         return Ok(None);
     }

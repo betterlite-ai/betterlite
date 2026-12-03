@@ -568,7 +568,10 @@ struct OutcomeFields {
     http_status: Option<u16>,
 }
 
-fn decode<T: DeserializeOwned>(reply: &ToolListReply) -> T {
+fn decode<T>(reply: &ToolListReply) -> T
+where
+    T: DeserializeOwned,
+{
     serde_json::from_str(&reply.body).expect("response body")
 }
 

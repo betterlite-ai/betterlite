@@ -20,31 +20,35 @@ pub struct ToolListReply {
 
 impl ToolListReply {
     #[must_use]
-    pub fn json<T: Serialize + ?Sized>(status: u16, body: &T) -> Self {
-        match serde_json::to_string(body) {
-            Ok(body) => Self {
-                status,
-                headers: BTreeMap::new(),
-                body,
-            },
-            Err(_error) => Self {
-                status: 500,
-                headers: BTreeMap::new(),
-                body: "{\"detail\":\"response serialization failed\"}".to_owned(),
-            },
+    pub fn json<T>(status: u16, body: &T) -> Self
+    where
+        T: Serialize + ?Sized,
+    {
+        let (code, text) = match serde_json::to_string(body) {
+            Ok(serialized) => (status, serialized),
+            Err(_error) => (
+                500,
+                "{\"detail\":\"response serialization failed\"}".to_owned(),
+            ),
+        };
+        Self {
+            status: code,
+            headers: BTreeMap::new(),
+            body: text,
         }
     }
 
     #[must_use]
-    pub fn success<T: Serialize>(tools: Vec<T>) -> Self {
-        Self::json(
-            200,
-            &ToolsBody {
-                tools,
-                error: None,
-                message: "Successfully retrieved tools".to_owned(),
-            },
-        )
+    pub fn success<T>(tools: Vec<T>) -> Self
+    where
+        T: Serialize,
+    {
+        let body = ToolsBody {
+            tools,
+            error: None,
+            message: "Successfully retrieved tools".to_owned(),
+        };
+        Self::json(200, &body)
     }
 
     #[must_use]
