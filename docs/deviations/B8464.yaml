@@ -1,0 +1,30 @@
+task: B8464
+deviations:
+  - what: >-
+      A pre-call hook for an MCP call with no auth record receives an empty UserAPIKeyAuth
+      instead of Python's None.
+    why: >-
+      B8399's route_hooks::pre_call_hook takes &UserAPIKeyAuth, so ProxyLoggingHooks builds an
+      anonymous principal; every auth field the synthetic request carries stays None, so only a
+      guardrail that inspects the record itself can tell the difference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5896
+  - what: >-
+      When a hook running through ProxyLoggingHooks blocks the call, the guardrail records it filed
+      into the synthetic request are not copied to the request logger; a hook written directly
+      against McpGuardrailHooks keeps them, and that path is what guardrail_block_records_evals
+      checks.
+    why: >-
+      route_hooks::pre_call_hook consumes the request data and returns only the error, so the data
+      that recorded the evaluations no longer exists when record_guardrail_evals runs; that API is
+      B8399's and changing it is outside this task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5921
+  - what: >-
+      The request logger is carried as a JSON snapshot (litellm_params and
+      model_call_details.litellm_params) rather than the live LiteLLMLoggingObj, so a guardrail
+      that would bridge a record through the logger object during the walk writes nothing, and only
+      the metadata buckets record_guardrail_evals copies reach the logger.
+    why: >-
+      LiteLLM seeds the logger object itself into the synthetic request; betterlite's request
+      logger is B3664's typed log target, whose record copy runs through sync_log_target.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5891
+kept_bugs: []
