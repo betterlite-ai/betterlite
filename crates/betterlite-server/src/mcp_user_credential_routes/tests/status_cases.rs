@@ -97,7 +97,7 @@ async fn status_uses_the_injected_clock() {
 }
 
 #[tokio::test]
-async fn status_ignores_an_unparseable_expiry() {
+async fn status_ignores_an_unparsable_expiry() {
     let harness = Harness::new();
     harness
         .store()

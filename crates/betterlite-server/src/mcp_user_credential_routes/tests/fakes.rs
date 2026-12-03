@@ -1,4 +1,4 @@
-use std::future::{Future, ready};
+use std::future::{Future, Ready, ready};
 use std::io;
 
 use betterlite_db::oauth_token_resolution::UserTokenCaches;
@@ -26,8 +26,7 @@ impl ByokCredentialSink for FakeByok {
         user_id: &str,
         server_id: &str,
     ) -> impl Future<Output = Result<(), SinkError>> + Send {
-        self.journal.record(format!("byok:{user_id}:{server_id}"));
-        ready(Ok(()))
+        record_ready(&self.journal, "byok", user_id, server_id)
     }
 }
 
@@ -45,8 +44,7 @@ impl UserTokenCaches for FakeTokens {
         user_id: &str,
         server_id: &str,
     ) -> impl Future<Output = Result<(), io::Error>> + Send {
-        self.journal.record(format!("tokens:{user_id}:{server_id}"));
-        ready(Ok(()))
+        record_ready(&self.journal, "tokens", user_id, server_id)
     }
 
     fn delete_legacy(
@@ -56,4 +54,14 @@ impl UserTokenCaches for FakeTokens {
     ) -> impl Future<Output = Result<(), io::Error>> + Send {
         ready(Ok(()))
     }
+}
+
+fn record_ready<E>(
+    journal: &Journal,
+    kind: &str,
+    user_id: &str,
+    server_id: &str,
+) -> Ready<Result<(), E>> {
+    journal.record(format!("{kind}:{user_id}:{server_id}"));
+    ready(Ok(()))
 }

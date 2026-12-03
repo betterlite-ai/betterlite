@@ -75,20 +75,14 @@ where
     }
     let user_id = caller_user_id(auth).map_err(UserCredentialRouteError::Refusal)?;
     if !request.save {
-        return Ok(MCPUserCredentialResponse {
-            server_id: server_id.to_owned(),
-            has_credential: false,
-        });
+        return Ok(credential_response(server_id, false));
     }
     state
         .store
         .store_byok(&user_id, server_id, &request.credential)
         .await?;
     state.byok.invalidate(&user_id, server_id).await?;
-    Ok(MCPUserCredentialResponse {
-        server_id: server_id.to_owned(),
-        has_credential: true,
-    })
+    Ok(credential_response(server_id, true))
 }
 
 // LiteLLM's delete_mcp_user_credential: database, the target user, the delete whatever the row holds
@@ -109,8 +103,12 @@ where
         .map_err(UserCredentialRouteError::Refusal)?;
     state.store.delete(&target, server_id).await?;
     state.byok.invalidate(&target, server_id).await?;
-    Ok(MCPUserCredentialResponse {
+    Ok(credential_response(server_id, false))
+}
+
+fn credential_response(server_id: &str, has_credential: bool) -> MCPUserCredentialResponse {
+    MCPUserCredentialResponse {
         server_id: server_id.to_owned(),
-        has_credential: false,
-    })
+        has_credential,
+    }
 }
