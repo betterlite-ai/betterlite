@@ -1,0 +1,26 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-grant-bridging-error-response-table",
+  "call": {
+    "b4666": {
+      "function": "error_response",
+      "errors": [
+        "no_identity",
+        "jwt_client_policy_unsupported",
+        "invalid_refresh",
+        "identity_unavailable",
+        "identity_faulted",
+        "identity_unresolvable",
+        "not_configured",
+        "no_upstream_token",
+        "upstream_token_expired",
+        "upstream_lifetime_unrepresentable",
+        "too_large"
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
