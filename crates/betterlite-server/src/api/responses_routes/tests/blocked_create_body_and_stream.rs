@@ -20,6 +20,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
+use indexmap::IndexMap;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -158,12 +159,7 @@ fn assert_blocked_stream(text: &str) {
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .filter(|payload| *payload != "[DONE]")
-        .map(|payload| {
-            let Json::Object(fields) = serde_json::from_str::<Json>(payload).unwrap() else {
-                panic!("expected event")
-            };
-            fields.get("type").cloned().unwrap()
-        })
+        .map(|payload| response_object(payload).get("type").cloned().unwrap())
         .collect();
     let expected = [
         "response.created",
@@ -180,9 +176,7 @@ fn assert_blocked_stream(text: &str) {
 }
 
 fn assert_blocked_body(text: &str) {
-    let Json::Object(fields) = serde_json::from_str::<Json>(text).unwrap() else {
-        panic!("expected response")
-    };
+    let fields = response_object(text);
     assert_eq!(
         fields.get("status"),
         Some(&Json::Text(String::from("completed")))
@@ -198,4 +192,11 @@ fn assert_blocked_body(text: &str) {
     );
     assert!(text.contains("blocked"));
     assert!(!text.contains("[DONE]"));
+}
+
+fn response_object(payload: &str) -> IndexMap<String, Json> {
+    let Json::Object(fields) = serde_json::from_str::<Json>(payload).unwrap() else {
+        panic!("expected response or event object")
+    };
+    fields
 }
