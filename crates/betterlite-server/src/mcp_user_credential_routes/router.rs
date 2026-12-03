@@ -128,7 +128,19 @@ where
             allow_catalog_view: false,
             non_admin_missing: NonAdminMissing::Forbidden,
         },
-        authorize_details(server_id),
+        // the 404 and 403 bodies B10135's _authorize_and_fetch_mcp_server raises for this lookup
+        AuthorizeDetails {
+            not_found: BTreeMap::from([(
+                "error".to_owned(),
+                format!("MCP Server {server_id} not found"),
+            )]),
+            forbidden: BTreeMap::from([(
+                "error".to_owned(),
+                format!(
+                    "User does not have permission to access mcp server with id {server_id}. You can only manage mcp servers that you have access to."
+                ),
+            )]),
+        },
     )
     .await;
     match authorized {
@@ -140,22 +152,6 @@ where
             HttpRefusal::from_detail(StatusCode::FORBIDDEN, detail),
         )),
         Err(AuthorizeError::Access(source)) => Err(UserCredentialRouteError::Access(source)),
-    }
-}
-
-// the 404 and 403 bodies B10135's _authorize_and_fetch_mcp_server raises for this lookup
-fn authorize_details(server_id: &str) -> AuthorizeDetails {
-    AuthorizeDetails {
-        not_found: BTreeMap::from([(
-            "error".to_owned(),
-            format!("MCP Server {server_id} not found"),
-        )]),
-        forbidden: BTreeMap::from([(
-            "error".to_owned(),
-            format!(
-                "User does not have permission to access mcp server with id {server_id}. You can only manage mcp servers that you have access to."
-            ),
-        )]),
     }
 }
 

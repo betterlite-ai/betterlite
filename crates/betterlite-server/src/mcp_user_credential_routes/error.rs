@@ -58,10 +58,10 @@ enum RefusalDetail {
 }
 
 impl RefusalDetail {
-    fn error_text(&self) -> Option<&str> {
+    fn error_text(&self) -> &str {
         match self {
-            Self::Message { error } => Some(error.as_str()),
-            Self::BindingEnforced { error, .. } => Some(*error),
+            Self::Message { error } => error.as_str(),
+            Self::BindingEnforced { error, .. } => *error,
         }
     }
 }
@@ -113,17 +113,6 @@ impl HttpRefusal {
             },
         }
     }
-
-    fn message(&self) -> String {
-        match self.detail.error_text() {
-            Some(text) => text.to_owned(),
-            None => self
-                .status
-                .canonical_reason()
-                .unwrap_or_default()
-                .to_owned(),
-        }
-    }
 }
 
 #[derive(Debug, Error)]
@@ -134,7 +123,7 @@ where
 {
     #[error(transparent)]
     Input(#[from] InputRefusal),
-    #[error("{}", .0.message())]
+    #[error("{}", .0.detail.error_text())]
     Refusal(HttpRefusal),
     #[error("the per-user MCP credential could not be read or written")]
     Store(#[from] CredentialError),
