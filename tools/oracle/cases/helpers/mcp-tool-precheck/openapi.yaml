@@ -1,0 +1,12 @@
+kind: helper
+name: mcp-tool-precheck-openapi
+call:
+  b8464: {"scenarios": [
+    {"server": {"server_id": "srv-1", "name": "srv", "spec_path": "/openapi.json", "allowed_tools": ["Get Weather"]}, "tool_name": "get_weather"},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_tools": ["Get Weather"]}, "tool_name": "get_weather"},
+    {"server": {"server_id": "srv-1", "name": "srv", "spec_path": "", "allowed_tools": ["Get Weather"]}, "tool_name": "get_weather"},
+    {"server": {"server_id": "srv-1", "name": "srv", "spec_path": "/openapi.json", "allowed_params": {"Get Weather": ["city"]}}, "tool_name": "get_weather", "arguments": {"unit": "c"}}
+  ]}
+env: {}
+compare:
+  ignore: []
