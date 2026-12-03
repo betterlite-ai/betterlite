@@ -87,9 +87,7 @@ impl McpServerAccess for Store {
         &self,
         _request: &ServerUpdate,
     ) -> impl Future<Output = Result<Option<JsonData>, McpTableError>> + Send {
-        ready(Err(McpTableError::ServerNotFound {
-            server_id: "test-update".to_owned(),
-        }))
+        ready(Ok(None))
     }
 }
 impl ToolsetTable for Store {
