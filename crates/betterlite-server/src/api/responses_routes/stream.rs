@@ -9,8 +9,8 @@ use crate::state::ServerState;
 use axum::http::HeaderMap;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
-// ast-grep-ignore: no-long-names - alias the existing B915 builder without changing its public name
 use betterlite_core::api::response_synthetic_events::{
+    // ast-grep-ignore: no-long-names - reuse the B915 builder under a short alias
     builder::build_synthetic_response_events as synthetic_events,
     error::SyntheticEventsError,
     stamping::{CostTarget, ResponsesCostCalculator},
