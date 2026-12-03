@@ -57,7 +57,6 @@ impl BatchListRouteState {
         }
     }
 }
-
 pub(crate) async fn list(
     State(state): State<Arc<BatchListRouteState>>,
     request: Request,
@@ -86,7 +85,6 @@ pub(crate) async fn list(
     }
     prepare_authenticated_request(state, request, path_provider, query).await
 }
-
 async fn prepare_authenticated_request(
     state: Arc<BatchListRouteState>,
     request: Request,
@@ -117,7 +115,6 @@ async fn prepare_authenticated_request(
     };
     dispatch_input(state, input, principal, model_rule, max_recurse_depth).await
 }
-
 async fn dispatch_input(
     state: Arc<BatchListRouteState>,
     input: BatchListRouteInput,
@@ -145,7 +142,6 @@ async fn dispatch_input(
     )
     .await
 }
-
 async fn dispatch_plan(
     state: Arc<BatchListRouteState>,
     input: BatchListRouteInput,

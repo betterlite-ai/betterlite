@@ -31,7 +31,6 @@ pub(super) struct ModelListRequest<'request> {
     pub(super) max_recurse_depth: i64,
     pub(super) kind: ModelListKind,
 }
-
 pub(super) async fn list_model_or_target(
     state: &BatchListRouteState,
     request: ModelListRequest<'_>,
@@ -71,7 +70,6 @@ pub(super) async fn list_model_or_target(
         ModelListKind::Model => list_model_page(state, input, model, credentials).await,
     }
 }
-
 async fn list_target_deployments(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
@@ -103,7 +101,6 @@ async fn list_target_deployments(
     }
     Json(BatchListRouteResult::merged(pages)).into_response()
 }
-
 async fn list_model_page(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
@@ -114,7 +111,6 @@ async fn list_model_page(
         .unwrap_or_else(|| String::from("openai"));
     list_credential_page(state, input, &provider, credentials, Some(model)).await
 }
-
 async fn authorized_model_credentials(
     state: &BatchListRouteState,
     principal: Option<&Principal>,
@@ -139,7 +135,6 @@ async fn authorized_model_credentials(
         .await
         .map_err(|error| Box::new(credentials::failure_response(error, model)))
 }
-
 pub(super) async fn list_provider_page(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
@@ -164,7 +159,6 @@ pub(super) async fn list_provider_page(
     };
     list_credential_page(state, input, provider, data, None).await
 }
-
 async fn list_credential_page(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
@@ -187,7 +181,6 @@ async fn list_credential_page(
         Err(error) => transport::failure_response(&error),
     }
 }
-
 fn provider_data(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
@@ -215,7 +208,6 @@ pub(super) enum ProviderDataError {
     #[error("team provider credential resolution failed")]
     TeamCredentials(#[source] Box<TeamCredentialError<Infallible>>),
 }
-
 async fn run_provider_page(
     state: &BatchListRouteState,
     input: transport::ProviderInput,

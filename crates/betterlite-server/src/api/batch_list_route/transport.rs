@@ -138,24 +138,15 @@ async fn run_xai_list(
         api_key: provider.api_key.as_ref(),
         timeout,
     };
-    let batches = xai_batches(client, settings, limits);
-    batches
-        .list_batches(context, window.after.as_deref(), window.limit)
-        .await
-        .map(BatchListRouteResult::from_xai_page)
-        .map_err(ProviderError::Xai)
-}
-
-fn xai_batches(
-    client: &ProxiedClient,
-    settings: &XaiSettings,
-    limits: WireDecodeLimits,
-) -> XaiBatches<ProxiedClient> {
     XaiBatches {
         transport: client.clone(),
         settings: settings.clone(),
         limits,
     }
+    .list_batches(context, window.after.as_deref(), window.limit)
+    .await
+    .map(BatchListRouteResult::from_xai_page)
+    .map_err(ProviderError::Xai)
 }
 
 fn provider_request(input: ProviderInput) -> BatchProviderListInput {

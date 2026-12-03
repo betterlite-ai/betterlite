@@ -57,7 +57,6 @@ impl RouteCatalog<'_> {
             })
     }
 }
-
 fn credentials_for_deployment(deployment: &ChatDeployment) -> JsonObject {
     let mut credentials: JsonObject = [
         ("model", Json::Text(deployment.litellm_model.clone())),
@@ -93,11 +92,9 @@ impl CredentialCatalog for RouteCatalog<'_> {
             .map(|deployment| deployment.model_group.clone())
             .collect())
     }
-
     fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, Infallible> {
         Ok(IndexMap::default())
     }
-
     fn deployments(&self) -> Result<Vec<DeploymentRow>, Infallible> {
         Ok(self
             .server
@@ -112,7 +109,6 @@ impl CredentialCatalog for RouteCatalog<'_> {
             })
             .collect())
     }
-
     fn resolved_model_info(&self, _model_id: &str) -> Result<Option<JsonObject>, Infallible> {
         Ok(None)
     }
@@ -168,7 +164,6 @@ impl ProviderModels for NoProviders {
         None
     }
 }
-
 pub(super) fn failure_response(
     error: AuthorizedCredentialsError<ProxyException, Infallible>,
     model: &str,
@@ -188,14 +183,12 @@ pub(super) fn failure_response(
         }) => match source {},
     }
 }
-
 pub(super) fn text_field(credentials: &JsonObject, name: &str) -> Option<String> {
     match credentials.get(name)? {
         Json::Text(value) => Some(value.clone()),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
-
 fn provider_name(provider: &betterlite_openai::chat::deployment::Provider) -> String {
     match provider {
         betterlite_openai::chat::deployment::Provider::OpenAi { .. } => String::from("openai"),

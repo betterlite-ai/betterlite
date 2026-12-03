@@ -32,7 +32,6 @@ pub struct BatchListRouteResult {
     #[serde(flatten)]
     pub extra: JsonObject,
 }
-
 fn extra_text(extra: &JsonObject, field: &str) -> Option<String> {
     extra
         .get(field)
@@ -79,13 +78,11 @@ impl BatchListRouteResult {
         }
         self
     }
-
     fn first_id_value(&self) -> Option<String> {
         self.first_id
             .as_ref()
             .map_or_else(|| extra_text(&self.extra, "first_id"), Clone::clone)
     }
-
     fn last_id_value(&self) -> Option<String> {
         self.last_id
             .as_ref()

@@ -62,7 +62,6 @@ impl BatchListRouteError {
         }
     }
 }
-
 fn body_text(
     data: &JsonObject,
     field: &'static str,
@@ -78,7 +77,6 @@ fn body_text(
         }
     }
 }
-
 fn model_parameter(input: &BatchListRouteInput) -> Result<Option<String>, BatchListRouteError> {
     if let Some(model) = body_text(&input.data, "model")? {
         return Ok(Some(model));
@@ -89,7 +87,6 @@ fn model_parameter(input: &BatchListRouteInput) -> Result<Option<String>, BatchL
         .clone()
         .or_else(|| input.headers.x_litellm_model.clone()))
 }
-
 fn target_parameter(input: &BatchListRouteInput) -> Result<Option<String>, BatchListRouteError> {
     if let Some(names) = input.query.target_model_names.clone() {
         return Ok(Some(names));
@@ -105,7 +102,6 @@ pub fn first_target_model(target_model_names: &str) -> String {
         .unwrap_or_default()
         .to_owned()
 }
-
 pub fn plan(input: &BatchListRouteInput) -> Result<BatchListPlan, BatchListRouteError> {
     if let Some(model) = model_parameter(input)? {
         return Ok(BatchListPlan::Model { model });
