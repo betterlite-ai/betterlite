@@ -109,7 +109,10 @@ where
     }
 }
 
-pub(super) fn stream_failure(error: impl fmt::Display) -> StreamFailure {
+pub(super) fn stream_failure<Failure>(error: Failure) -> StreamFailure
+where
+    Failure: fmt::Display,
+{
     StreamFailure::Unclassified {
         text: error.to_string(),
     }

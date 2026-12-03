@@ -19,13 +19,10 @@ use super::http::internal_error;
 use super::selection::stream_flag;
 use super::{EndpointCall, PROVIDER, VertexPartnerResult};
 
-#[cfg(test)]
-mod tests;
-
 pub(super) struct GemmaProxy<'client>(&'client ProxiedClient);
 
 #[derive(Debug, thiserror::Error)]
-enum GemmaPostFailure {
+pub(super) enum GemmaPostFailure {
     #[error(transparent)]
     Transport(#[from] TransportError),
     #[error(transparent)]

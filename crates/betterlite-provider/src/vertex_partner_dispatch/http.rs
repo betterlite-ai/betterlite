@@ -15,9 +15,6 @@ use uuid::Uuid;
 
 use super::{HandlerCall, VertexPartnerResult};
 
-#[cfg(test)]
-mod tests;
-
 pub(super) fn decode_reply(
     response: betterlite_http::proxy::UpstreamResponse,
 ) -> Result<VertexPartnerResult, VertexAiError> {
@@ -147,7 +144,10 @@ pub(super) async fn llama3_response(
     Ok(VertexPartnerResult::Chat(Box::new(reply)))
 }
 
-pub(super) fn internal_error(error: impl fmt::Display) -> VertexAiError {
+pub(super) fn internal_error<Failure>(error: Failure) -> VertexAiError
+where
+    Failure: fmt::Display,
+{
     VertexAiError {
         status_code: 500,
         message: error.to_string(),

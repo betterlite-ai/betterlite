@@ -633,3 +633,64 @@ async fn completion_resolves_credentials_before_selecting_a_handler() {
     assert_eq!(error.status_code, 500_u16);
     assert_eq!(error.message, "Could not resolve credentials");
 }
+
+#[test]
+fn internal_failures_become_vertex_500_errors() {
+    let error = super::http::internal_error("bad response body");
+    assert_eq!(error.status_code, 500);
+    assert_eq!(error.message, "bad response body");
+}
+
+#[test]
+fn environment_uses_the_partner_clock() {
+    let logging =
+        super::logging::PartnerLogging::new("partner-model").expect("logging state is built");
+    let environment = logging
+        .environment()
+        .expect("the call environment is built");
+    assert_eq!(environment.now.to_rfc3339(), "2026-01-01T00:00:05+00:00");
+}
+
+fn gemma_response() -> betterlite_openai::chat::response::ChatResponse {
+    serde_json::from_str(
+        r#"{"id":"chatcmpl-gemma","object":"chat.completion","created":1,"model":"gemma-3-12b-it","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#,
+    )
+    .expect("a valid chat reply")
+}
+
+#[tokio::test]
+async fn gemma_factory_turns_a_reply_into_a_stream() {
+    use betterlite_vertex::gemma_envelope::response::SingleResponseStreamFactory as _;
+
+    let mut stream = super::gemma::GemmaFactory
+        .wrap_single_response(&gemma_response())
+        .expect("a reply can become a stream");
+    let chunk = stream
+        .next()
+        .await
+        .expect("the stream reads")
+        .expect("the reply makes a chunk");
+    assert!(matches!(
+        chunk,
+        betterlite_models::decisions::Json::Object(_)
+    ));
+}
+
+#[test]
+fn timeout_status_is_408_and_local_failures_are_unclassified() {
+    use betterlite_http::proxy::transport_error::TransportError;
+    use betterlite_vertex::gemma_call::error::FailureStatus as _;
+    use url::Url;
+
+    let error = production_handlers()
+        .client
+        .client
+        .get("http://[::1")
+        .build()
+        .expect_err("the invalid URL creates a reqwest error");
+    let timeout = super::gemma::GemmaPostFailure::Transport(TransportError::Deadline(error));
+    assert_eq!(timeout.status_code(), Some(408));
+    let invalid_url =
+        super::gemma::GemmaPostFailure::Url(Url::parse("::").expect_err("an invalid URL"));
+    assert_eq!(invalid_url.status_code(), None);
+}

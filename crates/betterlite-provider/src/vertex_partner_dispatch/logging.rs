@@ -11,9 +11,6 @@ use betterlite_vertex::model_policy::error::VertexAiError;
 
 use super::http::internal_error;
 
-#[cfg(test)]
-mod tests;
-
 pub(super) struct PartnerLogging {
     redactor: Redactor,
     pub(super) state: LoggingState,
