@@ -50,7 +50,7 @@ impl FakePorts {
     fn record(&self, step: &str, name: &str) -> Result<(), McpHttpError> {
         self.calls
             .lock()
-            .map_err(|_| port_error())?
+            .map_err(|_poisoned| port_error())?
             .push(format!("{step}:{name}"));
         if self.fail == Some(step) {
             return Err(port_error());
@@ -158,7 +158,7 @@ impl ChallengePorts for FakePorts {
         }
         self.warmed
             .lock()
-            .map_err(|_| port_error())?
+            .map_err(|_poisoned| port_error())?
             .push(server.fields.server_id.clone());
         if server.fields.name == "test-fails" {
             return Err(port_error());
@@ -172,7 +172,11 @@ impl ChallengePorts for FakePorts {
     ) -> impl Future<Output = Result<Option<String>, McpHttpError>> + Send {
         assert_eq!(allowed, self.allowed);
         ready(self.record("merge", "test-instructions").and_then(|()| {
-            let mut warmed = self.warmed.lock().map_err(|_| port_error())?.clone();
+            let mut warmed = self
+                .warmed
+                .lock()
+                .map_err(|_poisoned| port_error())?
+                .clone();
             warmed.sort();
             if warmed.is_empty() {
                 Ok(None)
