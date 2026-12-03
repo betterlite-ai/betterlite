@@ -2,6 +2,21 @@
 
 use super::*;
 
+#[derive(Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderChatRequest {
+    messages: Vec<ProviderChatMessage>,
+    model: String,
+    max_tokens: u32,
+}
+
+#[derive(Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderChatMessage {
+    role: String,
+    content: String,
+}
+
 #[tokio::test]
 async fn routed_chat_bridge_preserves_url_userinfo_authentication() {
     let upstream = answering(COMPLETION);
@@ -50,12 +65,17 @@ async fn routed_chat_bridge_sends_only_the_provider_completion_fields() {
     let body = answer_of(dispatch.dispatch(data).await.unwrap());
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
+    let provider_request: ProviderChatRequest =
+        serde_json::from_slice(request.body.as_bytes()).unwrap();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(request.body.as_bytes()).unwrap(),
-        serde_json::json!({
-            "messages": [{"role": "user", "content": "hello"}],
-            "model": "gpt-4o-mini",
-            "max_tokens": 16
-        })
+        provider_request,
+        ProviderChatRequest {
+            messages: vec![ProviderChatMessage {
+                role: String::from("user"),
+                content: String::from("hello"),
+            }],
+            model: String::from("gpt-4o-mini"),
+            max_tokens: 16_u32,
+        }
     );
 }
