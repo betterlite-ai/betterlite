@@ -59,10 +59,12 @@ description: >-
   store): rows is the PostgresStore (ProxyBudgetRows), cache a MemoryCache, coordinator
   `EventDrivenCacheCoordinator::new`, tracker a DbLookupStallTracker over SystemClock, tasks the server TaskTracker,
   default_deadline_seconds the database_failures deadline the end-user slot already reads (user_api_key_auth.py
-  L760-L790). Its alerts field takes a `ProxyBudgetAlertSink` you write in state/central_auth_checks/: no sink exists on
-  main and ProxyAlerts is not in server state yet, so it drops the alert, with a tracing::debug line when
-  alert_settings.alerting is not empty. LiteLLM schedules the alert (L784-L789) and its budget_alerts returns at once when alerting is unset
-  (proxy/utils.py L3069-L3071). Map each error to SlotFailure by what LiteLLM
+  L760-L790). Its alerts field takes a `ProxyBudgetAlertSink` you write in state/central_auth_checks/ that forwards to
+  `ProxyAlerts::budget_alerts` with BudgetAlertKind::ProxyBudget (crate::failure_hook::alerts, the alerts
+  ProxyLogging owns), spawned on the server TaskTracker as LiteLLM's asyncio.create_task is (L784-L789). No server
+  state field holds ProxyAlerts yet, so add `alerts: OnceLock<Arc<ProxyAlerts>>` to the Slot: the composition that
+  builds Shared and ProxyLogging sets it once, and while it is empty the sink sends nothing and refuses nothing, which
+  is what LiteLLM's budget_alerts does with alerting unset (proxy/utils.py L3069-L3071). Map each error to SlotFailure by what LiteLLM
   raises at that point (L2625-L2651): a ProxyException or BudgetExceededError is Raised, an HTTPException is Http,
   anything else is Swallowed with its text; the team slot keeps TeamLookupError as TeamSlotFailure::Lookup.
 
@@ -96,12 +98,15 @@ description: >-
   AuthCommonChecks stage input `auth_common_checks::stage_input` builds for this request (rule None), and the
   request's reservation release slot. common_checks builds a `CommonChecksRule` from the CommonChecksRequest (token,
   team, team_cached, user, project, end_user, global_spend, skip_budget_checks) plus `team_lookup` and the tenant
-  rule's `organizations` from CentralPorts, leaves the other collaborators at their Default, sets it as the stage
+  rule's `organizations` from CentralPorts (B10250 fills the remaining collaborators in this same place), sets it as the stage
   input's rule with the request's body, and calls the existing `auth_common_checks::prefetch`. It returns the token
   prefetch stored in `rule.tenant.applied`, or the one it started from, and writes the body back. Map
   CommonChecksError the way `stage_failure` there does: Failure and Proxy keep their value, Spend becomes
   `spend_failure_exception`. team_model_budget calls `auth_model_budgets::checks::check_team_model_budget` with the
-  auth_model_budgets slot's team_limiter, and passes when the slot has none (user_api_key_auth.py L398). reservation
+  auth_model_budgets slot's team_limiter (user_api_key_auth.py L398-L414). B8660 installs that limiter and depends on
+  this task. While the slot has none, a token with no team_id or no team_model_max_budget passes, as LiteLLM returns
+  early for both (L405-L406); any other token gets the 503 `spend_failure_exception` gives SpendReadError::Unverifiable,
+  the answer the tenant checks already give for a spend they cannot read. Never pass a team model budget unchecked. reservation
   and skip call the budget handoff's `reserve` and `skip_checks` (auth/budget_admission_handoff.rs) after you change
   those two to take the request facts they read as one borrowed struct, so the handoff and this struct call the same
   code (L3159-L3202 and L3205-L3221).
@@ -125,8 +130,12 @@ description: >-
   already rewrote, both calls change nothing.
 
   The model resolver: an `Arc<SharedModelResolver<'static>>` closure over core `resolve_inference_model` with
-  ModelDefaults whose moderation_model is config.sections.moderation_model's value; completion_model and
-  image_generation_model have no config section on main, so pass None for both (http_parsing_utils.py L32-L63).
+  ModelDefaults from config.sections.moderation_model (http_parsing_utils.py L32-L63). That section reads only
+  general_settings.moderation_model today, and the strict loader answers unsupported_key for
+  general_settings.completion_model and general_settings.image_generation_model, both of which LiteLLM reads. Add both
+  as Option<String> to the section's raw general_settings view and its Settings (crates/betterlite-config/src/sections/moderation_model.rs), with no
+  default, a `inference_defaults_` test in its tests.rs that loads each, and one corpus seed
+  crates/betterlite-config/fuzz/corpus/config_yaml/inference-model-defaults-1.yaml with both keys set.
 
 
   Insertion (B052's files, crates/betterlite-server/src/virtual_key_auth/). Write one pub(crate) function in
@@ -201,6 +210,9 @@ scope:
     - crates/betterlite-server/src/virtual_key_auth/tests/admission.rs
     - crates/betterlite-server/src/virtual_key_auth/tests/internal.rs
     - crates/betterlite-server/src/virtual_key_auth/tests/support.rs
+    - crates/betterlite-config/src/sections/moderation_model.rs
+    - crates/betterlite-config/src/sections/moderation_model/**
+    - crates/betterlite-config/fuzz/corpus/config_yaml/inference-model-defaults-*
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3248-L3355
@@ -234,8 +246,11 @@ dod:
     proof: [ports-tests]
   - text: Every virtual key request on the HTTP, dispatched and internal job paths runs the admission order with production ports, the central checks run once, and the handler gets the token the admission stamped.
     proof: [http-admission-tests, auth-regression]
+  - text: general_settings.completion_model and image_generation_model load through the moderation_model section, with no default, and reach the managed model resolver.
+    proof: [config-tests, config-corpus]
 checks:
-  optional: []
+  optional:
+    - mutants
   commands:
     - id: admission-tests
       why: The managed None rule is missing, skips an agent token or reaches the central checks first
@@ -252,16 +267,22 @@ checks:
     - id: auth-regression
       why: Moving the shared check bodies broke a stage, the budget handoff, the rewrite, the MCP gates or B052's pipeline
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^virtual_key_auth::tests::admission::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E '(test(/^auth::(auth_admission|central_auth_checks|auth_common_checks|budget_admission_handoff|end_user_identity|auth_context_sources)::/) | test(/^virtual_key_auth::/) | test(/^mcp::live_admission::/)) - test(/replays_the_/)'
+    - id: config-tests
+      why: The two general_settings model defaults are rejected as unsupported or not read
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::moderation_model::tests::(.+::)?inference_defaults_/)'
+    - id: config-corpus
+      why: The config fuzz corpus has no seed with the two model defaults or no longer parses
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "crates/betterlite-config/fuzz/corpus/config_yaml/inference-model-defaults-*")" && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
 oracle_cases: []
 deviations:
   - what: With no ManagedAdmission installed, a token with an agent_id, or a request that names an invocation target (an /a2a/{name} route or a model starting with "a2a/"), gets 503 "Managed agent policy requires a database" even when the agent is a plain, unmanaged one. LiteLLM with no store passes a plain agent and an unmanaged target.
     why: Security. Without the port betterlite cannot tell a managed agent from a plain one, so it refuses rather than skip the managed checks.
 out_of_scope:
   - "The real ManagedAdmission over the agent identity store: B8544, which replaces the None."
-  - "BudgetServices in the auth_model_budgets team_limiter and the budget_admission_handoff reservation slot: B8660. Until then team_model_budget passes and reserve_after_common_checks gets the slot's None."
+  - "Installing BudgetServices into the auth_model_budgets team_limiter and the budget_admission_handoff reservation slot: B8660, which depends on this task."
   - "The LiveAdmissionGates common rule MCP builds per request: B8621 builds it from this task's CentralPorts."
   - "HTTP oracle cases for key and team model denial on seeded keys: B10109."
-  - "The common_checks collaborators with no production implementation on main (PricingCatalog, UserAlertSink, EndUserBudgetPort, TeamOrganizationPort, ResourceGrantPort, the tenant SpendReader and TenantAlertSink, the tag and access group budget rows): they stay at the CommonChecksRule Default here."
+  - "The remaining CommonChecksRule collaborators (pricing, model view and provider, grant sources and serving groups, agent access, end-user budget, team organization, vector store grants, the team and tenant spend readers, alert sinks and budget rows): B10250, which shares this task's files and depends on it."
 pitfalls:
   - Inserting `Arc<CentralAuthChecksRule>` or `Arc<CommonChecksRule>` into the request runs common_checks and the reservation twice, once outside B757; insert only `Arc<AuthAdmissionRule>`.
   - The managed None rule tests `agent_id.is_some()`, so an empty agent_id "" is refused too, as LiteLLM's `is not None` admits it.
