@@ -404,50 +404,25 @@ impl EndpointCapture {
     }
 }
 
+macro_rules! unexpected_partner_handlers {
+    ($($handler:ident),+ $(,)?) => {
+        $(
+            fn $handler(
+                &self,
+                _call: &HandlerCall,
+            ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
+                ready(Err(VertexAiError {
+                    status_code: 500_u16,
+                    message: concat!("unexpected ", stringify!($handler), " arm").to_owned(),
+                    headers: None,
+                }))
+            }
+        )+
+    };
+}
+
 impl VertexPartnerHandlers for EndpointCapture {
-    fn codestral_fim(
-        &self,
-        _call: &HandlerCall,
-    ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
-        ready(Err(VertexAiError {
-            status_code: 500_u16,
-            message: "unexpected partner arm".to_owned(),
-            headers: None,
-        }))
-    }
-
-    fn claude(
-        &self,
-        _call: &HandlerCall,
-    ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
-        ready(Err(VertexAiError {
-            status_code: 500_u16,
-            message: "unexpected partner arm".to_owned(),
-            headers: None,
-        }))
-    }
-
-    fn openai_like(
-        &self,
-        _call: &HandlerCall,
-    ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
-        ready(Err(VertexAiError {
-            status_code: 500_u16,
-            message: "unexpected partner arm".to_owned(),
-            headers: None,
-        }))
-    }
-
-    fn compatible(
-        &self,
-        _call: &HandlerCall,
-    ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
-        ready(Err(VertexAiError {
-            status_code: 500_u16,
-            message: "unexpected partner arm".to_owned(),
-            headers: None,
-        }))
-    }
+    unexpected_partner_handlers!(codestral_fim, claude, openai_like, compatible);
 
     fn gemma(
         &self,
@@ -469,7 +444,7 @@ impl VertexPartnerHandlers for EndpointCapture {
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
         ready(Err(VertexAiError {
             status_code: 500_u16,
-            message: "unexpected partner arm".to_owned(),
+            message: "unexpected count_tokens arm".to_owned(),
             headers: None,
         }))
     }

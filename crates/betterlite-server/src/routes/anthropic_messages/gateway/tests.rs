@@ -28,8 +28,6 @@ use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 
 use crate::messages_call::outcome::{MessagesDispatch as _, MessagesOutcome};
@@ -49,6 +47,7 @@ use super::{GatewayMessagesConfig, GatewayMessagesDispatch, GatewaySelector};
 mod cache_tests;
 mod chat_bridge_tests;
 mod stream_cost_tests;
+mod vertex;
 
 const MESSAGE: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":2,"output_tokens":1}}"#;
 
@@ -84,75 +83,6 @@ fn answering(answer: &str) -> Serving {
         Duration::ZERO,
     )
     .unwrap()
-}
-
-struct VertexMessagesRequest {
-    line: String,
-    head: String,
-    body: String,
-}
-
-async fn vertex_messages_upstream() -> (String, tokio::task::JoinHandle<Vec<VertexMessagesRequest>>)
-{
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        let mut requests = Vec::new();
-        for _ in 0..4 {
-            let (stream, _peer) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(stream);
-            let mut raw_head = Vec::new();
-            loop {
-                let mut line = Vec::new();
-                reader.read_until(b'\n', &mut line).await.unwrap();
-                let ended = line == b"\r\n";
-                raw_head.extend_from_slice(&line);
-                if ended {
-                    break;
-                }
-            }
-            let head = String::from_utf8(raw_head).unwrap();
-            let length = head
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())?
-                })
-                .unwrap_or_default();
-            let mut request_body = vec![0_u8; length];
-            reader.read_exact(&mut request_body).await.unwrap();
-            let request_body = String::from_utf8(request_body).unwrap();
-            let line = head.lines().next().unwrap_or_default().to_owned();
-            let (status, content_type, body) = if line.contains("/token ") {
-                (
-                    "200 OK",
-                    "application/json",
-                    r#"{"access_token":"vertex-access-token","expires_in":3600,"token_type":"Bearer"}"#,
-                )
-            } else if line.contains("streamRawPredict") {
-                ("200 OK", "text/event-stream", STREAM)
-            } else {
-                ("200 OK", "application/json", MESSAGE)
-            };
-            let response = format!(
-                "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            reader
-                .get_mut()
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
-            requests.push(VertexMessagesRequest {
-                line,
-                head,
-                body: request_body,
-            });
-        }
-        requests
-    });
-    (format!("http://{address}"), server)
 }
 
 fn anthropic_request(api_base: &str, extra: &str) -> JsonMap {
@@ -467,148 +397,6 @@ fn the_anthropic_selector_matches_every_anthropic_model() {
     let selector = GatewaySelector::new();
     let config = selector.select("anthropic", "claude-3-haiku-20240307");
     assert!(matches!(config, Some(GatewayMessagesConfig::Anthropic)));
-}
-
-#[test]
-fn the_selector_answers_none_for_bedrock_converse_and_vertex_gemini() {
-    assert!(
-        GatewaySelector::new()
-            .select(
-                "bedrock",
-                "converse/anthropic.claude-3-5-sonnet-20240620-v1:0"
-            )
-            .is_none()
-    );
-    assert!(
-        GatewaySelector::new()
-            .select("vertex_ai", "gemini-2.0-flash")
-            .is_none()
-    );
-}
-
-#[test]
-fn the_selector_routes_vertex_claude_to_the_native_adapter() {
-    let selector = GatewaySelector::new();
-    let vertex = selector.select("vertex_ai", "claude-3-5-sonnet@20240620");
-    assert!(matches!(vertex, Some(GatewayMessagesConfig::VertexAi)));
-    let bedrock = selector.select("bedrock", "anthropic.claude-3-haiku-20240307-v1:0");
-    assert!(matches!(
-        bedrock,
-        Some(GatewayMessagesConfig::Unbuilt("anthropic_messages_bedrock"))
-    ));
-}
-
-#[test]
-fn the_selector_keeps_unbuilt_claude_providers_model_gated() {
-    assert!(
-        GatewaySelector::new()
-            .select("azure_ai", "gpt-4o")
-            .is_none()
-    );
-}
-
-#[rstest::rstest]
-#[case::meta("meta", "anthropic_messages_meta")]
-#[case::prism("prism", "anthropic_messages_prism")]
-#[case::cortecs("cortecs", "anthropic_messages_cortecs")]
-#[case::sail("sail", "anthropic_messages_sail")]
-fn the_selector_names_each_registered_json_messages_provider(
-    #[case] provider: &str,
-    #[case] entry: &str,
-) {
-    let selector = GatewaySelector::new();
-    assert!(matches!(
-        selector.select(provider, "claude-3-haiku"),
-        Some(GatewayMessagesConfig::Unbuilt(actual)) if actual == entry
-    ));
-}
-
-#[tokio::test]
-async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
-    let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let data = object(
-        r#"{"model":"vertex_ai/claude-3-5-sonnet@20240620","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
-    );
-    let failure = failure_of(dispatch.dispatch(data).await);
-    assert_eq!(failure.status, Some(500_u16));
-    assert_eq!(failure.error_type.as_deref(), Some("VertexAIError"));
-    assert!(!failure.message.contains("anthropic_messages_vertex_ai"));
-}
-
-#[tokio::test]
-async fn a_vertex_claude_transform_error_keeps_its_bad_request_status() {
-    let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let failure = failure_of(
-        dispatch
-            .dispatch(object(
-                r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"extreme"}"#,
-            ))
-            .await,
-    );
-    assert_eq!(failure.status, Some(400_u16));
-    assert_eq!(failure.error_type.as_deref(), Some("BadRequestError"));
-}
-
-#[tokio::test]
-async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
-    let (api_base, upstream) = vertex_messages_upstream().await;
-    let config = load(&format!(
-        "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n      api_base: {api_base}\n      vertex_project: vertex-project\n      vertex_location: us-central1\n      vertex_credentials:\n        type: authorized_user\n        client_id: client-id\n        client_secret: client-secret\n        refresh_token: refresh-token\n        token_uri: {api_base}/token\n"
-    ));
-    let state = state_for(&config);
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let body = answer_of(
-        dispatch
-            .dispatch(object(
-                r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}"#,
-            ))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(text_of(&body), Some("hello"));
-    let MessagesOutcome::Stream { mut source, .. } = dispatch
-        .dispatch(object(
-            r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true}"#,
-        ))
-        .await
-        .unwrap()
-    else {
-        panic!("the Vertex Messages stream answered as a message");
-    };
-    let mut frames = Vec::new();
-    while let Some(item) = source.items.next().await {
-        match item.unwrap() {
-            StreamItem::Bytes(bytes) => frames.extend_from_slice(&bytes),
-            StreamItem::Chunk(_) | StreamItem::Text(_) => {
-                panic!("the Vertex Messages stream yielded a shaped item")
-            }
-        }
-    }
-    let stream = String::from_utf8(frames).unwrap();
-    assert!(stream.contains("message_start"));
-    let requests = upstream.await.unwrap();
-    assert_eq!(requests.len(), 4);
-    assert!(requests[0].line.contains("/token"));
-    let partner = &requests[1];
-    assert!(partner.line.contains(
-        "/v1/projects/vertex-project/locations/us-central1/publishers/anthropic/models/claude-sonnet-4-6:rawPredict"
-    ));
-    assert!(
-        partner
-            .head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer vertex-access-token")
-    );
-    assert!(
-        partner
-            .body
-            .contains("\"anthropic_version\":\"vertex-2023-10-16\"")
-    );
-    assert!(!partner.body.contains("\"model\""));
-    let streamed = &requests[3];
-    assert!(streamed.line.contains("streamRawPredict?alt=sse"));
 }
 
 #[tokio::test]
@@ -1095,34 +883,6 @@ async fn the_gateway_reads_the_shared_environment_and_its_clock() {
     assert_eq!(host.anthropic.environment, environment);
     assert!(host.eden.api_key.is_some());
     assert_eq!((host.clock)(), pinned);
-}
-
-#[test]
-fn the_gateway_host_knows_configured_model_group_names() {
-    let config = load(
-        "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n      api_base: http://127.0.0.1:8080\n      vertex_project: vertex-project\n      vertex_location: us-central1\n      vertex_credentials: {type: authorized_user, client_id: client-id, client_secret: client-secret, refresh_token: refresh-token, token_uri: http://127.0.0.1:8080/token}\n",
-    );
-    let state = state_for(&config);
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
-    let host = dispatch
-        .parts
-        .host
-        .as_ref()
-        .expect("the Vertex Messages host builds");
-    assert!(host.anthropic.known_model_names.contains("vertex-messages"));
-    assert_eq!(
-        host.vertex_models
-            .get("vertex-messages")
-            .map(String::as_str),
-        Some("claude-sonnet-4-6")
-    );
-    let pinned = host.vertex_pinned.get("vertex-messages").unwrap();
-    assert_eq!(pinned.api_base.as_deref(), Some("http://127.0.0.1:8080"));
-    assert_eq!(pinned.credentials.len(), 1);
-    assert_eq!(
-        pinned.options.get("vertex_project"),
-        Some(&Json::Text("vertex-project".to_owned()))
-    );
 }
 
 struct ExpandingMcp;

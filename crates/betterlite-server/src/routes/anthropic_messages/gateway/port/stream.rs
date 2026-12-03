@@ -1,7 +1,14 @@
+use std::str::from_utf8;
+
 use async_trait::async_trait;
+use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::entry::MessagesExecuteStream;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::StreamResponse;
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
@@ -25,4 +32,23 @@ impl MessagesExecuteStream for HostSseStream {
             }))),
         }
     }
+}
+
+pub(super) async fn answer(
+    response: StreamResponse,
+    limits: &TransportLimits,
+    context: &FailureContext<'_>,
+    classify: impl FnOnce(u16, &str) -> NativeMessagesFailure + Send,
+) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+    let status = response.response.status().as_u16();
+    if status >= 400_u16 {
+        let upstream = response
+            .buffered(limits.body_bytes)
+            .await
+            .map_err(|error| context.transport(&error).into_native())?;
+        return Err(classify(status, from_utf8(&upstream.body).unwrap_or("")));
+    }
+    Ok(MessagesEntryResult::Stream(Box::new(HostSseStream {
+        inner: response.body_stream(),
+    })))
 }
