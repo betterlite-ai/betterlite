@@ -15,9 +15,10 @@ pub(crate) enum Wire<T> {
     Other(IgnoredAny),
 }
 
-// Read a field through its serde record, so the code names the shape it models.
-pub(crate) fn project<T>(value: &Json) -> Result<T, MessagesExecuteError>
+// Read a value back as the other serde shape, whichever direction the record goes.
+pub(crate) fn convert<S, T>(value: &S) -> Result<T, MessagesExecuteError>
 where
+    S: Serialize,
     T: DeserializeOwned,
 {
     let encoded = serde_json::to_string(value).map_err(TransformError::from)?;
@@ -31,10 +32,11 @@ pub(crate) fn tool_field<T>(value: Option<&Json>) -> Option<Wire<T>>
 where
     T: DeserializeOwned,
 {
-    match value {
-        None | Some(Json::Null) => None,
-        Some(given) => project::<Wire<T>>(given).ok(),
+    let given = value?;
+    if matches!(given, Json::Null) {
+        return None;
     }
+    convert::<Json, Wire<T>>(given).ok()
 }
 
 // The api_key is copied straight into its protected type, never into a plain serialization buffer.
@@ -46,17 +48,6 @@ pub(crate) fn secret_field(value: Option<&Json>) -> Option<Wire<SecretString>> {
             Some(Wire::Other(IgnoredAny))
         }
     }
-}
-
-// Write a typed record back as the contract JSON the messages handler carries.
-pub(crate) fn to_contract<T>(value: &T) -> Result<Json, MessagesExecuteError>
-where
-    T: Serialize,
-{
-    let encoded = serde_json::to_string(value).map_err(TransformError::from)?;
-    serde_json::from_str(&encoded)
-        .map_err(TransformError::from)
-        .map_err(MessagesExecuteError::from)
 }
 
 // A modeled field's typed value, or the value that arrived in another shape.

@@ -75,7 +75,8 @@ where
     T: ?Sized,
 {
     let guard = slot.lock().ok()?;
-    guard.as_ref().and_then(Weak::upgrade)
+    let weak = guard.as_ref()?;
+    weak.upgrade()
 }
 
 #[must_use]
