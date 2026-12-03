@@ -6,8 +6,8 @@ use axum::http::StatusCode;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 
 use super::super::tests::support::{
-    ADMIN_KEY, FakeSources, Fixture, NO_ROLE_KEY, RESTRICTED_KEY, SERVER_ONE, UI_KEY, USER_KEY,
-    admin, call, context, get_for, key, row, team,
+    ADMIN_KEY, FakeSources, Fixture, NO_ROLE_KEY, RESTRICTED_ADMIN_KEY, RESTRICTED_KEY, SERVER_ONE,
+    UI_KEY, USER_KEY, admin, call, context, get_for, key, row, team,
 };
 
 fn ids(rows: &[McpServerTable]) -> Vec<&str> {
@@ -90,6 +90,26 @@ async fn a_restricted_key_gets_the_virtual_key_view() {
     assert!(rows[0].allowed_tools.is_empty());
     assert!(rows[0].mcp_access_groups.is_empty());
     assert!(rows[0].url.is_none());
+}
+
+#[tokio::test]
+async fn a_restricted_admin_in_view_all_still_reads_the_sources() {
+    let mut fixture = Fixture::new().with_config_server(SERVER_ONE).view_all();
+    fixture.sources = Arc::new(FakeSources::answering(
+        vec![key(RESTRICTED_ADMIN_KEY)],
+        vec![vec![row(
+            r#"{"server_id":"test-srv-2","transport":"http","server_name":"restricted_view"}"#,
+        )]],
+    ));
+    let reply = call(
+        fixture.router(),
+        get_for("/v1/mcp/server", &context(RESTRICTED_ADMIN_KEY)),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(fixture.sources.contexts_asked(), 1);
+    let rows: Vec<McpServerTable> = reply.json();
+    assert_eq!(ids(&rows), ["test-srv-2"]);
 }
 
 #[tokio::test]

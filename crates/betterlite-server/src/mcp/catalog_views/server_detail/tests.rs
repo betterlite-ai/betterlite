@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -7,9 +8,11 @@ use betterlite_db::managed_resource_rows::mcp::{McpServerTable, McpStatus};
 
 use super::super::tests::support::{
     CLOCK_TEXT, FakeAccess, Fixture, SERVER_ONE, USER_KEY, admin, call, context, get_for, row,
+    with_peer,
 };
 
 const FORBIDDEN_DETAIL: &str = "User does not have permission to view mcp server with id test-srv-1. You can only view mcp servers that you have access to.";
+const PRIVATE_SERVER: &str = r#"{"server_id":"test-srv-1","transport":"http","server_name":"test_weather","available_on_public_internet":false}"#;
 
 fn fixture_with_row(row_json: &str) -> Fixture {
     let fixture = Fixture::new();
@@ -194,6 +197,17 @@ async fn a_name_resolves_through_the_registry_and_checks_the_requested_name() {
     let server: McpServerTable = reply.json();
     assert_eq!(server.server_id, "test-srv-1");
     assert_eq!(fixture.health.checked(), ["test_weather"]);
+}
+
+#[tokio::test]
+async fn a_private_server_resolves_by_id_from_an_internal_peer() {
+    let fixture = Fixture::new().with_config_server(PRIVATE_SERVER);
+    let address = SocketAddr::from(([10_u8, 0_u8, 0_u8, 7_u8], 4000_u16));
+    let request = with_peer(get_for("/v1/mcp/server/test-srv-1", &admin()), address);
+    let reply = call(fixture.router(), request).await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    let server: McpServerTable = reply.json();
+    assert_eq!(server.server_id, "test-srv-1");
 }
 
 #[tokio::test]
