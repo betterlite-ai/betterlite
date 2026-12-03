@@ -121,7 +121,10 @@ pub async fn run_with_listener(
         pipeline: Arc::clone(&logging.pipeline),
         call_id: resolve_call_id,
     };
-    let intake_recorder: Arc<dyn IntakeServiceEventRecorder> = logging.pipeline.clone();
+    let pipeline = Arc::clone(&logging.pipeline);
+    let intake_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
+        pipeline.record(event);
+    });
     let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)?
         .layer(Extension(intake_recorder))
         .layer(from_fn_with_state(events, service_events));

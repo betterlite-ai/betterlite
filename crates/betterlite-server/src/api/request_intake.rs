@@ -22,7 +22,6 @@ use betterlite_core::api::request_intake::error::RequestIntakeError;
 use betterlite_core::api::request_intake::input::{
     IntakePrincipal, RequestIntakeInput, RequestIntakeResult,
 };
-use betterlite_logging::logging_service_events::pipeline::ServicePipeline;
 use betterlite_logging::logging_service_events::types::{
     ServiceEvent, ServiceLoggerPayload, ServiceType,
 };
@@ -43,19 +42,11 @@ pub(crate) struct IntakeCaller {
     pub(crate) headers: HeaderMap,
     pub(crate) host: Option<String>,
     pub(crate) client_host: Option<String>,
-    pub(crate) event_recorder: Option<Arc<dyn IntakeServiceEventRecorder>>,
+    pub(crate) event_recorder: Option<Arc<IntakeServiceEventRecorder>>,
     pub(crate) tasks: Option<TaskTracker>,
 }
 
-pub(crate) trait IntakeServiceEventRecorder: Send + Sync {
-    fn record(&self, event: ServiceEvent);
-}
-
-impl IntakeServiceEventRecorder for ServicePipeline {
-    fn record(&self, event: ServiceEvent) {
-        ServicePipeline::record(self, event);
-    }
-}
+pub(crate) type IntakeServiceEventRecorder = dyn Fn(ServiceEvent) + Send + Sync;
 
 impl<S> FromRequestParts<S> for IntakeCaller
 where
@@ -188,7 +179,7 @@ fn schedule_service_success(caller: &IntakeCaller, result: &RequestIntakeResult)
     };
     let recorder = Arc::clone(recorder);
     let _task = tasks.spawn(async move {
-        recorder.record(event);
+        recorder(event);
     });
 }
 

@@ -35,12 +35,6 @@ pub(super) fn logging_body() -> Json {
 #[derive(Default)]
 struct RecordedIntakeEvents(Mutex<Vec<ServiceEvent>>);
 
-impl IntakeServiceEventRecorder for RecordedIntakeEvents {
-    fn record(&self, event: ServiceEvent) {
-        self.0.lock().expect("event lock").push(event);
-    }
-}
-
 pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
     let fixture = fixture("http://127.0.0.1:9/v1", "");
     let recorder = Arc::new(RecordedIntakeEvents::default());
@@ -50,7 +44,10 @@ pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
         "x-litellm-call-id",
         axum::http::HeaderValue::from_static("call-1"),
     );
-    let event_recorder: Arc<dyn IntakeServiceEventRecorder> = recorder.clone();
+    let captured = Arc::clone(&recorder);
+    let event_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
+        captured.0.lock().expect("event lock").push(event);
+    });
     let caller = IntakeCaller {
         server: Some(Arc::clone(&fixture.server)),
         auth: None,
