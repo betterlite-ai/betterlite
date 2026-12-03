@@ -80,7 +80,7 @@ impl Helper for Op {
         }
         let runtime = Builder::new_current_thread()
             .build()
-            .map_err(|source| invalid(source.to_string()))?;
+            .map_err(|source| invalid(&source.to_string()))?;
         let script = Arc::new(Script {
             executor: Mutex::new(VecDeque::from(input.executor.clone())),
             advisor: Mutex::new(VecDeque::from(input.advisor.clone())),
@@ -162,7 +162,7 @@ fn outcome(
             code: Some(None),
             message: exception.message,
         })),
-        Err(other) => Err(invalid(other.to_string())),
+        Err(other) => Err(invalid(&other.to_string())),
     }
 }
 

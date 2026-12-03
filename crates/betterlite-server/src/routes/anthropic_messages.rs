@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use axum::Router;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
-use betterlite_core::api::messages_advisor::credentials::AdvisorUrlValidation;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
@@ -203,7 +202,12 @@ fn sub_call_failure(error: MessagesCallError) -> MessagesExecuteError {
                 code: None,
             }))
         }
-        other => {
+        other @ (MessagesCallError::Steps(_)
+        | MessagesCallError::Context(_)
+        | MessagesCallError::Blocked
+        | MessagesCallError::MissingModel
+        | MessagesCallError::NotFound(_)
+        | MessagesCallError::UserConfig) => {
             let status = other.status();
             raised(status_class(Some(status)), other.to_string(), Some(status))
         }
