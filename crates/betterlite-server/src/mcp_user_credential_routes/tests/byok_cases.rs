@@ -309,6 +309,23 @@ async fn delete_removes_a_byok_row_and_invalidates_it() {
 }
 
 #[tokio::test]
+async fn delete_removes_an_oauth_row_too() {
+    let harness = Harness::new();
+    harness.store().seed_oauth("user-1", "srv-byok", None, None);
+    let reply = call(
+        harness.router(),
+        delete(&byok_uri("srv-byok"), Some(&context(MEMBER))),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert!(!harness.store().has_row("user-1", "srv-byok"));
+    assert_eq!(
+        harness.journal(),
+        ["delete:user-1:srv-byok", "byok:user-1:srv-byok"]
+    );
+}
+
+#[tokio::test]
 async fn delete_of_a_missing_row_still_invalidates() {
     let harness = Harness::new();
     let reply = call(
