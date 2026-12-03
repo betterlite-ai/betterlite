@@ -256,8 +256,6 @@ fn override_response_model(answer: &mut ResponsesApiResponse, request_data: &Jso
         String::from("model"),
         JsonValue::String(provider_model.clone()),
     )]);
-    // Read lifecycle calls have no fallback selection or fastest-response batch result.
-    // The shared helper handles the request metadata and Azure Model Router exceptions.
     restamp::override_model(
         &mut body,
         &JsonMap::new(),
