@@ -133,7 +133,6 @@ fn typed_refusal(source: &serde_path_to_error::Error<serde_json::Error>) -> Inpu
     InputRefusal::Validation(vec![Issue { kind, loc, msg }])
 }
 
-// each segment of serde's path names the failing field, and the issue kind follows the field's type
 fn field_path(
     source: &serde_path_to_error::Error<serde_json::Error>,
 ) -> (Vec<String>, &'static str, &'static str) {

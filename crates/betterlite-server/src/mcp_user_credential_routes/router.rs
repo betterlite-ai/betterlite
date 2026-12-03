@@ -112,7 +112,6 @@ async fn resolve_server(
         }))
 }
 
-// the access check's failures as this route's 404, 403 or 500
 fn authorized_table<Access, Sources>(
     authorized: Result<ResolvedServer, AuthorizeError<<Access as ServerAccessCheck>::Error>>,
 ) -> Result<McpServerTable, RouteError<Access, Sources>>
