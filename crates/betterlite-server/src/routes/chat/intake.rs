@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use axum::response::Response;
-use betterlite_core::operation::chat::ChatRequest;
+use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
+use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 
-use crate::api::request_intake::{self, IntakeCaller, IntakeFailure, IntakeOutcome};
+use crate::api::request_intake::{self, IntakeCaller, IntakeFailure};
 use crate::route_read_through::route_with_read_through;
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::render::{FailureShape, plain_failure};
@@ -18,12 +19,12 @@ pub(super) fn intake_for(
     caller: &IntakeCaller,
     request: ChatRequest,
     body: &[u8],
-) -> Result<(ChatRequest, Option<IntakeOutcome>), IntakeFailure> {
+) -> Result<(ChatRequest, Option<RequestIntakeResult>), IntakeFailure> {
     let (Some(server), Some(_auth)) = (caller.server.as_deref(), caller.auth.as_ref()) else {
         return Ok((request, None));
     };
     let outcome = request_intake::run(server, caller, &request, body)?;
-    Ok((outcome.request, Some(outcome)))
+    Ok((outcome.request, Some(outcome.result)))
 }
 
 pub(super) fn intake_failure(failure: &IntakeFailure, call: &CallContext<'_>) -> Response {

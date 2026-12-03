@@ -182,8 +182,8 @@ async fn chat_completion(
             Ok(deployment) => deployment,
             Err(error) => return not_found_failure(&call, &error),
         };
-    if let Some(outcome) = &intake {
-        deployment = apply_edge_overrides(deployment, &outcome.result);
+    if let Some(result) = &intake {
+        deployment = apply_edge_overrides(deployment, result);
     }
     let has_content = first_message_has_content(&body);
     execute_chat(&state, &request, has_content, &deployment, &call).await

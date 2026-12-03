@@ -174,7 +174,7 @@ fn source(base: &str, extra: &str) -> String {
     )
 }
 
-fn fixture(base: &str, extra: &str) -> Fixture {
+fn request_fixture(base: &str, extra: &str) -> Fixture {
     let config: Config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -194,7 +194,8 @@ fn fixture(base: &str, extra: &str) -> Fixture {
         Arc::new(shared),
     ));
     let recorder = Arc::new(Recorder::default());
-    server.request_intake.set_observer(Arc::clone(&recorder));
+    let observer: Arc<dyn IntakeObserver> = recorder.clone();
+    server.request_intake.set_observer(observer);
     server
         .request_intake
         .set_clock(Arc::new(FixedClock(FIXED_TIME)));
@@ -206,7 +207,7 @@ fn listener_fixture(listener: &TcpListener, extra: &str) -> Fixture {
         "http://{}/v1",
         listener.local_addr().expect("the bound address")
     );
-    fixture(&base, extra)
+    request_fixture(&base, extra)
 }
 
 fn key(fields: &str) -> UserAPIKeyAuth {
@@ -674,7 +675,7 @@ async fn provider_auth_forwarding() {
 
 #[tokio::test]
 async fn snapshot_and_metadata_order() {
-    let fixture = fixture("http://127.0.0.1:9/v1", "");
+    let fixture = request_fixture("http://127.0.0.1:9/v1", "");
     let body = json(
         r#"{"model":"g","messages":[],"metadata":{"tenant":"body","user_api_key_forged":"bad","tags":["body"]},"litellm_metadata":{"tenant":"secondary","trace_id":"body-trace","tags":["secondary"]},"api_key":"secret","headers":{"x-internal":"secret"},"provider_specific_header":"secret"}"#,
     );
@@ -807,7 +808,7 @@ const BUDGET_PRINCIPAL: &str = r#"{
 
 #[tokio::test]
 async fn principal_budget_projection() {
-    let fixture = fixture("http://127.0.0.1:9/v1", "");
+    let fixture = request_fixture("http://127.0.0.1:9/v1", "");
     let result = run_core(
         &fixture,
         budget_body(),
@@ -816,11 +817,11 @@ async fn principal_budget_projection() {
     );
     assert_provenance(slot_of(&result));
     assert_budget_fields(&result);
-    let plain = fixture("http://127.0.0.1:9/v1", "");
+    let plain = request_fixture("http://127.0.0.1:9/v1", "");
     let body = json(r#"{"model":"g","messages":[],"user":"supplied"}"#);
     let result = run_core(&plain, body.clone(), facts_with(&[], None, None), "{}");
     assert_eq!(text(&result.data, "user"), Some("supplied"));
-    let hashed = fixture(
+    let hashed = request_fixture(
         "http://127.0.0.1:9/v1",
         "litellm_settings:\n  overwrite_user_with_key_hash: true\n",
     );
@@ -837,7 +838,7 @@ async fn principal_budget_projection() {
     let result = run_core(&hashed, body, facts_with(&[], None, None), &principal);
     assert_eq!(text(&result.data, "user"), Some(key_hash.as_str()));
 
-    let parent = fixture("http://127.0.0.1:9/v1", "");
+    let parent = request_fixture("http://127.0.0.1:9/v1", "");
     let result = run_core(
         &parent,
         json(CHAT),
@@ -852,7 +853,7 @@ async fn principal_budget_projection() {
 
 #[tokio::test]
 async fn turn_off_logging_and_agentic_drop() {
-    let configured = fixture(
+    let configured = request_fixture(
         "http://127.0.0.1:9/v1",
         "litellm_settings:\n  turn_off_message_logging: true\n",
     );
@@ -882,7 +883,7 @@ async fn turn_off_logging_and_agentic_drop() {
         text(slot_of(&opted_out), "turn_off_message_logging"),
         Some("false")
     );
-    let plain = fixture("http://127.0.0.1:9/v1", "");
+    let plain = request_fixture("http://127.0.0.1:9/v1", "");
     let kept = run_core(
         &plain,
         extra::logging_body(),
@@ -894,7 +895,7 @@ async fn turn_off_logging_and_agentic_drop() {
 }
 
 fn agentic_drop_cases() {
-    let plain = fixture("http://127.0.0.1:9/v1", "");
+    let plain = request_fixture("http://127.0.0.1:9/v1", "");
     let claude = run_core(
         &plain,
         json(CHAT),
@@ -916,7 +917,7 @@ fn agentic_drop_cases() {
         "{}",
     );
     assert_eq!(explicit.data.get("drop_params"), Some(&Json::Bool(false)));
-    let configured = fixture(
+    let configured = request_fixture(
         "http://127.0.0.1:9/v1",
         "litellm_settings:\n  drop_params: false\n",
     );
@@ -932,7 +933,7 @@ fn agentic_drop_cases() {
 #[tokio::test]
 async fn final_handoff_order() {
     extra::assert_proxy_pre_call_event_is_scheduled().await;
-    let fixture = fixture("http://127.0.0.1:9/v1", "");
+    let fixture = request_fixture("http://127.0.0.1:9/v1", "");
     let principal = r#"{
         "api_key": "sk-handoff",
         "metadata": {"guardrails": ["g1"], "litellm_disabled_callbacks": ["datadog"]},

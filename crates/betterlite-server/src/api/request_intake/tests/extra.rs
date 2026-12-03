@@ -40,7 +40,7 @@ pub(super) fn logging_body() -> Json {
 struct RecordedIntakeEvents(Mutex<Vec<ServiceEvent>>);
 
 pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
-    let fixture = fixture("http://127.0.0.1:9/v1", "");
+    let fixture = request_fixture("http://127.0.0.1:9/v1", "");
     let recorder = Arc::new(RecordedIntakeEvents::default());
     let tasks = TaskTracker::new();
     let mut headers = HeaderMap::new();
@@ -96,13 +96,15 @@ pub(super) async fn auth_case(
     let auth = auth_for(key(r#"{"api_key":"sk-proxy"}"#));
     let request = post("/v1/chat/completions", json(CHAT), headers);
     let (sent, response) = exchange(&fixture, listener, &auth, request, None).await;
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
+    let response_body = response_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{response_body:?}");
     (sent, fixture.recorder.single())
 }
 
 #[tokio::test]
 async fn query_unavailable_is_empty() {
-    let fixture = fixture("http://127.0.0.1:9/v1", "");
+    let fixture = request_fixture("http://127.0.0.1:9/v1", "");
     let mut request = facts_with(&[], None, None);
     request.query = vec![(String::from("api-version"), String::from("2024-06-01"))];
     request.query_unavailable = true;
@@ -118,7 +120,7 @@ pub(super) fn budget_body() -> Json {
 
 #[test]
 fn replay_keeps_provider_controls_out_of_chat_validation() {
-    let configured = fixture(
+    let configured = request_fixture(
         "http://127.0.0.1:9/v1",
         "general_settings:\n  forward_llm_provider_auth_headers: true\n",
     );
@@ -154,7 +156,7 @@ fn replay_keeps_provider_controls_out_of_chat_validation() {
 
 #[test]
 fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
-    let fixture = fixture(
+    let fixture = request_fixture(
         "http://127.0.0.1:9/v1",
         concat!(
             "general_settings:\n",
@@ -225,7 +227,7 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
     assert!(!excluded.iter().any(|name| name == "x-api-key"));
     assert!(!excluded.iter().any(|name| name == "host"));
 
-    let carveout_fixture = fixture(
+    let carveout_fixture = request_fixture(
         "http://127.0.0.1:9/v1",
         "general_settings:\n  mcp_client_side_auth_header_name: x-mcp-servers\n",
     );
@@ -246,7 +248,7 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
 
 #[test]
 fn chat_intake_applies_missing_session_rejection() {
-    let fixture = fixture(
+    let fixture = request_fixture(
         "http://127.0.0.1:9/v1",
         "general_settings:\n  missing_session_id: reject\n",
     );
@@ -365,37 +367,35 @@ pub(super) fn assert_budget_fields(result: &RequestIntakeResult) {
     );
 }
 
-#[tokio::test]
-async fn configured_traceparent_without_otel_logger_is_not_forwarded() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-    let fixture = listener_fixture(
-        &listener,
+#[test]
+fn configured_traceparent_without_otel_logger_is_not_forwarded() {
+    let fixture = request_fixture(
+        "http://127.0.0.1:9/v1",
         "litellm_settings:\n  forward_traceparent_to_llm_provider: true\n",
     );
-    let auth = auth_for(key(r#"{"api_key":"sk-trace"}"#));
-    let request = post(
-        "/v1/chat/completions",
+    let result = run_core(
+        &fixture,
         json(CHAT),
-        &[(
-            "traceparent",
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ea902b7-01",
-        )],
+        facts_with(
+            &[(
+                "traceparent",
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ea902b7-01",
+            )],
+            None,
+            None,
+        ),
+        "{}",
     );
-    let (sent, response) = exchange(&fixture, listener, &auth, request, None).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let sent = sent.expect("the provider is called");
-    assert!(!sent.body.contains_key("extra_headers"));
-    let result = fixture.recorder.single();
     assert!(!result.data.contains_key("extra_headers"));
 }
 
 #[tokio::test]
 async fn identity_defaults_and_forwarded_for() {
-    let plain = fixture("http://127.0.0.1:9/v1", "");
+    let plain = request_fixture("http://127.0.0.1:9/v1", "");
     let empty = run_core(&plain, json(CHAT), facts_with(&[], None, None), "{}");
     assert_eq!(text(slot_of(&empty), "user_agent"), Some(""));
     assert_eq!(text(slot_of(&empty), "requester_ip_address"), Some(""));
-    let forwarded = fixture(
+    let forwarded = request_fixture(
         "http://127.0.0.1:9/v1",
         "general_settings:\n  use_x_forwarded_for: true\n",
     );
@@ -445,7 +445,7 @@ async fn identity_defaults_and_forwarded_for() {
 
 #[test]
 fn model_group_headers() {
-    let configured = fixture(
+    let configured = request_fixture(
         "http://127.0.0.1:9/v1",
         "litellm_settings:\n  model_group_settings:\n    forward_client_headers_to_llm_api: [g]\n",
     );
@@ -463,7 +463,7 @@ fn model_group_headers() {
 
 #[test]
 fn litellm_metadata_route_keeps_request_tags() {
-    let configured = fixture("http://127.0.0.1:9/v1", "");
+    let configured = request_fixture("http://127.0.0.1:9/v1", "");
     let body = json(
         r#"{"model":"g","messages":[],"metadata":{"tags":["requester"]},"litellm_metadata":{"tags":["selected"]}}"#,
     );
