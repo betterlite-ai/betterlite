@@ -1,0 +1,50 @@
+name: vertex-partner-messages-gateway
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_claude_code_gateway: true
+  model_list:
+    - model_name: partner-messages
+      litellm_params:
+        model: vertex_ai/claude-sonnet-4-6
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: {type: authorized_user, client_id: oracle-client-id, client_secret: oracle-client-secret, refresh_token: oracle-refresh-token, token_uri: "{{upstream}}/token"}
+env: {}
+request:
+  method: POST
+  path: /claude_code_gateway/v1/messages
+  headers:
+    content-type: application/json
+    x-api-key: oracle-master
+    anthropic-version: "2023-06-01"
+  body:
+    model: partner-messages
+    max_tokens: 16
+    messages:
+      - role: user
+        content: hello
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_partner_messages
+      type: message
+      role: assistant
+      model: claude-sonnet-4-6
+      content: [{type: text, text: hello}]
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 2, output_tokens: 1}
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization]
+  ignore:
+    - pointer: /upstream/0/body
+      why: google-auth posts the refresh as a form body and betterlite's Google auth posts it as JSON.
+

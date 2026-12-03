@@ -1,0 +1,46 @@
+name: chat-vertex-partner-model-garden
+config: |
+  model_list:
+    - model_name: partner-garden
+      litellm_params:
+        model: vertex_ai/openai/123
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: {type: authorized_user, client_id: oracle-client-id, client_secret: oracle-client-secret, refresh_token: oracle-refresh-token, token_uri: "{{upstream}}/token"}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-partner-garden
+  body:
+    model: partner-garden
+    messages:
+      - {role: user, content: Say hello.}
+    max_tokens: 16
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-partner
+      object: chat.completion
+      created: 1700000000
+      model: openai/123
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello from the garden}
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-model-id]
+  upstream_headers: [authorization]
+  ignore:
+    - pointer: /upstream/0/body
+      why: google-auth posts the refresh as a form body and betterlite's Google auth posts it as JSON.
