@@ -1,0 +1,9 @@
+task: B987
+deviations:
+- what: mark_advisor_orchestration_failure has no counterpart here, so a max_uses or sub-call failure is not tagged for the router's cooldown classification.
+  why: The router classification belongs to B1118's entry pipeline and this slice has no router to cool down; the failure reaches the caller with the same class and message.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/interceptors/advisor.py#L174-L176
+- what: A sub-call failure crosses the interceptor seam as a RaisedException whose class is the sub-call's error_type, or a status-derived class when it has none, instead of the provider's Python exception class.
+  why: The route adapter maps the typed MessagesCallError at B1118's seam, and no provider execution exists in this slice to preserve a Python class name.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/interceptors/advisor.py#L150-L176
+kept_bugs: []
