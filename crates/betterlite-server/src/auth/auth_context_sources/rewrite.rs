@@ -73,8 +73,18 @@ pub(crate) async fn prepare(
         return Ok(request);
     }
     // The JWT key fetch and signature check are the stage loop's first two stages, so they run before the key lookup here too.
-    let early = match prefetch_stage(jwt_keys::stage_input(&request)).await {
-        Ok(_) => match prefetch_stage(jwt_verification::stage_input(&request)).await {
+    let early = match prefetch_stage(jwt_keys::stage_input_for(
+        request.headers(),
+        request.extensions(),
+    ))
+    .await
+    {
+        Ok(_) => match prefetch_stage(jwt_verification::stage_input_for(
+            request.headers(),
+            request.extensions(),
+        ))
+        .await
+        {
             Ok(_) => prefetch_stage(key_lookup_stage_input(&request))
                 .await
                 .and_then(|input| dispatch(AuthBackend::AuthKeyLookup, &input, master_key)),

@@ -29,7 +29,7 @@ use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use super::stage_input;
+use super::stage_input_for;
 use crate::auth::auth_identity::{
     AuthBackend, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
 };
@@ -176,7 +176,9 @@ fn chat_application(config: &Config) -> Router {
 #[test]
 fn stage_input_debug_marks_presence_without_the_token() {
     let request = request_with(TOKEN, SourceReply::Key(jwk()));
-    let StageInput::JwtVerification(stage) = stage_input(&request) else {
+    let StageInput::JwtVerification(stage) =
+        stage_input_for(request.headers(), request.extensions())
+    else {
         panic!("the JWT verification layer keeps its own stage input");
     };
     let debug = format!("{stage:?}");
@@ -210,7 +212,9 @@ async fn stage_is_registered() {
 
     let master_key = SecretString::from("secret-master-key".to_owned());
     let request = request_with(TOKEN, SourceReply::Key(jwk()));
-    let Ok(prefetched) = prefetch_stage(stage_input(&request)).await else {
+    let Ok(prefetched) =
+        prefetch_stage(stage_input_for(request.headers(), request.extensions())).await
+    else {
         panic!("a valid signed token passes the verification stage");
     };
     let Ok(context) = dispatch(AuthBackend::JwtVerification, &prefetched, &master_key) else {
@@ -221,7 +225,9 @@ async fn stage_is_registered() {
     assert!(context.principal.issuer.is_none());
 
     let refused = request_with(&bad_signature_token(), SourceReply::Key(jwk()));
-    let Err(failure) = prefetch_stage(stage_input(&refused)).await else {
+    let Err(failure) =
+        prefetch_stage(stage_input_for(refused.headers(), refused.extensions())).await
+    else {
         panic!("a tampered signature never passes the verification stage");
     };
     let StageFailure::JwtVerification(exception) = failure else {
