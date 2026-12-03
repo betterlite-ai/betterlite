@@ -5,8 +5,10 @@ pub mod ports;
 mod tests;
 
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_KEY_ALIAS;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
+use secrecy::ExposeSecret as _;
 use std::mem;
 
 use crate::auth_errors::conversion::AuthFailure;
@@ -35,6 +37,15 @@ pub struct MasterDatabaseRequest {
 pub struct MasterOutcome {
     pub token: UserAPIKeyAuth,
     pub request_data: JsonObject,
+}
+
+// The master record the master branch assembles carries the stable alias as its api_key, never the raw key.
+#[must_use]
+pub fn is_master_record(token: &UserAPIKeyAuth) -> bool {
+    let Some(alias) = token.view.token.token.as_ref() else {
+        return false;
+    };
+    alias.expose_secret() == LITELLM_PROXY_MASTER_KEY_ALIAS
 }
 
 pub async fn master_database_auth(

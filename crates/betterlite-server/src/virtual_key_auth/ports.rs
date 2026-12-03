@@ -1,4 +1,5 @@
 use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::master_database_auth;
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use betterlite_auth::auth_admission::principal::{PrincipalRequest, resolve_request_principal};
@@ -46,6 +47,9 @@ impl PrincipalProjection for RequestPrincipal {
         request: &PrincipalRequest<'_>,
         auth: &UserAPIKeyAuth,
     ) -> Result<AuthContext, ProjectionError> {
+        if let Some(master) = master_database_auth::master_context(auth) {
+            return Ok(master);
+        }
         Ok(AuthContext {
             principal: resolve_request_principal(request, auth),
         })

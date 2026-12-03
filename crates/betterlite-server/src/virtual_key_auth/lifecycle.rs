@@ -1,6 +1,7 @@
 use crate::auth::auth_admission::rule::AuthAdmissionRule;
 use crate::auth::auth_common_checks::rule::CommonChecksRule;
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::master_database_auth;
 use crate::state::ServerState;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, Uri, request::Parts};
@@ -37,6 +38,9 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     }
 }
 pub(crate) fn context(state: &ServerState, parts: &Parts, auth: &UserAPIKeyAuth) -> AuthContext {
+    if let Some(master) = master_database_auth::master_context(auth) {
+        return master;
+    }
     let request = principal_request(state, &parts.uri, &parts.headers);
     AuthContext {
         principal: resolve_request_principal(&request, auth),

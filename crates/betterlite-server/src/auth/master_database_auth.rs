@@ -12,7 +12,9 @@ use betterlite_auth::master_database_auth::ports::{
     PresentedCredential,
 };
 use betterlite_auth::master_database_auth::resolve_with_state;
-use betterlite_auth::master_database_auth::{MasterDatabaseRequest, MasterOutcome};
+use betterlite_auth::master_database_auth::{
+    MasterDatabaseRequest, MasterOutcome, is_master_record,
+};
 use betterlite_auth::master_key_admin::master_key_admin_auth;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
@@ -159,6 +161,14 @@ pub(crate) fn project(
         };
     }
     AuthContext { principal }
+}
+
+// The master record's principal keeps the stable subject main gave it, whatever request projected it.
+pub(crate) fn master_context(token: &UserAPIKeyAuth) -> Option<AuthContext> {
+    if !is_master_record(token) {
+        return None;
+    }
+    Some(project(token, None, true))
 }
 
 // B870's store resolves the key and hands back its own record; its failure translation is B757's.
