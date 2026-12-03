@@ -91,7 +91,16 @@ async fn admitted(
                 ))
                 .await;
             }
-            Box::pin(normal(state, prepared, context, &auth)).await
+            if let Some(guardrail) = &state.guardrail
+                && let Err(error) = guardrail.check(&prepared.data).await
+            {
+                let stream = prepared
+                    .data
+                    .get("stream")
+                    .is_some_and(|value| value.as_bool() == Some(true));
+                return blocked::answer(&error, stream, &auth, state.failure.as_deref()).await;
+            }
+            processing::respond(Arc::clone(&state), prepared, context).await
         }
         Err(error) => processing::admission_failure(error),
     }
@@ -114,22 +123,4 @@ fn validate(state: &CreateState, prepared: &PreCallOutput) -> Option<Response> {
         ));
     }
     None
-}
-
-async fn normal(
-    state: Arc<CreateState>,
-    prepared: PreCallOutput,
-    context: Option<AuthContext>,
-    auth: &UserAPIKeyAuth,
-) -> Response {
-    if let Some(guardrail) = &state.guardrail
-        && let Err(error) = guardrail.check(&prepared.data).await
-    {
-        let stream = prepared
-            .data
-            .get("stream")
-            .is_some_and(|value| value.as_bool() == Some(true));
-        return blocked::answer(&error, stream, auth, state.failure.as_deref()).await;
-    }
-    processing::respond(Arc::clone(&state), prepared, context).await
 }
