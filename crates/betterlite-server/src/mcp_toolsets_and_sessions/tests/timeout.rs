@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::io;
+
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
 use futures_util::stream::pending;
@@ -27,7 +29,7 @@ async fn a_stalled_request_body_times_out() {
         .method("POST")
         .uri(TOOLSET_URI)
         .header("content-type", "application/json")
-        .body(Body::from_stream(pending::<Result<Bytes, std::io::Error>>()))
+        .body(Body::from_stream(pending::<Result<Bytes, io::Error>>()))
         .unwrap();
     request.extensions_mut().insert(admin());
     let reply = call(fixture.router(), request).await;

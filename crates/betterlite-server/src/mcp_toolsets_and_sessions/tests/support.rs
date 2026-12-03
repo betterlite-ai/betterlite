@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::future::pending;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -19,7 +20,7 @@ use betterlite_config::sections::mcp_toolset_storage::{
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::diagnostics::{DriverError, PoolFailure};
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
 use betterlite_logging::otel::service::management::ManagementPayload;
@@ -27,6 +28,9 @@ use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tokio_postgres::error::SqlState;
 use tower::ServiceExt as _;
 
@@ -143,6 +147,64 @@ pub(crate) fn sql_state_error(code: SqlState) -> MCPToolsetStorageError {
     }))
 }
 
+// A listener that answers the startup with an ErrorResponse yields the real driver error LiteLLM sees
+async fn server_error(code: &str, message: &str) -> MCPToolsetStorageError {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("fake postgres listener");
+    let address = listener.local_addr().expect("fake postgres address");
+    let payload = error_response(code, message);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let (socket, _) = listener.accept().await.expect("fake postgres accept");
+        reply_with_error(socket, payload).await;
+    });
+    let dsn = format!("host=127.0.0.1 port={} user=toolset", address.port());
+    let Err(driver) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await else {
+        panic!("the fake postgres server never completes a startup");
+    };
+    if let Some(result) = tasks.join_next().await {
+        result.expect("the fake postgres task");
+    }
+    MCPToolsetStorageError::Table(TableError::Database(backend::<Infallible>(driver)))
+}
+
+async fn reply_with_error(mut socket: TcpStream, payload: Vec<u8>) {
+    let mut length = [0_u8; 4];
+    socket
+        .read_exact(&mut length)
+        .await
+        .expect("startup message length");
+    let size = u32::from_be_bytes(length);
+    let body_size = usize::try_from(size.saturating_sub(4)).expect("startup message size");
+    let mut startup = vec![0_u8; body_size];
+    socket
+        .read_exact(&mut startup)
+        .await
+        .expect("startup message body");
+    socket.write_all(&payload).await.expect("error response");
+}
+
+fn error_response(code: &str, message: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (kind, value) in [
+        (b'S', "FATAL"),
+        (b'V', "FATAL"),
+        (b'C', code),
+        (b'M', message),
+    ] {
+        body.push(kind);
+        body.extend_from_slice(value.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
+    let mut payload = vec![b'E'];
+    let size = u32::try_from(body.len().saturating_add(4)).expect("error response length");
+    payload.extend_from_slice(&size.to_be_bytes());
+    payload.extend_from_slice(&body);
+    payload
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Journal(Arc<Mutex<Vec<String>>>);
 
@@ -195,13 +257,12 @@ impl ManagementSpanHooks for RecordingSpanHooks {
         kind: SpanHookKind,
         payload: &ManagementPayload,
         parent: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
+    ) {
         let label = match kind {
             SpanHookKind::Success => "span.success",
             SpanHookKind::Failure => "span.failure",
         };
         self.note(label, payload, parent);
-        Ok(())
     }
 }
 
@@ -221,7 +282,10 @@ pub(crate) enum CreateBehavior {
     Fails,
     ToolsFails,
     Unavailable,
-    StatementTimeout,
+    ServerError {
+        code: &'static str,
+        message: &'static str,
+    },
     SqlState,
     Pending,
 }
@@ -372,18 +436,17 @@ impl McpToolsetStore for FakeToolsetStore {
                 serde_json::from_str::<MCPToolsetTool>("{").unwrap_err(),
             )),
             CreateBehavior::Unavailable => Err(pool_unavailable_error()),
-            CreateBehavior::StatementTimeout => Err(sql_state_error(SqlState::QUERY_CANCELED)),
+            CreateBehavior::ServerError { code, message } => Err(server_error(code, message).await),
             CreateBehavior::SqlState => Err(sql_state_error(SqlState::UNDEFINED_TABLE)),
-            CreateBehavior::Pending => std::future::pending().await,
+            CreateBehavior::Pending => pending().await,
         }
     }
 
     async fn list(&self, toolset_ids: Option<&[String]>) -> Vec<MCPToolset> {
         let ids = toolset_ids.map(<[String]>::to_vec);
-        let label = match &ids {
-            Some(ids) => ids.join(","),
-            None => String::from("*"),
-        };
+        let label = ids
+            .as_ref()
+            .map_or_else(|| String::from("*"), |selected| selected.join(","));
         self.journal.record(format!("store.list:{label}"));
         self.listed.lock().unwrap().push(ids.clone());
         self.listed_rows
@@ -391,13 +454,17 @@ impl McpToolsetStore for FakeToolsetStore {
             .unwrap()
             .clone()
             .into_iter()
-            .filter(|row| ids.as_ref().is_none_or(|ids| ids.contains(&row.toolset_id)))
+            .filter(|row| {
+                ids.as_ref()
+                    .is_none_or(|wanted| wanted.contains(&row.toolset_id))
+            })
             .collect()
     }
 
     async fn get(&self, toolset_id: &str) -> ToolsetLookup {
         self.journal.record(format!("store.get:{toolset_id}"));
-        match *self.get_behavior.lock().unwrap() {
+        let behavior = *self.get_behavior.lock().unwrap();
+        match behavior {
             GetBehavior::Auto => Ok(self.rows.lock().unwrap().get(toolset_id).cloned()),
             GetBehavior::Fails => Err(store_failure()),
             GetBehavior::Unavailable => Err(transport_unavailable_error()),
@@ -416,19 +483,13 @@ impl McpToolsetStore for FakeToolsetStore {
             touched_by: touched_by.to_owned(),
         });
         let behavior = *self.update_behavior.lock().unwrap();
-        if let UpdateBehavior::Missing = behavior {
-            return Ok(None);
+        match behavior {
+            UpdateBehavior::Auto => Ok(Some(updated_toolset(data))),
+            UpdateBehavior::Missing => Ok(None),
+            UpdateBehavior::Duplicate => Err(duplicate_name_error()),
+            UpdateBehavior::Fails => Err(store_failure()),
+            UpdateBehavior::Unavailable => Err(pool_unavailable_error()),
         }
-        if let UpdateBehavior::Duplicate = behavior {
-            return Err(duplicate_name_error());
-        }
-        if let UpdateBehavior::Fails = behavior {
-            return Err(store_failure());
-        }
-        if let UpdateBehavior::Unavailable = behavior {
-            return Err(pool_unavailable_error());
-        }
-        Ok(Some(updated_toolset(data)))
     }
 
     async fn delete(&self, toolset_id: &str) -> ToolsetLookup {
@@ -661,7 +722,7 @@ impl SessionTermination for FakeTerminate {
         user_id: Option<&str>,
     ) -> SessionsTerminateResponse {
         self.journal.record(String::from("sessions.terminate"));
-        let pending = {
+        let stalled = {
             let mut state = self.state.lock().unwrap();
             state.calls.push((
                 session_id_prefix.map(str::to_owned),
@@ -669,8 +730,8 @@ impl SessionTermination for FakeTerminate {
             ));
             state.pending
         };
-        if pending {
-            return std::future::pending().await;
+        if stalled {
+            return pending().await;
         }
         self.response.lock().unwrap().clone()
     }

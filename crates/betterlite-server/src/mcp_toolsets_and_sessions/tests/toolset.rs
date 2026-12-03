@@ -613,15 +613,46 @@ async fn toolset_store_connection_failures_answer_503() {
 #[tokio::test]
 async fn toolset_store_statement_timeout_answers_503() {
     let fixture = ToolsetFixture::new();
-    fixture
-        .store()
-        .create_with(CreateBehavior::StatementTimeout);
+    fixture.store().create_with(CreateBehavior::ServerError {
+        code: "57014",
+        message: "canceling statement due to statement timeout",
+    });
     let reply = call(
         fixture.router(),
         post(TOOLSET_URI, Some(&admin()), MINIMAL_CREATE_BODY),
     )
     .await;
     assert_unavailable(&reply);
+}
+
+#[tokio::test]
+async fn toolset_store_lock_timeout_answers_503() {
+    let fixture = ToolsetFixture::new();
+    fixture.store().create_with(CreateBehavior::ServerError {
+        code: "55P03",
+        message: "canceling statement due to lock timeout",
+    });
+    let reply = call(
+        fixture.router(),
+        post(TOOLSET_URI, Some(&admin()), MINIMAL_CREATE_BODY),
+    )
+    .await;
+    assert_unavailable(&reply);
+}
+
+#[tokio::test]
+async fn toolset_store_cancelled_statement_stays_500() {
+    let fixture = ToolsetFixture::new();
+    fixture.store().create_with(CreateBehavior::ServerError {
+        code: "57014",
+        message: "canceling statement due to user request",
+    });
+    let reply = call(
+        fixture.router(),
+        post(TOOLSET_URI, Some(&admin()), MINIMAL_CREATE_BODY),
+    )
+    .await;
+    assert_internal(&reply);
 }
 
 #[tokio::test]

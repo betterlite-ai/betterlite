@@ -13,6 +13,8 @@ use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 
 use crate::management_payload::otel_span::ManagementSpanTransport;
 
+use self::SpanHookKind::{Failure, Success};
+
 use super::models::{MCPGatewaySessionsResponse, SessionsTerminateResponse};
 
 // toolset_db.py's five calls, boxed so the routes run over a fake in tests and over the MCPToolsetRepository in production
@@ -78,28 +80,36 @@ pub(crate) trait ManagementSpanHooks: Send + Sync {
         kind: SpanHookKind,
         payload: &ManagementPayload,
         parent: Option<&LiveSpan>,
-    ) -> Result<(), Infallible>;
+    );
 
-    async fn success(
-        &self,
-        payload: &ManagementPayload,
-        parent: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
-        self.record(SpanHookKind::Success, payload, parent).await
+    async fn success(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
+        self.record(Success, payload, parent).await;
     }
 
-    async fn failure(
-        &self,
-        payload: &ManagementPayload,
-        parent: Option<&LiveSpan>,
-    ) -> Result<(), Infallible> {
-        self.record(SpanHookKind::Failure, payload, parent).await
+    async fn failure(&self, payload: &ManagementPayload, parent: Option<&LiveSpan>) {
+        self.record(Failure, payload, parent).await;
     }
 }
 
 // One injected hook pair as B865's span transport; the wrapper builds one only when hooks are configured
 pub(crate) struct InjectedSpan {
     hooks: Arc<dyn ManagementSpanHooks>,
+}
+
+impl InjectedSpan {
+    // The transport trait forces a Result although the hooks cannot fail, so this adapter answers the single Ok
+    async fn hook(
+        &self,
+        kind: SpanHookKind,
+        payload: &ManagementPayload,
+        parent: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        match kind {
+            Success => self.hooks.success(payload, parent).await,
+            Failure => self.hooks.failure(payload, parent).await,
+        }
+        Ok(())
+    }
 }
 
 impl From<Arc<dyn ManagementSpanHooks>> for InjectedSpan {
@@ -117,7 +127,7 @@ impl ManagementSpanTransport for InjectedSpan {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.hooks.success(payload, parent_otel_span).await
+        self.hook(Success, payload, parent_otel_span).await
     }
 
     async fn failure_hook(
@@ -125,6 +135,6 @@ impl ManagementSpanTransport for InjectedSpan {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        self.hooks.failure(payload, parent_otel_span).await
+        self.hook(Failure, payload, parent_otel_span).await
     }
 }

@@ -3,17 +3,18 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_config::sections::mcp_toolset_storage::MCPToolsetStorageError;
-use betterlite_db::auxiliary_repository::repository::TableError;
-use betterlite_db::postgres_store::errors::DbError;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_mcp::auth::object_permission_hydration::record::AuthDecodeError;
 use serde::Serialize;
 use thiserror::Error;
-use tokio_postgres::error::SqlState;
 
 use crate::mcp::server_admin::error::Issue;
 use crate::proxy_helpers::checks::ProxyCheckError;
 use crate::search_tool_routes::body::BodyError;
+
+use self::database::database_unavailable;
+
+mod database;
 
 const INTERNAL_MESSAGE: &str = "Internal server error";
 const INTERNAL_TYPE: &str = "internal_server_error";
@@ -150,21 +151,6 @@ struct InternalMessage {
     message: &'static str,
     #[serde(rename = "type")]
     error_type: &'static str,
-}
-
-// LiteLLM's is_database_service_unavailable_error: no pooled connection, a driver transport failure, or a canceled statement (57014)
-fn database_unavailable(error: &MCPToolsetStorageError) -> bool {
-    let MCPToolsetStorageError::Table(TableError::Database(database)) = error else {
-        return false;
-    };
-    match database {
-        DbError::Pool { .. } | DbError::Backend { .. } => true,
-        DbError::SqlState { code, .. } => code == &SqlState::QUERY_CANCELED,
-        DbError::NoDbConnected
-        | DbError::InvalidRecord { .. }
-        | DbError::CreateNull
-        | DbError::UniqueViolation { .. } => false,
-    }
 }
 
 impl RouteError {

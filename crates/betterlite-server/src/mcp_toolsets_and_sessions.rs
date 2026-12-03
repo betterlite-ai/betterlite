@@ -168,8 +168,10 @@ pub fn toolset_routes(state: ToolsetState) -> Router {
 
 // GET and DELETE /v1/mcp/sessions, mounted by B9950 over its SessionRegistry
 pub fn session_routes(state: SessionState) -> Router {
-    let routes = get(get_mcp_gateway_sessions).delete(delete_sessions);
-    let router = Router::new().route(SESSIONS_PATH, routes).with_state(state);
+    let handlers = get(get_mcp_gateway_sessions).delete(delete_sessions);
+    let router = Router::new()
+        .route(SESSIONS_PATH, handlers)
+        .with_state(state);
     with_request_timeout(router)
 }
 
