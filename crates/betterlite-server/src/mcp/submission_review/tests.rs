@@ -82,6 +82,7 @@ async fn routes_without_a_context_fall_back_to_the_default_auth() {
 #[case("{}", None)]
 #[case(r#"{"review_notes":null}"#, None)]
 #[case(r#"{"review_notes":"later"}"#, Some("later"))]
+#[case(r#"{"review_notes":""}"#, Some(""))]
 #[case(r#"{"review_notes":"later","ignored":true}"#, Some("later"))]
 fn reject_requests_default_their_notes(#[case] body: &str, #[case] expected: Option<&str>) {
     let request: RejectMcpServerRequest = serde_json::from_str(body).unwrap();
