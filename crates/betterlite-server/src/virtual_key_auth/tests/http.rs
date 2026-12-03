@@ -776,6 +776,8 @@ async fn concurrent_request_isolation() {
     );
     let first = first.unwrap_or_else(|_| panic!("the first request authenticates"));
     let second = second.unwrap_or_else(|_| panic!("the second request authenticates"));
+    assert_eq!(principal_subject(&first).as_deref(), Some("sk-first"));
+    assert_eq!(principal_subject(&second).as_deref(), Some("sk-second"));
     assert_eq!(
         token_view(&extension(&first)).user_id.as_deref(),
         Some("sk-first")

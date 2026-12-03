@@ -34,7 +34,10 @@ impl MasterKeyResolver for StoredHashResolver {
     async fn resolve(&self, looked_up: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         if looked_up == self.stored {
-            return Ok(token(&[("user_id", JsonData::String("user-1".to_owned()))]));
+            return Ok(token(&[
+                ("token", JsonData::String(self.stored.to_owned())),
+                ("user_id", JsonData::String("user-1".to_owned())),
+            ]));
         }
         Err(AuthFailure::Http {
             detail: "invalid virtual key".to_owned(),
