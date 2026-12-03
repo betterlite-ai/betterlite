@@ -32,7 +32,7 @@ impl BatchListLimitError {
     }
 }
 
-pub fn validate_batch_list_limit(limit: Option<i64>) -> Result<(), BatchListLimitError> {
+pub const fn validate_batch_list_limit(limit: Option<i64>) -> Result<(), BatchListLimitError> {
     match limit {
         None => Ok(()),
         Some(value) if value < MIN_BATCH_LIST_LIMIT => {

@@ -86,17 +86,15 @@ impl BatchListRouteResult {
     }
 
     fn first_id_value(&self) -> Option<String> {
-        match &self.first_id {
-            Some(value) => value.clone(),
-            None => extra_text(&self.extra, "first_id"),
-        }
+        self.first_id
+            .as_ref()
+            .map_or_else(|| extra_text(&self.extra, "first_id"), Clone::clone)
     }
 
     fn last_id_value(&self) -> Option<String> {
-        match &self.last_id {
-            Some(value) => value.clone(),
-            None => extra_text(&self.extra, "last_id"),
-        }
+        self.last_id
+            .as_ref()
+            .map_or_else(|| extra_text(&self.extra, "last_id"), Clone::clone)
     }
 
     // Router.alist_batches: first_id filled once, last_id overwritten by every answered page, has_more any true.
