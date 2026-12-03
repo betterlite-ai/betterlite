@@ -3,7 +3,6 @@ use std::error::Error as StdError;
 use std::sync::Arc;
 
 use axum::extract::{Path, RawQuery, Request, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::{Extension, Json};
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
@@ -13,14 +12,15 @@ use betterlite_db::managed_resource_rows::wire::RowTimestamp;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_mcp::registry::resolution::{
-    AuthorizeDetails, AuthorizeError, AuthorizeOptions, NonAdminMissing, ResolutionSource,
-    ResolveError, ResolvedServer, ServerAccessCheck, authorize_server,
+    AuthorizeDetails, AuthorizeOptions, NonAdminMissing, ResolutionSource, ResolveError,
+    ResolvedServer, ServerAccessCheck, authorize_server,
 };
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry::table::ServerTables as _;
+use betterlite_mcp::registry_reload::error::MutationError;
 use chrono::NaiveDateTime;
 
-use super::refusal::HttpRefusal;
+use super::ports::{CatalogClock, CatalogHealth};
 use super::{CatalogError, CatalogRouteError, CatalogViews, response_status};
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
@@ -118,14 +118,14 @@ async fn authorize_row<Access, Sources, ToolsFailure, HealthFailure>(
     server_id: &str,
     resolved: Option<ResolvedServer>,
     allow_catalog_view: bool,
-) -> Result<McpServerTable, CatalogRouteError<Access, Sources, ToolsFailure>>
+) -> Result<ResolvedServer, CatalogRouteError<Access, Sources, ToolsFailure>>
 where
     Access: ServerAccessCheck,
     Sources: AccessibleServerSources,
     ToolsFailure: StdError + Send + Sync + 'static,
     HealthFailure: StdError + Send + Sync + 'static,
 {
-    let authorized = match authorize_server(
+    authorize_server(
         resolved,
         auth,
         views.access.as_ref(),
@@ -137,41 +137,24 @@ where
         access_details(server_id),
     )
     .await
-    {
-        Ok(authorized) => authorized,
-        Err(AuthorizeError::NotFound(detail)) => {
-            return Err(CatalogError::Refusal(HttpRefusal::object(
-                StatusCode::NOT_FOUND,
-                detail,
-            )));
-        }
-        Err(AuthorizeError::Forbidden(detail)) => {
-            return Err(CatalogError::Refusal(HttpRefusal::object(
-                StatusCode::FORBIDDEN,
-                detail,
-            )));
-        }
-        Err(AuthorizeError::Access(failure)) => return Err(CatalogError::Access(failure)),
-    };
-    if matches!(&authorized.source, ResolutionSource::Db) {
-        views.health.add_server(&authorized.table).await?;
-    }
-    Ok(authorized.table)
+    .map_err(CatalogRouteError::<Access, Sources, ToolsFailure>::from)
 }
 
-async fn checked_row<Access, Sources, ToolsFailure, HealthFailure>(
-    views: &CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
+async fn checked_row(
+    health: &dyn CatalogHealth<Error = HealthFailure>,
+    clock: &dyn CatalogClock,
     server_id: &str,
-    mut row: McpServerTable,
+    authorized: ResolvedServer,
     include_reachability: bool,
-) -> McpServerTable
+) -> Result<McpServerTable, MutationError>
 where
-    Access: ServerAccessCheck,
-    Sources: AccessibleServerSources,
-    ToolsFailure: StdError + Send + Sync + 'static,
     HealthFailure: StdError + Send + Sync + 'static,
 {
-    match views.health.check_server(server_id).await {
+    if matches!(&authorized.source, ResolutionSource::Db) {
+        health.add_server(&authorized.table).await?;
+    }
+    let mut row = authorized.table;
+    match health.check_server(server_id).await {
         Ok(checked) => {
             row.status = Some(
                 response_status(checked.status, include_reachability).unwrap_or(McpStatus::Unknown),
@@ -186,11 +169,11 @@ where
                 "Error performing health check on server"
             );
             row.status = Some(McpStatus::Unknown);
-            row.last_health_check = fallback_timestamp(views.clock.now_local());
+            row.last_health_check = fallback_timestamp(clock.now_local());
             row.health_check_error = Some(error.to_string());
         }
     }
-    row
+    Ok(row)
 }
 
 async fn reveal_server<Access, Sources, ToolsFailure, HealthFailure>(
@@ -262,7 +245,14 @@ where
         drop(registry);
         (resolved, allow)
     };
-    let table = authorize_row(&views, &auth, &server_id, resolved, allow_catalog_view).await?;
-    let row = checked_row(&views, &server_id, table, include_reachability).await;
+    let authorized = authorize_row(&views, &auth, &server_id, resolved, allow_catalog_view).await?;
+    let row = checked_row(
+        views.health.as_ref(),
+        views.clock.as_ref(),
+        &server_id,
+        authorized,
+        include_reachability,
+    )
+    .await?;
     reveal_server(&views, &auth, &row, restricted).await
 }

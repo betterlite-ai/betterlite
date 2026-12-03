@@ -329,27 +329,23 @@ impl CatalogHealth for FakeHealth {
     }
 
     async fn with_health_unfiltered(&self, server_ids: Option<&[String]>) -> Vec<McpServerTable> {
-        self.unfiltered_calls
+        record_call(
+            &self.unfiltered_calls,
+            server_ids.map(<[String]>::to_vec),
+            "the unfiltered calls lock",
+        );
+        let rows = self
+            .unfiltered
             .lock()
-            .expect("the unfiltered calls lock")
-            .push(server_ids.map(<[String]>::to_vec));
-        server_ids.map_or_else(
-            || {
-                self.unfiltered
-                    .lock()
-                    .expect("the health rows lock")
-                    .clone()
-            },
-            |ids| {
-                self.unfiltered
-                    .lock()
-                    .expect("the health rows lock")
-                    .iter()
-                    .filter(|row| ids.contains(&row.server_id))
-                    .cloned()
-                    .collect()
-            },
-        )
+            .expect("the health rows lock")
+            .clone();
+        match server_ids {
+            Some(ids) => rows
+                .into_iter()
+                .filter(|row| ids.contains(&row.server_id))
+                .collect(),
+            None => rows,
+        }
     }
 
     async fn check_server(&self, server_id: &str) -> Result<McpServerTable, FakePortFailure> {

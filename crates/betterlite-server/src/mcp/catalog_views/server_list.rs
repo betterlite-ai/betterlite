@@ -11,15 +11,19 @@ use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin
 use betterlite_auth::ui_session_identity::is_ui_session_credential;
 use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
+use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_mcp::registry::resolution::ServerAccessCheck;
+use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry::table::ServerTables as _;
 
+use super::ports::CatalogDatabase;
 use super::refusal::HttpRefusal;
 use super::{CatalogError, CatalogRouteError, CatalogViews};
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
+use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::management_server_access::{
     AccessibleServerSources,
     is_restricted_virtual_key_request as restricted_key_request, // ast-grep-ignore: no-long-names - LiteLLM's predicate name, the name the task sets
@@ -91,10 +95,8 @@ where
         };
         rows.push(registry.server_table(server));
     }
-    let public_ids = registry.public_mcp_servers();
-    let redacted = redact_mcp_credentials_list(&rows, &registry, public_ids);
     drop(registry);
-    redacted.map_err(CatalogError::Redaction)
+    Ok(rows)
 }
 
 async fn accessible_rows<Access, Sources, ToolsFailure, HealthFailure>(
@@ -131,30 +133,20 @@ where
         }
         rows
     };
-    let registry = views.registry.read().await;
-    let public_ids = registry.public_mcp_servers();
-    let redacted = redact_mcp_credentials_list(&rows, &registry, public_ids);
-    drop(registry);
-    redacted.map_err(CatalogError::Redaction)
+    Ok(rows)
 }
 
 // The annotations are set before the sanitizers run; B4717 decides which of them survive
-async fn annotate_credentials<Access, Sources, ToolsFailure, HealthFailure>(
-    views: &CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
+async fn annotate_credentials(
+    database: Option<&dyn CatalogDatabase>,
     auth: &UserAPIKeyAuth,
     rows: &mut [McpServerTable],
-) -> Result<(), CatalogRouteError<Access, Sources, ToolsFailure>>
-where
-    Access: ServerAccessCheck,
-    Sources: AccessibleServerSources,
-    ToolsFailure: StdError + Send + Sync + 'static,
-    HealthFailure: StdError + Send + Sync + 'static,
-{
+) -> Result<(), McpTableError> {
     let user_id = auth.request_quota_view().user_id.unwrap_or_default();
     if user_id.is_empty() {
         return Ok(());
     }
-    let Some(database) = views.database.as_ref() else {
+    let Some(database_port) = database else {
         return Ok(());
     };
     let byok_ids: Vec<String> = rows
@@ -165,7 +157,9 @@ where
     if byok_ids.is_empty() {
         return Ok(());
     }
-    let with_credentials = database.credential_server_ids(user_id, &byok_ids).await?;
+    let with_credentials = database_port
+        .credential_server_ids(user_id, &byok_ids)
+        .await?;
     for server in rows {
         if server.is_byok.0 {
             server.has_user_credential = Some(with_credentials.contains(&server.server_id));
@@ -174,29 +168,23 @@ where
     Ok(())
 }
 
-async fn reveal_rows<Access, Sources, ToolsFailure, HealthFailure>(
-    views: &CatalogViews<Access, Sources, ToolsFailure, HealthFailure>,
+async fn reveal_rows(
+    registry: &SharedRegistry,
     auth: &UserAPIKeyAuth,
-    rows: Vec<McpServerTable>,
+    rows: &[McpServerTable],
     restricted: bool,
-) -> Result<Vec<McpServerTable>, CatalogRouteError<Access, Sources, ToolsFailure>>
-where
-    Access: ServerAccessCheck,
-    Sources: AccessibleServerSources,
-    ToolsFailure: StdError + Send + Sync + 'static,
-    HealthFailure: StdError + Send + Sync + 'static,
-{
-    let registry = views.registry.read().await;
-    let public_ids = registry.public_mcp_servers();
+) -> Result<Vec<McpServerTable>, CredentialViewError> {
+    let guard = registry.read().await;
+    let public_ids = guard.public_mcp_servers();
     let visible = if restricted {
-        sanitize_virtual_key_list(&rows, &registry, public_ids)
+        sanitize_virtual_key_list(rows, &guard, public_ids)
     } else if !user_is_full_admin(auth) {
-        sanitize_non_admin_list(&rows, &registry, public_ids)
+        sanitize_non_admin_list(rows, &guard, public_ids)
     } else {
-        Ok(rows)
+        redact_mcp_credentials_list(rows, &guard, public_ids)
     };
-    drop(registry);
-    visible.map_err(CatalogError::Redaction)
+    drop(guard);
+    visible
 }
 
 pub(crate) async fn list_servers<Access, Sources, ToolsFailure, HealthFailure>(
@@ -239,7 +227,7 @@ where
             row.connected_app_reachable = Some(reachable.contains(&row.server_id));
         }
     }
-    annotate_credentials(&views, &auth, &mut rows).await?;
-    let visible = reveal_rows(&views, &auth, rows, restricted).await?;
+    annotate_credentials(views.database.as_deref(), &auth, &mut rows).await?;
+    let visible = reveal_rows(&views.registry, &auth, &rows, restricted).await?;
     Ok(Json(visible).into_response())
 }

@@ -15,7 +15,7 @@ use betterlite_config::sections::mcp_management_mode::ManagementMode;
 use betterlite_db::managed_resource_rows::mcp::McpStatus;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_mcp::access::AccessError;
-use betterlite_mcp::registry::resolution::{ResolveError, ServerAccessCheck};
+use betterlite_mcp::registry::resolution::{AuthorizeError, ResolveError, ServerAccessCheck};
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -109,6 +109,26 @@ where
     Connections(#[from] AccessError),
     #[error(transparent)]
     DefaultAuth(#[from] AuthError),
+}
+
+impl<AccessFailure, SourcesFailure, ToolsFailure> From<AuthorizeError<AccessFailure>>
+    for CatalogError<AccessFailure, SourcesFailure, ToolsFailure>
+where
+    AccessFailure: StdError + Send + Sync + 'static,
+    SourcesFailure: StdError + Send + Sync + 'static,
+    ToolsFailure: StdError + Send + Sync + 'static,
+{
+    fn from(error: AuthorizeError<AccessFailure>) -> Self {
+        match error {
+            AuthorizeError::NotFound(detail) => {
+                Self::Refusal(HttpRefusal::object(StatusCode::NOT_FOUND, detail))
+            }
+            AuthorizeError::Forbidden(detail) => {
+                Self::Refusal(HttpRefusal::object(StatusCode::FORBIDDEN, detail))
+            }
+            AuthorizeError::Access(source) => Self::Access(source),
+        }
+    }
 }
 
 #[derive(Serialize)]
