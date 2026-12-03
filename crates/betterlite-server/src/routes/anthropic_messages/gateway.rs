@@ -35,6 +35,7 @@ mod render;
 mod selector;
 mod service;
 mod standins;
+mod stream_cost;
 mod tests;
 pub(crate) use chat::GatewayChatCompletion;
 pub(crate) use selector::{GatewayMessagesConfig, GatewaySelector};
@@ -72,6 +73,7 @@ pub(super) struct GatewayParts {
     pub(super) chat: Result<GatewayChatCompletion, GatewaySetupError>,
     pub(super) polyfill: Result<context::GatewayPolyfill, GatewaySetupError>,
     pub(super) cache: cache::GatewayCache,
+    pub(super) stream_costs: stream_cost::GatewayStreamCosts,
     pub(super) redactor: Result<Arc<Redactor>, GatewaySetupError>,
 }
 impl GatewayMessagesDispatch {
@@ -101,6 +103,7 @@ impl GatewayMessagesDispatch {
                 chat: GatewayChatCompletion::new(config, executor, state),
                 polyfill: context::GatewayPolyfill::new(config, &state.executor),
                 cache: cache::GatewayCache::new(config, &state.shared.environment),
+                stream_costs: stream_cost::GatewayStreamCosts::new(state),
                 redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
                     .map(Arc::new)
                     .map_err(GatewaySetupError::Redactor),

@@ -43,7 +43,7 @@ pub(super) async fn dispatch_with(
         .redactor
         .as_ref()
         .map_err(|error| render::plain(error.to_string()))?;
-    let (context, errors) = tracking(redactor, &model, provider.as_deref());
+    let (context, errors) = tracking(parts, redactor, &model, provider.as_deref(), &data);
     let host = parts
         .host
         .as_ref()
@@ -85,9 +85,11 @@ async fn dispatch_outcome(
     }
 }
 fn tracking<'tracking>(
+    parts: &GatewayParts,
     redactor: &'tracking Arc<Redactor>,
     model: &'tracking str,
     provider: Option<&'tracking str>,
+    data: &JsonMap,
 ) -> (FailureContext<'tracking>, render::StreamErrors) {
     let context = FailureContext {
         model,
@@ -97,9 +99,17 @@ fn tracking<'tracking>(
     let errors = render::StreamErrors {
         model: model.to_owned(),
         provider: provider.map(str::to_owned),
+        response_cost: parts.stream_costs.for_call(deployment_id(data), model),
         redactor: Arc::clone(redactor),
     };
     (context, errors)
+}
+
+fn deployment_id(data: &JsonMap) -> Option<&str> {
+    data.get("litellm_metadata")?
+        .get("model_info")?
+        .get("id")?
+        .as_str()
 }
 async fn native_entry(
     parts: &GatewayParts,
