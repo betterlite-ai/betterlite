@@ -25,9 +25,9 @@ const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/models/{model_id}",
     "/v1/models/{model_id}",
-    "/files/{file_id:path}/content",
-    "/v1/files/{file_id:path}/content",
-    "/{provider}/v1/files/{file_id:path}/content",
+    "/files/{file_id:path}",
+    "/v1/files/{file_id:path}",
+    "/{provider}/v1/files/{file_id:path}",
 ];
 
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
