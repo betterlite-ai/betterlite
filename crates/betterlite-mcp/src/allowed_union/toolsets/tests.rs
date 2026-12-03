@@ -1,5 +1,6 @@
 #![cfg(test)]
 use crate::allowed_union::tests::support::{permissions, registry, strings, tool_rows, union};
+use crate::allowed_union::toolsets::ToolsetPermissions as _;
 use crate::allowed_union::{CacheValue, UnionSettings};
 use rstest::rstest;
 use std::collections::BTreeMap;

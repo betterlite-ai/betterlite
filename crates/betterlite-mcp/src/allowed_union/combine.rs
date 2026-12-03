@@ -1,4 +1,6 @@
 use super::caller::Caller;
+use super::open::{OpenChannels as _, ordered};
+use super::submitted::SubmittedServers as _;
 use super::{GrantSource, ServerUnion, ToolsetCache, UnionError, UnionReads};
 use crate::access::{AccessScope, ServerAccess};
 use crate::registry::lookup::ServerLookups as _;
@@ -23,7 +25,7 @@ impl<U: UnionReads, G: GrantSource, C: ToolsetCache> ServerUnion<'_, U, G, C> {
     ) -> Result<Vec<String>, UnionError> {
         if managed_agent_policy(auth).is_some() {
             let managed = self.grants.managed_servers(auth).await?;
-            return Ok(Self::bounded(
+            return Ok(self.bounded(
                 managed
                     .into_iter()
                     .filter(|id| {
@@ -43,7 +45,7 @@ impl<U: UnionReads, G: GrantSource, C: ToolsetCache> ServerUnion<'_, U, G, C> {
             return Ok(Vec::new());
         }
         let combined = self.guarded(auth, access, &caller).await;
-        Ok(Self::bounded(combined, auth))
+        Ok(self.bounded(combined, auth))
     }
 
     async fn guarded(
@@ -88,8 +90,7 @@ impl<U: UnionReads, G: GrantSource, C: ToolsetCache> ServerUnion<'_, U, G, C> {
         caller: &Caller,
     ) -> Result<Vec<String>, UnionError> {
         let resolved = self.resolve(auth, access).await?;
-        let mut combined: IndexSet<String> = self
-            .ordered(resolved.server_ids.clone())
+        let mut combined: IndexSet<String> = ordered(self.registry, resolved.server_ids.clone())
             .into_iter()
             .collect();
         combined.extend(
@@ -142,8 +143,8 @@ impl<U: UnionReads, G: GrantSource, C: ToolsetCache> ServerUnion<'_, U, G, C> {
         }
     }
 
-    fn bounded(ids: Vec<String>, auth: Option<&UserAPIKeyAuth>) -> Vec<String> {
-        let scope = Self::session_scope(auth);
+    fn bounded(&self, ids: Vec<String>, auth: Option<&UserAPIKeyAuth>) -> Vec<String> {
+        let scope = self.session_scope(auth);
         ids.into_iter()
             .filter(|id| scope.is_none_or(|resource| id == resource))
             .collect()

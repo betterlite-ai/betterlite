@@ -1,16 +1,16 @@
 #![cfg(test)]
 pub(super) mod support;
-use super::ServerUnion;
-type Union = ServerUnion<'static, Fake, Fake, Fake>;
+use super::open::OpenChannels as _;
 use crate::access::{AccessScope, ServerAccess};
 use betterlite_auth::admitted_user::with_session_resource_server_id;
 use betterlite_auth::master_key_admin::master_key_admin_auth;
 use betterlite_auth::request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::source_auth::with_explicit_grants_only;
 use betterlite_models::key_digest::hashing::hash_token;
 use rstest::rstest;
 use secrecy::SecretString;
-use support::{Fake, auth, registry, strings, subject, union};
+use support::{auth, registry, strings, subject, union};
 
 #[rstest]
 #[case::absent(None, true)]
@@ -89,6 +89,22 @@ async fn explicit_permission(#[case] json: &str, #[case] expected: &[&str]) {
     }
 }
 
+#[tokio::test]
+async fn explicit_permission_fallback_skips_submitted() {
+    let registry = registry();
+    let mut resolver = union(&registry);
+    resolver.grants.fault = Some("access");
+    let caller = auth(
+        r#"{"user_id":"test-user","object_permission":{"object_permission_id":"test-p","mcp_servers":[]}}"#,
+    );
+    assert_eq!(
+        resolver.allowed_servers(Some(&caller), None).await.unwrap(),
+        strings(&["test-open", "test-own"])
+    );
+    assert!(resolver.reads.calls.lock().unwrap().is_empty());
+    assert!(resolver.cache.calls.lock().unwrap().is_empty());
+}
+
 #[rstest]
 #[case::normal(None, false)]
 #[case::admin(None, true)]
@@ -106,7 +122,7 @@ async fn session_ceiling(#[case] fault: Option<&'static str>, #[case] admin: boo
         ),
         Some("test-own".to_owned()),
     );
-    assert_eq!(Union::session_scope(Some(&caller)), Some("test-own"));
+    assert_eq!(resolver.session_scope(Some(&caller)), Some("test-own"));
     assert_eq!(
         resolver.allowed_servers(Some(&caller), None).await.unwrap(),
         strings(&["test-own"])
@@ -115,9 +131,9 @@ async fn session_ceiling(#[case] fault: Option<&'static str>, #[case] admin: boo
     let missing_resource = resolver.allowed_servers(Some(&absent), None).await.unwrap();
     assert!(missing_resource.is_empty());
     let key = with_session_resource_server_id(auth("{}"), Some("test-own".to_owned()));
-    assert_eq!(Union::session_scope(Some(&key)), None);
-    assert_eq!(Union::session_scope(None), None);
-    assert_eq!(Union::session_scope(Some(&subject("{}"))), None);
+    assert_eq!(resolver.session_scope(Some(&key)), None);
+    assert_eq!(resolver.session_scope(None), None);
+    assert_eq!(resolver.session_scope(Some(&subject("{}"))), None);
 }
 
 #[rstest]
@@ -224,10 +240,7 @@ async fn access_override_and_admin() {
     );
 }
 
-#[tokio::test]
-async fn managed_policy_precedes_union() {
-    let registry = registry();
-    let mut resolver = union(&registry);
+fn managed_caller() -> UserAPIKeyAuth {
     let mut caller = subject(
         r#"{"object_permission":{"object_permission_id":"test-p","mcp_servers":["no-mcp-servers"]}}"#,
     );
@@ -242,6 +255,14 @@ async fn managed_policy_precedes_union() {
         invoked_agent_policy: None,
         source_team_rpm_limits: None,
     });
+    caller
+}
+
+#[tokio::test]
+async fn managed_policy_precedes_union() {
+    let registry = registry();
+    let resolver = union(&registry);
+    let caller = managed_caller();
     assert_eq!(
         resolver.allowed_servers(Some(&caller), None).await.unwrap(),
         strings(&["test-grant"])
@@ -262,7 +283,15 @@ async fn managed_policy_precedes_union() {
             .unwrap(),
         strings(&["test-grant"])
     );
-    let scoped = with_session_resource_server_id(caller, Some("test-open".to_owned()));
+    assert!(resolver.reads.calls.lock().unwrap().is_empty());
+    assert!(resolver.cache.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn managed_policy_session_ceiling() {
+    let registry = registry();
+    let mut resolver = union(&registry);
+    let scoped = with_session_resource_server_id(managed_caller(), Some("test-open".to_owned()));
     let outside_resource = resolver.allowed_servers(Some(&scoped), None).await.unwrap();
     assert!(outside_resource.is_empty());
     resolver.grants.fault = Some("managed");
@@ -274,8 +303,6 @@ async fn managed_policy_precedes_union() {
             .to_string(),
         "test-managed"
     );
-    assert!(resolver.reads.calls.lock().unwrap().is_empty());
-    assert!(resolver.cache.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

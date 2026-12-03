@@ -43,7 +43,7 @@ impl Default for Fake {
     }
 }
 impl Fake {
-    fn answer<T>(&self, action: &str, detail: String, value: T) -> Ready<Result<T, UnionError>> {
+    fn answer<T>(&self, action: &str, detail: &str, value: T) -> Ready<Result<T, UnionError>> {
         self.calls
             .lock()
             .unwrap()
@@ -59,14 +59,14 @@ impl UnionReads for Fake {
     fn has_database(&self) -> bool {
         !self.no_database
     }
-    async fn submitted_server_ids(&self, user: &str) -> Answer<Vec<String>> {
-        self.answer("submitted", user.to_owned(), self.submitted.clone())
+    async fn submitted_server_ids(&self, user_id: &str) -> Answer<Vec<String>> {
+        self.answer("submitted", user_id, self.submitted.clone())
             .await
     }
-    async fn toolsets(&self, ids: &[String], fresh: bool) -> Answer<Vec<ToolsetRow>> {
+    async fn toolsets(&self, ids: &[String], use_writer: bool) -> Answer<Vec<ToolsetRow>> {
         self.answer(
             "toolsets",
-            format!("{}:{fresh}", ids.join(",")),
+            &format!("{}:{use_writer}", ids.join(",")),
             self.tools.clone(),
         )
         .await
@@ -74,31 +74,29 @@ impl UnionReads for Fake {
 }
 impl GrantSource for Fake {
     async fn managed_servers(&self, _auth: Option<&UserAPIKeyAuth>) -> Answer<Vec<String>> {
-        self.answer("managed", String::new(), self.access.server_ids.clone())
+        self.answer("managed", "", self.access.server_ids.clone())
             .await
     }
     async fn admin_unscoped(&self, _auth: Option<&UserAPIKeyAuth>) -> Answer<bool> {
-        self.answer("admin", String::new(), self.admin).await
+        self.answer("admin", "", self.admin).await
     }
     async fn access(&self, _auth: Option<&UserAPIKeyAuth>) -> Answer<ServerAccess> {
-        self.answer("access", String::new(), self.access.clone())
-            .await
+        self.answer("access", "", self.access.clone()).await
     }
 }
 impl ToolsetCache for Fake {
     async fn get(&self, key: &str) -> Answer<Option<CacheValue>> {
-        self.answer("get", key.to_owned(), self.cached.clone())
-            .await
+        self.answer("get", key, self.cached.clone()).await
     }
-    async fn set(&self, key: &str, value: CacheValue, ttl: u64) -> Answer<()> {
+    async fn set(&self, key: &str, value: CacheValue, ttl_secs: u64) -> Answer<()> {
         self.writes
             .lock()
             .unwrap()
-            .push((key.to_owned(), value, ttl));
-        self.answer("set", key.to_owned(), ()).await
+            .push((key.to_owned(), value, ttl_secs));
+        self.answer("set", key, ()).await
     }
     async fn delete(&self, key: &str) -> Answer<()> {
-        self.answer("delete", key.to_owned(), ()).await
+        self.answer("delete", key, ()).await
     }
 }
 pub(crate) fn strings(ids: &[&str]) -> Vec<String> {
@@ -156,15 +154,18 @@ pub(crate) fn tool_rows() -> Vec<ToolsetRow> {
 }
 
 use std::io::{self, Write};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use tracing::Subscriber;
 use tracing_subscriber::fmt::MakeWriter;
 #[derive(Clone, Default)]
 pub(crate) struct Logs(Arc<Mutex<Vec<u8>>>);
 impl Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())

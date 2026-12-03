@@ -1,4 +1,5 @@
 #![cfg(test)]
+use crate::allowed_union::open::OpenChannels as _;
 use crate::allowed_union::tests::support::{auth, registry, strings, subject, union};
 use betterlite_auth::source_auth::{fixtures::admitted_subject, with_explicit_grants_only};
 use rstest::rstest;

@@ -1,5 +1,6 @@
 #![cfg(test)]
 use crate::allowed_union::CacheValue;
+use crate::allowed_union::submitted::SubmittedServers as _;
 use crate::allowed_union::tests::support::{auth, registry, strings, union};
 use rstest::rstest;
 
