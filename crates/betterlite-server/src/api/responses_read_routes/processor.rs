@@ -60,7 +60,6 @@ pub(crate) struct ProviderOutcome {
     pub(crate) api_base: String,
 }
 
-// B004's mapped provider exception, as the route renders it
 pub(crate) struct ProviderFailure {
     pub(crate) message: String,
     pub(crate) status: u16,
@@ -128,7 +127,6 @@ pub(crate) trait ResponsesProcessor: Send + Sync {
     ) -> Result<ProviderOutcome, Box<ProviderFailure>>;
 }
 
-// B933's read executor and B1116's write path each ask their own ClientSource trait; one adapter answers both
 pub(crate) struct ProxiedSource {
     pub(crate) client: ProxiedClient,
 }

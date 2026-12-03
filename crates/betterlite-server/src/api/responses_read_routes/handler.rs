@@ -23,7 +23,6 @@ use crate::pre_call::route_type::RouteType;
 
 mod provider;
 
-// the three prefixes stay in lockstep: every path is registered under /v1, bare and /openai/v1
 pub(crate) fn router(state: Arc<ResponsesReadState>) -> Router {
     let mut router = Router::new();
     for prefix in ["/v1", "", "/openai/v1"] {
@@ -44,7 +43,6 @@ pub(crate) fn router(state: Arc<ResponsesReadState>) -> Router {
     router.with_state(state)
 }
 
-// the four routes share one handler; the matched pattern and the method name the operation
 async fn dispatch(
     State(state): State<Arc<ResponsesReadState>>,
     caller: Option<Extension<AuthContext>>,
@@ -68,7 +66,6 @@ async fn dispatch(
     .await
 }
 
-// input_items never selects polling; only the id route carries GET and DELETE at the same pattern
 fn matched_operation(request: &Request) -> ProviderOperation {
     let matched = request
         .extensions()
@@ -166,7 +163,6 @@ fn deleted_body(response_id: &str) -> DeletedPollingResponse<'_> {
     }
 }
 
-// an uncaught polling HTTPException is a FastAPI detail body, except the owner denial, which is the shared 403 envelope
 fn polling_failure(error: PollingRouteError) -> Response {
     match error {
         PollingRouteError::Forbidden(denial) => denial_response(denial.to_string(), 403, None),

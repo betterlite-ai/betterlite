@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -152,9 +152,12 @@ impl PollingRouteStore for FakeStore {
         {
             state.insert("status".to_owned(), Json::Text("cancelled".to_owned()));
         }
+        drop(stored);
         Ok(matches!(self.cancel_result, MutationResult::Succeeded))
     }
 }
+
+type CacheGuard<'a> = MutexGuard<'a, BTreeMap<String, Vec<u8>>>;
 
 struct FakeCache {
     values: Mutex<BTreeMap<String, Vec<u8>>>,
@@ -179,43 +182,33 @@ impl FakeCache {
             .insert(CACHE_KEY.to_owned(), encoded);
         cache
     }
+
+    fn values(&self, operation: CacheFailure) -> Result<CacheGuard<'_>, PollingCacheError> {
+        if self.failure == Some(operation) {
+            return Err(operation.error(String::from("boom")));
+        }
+        self.values
+            .lock()
+            .map_err(|error| operation.error(error.to_string()))
+    }
 }
 
 #[async_trait]
 impl PollingCache for FakeCache {
     async fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PollingCacheError> {
-        if matches!(self.failure, Some(CacheFailure::Read)) {
-            return Err(PollingCacheError::Read(String::from("boom")));
-        }
-        let values = self
-            .values
-            .lock()
-            .map_err(|error| PollingCacheError::Read(error.to_string()))?;
-        Ok(values.get(key).cloned())
+        Ok(self.values(CacheFailure::Read)?.get(key).cloned())
     }
 
     async fn write(&self, key: &str, value: &str, _ttl: i64) -> Result<(), PollingCacheError> {
-        if matches!(self.failure, Some(CacheFailure::Write)) {
-            return Err(PollingCacheError::Write(String::from("boom")));
-        }
-        self.values
-            .lock()
-            .map_err(|error| PollingCacheError::Write(error.to_string()))?
+        self.values(CacheFailure::Write)?
             .insert(key.to_owned(), value.as_bytes().to_vec());
         Ok(())
     }
 
     async fn delete(&self, key: &str) -> Result<i64, PollingCacheError> {
-        if matches!(self.failure, Some(CacheFailure::Delete)) {
-            return Err(PollingCacheError::Delete(String::from("boom")));
-        }
-        let removed = self
-            .values
-            .lock()
-            .map_err(|error| PollingCacheError::Delete(error.to_string()))?
-            .remove(key)
-            .is_some();
-        Ok(i64::from(removed))
+        Ok(i64::from(
+            self.values(CacheFailure::Delete)?.remove(key).is_some(),
+        ))
     }
 }
 
@@ -227,11 +220,21 @@ fn real_store(cache: FakeCache) -> ResponsePollingStore {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CacheFailure {
     Read,
     Write,
     Delete,
+}
+
+impl CacheFailure {
+    fn error(self, detail: String) -> PollingCacheError {
+        match self {
+            Self::Read => PollingCacheError::Read(detail),
+            Self::Write => PollingCacheError::Write(detail),
+            Self::Delete => PollingCacheError::Delete(detail),
+        }
+    }
 }
 
 fn cached_record_failure(failure: CacheFailure) -> FakeCache {
@@ -591,7 +594,6 @@ async fn real_store_mutation_failures() {
     );
 }
 
-// a read that raises is an absent state, so GET answers 404 rather than an internal error
 async fn real_store_read_failure() {
     assert_missing_cache(cached_record_failure(CacheFailure::Read)).await;
 }

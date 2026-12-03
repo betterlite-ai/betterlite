@@ -19,7 +19,6 @@ struct ErrorFields {
     code: WireField,
 }
 
-// user_api_key_auth's missing-key answer, before any route work
 pub(crate) fn missing_key_response() -> Response {
     envelope(
         401,
@@ -33,7 +32,6 @@ pub(crate) fn missing_key_response() -> Response {
     )
 }
 
-// B004's _handle_llm_api_exception: the mapped status, type, param and string code as an error object
 pub(crate) fn failure_response(failure: &ProviderFailure, call_id: Option<&str>) -> Response {
     envelope(
         failure.status,
@@ -47,7 +45,6 @@ pub(crate) fn failure_response(failure: &ProviderFailure, call_id: Option<&str>)
     )
 }
 
-// B929 and polling owner denials share this status-specific error envelope.
 pub(crate) fn denial_response(message: String, status: u16, call_id: Option<&str>) -> Response {
     let error_type = if status == 403 {
         String::from("permission_error")
@@ -66,7 +63,6 @@ pub(crate) fn denial_response(message: String, status: u16, call_id: Option<&str
     )
 }
 
-// a pre-call refusal is a proxy exception, a rate limit or an HTTPException; only the last is a detail body
 pub(crate) fn pre_call_failure(error: PreCallError) -> Response {
     match error.failure {
         PreCallFailure::Proxy(exception) => exception_response(&exception),

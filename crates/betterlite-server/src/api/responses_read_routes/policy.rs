@@ -11,7 +11,6 @@ use betterlite_secrets::secret_codec::diagnostics::SecretDiagnostics;
 use betterlite_secrets::secret_codec::{NonceSource, StoredCipher};
 use indexmap::IndexMap;
 
-// the two Responses ID security entry points these routes call, behind a seam a route test can answer without a cipher
 pub(crate) trait ResponsesIdPolicy: Send + Sync {
     fn authorize(
         &self,

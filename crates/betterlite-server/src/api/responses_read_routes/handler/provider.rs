@@ -126,7 +126,6 @@ async fn finish_provider(
     })
 }
 
-// _read_request_body runs first, then the path id replaces any body response_id; only api-version travels from the query
 fn request_data(mut data: JsonMap, response_id: &str, parts: &Parts) -> JsonMap {
     data.insert(
         String::from("response_id"),
@@ -144,7 +143,6 @@ fn query_api_version(raw_query: Option<&str>) -> Option<String> {
         .find_map(|(name, value)| (name == "api-version").then(|| value.into_owned()))
 }
 
-// B929 rewrites a managed provider id to its original and refuses a foreign owner; the hook reads and writes response_id and the addressed id
 fn authorize(
     state: &ResponsesReadState,
     context: &AuthContext,

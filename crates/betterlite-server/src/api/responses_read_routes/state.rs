@@ -16,7 +16,6 @@ use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
 use crate::state::ServerState;
 
-// everything the four handlers read from config, snapshotted once when the router is built
 pub(crate) struct ResponsesReadState {
     pub(crate) version: String,
     pub(crate) pre_call: Arc<dyn PreCall<MessagesKey>>,
@@ -38,7 +37,6 @@ impl ResponsesReadState {
             user_model: None,
             model_defaults: ModelDefaults::default(),
         };
-        // no Redis cache adapter is mounted on this build path, so the polling routes answer their no-Redis branch
         let polling: Arc<dyn PollingRouteStore> = Arc::new(ResponsePollingStore {
             cache: None,
             ttl: DEFAULT_TTL,

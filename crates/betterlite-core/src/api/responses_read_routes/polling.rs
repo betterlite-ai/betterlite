@@ -54,7 +54,6 @@ impl PollingRoute {
     }
 }
 
-// the route-level store: a read failure answers as a missing state, while a cancel swallows cache trouble as the write does
 #[async_trait]
 pub trait PollingRouteStore: Send + Sync {
     fn cache_configured(&self) -> bool;
@@ -168,7 +167,6 @@ pub async fn run_polling_route(
                     detail: CANCEL_FAILED_DETAIL,
                 });
             }
-            // a cache that lost the record between the write and this read answers JSON null
             Ok(PollingRouteResult::Cancelled(
                 store.read(polling_id, access).await?,
             ))
