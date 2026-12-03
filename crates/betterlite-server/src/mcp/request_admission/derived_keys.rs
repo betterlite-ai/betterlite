@@ -49,11 +49,10 @@ impl DerivedKeys {
                 .await;
         }
         let configured = signing.clone();
-        self.configured_session
-            .once(master_key, move |key| {
-                resolve_session_signing_keys(key, &configured).map_err(DerivedKeyError::from)
-            })
-            .await
+        derive_once(&self.configured_session, master_key, move |key| {
+            resolve_session_signing_keys(key, &configured).map_err(DerivedKeyError::from)
+        })
+        .await
     }
 }
 
@@ -128,17 +127,6 @@ impl<K: Send + 'static> Slot<K> {
         Ok(keys)
     }
 
-    // A configured signing key is not cached, as in LiteLLM, but its job outlives its request
-    pub(crate) async fn once(
-        &self,
-        master_key: &SecretString,
-        derive: impl FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
-    ) -> Result<Arc<K>, DerivedKeyError> {
-        let mut state = self.state.lock().await;
-        let (_key, outcome) = collect_job(&mut state, master_key, derive).await?;
-        outcome.map(Arc::new)
-    }
-
     // Collect jobs an earlier caller left in the slot until the cache answers or no work remains
     async fn drain(
         state: &mut SlotState<K>,
@@ -170,6 +158,21 @@ impl<K: Send + 'static> Slot<K> {
             }
         }
     }
+}
+
+// A configured signing key is not cached, as in LiteLLM, but its job outlives its request
+async fn derive_once<K, D>(
+    slot: &Slot<K>,
+    master_key: &SecretString,
+    derive: D,
+) -> Result<Arc<K>, DerivedKeyError>
+where
+    K: Send + 'static,
+    D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
+{
+    let mut state = slot.state.lock().await;
+    let (_key, outcome) = collect_job(&mut state, master_key, derive).await?;
+    outcome.map(Arc::new)
 }
 
 // The next settled job, spawning the caller's when the slot has none in flight
