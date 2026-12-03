@@ -498,6 +498,15 @@ fn the_selector_routes_vertex_claude_to_the_native_adapter() {
     ));
 }
 
+#[test]
+fn the_selector_keeps_unbuilt_claude_providers_model_gated() {
+    assert!(
+        GatewaySelector::new()
+            .select("azure_ai", "gpt-4o")
+            .is_none()
+    );
+}
+
 #[rstest::rstest]
 #[case::meta("meta", "anthropic_messages_meta")]
 #[case::prism("prism", "anthropic_messages_prism")]
