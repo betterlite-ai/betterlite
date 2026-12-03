@@ -42,16 +42,6 @@ pub(super) async fn chat_entry(
     call: MessagesForwardCall,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let (shared_chat, polyfill) = ports(parts)?;
-    execute_chat_bridge(parts, host, call, shared_chat, polyfill).await
-}
-
-async fn execute_chat_bridge(
-    parts: &GatewayParts,
-    host: &GatewayHost,
-    call: MessagesForwardCall,
-    shared_chat: &GatewayChatCompletion,
-    polyfill: &GatewayPolyfill,
-) -> Result<MessagesEntryResult, MessagesCallError> {
     let chat = GatewayChatCompletion {
         calls: Arc::clone(&shared_chat.calls),
         context: Some(ChatCallContext {
@@ -74,7 +64,7 @@ async fn execute_chat_bridge(
     let executor_completion = summary_completion(parts);
     let proxy_router = executor_completion
         .as_ref()
-        .map(|c| -> &dyn SummaryCompletion { c });
+        .map(|completion| -> &dyn SummaryCompletion { completion });
     let deps = MessagesChatDeps {
         policies,
         dispatcher: polyfill,
@@ -93,9 +83,15 @@ async fn dispatch_chat(
     let mut keys = ModelCostKeys::default();
     let resolution = host::resolution(&host.anthropic);
     let mut environment = host::capabilities(&host.anthropic, &mut keys, &resolution);
-    let outcome = messages_handler(message_call, deps, &ANTHROPIC_ADAPTER, environment, UuidV4)
-        .await
-        .map_err(|error| chat_failure(context, error))?;
+    let outcome = messages_handler(
+        message_call,
+        deps,
+        &ANTHROPIC_ADAPTER,
+        &mut environment,
+        UuidV4,
+    )
+    .await
+    .map_err(|error| chat_failure(context, error))?;
     outcome_entry(outcome)
 }
 
