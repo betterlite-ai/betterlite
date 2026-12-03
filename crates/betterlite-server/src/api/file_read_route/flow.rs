@@ -18,7 +18,6 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_read_route::{ProviderHints, ProviderSelection, select_provider};
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use http::request::Parts;
 use serde::Serialize;
