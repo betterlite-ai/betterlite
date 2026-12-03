@@ -101,7 +101,13 @@ async fn prepare_request(
         }
         Err(response) => return Err(Box::new(*response)),
     };
-    let client_model = parts
+    let client_model = client_model(&parts, &parsed);
+    let data = request_data(parsed, &response_id, &parts);
+    Ok((data, parts, key, client_model))
+}
+
+fn client_model(parts: &Parts, parsed: &JsonMap) -> Option<String> {
+    parts
         .extensions
         .get::<Markers>()
         .and_then(|markers| markers.client_model.clone())
@@ -110,9 +116,7 @@ async fn prepare_request(
                 .get("model")
                 .and_then(JsonValue::as_str)
                 .map(str::to_owned)
-        });
-    let data = request_data(parsed, &response_id, &parts);
-    Ok((data, parts, key, client_model))
+        })
 }
 
 struct ProviderCompletion<'context> {
@@ -221,11 +225,9 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         state,
         key,
         call_id,
-        context,
-        operation,
         outcome,
         request_data,
-        client_model: _,
+        ..
     } = input;
     let headers_input = CustomHeadersInput {
         key: key.headers.clone(),
