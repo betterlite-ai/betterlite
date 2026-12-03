@@ -38,6 +38,9 @@ description: >-
   and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-provider/src/vertex_dispatch.rs"
+    - "crates/betterlite-provider/src/provider.rs"
+    - "crates/betterlite-provider/src/prepared/deployment.rs"
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_partner_dispatch.rs
     - crates/betterlite-provider/src/vertex_partner_dispatch/**
