@@ -38,6 +38,7 @@ from litellm.proxy._experimental.mcp_server.outbound_credentials.envelope import
 from litellm.types.mcp import MCPTransport
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from pydantic import JsonValue, TypeAdapter
+from starlette.responses import JSONResponse
 
 ErrorName: TypeAlias = Literal[
     "no_identity", "jwt_client_policy_unsupported", "invalid_refresh",
@@ -124,8 +125,8 @@ def finish(call: FinishCall) -> JsonValue:
     match result:
         case str():
             return result
-        case response:
-            return TypeAdapter(JsonValue).validate_json(bytes(response.body))
+        case JSONResponse():  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/bridge_token_flow.py#L894-L933
+            return TypeAdapter(JsonValue).validate_json(bytes(result.body))
 
 
 def run(value: Input) -> JsonValue:
