@@ -227,9 +227,9 @@ fn model_info_id(fields: &Object) -> Option<&str> {
         Json::Object(info) => info.get("id"),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
     });
-    let id = routed_id.or(direct_id)?;
-    match id {
-        Json::Text(id) => Some(id.as_str()),
+    let selected_id = routed_id.or(direct_id)?;
+    match selected_id {
+        Json::Text(value) => Some(value.as_str()),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
     }
 }

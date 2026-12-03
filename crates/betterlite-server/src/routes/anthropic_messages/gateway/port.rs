@@ -117,19 +117,18 @@ async fn send(
     let cleaned_params = drop_host_params(optional_params, &call.kwargs)?;
     let headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
         .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))?;
-    let sources = MessagesHostSources {
-        hosts: &host.hosts,
-        anthropic: &host.anthropic.settings,
-        eden: &host.eden,
-        lookup: &host.anthropic.environment,
-    };
     let host_call = MessagesHostCall {
         model: &call.model,
         messages: &messages,
         optional_params: &cleaned_params,
         api_base: call.resolved_api_base(false),
         api_key: call.api_key.as_ref(),
-        sources,
+        sources: MessagesHostSources {
+            hosts: &host.hosts,
+            anthropic: &host.anthropic.settings,
+            eden: &host.eden,
+            lookup: &host.anthropic.environment,
+        },
     };
     let prepared = config
         .validate_environment(&host_call, headers)
