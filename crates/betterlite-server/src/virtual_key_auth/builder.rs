@@ -96,7 +96,7 @@ impl Builder<'_> {
         if let Some(resolved) = self.pass_through(&values, query.as_deref(), &mut selected)? {
             return Ok(resolved);
         }
-        self.credential_gate(selected).await
+        master::credential_gate(&mut self, selected).await
     }
 
     // get_public_key and auth_jwt run before the master key comparison, as they do in prepare, so an unavailable IdP answers first
