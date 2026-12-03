@@ -697,9 +697,11 @@ async fn unmodeled_block_and_input_fields_survive_the_turn() {
         ("type", Json::Text("text".to_owned())),
         ("text", Json::Text("Let me ask.".to_owned())),
         ("citations", json_value(r#"[{"start":0}]"#)),
+        ("cache_control", Json::Null),
     ]);
+    let looked_up = tool_use_named("tu-0", "lookup", Some(json_value(r#"{"question":null}"#)));
     let asked = tool_use("tu-1", Some(json_value(r#"{"question":"How?","depth":2}"#)));
-    let first = response(vec![cited.clone(), asked.clone()]);
+    let first = response(vec![cited.clone(), looked_up.clone(), asked.clone()]);
     let last = response(vec![text_block("Done.")]);
     let executor = vec![Answer::Response(first), Answer::Response(last)];
     let advisor = vec![Answer::Response(response(vec![text_block("Do X.")]))];
@@ -718,7 +720,37 @@ async fn unmodeled_block_and_input_fields_survive_the_turn() {
     let question = field(&calls[1].messages[2], "content").expect("the question turn");
     assert_eq!(question, &Json::Text("How?".to_owned()));
     let injected = field(&calls[2].messages[1], "content").expect("the injected assistant turn");
-    assert_eq!(injected, &Json::List(vec![cited, asked]));
+    assert_eq!(injected, &Json::List(vec![cited, looked_up, asked]));
+}
+
+#[tokio::test]
+async fn a_null_advisor_question_takes_the_default() {
+    let first = response(vec![tool_use(
+        "tu-1",
+        Some(object(vec![("question", Json::Null)])),
+    )]);
+    let last = response(vec![text_block("Done.")]);
+    let executor = vec![Answer::Response(first), Answer::Response(last)];
+    let advisor = vec![Answer::Response(response(vec![text_block("Do X.")]))];
+    let fixture = Fixture::new(Some(vec![advisor_tool("advisor-1", None)]));
+    let harness = Arc::new(Harness::with_answers(executor, advisor));
+    let advisor_handler = handler(&harness, settings(false));
+
+    advisor_handler
+        .handle(&fixture.interceptor_request())
+        .await
+        .unwrap();
+
+    let calls = harness.calls();
+    let question = field(
+        calls[1].messages.last().expect("the question turn"),
+        "content",
+    )
+    .expect("the question turn");
+    assert_eq!(
+        question,
+        &Json::Text("Please provide guidance on the current task.".to_owned())
+    );
 }
 
 #[rstest]

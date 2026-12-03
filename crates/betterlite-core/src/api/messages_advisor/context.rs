@@ -30,6 +30,12 @@ struct ResponseRecord {
     content: Option<Vec<ContentBlock>>,
 }
 
+// A sub-call response's content exactly as the provider sent it, every block field kept.
+#[derive(Deserialize)]
+struct RawContent {
+    content: Option<Vec<Json>>,
+}
+
 // One content block: the fields this loop reads, plus every provider field it leaves alone.
 #[derive(Deserialize, Serialize)]
 struct ContentBlock {
@@ -42,34 +48,23 @@ struct ContentBlock {
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    input: Option<ToolInput>,
+    input: Option<Json>,
     #[serde(flatten)]
     extensions: IndexMap<String, Json>,
 }
 
 // A modeled text field: its text, or the JSON that arrived in another shape.
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum TextValue {
     Text(String),
     Other(Json),
 }
 
-// The input of an advisor tool_use block: the question, plus any other field the model sent.
-#[derive(Deserialize, Serialize)]
+// The input of an advisor tool_use block: the question, or the JSON that arrived in another shape.
+#[derive(Deserialize)]
 struct QuestionInput {
-    #[serde(skip_serializing_if = "Option::is_none")]
     question: Option<TextValue>,
-    #[serde(flatten)]
-    extensions: IndexMap<String, Json>,
-}
-
-// A tool_use block's input: the question record, or the value that is not an object.
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
-enum ToolInput {
-    Question(QuestionInput),
-    Other(Json),
 }
 
 // One message the loop appends, with the content shape its role carries.
@@ -84,6 +79,7 @@ struct Turn {
 enum TurnContent {
     Text(String),
     Blocks(Vec<ContentBlock>),
+    Original(Vec<Json>),
     ToolResults(Vec<ToolResultBlock>),
 }
 
@@ -143,21 +139,23 @@ pub fn find_advisor_tool_use(
     Ok(None)
 }
 
-fn advisor_question(input: Option<&ToolInput>) -> Result<String, MessagesExecuteError> {
+fn advisor_question(input: Option<&Json>) -> Result<String, MessagesExecuteError> {
     match input {
-        None => Ok(DEFAULT_QUESTION.to_owned()),
-        Some(ToolInput::Other(_)) => Err(MessagesExecuteError::FieldType {
-            field: "input",
-            expected: "an object",
-        }),
-        Some(ToolInput::Question(record)) => match record.question.as_ref() {
+        None | Some(Json::Null) => Ok(DEFAULT_QUESTION.to_owned()),
+        Some(value @ Json::Object(_)) => match project::<QuestionInput>(value)?.question {
             None => Ok(DEFAULT_QUESTION.to_owned()),
-            Some(TextValue::Text(question)) => Ok(question.clone()),
+            Some(TextValue::Text(question)) => Ok(question),
             Some(TextValue::Other(_)) => Err(MessagesExecuteError::FieldType {
                 field: "input.question",
                 expected: "a string",
             }),
         },
+        Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            Err(MessagesExecuteError::FieldType {
+                field: "input",
+                expected: "an object",
+            })
+        }
     }
 }
 
@@ -219,9 +217,13 @@ pub fn inject_advisor_turn(
     advisor_text: &str,
 ) -> Result<Vec<Json>, MessagesExecuteError> {
     let mut result = messages.to_vec();
+    let content = match response {
+        Json::Object(_) => project::<RawContent>(response)?.content,
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+    };
     result.push(to_contract(&Turn {
         role: "assistant",
-        content: TurnContent::Blocks(content_blocks(response)?),
+        content: TurnContent::Original(content.unwrap_or_default()),
     })?);
     result.push(to_contract(&Turn {
         role: "user",
