@@ -11,7 +11,7 @@ path = "lib.rs"
 [dependencies]
 async-trait = "0.1.92"
 aws-lc-rs = "1.18.2"
-betterlite-auth = { path = "../../../../../crates/betterlite-auth" }
+betterlite-auth = { path = "../../../../../crates/betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-config = { path = "../../../../../crates/betterlite-config" }
 betterlite-core = { path = "../../../../../crates/betterlite-core" }
 betterlite-db = { path = "../../../../../crates/betterlite-db" }
