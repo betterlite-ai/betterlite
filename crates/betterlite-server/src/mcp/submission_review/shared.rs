@@ -12,6 +12,7 @@ use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_models::model_registration::JsonObject;
+use futures_util::FutureExt as _;
 use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
@@ -28,27 +29,6 @@ use super::{ManagementTracing, ReviewError, SubmissionReview};
 // B110's hooks behind this module's port, so the wrapper sees one sized transport type
 struct SpanTransport(Arc<dyn ManagementTracing>);
 
-// which port hook the adapter forwards to; ManagementSpanTransport splits them into two methods
-#[derive(Clone, Copy)]
-enum Hook {
-    Success,
-    Failure,
-}
-
-impl SpanTransport {
-    async fn emit(
-        &self,
-        hook: Hook,
-        payload: &ManagementPayload,
-        parent_otel_span: Option<&LiveSpan>,
-    ) {
-        match hook {
-            Hook::Success => self.0.emit_success(payload, parent_otel_span).await,
-            Hook::Failure => self.0.emit_failure(payload, parent_otel_span).await,
-        }
-    }
-}
-
 #[async_trait]
 impl ManagementSpanTransport for SpanTransport {
     type Error = Infallible;
@@ -58,8 +38,7 @@ impl ManagementSpanTransport for SpanTransport {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        self.emit(Hook::Success, payload, parent_otel_span).await;
-        Ok(())
+        self.0.emit_success(payload, parent_otel_span).map(Ok).await
     }
 
     async fn failure_hook(
@@ -67,8 +46,7 @@ impl ManagementSpanTransport for SpanTransport {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Self::Error> {
-        self.emit(Hook::Failure, payload, parent_otel_span).await;
-        Ok(())
+        self.0.emit_failure(payload, parent_otel_span).map(Ok).await
     }
 }
 
