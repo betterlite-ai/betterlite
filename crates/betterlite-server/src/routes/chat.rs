@@ -170,13 +170,13 @@ async fn chat_completion(
             return failure(&error, &call, None);
         }
     };
-    let (request, intake) = match intake_for(&caller, request, &body) {
+    let (intaked_request, intake) = match intake_for(&caller, request, &body) {
         Ok(applied) => applied,
         Err(error) => return intake_failure(&error, &call),
     };
     let model = path_model
         .map(|Path(model)| model)
-        .or_else(|| request.model.clone());
+        .or_else(|| intaked_request.model.clone());
     let mut deployment =
         match routed_deployment(&state, model.as_deref(), caller.server.clone()).await {
             Ok(deployment) => deployment,
@@ -186,7 +186,7 @@ async fn chat_completion(
         deployment = apply_edge_overrides(deployment, result);
     }
     let has_content = first_message_has_content(&body);
-    execute_chat(&state, &request, has_content, &deployment, &call).await
+    execute_chat(&state, &intaked_request, has_content, &deployment, &call).await
 }
 
 async fn execute_chat(

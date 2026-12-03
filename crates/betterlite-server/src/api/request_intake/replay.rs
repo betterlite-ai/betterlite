@@ -45,14 +45,14 @@ pub(crate) fn replay(
     })?;
     for key in ["api_version", "extra_headers"] {
         if let Some(value) = result.data.get(key) {
-            let value = serde_json::to_value(value).map_err(|error| {
+            let provider_value = serde_json::to_value(value).map_err(|error| {
                 IntakeFailure::error(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "internal_server_error",
                     &error,
                 )
             })?;
-            request.passthrough.insert(key.to_owned(), value);
+            request.passthrough.insert(key.to_owned(), provider_value);
         }
     }
     // the client's own unmodelled parameters stay; intake-added call controls do not become body fields
@@ -81,11 +81,13 @@ pub(crate) fn apply_edge_overrides(
     if let Some(organization) = &result.backend.organization {
         deployment.organization = Some(organization.clone());
     }
-    if let Some(seconds) = result.backend.timeout {
-        if let Ok(timeout) = Duration::try_from_secs_f64(seconds) {
-            deployment.timeout = timeout;
-            deployment.timeout_seconds = seconds;
-        }
-    }
+    let Some(seconds) = result.backend.timeout else {
+        return deployment;
+    };
+    let Ok(timeout) = Duration::try_from_secs_f64(seconds) else {
+        return deployment;
+    };
+    deployment.timeout = timeout;
+    deployment.timeout_seconds = seconds;
     deployment
 }

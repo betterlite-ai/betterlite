@@ -157,7 +157,9 @@ fn json(text: &str) -> Json {
 fn object(value: Json) -> IndexMap<String, Json> {
     match value {
         Json::Object(map) => map,
-        _ => panic!("the test value is an object"),
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => {
+            panic!("the test value is an object")
+        }
     }
 }
 
@@ -194,9 +196,8 @@ fn request_fixture(base: &str, extra: &str) -> Fixture {
         Arc::new(shared),
     ));
     let recorder = Arc::new(Recorder::default());
-    server
-        .request_intake
-        .set_observer(Arc::clone(&recorder) as Arc<dyn IntakeObserver>);
+    let recorder_clone = Arc::clone(&recorder);
+    server.request_intake.set_observer(recorder_clone);
     server
         .request_intake
         .set_clock(Arc::new(FixedClock(FIXED_TIME)));
@@ -249,20 +250,20 @@ fn router(fixture: &Fixture, auth: &AuthContext, peer: Option<SocketAddr>) -> Ro
         .expect("the chat routes")
         .layer(Extension(Arc::clone(&fixture.server)))
         .layer(Extension(auth.clone()));
-    if let Some(peer) = peer {
-        router = router.layer(Extension(ConnectInfo(peer)));
+    if let Some(socket_addr) = peer {
+        router = router.layer(Extension(ConnectInfo(socket_addr)));
     }
     router
 }
 
-fn post(path: &str, body: Json, headers: &[(&str, &str)]) -> Request<Body> {
+fn post(path: &str, body: &Json, headers: &[(&str, &str)]) -> Request<Body> {
     let mut builder = Request::post(path)
         .header("host", "proxy.local")
         .header("content-type", "application/json");
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
-    let encoded = serde_json::to_vec(&body).expect("the body serializes");
+    let encoded = serde_json::to_vec(body).expect("the body serializes");
     builder.body(Body::from(encoded)).expect("the request")
 }
 
@@ -275,12 +276,12 @@ async fn upstream(listener: TcpListener) -> Option<Upstream> {
     let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
         return None;
     };
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        head.push(stream.read_u8().await.ok()?);
+    let mut head_bytes = Vec::new();
+    while !head_bytes.ends_with(b"\r\n\r\n") {
+        head_bytes.push(stream.read_u8().await.ok()?);
     }
-    let head = String::from_utf8(head).expect("the request head is UTF-8");
-    let length = head
+    let head_text = String::from_utf8(head_bytes).expect("the request head is UTF-8");
+    let length = head_text
         .lines()
         .find_map(|line| {
             line.to_ascii_lowercase()
@@ -297,7 +298,7 @@ async fn upstream(listener: TcpListener) -> Option<Upstream> {
     );
     stream.write_all(reply.as_bytes()).await.ok()?;
     Some(Upstream {
-        head,
+        head: head_text,
         body: object(serde_json::from_slice(&body).expect("the provider body is JSON")),
     })
 }
@@ -340,8 +341,8 @@ fn text_list(map: &IndexMap<String, Json>, name: &str) -> Vec<String> {
                 }
             })
             .collect(),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_)) | None => Vec::new(),
-        Some(Json::Object(_)) => Vec::new(),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_))
+        | None => Vec::new(),
     }
 }
 
@@ -449,16 +450,16 @@ async fn forged_controls() {
     let auth = auth_for(key(
         r#"{"api_key":"sk-forged","metadata":{"allow_client_mock_response":true,"disable_global_guardrails":true},"team_metadata":{"disable_global_guardrails":false}}"#,
     ));
-    let (sent, response) = exchange(
+    let (upstream_result, response) = exchange(
         &fixture,
         listener,
         &auth,
-        post("/v1/chat/completions", forged_body(), &[]),
+        post("/v1/chat/completions", &forged_body(), &[]),
         None,
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let sent = sent.expect("the provider is called");
+    let sent = upstream_result.expect("the provider is called");
     assert!(!json_text(&sent.body).contains("attacker"));
     let result = fixture.recorder.single();
     assert!(!json_text(&result.data).contains("attacker"));
@@ -504,12 +505,12 @@ fn forged_body() -> Json {
 async fn invalid_metadata() {
     invalid_metadata_field(
         "metadata",
-        json(r#"{"model":"g","messages":[],"metadata":[]}"#),
+        &json(r#"{"model":"g","messages":[],"metadata":[]}"#),
     )
     .await;
     invalid_metadata_field(
         "litellm_metadata",
-        json(r#"{"model":"g","messages":[],"litellm_metadata":[]}"#),
+        &json(r#"{"model":"g","messages":[],"litellm_metadata":[]}"#),
     )
     .await;
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
@@ -522,7 +523,7 @@ async fn invalid_metadata() {
         &fixture,
         listener,
         &auth,
-        post("/v1/chat/completions", body, &[]),
+        post("/v1/chat/completions", &body, &[]),
         None,
     )
     .await;
@@ -536,7 +537,7 @@ async fn invalid_metadata() {
     assert!(!json_text(&result.data).contains("user_api_key_forged"));
 }
 
-async fn invalid_metadata_field(field: &str, body: Json) {
+async fn invalid_metadata_field(field: &str, body: &Json) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let fixture = listener_fixture(&listener, "");
     let auth = auth_for(key(r#"{"api_key":"sk-invalid"}"#));
@@ -575,12 +576,12 @@ const AUTH_HEADERS: [(&str, &str); 9] = [
 ];
 
 async fn forwarded_by_general_setting() {
-    let (sent, result) = extra::auth_case(
+    let (upstream_result, result) = extra::auth_case(
         "general_settings:\n  forward_llm_provider_auth_headers: true\n  forward_client_headers_to_llm_api: true\n",
         &AUTH_HEADERS,
     )
     .await;
-    let sent = sent.expect("the provider is called");
+    let sent = upstream_result.expect("the provider is called");
     assert!(
         sent.head
             .to_ascii_lowercase()
@@ -605,27 +606,32 @@ async fn forwarded_by_general_setting() {
         format!("{:?}", result.secret_fields),
         "RedactedDict(REDACTED)"
     );
-    let snapshot = object_field(&result.data, "proxy_server_request");
-    let safe = object_field(snapshot, "headers");
+    assert_provider_auth_snapshot(&result);
+}
+
+fn assert_provider_auth_snapshot(result: &RequestIntakeResult) {
+    let safe = object_field(
+        object_field(&result.data, "proxy_server_request"),
+        "headers",
+    );
     assert_eq!(text(safe, "x-api-key"), Some("***REDACTED***"));
     assert_eq!(text(safe, "host"), Some("proxy.local"));
     assert!(!safe.contains_key("x-litellm-api-key"));
     assert!(!safe.contains_key("x-mcp-authorization"));
     assert_eq!(text(safe, "x-request-id"), Some("req_1"));
-    let slot = slot_of(&result);
     assert_eq!(
-        text(object_field(slot, "headers"), "x-api-key"),
+        text(object_field(slot_of(result), "headers"), "x-api-key"),
         Some("***REDACTED***")
     );
 }
 
 async fn x_api_key_auth_is_not_forwarded() {
-    let (sent, result) = extra::auth_case(
+    let (upstream_result, result) = extra::auth_case(
         "general_settings:\n  forward_llm_provider_auth_headers: true\n",
         &[("x-api-key", "proxy-key")],
     )
     .await;
-    let sent = sent.expect("the provider is called");
+    let sent = upstream_result.expect("the provider is called");
     assert!(
         sent.head
             .to_ascii_lowercase()
@@ -644,18 +650,18 @@ async fn x_api_key_auth_is_not_forwarded() {
 }
 
 async fn forwarded_by_module_setting() {
-    let (sent, result) = extra::auth_case(
+    let (upstream_result, result) = extra::auth_case(
         "general_settings:\n  forward_llm_provider_auth_headers: false\nlitellm_settings:\n  forward_llm_provider_auth_headers: true\n",
         &AUTH_HEADERS,
     )
     .await;
-    assert!(sent.is_some(), "the provider is called");
+    assert!(upstream_result.is_some(), "the provider is called");
     assert_eq!(text(&result.data, "api_key"), Some("provider-key"));
 }
 
 async fn not_forwarded_by_default() {
-    let (sent, result) = extra::auth_case("", &AUTH_HEADERS).await;
-    let sent = sent.expect("the provider is called");
+    let (upstream_result, result) = extra::auth_case("", &AUTH_HEADERS).await;
+    let sent = upstream_result.expect("the provider is called");
     assert!(
         sent.head
             .to_ascii_lowercase()
@@ -686,6 +692,11 @@ async fn snapshot_and_metadata_order() {
         facts_with(&[], None, Some(RECEIVED_AT)),
         "{}",
     );
+    assert_snapshot_body_and_metadata(&result);
+    assert_snapshot_transport(&result);
+}
+
+fn assert_snapshot_body_and_metadata(result: &RequestIntakeResult) {
     let snapshot = object_field(&result.data, "proxy_server_request");
     extra::assert_credential_fields(snapshot);
     let body_snapshot = object_field(snapshot, "body");
@@ -719,6 +730,11 @@ async fn snapshot_and_metadata_order() {
         vec![String::from("body"), String::from("secondary")]
     );
     assert!(!result.data.contains_key("litellm_metadata"));
+}
+
+fn assert_snapshot_transport(result: &RequestIntakeResult) {
+    let snapshot = object_field(&result.data, "proxy_server_request");
+    let slot = slot_of(result);
     assert_eq!(
         text(snapshot, "url"),
         Some("http://proxy.local/v1/chat/completions")
@@ -743,34 +759,38 @@ async fn query_version_and_cache() {
     let auth = auth_for(key(r#"{"api_key":"sk-query"}"#));
     let request = post(
         "/v1/chat/completions?api-version=2024-06-01",
-        json(CHAT),
+        &json(CHAT),
         &[("cache-control", "s-maxage=60, public")],
     );
-    let (sent, response) = exchange(&fixture, listener, &auth, request, None).await;
+    let (upstream_result, response) = exchange(&fixture, listener, &auth, request, None).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let sent = sent.expect("the provider is called");
+    let sent = upstream_result.expect("the provider is called");
     let result = fixture.recorder.single();
     assert_eq!(text(&result.data, "api_version"), Some("2024-06-01"));
     assert_eq!(text(&result.data, "ttl"), Some("60"));
     assert_eq!(sent.body.get("ttl"), Some(&json("\"60\"")));
     assert!(!sent.body.contains_key("api_version"));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
-    let fixture = listener_fixture(&listener, "");
-    let auth = auth_for(key(r#"{"api_key":"sk-plain"}"#));
-    let (sent, response) = exchange(
-        &fixture,
-        listener,
-        &auth,
-        post("/v1/chat/completions", json(CHAT), &[]),
+    assert_plain_request_has_no_query_overrides().await;
+}
+
+async fn assert_plain_request_has_no_query_overrides() {
+    let plain_listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let plain_fixture = listener_fixture(&plain_listener, "");
+    let plain_auth = auth_for(key(r#"{"api_key":"sk-plain"}"#));
+    let (plain_upstream, plain_response) = exchange(
+        &plain_fixture,
+        plain_listener,
+        &plain_auth,
+        post("/v1/chat/completions", &json(CHAT), &[]),
         None,
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let sent = sent.expect("the provider is called");
-    let result = fixture.recorder.single();
-    assert!(!result.data.contains_key("api_version"));
-    assert!(!result.data.contains_key("ttl"));
-    assert!(!sent.body.contains_key("ttl"));
+    assert_eq!(plain_response.status(), StatusCode::OK);
+    let plain_sent = plain_upstream.expect("the provider is called");
+    let plain_result = plain_fixture.recorder.single();
+    assert!(!plain_result.data.contains_key("api_version"));
+    assert!(!plain_result.data.contains_key("ttl"));
+    assert!(!plain_sent.body.contains_key("ttl"));
 }
 
 const BUDGET_PRINCIPAL: &str = r#"{
@@ -810,18 +830,18 @@ const BUDGET_PRINCIPAL: &str = r#"{
 #[tokio::test]
 async fn principal_budget_projection() {
     let fixture = request_fixture("http://127.0.0.1:9/v1", "");
-    let result = run_core(
+    let projected = run_core(
         &fixture,
         budget_body(),
         facts_with(&[], None, None),
         BUDGET_PRINCIPAL,
     );
-    assert_provenance(slot_of(&result));
-    assert_budget_fields(&result);
+    assert_provenance(slot_of(&projected));
+    assert_budget_fields(&projected);
     let plain = request_fixture("http://127.0.0.1:9/v1", "");
     let body = json(r#"{"model":"g","messages":[],"user":"supplied"}"#);
-    let result = run_core(&plain, body.clone(), facts_with(&[], None, None), "{}");
-    assert_eq!(text(&result.data, "user"), Some("supplied"));
+    let plain_result = run_core(&plain, body.clone(), facts_with(&[], None, None), "{}");
+    assert_eq!(text(&plain_result.data, "user"), Some("supplied"));
     let hashed = request_fixture(
         "http://127.0.0.1:9/v1",
         "litellm_settings:\n  overwrite_user_with_key_hash: true\n",
@@ -836,18 +856,18 @@ async fn principal_budget_projection() {
     .to_owned();
     let principal =
         format!(r#"{{"api_key":"{key_hash}","via_virtual_key":true,"user_id":"user-1"}}"#);
-    let result = run_core(&hashed, body, facts_with(&[], None, None), &principal);
-    assert_eq!(text(&result.data, "user"), Some(key_hash.as_str()));
+    let hashed_result = run_core(&hashed, body, facts_with(&[], None, None), &principal);
+    assert_eq!(text(&hashed_result.data, "user"), Some(key_hash.as_str()));
 
     let parent = request_fixture("http://127.0.0.1:9/v1", "");
-    let result = run_core(
+    let parent_result = run_core(
         &parent,
         json(CHAT),
         facts_with(&[], None, None),
         r#"{"api_key":"sk-parent","parent_otel_span":"000000000000000000000000000000ff"}"#,
     );
     assert_eq!(
-        text(&result.data, "litellm_trace_id"),
+        text(&parent_result.data, "litellm_trace_id"),
         Some("000000000000000000000000000000ff")
     );
 }
@@ -947,6 +967,12 @@ async fn final_handoff_order() {
         "aliases": {"team-g": "key-g"}
     }"#;
     let result = run_core(&fixture, json(CHAT), facts_with(&[], None, None), principal);
+    assert_handoff_fields(&result);
+    assert_bare_callback_settings(&fixture);
+    assert_handoff_event(&result);
+}
+
+fn assert_handoff_fields(result: &RequestIntakeResult) {
     assert_eq!(text(&result.data, "model"), Some("key-g"));
     assert_eq!(
         text_list(&result.data, "success_callback"),
@@ -969,6 +995,9 @@ async fn final_handoff_order() {
         text_list(slot_of(&result), "guardrails"),
         vec![String::from("g1")]
     );
+}
+
+fn assert_bare_callback_settings(fixture: &Fixture) {
     let bare = run_core(
         &fixture,
         json(CHAT),
@@ -988,10 +1017,13 @@ async fn final_handoff_order() {
         text_list(&bare.data, "failure_callback"),
         Vec::<String>::new()
     );
+}
+
+fn assert_handoff_event(result: &RequestIntakeResult) {
     assert_eq!(result.event.service, "proxy_pre_call");
     assert_eq!(result.event.call_type, "add_litellm_data_to_request");
-    assert_eq!(result.event.start_time, FIXED_TIME);
-    assert_eq!(result.event.end_time, FIXED_TIME);
-    assert_eq!(result.event.duration_seconds, 0.0);
+    assert_eq!(result.event.start_time.to_bits(), FIXED_TIME.to_bits());
+    assert_eq!(result.event.end_time.to_bits(), FIXED_TIME.to_bits());
+    assert_eq!(result.event.duration_seconds.to_bits(), 0.0_f64.to_bits());
     assert_eq!(result.event.parent_otel_span, None);
 }

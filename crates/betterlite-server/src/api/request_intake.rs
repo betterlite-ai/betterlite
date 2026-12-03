@@ -176,9 +176,9 @@ fn schedule_service_success(caller: &IntakeCaller, result: &RequestIntakeResult)
         start_time: event_time(result.event.start_time),
         end_time: event_time(result.event.end_time),
     };
-    let recorder = Arc::clone(recorder);
+    let task_recorder = Arc::clone(recorder);
     let _task = tasks.spawn(async move {
-        recorder(event);
+        task_recorder(event);
     });
 }
 
@@ -188,11 +188,11 @@ fn event_time(seconds: f64) -> chrono::DateTime<chrono::FixedOffset> {
     chrono::DateTime::<Utc>::from(timestamp).fixed_offset()
 }
 
-fn intake_principal(key: Option<&UserAPIKeyAuth>) -> Result<IntakePrincipal, IntakeFailure> {
-    let Some(key) = key else {
+fn intake_principal(key_record: Option<&UserAPIKeyAuth>) -> Result<IntakePrincipal, IntakeFailure> {
+    let Some(auth_key) = key_record else {
         return Ok(IntakePrincipal::default());
     };
-    let encoded = serde_json::to_vec(key).map_err(|error| {
+    let encoded = serde_json::to_vec(auth_key).map_err(|error| {
         IntakeFailure::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal_server_error",
@@ -211,12 +211,14 @@ fn intake_principal(key: Option<&UserAPIKeyAuth>) -> Result<IntakePrincipal, Int
     Ok(principal)
 }
 
-fn carried_budget(key: Option<&UserAPIKeyAuth>) -> Result<IndexMap<String, Json>, IntakeFailure> {
-    let Some(key) = key else {
+fn carried_budget(
+    key_record: Option<&UserAPIKeyAuth>,
+) -> Result<IndexMap<String, Json>, IntakeFailure> {
+    let Some(auth_key) = key_record else {
         return Ok(IndexMap::new());
     };
     let mut budget = IndexMap::new();
-    let carried = carried_metadata(key).map_err(|error| {
+    let carried = carried_metadata(auth_key).map_err(|error| {
         IntakeFailure::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal_server_error",

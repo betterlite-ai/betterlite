@@ -53,15 +53,17 @@ litellm_settings: {forward_llm_provider_auth_headers: null, overwrite_user_with_
 
     #[test]
     fn every_key_overrides() {
-        let yaml = r#"general_settings:
-  forward_llm_provider_auth_headers: true
-  litellm_key_header_name: x-custom-key
-  global_max_parallel_requests: 120
-  use_x_forwarded_for: true
-litellm_settings:
-  forward_llm_provider_auth_headers: true
-  overwrite_user_with_key_hash: true
-  turn_off_message_logging: true"#;
+        let yaml = concat!(
+            "general_settings:\n",
+            "  forward_llm_provider_auth_headers: true\n",
+            "  litellm_key_header_name: x-custom-key\n",
+            "  global_max_parallel_requests: 120\n",
+            "  use_x_forwarded_for: true\n",
+            "litellm_settings:\n",
+            "  forward_llm_provider_auth_headers: true\n",
+            "  overwrite_user_with_key_hash: true\n",
+            "  turn_off_message_logging: true"
+        );
         assert_eq!(
             load(yaml).unwrap(),
             Settings {
@@ -89,15 +91,17 @@ litellm_settings: {forward_llm_provider_auth_headers: false, overwrite_user_with
 
     #[test]
     fn environment_references_are_resolved() {
-        let yaml = r#"general_settings:
-  forward_llm_provider_auth_headers: os.environ/FLAG
-  litellm_key_header_name: os.environ/KEY_HEADER
-  global_max_parallel_requests: os.environ/MAX_PARALLEL
-  use_x_forwarded_for: true
-litellm_settings:
-  forward_llm_provider_auth_headers: os.environ/EMPTY
-  overwrite_user_with_key_hash: os.environ/FLAG
-  turn_off_message_logging: os.environ/FLAG"#;
+        let yaml = concat!(
+            "general_settings:\n",
+            "  forward_llm_provider_auth_headers: os.environ/FLAG\n",
+            "  litellm_key_header_name: os.environ/KEY_HEADER\n",
+            "  global_max_parallel_requests: os.environ/MAX_PARALLEL\n",
+            "  use_x_forwarded_for: true\n",
+            "litellm_settings:\n",
+            "  forward_llm_provider_auth_headers: os.environ/EMPTY\n",
+            "  overwrite_user_with_key_hash: os.environ/FLAG\n",
+            "  turn_off_message_logging: os.environ/FLAG"
+        );
         assert_eq!(
             load(yaml).unwrap(),
             Settings {
@@ -141,16 +145,18 @@ litellm_settings:
 
     #[test]
     fn accepted_keys_are_not_unsupported() {
-        let yaml = r#"general_settings:
-  forward_llm_provider_auth_headers: true
-  litellm_key_header_name: x-key
-  global_max_parallel_requests: 3
-  use_x_forwarded_for: true
-litellm_settings:
-  forward_llm_provider_auth_headers: true
-  overwrite_user_with_key_hash: true
-  turn_off_message_logging: true
-  request_intake_unknown_key: 1"#;
+        let yaml = concat!(
+            "general_settings:\n",
+            "  forward_llm_provider_auth_headers: true\n",
+            "  litellm_key_header_name: x-key\n",
+            "  global_max_parallel_requests: 3\n",
+            "  use_x_forwarded_for: true\n",
+            "litellm_settings:\n",
+            "  forward_llm_provider_auth_headers: true\n",
+            "  overwrite_user_with_key_hash: true\n",
+            "  turn_off_message_logging: true\n",
+            "  request_intake_unknown_key: 1"
+        );
         match load(yaml) {
             Err(ConfigError::Unsupported { paths }) => {
                 assert_eq!(paths, vec!["litellm_settings.request_intake_unknown_key"]);

@@ -43,22 +43,7 @@ pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
     let fixture = request_fixture("http://127.0.0.1:9/v1", "");
     let recorder = Arc::new(RecordedIntakeEvents::default());
     let tasks = TaskTracker::new();
-    let mut headers = HeaderMap::new();
-    headers.insert("x-litellm-call-id", HeaderValue::from_static("call-1"));
-    let captured = Arc::clone(&recorder);
-    let event_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
-        captured.0.lock().expect("event lock").push(event);
-    });
-    let caller = IntakeCaller {
-        server: Some(Arc::clone(&fixture.server)),
-        auth: None,
-        uri: "/v1/chat/completions".parse().expect("a URI"),
-        headers,
-        host: None,
-        client_host: None,
-        event_recorder: Some(event_recorder),
-        tasks: Some(tasks.clone()),
-    };
+    let caller = event_caller(&fixture, &recorder, &tasks);
     let original = ChatRequest::parse(CHAT.as_bytes()).expect("client chat request");
     let outcome = run(
         caller.server.as_deref().expect("server state"),
@@ -69,7 +54,33 @@ pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
     .expect("request intake succeeds");
     tasks.close();
     tasks.wait().await;
+    assert_recorded_event(&recorder, outcome.result.event.duration_seconds);
+}
 
+fn event_caller(
+    fixture: &Fixture,
+    recorder: &Arc<RecordedIntakeEvents>,
+    tasks: &TaskTracker,
+) -> IntakeCaller {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-litellm-call-id", HeaderValue::from_static("call-1"));
+    let captured = Arc::clone(recorder);
+    let event_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
+        captured.0.lock().expect("event lock").push(event);
+    });
+    IntakeCaller {
+        server: Some(Arc::clone(&fixture.server)),
+        auth: None,
+        uri: "/v1/chat/completions".parse().expect("a URI"),
+        headers,
+        host: None,
+        client_host: None,
+        event_recorder: Some(event_recorder),
+        tasks: Some(tasks.clone()),
+    }
+}
+
+fn assert_recorded_event(recorder: &RecordedIntakeEvents, duration: f64) {
     let events = recorder.0.lock().expect("event lock");
     assert_eq!(events.len(), 1);
     let event = &events[0];
@@ -77,10 +88,8 @@ pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
     assert_eq!(event.payload.service, ServiceType::ProxyPreCall);
     assert_eq!(event.payload.call_type, "add_litellm_data_to_request");
     assert!(!event.payload.is_error);
-    assert_eq!(
-        event.payload.duration,
-        outcome.result.event.duration_seconds
-    );
+    assert_eq!(event.payload.duration.to_bits(), duration.to_bits());
+    drop(events);
 }
 
 pub(super) fn slot_key(result: &RequestIntakeResult) -> Option<&Json> {
@@ -94,7 +103,7 @@ pub(super) async fn auth_case(
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
     let fixture = listener_fixture(&listener, extra);
     let auth = auth_for(key(r#"{"api_key":"sk-proxy"}"#));
-    let request = post("/v1/chat/completions", json(CHAT), headers);
+    let request = post("/v1/chat/completions", &json(CHAT), headers);
     let (sent, response) = exchange(&fixture, listener, &auth, request, None).await;
     let status = response.status();
     let response_body = response_json(response).await;
@@ -140,35 +149,44 @@ fn replay_keeps_provider_controls_out_of_chat_validation() {
     assert_eq!(text(&result.data, "api_version"), None);
     assert_eq!(text(&result.data, "api_key"), Some("provider-key"));
     assert_eq!(
-        replayed.passthrough.get("extra_headers"),
-        Some(&serde_json::json!({"x-provider": "value"}))
+        replayed
+            .passthrough
+            .get("extra_headers")
+            .map(json_text)
+            .as_deref(),
+        Some(r#"{"x-provider":"value"}"#)
     );
     assert_eq!(
-        replayed.passthrough.get("ttl"),
-        Some(&serde_json::json!("60"))
+        replayed.passthrough.get("ttl").map(json_text).as_deref(),
+        Some("\"60\"")
     );
     assert_eq!(
-        replayed.passthrough.get("drop_params"),
-        Some(&serde_json::json!(true))
+        replayed
+            .passthrough
+            .get("drop_params")
+            .map(json_text)
+            .as_deref(),
+        Some("true")
     );
     assert!(!replayed.passthrough.contains_key("api_key"));
 }
 
 #[test]
 fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
-    let fixture = request_fixture(
-        "http://127.0.0.1:9/v1",
-        concat!(
-            "general_settings:\n",
-            "  user_header_name: x-user-name\n",
-            "  mcp_client_side_auth_header_name: x-custom-auth\n",
-            "  user_header_mappings:\n",
-            "    - header_name: x-user-role\n",
-            "      litellm_user_role: internal_user\n"
-        ),
-    );
-    let caller = IntakeCaller {
-        server: Some(Arc::clone(&fixture.server)),
+    let fixture = request_fixture("http://127.0.0.1:9/v1", MCP_HEADER_SETTINGS);
+    let caller = caller_for_server(Arc::clone(&fixture.server));
+    let data = credential_header_data();
+    let raw = mcp_header_map();
+    let excluded = mcp_credential_header_names(&caller, &data, &raw);
+    assert_custom_headers_excluded(&excluded);
+    assert_client_auth_carveout_is_excluded(&data);
+}
+
+const MCP_HEADER_SETTINGS: &str = "general_settings:\n  user_header_name: x-user-name\n  mcp_client_side_auth_header_name: x-custom-auth\n  user_header_mappings:\n    - header_name: x-user-role\n      litellm_user_role: internal_user\n";
+
+fn caller_for_server(server: Arc<ServerState>) -> IntakeCaller {
+    IntakeCaller {
+        server: Some(server),
         auth: None,
         uri: "/v1/chat/completions".parse().expect("a URI"),
         headers: HeaderMap::new(),
@@ -176,8 +194,11 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
         client_host: None,
         event_recorder: None,
         tasks: None,
-    };
-    let data = IndexMap::from([(
+    }
+}
+
+fn credential_header_data() -> IndexMap<String, Json> {
+    IndexMap::from([(
         String::from("extra_headers"),
         Json::Object(IndexMap::from([
             (
@@ -197,8 +218,11 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
                 Json::Text(String::from("auth")),
             ),
         ])),
-    )]);
-    let raw = IndexMap::from([
+    )])
+}
+
+fn mcp_header_map() -> IndexMap<String, String> {
+    IndexMap::from([
         (
             String::from("x-mcp-authorization"),
             String::from("mcp-secret"),
@@ -215,8 +239,10 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
         (String::from("x-user-role"), String::from("identity")),
         (String::from("x-mcp-servers"), String::from("[]")),
         (String::from("x-mcp-access-groups"), String::from("[]")),
-    ]);
-    let excluded = mcp_credential_header_names(&caller, &data, &raw);
+    ])
+}
+
+fn assert_custom_headers_excluded(excluded: &[String]) {
     assert!(excluded.iter().any(|name| name == "x-mcp-authorization"));
     assert!(excluded.iter().any(|name| name == "x-custom-auth"));
     assert!(excluded.iter().any(|name| name == "x-provider-token"));
@@ -226,23 +252,16 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
     assert!(!excluded.iter().any(|name| name == "x-mcp-access-groups"));
     assert!(!excluded.iter().any(|name| name == "x-api-key"));
     assert!(!excluded.iter().any(|name| name == "host"));
+}
 
+fn assert_client_auth_carveout_is_excluded(data: &IndexMap<String, Json>) {
     let carveout_fixture = request_fixture(
         "http://127.0.0.1:9/v1",
         "general_settings:\n  mcp_client_side_auth_header_name: x-mcp-servers\n",
     );
-    let carveout_caller = IntakeCaller {
-        server: Some(Arc::clone(&carveout_fixture.server)),
-        auth: None,
-        uri: "/v1/chat/completions".parse().expect("a URI"),
-        headers: HeaderMap::new(),
-        host: None,
-        client_host: None,
-        event_recorder: None,
-        tasks: None,
-    };
+    let carveout_caller = caller_for_server(Arc::clone(&carveout_fixture.server));
     let carveout_headers = IndexMap::from([(String::from("x-mcp-servers"), String::from("[]"))]);
-    let carveout_excluded = mcp_credential_header_names(&carveout_caller, &data, &carveout_headers);
+    let carveout_excluded = mcp_credential_header_names(&carveout_caller, data, &carveout_headers);
     assert!(carveout_excluded.iter().any(|name| name == "x-mcp-servers"));
 }
 
@@ -252,7 +271,7 @@ fn chat_intake_applies_missing_session_rejection() {
         "http://127.0.0.1:9/v1",
         "general_settings:\n  missing_session_id: reject\n",
     );
-    let input = RequestIntakeInput {
+    let rejecting_input = RequestIntakeInput {
         data: object(json(CHAT)),
         request: facts_with(&[], None, None),
         principal: serde_json::from_str(r#"{"api_key":"sk-session","metadata":{}}"#)
@@ -263,14 +282,14 @@ fn chat_intake_applies_missing_session_rejection() {
     let error = fixture
         .server
         .request_intake
-        .run(input)
+        .run(rejecting_input)
         .expect_err("the configured session policy rejects an absent id");
     assert_eq!(error.facts().status, 400);
     assert_eq!(error.facts().param.as_deref(), Some("session_id"));
 
     let mut request = facts_with(&[], None, None);
     request.route = String::from("/not-an-llm-route");
-    let input = RequestIntakeInput {
+    let non_llm_input = RequestIntakeInput {
         data: object(json(CHAT)),
         request,
         principal: serde_json::from_str(r#"{"api_key":"sk-session","metadata":{}}"#)
@@ -281,7 +300,7 @@ fn chat_intake_applies_missing_session_rejection() {
     fixture
         .server
         .request_intake
-        .run(input)
+        .run(non_llm_input)
         .expect("non-LLM routes do not enforce the session policy");
 }
 
@@ -312,16 +331,25 @@ pub(super) fn assert_provenance(slot: &IndexMap<String, Json>) {
 
 pub(super) fn assert_budget_fields(result: &RequestIntakeResult) {
     let slot = slot_of(result);
-    assert_eq!(number(slot, "user_api_key_spend"), Some(1.5));
-    assert_eq!(number(slot, "user_api_key_max_budget"), Some(10.0));
-    assert_eq!(number(slot, "user_api_key_team_spend"), Some(2.5));
-    assert_eq!(number(slot, "user_api_key_team_max_budget"), Some(20.0));
-    assert_eq!(number(slot, "user_api_key_user_spend"), Some(3.5));
-    assert_eq!(number(slot, "user_api_key_user_max_budget"), Some(30.0));
+    assert_budget_amounts(slot);
+    assert_budget_metadata(slot);
+    assert_budget_transport(result, slot);
+}
+
+fn assert_budget_amounts(slot: &IndexMap<String, Json>) {
+    assert_eq!(number(slot, "user_api_key_spend"), Some(1.5_f64));
+    assert_eq!(number(slot, "user_api_key_max_budget"), Some(10.0_f64));
+    assert_eq!(number(slot, "user_api_key_team_spend"), Some(2.5_f64));
+    assert_eq!(number(slot, "user_api_key_team_max_budget"), Some(20.0_f64));
+    assert_eq!(number(slot, "user_api_key_user_spend"), Some(3.5_f64));
+    assert_eq!(number(slot, "user_api_key_user_max_budget"), Some(30.0_f64));
     assert_eq!(
         number(slot, "user_api_key_end_user_model_max_budget"),
-        Some(40.0)
+        Some(40.0_f64)
     );
+}
+
+fn assert_budget_metadata(slot: &IndexMap<String, Json>) {
     assert_eq!(
         slot.get("user_api_key_model_max_budget"),
         Some(&json(r#"{"g":5}"#))
@@ -346,6 +374,9 @@ pub(super) fn assert_budget_fields(result: &RequestIntakeResult) {
         text(slot, "user_api_key_team_object_permission_id"),
         Some("team-obj-1")
     );
+}
+
+fn assert_budget_transport(result: &RequestIntakeResult, slot: &IndexMap<String, Json>) {
     let key_metadata = object_field(slot, "user_api_key_metadata");
     assert_eq!(text(key_metadata, "otel_service_name"), Some("key"));
     let team_metadata = object_field(slot, "user_api_key_team_metadata");
@@ -389,12 +420,21 @@ fn configured_traceparent_without_otel_logger_is_not_forwarded() {
     assert!(!result.data.contains_key("extra_headers"));
 }
 
-#[tokio::test]
-async fn identity_defaults_and_forwarded_for() {
+#[test]
+fn identity_defaults_and_forwarded_for() {
+    assert_empty_identity_defaults();
+    assert_forwarded_for_precedence();
+    assert_forwarded_for_default();
+}
+
+fn assert_empty_identity_defaults() {
     let plain = request_fixture("http://127.0.0.1:9/v1", "");
     let empty = run_core(&plain, json(CHAT), facts_with(&[], None, None), "{}");
     assert_eq!(text(slot_of(&empty), "user_agent"), Some(""));
     assert_eq!(text(slot_of(&empty), "requester_ip_address"), Some(""));
+}
+
+fn assert_forwarded_for_precedence() {
     let forwarded = request_fixture(
         "http://127.0.0.1:9/v1",
         "general_settings:\n  use_x_forwarded_for: true\n",
@@ -427,6 +467,10 @@ async fn identity_defaults_and_forwarded_for() {
         text(slot_of(&fallback), "requester_ip_address"),
         Some("203.0.113.9")
     );
+}
+
+fn assert_forwarded_for_default() {
+    let plain = request_fixture("http://127.0.0.1:9/v1", "");
     let plain_peer = run_core(
         &plain,
         json(CHAT),
@@ -478,7 +522,7 @@ fn litellm_metadata_route_keeps_request_tags() {
 
 #[test]
 fn system_clock_returns_epoch_seconds() {
-    use betterlite_core::api::request_intake::settings::{IntakeClock, SystemClock};
+    use betterlite_core::api::request_intake::settings::{IntakeClock as _, SystemClock};
 
     let seconds = SystemClock.now_seconds();
     assert!(seconds > 1_600_000_000.0_f64);
