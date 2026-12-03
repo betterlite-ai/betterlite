@@ -1,6 +1,6 @@
 #![cfg(test)]
 use crate::tool_access::tests::support::{admitted, strings, team_access};
-use crate::tool_access::tests::tools::{key, resolver};
+use crate::tool_access::tests::tools::resolver;
 use betterlite_auth::source_auth::fixtures::admitted_subject;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,7 +8,20 @@ use std::collections::{BTreeMap, BTreeSet};
 async fn open_own_source_keeps_ceiling() {
     let mut handler = resolver();
     handler.tools.open = strings(&["server"]);
-    let caller = key(r#"["b","a"]"#);
+    handler
+        .access
+        .reads
+        .0
+        .lock()
+        .unwrap()
+        .ceilings
+        .insert("org".to_owned(), strings(&["b", "a"]));
+    let caller = admitted(false).await;
+    let sources = Box::pin(handler.access.admitted_source_grants(&caller, None))
+        .await
+        .unwrap();
+    assert_eq!(sources.len(), 1);
+    assert!(sources.first().unwrap().servers.is_empty());
     assert_eq!(
         Box::pin(handler.admitted_subject_tools("server", &caller, None))
             .await
