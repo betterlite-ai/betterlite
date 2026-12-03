@@ -520,6 +520,21 @@ async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
 }
 
 #[tokio::test]
+async fn a_vertex_claude_transform_error_keeps_its_bad_request_status() {
+    let state = state_for(&load(""));
+    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let failure = failure_of(
+        dispatch
+            .dispatch(object(
+                r#"{"model":"vertex_ai/claude-sonnet-4-6","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"extreme"}"#,
+            ))
+            .await,
+    );
+    assert_eq!(failure.status, Some(400_u16));
+    assert_eq!(failure.error_type.as_deref(), Some("BadRequestError"));
+}
+
+#[tokio::test]
 async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     let (api_base, upstream) = vertex_messages_upstream().await;
     let config = load(&format!(
