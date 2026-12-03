@@ -1,18 +1,15 @@
 use axum::Json;
 use axum::extract::Request;
-use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_id_security::ADDRESSED_RESPONSE_ID_FIELD;
 use betterlite_core::api::responses_id_security::error::ResponsesIdSecurityError;
 use betterlite_models::decisions::Json as DecisionJson;
-use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use indexmap::IndexMap;
 
 use super::{responses_call, route_type};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
-use crate::api::anthropic_messages_routes::restamp;
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::responses_read_routes::error::{
     denial_response, failure_response, internal, pre_call_failure,
@@ -21,7 +18,6 @@ use crate::api::responses_read_routes::processor::{
     ProviderBody, ProviderOperation, ProviderOutcome, ProviderRequest,
 };
 use crate::api::responses_read_routes::state::ResponsesReadState;
-use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -29,6 +25,8 @@ use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::CustomHeadersInput;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
+
+mod model;
 
 pub(super) async fn provider_flow(
     state: &ResponsesReadState,
@@ -101,22 +99,9 @@ async fn prepare_request(
         }
         Err(response) => return Err(Box::new(*response)),
     };
-    let client_model = client_model(&parts, &parsed);
+    let client_model = model::client_model(&parts, &parsed);
     let data = request_data(parsed, &response_id, &parts);
     Ok((data, parts, key, client_model))
-}
-
-fn client_model(parts: &Parts, parsed: &JsonMap) -> Option<String> {
-    parts
-        .extensions
-        .get::<Markers>()
-        .and_then(|markers| markers.client_model.clone())
-        .or_else(|| {
-            parsed
-                .get("model")
-                .and_then(JsonValue::as_str)
-                .map(str::to_owned)
-        })
 }
 
 struct ProviderCompletion<'context> {
@@ -259,7 +244,7 @@ fn response_body(input: &BodyResponse<'_>) -> Response {
             if input.operation == ProviderOperation::Get
                 || input.operation == ProviderOperation::Cancel
             {
-                override_response_model(
+                model::override_response_model(
                     &mut answer,
                     &input.request_data,
                     input.client_model.as_deref(),
@@ -280,22 +265,5 @@ fn response_body(input: &BodyResponse<'_>) -> Response {
         }
         ProviderBody::Delete(result) => Json(result.clone()).into_response(),
         ProviderBody::InputItems(items) => Json(items.clone()).into_response(),
-    }
-}
-
-fn override_response_model(
-    answer: &mut ResponsesApiResponse,
-    request_data: &JsonMap,
-    client_model: Option<&str>,
-) {
-    let Some(provider_model) = answer.model.as_ref() else {
-        return;
-    };
-    let model_value = JsonValue::String(provider_model.clone());
-    let mut body = JsonMap::from_iter([("model".to_owned(), model_value)]);
-    let hidden = JsonMap::new();
-    restamp::override_model(&mut body, &hidden, request_data, client_model);
-    if let Some(JsonValue::String(model)) = body.get("model") {
-        answer.model = Some(model.clone());
     }
 }
