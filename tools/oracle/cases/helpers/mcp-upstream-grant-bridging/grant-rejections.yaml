@@ -1,0 +1,32 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-grant-bridging-grant-rejections",
+  "call": {
+    "b4666": {
+      "function": "grant_from_response",
+      "responses": [
+        null,
+        [],
+        {},
+        {
+          "access_token": ""
+        },
+        {
+          "access_token": true
+        },
+        {
+          "access_token": "a",
+          "expires_in": 0
+        },
+        {
+          "access_token": "a",
+          "expires_in": -1
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
