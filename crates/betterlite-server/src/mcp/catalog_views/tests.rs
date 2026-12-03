@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 
 use self::support::{Fixture, SERVER_ONE, admin, call, get_anonymous, get_for};
 
-mod support;
+pub(crate) mod support;
 
 #[tokio::test]
 async fn all_nine_routes_answer_under_the_v1_mcp_prefix() {

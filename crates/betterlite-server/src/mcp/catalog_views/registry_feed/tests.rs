@@ -144,24 +144,24 @@ async fn a_server_without_a_prefix_is_skipped() {
 async fn a_private_server_needs_publication_or_an_internal_peer() {
     let private = r#"{"server_id":"hidden-srv","name":"hidden","transport":"http","available_on_public_internet":false}"#;
     let anonymous = Fixture::new().with_config_server(private);
-    let reply = call(anonymous.router(), get_anonymous("/v1/mcp/registry.json")).await;
-    let feed: RegistryFeed = reply.json();
-    assert_eq!(feed.servers.len(), 1);
+    let anonymous_reply = call(anonymous.router(), get_anonymous("/v1/mcp/registry.json")).await;
+    let anonymous_feed: RegistryFeed = anonymous_reply.json();
+    assert_eq!(anonymous_feed.servers.len(), 1);
 
     let published = Fixture::new()
         .with_config_server(private)
         .publishing(&["hidden-srv"]);
-    let reply = call(published.router(), get_anonymous("/v1/mcp/registry.json")).await;
-    let feed: RegistryFeed = reply.json();
-    assert_eq!(feed.servers.len(), 2);
-    assert_eq!(feed.servers[1].server.name, "hidden");
+    let published_reply = call(published.router(), get_anonymous("/v1/mcp/registry.json")).await;
+    let published_feed: RegistryFeed = published_reply.json();
+    assert_eq!(published_feed.servers.len(), 2);
+    assert_eq!(published_feed.servers[1].server.name, "hidden");
 
     let internal = Fixture::new().with_config_server(private);
     let address = SocketAddr::from(([10_u8, 0_u8, 0_u8, 7_u8], 4000_u16));
     let request = with_peer(get_anonymous("/v1/mcp/registry.json"), address);
-    let reply = call(internal.router(), request).await;
-    let feed: RegistryFeed = reply.json();
-    assert_eq!(feed.servers.len(), 2);
+    let internal_reply = call(internal.router(), request).await;
+    let internal_feed: RegistryFeed = internal_reply.json();
+    assert_eq!(internal_feed.servers.len(), 2);
 }
 
 #[tokio::test]

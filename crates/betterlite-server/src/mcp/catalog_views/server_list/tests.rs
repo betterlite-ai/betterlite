@@ -243,13 +243,13 @@ async fn the_connected_app_view_marks_reachability_only_for_a_ui_session() {
     assert_eq!(fixture.connections.calls(), ["test-user"]);
 
     let plain = Fixture::new().with_config_server(SERVER_ONE).view_all();
-    let reply = call(
+    let plain_reply = call(
         plain.router(),
         get_for("/v1/mcp/server?connected_app_view=true", &admin()),
     )
     .await;
-    let rows: Vec<McpServerTable> = reply.json();
-    assert_eq!(rows[0].connected_app_reachable, None);
+    let plain_rows: Vec<McpServerTable> = plain_reply.json();
+    assert_eq!(plain_rows[0].connected_app_reachable, None);
     assert!(plain.connections.calls().is_empty());
 }
 

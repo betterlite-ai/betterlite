@@ -73,8 +73,8 @@ async fn include_reachability_maps_the_checked_status() {
         get_for("/v1/mcp/server/test-srv-1", &admin()),
     )
     .await;
-    let server: McpServerTable = reply.json();
-    assert_eq!(server.status, Some(McpStatus::Unknown));
+    let hidden_server: McpServerTable = reply.json();
+    assert_eq!(hidden_server.status, Some(McpStatus::Unknown));
 }
 
 #[tokio::test]
