@@ -32,6 +32,14 @@ pub(super) struct Fake {
     pub(super) stored: Mutex<Option<JsonData>>,
 }
 impl Fake {
+    fn store_reply<T>(&self, event: String, value: T) -> Ready<Result<T, McpTableError>> {
+        self.calls.lock().unwrap().push(event);
+        ready(if self.fail {
+            Err(table_error())
+        } else {
+            Ok(value)
+        })
+    }
     pub(super) fn resolver(&self) -> TokenResolver<'_, Self, Self, Self> {
         TokenResolver {
             binding: self,
@@ -55,17 +63,10 @@ impl CredentialRows for Fake {
         user_id: &str,
         server_id: &str,
     ) -> Ready<Result<Option<JsonData>, McpTableError>> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("get:{user_id}:{server_id}"));
-        ready(if self.fail {
-            Err(table_error())
-        } else {
-            Ok(Some(
-                self.stored.lock().unwrap().clone().unwrap_or_else(row),
-            ))
-        })
+        self.store_reply(
+            format!("get:{user_id}:{server_id}"),
+            Some(self.stored.lock().unwrap().clone().unwrap_or_else(row)),
+        )
     }
     fn find_credentials(
         &self,
@@ -74,12 +75,7 @@ impl CredentialRows for Fake {
         let CredentialScope::User(user) = scope else {
             panic!("expected user credentials")
         };
-        self.calls.lock().unwrap().push(format!("list:{user}"));
-        ready(if self.fail {
-            Err(table_error())
-        } else {
-            Ok(vec![row()])
-        })
+        self.store_reply(format!("list:{user}"), vec![row()])
     }
     fn upsert_credential(
         &self,
@@ -98,22 +94,14 @@ impl CredentialRows for Fake {
             ),
         ]));
         *self.stored.lock().unwrap() = Some(saved);
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("save:{user_id}:{server_id}"));
-        ready(Ok(()))
+        self.store_reply(format!("save:{user_id}:{server_id}"), ())
     }
     fn delete_credential(
         &self,
         user_id: &str,
         server_id: &str,
     ) -> Ready<Result<(), McpTableError>> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("delete:{user_id}:{server_id}"));
-        ready(Ok(()))
+        self.store_reply(format!("delete:{user_id}:{server_id}"), ())
     }
 }
 impl OauthBindingPort for Fake {

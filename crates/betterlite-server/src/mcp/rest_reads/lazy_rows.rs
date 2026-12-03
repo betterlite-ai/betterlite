@@ -29,31 +29,32 @@ impl<Rows> CredentialRows for LazyRows<'_, Rows>
 where
     Rows: CredentialRows,
 {
-    async fn find_credential(
+    fn find_credential(
         &self,
         user_id: &str,
         server_id: &str,
-    ) -> Result<Option<JsonData>, McpTableError> {
-        self.run(|rows| rows.find_credential(user_id, server_id))
-            .await
+    ) -> impl Future<Output = Result<Option<JsonData>, McpTableError>> {
+        self.run(move |rows| rows.find_credential(user_id, server_id))
     }
-    async fn find_credentials(
+    fn find_credentials(
         &self,
         scope: CredentialScope<'_>,
-    ) -> Result<Vec<JsonData>, McpTableError> {
-        self.run(|rows| rows.find_credentials(scope)).await
+    ) -> impl Future<Output = Result<Vec<JsonData>, McpTableError>> {
+        self.run(move |rows| rows.find_credentials(scope))
     }
-    async fn upsert_credential(
+    fn upsert_credential(
         &self,
         user_id: &str,
         server_id: &str,
         credential_b64: &str,
-    ) -> Result<(), McpTableError> {
-        self.run(|rows| rows.upsert_credential(user_id, server_id, credential_b64))
-            .await
+    ) -> impl Future<Output = Result<(), McpTableError>> {
+        self.run(move |rows| rows.upsert_credential(user_id, server_id, credential_b64))
     }
-    async fn delete_credential(&self, user_id: &str, server_id: &str) -> Result<(), McpTableError> {
-        self.run(|rows| rows.delete_credential(user_id, server_id))
-            .await
+    fn delete_credential(
+        &self,
+        user_id: &str,
+        server_id: &str,
+    ) -> impl Future<Output = Result<(), McpTableError>> {
+        self.run(move |rows| rows.delete_credential(user_id, server_id))
     }
 }

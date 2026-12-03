@@ -14,6 +14,15 @@ struct Fake {
     fault: Option<&'static str>,
     ids: Vec<String>,
 }
+impl Fake {
+    fn respond<T>(&self, action: &str, value: T) -> Ready<Result<T, RestAccessError>> {
+        ready(if self.fault == Some(action) {
+            Err(RestAccessError::Port(format!("test-{action}")))
+        } else {
+            Ok(value)
+        })
+    }
+}
 impl AccessContexts for Fake {
     fn contexts(
         &self,
@@ -24,30 +33,23 @@ impl AccessContexts for Fake {
             serde_json::to_string(&fixture_auth("test-caller")).unwrap()
         );
         self.calls.lock().unwrap().push("contexts".to_owned());
-        if self.fault == Some("contexts") {
-            return ready(Err(RestAccessError::Port("test-contexts".to_owned())));
-        }
-        ready(Ok(vec![
-            fixture_auth("test-first"),
-            fixture_auth("test-second"),
-        ]))
+        self.respond(
+            "contexts",
+            vec![fixture_auth("test-first"), fixture_auth("test-second")],
+        )
     }
     fn allowed_servers(
         &self,
         context: &UserAPIKeyAuth,
     ) -> Ready<Result<Vec<String>, RestAccessError>> {
         let encoded = serde_json::to_string(context).unwrap();
-        self.calls.lock().unwrap().push(encoded.clone());
-        if self.fault == Some("allowed") {
-            return ready(Err(RestAccessError::Port("test-allowed".to_owned())));
-        }
-        ready(Ok(
-            if encoded == serde_json::to_string(&fixture_auth("test-first")).unwrap() {
-                vec!["test-extra".to_owned(), "test-unknown".to_owned()]
-            } else {
-                self.ids.clone()
-            },
-        ))
+        let ids = if encoded == serde_json::to_string(&fixture_auth("test-first")).unwrap() {
+            vec!["test-extra".to_owned(), "test-unknown".to_owned()]
+        } else {
+            self.ids.clone()
+        };
+        self.calls.lock().unwrap().push(encoded);
+        self.respond("allowed", ids)
     }
 }
 
