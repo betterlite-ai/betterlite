@@ -12,13 +12,13 @@ env: {}
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body: {id: resp_get, model: gpt-4o-mini, created_at: 1, object: response, status: completed, output: []}
+    body: {id: resp_get, model: mock-model, created_at: 1, object: response, status: completed, output: []}
   - status: 200
     headers: {content-type: application/json}
-    body: {id: resp_get, model: gpt-4o-mini, created_at: 1, object: response, status: completed, output: []}
+    body: {id: resp_get, model: mock-model, created_at: 1, object: response, status: completed, output: []}
   - status: 200
     headers: {content-type: application/json}
-    body: {id: resp_get, model: gpt-4o-mini, created_at: 1, object: response, status: completed, output: []}
+    body: {id: resp_get, model: mock-model, created_at: 1, object: response, status: completed, output: []}
   - status: 200
     headers: {content-type: application/json}
     body: {id: resp_delete, object: response, deleted: true}
@@ -39,13 +39,13 @@ upstream:
     body: {object: list, data: [], has_more: false}
   - status: 200
     headers: {content-type: application/json}
-    body: {id: resp_cancel, model: gpt-4o-mini, created_at: 1, object: response, status: cancelled, output: []}
+    body: {id: resp_cancel, model: mock-model, created_at: 1, object: response, status: cancelled, output: []}
   - status: 200
     headers: {content-type: application/json}
-    body: {id: resp_cancel, model: gpt-4o-mini, created_at: 1, object: response, status: cancelled, output: []}
+    body: {id: resp_cancel, model: mock-model, created_at: 1, object: response, status: cancelled, output: []}
   - status: 200
     headers: {content-type: application/json}
-    body: {id: resp_cancel, model: gpt-4o-mini, created_at: 1, object: response, status: cancelled, output: []}
+    body: {id: resp_cancel, model: mock-model, created_at: 1, object: response, status: cancelled, output: []}
 steps:
   - request:
       method: GET

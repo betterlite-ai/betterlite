@@ -618,13 +618,13 @@ pub(super) async fn provider_options_reach_all_operations() {
     let (listener, server, router, recorder) = live_rig().await;
     let caller = master_caller();
     let operations = [
-        (Method::GET, "", "resp_get", false),
-        (Method::DELETE, "", "resp_delete", true),
-        (Method::POST, "/cancel", "resp_cancel", true),
-        (Method::GET, "/input_items", "resp_items", false),
+        (Method::GET, "", "resp_get", false, GET_BODY),
+        (Method::DELETE, "", "resp_delete", true, DELETE_BODY),
+        (Method::POST, "/cancel", "resp_cancel", true, CANCEL_BODY),
+        (Method::GET, "/input_items", "resp_items", false, ITEMS_BODY),
     ];
     let operation_count = operations.len();
-    for (method, suffix, response, timeout_applies) in operations {
+    for (method, suffix, response, timeout_applies, body) in operations {
         let managed = managed_response_id(&server, &caller.principal, response);
         let path = format!("/v1/responses/{managed}{suffix}");
         let request = provider_request(
@@ -634,7 +634,7 @@ pub(super) async fn provider_options_reach_all_operations() {
             &caller,
             "options-call",
         );
-        assert_provider_option_call(&router, request, &listener, timeout_applies).await;
+        assert_provider_option_call(&router, request, &listener, timeout_applies, body).await;
     }
     let calls = recorder.calls();
     assert_eq!(calls.len(), operation_count);
@@ -651,6 +651,7 @@ async fn assert_provider_option_call(
     request: Request<Body>,
     listener: &TcpListener,
     timeout_applies: bool,
+    body: &str,
 ) {
     let (answer, call, elapsed) = timed_provider_exchange(
         router,
@@ -658,7 +659,7 @@ async fn assert_provider_option_call(
         listener,
         ProviderResponse {
             status: 200,
-            body: GET_BODY,
+            body,
             delay: Duration::from_millis(200),
         },
     )
