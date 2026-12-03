@@ -84,7 +84,6 @@ async fn dispatch_outcome(
         Err(error) => failure_outcome(error),
     }
 }
-
 fn tracking<'tracking>(
     redactor: &'tracking Arc<Redactor>,
     model: &'tracking str,
@@ -144,7 +143,6 @@ async fn native_entry(
         .await
         .map_err(GatewayEntryError::Classified)
 }
-
 fn dispatch_failure(
     context: &FailureContext<'_>,
     error: MessagesDispatchError,
@@ -166,7 +164,6 @@ fn dispatch_failure(
         ) => GatewayEntryError::Classified(render::failure(context.dispatch(&error))),
     }
 }
-
 async fn outcome_entry(
     parts: &GatewayParts,
     host: &GatewayHost,
@@ -209,7 +206,6 @@ fn dispatch_input(
         forwarded,
     })
 }
-
 fn native_request(
     dispatch: &MessagesDispatchRequest,
     container: Option<Json>,
@@ -251,7 +247,6 @@ fn native_request(
         client: dispatch.client.clone(),
     })
 }
-
 fn json_of<T>(value: &T) -> Result<Json, MessagesCallError>
 where
     T: Serialize,

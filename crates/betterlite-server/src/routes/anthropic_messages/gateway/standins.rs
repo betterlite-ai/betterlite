@@ -72,11 +72,9 @@ impl SummaryModelChecks for GatewayStandins {
     fn object_call(&self, _router: Access<'_>, _call: &ObjectCall<'_>) -> Check {
         Ok(())
     }
-
     fn user_call(&self, _router: Access<'_>, _model: &str, _user: UserRow<'_>) -> Check {
         Ok(())
     }
-
     fn project_call(&self, _router: Access<'_>, _model: &str, _project: ProjectRow<'_>) -> Check {
         Ok(())
     }
@@ -92,14 +90,12 @@ impl SummaryAccessRepositories for GatewayStandins {
     ) -> impl Future<Output = Result<Option<LiteLLMUserTable>, Infallible>> + Send {
         ready(Ok(None))
     }
-
     fn project(
         &self,
         _project_id: &str,
     ) -> impl Future<Output = Result<Option<ProjectTable>, Infallible>> + Send {
         ready(Ok(None))
     }
-
     fn membership(
         &self,
         _user_id: &str,
@@ -119,21 +115,18 @@ impl SummaryModelBudgets for GatewayStandins {
         ready(Ok(()))
     }
 }
-
 impl SummaryRateLimiter for GatewayStandins {
     type Failure = Infallible;
 
     fn supports(&self, _capability: LimiterCapability) -> bool {
         false
     }
-
     fn create_rate_limit_descriptors(
         &self,
         _request: &BaseDescriptorRequest<'_>,
     ) -> Result<Vec<SummaryDescriptor>, LimiterFailure<Infallible>> {
         Ok(Vec::new())
     }
-
     fn add_scope_descriptors(
         &self,
         _scope: DescriptorScope,
@@ -143,7 +136,6 @@ impl SummaryRateLimiter for GatewayStandins {
     ) -> Result<(), LimiterFailure<Infallible>> {
         Ok(())
     }
-
     fn should_rate_limit(
         &self,
         _check: &ReadOnlyCheck<'_>,

@@ -31,11 +31,8 @@ use betterlite_core::api::messages_native_execute::entry::{
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_reasoning_route::AutoSummary;
 use betterlite_core::api::summary_execution::completion::{ExecutorCompletion, SummaryCompletion};
-use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
 mod failure;
@@ -77,25 +74,25 @@ async fn execute_chat_bridge(
     let executor_completion = summary_completion(parts);
     let proxy_router = executor_completion
         .as_ref()
-        .map(|completion| -> &dyn SummaryCompletion { completion });
+        .map(|c| -> &dyn SummaryCompletion { c });
     let deps = MessagesChatDeps {
         policies,
         dispatcher: polyfill,
         proxy_router,
         completion: &chat,
     };
-    let mut keys = ModelCostKeys::default();
-    let resolution = host::resolution(&host.anthropic);
-    let mut environment = host::capabilities(&host.anthropic, &mut keys, &resolution);
-    dispatch_chat(&mut message_call, &deps, &mut environment, &context).await
+    dispatch_chat(host, &mut message_call, &deps, &context).await
 }
 
 async fn dispatch_chat(
+    host: &GatewayHost,
     message_call: &mut MessagesChatCall<'_>,
     deps: &MessagesChatDeps<'_, GatewayChatCompletion, GatewayPolyfill>,
-    environment: &mut CapabilityEnvironment<'_, NoDynamicMetadata, NoHfConfig>,
     context: &FailureContext<'_>,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
+    let mut keys = ModelCostKeys::default();
+    let resolution = host::resolution(&host.anthropic);
+    let mut environment = host::capabilities(&host.anthropic, &mut keys, &resolution);
     let outcome = messages_handler(message_call, deps, &ANTHROPIC_ADAPTER, environment, UuidV4)
         .await
         .map_err(|error| chat_failure(context, error))?;
