@@ -19,26 +19,10 @@ use super::params;
 use super::{HostedAnswer, HostedPlatform, HostedPlatformPrepared};
 
 // ModelResponse's own fields, which never travel through setattr into the reply's extras.
-const RESPONSE_KEYS: [&str; 8] = [
-    "id",
-    "created",
-    "model",
-    "object",
-    "system_fingerprint",
-    "choices",
-    "usage",
-    "service_tier",
-];
+const RESPONSE_KEYS: &str = "id created model object system_fingerprint choices usage service_tier";
 
 // Usage's named parameters, which its constructor consumes instead of setting through kwargs.
-const USAGE_KEYS: [&str; 6] = [
-    "prompt_tokens",
-    "completion_tokens",
-    "total_tokens",
-    "reasoning_tokens",
-    "prompt_tokens_details",
-    "completion_tokens_details",
-];
+const USAGE_KEYS: &str = "prompt_tokens completion_tokens total_tokens reasoning_tokens prompt_tokens_details completion_tokens_details";
 
 const OPTIONS: ReplyOptions<'static> = ReplyOptions {
     json_mode: false,
@@ -66,11 +50,7 @@ pub(super) fn decode(
         // under the experimental handler PerplexityChatConfig.transform_response runs before the read
         HostedPlatform::Perplexity if sent.experimental_handler => {
             let value = experimental_reply(&raw, &checked.body)?;
-            usage_source =
-                serde_json::from_value(value.clone()).map_err(|source| OperationError::Decode {
-                    operation: "chat",
-                    source,
-                })?;
+            usage_source = value.clone();
             serde_json::from_value(value).map_err(|source| OperationError::Decode {
                 operation: "chat",
                 source,
@@ -102,36 +82,34 @@ fn compatible(body: &[u8]) -> Result<ChatResponse, OperationError> {
         })
 }
 
-// PerplexityChatConfig.transform_response: the compatible read, every usage key Usage keeps, then the handler's fields.
-fn experimental_reply(raw: &Json, body: &[u8]) -> Result<Value, OperationError> {
+// PerplexityChatConfig.transform_response: the compatible read, the usage keys Usage keeps, then the handler's fields.
+fn experimental_reply(raw: &Json, body: &[u8]) -> Result<Json, OperationError> {
     let mut reply = serde_json::to_value(compatible(body)?)
         .map_err(|source| OperationError::Encode { source })?;
     keep_raw_usage(&mut reply, raw)?;
-    Ok(with_perplexity_fields(reply, body))
+    serde_json::from_value(with_perplexity_fields(reply, body)).map_err(|source| {
+        OperationError::Decode {
+            operation: "chat",
+            source,
+        }
+    })
 }
 
 // Usage(**usage) keeps every key its named parameters do not consume, so the transformed reply carries them too.
 fn keep_raw_usage(reply: &mut Value, raw: &Json) -> Result<(), OperationError> {
-    let Some(Json::Object(raw_reply)) = raw.as_object() else {
+    let Some(raw_usage) = raw.as_object().and_then(|fields| fields.get("usage")) else {
         return Ok(());
     };
-    let Some(Json::Object(raw_usage)) = raw_reply.get("usage") else {
-        return Ok(());
-    };
-    let Some(Value::Object(usage)) = reply
-        .as_object_mut()
-        .and_then(|fields| fields.get_mut("usage"))
-    else {
-        return Ok(());
-    };
-    let Value::Object(mut kept) =
+    let Value::Object(mut merged) =
         serde_json::to_value(raw_usage).map_err(|source| OperationError::Encode { source })?
     else {
         return Ok(());
     };
-    // the compatible read has already normalized the reply's counts, so they win over the raw ones
-    kept.append(usage);
-    *usage = kept;
+    if let Some(Value::Object(usage)) = reply.get_mut("usage") {
+        // the compatible read has already normalized the reply's counts, so they win over the raw ones
+        merged.append(usage);
+        *usage = merged;
+    }
     Ok(())
 }
 
@@ -176,7 +154,7 @@ fn fill_extras(raw: &Json, reply: &mut ChatResponse) -> Result<(), OperationErro
         return Ok(());
     };
     for (name, value) in fields {
-        if RESPONSE_KEYS.contains(&name.as_str()) {
+        if RESPONSE_KEYS.split(' ').any(|key| key == name.as_str()) {
             continue;
         }
         let encoded =
@@ -197,7 +175,7 @@ fn fill_usage(raw: &Json, usage: &mut ChatUsage) -> Result<(), OperationError> {
     reasoning_tokens(usage_fields, usage);
     cached_tokens(usage_fields, usage);
     for (name, value) in usage_fields {
-        if USAGE_KEYS.contains(&name.as_str()) {
+        if USAGE_KEYS.split(' ').any(|key| key == name.as_str()) {
             continue;
         }
         // cost and server_tool_use delete themselves when the provider sends null
