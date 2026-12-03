@@ -1,14 +1,11 @@
-use super::Denied;
-use super::intake::Received;
-use super::lifecycle;
+use super::{Denied, intake::Received, lifecycle};
 use crate::auth::auth_context_sources::{PreAuthenticated, rewrite};
 use crate::auth::auth_errors::{FailureContext, ServerPorts};
 use crate::auth::auth_identity::{AuthContext, StageFailure};
-use crate::auth::auth_key_lookup::ConfiguredMasterKey;
-use crate::auth::auth_model_budgets::SharedViews;
 use crate::auth::auth_resource_grants::denial_response;
 use crate::auth::body_buffering::BufferError;
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::auth::{auth_key_lookup::ConfiguredMasterKey, auth_model_budgets::SharedViews};
 use crate::auth::{auth_stage_loop, budget_admission_handoff, rewritten_body};
 use crate::state::ServerState;
 use axum::body::{Body, Bytes};
@@ -144,6 +141,7 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
             parsed,
             received,
         },
+        authenticated,
         failure_response,
     ))
     .await
@@ -173,6 +171,7 @@ fn staged_request(
 async fn finalize_stages(
     state: &Arc<ServerState>,
     output: FinalizedStages,
+    authenticated: Option<AuthContext>,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Denied> {
     let FinalizedStages {
@@ -198,7 +197,8 @@ async fn finalize_stages(
     let principal = lifecycle::project_or_warn(state, &staged, &token);
     staged.extensions_mut().remove::<AuthContext>();
     staged.extensions_mut().insert(token);
-    if let Some(projected) = principal {
+    if let Some(mut projected) = principal {
+        projected.principal.end_user = authenticated.and_then(|auth| auth.principal.end_user);
         staged.extensions_mut().insert(projected);
     }
     staged.extensions_mut().insert(received);
