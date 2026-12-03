@@ -206,7 +206,9 @@ fn server_tool_use_and_cost_pass_through_when_present() {
     else {
         panic!("chat reply")
     };
-    let server_tool_use = reply.usage.passthrough.get("server_tool_use").unwrap();
+    let Some(server_tool_use) = reply.usage.passthrough.get("server_tool_use") else {
+        panic!("server_tool_use passes through")
+    };
     assert_eq!(
         server_tool_use.get("web_search_requests"),
         Some(&serde_json::json!(3_u64))
