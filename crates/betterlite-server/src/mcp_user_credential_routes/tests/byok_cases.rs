@@ -199,6 +199,27 @@ async fn post_without_a_user_id_is_a_400() {
 }
 
 #[tokio::test]
+async fn post_an_empty_user_id_is_a_400() {
+    let harness = Harness::new();
+    let reply = call(
+        harness.router(),
+        post(
+            &byok_uri("srv-byok"),
+            Some(&context(r#"{"user_id":""}"#)),
+            r#"{"credential":"secret"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply.detail().get("error").map(String::as_str),
+        Some(MISSING_USER)
+    );
+    assert_eq!(harness.journal(), ["lookup:srv-byok", "access:srv-byok"]);
+    assert!(!harness.store().has_row("", "srv-byok"));
+}
+
+#[tokio::test]
 async fn post_stores_then_invalidates_the_byok_cache() {
     let harness = Harness::new();
     let reply = call(
