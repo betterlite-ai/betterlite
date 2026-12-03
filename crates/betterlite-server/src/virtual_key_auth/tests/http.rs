@@ -733,6 +733,30 @@ fn body_source_preserves_path_parameters() {
     assert_eq!(source.populate_path_params(body.clone()).unwrap(), body);
 }
 
+// the trace body stays unread for the auth path, so only the method and route reach the decision
+#[tokio::test]
+async fn otlp_trace_body_is_not_read() {
+    let state = state_yaml("");
+    let request = request(
+        "POST",
+        "/v1/traces",
+        &[("content-type", "application/json")],
+        "",
+    );
+    let (parts, _) = request.into_parts();
+    let bytes = Bytes::from_static(br#"{"model":"otlp"}"#);
+    let mut source = Source {
+        parts: &parts,
+        bytes: &bytes,
+        state: &state,
+    };
+    let body = source
+        .read_body()
+        .await
+        .expect("the trace body is skipped by the auth read");
+    assert!(body.is_empty());
+}
+
 #[tokio::test]
 async fn principal_projection_warns_without_second_lookup() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
