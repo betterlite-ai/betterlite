@@ -242,17 +242,19 @@ pub(super) fn text(data: &JsonMap, name: &str) -> Option<String> {
 }
 
 pub(super) fn extra_headers(data: &JsonMap) -> Option<BTreeMap<String, String>> {
-    let Some(Json::Object(headers)) = data.get("extra_headers") else {
+    let Some(JsonValue::Object(headers)) = data.get("extra_headers") else {
         return None;
     };
     Some(
         headers
             .iter()
             .filter_map(|(name, value)| match value {
-                Json::Text(text) => Some((name.clone(), text.clone())),
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                    None
-                }
+                JsonValue::String(text) => Some((name.clone(), text.clone())),
+                JsonValue::Null
+                | JsonValue::Bool(_)
+                | JsonValue::Number(_)
+                | JsonValue::Array(_)
+                | JsonValue::Object(_) => None,
             })
             .collect(),
     )

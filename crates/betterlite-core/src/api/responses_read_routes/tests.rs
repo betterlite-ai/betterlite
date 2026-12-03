@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::fmt::Debug;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -44,12 +45,26 @@ fn record(status: &str) -> PolledResponse {
     ])
 }
 
+#[derive(Clone, Copy, Default)]
+enum CacheMode {
+    #[default]
+    Missing,
+    Available,
+}
+
+#[derive(Clone, Copy, Default)]
+enum MutationResult {
+    #[default]
+    Failed,
+    Succeeded,
+}
+
 #[derive(Default)]
 struct FakeStore {
-    cache: bool,
+    cache: CacheMode,
     state: Mutex<Option<PolledResponse>>,
-    delete_result: bool,
-    cancel_result: bool,
+    delete_result: MutationResult,
+    cancel_result: MutationResult,
     vanish_on_cancel: bool,
     deny: bool,
     events: Mutex<Vec<&'static str>>,
@@ -57,16 +72,22 @@ struct FakeStore {
 
 impl FakeStore {
     fn ready() -> Self {
-        let mut ready = Self::default();
-        ready.cache = true;
-        ready.state = Mutex::new(Some(record("in_progress")));
-        ready.delete_result = true;
-        ready.cancel_result = true;
-        ready
+        Self {
+            cache: CacheMode::Available,
+            state: Mutex::new(Some(record("in_progress"))),
+            delete_result: MutationResult::Succeeded,
+            cancel_result: MutationResult::Succeeded,
+            vanish_on_cancel: false,
+            deny: false,
+            events: Mutex::new(Vec::new()),
+        }
     }
 
     fn check(&self, event: &'static str) -> Result<(), PollingError> {
-        self.events.lock().unwrap().push(event);
+        self.events
+            .lock()
+            .map_err(|error| PollingError::Cache(PollingCacheError::Read(error.to_string())))?
+            .push(event);
         if self.deny {
             return Err(PollingError::Forbidden(PollDenial::User));
         }
@@ -81,7 +102,7 @@ impl FakeStore {
 #[async_trait]
 impl PollingRouteStore for FakeStore {
     fn cache_configured(&self) -> bool {
-        self.cache
+        matches!(self.cache, CacheMode::Available)
     }
 
     async fn read(
@@ -90,15 +111,24 @@ impl PollingRouteStore for FakeStore {
         _access: PollAccess<'_>,
     ) -> Result<Option<PolledResponse>, PollingError> {
         self.check("read")?;
-        Ok(self.state.lock().unwrap().clone())
+        let state = self
+            .state
+            .lock()
+            .map_err(|error| PollingError::Cache(PollingCacheError::Read(error.to_string())))?;
+        Ok(state.clone())
     }
 
     async fn delete(&self, _polling_id: &str) -> Result<bool, PollingError> {
-        self.events.lock().unwrap().push("delete");
-        if self.delete_result {
-            *self.state.lock().unwrap() = None;
+        self.events
+            .lock()
+            .map_err(|error| PollingError::Cache(PollingCacheError::Delete(error.to_string())))?
+            .push("delete");
+        if matches!(self.delete_result, MutationResult::Succeeded) {
+            *self.state.lock().map_err(|error| {
+                PollingError::Cache(PollingCacheError::Delete(error.to_string()))
+            })? = None;
         }
-        Ok(self.delete_result)
+        Ok(matches!(self.delete_result, MutationResult::Succeeded))
     }
 
     async fn cancel(
@@ -108,15 +138,21 @@ impl PollingRouteStore for FakeStore {
     ) -> Result<bool, PollingError> {
         self.check("cancel")?;
         if self.vanish_on_cancel {
-            *self.state.lock().unwrap() = None;
+            *self.state.lock().map_err(|error| {
+                PollingError::Cache(PollingCacheError::Write(error.to_string()))
+            })? = None;
             return Ok(true);
         }
-        if self.cancel_result {
-            if let Some(state) = self.state.lock().unwrap().as_mut() {
-                state.insert("status".to_owned(), Json::Text("cancelled".to_owned()));
-            }
+        let mut stored = self
+            .state
+            .lock()
+            .map_err(|error| PollingError::Cache(PollingCacheError::Write(error.to_string())))?;
+        if matches!(self.cancel_result, MutationResult::Succeeded)
+            && let Some(state) = stored.as_mut()
+        {
+            state.insert("status".to_owned(), Json::Text("cancelled".to_owned()));
         }
-        Ok(self.cancel_result)
+        Ok(matches!(self.cancel_result, MutationResult::Succeeded))
     }
 }
 
@@ -151,7 +187,11 @@ impl PollingCache for FakeCache {
         if matches!(self.failure, Some(CacheFailure::Read)) {
             return Err(PollingCacheError::Read(String::from("boom")));
         }
-        Ok(self.values.lock().unwrap().get(key).cloned())
+        let values = self
+            .values
+            .lock()
+            .map_err(|error| PollingCacheError::Read(error.to_string()))?;
+        Ok(values.get(key).cloned())
     }
 
     async fn write(&self, key: &str, value: &str, _ttl: i64) -> Result<(), PollingCacheError> {
@@ -160,7 +200,7 @@ impl PollingCache for FakeCache {
         }
         self.values
             .lock()
-            .unwrap()
+            .map_err(|error| PollingCacheError::Write(error.to_string()))?
             .insert(key.to_owned(), value.as_bytes().to_vec());
         Ok(())
     }
@@ -169,13 +209,19 @@ impl PollingCache for FakeCache {
         if matches!(self.failure, Some(CacheFailure::Delete)) {
             return Err(PollingCacheError::Delete(String::from("boom")));
         }
-        Ok(i64::from(self.values.lock().unwrap().remove(key).is_some()))
+        let removed = self
+            .values
+            .lock()
+            .map_err(|error| PollingCacheError::Delete(error.to_string()))?
+            .remove(key)
+            .is_some();
+        Ok(i64::from(removed))
     }
 }
 
 fn real_store(cache: FakeCache) -> ResponsePollingStore {
     ResponsePollingStore {
-        cache: Some(std::sync::Arc::new(cache)),
+        cache: Some(Arc::new(cache)),
         ttl: 3600,
         limits: ApiLimits::default(),
     }
@@ -204,7 +250,7 @@ async fn assert_missing_cache(cache: FakeCache) {
 
 fn assert_detail<T>(result: Result<T, PollingRouteError>, status: u16, detail: &str)
 where
-    T: std::fmt::Debug,
+    T: Debug,
 {
     let error = result.expect_err("the route must fail");
     assert_eq!(error.status_code(), status);
@@ -265,7 +311,7 @@ fn literals() {
 #[tokio::test]
 async fn polling_absent_cache() {
     let store = FakeStore {
-        cache: false,
+        cache: CacheMode::Missing,
         ..FakeStore::ready()
     };
     assert_detail(
@@ -381,9 +427,8 @@ async fn factory_cancel() {
     )
     .await
     .expect("the cancel succeeds");
-    let updated = match result {
-        PollingRouteResult::Cancelled(Some(state)) => state,
-        _ => panic!("the canceled state should be reread"),
+    let PollingRouteResult::Cancelled(Some(updated)) = result else {
+        panic!("the canceled state should be reread");
     };
     assert_eq!(store.events(), vec!["read", "cancel", "read"]);
     assert_eq!(
@@ -393,13 +438,13 @@ async fn factory_cancel() {
 }
 
 async fn factory_failed_mutations() {
-    let store = FakeStore {
-        delete_result: false,
+    let delete_store = FakeStore {
+        delete_result: MutationResult::Failed,
         ..FakeStore::ready()
     };
     assert_detail(
         run_polling_route(
-            &store,
+            &delete_store,
             POLLING_ID,
             PollAccess::AuthDisabled,
             PollingRoute::Delete,
@@ -408,15 +453,15 @@ async fn factory_failed_mutations() {
         500,
         "Failed to delete polling response",
     );
-    assert_eq!(store.events(), vec!["read", "delete"]);
+    assert_eq!(delete_store.events(), vec!["read", "delete"]);
 
-    let store = FakeStore {
-        cancel_result: false,
+    let cancel_store = FakeStore {
+        cancel_result: MutationResult::Failed,
         ..FakeStore::ready()
     };
     assert_detail(
         run_polling_route(
-            &store,
+            &cancel_store,
             POLLING_ID,
             PollAccess::AuthDisabled,
             PollingRoute::Cancel,
@@ -425,7 +470,7 @@ async fn factory_failed_mutations() {
         500,
         "Failed to cancel polling response",
     );
-    assert_eq!(store.events(), vec!["read", "cancel"]);
+    assert_eq!(cancel_store.events(), vec!["read", "cancel"]);
 }
 
 async fn factory_vanished_reread() {
@@ -514,9 +559,9 @@ async fn real_store_empty_object() {
 }
 
 async fn real_store_mutation_failures() {
-    let store = real_store(cached_record_failure(CacheFailure::Delete));
+    let delete_store = real_store(cached_record_failure(CacheFailure::Delete));
     let error = run_polling_route(
-        &store,
+        &delete_store,
         POLLING_ID,
         PollAccess::AuthDisabled,
         PollingRoute::Delete,
@@ -528,18 +573,17 @@ async fn real_store_mutation_failures() {
         error,
         PollingRouteError::Store(PollingError::Cache(_))
     ));
-    let store = real_store(cached_record_failure(CacheFailure::Write));
+    let write_store = real_store(cached_record_failure(CacheFailure::Write));
     let result = run_polling_route(
-        &store,
+        &write_store,
         POLLING_ID,
         PollAccess::AuthDisabled,
         PollingRoute::Cancel,
     )
     .await
     .expect("the swallowed write still answers");
-    let updated = match result {
-        PollingRouteResult::Cancelled(Some(state)) => state,
-        _ => panic!("the unchanged state should be reread"),
+    let PollingRouteResult::Cancelled(Some(updated)) = result else {
+        panic!("the unchanged state should be reread");
     };
     assert_eq!(
         updated.get("status"),

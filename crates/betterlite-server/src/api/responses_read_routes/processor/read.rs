@@ -9,7 +9,6 @@ use betterlite_core::api::responses_read_http::config::{
     NoWorkloadIdentity, OpenAiReadConfig, ReadEnvironment,
 };
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -195,8 +194,14 @@ fn order_value(data: &JsonMap) -> Option<InputItemsOrder> {
 
 fn timeout(data: &JsonMap) -> Option<LifecycleTimeout> {
     match data.get("timeout") {
-        Some(Json::Number(seconds)) => Some(LifecycleTimeout::Seconds(seconds.clone())),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        Some(JsonValue::Number(seconds)) => Some(LifecycleTimeout::Seconds(seconds.clone())),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::String(_)
+            | JsonValue::Array(_)
+            | JsonValue::Object(_),
+        )
         | None => None,
     }
 }

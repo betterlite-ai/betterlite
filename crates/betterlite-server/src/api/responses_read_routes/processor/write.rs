@@ -1,10 +1,10 @@
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_lifecycle_write::call::{
     LifecycleOperation, LifecycleWriteParams, ResponsesLifecycleWriteCall,
 };
 use betterlite_core::api::responses_lifecycle_write::service::ResponsesLifecycleWrite;
 use betterlite_core::api::responses_write_http::config::OpenAiResponsesConfig;
 use betterlite_core::api::responses_write_http::service::WriteDeps;
-use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -110,8 +110,14 @@ fn write_call(
 
 fn timeout(data: &JsonMap) -> Option<f64> {
     match data.get("timeout") {
-        Some(Json::Number(seconds)) => seconds.as_f64(),
-        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        Some(JsonValue::Number(seconds)) => seconds.as_f64(),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::String(_)
+            | JsonValue::Array(_)
+            | JsonValue::Object(_),
+        )
         | None => None,
     }
 }
