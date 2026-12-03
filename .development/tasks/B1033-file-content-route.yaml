@@ -30,6 +30,7 @@ description: >-
   Configured access groups reach the catalog: model_list.N.model_info.access_groups (a list of strings) loads into betterlite-config ModelInfo.access_groups (raw.rs, types.rs, loader/deployment.rs), and RouterParts projects it into the deployment row model_info (betterlite-router-ports proxy_router/parts.rs), so Router.get_model_access_groups answers it in production. The five ModelInfo struct literals elsewhere add the empty field. One route test builds the catalog from a model_list config with an access group and checks the encoded-model request against it.
 scope:
   paths:
+  - "crates/betterlite-python/src/completion/deployments/tests.rs"
   - "crates/betterlite-core/src/api/model_credentials.rs"
   - "crates/betterlite-core/src/api/file_credentials/team.rs"
   - "crates/betterlite-server/src/state/**"
