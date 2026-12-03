@@ -1,0 +1,21 @@
+task: B4723
+deviations:
+  - what: 'A 422 body lists each validation issue with type, loc and msg only where FastAPI also writes input, ctx and url; a json_invalid issue reports loc ["body"] without the failing character position, and a bad scopes element reports its index as text where FastAPI writes a number.'
+    why: 'The input field echoes the value that failed, and these values are per-user secrets: a wrong-typed credential, access_token or refresh_token would be printed back, and a body that is not an object would print the raw body text. ctx and url add nothing a client needs to fix the request; the position comes from CPython json module internals and the index from FastAPI typing, so neither is a value of a declared type, and a client reads the same status, type and message without them.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1798-L1814
+  - what: 'An expires_in value outside the signed 64-bit range is a 422 naming the field, where LiteLLM accepts any Python int and then fails inside timedelta with a 500.'
+    why: 'The stored expiry is a timestamp, so an int that cannot fit one is rejected at the declared boundary instead of producing a server error; the declared type is int, and no working setup can rely on a 500 for an unrepresentable seconds count.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/db.py#L1593-L1595
+  - what: 'The status route reads expires_at with an RFC 3339 parser, so an ISO-8601 timestamp with a +0000 offset reads as not expired, where datetime.fromisoformat accepts it and compares it.'
+    why: 'The only writer of expires_at is the store, whose isoformat output uses the +00:00 offset that RFC 3339 parses, so no value a working setup stores takes the other branch; docs/compatibility.md keeps timestamp parsing out of the ported Python habits.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2617-L2624
+  - what: 'A JSON object that repeats a declared field is a 422 whose type is model_attributes_type and whose loc is ["body"], where Python''s json parser keeps the last value and LiteLLM validates it.'
+    why: 'serde reads each struct field once and refuses the second occurrence before reading its value, so the issue carries the body-level type instead of naming the field, and which duplicate wins is a CPython json parser choice outside the declared type, so no working setup can rely on it.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1798-L1814
+  - what: 'A body with more than one invalid or missing field reports only the first failure serde reaches, where FastAPI lists every failing field.'
+    why: 'serde stops at the first field it cannot read into its declared type, while pydantic validates every field and reports the list; the response is still a 422 naming a failing field with FastAPI''s type, loc and msg, and a client fixes one field per request.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1798-L1814
+kept_bugs:
+  - what: 'Storing an OAuth token over a readable BYOK row raises the store guard and surfaces as a 500 internal response, which is what LiteLLM does when its ValueError passes through the management wrapper uncaught.'
+    why: 'LiteLLM refuses to overwrite a live BYOK secret with an OAuth token and does not translate the refusal, so a working setup sees a 500 and keeps its BYOK key; betterlite keeps the same refusal and the same status, and the mount wrapper reports it as internal_server_error.'
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/db.py#L1610-L1627

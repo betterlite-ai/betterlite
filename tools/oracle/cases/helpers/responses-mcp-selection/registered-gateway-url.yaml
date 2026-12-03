@@ -1,0 +1,52 @@
+kind: helper
+name: registered-gateway-url
+call:
+  responses_mcp_selection:
+    settings:
+      separator: "-"
+      short_prefix_enabled: false
+      disable_user_agent_tags: false
+      extra_spend_tag_headers: [x-team]
+    servers:
+      - server_id: srv-weather
+        name: weather
+        transport: http
+        url: https://weather.example/mcp
+        access_groups: null
+    database: false
+    toolset_found: []
+    toolset_errors: {}
+    permissions: {}
+    permission_error: null
+    tools:
+      - type: mcp
+        server_url: https://gateway.example/mcp/weather
+      - type: mcp
+        server_url: https://gateway.example/mcp/Weather
+      - type: function
+        name: plain_function
+        description: a plain function tool
+    fetched_tools:
+      - name: weather-forecast
+        description: forecast
+        inputSchema: {type: object, properties: {}}
+        title: Weather
+      - name: weather-alerts
+        description: null
+        inputSchema: null
+    allowed_servers: [srv-weather]
+    resolved_toolset_ids: []
+    resolved_mcp_servers: []
+    permission_context: null
+    parent_request:
+      litellm_params:
+        metadata: {tags: [alpha, beta]}
+        proxy_server_request:
+          headers:
+            user-agent: curl/8.4.0
+            x-team: core
+      metadata: null
+      litellm_metadata: null
+      proxy_server_request: null
+env: {}
+compare: {ignore: []}
