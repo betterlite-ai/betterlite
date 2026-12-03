@@ -93,12 +93,14 @@ fn headers_equal(
 fn printable_headers<'headers>(
     headers: Option<&'headers BTreeMap<String, SecretString>>,
 ) -> Option<BTreeMap<&'headers str, &'headers str>> {
-    headers.map(|entries| {
-        entries
-            .iter()
-            .map(|(name, value)| (name.as_str(), printable_header_value(name, value)))
-            .collect()
-    })
+    let Some(entries) = headers else {
+        return None;
+    };
+    let mut printable = BTreeMap::new();
+    for (name, value) in entries {
+        printable.insert(name.as_str(), printable_header_value(name, value));
+    }
+    Some(printable)
 }
 
 fn printable_header_value<'value>(name: &str, value: &'value SecretString) -> &'value str {
