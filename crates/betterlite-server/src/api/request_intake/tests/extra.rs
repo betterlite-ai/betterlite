@@ -421,6 +421,19 @@ pub(super) fn assert_provenance(slot: &IndexMap<String, Json>) {
     assert_eq!(text(auth_metadata, "otel_service_name"), Some("key"));
 }
 
+#[test]
+fn whitespace_key_otel_service_name_keeps_team_value() {
+    let fixture = request_fixture("http://127.0.0.1:9/v1", "");
+    let principal = r#"{
+        "api_key":"sk-otel",
+        "metadata":{"otel_service_name":"  "},
+        "team_metadata":{"otel_service_name":"svc"}
+    }"#;
+    let result = run_core(&fixture, json(CHAT), facts_with(&[], None, None), principal);
+    let auth_metadata = object_field(slot_of(&result), "user_api_key_auth_metadata");
+    assert_eq!(text(auth_metadata, "otel_service_name"), Some("svc"));
+}
+
 pub(super) fn assert_budget_fields(result: &RequestIntakeResult) {
     let slot = slot_of(result);
     assert_budget_amounts(slot);

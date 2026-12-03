@@ -131,7 +131,7 @@ fn project_metadata_sources(
         .into_iter()
         .filter_map(|name| {
             let text = facts.metadata.get(name).and_then(as_text)?;
-            (!text.is_empty()).then(|| (name.to_owned(), Json::Text(text.to_owned())))
+            (!text.trim().is_empty()).then(|| (name.to_owned(), Json::Text(text.to_owned())))
         })
         .collect();
     add_management_metadata(data, slot, &key_service_names);
