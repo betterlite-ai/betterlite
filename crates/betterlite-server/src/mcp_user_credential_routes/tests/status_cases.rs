@@ -127,7 +127,25 @@ async fn status_ignores_a_zone_less_expiry() {
 }
 
 #[tokio::test]
-async fn status_ignores_a_space_separated_expiry() {
+async fn status_ignores_an_offset_without_a_colon() {
+    let harness = Harness::new();
+    harness.store().seed_oauth(
+        "user-1",
+        "srv-plain",
+        Some("2020-01-01T00:00:00+0000"),
+        None,
+    );
+    let reply = call(
+        harness.router(),
+        get(&status_uri("srv-plain"), Some(&context(MEMBER))),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert!(!reply.bool_at("is_expired"));
+}
+
+#[tokio::test]
+async fn status_flags_a_space_separated_expiry_as_expired() {
     let harness = Harness::new();
     harness.store().seed_oauth(
         "user-1",
@@ -140,7 +158,8 @@ async fn status_ignores_a_space_separated_expiry() {
         get(&status_uri("srv-plain"), Some(&context(MEMBER))),
     )
     .await;
-    assert!(!reply.bool_at("is_expired"));
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert!(reply.bool_at("is_expired"));
 }
 
 #[tokio::test]

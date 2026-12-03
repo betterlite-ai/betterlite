@@ -6,7 +6,7 @@ deviations:
   - what: 'An expires_in value outside the signed 64-bit range is a 422 naming the field, where LiteLLM accepts any Python int and then fails inside timedelta with a 500.'
     why: 'The stored expiry is a timestamp, so an int that cannot fit one is rejected at the declared boundary instead of producing a server error; the declared type is int, and no working setup can rely on a 500 for an unrepresentable seconds count.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/db.py#L1593-L1595
-  - what: 'The status route reads expires_at with an RFC 3339 parser, so an ISO-8601 timestamp with a space separator or a +0000 offset reads as not expired, where datetime.fromisoformat accepts both and compares them.'
+  - what: 'The status route reads expires_at with an RFC 3339 parser, so an ISO-8601 timestamp with a +0000 offset reads as not expired, where datetime.fromisoformat accepts it and compares it.'
     why: 'The only writer of expires_at is the store, whose isoformat output uses the +00:00 offset that RFC 3339 parses, so no value a working setup stores takes the other branch; docs/compatibility.md keeps timestamp parsing out of the ported Python habits.'
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2617-L2624
   - what: 'A JSON object that repeats a declared field is a 422 whose type is model_attributes_type and whose loc is ["body"], where Python''s json parser keeps the last value and LiteLLM validates it.'

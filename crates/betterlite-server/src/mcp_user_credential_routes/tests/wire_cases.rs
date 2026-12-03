@@ -65,7 +65,9 @@ async fn the_status_response_has_the_five_litellm_fields_with_nulls() {
 #[tokio::test]
 async fn the_user_list_item_has_the_seven_litellm_fields() {
     let harness = Harness::new().with_batch(vec![("srv-byok", BYOK_SERVER)]);
-    harness.store().seed_oauth("user-1", "srv-byok", None, None);
+    harness
+        .store()
+        .seed_oauth("admin-1", "srv-byok", None, None);
     let reply = call(
         harness.router(),
         get(&user_list_uri(), Some(&context(ADMIN))),

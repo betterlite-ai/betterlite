@@ -54,7 +54,7 @@ async fn list_with_only_orphans_asks_the_batch_for_no_servers() {
 async fn list_resolves_names_from_the_batch_for_an_admin_view() {
     let harness = Harness::new().with_batch(vec![("srv-byok", BYOK_SERVER)]);
     harness.store().seed_oauth(
-        "user-1",
+        "admin-1",
         "srv-byok",
         Some("2026-07-01T00:00:00+00:00"),
         Some("2026-05-01T00:00:00+00:00"),
@@ -82,7 +82,7 @@ async fn list_resolves_names_from_the_batch_for_an_admin_view() {
     );
     assert_eq!(
         harness.journal(),
-        ["list_user_oauth:user-1", "servers:srv-byok"]
+        ["list_user_oauth:admin-1", "servers:srv-byok"]
     );
     assert_eq!(harness.events_starting("sources:"), 0);
 }
@@ -161,7 +161,7 @@ async fn list_resolves_a_registry_server_when_the_batch_misses() {
     let harness = Harness::new()
         .with_batch(Vec::new())
         .with_registry_servers(vec![REGISTRY_SERVER]);
-    harness.store().seed_oauth("user-1", "srv-reg", None, None);
+    harness.store().seed_oauth("admin-1", "srv-reg", None, None);
     let reply = call(
         harness.router(),
         get(&user_list_uri(), Some(&context(ADMIN))),
@@ -174,7 +174,7 @@ async fn list_resolves_a_registry_server_when_the_batch_misses() {
     assert_eq!(field_text(&items[0], "alias"), "reg-alias");
     assert_eq!(
         harness.journal(),
-        ["list_user_oauth:user-1", "servers:srv-reg"]
+        ["list_user_oauth:admin-1", "servers:srv-reg"]
     );
 }
 
@@ -183,7 +183,7 @@ async fn list_keeps_an_unresolvable_server_with_null_names() {
     let harness = Harness::new().with_batch(Vec::new());
     harness
         .store()
-        .seed_oauth("user-1", "srv-ghost", None, None);
+        .seed_oauth("admin-1", "srv-ghost", None, None);
     let reply = call(
         harness.router(),
         get(&user_list_uri(), Some(&context(ADMIN))),
@@ -198,7 +198,9 @@ async fn list_keeps_an_unresolvable_server_with_null_names() {
 #[tokio::test]
 async fn list_skips_rows_without_a_server_id() {
     let harness = Harness::new().with_batch(vec![("srv-byok", BYOK_SERVER)]);
-    harness.store().seed_oauth("user-1", "srv-byok", None, None);
+    harness
+        .store()
+        .seed_oauth("admin-1", "srv-byok", None, None);
     harness.store().seed_orphan(None);
     let reply = call(
         harness.router(),
