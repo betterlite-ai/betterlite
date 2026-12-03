@@ -7,7 +7,6 @@ mod tests;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-// The query parameters list_batches declares; an absent one stays None between the wire and this record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchListQuery {
     pub model: Option<String>,
@@ -18,14 +17,12 @@ pub struct BatchListQuery {
     pub limit: Option<i64>,
 }
 
-// The headers list_batches reads for routing: x-litellm-model and custom-llm-provider.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchListHeaders {
     pub x_litellm_model: Option<String>,
     pub custom_llm_provider: Option<String>,
 }
 
-// One request's decoded facts; data keeps the client body exactly as it arrived.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BatchListRouteInput {
     pub data: JsonObject,
@@ -34,7 +31,6 @@ pub struct BatchListRouteInput {
     pub provider: Option<String>,
 }
 
-// The branch list_batches takes; the provider branch is the fallback that runs when no model was named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchListPlan {
     Model {
@@ -67,7 +63,6 @@ impl BatchListRouteError {
     }
 }
 
-// The `or` chains of list_batches, read as presence: an absent or null field is None and anything else is used as given.
 fn body_text(
     data: &JsonObject,
     field: &'static str,
@@ -84,7 +79,6 @@ fn body_text(
     }
 }
 
-// data.get("model") or query.model or headers["x-litellm-model"]
 fn model_parameter(input: &BatchListRouteInput) -> Result<Option<String>, BatchListRouteError> {
     if let Some(model) = body_text(&input.data, "model")? {
         return Ok(Some(model));
@@ -96,7 +90,6 @@ fn model_parameter(input: &BatchListRouteInput) -> Result<Option<String>, BatchL
         .or_else(|| input.headers.x_litellm_model.clone()))
 }
 
-// target_model_names or data.get("target_model_names"), with the first comma-separated name selected.
 fn target_parameter(input: &BatchListRouteInput) -> Result<Option<String>, BatchListRouteError> {
     if let Some(names) = input.query.target_model_names.clone() {
         return Ok(Some(names));
@@ -113,7 +106,6 @@ pub fn first_target_model(target_model_names: &str) -> String {
         .to_owned()
 }
 
-// The branch order of the source: model, then target_model_names, then the provider fallback.
 pub fn plan(input: &BatchListRouteInput) -> Result<BatchListPlan, BatchListRouteError> {
     if let Some(model) = model_parameter(input)? {
         return Ok(BatchListPlan::Model { model });

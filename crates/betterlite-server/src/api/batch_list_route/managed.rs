@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
 use std::convert::TryFrom as _;
 
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
 use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
@@ -12,7 +11,6 @@ use betterlite_core::api::file_routing_ids::routing::get_original_file_id;
 use betterlite_db::auxiliary_repository::decoder::decode_managed_batch_record;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_models::decisions::Json;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::xai_batches::transformation::BatchListObject;
@@ -22,13 +20,7 @@ use super::BatchListRouteState;
 
 const DEFAULT_PAGE_LIMIT: usize = 20;
 
-const USER_BATCHES_SQL: &str = "SELECT unified_object_id, model_object_id, file_object::text \
-     FROM \"LiteLLM_ManagedObjectTable\" \
-     WHERE file_purpose = 'batch' \
-       AND (($1::text IS NOT NULL AND created_by = $1) \
-         OR ($2::text IS NOT NULL AND api_key = $2) \
-         OR team_id = ANY($3::text[])) \
-     ORDER BY created_at DESC";
+const USER_BATCHES_SQL: &str = "SELECT unified_object_id, model_object_id, file_object::text FROM \"LiteLLM_ManagedObjectTable\" WHERE file_purpose = 'batch' AND (($1::text IS NOT NULL AND created_by = $1) OR ($2::text IS NOT NULL AND api_key = $2) OR team_id = ANY($3::text[])) ORDER BY created_at DESC";
 
 pub(super) fn listing_enabled(state: &BatchListRouteState) -> bool {
     state
@@ -188,16 +180,11 @@ async fn read_batches(
 }
 
 pub(super) fn failure_response(error: &ManagedListError) -> Response {
-    let body = ProxyErrorBody {
-        message: error.to_string(),
-        error_type: String::from("internal_server_error"),
-        param: None,
-        code: String::from("500"),
-        provider_specific_fields: BTreeMap::default(),
-    };
-    super::response::ProxyErrorEnvelope {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        error: body,
-    }
-    .into_response()
+    super::response::proxy_failure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_server_error",
+        None,
+        "500",
+        &error.to_string(),
+    )
 }

@@ -1,7 +1,6 @@
 pub const MIN_BATCH_LIST_LIMIT: i64 = 0;
 pub const MAX_BATCH_LIST_LIMIT: i64 = 100;
 
-// validate_batch_list_limit: None and 0..=100 pass; the two failures name the bound and the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BatchListLimitError {
     #[error(
@@ -15,7 +14,6 @@ pub enum BatchListLimitError {
 }
 
 impl BatchListLimitError {
-    // The openai_code ProxyException stores separately; to_dict never emits it.
     #[must_use]
     pub const fn openai_code(&self) -> &'static str {
         match self {

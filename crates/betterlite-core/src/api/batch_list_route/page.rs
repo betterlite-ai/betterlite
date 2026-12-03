@@ -5,7 +5,6 @@ use serde::Serialize;
 use crate::api::file_routing_ids::batch::encode_batch_response_ids;
 use crate::api::request_body::JsonObject;
 
-// absent and explicit null stay apart: None omits the key, Some(None) writes null
 pub type NullableText = Option<Option<String>>;
 
 #[derive(Debug, thiserror::Error)]
@@ -17,7 +16,6 @@ pub enum BatchListPageError {
     },
 }
 
-// list_batches returns provider page fields beside items; xAI pages and router merges emit their declared fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BatchListRouteResult {
     pub data: Vec<BatchObject>,
@@ -43,7 +41,6 @@ fn extra_text(extra: &JsonObject, field: &str) -> Option<String> {
 }
 
 impl BatchListRouteResult {
-    // The SDK cursor page: its items were kept as the raw JSON the provider sent.
     pub fn from_openai_page(page: BatchPage) -> Result<Self, BatchListPageError> {
         let mut data = Vec::with_capacity(page.data.len());
         for item in page.data {
@@ -62,7 +59,6 @@ impl BatchListRouteResult {
         })
     }
 
-    // XAIBatchesHandler.list_batches answers its own OpenAI-shaped list with every field declared.
     #[must_use]
     pub fn from_xai_page(page: OpenAiBatchListResponse) -> Self {
         Self {
@@ -76,7 +72,6 @@ impl BatchListRouteResult {
         }
     }
 
-    // encode_batch_response_ids wrapped around every item of the model branch's page.
     #[must_use]
     pub fn encode_for_model(mut self, model: &str) -> Self {
         for batch in &mut self.data {
@@ -97,7 +92,6 @@ impl BatchListRouteResult {
             .map_or_else(|| extra_text(&self.extra, "last_id"), Clone::clone)
     }
 
-    // Router.alist_batches: first_id filled once, last_id overwritten by every answered page, has_more any true.
     #[must_use]
     pub fn merged(pages: Vec<Self>) -> Self {
         let mut data = Vec::new();
