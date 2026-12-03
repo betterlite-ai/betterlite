@@ -11,7 +11,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use thiserror::Error;
 
-use super::preemptive::resource_challenge;
+use super::preemptive::Challenge;
 use super::{ChallengePorts, RequestScope, RequestView};
 use crate::mcp::transport_checks::McpHttpError;
 use crate::mcp::transport_checks::routing::forwarded_authorization;
@@ -106,7 +106,10 @@ pub async fn check_passthrough_auth<P: ChallengePorts>(
     .await;
     for (server, answer) in targets.iter().zip(answers) {
         if answer.status == 401 {
-            return Err(resource_challenge(view, &server.fields.name, true));
+            return Err(Challenge::Resource {
+                invalid_token: true,
+            }
+            .into_http(view, &server.fields.name));
         }
         if answer.status == 403 {
             return Err(McpHttpError {

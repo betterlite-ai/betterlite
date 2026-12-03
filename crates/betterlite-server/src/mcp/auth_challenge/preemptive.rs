@@ -22,6 +22,7 @@ use betterlite_mcp::server_record::{MCPServer, OAuth2Flow};
 use http::HeaderMap;
 use secrecy::SecretString;
 
+use super::probe::ProbeAnswer;
 use super::{ChallengePorts, RequestScope, RequestView};
 use crate::mcp::transport_checks::McpHttpError;
 use crate::mcp::transport_checks::routing::{authorization_header, forwarded_authorization};
@@ -80,12 +81,15 @@ pub async fn preemptive_challenge<P: ChallengePorts>(
             continue;
         }
         let server = ports.ensure_discovered(found).await?;
-        if server.fields.auth_type == Some(MCPAuth::Oauth2) {
-            oauth2_challenge(ports, input, name, &server).await?;
-            continue;
+        let challenge = if server.fields.auth_type == Some(MCPAuth::Oauth2) {
+            oauth2_challenge(ports, input, &server).await?
+        } else {
+            exchange_preflight(ports, input, &server).await?;
+            forwarded_challenge(ports, input, &server).await
+        };
+        if let Some(refusal) = challenge {
+            return Err(refusal.into_http(&input.view, name));
         }
-        exchange_preflight(ports, input, &server).await?;
-        forwarded_challenge(ports, input, name, &server).await?;
     }
     Ok(())
 }
@@ -93,34 +97,32 @@ pub async fn preemptive_challenge<P: ChallengePorts>(
 async fn oauth2_challenge<P: ChallengePorts>(
     ports: &P,
     input: &PreemptiveInput<'_>,
-    name: &str,
     server: &MCPServer,
-) -> Result<(), McpHttpError> {
+) -> Result<Option<Challenge>, McpHttpError> {
     if effective_oauth2_flow(server) == Some(OAuth2Flow::ClientCredentials) {
-        return Ok(());
+        return Ok(None);
     }
-    if server.fields.delegate_auth_to_upstream {
-        if input.oauth2_headers.is_some() {
-            return Ok(());
-        }
+    let needs_auth = if server.fields.delegate_auth_to_upstream {
+        input.oauth2_headers.is_none()
     } else {
-        if ports.has_user_oauth_token(server, input.scope.auth).await? {
-            return Ok(());
-        }
-        if !input
+        !ports.has_user_oauth_token(server, input.scope.auth).await?
+    };
+    if !needs_auth {
+        return Ok(None);
+    }
+    let challenge = if server.fields.delegate_auth_to_upstream
+        || input
             .scope
             .auth
             .is_some_and(|auth| key_identity(auth).mcp_admitted_user_subject)
-        {
-            let challenge = authorization_uri(&input.view, name);
-            return Err(McpHttpError {
-                status: 401,
-                detail: JsonValue::String("Unauthorized".to_owned()),
-                headers: vec![("www-authenticate".to_owned(), challenge)],
-            });
+    {
+        Challenge::Resource {
+            invalid_token: false,
         }
-    }
-    Err(resource_challenge(&input.view, name, false))
+    } else {
+        Challenge::AuthorizationServer
+    };
+    Ok(Some(challenge))
 }
 
 async fn exchange_preflight<P: ChallengePorts>(
@@ -135,76 +137,77 @@ async fn exchange_preflight<P: ChallengePorts>(
             .token_exchange_challenge(server, input.view.root_path)
             .await);
     }
-    if input.scope.mcp_servers.unwrap_or_default().len() == 1
-        && ports
-            .allowed_servers(&input.scope)
-            .await?
-            .iter()
-            .any(|allowed| allowed.fields.server_id == server.fields.server_id)
-    {
-        ports
-            .preflight_token_exchange(
-                server,
-                input.oauth2_headers,
-                input.scope.auth,
-                input.raw_headers,
-            )
-            .await?;
+    if input.scope.mcp_servers.unwrap_or_default().len() != 1 {
+        return Ok(());
     }
-    Ok(())
+    let allowed = ports.allowed_servers(&input.scope).await?;
+    if allowed
+        .iter()
+        .all(|candidate| candidate.fields.server_id != server.fields.server_id)
+    {
+        return Ok(());
+    }
+    ports
+        .preflight_token_exchange(
+            server,
+            input.oauth2_headers,
+            input.scope.auth,
+            input.raw_headers,
+        )
+        .await
 }
 
 async fn forwarded_challenge<P: ChallengePorts>(
     ports: &P,
     input: &PreemptiveInput<'_>,
-    name: &str,
     server: &MCPServer,
-) -> Result<(), McpHttpError> {
+) -> Option<Challenge> {
     if server.is_oauth_passthrough()
         && !has_passthrough_auth(server, input.oauth2_headers, input.server_auth_headers)
     {
-        return Err(resource_challenge(&input.view, name, false));
+        return Some(Challenge::Resource {
+            invalid_token: false,
+        });
     }
     if input.scope.mcp_servers.unwrap_or_default().len() != 1
         || has_server_auth(server, input.server_auth_headers)
     {
-        return Ok(());
+        return None;
     }
     if server.is_oauth_delegate() && forwarded_authorization(input.view.headers).is_none() {
-        return Err(resource_challenge(&input.view, name, false));
+        return Some(Challenge::Resource {
+            invalid_token: false,
+        });
     }
     if server.is_true_passthrough() && authorization_header(input.view.headers).is_none() {
-        probe_true_passthrough(ports, &input.view, name, server).await?;
+        return probe_true_passthrough(ports, server).await;
     }
-    Ok(())
+    None
 }
 
 async fn probe_true_passthrough<P: ChallengePorts>(
     ports: &P,
-    view: &RequestView<'_>,
-    name: &str,
     server: &MCPServer,
-) -> Result<(), McpHttpError> {
+) -> Option<Challenge> {
     if server.is_dcr_bridge() {
-        return Err(resource_challenge(view, name, false));
+        return Some(Challenge::Resource {
+            invalid_token: false,
+        });
     }
-    let answer = ports
+    match ports
         .probe(
             server.fields.url.as_deref().unwrap_or_default(),
             &SecretString::from(""),
             Duration::from_secs(5),
         )
-        .await;
-    if answer.status == 401
-        && let Some(challenge) = answer.www_authenticate
+        .await
     {
-        return Err(McpHttpError {
+        ProbeAnswer {
             status: 401,
-            detail: JsonValue::String("Unauthorized".to_owned()),
-            headers: vec![("www-authenticate".to_owned(), challenge)],
-        });
+            www_authenticate: Some(challenge),
+        } => Some(Challenge::Upstream(challenge)),
+        ProbeAnswer { .. } => None,
     }
-    Ok(())
 }
 
 fn authorization_uri(view: &RequestView<'_>, name: &str) -> String {
@@ -220,15 +223,25 @@ fn authorization_uri(view: &RequestView<'_>, name: &str) -> String {
     )
 }
 
-pub(super) fn resource_challenge(
-    view: &RequestView<'_>,
-    name: &str,
-    invalid_token: bool,
-) -> McpHttpError {
-    let challenge = passthrough_www_authenticate(view, name, invalid_token);
-    McpHttpError {
-        status: 401,
-        detail: JsonValue::String("Unauthorized".to_owned()),
-        headers: vec![("www-authenticate".to_owned(), challenge)],
+pub(super) enum Challenge {
+    Resource { invalid_token: bool },
+    AuthorizationServer,
+    Upstream(String),
+}
+
+impl Challenge {
+    pub(super) fn into_http(self, view: &RequestView<'_>, name: &str) -> McpHttpError {
+        let header = match self {
+            Self::Resource { invalid_token } => {
+                passthrough_www_authenticate(view, name, invalid_token)
+            }
+            Self::AuthorizationServer => authorization_uri(view, name),
+            Self::Upstream(header) => header,
+        };
+        McpHttpError {
+            status: 401,
+            detail: JsonValue::String("Unauthorized".to_owned()),
+            headers: vec![("www-authenticate".to_owned(), header)],
+        }
     }
 }
