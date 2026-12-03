@@ -1,0 +1,20 @@
+task: B1133
+deviations:
+  - what: >-
+      Betterlite uses the explicit litellm_settings.require_managed_files flag to enable managed-batch listing from
+      its configured database store. LiteLLM gates this path on an installed managed_files hook that implements
+      list_user_batches; its pinned OSS path does not install that hook by default.
+    why: >-
+      The explicit setting prevents a configured database alone from replacing provider batch listing with an
+      empty managed-object page. managed_listing_requires_explicit_file_setting covers the disabled and enabled
+      states.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L904-L907
+  - what: >-
+      The target_model_names listing branch authorizes the selected model against the caller's model grants before
+      reading its deployment credentials. The pinned LiteLLM branch calls llm_router.alist_batches directly and
+      does not perform that model-grant check.
+    why: >-
+      The authorization check prevents a caller from listing batches for a model the caller is not allowed to use.
+      The production behavior is covered by api::batch_list_route::tests::batch_list_model_grant_denial_is_forbidden.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L944-L956
+kept_bugs: []

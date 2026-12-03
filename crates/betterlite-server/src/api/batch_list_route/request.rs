@@ -3,12 +3,13 @@ use axum::extract::Request;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_core::api::batch_list_route::BatchListQuery;
-use betterlite_core::api::request_body::{DecodedJson, decode_request_body};
+use betterlite_core::api::request_body::DecodedJson;
 use betterlite_models::model_registration::JsonObject;
 
 use super::BatchListRouteState;
 use super::response;
 use super::response::validation_failure;
+use crate::api::request_body::decode_request_body;
 
 pub(super) async fn request_body(
     state: &BatchListRouteState,

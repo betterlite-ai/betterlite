@@ -73,17 +73,14 @@ fn body_text(
     field: &'static str,
 ) -> Result<Option<String>, BatchListRouteError> {
     match data.get(field) {
-        None => Ok(None),
-        Some(value) if matches!(value, Json::Null) => Ok(None),
-        Some(value) => match value {
-            Json::Text(text) => Ok(Some(text.clone())),
-            Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                Err(BatchListRouteError::FieldType {
-                    field,
-                    expected: "a string",
-                })
-            }
-        },
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Text(text)) => Ok(Some(text.clone())),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            Err(BatchListRouteError::FieldType {
+                field,
+                expected: "a string",
+            })
+        }
     }
 }
 

@@ -43,7 +43,14 @@ impl CredentialSource for RouteCatalog<'_> {
             .executor
             .deployments
             .iter()
-            .find(|deployment| deployment.model_group == model_id)
+            .find(|deployment| deployment.model_id == model_id)
+            .or_else(|| {
+                self.server
+                    .executor
+                    .deployments
+                    .iter()
+                    .find(|deployment| deployment.model_group == model_id)
+            })
         else {
             return Ok(None);
         };

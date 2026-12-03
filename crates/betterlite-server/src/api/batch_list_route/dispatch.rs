@@ -28,6 +28,16 @@ pub(super) async fn list_model_or_target(
     max_recurse_depth: i64,
     kind: ModelListKind,
 ) -> Response {
+    if matches!(&kind, ModelListKind::Target)
+        && !state
+            .server
+            .executor
+            .deployments
+            .iter()
+            .any(|deployment| deployment.model_group == model)
+    {
+        return Json(BatchListRouteResult::merged(Vec::new())).into_response();
+    }
     let credentials = match authorized_model_credentials(
         state,
         principal,
@@ -58,16 +68,11 @@ async fn list_target_deployments(
         .iter()
         .filter(|deployment| deployment.model_group == model)
         .collect();
-    if deployments.is_empty() {
-        return response::model_failure(model, response::ModelFailure::NotFound);
-    }
     let mut pages = Vec::with_capacity(deployments.len());
     for deployment in deployments {
         let provider = match &deployment.provider {
             betterlite_openai::chat::deployment::Provider::OpenAi { .. } => "openai",
-            betterlite_openai::chat::deployment::Provider::Unsupported { model } => {
-                return response::model_failure(model, response::ModelFailure::Unsupported);
-            }
+            betterlite_openai::chat::deployment::Provider::Unsupported { .. } => continue,
         };
         let provider_input = transport::provider_input(
             provider,
@@ -76,9 +81,8 @@ async fn list_target_deployments(
             deployment.api_key.clone(),
             deployment.organization.clone(),
         );
-        match run_provider_page(state, provider_input).await {
-            Ok(page) => pages.push(page),
-            Err(error) => return transport::failure_response(error),
+        if let Ok(page) = run_provider_page(state, provider_input).await {
+            pages.push(page);
         }
     }
     Json(BatchListRouteResult::merged(pages)).into_response()

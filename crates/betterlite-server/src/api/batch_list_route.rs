@@ -98,10 +98,12 @@ pub(crate) async fn list(
         },
         provider: path_provider,
     };
-    match managed::list(&state, &input, principal.as_ref()).await {
-        Ok(Some(page)) => return Json(page).into_response(),
-        Ok(None) => {}
-        Err(error) => return managed::failure_response(error),
+    if managed::listing_enabled(&state) {
+        match managed::list(&state, &input, principal.as_ref()).await {
+            Ok(Some(page)) => return Json(page).into_response(),
+            Ok(None) => {}
+            Err(error) => return managed::failure_response(error),
+        }
     }
     match plan(&input) {
         Err(error) => response::typed_input_failure(&error),

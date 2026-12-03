@@ -28,6 +28,15 @@ const USER_BATCHES_SQL: &str = "SELECT unified_object_id, model_object_id, file_
          OR team_id = ANY($3::text[])) \
      ORDER BY created_at DESC";
 
+pub(super) fn listing_enabled(state: &BatchListRouteState) -> bool {
+    state
+        .server
+        .config
+        .sections
+        .file_upload_options
+        .require_managed_files
+}
+
 #[derive(Debug, Error)]
 pub(super) enum ManagedListError {
     #[error(transparent)]

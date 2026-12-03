@@ -33,7 +33,7 @@ fn input(data: &str) -> BatchListRouteInput {
 #[case::maximum(Some(100), true)]
 #[case::below_minimum(Some(-1), false)]
 #[case::above_maximum(Some(101), false)]
-fn limit_bounds(limit: Option<i64>, accepted: bool) {
+fn limit_bounds(#[case] limit: Option<i64>, #[case] accepted: bool) {
     assert_eq!(validate_batch_list_limit(limit).is_ok(), accepted);
 }
 
