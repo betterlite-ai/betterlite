@@ -12,4 +12,7 @@ deviations:
   - what: expires_in is read from an integer JSON number or an integer-looking string; a JSON float or boolean counts as unparsable and stores no expiry.
     why: LiteLLM runs int(raw_expires), which truncates a float and maps true to 1. betterlite reads JSON values by their type, as docs/compatibility.md says, so 3600.5 or true does not become a duration. No working IdP sends either type for expires_in.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L640-L644
+  - what: A token_type that is not a JSON string answers "Bearer", an expires_in that is not a number, string or boolean is left out of the plain token reply, and the token_validation view of the body leaves out a modeled field of another type too.
+    why: LiteLLM copies whatever response.json() returned for those keys into the reply and reads the same raw values in _validate_token_response. betterlite parses the RFC 6749 section 5.1 fields by their declared type, so a provider value of another type falls back to the default or is dropped instead of echoed. RFC 6749 declares token_type a string, and no working IdP sends either field with another type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1341-L1347
 kept_bugs: []
