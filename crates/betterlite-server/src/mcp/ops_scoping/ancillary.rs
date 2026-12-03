@@ -1,6 +1,8 @@
 use super::denial::ErrorDetail;
 use crate::mcp::catalog_guard::types::MCPTool;
+use betterlite_auth::auth_invalidation::transport::InvalidationTransport;
 use betterlite_db::mcp_stored_contracts::pinned::MCPInfo;
+use betterlite_mcp::credential_contracts::byok_cache::ByokCredentialCache;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -33,4 +35,15 @@ pub fn session_id(headers: &[(String, String)]) -> Option<&str> {
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("mcp-session-id"))
         .map(|(_, value)| value.as_str())
+}
+
+// ast-grep-ignore: no-padded-one-line-functions - B8195 requires a production entry point enforcing local eviction before peer publication.
+pub async fn invalidate_byok<Transport: InvalidationTransport>(
+    cache: &ByokCredentialCache,
+    transport: &Transport,
+    user_id: &str,
+    server_id: &str,
+) {
+    let key = cache.invalidate_byok_credential(user_id, server_id);
+    transport.publish(&key, None, None).await;
 }

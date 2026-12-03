@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::super::ancillary::{HttpDetail, RestTool, session_id};
+use super::super::ancillary::{HttpDetail, RestTool, invalidate_byok, session_id};
 use super::super::denial::ErrorDetail;
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::transport::InvalidationTransport;
@@ -86,8 +86,7 @@ async fn invalidates_local_then_peers() {
         cache: &cache,
         published: Mutex::new(Vec::new()),
     };
-    let key = cache.invalidate_byok_credential("user", "server");
-    publisher.publish(&key, None, None).await;
+    invalidate_byok(&cache, &publisher, "user", "server").await;
     assert!(
         cache
             .get_cached_byok_credential("other", "server")
