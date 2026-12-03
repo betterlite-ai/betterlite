@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::tls::Verification;
@@ -16,15 +16,16 @@ use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use self::support::{
-    Answer, Fixture, Harness, advisor_tool, advisor_tool_with, field, handler, json_value, object,
-    question_input, raise_class, regular_tool, response, settings, text_block, tool_loop_answers,
-    tool_use,
+    Answer, Fixture, Harness, advisor_tool, advisor_tool_with, custom_tool, field, handler,
+    json_value, object, question_input, raise_class, regular_tool, response, settings, text_block,
+    tool_loop_answers, tool_use, tool_use_named,
 };
 use super::credentials::AdvisorUrlValidation as _;
 use super::settings::AdvisorSettings;
-use super::sub_call::{install, status_class};
+use super::sub_call::{AdvisorSubCall, install, status_class, wired_port};
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
 use crate::api::messages_native_execute::seams::{ADVISOR_TOOL_TYPE, MessagesInterceptor};
@@ -36,7 +37,11 @@ const MAX_USES_MESSAGE: &str = "Advisor orchestration loop exceeded max_uses={ma
 
 #[tokio::test]
 async fn advisor_tool_loop() {
-    let mut fixture = Fixture::new(Some(vec![advisor_tool("advisor-1", None), regular_tool()]));
+    let mut fixture = Fixture::new(Some(vec![
+        advisor_tool("advisor-1", None),
+        regular_tool(),
+        custom_tool(),
+    ]));
     fixture.metadata = Some(object(vec![("team", Json::Text("t1".to_owned()))]));
     fixture.kwargs.insert(
         "litellm_call_id".to_owned(),
@@ -83,7 +88,7 @@ async fn advisor_tool_loop() {
     );
     assert!(!first.kwargs.contains_key("litellm_call_id"));
     let tools = first.tools.as_ref().expect("the executor keeps its tools");
-    assert_eq!(tools.len(), 2);
+    assert_eq!(tools.len(), 3);
     assert_eq!(
         field(&tools[0], "name"),
         Some(&Json::Text("advisor".to_owned()))
@@ -98,6 +103,7 @@ async fn advisor_tool_loop() {
         Some(&Json::List(vec![Json::Text("question".to_owned())]))
     );
     assert_eq!(tools[1], regular_tool());
+    assert_eq!(tools[2], custom_tool());
 
     let second = &calls[1];
     assert_eq!(second.role, "advisor");
@@ -157,6 +163,98 @@ async fn advisor_tool_loop() {
             injected,
             tool_result,
         ]
+    );
+}
+
+// The executor's own options ride only the executor turn; both advisor paths drop them.
+#[rstest]
+#[case::direct(false)]
+#[case::routed(true)]
+#[tokio::test]
+async fn executor_options_stay_off_the_advisor_call(#[case] serves: bool) {
+    let mut fixture = Fixture::new(Some(vec![advisor_tool("advisor-1", None)]));
+    fixture.stop_sequences = Some(json_value(r#"["STOP"]"#));
+    fixture.system = Some(json_value(r#"{"type":"text","text":"sys"}"#));
+    fixture.temperature = Some(json_value("0.2"));
+    fixture.thinking = Some(json_value(r#"{"type":"enabled","budget_tokens":1024}"#));
+    fixture.tool_choice = Some(json_value(r#"{"type":"any"}"#));
+    fixture.top_k = Some(json_value("5"));
+    fixture.top_p = Some(json_value("0.9"));
+    let (executor, advisor, _last) = tool_loop_answers();
+    let harness = Arc::new(Harness::with_answers(executor, advisor).with_serves(serves));
+    let advisor_handler = handler(&harness, settings(false));
+
+    advisor_handler
+        .handle(&fixture.interceptor_request())
+        .await
+        .unwrap();
+
+    let calls = harness.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[1].role,
+        if serves { "advisor_routed" } else { "advisor" }
+    );
+    assert_eq!(calls[0].stop_sequences, fixture.stop_sequences);
+    assert_eq!(calls[0].system, fixture.system);
+    assert_eq!(calls[0].temperature, fixture.temperature);
+    assert_eq!(calls[0].thinking, fixture.thinking);
+    assert_eq!(calls[0].tool_choice, fixture.tool_choice);
+    assert_eq!(calls[0].top_k, fixture.top_k);
+    assert_eq!(calls[0].top_p, fixture.top_p);
+    assert_eq!(calls[2].stop_sequences, fixture.stop_sequences);
+    assert_eq!(calls[2].system, fixture.system);
+    assert_eq!(calls[2].temperature, fixture.temperature);
+    assert_eq!(calls[2].thinking, fixture.thinking);
+    assert_eq!(calls[2].tool_choice, fixture.tool_choice);
+    assert_eq!(calls[2].top_k, fixture.top_k);
+    assert_eq!(calls[2].top_p, fixture.top_p);
+    assert_eq!(calls[1].stop_sequences, None);
+    assert_eq!(calls[1].system, None);
+    assert_eq!(calls[1].temperature, None);
+    assert_eq!(calls[1].thinking, None);
+    assert_eq!(calls[1].tool_choice, None);
+    assert_eq!(calls[1].top_k, None);
+    assert_eq!(calls[1].top_p, None);
+}
+
+#[tokio::test]
+async fn advisor_use_blocks_need_the_tool_use_type_and_the_advisor_name() {
+    let first = response(vec![
+        object(vec![
+            ("type", Json::Text("text".to_owned())),
+            ("text", Json::Text("not a tool use".to_owned())),
+            ("name", Json::Text("advisor".to_owned())),
+        ]),
+        tool_use_named("tu-other", "other", None),
+        tool_use("tu-1", Some(question_input("How?"))),
+    ]);
+    let last = response(vec![text_block("Done.")]);
+    let executor = vec![Answer::Response(first), Answer::Response(last)];
+    let advisor = vec![Answer::Response(response(vec![text_block("Do X.")]))];
+    let fixture = Fixture::new(Some(vec![advisor_tool("advisor-1", None)]));
+    let harness = Arc::new(Harness::with_answers(executor, advisor));
+    let advisor_handler = handler(&harness, settings(false));
+
+    advisor_handler
+        .handle(&fixture.interceptor_request())
+        .await
+        .unwrap();
+
+    let calls = harness.calls();
+    assert_eq!(calls.len(), 3);
+    let asked = calls[1].messages.last().expect("the question turn");
+    assert_eq!(
+        field(asked, "content"),
+        Some(&Json::Text("How?".to_owned()))
+    );
+    let result_turn = calls[2].messages.last().expect("the tool_result turn");
+    let Some(Json::List(results)) = field(result_turn, "content") else {
+        panic!("the tool_result turn carries a content list")
+    };
+    assert_eq!(
+        field(&results[0], "tool_use_id"),
+        Some(&Json::Text("tu-1".to_owned()))
     );
 }
 
@@ -338,6 +436,18 @@ fn blocked_address() -> SsrfError {
         message: WITHOUT_KEY,
     },
 })]
+#[case::empty_key_with_base(CredentialCase {
+    tool_api_key: Some(""),
+    tool_api_base: Some("https://advisor.example"),
+    user_url_validation: true,
+    tls_verification_disabled: false,
+    serves: false,
+    validation_error: None,
+    expected: CredentialExpected::Rejected {
+        class: "ValueError",
+        message: WITHOUT_KEY,
+    },
+})]
 #[case::http_base(CredentialCase {
     tool_api_key: Some("deploy-key"),
     tool_api_base: Some("http://advisor.example"),
@@ -428,6 +538,29 @@ async fn advisor_deployment_credentials(#[case] case: CredentialCase) {
     }
 }
 
+// "", like None, leaves the advisor call to the router: supplied() is False in advisor.py.
+#[tokio::test]
+async fn an_empty_credential_leaves_the_advisor_call_to_the_router() {
+    let tool = advisor_tool_with(
+        "advisor-1",
+        None,
+        vec![("api_key", Json::Text(String::new()))],
+    );
+    let fixture = Fixture::new(Some(vec![tool]));
+    let (executor, advisor, _last) = tool_loop_answers();
+    let harness = Arc::new(Harness::with_answers(executor, advisor).with_serves(true));
+    let advisor_handler = handler(&harness, settings(true));
+
+    advisor_handler
+        .handle(&fixture.interceptor_request())
+        .await
+        .unwrap();
+
+    let calls = harness.calls();
+    assert_eq!(calls[1].role, "advisor_routed");
+    assert_eq!(calls[1].api_key, None);
+}
+
 #[tokio::test]
 async fn real_url_validator_refuses_a_blocked_address() {
     let validator = UrlValidator::new(SystemResolver, &[], &Verification::Enabled);
@@ -482,7 +615,13 @@ async fn advisor_context_injection(
     let executor_use = tool_use("tu-9", question.map(question_input));
     let first_executor = response(vec![executor_text.clone(), executor_use.clone()]);
     let last = response(vec![text_block("done")]);
-    let advisor = response(vec![text_block("Fresh")]);
+    let advisor = response(vec![
+        text_block("Fresh"),
+        object(vec![
+            ("type", Json::Text("tool_use".to_owned())),
+            ("text", Json::Text("not advice".to_owned())),
+        ]),
+    ]);
     let executor = vec![
         Answer::Response(first_executor),
         Answer::Response(last.clone()),
@@ -614,6 +753,34 @@ async fn missing_tool_and_missing_model_raise_the_litellm_value_errors() {
         .await
     else {
         panic!("the advisor tool must name its model")
+    };
+    let (class, message) = raise_class(error);
+    assert_eq!(class, "ValueError");
+    assert_eq!(
+        message,
+        "advisor tool definition must include a 'model' field specifying the advisor model"
+    );
+
+    let typed_without_advisor = Fixture::new(Some(vec![custom_tool()]));
+    let Err(error) = advisor_handler
+        .handle(&typed_without_advisor.interceptor_request())
+        .await
+    else {
+        panic!("a tool whose type is not the advisor type is not the advisor tool")
+    };
+    let (class, message) = raise_class(error);
+    assert_eq!(class, "ValueError");
+    assert_eq!(
+        message,
+        "handle() called but no advisor_20260301 tool found in tools list"
+    );
+
+    let empty_model = Fixture::new(Some(vec![advisor_tool("", None)]));
+    let Err(error) = advisor_handler
+        .handle(&empty_model.interceptor_request())
+        .await
+    else {
+        panic!("the advisor tool's model must not be empty")
     };
     let (class, message) = raise_class(error);
     assert_eq!(class, "ValueError");
@@ -786,4 +953,50 @@ fn install_writes_the_port_slot() {
     let slot = Mutex::new(None);
     install(&slot, "wired".to_owned());
     assert_eq!(slot.lock().unwrap().as_deref(), Some("wired"));
+}
+
+#[test]
+fn dropping_the_last_strong_port_releases_the_slot() {
+    let slot: Mutex<Option<Weak<String>>> = Mutex::new(None);
+    let strong = Arc::new("wired".to_owned());
+    install(&slot, Arc::downgrade(&strong));
+    assert_eq!(
+        wired_port(&slot).as_deref().map(String::as_str),
+        Some("wired")
+    );
+    drop(strong);
+    assert!(wired_port(&slot).is_none());
+}
+
+#[test]
+fn a_sub_call_stays_out_of_the_wire_form_until_the_transport() {
+    let key = SecretString::from("caller-key");
+    let messages: &[Json] = &[];
+    let kwargs = IndexMap::new();
+    let call = AdvisorSubCall {
+        model: "advisor-1",
+        messages,
+        tools: None,
+        stream: false,
+        max_tokens: 16,
+        custom_llm_provider: None,
+        api_key: Some(&key),
+        api_base: None,
+        metadata: Json::Null,
+        stop_sequences: None,
+        system: None,
+        temperature: None,
+        thinking: None,
+        tool_choice: None,
+        top_k: None,
+        top_p: None,
+        kwargs: &kwargs,
+    };
+    let encoded = serde_json::to_string(&call).unwrap();
+    assert!(!encoded.contains("caller-key"), "{encoded}");
+    assert!(!encoded.contains("\"api_key\""), "{encoded}");
+    assert_eq!(
+        call.api_key.map(|secret| secret.expose_secret().to_owned()),
+        Some("caller-key".to_owned())
+    );
 }

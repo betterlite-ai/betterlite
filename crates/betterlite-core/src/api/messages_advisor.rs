@@ -1,11 +1,10 @@
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
-use secrecy::SecretString;
 
+use self::credentials::AdvisorCredentials;
 use super::messages_fake_stream::MessagesFakeStream;
 use super::messages_native_execute::entry::MessagesEntryResult;
 use super::messages_native_execute::error::MessagesExecuteError;
-use super::messages_native_execute::seams::InterceptorRequest;
 
 pub mod context;
 pub mod credentials;
@@ -17,50 +16,18 @@ mod tests;
 pub mod tool;
 mod wire;
 
-pub struct MessagesAdvisorInput<'request> {
-    pub model: &'request str,
-    pub messages: &'request [Json],
-    pub tools: Option<&'request [Json]>,
-    pub stream: bool,
-    pub max_tokens: i64,
-    pub custom_llm_provider: Option<&'request str>,
-    pub api_key: Option<&'request SecretString>,
-    pub api_base: Option<&'request str>,
-    pub metadata: Option<&'request Json>,
-    pub stop_sequences: Option<&'request Json>,
-    pub system: Option<&'request Json>,
-    pub temperature: Option<&'request Json>,
-    pub thinking: Option<&'request Json>,
-    pub tool_choice: Option<&'request Json>,
-    pub top_k: Option<&'request Json>,
-    pub top_p: Option<&'request Json>,
-    pub kwargs: &'request IndexMap<String, Json>,
-}
-
-impl<'borrow, 'request: 'borrow> From<&'borrow InterceptorRequest<'request>>
-    for MessagesAdvisorInput<'borrow>
-{
-    fn from(request: &'borrow InterceptorRequest<'request>) -> Self {
-        Self {
-            model: request.model,
-            messages: request.messages,
-            tools: request.tools,
-            stream: request.stream,
-            max_tokens: request.max_tokens,
-            custom_llm_provider: request.custom_llm_provider,
-            api_key: request.api_key,
-            api_base: request.api_base,
-            metadata: request.metadata,
-            stop_sequences: request.stop_sequences,
-            system: request.system,
-            temperature: request.temperature,
-            thinking: request.thinking,
-            tool_choice: request.tool_choice,
-            top_k: request.top_k,
-            top_p: request.top_p,
-            kwargs: request.kwargs,
-        }
-    }
+// The interceptor input projected into the typed values the advisor loop runs on.
+pub struct MessagesAdvisorInput {
+    pub(crate) advisor_model: String,
+    pub(crate) max_uses: i64,
+    pub(crate) credentials: AdvisorCredentials,
+    pub(crate) tools: Vec<Json>,
+    pub(crate) messages: Vec<Json>,
+    pub(crate) metadata_base: IndexMap<String, Json>,
+    pub(crate) parent_request_id: String,
+    pub(crate) forwarded: IndexMap<String, Json>,
+    pub(crate) no_extras: IndexMap<String, Json>,
+    pub(crate) routed: bool,
 }
 
 pub enum MessagesAdvisorResult {

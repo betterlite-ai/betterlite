@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use betterlite_http::user_url::error::{SsrfError, UserUrlError};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use crate::api::messages_advisor::credentials::{AdvisorUrlError, AdvisorUrlValidation};
@@ -131,13 +131,13 @@ pub(super) struct Recorded {
     pub(super) api_key: Option<String>,
     pub(super) api_base: Option<String>,
     metadata: Json,
-    stop_sequences: Option<Json>,
-    system: Option<Json>,
-    temperature: Option<Json>,
-    thinking: Option<Json>,
-    tool_choice: Option<Json>,
-    top_k: Option<Json>,
-    top_p: Option<Json>,
+    pub(super) stop_sequences: Option<Json>,
+    pub(super) system: Option<Json>,
+    pub(super) temperature: Option<Json>,
+    pub(super) thinking: Option<Json>,
+    pub(super) tool_choice: Option<Json>,
+    pub(super) top_k: Option<Json>,
+    pub(super) top_p: Option<Json>,
     pub(super) kwargs: IndexMap<String, Json>,
 }
 
@@ -151,7 +151,7 @@ impl Recorded {
             stream: call.stream,
             max_tokens: call.max_tokens,
             custom_llm_provider: call.custom_llm_provider.map(str::to_owned),
-            api_key: call.api_key.map(str::to_owned),
+            api_key: call.api_key.map(|secret| secret.expose_secret().to_owned()),
             api_base: call.api_base.map(str::to_owned),
             metadata: call.metadata.clone(),
             stop_sequences: call.stop_sequences.cloned(),
@@ -183,13 +183,13 @@ pub(super) struct Fixture {
     api_key: Option<SecretString>,
     api_base: Option<String>,
     pub(super) metadata: Option<Json>,
-    stop_sequences: Option<Json>,
-    system: Option<Json>,
-    temperature: Option<Json>,
-    thinking: Option<Json>,
-    tool_choice: Option<Json>,
-    top_k: Option<Json>,
-    top_p: Option<Json>,
+    pub(super) stop_sequences: Option<Json>,
+    pub(super) system: Option<Json>,
+    pub(super) temperature: Option<Json>,
+    pub(super) thinking: Option<Json>,
+    pub(super) tool_choice: Option<Json>,
+    pub(super) top_k: Option<Json>,
+    pub(super) top_p: Option<Json>,
     pub(super) kwargs: IndexMap<String, Json>,
 }
 
@@ -244,7 +244,12 @@ pub(super) fn handler(
     settings: AdvisorSettings,
 ) -> AdvisorOrchestrationHandler {
     let ids: AdvisorRequestIds = Arc::new(|| "generated-parent".to_owned());
-    AdvisorOrchestrationHandler::new(settings, Arc::clone(harness), ids, Arc::clone(harness))
+    AdvisorOrchestrationHandler {
+        settings,
+        transports: Arc::clone(harness),
+        ids,
+        url_validation: Arc::clone(harness),
+    }
 }
 
 pub(super) fn settings(allow_client_side_credentials: bool) -> AdvisorSettings {
@@ -302,10 +307,21 @@ pub(super) fn regular_tool() -> Json {
     ])
 }
 
+pub(super) fn custom_tool() -> Json {
+    object(vec![
+        ("type", Json::Text("custom".to_owned())),
+        ("name", Json::Text("custom-thing".to_owned())),
+    ])
+}
+
 pub(super) fn tool_use(id: &str, input: Option<Json>) -> Json {
+    tool_use_named(id, "advisor", input)
+}
+
+pub(super) fn tool_use_named(id: &str, name: &str, input: Option<Json>) -> Json {
     let mut pairs = vec![
         ("type", Json::Text("tool_use".to_owned())),
-        ("name", Json::Text("advisor".to_owned())),
+        ("name", Json::Text(name.to_owned())),
         ("id", Json::Text(id.to_owned())),
     ];
     if let Some(input) = input {

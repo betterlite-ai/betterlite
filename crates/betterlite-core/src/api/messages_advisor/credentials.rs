@@ -7,8 +7,7 @@ use thiserror::Error;
 use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::error::raised;
 use super::settings::AdvisorSettings;
-use super::tool::AdvisorTool;
-use super::wire::text_field;
+use super::tool::AdvisorConfig;
 
 const API_BASE_WITHOUT_KEY: &str = concat!(
     "advisor tool definition sets 'api_base' without 'api_key'. A ",
@@ -66,22 +65,22 @@ impl AdvisorCredentials {
 }
 
 pub async fn resolve(
-    tool: &AdvisorTool<'_>,
+    config: &AdvisorConfig,
     settings: &AdvisorSettings,
     validation: &dyn AdvisorUrlValidation,
 ) -> Result<AdvisorCredentials, MessagesExecuteError> {
     if !settings.allow_client_side_credentials {
         return Ok(AdvisorCredentials::default());
     }
-    let api_key = text_field(tool.fields, "api_key")?;
-    let api_base = text_field(tool.fields, "api_base")?;
+    let api_key = config.api_key()?;
+    let api_base = config.api_base()?;
     let Some(base) = api_base else {
         return Ok(AdvisorCredentials {
-            api_key: api_key.map(SecretString::from),
+            api_key: api_key.cloned(),
             api_base: None,
         });
     };
-    let Some(key) = api_key.filter(|value| !value.is_empty()) else {
+    let Some(key) = api_key.filter(|secret| !secret.expose_secret().is_empty()) else {
         return Err(raised("ValueError", API_BASE_WITHOUT_KEY.to_owned()));
     };
     if !base.starts_with("https://") {
@@ -99,7 +98,7 @@ pub async fn resolve(
         return Err(raised("SSRFError", error.to_string()));
     }
     Ok(AdvisorCredentials {
-        api_key: Some(SecretString::from(key)),
+        api_key: Some(key.clone()),
         api_base: Some(base),
     })
 }

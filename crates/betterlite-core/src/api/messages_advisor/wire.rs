@@ -1,49 +1,32 @@
-use betterlite_anthropic::tools::wire::ADVISOR_TYPE;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use serde::Deserialize;
+use serde::de::{DeserializeOwned, IgnoredAny};
 
 use super::super::messages_native_execute::error::MessagesExecuteError;
+use super::super::messages_native_transform::error::TransformError;
 
-// t.get("type"), with a non-string type reading as missing.
-pub(crate) fn text<'json>(fields: &'json IndexMap<String, Json>, key: &str) -> Option<&'json str> {
-    match fields.get(key) {
-        Some(Json::Text(value)) => Some(value.as_str()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    }
+// A modeled wire field: the typed value, or the value that failed the type.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Wire<T> {
+    Value(T),
+    Other(IgnoredAny),
 }
 
-pub(crate) fn text_field(
-    fields: &IndexMap<String, Json>,
-    name: &'static str,
-) -> Result<Option<String>, MessagesExecuteError> {
-    match fields.get(name) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(value)) => Ok(Some(value.clone())),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(MessagesExecuteError::FieldType {
-                field: name,
-                expected: "a string",
-            })
-        }
-    }
+// The input map of an advisor tool_use block, or the value that is not a map.
+#[derive(Deserialize)]
+pub(crate) struct QuestionInput {
+    #[serde(default)]
+    pub(crate) question: Option<Wire<String>>,
 }
 
-// isinstance(value, dict), for the response and message objects the loop reads.
-pub(crate) fn object(value: &Json) -> Option<&IndexMap<String, Json>> {
-    match value {
-        Json::Object(fields) => Some(fields),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-    }
-}
-
-pub(crate) fn is_advisor_tool(value: &Json) -> bool {
-    matches!(
-        value,
-        Json::Object(fields) if text(fields, "type") == Some(ADVISOR_TYPE)
-    )
+// Read a field through its serde record, so the code names the shape it models.
+pub(crate) fn project<T: DeserializeOwned>(value: &Json) -> Result<T, MessagesExecuteError> {
+    let encoded = serde_json::to_string(value).map_err(TransformError::from)?;
+    serde_json::from_str(&encoded)
+        .map_err(TransformError::from)
+        .map_err(MessagesExecuteError::from)
 }
 
 pub(crate) fn forwarded(kwargs: &IndexMap<String, Json>) -> IndexMap<String, Json> {

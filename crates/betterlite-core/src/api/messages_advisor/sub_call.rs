@@ -1,8 +1,9 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use serde::Serialize;
 
 use super::super::messages_native_execute::error::MessagesExecuteError;
@@ -21,8 +22,9 @@ pub struct AdvisorSubCall<'call> {
     pub max_tokens: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_llm_provider: Option<&'call str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub api_key: Option<&'call str>,
+    // The protected key stays out of the derived wire form; the transport writes it at its edge.
+    #[serde(skip)]
+    pub api_key: Option<&'call SecretString>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_base: Option<&'call str>,
     pub metadata: Json,
@@ -65,6 +67,13 @@ pub fn install<T>(slot: &Mutex<Option<T>>, value: T) {
     if let Ok(mut guard) = slot.lock() {
         *guard = Some(value);
     }
+}
+
+#[must_use]
+pub fn wired_port<T: ?Sized>(slot: &Mutex<Option<Weak<T>>>) -> Option<Arc<T>> {
+    slot.lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(Weak::upgrade))
 }
 
 #[must_use]

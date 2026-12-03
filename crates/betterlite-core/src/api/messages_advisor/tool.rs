@@ -1,10 +1,12 @@
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use secrecy::SecretString;
+use serde::Deserialize;
 
 use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::super::messages_native_execute::seams::ADVISOR_TOOL_TYPE;
 use super::error::raised;
-use super::wire::{is_advisor_tool, text, text_field};
+use super::wire::{Wire, project};
 
 pub const ADVISOR_MAX_USES: i64 = 5;
 pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
@@ -15,50 +17,85 @@ pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
 const MODEL_MISSING: &str =
     "advisor tool definition must include a 'model' field specifying the advisor model";
 
-pub struct AdvisorTool<'json> {
-    pub(super) fields: &'json IndexMap<String, Json>,
+// One advisor_20260301 tool, projected from the tool list the interceptor receives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct AdvisorConfig {
+    #[serde(rename = "type")]
+    kind: Option<Wire<String>>,
+    model: Option<Wire<String>>,
+    max_uses: Option<Wire<i64>>,
+    api_key: Option<Wire<SecretString>>,
+    api_base: Option<Wire<String>>,
 }
 
-impl<'json> AdvisorTool<'json> {
-    #[must_use]
-    pub fn find(tools: Option<&'json [Json]>) -> Option<Self> {
-        let list = tools?;
-        list.iter().find_map(|tool| match tool {
-            Json::Object(fields) if text(fields, "type") == Some(ADVISOR_TOOL_TYPE) => {
-                Some(Self { fields })
-            }
-            Json::Null
-            | Json::Bool(_)
-            | Json::Number(_)
-            | Json::Text(_)
-            | Json::List(_)
-            | Json::Object(_) => None,
-        })
+// t.get("type") == ANTHROPIC_ADVISOR_TOOL_TYPE, read through the config record.
+pub fn advisor_config(
+    tools: Option<&[Json]>,
+) -> Result<Option<AdvisorConfig>, MessagesExecuteError> {
+    for tool in tools.unwrap_or(&[]) {
+        let Wire::Value(config) = project::<Wire<AdvisorConfig>>(tool)? else {
+            continue;
+        };
+        if matches!(&config.kind, Some(Wire::Value(kind)) if kind.as_str() == ADVISOR_TOOL_TYPE) {
+            return Ok(Some(config));
+        }
     }
+    Ok(None)
+}
 
+impl AdvisorConfig {
     pub fn model(&self) -> Result<String, MessagesExecuteError> {
-        text_field(self.fields, "model")?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| raised("ValueError", MODEL_MISSING.to_owned()))
+        match &self.model {
+            Some(Wire::Value(value)) if !value.is_empty() => Ok(value.clone()),
+            Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType {
+                field: "model",
+                expected: "a string",
+            }),
+            None | Some(Wire::Value(_)) => Err(raised("ValueError", MODEL_MISSING.to_owned())),
+        }
     }
 
     pub fn max_uses(&self) -> Result<Option<i64>, MessagesExecuteError> {
-        match self.fields.get("max_uses") {
-            None | Some(Json::Null) => Ok(None),
-            Some(Json::Number(number)) => match number.as_i64() {
-                Some(value) => Ok(Some(value)),
-                None => Err(MessagesExecuteError::FieldType {
-                    field: "max_uses",
-                    expected: "an integer",
-                }),
-            },
-            Some(Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-                Err(MessagesExecuteError::FieldType {
-                    field: "max_uses",
-                    expected: "an integer",
-                })
-            }
+        match &self.max_uses {
+            None => Ok(None),
+            Some(Wire::Value(value)) => Ok(Some(*value)),
+            Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType {
+                field: "max_uses",
+                expected: "an integer",
+            }),
         }
+    }
+
+    pub fn api_key(&self) -> Result<Option<&SecretString>, MessagesExecuteError> {
+        match &self.api_key {
+            None => Ok(None),
+            Some(Wire::Value(value)) => Ok(Some(value)),
+            Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType {
+                field: "api_key",
+                expected: "a string",
+            }),
+        }
+    }
+
+    pub fn api_base(&self) -> Result<Option<String>, MessagesExecuteError> {
+        match &self.api_base {
+            None => Ok(None),
+            Some(Wire::Value(value)) => Ok(Some(value.clone())),
+            Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType {
+                field: "api_base",
+                expected: "a string",
+            }),
+        }
+    }
+}
+
+fn is_advisor_tool(tool: &Json) -> bool {
+    match project::<Wire<AdvisorConfig>>(tool) {
+        Ok(Wire::Value(config)) => {
+            matches!(&config.kind, Some(Wire::Value(kind)) if kind.as_str() == ADVISOR_TOOL_TYPE)
+        }
+        Ok(Wire::Other(_)) | Err(_) => false,
     }
 }
 

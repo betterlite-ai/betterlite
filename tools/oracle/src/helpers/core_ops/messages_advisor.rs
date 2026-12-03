@@ -18,7 +18,7 @@ use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -88,12 +88,12 @@ impl Helper for Op {
         };
         let ids: AdvisorRequestIds = Arc::new(|| "generated-parent".to_owned());
         let validator = UrlValidator::new(SystemResolver, &[], &Verification::Enabled);
-        let handler = AdvisorOrchestrationHandler::new(
+        let handler = AdvisorOrchestrationHandler {
             settings,
-            Arc::clone(&script),
+            transports: Arc::clone(&script),
             ids,
-            Arc::new(validator),
-        );
+            url_validation: Arc::new(validator),
+        };
         let api_key = input.call.api_key.clone().map(SecretString::from);
         let request = sub_call_request(input, api_key.as_ref());
         outcome(
@@ -197,7 +197,7 @@ impl Script {
             "stream": call.stream,
             "max_tokens": call.max_tokens,
             "custom_llm_provider": call.custom_llm_provider,
-            "api_key": call.api_key,
+            "api_key": call.api_key.map(|secret| secret.expose_secret().to_owned()),
             "api_base": call.api_base,
             "metadata": call.metadata,
             "kwargs": call.kwargs,
