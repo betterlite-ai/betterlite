@@ -41,32 +41,30 @@ use crate::virtual_key_auth::{Denied, Received, Source, builder, internal_job};
 use crate::virtual_key_auth::{oracle_support, ports};
 
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct TokenView {
+pub(super) struct TokenView {
     #[serde(default)]
-    pub user_id: Option<String>,
+    pub(super) user_id: Option<String>,
     #[serde(default)]
-    pub api_key: Option<String>,
+    pub(super) api_key: Option<String>,
     #[serde(default)]
-    pub user_role: Option<String>,
-    #[serde(default)]
-    pub request_route: Option<String>,
+    pub(super) user_role: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct WireError {
-    pub error: WireBody,
+pub(super) struct WireError {
+    pub(super) error: WireBody,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct WireBody {
-    pub message: String,
+pub(super) struct WireBody {
+    pub(super) message: String,
     #[serde(rename = "type")]
-    pub kind: String,
-    pub param: Option<String>,
-    pub code: String,
+    pub(super) kind: String,
+    pub(super) param: Option<String>,
+    pub(super) code: String,
 }
 
-pub struct FixedClock(pub DateTime<Utc>);
+pub(super) struct FixedClock(pub(super) DateTime<Utc>);
 
 impl ReceivedClock for FixedClock {
     fn now(&self) -> DateTime<Utc> {
@@ -75,9 +73,9 @@ impl ReceivedClock for FixedClock {
 }
 
 #[derive(Default)]
-pub struct RecordingTelemetry {
-    pub started: AtomicUsize,
-    pub paths: Mutex<Vec<String>>,
+pub(super) struct RecordingTelemetry {
+    pub(super) started: AtomicUsize,
+    pub(super) paths: Mutex<Vec<String>>,
 }
 
 impl RequestTelemetry for RecordingTelemetry {
@@ -102,10 +100,10 @@ impl RequestTelemetry for RecordingTelemetry {
     }
 }
 
-pub struct FakeResolver {
-    pub token: Option<UserAPIKeyAuth>,
-    pub failure: Option<AuthFailure>,
-    pub calls: AtomicUsize,
+pub(super) struct FakeResolver {
+    pub(super) token: Option<UserAPIKeyAuth>,
+    pub(super) failure: Option<AuthFailure>,
+    pub(super) calls: AtomicUsize,
 }
 
 impl FakeResolver {
@@ -119,20 +117,12 @@ impl FakeResolver {
     }
 
     #[must_use]
-    pub fn invalid() -> Self {
+    pub(super) fn invalid() -> Self {
         Self::failed(AuthFailure::Http {
             detail: "invalid virtual key".to_owned(),
             param: None,
             status_code: 401,
             invalid_virtual_key: true,
-        })
-    }
-
-    #[must_use]
-    pub fn missing() -> Self {
-        Self::failed(AuthFailure::Other {
-            message: "not in the database".to_owned(),
-            param: None,
         })
     }
 
@@ -161,14 +151,14 @@ impl MasterKeyResolver for FakeResolver {
     }
 }
 
-pub struct CustomAnswer {
-    pub answer: JsonData,
-    pub calls: AtomicUsize,
+pub(super) struct CustomAnswer {
+    pub(super) answer: JsonData,
+    pub(super) calls: AtomicUsize,
 }
 
 impl CustomAnswer {
     #[must_use]
-    pub fn new(answer: JsonData) -> Self {
+    pub(super) fn new(answer: JsonData) -> Self {
         Self {
             answer,
             calls: AtomicUsize::new(0),
@@ -176,7 +166,7 @@ impl CustomAnswer {
     }
 
     #[must_use]
-    pub fn fields(entries: Vec<(&str, JsonData)>) -> Self {
+    pub(super) fn fields(entries: Vec<(&str, JsonData)>) -> Self {
         Self::new(object(entries))
     }
 }
@@ -192,20 +182,8 @@ impl ports::CustomAuth for CustomAnswer {
     }
 }
 
-pub struct CustomFailure(pub AuthFailure);
-
-#[async_trait]
-impl ports::CustomAuth for CustomFailure {
-    async fn authenticate(
-        &self,
-        _request: ports::CustomRequest<'_>,
-    ) -> Result<JsonData, AuthFailure> {
-        Err(self.0.clone())
-    }
-}
-
-pub struct CustomEcho {
-    pub agent: Option<String>,
+pub(super) struct CustomEcho {
+    pub(super) agent: Option<String>,
 }
 
 #[async_trait]
@@ -230,14 +208,14 @@ impl ports::CustomAuth for CustomEcho {
     }
 }
 
-pub struct PostCheck {
-    pub mark: Option<String>,
-    pub calls: AtomicUsize,
+pub(super) struct PostCheck {
+    pub(super) mark: Option<String>,
+    pub(super) calls: AtomicUsize,
 }
 
 impl PostCheck {
     #[must_use]
-    pub fn new(mark: Option<&str>) -> Self {
+    pub(super) fn new(mark: Option<&str>) -> Self {
         Self {
             mark: mark.map(str::to_owned),
             calls: AtomicUsize::new(0),
@@ -260,13 +238,13 @@ impl ports::PostCustomAuth for PostCheck {
     }
 }
 
-pub struct FailingPrincipal {
-    pub calls: AtomicUsize,
+pub(super) struct FailingPrincipal {
+    pub(super) calls: AtomicUsize,
 }
 
 impl FailingPrincipal {
     #[must_use]
-    pub const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             calls: AtomicUsize::new(0),
         }
@@ -290,8 +268,8 @@ impl ports::PrincipalProjection for FailingPrincipal {
     }
 }
 
-pub struct RecordingSeal {
-    pub order: Arc<Mutex<Vec<&'static str>>>,
+pub(super) struct RecordingSeal {
+    pub(super) order: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl ports::IdentitySeal for RecordingSeal {
@@ -303,8 +281,8 @@ impl ports::IdentitySeal for RecordingSeal {
     }
 }
 
-pub struct RecordingScopes {
-    pub order: Arc<Mutex<Vec<&'static str>>>,
+pub(super) struct RecordingScopes {
+    pub(super) order: Arc<Mutex<Vec<&'static str>>>,
 }
 
 struct ScopeGuard(Arc<Mutex<Vec<&'static str>>>);
@@ -328,14 +306,14 @@ impl ports::AuthScopes for RecordingScopes {
     }
 }
 
-pub struct RecoveringAdmission {
-    pub token: UserAPIKeyAuth,
-    pub calls: AtomicUsize,
+pub(super) struct RecoveringAdmission {
+    pub(super) token: UserAPIKeyAuth,
+    pub(super) calls: AtomicUsize,
 }
 
 impl RecoveringAdmission {
     #[must_use]
-    pub const fn new(token: UserAPIKeyAuth) -> Self {
+    pub(super) const fn new(token: UserAPIKeyAuth) -> Self {
         Self {
             token,
             calls: AtomicUsize::new(0),
@@ -357,17 +335,15 @@ impl ports::InternalAdmission for RecoveringAdmission {
 }
 
 #[derive(Debug, Default)]
-pub struct SeenIdentity {
-    pub user_id: Option<String>,
-    pub request_route: Option<String>,
-    pub custom: bool,
-    pub has_reservation: bool,
-    pub error_type: String,
+pub(super) struct SeenIdentity {
+    pub(super) user_id: Option<String>,
+    pub(super) has_reservation: bool,
+    pub(super) error_type: String,
 }
 
 #[derive(Default)]
-pub struct RecordingHook {
-    pub seen: Mutex<Vec<SeenIdentity>>,
+pub(super) struct RecordingHook {
+    pub(super) seen: Mutex<Vec<SeenIdentity>>,
 }
 
 #[async_trait]
@@ -377,8 +353,6 @@ impl AuthFailureHook for RecordingHook {
         let fields = request_identity(&mut token);
         let identity = SeenIdentity {
             user_id: token_view(call.identity).user_id,
-            request_route: fields.route.clone(),
-            custom: *fields.custom,
             has_reservation: fields.reservation.is_some(),
             error_type: format!("{:?}", call.error_type),
         };
@@ -390,17 +364,17 @@ impl AuthFailureHook for RecordingHook {
     }
 }
 
-pub struct Names;
-pub struct Managed;
-pub struct EndUsers;
-pub struct Gate {
-    pub failure: Option<ProxyException>,
-    pub runs: AtomicUsize,
+pub(super) struct Names;
+pub(super) struct Managed;
+pub(super) struct EndUsers;
+pub(super) struct Gate {
+    pub(super) failure: Option<ProxyException>,
+    pub(super) runs: AtomicUsize,
 }
 
 impl Gate {
     #[must_use]
-    pub fn failing(failure: ProxyException) -> Self {
+    pub(super) fn failing(failure: ProxyException) -> Self {
         Self {
             failure: Some(failure),
             runs: AtomicUsize::new(0),
