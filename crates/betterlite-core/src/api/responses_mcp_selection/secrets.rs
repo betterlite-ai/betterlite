@@ -34,3 +34,5 @@ impl PartialEq for SecretValue {
 }
 
 impl Eq for SecretValue {}
+
+mod tests;
