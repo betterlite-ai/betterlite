@@ -1,12 +1,14 @@
 use async_trait::async_trait;
+use betterlite_http::user_url::error::UserUrlError;
 use betterlite_http::user_url::validate::{Resolve, UrlValidator};
-use betterlite_models::decisions::Json;
 use secrecy::{ExposeSecret as _, SecretString};
+use thiserror::Error;
 
 use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::error::raised;
 use super::settings::AdvisorSettings;
 use super::tool::AdvisorTool;
+use super::wire::text_field;
 
 const API_BASE_WITHOUT_KEY: &str = concat!(
     "advisor tool definition sets 'api_base' without 'api_key'. A ",
@@ -20,10 +22,17 @@ const TLS_DISABLED: &str = concat!(
     "safely validated against DNS rebinding."
 );
 
+// validate_url's refusal, kept whole so resolve can raise LiteLLM's SSRFError text.
+#[derive(Debug, Error)]
+pub enum AdvisorUrlError {
+    #[error(transparent)]
+    Rejected(#[from] UserUrlError),
+}
+
 // litellm.messages' validate_url behind the one call _resolve_advisor_credentials makes.
 #[async_trait]
 pub trait AdvisorUrlValidation: Send + Sync {
-    async fn check(&self, url: &str) -> Result<(), String>;
+    async fn check(&self, url: &str) -> Result<(), AdvisorUrlError>;
 }
 
 #[async_trait]
@@ -31,11 +40,11 @@ impl<Resolver> AdvisorUrlValidation for UrlValidator<Resolver>
 where
     Resolver: Resolve,
 {
-    async fn check(&self, url: &str) -> Result<(), String> {
-        let validated = self.validate_url(url).await;
-        validated
+    async fn check(&self, url: &str) -> Result<(), AdvisorUrlError> {
+        self.validate_url(url)
+            .await
             .map(|_validated| ())
-            .map_err(|error| error.to_string())
+            .map_err(AdvisorUrlError::from)
     }
 }
 
@@ -65,8 +74,8 @@ pub async fn resolve(
     if !settings.allow_client_side_credentials {
         return Ok(AdvisorCredentials::default());
     }
-    let api_key = string_field(tool, "api_key")?;
-    let api_base = string_field(tool, "api_base")?;
+    let api_key = text_field(tool.fields, "api_key")?;
+    let api_base = text_field(tool.fields, "api_base")?;
     let Some(base) = api_base else {
         return Ok(AdvisorCredentials {
             api_key: api_key.map(SecretString::from),
@@ -86,28 +95,12 @@ pub async fn resolve(
         return Err(raised("ValueError", TLS_DISABLED.to_owned()));
     }
     if settings.user_url_validation
-        && let Err(message) = validation.check(&base).await
+        && let Err(error) = validation.check(&base).await
     {
-        return Err(raised("SSRFError", message));
+        return Err(raised("SSRFError", error.to_string()));
     }
     Ok(AdvisorCredentials {
         api_key: Some(SecretString::from(key)),
         api_base: Some(base),
     })
-}
-
-fn string_field(
-    tool: &AdvisorTool<'_>,
-    name: &'static str,
-) -> Result<Option<String>, MessagesExecuteError> {
-    match tool.fields.get(name) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(value)) => Ok(Some(value.clone())),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(MessagesExecuteError::FieldType {
-                field: name,
-                expected: "a string",
-            })
-        }
-    }
 }

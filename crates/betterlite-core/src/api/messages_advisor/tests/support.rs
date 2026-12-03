@@ -2,13 +2,13 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_http::user_url::error::{SsrfError, UserUrlError};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::Number;
 
-use crate::api::messages_advisor::MessagesAdvisorInput;
-use crate::api::messages_advisor::credentials::AdvisorUrlValidation;
+use crate::api::messages_advisor::credentials::{AdvisorUrlError, AdvisorUrlValidation};
 use crate::api::messages_advisor::error::raised;
 use crate::api::messages_advisor::handler::AdvisorOrchestrationHandler;
 use crate::api::messages_advisor::settings::AdvisorSettings;
@@ -27,7 +27,7 @@ pub(super) enum Answer {
 
 pub(super) struct Harness {
     serves: bool,
-    validation_error: Option<String>,
+    validation_error: Mutex<Option<AdvisorUrlError>>,
     executor: Mutex<VecDeque<Answer>>,
     advisor: Mutex<VecDeque<Answer>>,
     calls: Mutex<Vec<Recorded>>,
@@ -38,9 +38,9 @@ impl Harness {
     pub(super) fn with_answers(executor: Vec<Answer>, advisor: Vec<Answer>) -> Self {
         Self {
             serves: false,
-            validation_error: None,
-            executor: Mutex::new(executor.into()),
-            advisor: Mutex::new(advisor.into()),
+            validation_error: Mutex::new(None),
+            executor: Mutex::new(VecDeque::from(executor)),
+            advisor: Mutex::new(VecDeque::from(advisor)),
             calls: Mutex::new(Vec::new()),
             validated: Mutex::new(Vec::new()),
         }
@@ -51,8 +51,8 @@ impl Harness {
         self
     }
 
-    pub(super) fn with_validation_error(mut self, message: &str) -> Self {
-        self.validation_error = Some(message.to_owned());
+    pub(super) fn with_validation_error(mut self, error: SsrfError) -> Self {
+        self.validation_error = Mutex::new(Some(AdvisorUrlError::from(UserUrlError::from(error))));
         self
     }
 
@@ -98,10 +98,11 @@ impl AdvisorSubCalls for Harness {
 
 #[async_trait]
 impl AdvisorUrlValidation for Harness {
-    async fn check(&self, url: &str) -> Result<(), String> {
+    async fn check(&self, url: &str) -> Result<(), AdvisorUrlError> {
         self.validated.lock().unwrap().push(url.to_owned());
-        match &self.validation_error {
-            Some(message) => Err(message.clone()),
+        let refused = self.validation_error.lock().unwrap().take();
+        match refused {
+            Some(error) => Err(error),
             None => Ok(()),
         }
     }
@@ -196,10 +197,7 @@ impl Fixture {
     pub(super) fn new(tools: Option<Vec<Json>>) -> Self {
         Self {
             model: "executor-1".to_owned(),
-            messages: vec![object(vec![
-                ("role", Json::Text("user".to_owned())),
-                ("content", Json::Text("hi".to_owned())),
-            ])],
+            messages: vec![json_value(r#"{"role":"user","content":"hi"}"#)],
             tools,
             stream: false,
             max_tokens: 1024,
@@ -215,28 +213,6 @@ impl Fixture {
             top_k: None,
             top_p: None,
             kwargs: IndexMap::new(),
-        }
-    }
-
-    pub(super) fn input(&self) -> MessagesAdvisorInput<'_> {
-        MessagesAdvisorInput {
-            model: &self.model,
-            messages: &self.messages,
-            tools: self.tools.as_deref(),
-            stream: self.stream,
-            max_tokens: self.max_tokens,
-            custom_llm_provider: self.custom_llm_provider.as_deref(),
-            api_key: self.api_key.as_ref(),
-            api_base: self.api_base.as_deref(),
-            metadata: self.metadata.as_ref(),
-            stop_sequences: self.stop_sequences.as_ref(),
-            system: self.system.as_ref(),
-            temperature: self.temperature.as_ref(),
-            thinking: self.thinking.as_ref(),
-            tool_choice: self.tool_choice.as_ref(),
-            top_k: self.top_k.as_ref(),
-            top_p: self.top_p.as_ref(),
-            kwargs: &self.kwargs,
         }
     }
 

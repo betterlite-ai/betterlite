@@ -8,8 +8,11 @@ use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
 use betterlite_core::api::messages_advisor::sub_call::{
     AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls,
 };
-use betterlite_core::api::messages_advisor::{MessagesAdvisorInput, MessagesAdvisorResult};
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_core::api::messages_native_execute::seams::{
+    InterceptorRequest, MessagesInterceptor,
+};
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::HelperError;
@@ -74,8 +77,8 @@ impl Helper for Op {
             .build()
             .map_err(|source| invalid(source.to_string()))?;
         let script = Arc::new(Script {
-            executor: Mutex::new(input.executor.clone().into()),
-            advisor: Mutex::new(input.advisor.clone().into()),
+            executor: Mutex::new(VecDeque::from(input.executor.clone())),
+            advisor: Mutex::new(VecDeque::from(input.advisor.clone())),
             calls: Mutex::new(Vec::new()),
         });
         let settings = AdvisorSettings {
@@ -92,47 +95,67 @@ impl Helper for Op {
             Arc::new(validator),
         );
         let api_key = input.call.api_key.clone().map(SecretString::from);
-        let advisor_input = MessagesAdvisorInput {
-            model: &input.call.model,
-            messages: &input.call.messages,
-            tools: input.call.tools.as_deref(),
-            stream: input.call.stream,
-            max_tokens: input.call.max_tokens,
-            custom_llm_provider: input.call.custom_llm_provider.as_deref(),
-            api_key: api_key.as_ref(),
-            api_base: input.call.api_base.as_deref(),
-            metadata: input.call.metadata.as_ref(),
-            stop_sequences: None,
-            system: None,
-            temperature: None,
-            thinking: None,
-            tool_choice: None,
-            top_k: None,
-            top_p: None,
-            kwargs: &input.call.kwargs,
-        };
-        match runtime.block_on(handler.orchestrate(&advisor_input)) {
-            Ok(MessagesAdvisorResult::Response(response)) => {
-                let calls = script
-                    .calls
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clone();
-                Ok(json!({ "outcome": response, "calls": calls }))
-            }
-            Ok(MessagesAdvisorResult::Stream(_)) => Err(invalid(
-                "a stream result is not part of the helper protocol",
-            )),
-            Err(MessagesExecuteError::Raised(exception)) => Err(Box::new(HelperError {
-                class: exception.class,
-                status: exception.status,
-                error_type: Some(None),
-                param: Some(None),
-                code: Some(None),
-                message: exception.message,
-            })),
-            Err(other) => Err(invalid(other.to_string())),
+        let request = sub_call_request(input, api_key.as_ref());
+        outcome(
+            runtime.block_on(MessagesInterceptor::handle(&handler, &request)),
+            &script,
+        )
+    }
+}
+
+fn sub_call_request<'call>(
+    input: &'call Input,
+    api_key: Option<&'call SecretString>,
+) -> InterceptorRequest<'call> {
+    InterceptorRequest {
+        model: &input.call.model,
+        messages: &input.call.messages,
+        tools: input.call.tools.as_deref(),
+        stream: input.call.stream,
+        max_tokens: input.call.max_tokens,
+        custom_llm_provider: input.call.custom_llm_provider.as_deref(),
+        api_key,
+        api_base: input.call.api_base.as_deref(),
+        metadata: input.call.metadata.as_ref(),
+        stop_sequences: None,
+        system: None,
+        temperature: None,
+        thinking: None,
+        tool_choice: None,
+        top_k: None,
+        top_p: None,
+        kwargs: &input.call.kwargs,
+    }
+}
+
+fn outcome(
+    result: Result<MessagesEntryResult, MessagesExecuteError>,
+    script: &Script,
+) -> HelperResult {
+    match result {
+        Ok(MessagesEntryResult::Response(response)) => {
+            let calls = script
+                .calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            Ok(json!({ "outcome": response, "calls": calls }))
         }
+        Ok(MessagesEntryResult::Stream(_)) => Err(invalid(
+            "a stream result is not part of the helper protocol",
+        )),
+        Ok(MessagesEntryResult::None) => Err(invalid(
+            "the advisor handler declined a request it was asked to handle",
+        )),
+        Err(MessagesExecuteError::Raised(exception)) => Err(Box::new(HelperError {
+            class: exception.class,
+            status: exception.status,
+            error_type: Some(None),
+            param: Some(None),
+            code: Some(None),
+            message: exception.message,
+        })),
+        Err(other) => Err(invalid(other.to_string())),
     }
 }
 

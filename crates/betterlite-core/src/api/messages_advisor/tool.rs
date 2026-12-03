@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::super::messages_native_execute::seams::ADVISOR_TOOL_TYPE;
 use super::error::raised;
-use super::wire::{is_advisor_tool, text};
+use super::wire::{is_advisor_tool, text, text_field};
 
 pub const ADVISOR_MAX_USES: i64 = 5;
 pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
@@ -38,18 +38,9 @@ impl<'json> AdvisorTool<'json> {
     }
 
     pub fn model(&self) -> Result<String, MessagesExecuteError> {
-        match self.fields.get("model") {
-            Some(Json::Text(model)) if !model.is_empty() => Ok(model.clone()),
-            None | Some(Json::Null) | Some(Json::Text(_)) => {
-                Err(raised("ValueError", MODEL_MISSING.to_owned()))
-            }
-            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-                Err(MessagesExecuteError::FieldType {
-                    field: "model",
-                    expected: "a string",
-                })
-            }
-        }
+        text_field(self.fields, "model")?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| raised("ValueError", MODEL_MISSING.to_owned()))
     }
 
     pub fn max_uses(&self) -> Result<Option<i64>, MessagesExecuteError> {

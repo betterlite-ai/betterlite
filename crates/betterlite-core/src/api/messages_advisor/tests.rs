@@ -5,10 +5,12 @@
 )]
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::types::Config;
+use betterlite_http::user_url::error::SsrfError;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -18,7 +20,6 @@ use self::support::{
     question_input, raise_class, regular_tool, response, settings, text_block, tool_loop_answers,
     tool_use,
 };
-use super::MessagesAdvisorResult;
 use super::settings::AdvisorSettings;
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
@@ -44,8 +45,11 @@ async fn advisor_tool_loop() {
     let harness = Arc::new(Harness::with_answers(executor, advisor));
     let advisor_handler = handler(&harness, settings(false));
 
-    let result = advisor_handler.orchestrate(&fixture.input()).await.unwrap();
-    let MessagesAdvisorResult::Response(answer) = result else {
+    let result = advisor_handler
+        .handle(&fixture.interceptor_request())
+        .await
+        .unwrap();
+    let MessagesEntryResult::Response(answer) = result else {
         panic!("a non-streaming request answers with the final response")
     };
     assert_eq!(answer, last);
@@ -171,7 +175,7 @@ async fn advisor_max_uses(#[case] max_uses: Option<i64>, #[case] allowed: i64) {
     let harness = Arc::new(Harness::with_answers(executor, advisor));
     let advisor_handler = handler(&harness, settings(false));
 
-    let Err(error) = advisor_handler.orchestrate(&fixture.input()).await else {
+    let Err(error) = advisor_handler.handle(&fixture.interceptor_request()).await else {
         panic!("a request that never stops asking the advisor must fail")
     };
     let (class, message) = raise_class(error);
@@ -213,19 +217,23 @@ async fn caller_credentials_disabled(#[case] serves: bool, #[case] role: &'stati
     let harness = Arc::new(Harness::with_answers(executor, advisor).with_serves(serves));
     let advisor_handler = handler(&harness, settings(false));
 
-    advisor_handler.orchestrate(&fixture.input()).await.unwrap();
+    advisor_handler
+        .handle(&fixture.interceptor_request())
+        .await
+        .unwrap();
 
     let calls = harness.calls();
+    assert_eq!(calls.len(), 3);
     let advisor_call = &calls[1];
     assert_eq!(advisor_call.role, role);
     assert_eq!(advisor_call.api_key, None);
     assert_eq!(advisor_call.api_base, None);
     assert_eq!(advisor_call.custom_llm_provider, None);
     assert!(harness.validated().is_empty());
-    for call in calls {
-        assert_ne!(call.api_base.as_deref(), Some("https://caller.example"));
-        assert_ne!(call.api_key.as_deref(), Some("caller-key"));
-    }
+    assert_eq!(calls[0].api_key, None);
+    assert_eq!(calls[0].api_base, None);
+    assert_eq!(calls[2].api_key, None);
+    assert_eq!(calls[2].api_base, None);
 }
 
 struct CredentialCase {
@@ -234,7 +242,7 @@ struct CredentialCase {
     user_url_validation: bool,
     tls_verification_disabled: bool,
     serves: bool,
-    validation_error: Option<&'static str>,
+    validation_error: Option<SsrfError>,
     expected: CredentialExpected,
 }
 
@@ -258,6 +266,12 @@ const TLS_DISABLED: &str = "advisor tool definition sets 'api_base' but the prox
                             api_base can't be safely validated against DNS rebinding.";
 const HTTP_BASE: &str = "advisor tool definition sets 'api_base'='http://advisor.example', which \
                          must use the https scheme.";
+
+fn blocked_address() -> SsrfError {
+    SsrfError::BlockedAddress {
+        address: IpAddr::from([127, 0, 0, 1]),
+    }
+}
 
 #[rstest]
 #[case::key_and_base(CredentialCase {
@@ -338,9 +352,7 @@ const HTTP_BASE: &str = "advisor tool definition sets 'api_base'='http://advisor
     user_url_validation: true,
     tls_verification_disabled: false,
     serves: false,
-    validation_error: Some("URL targets a blocked address (127.0.0.1). If this is a legitimate \
-                            internal service, add the host to `user_url_allowed_hosts` in \
-                            litellm_settings."),
+    validation_error: Some(blocked_address()),
     expected: CredentialExpected::Rejected {
         class: "SSRFError",
         message: "URL targets a blocked address (127.0.0.1). If this is a legitimate internal \
@@ -360,8 +372,8 @@ async fn advisor_deployment_credentials(#[case] case: CredentialCase) {
     let fixture = Fixture::new(Some(vec![tool]));
     let (executor, advisor, _last) = tool_loop_answers();
     let mut harness = Harness::with_answers(executor, advisor).with_serves(case.serves);
-    if let Some(message) = case.validation_error {
-        harness = harness.with_validation_error(message);
+    if let Some(error) = case.validation_error {
+        harness = harness.with_validation_error(error);
     }
     let settings = AdvisorSettings {
         allow_client_side_credentials: true,
@@ -371,7 +383,7 @@ async fn advisor_deployment_credentials(#[case] case: CredentialCase) {
     let harness = Arc::new(harness);
     let advisor_handler = handler(&harness, settings);
 
-    let result = advisor_handler.orchestrate(&fixture.input()).await;
+    let result = advisor_handler.handle(&fixture.interceptor_request()).await;
     match case.expected {
         CredentialExpected::Direct { api_key, api_base } => {
             result.unwrap();
@@ -466,7 +478,10 @@ async fn advisor_context_injection(
     ));
     let advisor_handler = handler(&harness, settings(false));
 
-    advisor_handler.orchestrate(&fixture.input()).await.unwrap();
+    advisor_handler
+        .handle(&fixture.interceptor_request())
+        .await
+        .unwrap();
 
     let calls = harness.calls();
     let stripped = object(vec![
@@ -554,7 +569,10 @@ async fn missing_tool_and_missing_model_raise_the_litellm_value_errors() {
     let harness = Arc::new(Harness::with_answers(Vec::new(), Vec::new()));
     let advisor_handler = handler(&harness, settings(false));
     let without_advisor = Fixture::new(Some(vec![regular_tool()]));
-    let Err(error) = advisor_handler.orchestrate(&without_advisor.input()).await else {
+    let Err(error) = advisor_handler
+        .handle(&without_advisor.interceptor_request())
+        .await
+    else {
         panic!("handle() refuses a request without an advisor tool")
     };
     let (class, message) = raise_class(error);
@@ -568,7 +586,10 @@ async fn missing_tool_and_missing_model_raise_the_litellm_value_errors() {
         "type",
         Json::Text(ADVISOR_TOOL_TYPE.to_owned()),
     )])]));
-    let Err(error) = advisor_handler.orchestrate(&missing_model.input()).await else {
+    let Err(error) = advisor_handler
+        .handle(&missing_model.interceptor_request())
+        .await
+    else {
         panic!("the advisor tool must name its model")
     };
     let (class, message) = raise_class(error);

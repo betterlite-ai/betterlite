@@ -59,7 +59,7 @@ class ProxyServer(ModuleType):
 class Messages(ModuleType):
     executor: list[dict[str, JsonValue]]
     advisor: list[dict[str, JsonValue]]
-    calls: list[dict[str, JsonValue]]
+    calls: list[JsonValue]
 
     async def anthropic_messages(self, **kwargs: JsonValue) -> dict[str, JsonValue]:
         view: dict[str, JsonValue] = {}
@@ -105,7 +105,7 @@ def run(input_value: Input) -> JsonValue:
     response = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/interceptors/advisor.py#L69
         dict[str, JsonValue],
         asyncio.run(
-            handler.handle(
+            handler.handle(  # type: ignore[misc]  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/interceptors/advisor.py#L69
                 model=call["model"],
                 messages=call["messages"],
                 tools=call["tools"],
@@ -116,4 +116,5 @@ def run(input_value: Input) -> JsonValue:
             )
         ),
     )
-    return {"outcome": response, "calls": messages.calls}
+    result: dict[str, JsonValue] = {"outcome": response, "calls": messages.calls}
+    return result

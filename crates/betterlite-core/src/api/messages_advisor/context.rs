@@ -40,7 +40,8 @@ pub fn strip_prior_advisor_blocks(messages: &[Json]) -> Result<Vec<Json>, Messag
 pub fn find_advisor_tool_use(
     response: &Json,
 ) -> Result<Option<AdvisorToolUse>, MessagesExecuteError> {
-    let Some(Json::List(content)) = response_content(response) else {
+    let Some(Json::List(content)) = object(response).and_then(|fields| fields.get("content"))
+    else {
         return Ok(None);
     };
     for block in content {
@@ -84,17 +85,8 @@ fn advisor_question(fields: &IndexMap<String, Json>) -> Result<String, MessagesE
 }
 
 pub fn extract_response_text(response: &Json) -> Result<String, MessagesExecuteError> {
-    let Some(Json::List(content)) = response_content(response) else {
-        return Ok(String::new());
-    };
     let mut parts: Vec<String> = Vec::new();
-    for block in content {
-        let Json::Object(fields) = block else {
-            continue;
-        };
-        if text(fields, "type") != Some("text") {
-            continue;
-        }
+    for fields in text_block_fields(response) {
         match fields.get("text") {
             None => parts.push(String::new()),
             Some(Json::Text(value)) => parts.push(value.clone()),
@@ -144,17 +136,8 @@ pub fn build_advisor_context(
 }
 
 fn executor_text_blocks(response: &Json) -> Vec<Json> {
-    let Some(Json::List(content)) = response_content(response) else {
-        return Vec::new();
-    };
     let mut blocks = Vec::new();
-    for block in content {
-        let Json::Object(fields) = block else {
-            continue;
-        };
-        if text(fields, "type") != Some("text") {
-            continue;
-        }
+    for fields in text_block_fields(response) {
         let mut kept = IndexMap::with_capacity(fields.len());
         for (key, value) in fields {
             if key != "provider_specific_fields" {
@@ -193,7 +176,7 @@ pub fn inject_advisor_turn(
 
 // (response.get("content") if isinstance(response, dict) else []) or []
 fn injected_content(response: &Json) -> Json {
-    match response_content(response) {
+    match object(response).and_then(|fields| fields.get("content")) {
         Some(Json::List(content)) => Json::List(content.clone()),
         None
         | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
@@ -202,7 +185,22 @@ fn injected_content(response: &Json) -> Json {
     }
 }
 
-fn response_content(response: &Json) -> Option<&Json> {
-    let fields = object(response)?;
-    fields.get("content")
+// The response's text blocks, as the field map each one carries.
+fn text_block_fields(response: &Json) -> impl Iterator<Item = &IndexMap<String, Json>> {
+    let content = object(response)
+        .and_then(|fields| fields.get("content"))
+        .and_then(|value| match value {
+            Json::List(content) => Some(content.as_slice()),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => None,
+        })
+        .unwrap_or_default();
+    content.iter().filter_map(|block| match block {
+        Json::Object(fields) if text(fields, "type") == Some("text") => Some(fields),
+        Json::Null
+        | Json::Bool(_)
+        | Json::Number(_)
+        | Json::Text(_)
+        | Json::List(_)
+        | Json::Object(_) => None,
+    })
 }

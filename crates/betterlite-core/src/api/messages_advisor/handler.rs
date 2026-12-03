@@ -44,6 +44,23 @@ struct Prepared {
     routed: bool,
 }
 
+// Which side of the loop a sub-call serves.
+#[derive(Clone, Copy)]
+enum AdvisorSide {
+    Executor,
+    Advisor,
+}
+
+// The arguments that differ between the executor and advisor turns of one sub-call.
+struct SideCall<'call> {
+    model: &'call str,
+    tools: Option<&'call [Json]>,
+    provider: Option<&'call str>,
+    api_key: Option<&'call str>,
+    api_base: Option<&'call str>,
+    kwargs: &'call IndexMap<String, Json>,
+}
+
 impl AdvisorOrchestrationHandler {
     #[must_use]
     pub fn new(
@@ -58,15 +75,6 @@ impl AdvisorOrchestrationHandler {
             ids,
             url_validation,
         }
-    }
-
-    // handle's body over the already typed request.
-    pub async fn orchestrate(
-        &self,
-        input: &MessagesAdvisorInput<'_>,
-    ) -> Result<MessagesAdvisorResult, MessagesExecuteError> {
-        let prepared = self.prepare(input).await?;
-        self.run_loop(input, &prepared).await
     }
 
     async fn prepare(
@@ -102,7 +110,7 @@ impl AdvisorOrchestrationHandler {
         let mut iteration: i64 = 0;
         loop {
             let response = self
-                .executor_call(input, prepared, &current_messages)
+                .sub_call(input, prepared, &current_messages, AdvisorSide::Executor)
                 .await?;
             let Some(block) = find_advisor_tool_use(&response)? else {
                 return Ok(final_result(input.stream, response));
@@ -130,7 +138,7 @@ impl AdvisorOrchestrationHandler {
     ) -> Result<Vec<Json>, MessagesExecuteError> {
         let advisor_messages = build_advisor_context(messages, executor_response, block)?;
         let advisor_response = self
-            .advisor_call(input, prepared, &advisor_messages)
+            .sub_call(input, prepared, &advisor_messages, AdvisorSide::Advisor)
             .await?;
         let advisor_text = extract_response_text(&advisor_response)?;
         Ok(inject_advisor_turn(
@@ -141,81 +149,46 @@ impl AdvisorOrchestrationHandler {
         ))
     }
 
-    async fn executor_call(
+    // One litellm.messages.anthropic_messages call for either side of the loop.
+    async fn sub_call(
         &self,
         input: &MessagesAdvisorInput<'_>,
         prepared: &Prepared,
         messages: &[Json],
+        side: AdvisorSide,
     ) -> Result<Json, MessagesExecuteError> {
-        let metadata =
-            sub_call_metadata(&prepared.metadata_base, false, &prepared.parent_request_id);
-        self.transports
-            .executor(AdvisorSubCall {
-                model: input.model,
-                messages,
-                tools: Some(&prepared.tools),
-                stream: false,
-                max_tokens: input.max_tokens,
-                custom_llm_provider: input.custom_llm_provider,
-                api_key: input.api_key.map(|secret| secret.expose_secret().as_str()),
-                api_base: input.api_base,
-                metadata,
-                stop_sequences: input.stop_sequences,
-                system: input.system,
-                temperature: input.temperature,
-                thinking: input.thinking,
-                tool_choice: input.tool_choice,
-                top_k: input.top_k,
-                top_p: input.top_p,
-                kwargs: &prepared.forwarded,
-            })
-            .await
-    }
-
-    async fn advisor_call(
-        &self,
-        input: &MessagesAdvisorInput<'_>,
-        prepared: &Prepared,
-        messages: &[Json],
-    ) -> Result<Json, MessagesExecuteError> {
-        let metadata =
-            sub_call_metadata(&prepared.metadata_base, true, &prepared.parent_request_id);
-        // The router branch carries neither the tool's api_key nor its api_base.
-        let (api_key, api_base) = if prepared.routed {
-            (None, None)
-        } else {
-            (
-                prepared
-                    .credentials
-                    .api_key
-                    .as_ref()
-                    .map(|secret| secret.expose_secret().as_str()),
-                prepared.credentials.api_base.as_deref(),
-            )
+        let metadata = match side {
+            AdvisorSide::Executor => {
+                sub_call_metadata(&prepared.metadata_base, false, &prepared.parent_request_id)
+            }
+            AdvisorSide::Advisor => {
+                sub_call_metadata(&prepared.metadata_base, true, &prepared.parent_request_id)
+            }
         };
+        let side_data = side_call(input, prepared, side);
         let call = AdvisorSubCall {
-            model: &prepared.advisor_model,
+            model: side_data.model,
             messages,
-            tools: None,
+            tools: side_data.tools,
             stream: false,
             max_tokens: input.max_tokens,
-            custom_llm_provider: None,
-            api_key,
-            api_base,
+            custom_llm_provider: side_data.provider,
+            api_key: side_data.api_key,
+            api_base: side_data.api_base,
             metadata,
-            stop_sequences: None,
-            system: None,
-            temperature: None,
-            thinking: None,
-            tool_choice: None,
-            top_k: None,
-            top_p: None,
-            kwargs: &prepared.no_extras,
+            stop_sequences: input.stop_sequences,
+            system: input.system,
+            temperature: input.temperature,
+            thinking: input.thinking,
+            tool_choice: input.tool_choice,
+            top_k: input.top_k,
+            top_p: input.top_p,
+            kwargs: side_data.kwargs,
         };
-        if prepared.routed {
-            self.transports.routed(call).await
-        } else {
-            self.transports.direct(call).await
+        match side {
+            AdvisorSide::Executor => self.transports.executor(call).await,
+            AdvisorSide::Advisor if prepared.routed => self.transports.routed(call).await,
+            AdvisorSide::Advisor => self.transports.direct(call).await,
         }
     }
 
@@ -232,6 +205,49 @@ impl AdvisorOrchestrationHandler {
                     field: "litellm_call_id",
                     expected: "a string",
                 })
+            }
+        }
+    }
+}
+
+// The router branch carries neither the tool's api_key nor its api_base.
+fn advisor_credentials(prepared: &Prepared) -> (Option<&str>, Option<&str>) {
+    if prepared.routed {
+        return (None, None);
+    }
+    (
+        prepared
+            .credentials
+            .api_key
+            .as_ref()
+            .map(|secret| secret.expose_secret().as_str()),
+        prepared.credentials.api_base.as_deref(),
+    )
+}
+
+fn side_call<'call>(
+    input: &'call MessagesAdvisorInput<'_>,
+    prepared: &'call Prepared,
+    side: AdvisorSide,
+) -> SideCall<'call> {
+    match side {
+        AdvisorSide::Executor => SideCall {
+            model: input.model,
+            tools: Some(prepared.tools.as_slice()),
+            provider: input.custom_llm_provider,
+            api_key: input.api_key.map(|secret| secret.expose_secret().as_str()),
+            api_base: input.api_base,
+            kwargs: &prepared.forwarded,
+        },
+        AdvisorSide::Advisor => {
+            let (api_key, api_base) = advisor_credentials(prepared);
+            SideCall {
+                model: prepared.advisor_model.as_str(),
+                tools: None,
+                provider: None,
+                api_key,
+                api_base,
+                kwargs: &prepared.no_extras,
             }
         }
     }
@@ -264,6 +280,7 @@ impl MessagesInterceptor for AdvisorOrchestrationHandler {
         request: &InterceptorRequest<'_>,
     ) -> Result<MessagesEntryResult, MessagesExecuteError> {
         let input = MessagesAdvisorInput::from(request);
-        self.orchestrate(&input).await?.into_entry()
+        let prepared = self.prepare(&input).await?;
+        self.run_loop(&input, &prepared).await?.into_entry()
     }
 }

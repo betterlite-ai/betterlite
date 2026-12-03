@@ -133,33 +133,38 @@ impl AdvisorSubCalls for AdvisorGateway {
     }
 
     async fn executor(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        self.dispatch_call(&call).await
+        self.send(&call, SubCallPath::Dispatch).await
     }
 
     async fn routed(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        let routing = wired(&self.routing)?;
-        let data = sub_call_data(&call)?;
-        routing
-            .anthropic_messages(data, false)
-            .await
-            .map_err(sub_call_failure)
-            .and_then(response_json)
+        self.send(&call, SubCallPath::Router).await
     }
 
     async fn direct(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        self.dispatch_call(&call).await
+        self.send(&call, SubCallPath::Dispatch).await
     }
 }
 
+// The two entries a sub-call can take: the route's own dispatch or the proxy router.
+enum SubCallPath {
+    Dispatch,
+    Router,
+}
+
 impl AdvisorGateway {
-    async fn dispatch_call(&self, call: &AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
-        let dispatch = wired(&self.dispatch)?;
-        let data = sub_call_data(call)?;
-        dispatch
-            .dispatch(data)
-            .await
-            .map_err(sub_call_failure)
-            .and_then(response_json)
+    async fn send(
+        &self,
+        call: &AdvisorSubCall<'_>,
+        path: SubCallPath,
+    ) -> Result<Json, MessagesExecuteError> {
+        let encoded = serde_json::to_string(call).map_err(sub_call_json_error)?;
+        let data: JsonMap = serde_json::from_str(&encoded).map_err(sub_call_json_error)?;
+        let outcome = match path {
+            SubCallPath::Dispatch => wired(&self.dispatch)?.dispatch(data).await,
+            SubCallPath::Router => wired(&self.routing)?.anthropic_messages(data, false).await,
+        }
+        .map_err(sub_call_failure)?;
+        response_json(outcome)
     }
 }
 
@@ -235,12 +240,6 @@ fn response_json(outcome: MessagesOutcome) -> Result<Json, MessagesExecuteError>
             Some(500_u16),
         )),
     }
-}
-
-// The kwargs litellm.messages.anthropic_messages receives from the loop.
-fn sub_call_data(call: &AdvisorSubCall<'_>) -> Result<JsonMap, MessagesExecuteError> {
-    let encoded = serde_json::to_string(call).map_err(sub_call_json_error)?;
-    serde_json::from_str(&encoded).map_err(sub_call_json_error)
 }
 
 fn sub_call_json_error(error: serde_json::Error) -> MessagesExecuteError {

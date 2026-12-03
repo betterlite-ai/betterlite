@@ -15,6 +15,23 @@ pub(crate) fn text<'json>(fields: &'json IndexMap<String, Json>, key: &str) -> O
     }
 }
 
+// tool.get(name) for a string key, with an absent or null one reading as None.
+pub(crate) fn text_field(
+    fields: &IndexMap<String, Json>,
+    name: &'static str,
+) -> Result<Option<String>, MessagesExecuteError> {
+    match fields.get(name) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Text(value)) => Ok(Some(value.clone())),
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            Err(MessagesExecuteError::FieldType {
+                field: name,
+                expected: "a string",
+            })
+        }
+    }
+}
+
 // isinstance(value, dict), for the response and message objects the loop reads.
 pub(crate) fn object(value: &Json) -> Option<&IndexMap<String, Json>> {
     match value {
