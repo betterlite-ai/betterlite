@@ -43,13 +43,14 @@ async fn database() -> (PostgresFixture, Arc<ServerState>) {
             .resolve()
             .await
             .unwrap();
-    let lookup = BTreeMap::from([(
-        String::from("CONTENT_TEST_DB"),
-        database.options.url.expose_secret().to_owned(),
-    )]);
-    let config = ConfigLoader { lookup }
-        .load("general_settings:\n  database_url: os.environ/CONTENT_TEST_DB\n")
-        .unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  database_url: '{}'\n",
+        database.options.url.expose_secret()
+    ))
+    .unwrap();
     (database, state_for(&config))
 }
 

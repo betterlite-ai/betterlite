@@ -31,6 +31,10 @@ use super::ports::{
 };
 use crate::state::ServerState;
 
+pub(super) mod environment;
+
+use self::environment::resource_settings;
+
 pub(crate) struct ProductionOpener {
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
@@ -43,7 +47,7 @@ pub(crate) struct ProductionOpener {
 
 impl ProductionOpener {
     pub(crate) fn new(state: &Arc<ServerState>) -> Self {
-        let settings = state.config.sections.resource_sdk_settings.clone();
+        let settings = resource_settings(&state.config);
         Self {
             client: state.shared.client.clone(),
             environment: environment_variables(state),

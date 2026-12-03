@@ -14,6 +14,7 @@ use betterlite_core::api::file_stream_logging::source::{
     SyncByteSource,
 };
 use betterlite_core::api::file_stream_logging::{FileContentStreamingResponse, FileStreamSetup};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::future::{Either, select};
 use indexmap::IndexMap;
@@ -132,7 +133,7 @@ fn assert_open_call(fixture: &Fixture) {
     assert_eq!(calls[0].file_id, "file-1");
     assert_eq!(calls[0].provider, "openai");
     assert!(calls[0].stream);
-    assert_eq!(calls[0].data.get("model"), None);
+    assert_eq!(calls[0].data.get("model"), Some(&Json::Null));
 }
 
 // a provider that sends no content type streams as octet-stream

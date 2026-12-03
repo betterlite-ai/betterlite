@@ -75,9 +75,15 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || classifier::is_mcp_discovery_route(route, Some(method))
-        || ["/models/{model_id}", "/v1/models/{model_id}"]
-            .iter()
-            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
+        || [
+            "/models/{model_id}",
+            "/v1/models/{model_id}",
+            "/files/{file_id:path}/content",
+            "/v1/files/{file_id:path}/content",
+            "/{provider}/v1/files/{file_id:path}/content",
+        ]
+        .iter()
+        .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
     if recognized {
         Ok(())
     } else {

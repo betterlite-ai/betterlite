@@ -4,6 +4,7 @@ mod access;
 mod catalog;
 mod configured;
 mod entities;
+mod environment;
 mod outbound;
 mod production;
 mod replies;
