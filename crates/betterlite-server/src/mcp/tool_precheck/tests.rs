@@ -78,9 +78,9 @@ impl KeyTeamToolAccess for FakeAccess {
     ) -> Result<bool, KeyTeamAccessError> {
         match &self.answer {
             Ok(permitted) => Ok(*permitted),
-            Err(message) => Err(KeyTeamAccessError::from_source(std::io::Error::other(
-                *message,
-            ))),
+            Err(message) => Err(KeyTeamAccessError {
+                source: Box::new(std::io::Error::other(*message)),
+            }),
         }
     }
 }
@@ -228,45 +228,21 @@ fn check<'call>(
     server: &'call MCPServer,
     name: &'call str,
     arguments: &'call ToolArguments,
+    hooks: Option<&'call dyn McpGuardrailHooks>,
+    logging: Option<&'call dyn RequestLogger>,
 ) -> PreCallCheck<'call> {
     PreCallCheck {
         name,
         arguments,
         server_name: "srv",
         auth: None,
-        hooks: None,
+        hooks,
         access: &ALLOW_ALL,
         server,
         raw_headers: &EMPTY_HEADERS,
         header_context: &HEADER_CONTEXT,
-        logging: None,
+        logging,
         guardrail_context: None,
-    }
-}
-
-fn hook_check<'call>(
-    server: &'call MCPServer,
-    name: &'call str,
-    arguments: &'call ToolArguments,
-    hooks: &'call dyn McpGuardrailHooks,
-) -> PreCallCheck<'call> {
-    PreCallCheck {
-        hooks: Some(hooks),
-        ..check(server, name, arguments)
-    }
-}
-
-fn logging_check<'call>(
-    server: &'call MCPServer,
-    name: &'call str,
-    arguments: &'call ToolArguments,
-    hooks: &'call dyn McpGuardrailHooks,
-    logging: &'call dyn RequestLogger,
-) -> PreCallCheck<'call> {
-    PreCallCheck {
-        hooks: Some(hooks),
-        logging: Some(logging),
-        ..check(server, name, arguments)
     }
 }
 
@@ -284,7 +260,7 @@ fn assert_denied(error: &PreCheckError, expected: &str) {
 async fn allowlist_admits_listed_tool() {
     let server = mcp_server(json!({"allowed_tools": ["weather"]}));
     let arguments = tool_arguments(json!({}));
-    let result = pre_call_check(check(&server, "weather", &arguments)).await;
+    let result = pre_call_check(check(&server, "weather", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
 }
 
@@ -292,7 +268,7 @@ async fn allowlist_admits_listed_tool() {
 async fn allowlist_denies_unlisted_tool() {
     let server = mcp_server(json!({"allowed_tools": ["weather"]}));
     let arguments = tool_arguments(json!({}));
-    let error = pre_call_check(check(&server, "time", &arguments))
+    let error = pre_call_check(check(&server, "time", &arguments, None, None))
         .await
         .unwrap_err();
     assert_denied(
@@ -305,7 +281,7 @@ async fn allowlist_denies_unlisted_tool() {
 async fn disallowed_denies_listed_tool() {
     let server = mcp_server(json!({"disallowed_tools": ["danger"]}));
     let arguments = tool_arguments(json!({}));
-    let error = pre_call_check(check(&server, "danger", &arguments))
+    let error = pre_call_check(check(&server, "danger", &arguments, None, None))
         .await
         .unwrap_err();
     assert_denied(
@@ -318,7 +294,7 @@ async fn disallowed_denies_listed_tool() {
 async fn disallowed_admits_unlisted_tool() {
     let server = mcp_server(json!({"disallowed_tools": ["danger"]}));
     let arguments = tool_arguments(json!({}));
-    let result = pre_call_check(check(&server, "weather", &arguments)).await;
+    let result = pre_call_check(check(&server, "weather", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
 }
 
@@ -326,7 +302,7 @@ async fn disallowed_admits_unlisted_tool() {
 async fn allowlist_beats_disallowed_tool() {
     let server = mcp_server(json!({"allowed_tools": ["danger"], "disallowed_tools": ["danger"]}));
     let arguments = tool_arguments(json!({}));
-    let result = pre_call_check(check(&server, "danger", &arguments)).await;
+    let result = pre_call_check(check(&server, "danger", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
 }
 
@@ -334,7 +310,7 @@ async fn allowlist_beats_disallowed_tool() {
 async fn empty_allowlist_uses_disallowed() {
     let server = mcp_server(json!({"allowed_tools": [], "disallowed_tools": ["danger"]}));
     let arguments = tool_arguments(json!({}));
-    let error = pre_call_check(check(&server, "danger", &arguments))
+    let error = pre_call_check(check(&server, "danger", &arguments, None, None))
         .await
         .unwrap_err();
     assert_denied(
@@ -347,7 +323,7 @@ async fn empty_allowlist_uses_disallowed() {
 async fn pinned_denies_unlisted_tool() {
     let server = mcp_server(json!({"pinned_tools": {"p1": {}}}));
     let arguments = tool_arguments(json!({}));
-    let error = pre_call_check(check(&server, "p2", &arguments))
+    let error = pre_call_check(check(&server, "p2", &arguments, None, None))
         .await
         .unwrap_err();
     assert_denied(
@@ -360,7 +336,7 @@ async fn pinned_denies_unlisted_tool() {
 async fn pinned_admits_listed_tool() {
     let server = mcp_server(json!({"pinned_tools": {"p1": {}}}));
     let arguments = tool_arguments(json!({}));
-    let result = pre_call_check(check(&server, "p1", &arguments)).await;
+    let result = pre_call_check(check(&server, "p1", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
 }
 
@@ -368,7 +344,7 @@ async fn pinned_admits_listed_tool() {
 async fn empty_pinned_list_admits_tool() {
     let server = mcp_server(json!({"pinned_tools": {}}));
     let arguments = tool_arguments(json!({}));
-    let result = pre_call_check(check(&server, "p1", &arguments)).await;
+    let result = pre_call_check(check(&server, "p1", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
 }
 
@@ -378,7 +354,7 @@ async fn key_team_denies_tool() {
     let arguments = tool_arguments(json!({}));
     let access = FakeAccess { answer: Ok(false) };
     let auth = test_auth();
-    let mut input = check(&server, "weather", &arguments);
+    let mut input = check(&server, "weather", &arguments, None, None);
     input.access = &access;
     input.auth = Some(&auth);
     let error = pre_call_check(input).await.unwrap_err();
@@ -394,7 +370,7 @@ async fn key_team_admits_tool() {
     let arguments = tool_arguments(json!({}));
     let access = FakeAccess { answer: Ok(true) };
     let auth = test_auth();
-    let mut input = check(&server, "weather", &arguments);
+    let mut input = check(&server, "weather", &arguments, None, None);
     input.access = &access;
     input.auth = Some(&auth);
     let result = pre_call_check(input).await;
@@ -406,7 +382,7 @@ async fn no_auth_skips_key_team_check() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({}));
     let access = FakeAccess { answer: Ok(false) };
-    let mut input = check(&server, "weather", &arguments);
+    let mut input = check(&server, "weather", &arguments, None, None);
     input.access = &access;
     let result = pre_call_check(input).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
@@ -420,7 +396,7 @@ async fn access_read_failure_is_reported() {
         answer: Err("the grants row is unreadable"),
     };
     let auth = test_auth();
-    let mut input = check(&server, "weather", &arguments);
+    let mut input = check(&server, "weather", &arguments, None, None);
     input.access = &access;
     input.auth = Some(&auth);
     let error = pre_call_check(input).await.unwrap_err();
@@ -432,7 +408,7 @@ async fn access_read_failure_is_reported() {
 async fn param_allowlist_denies_extra() {
     let server = mcp_server(json!({"allowed_params": {"weather": ["city"]}}));
     let arguments = tool_arguments(json!({"city": "paris", "unit": "c"}));
-    let error = pre_call_check(check(&server, "weather", &arguments))
+    let error = pre_call_check(check(&server, "weather", &arguments, None, None))
         .await
         .unwrap_err();
     assert_denied(
@@ -445,7 +421,7 @@ async fn param_allowlist_denies_extra() {
 async fn param_allowlist_admits_listed() {
     let server = mcp_server(json!({"allowed_params": {"weather": ["city"]}}));
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let result = pre_call_check(check(&server, "weather", &arguments)).await;
+    let result = pre_call_check(check(&server, "weather", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
 }
 
@@ -453,7 +429,7 @@ async fn param_allowlist_admits_listed() {
 async fn param_allowlist_other_tool_admits() {
     let server = mcp_server(json!({"allowed_params": {"other": ["city"]}}));
     let arguments = tool_arguments(json!({"unit": "c"}));
-    let result = pre_call_check(check(&server, "weather", &arguments)).await;
+    let result = pre_call_check(check(&server, "weather", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
 }
 
@@ -464,7 +440,7 @@ async fn openapi_tool_names_match_after_normalization() {
         "allowed_tools": ["Get Weather"],
     }));
     let arguments = tool_arguments(json!({}));
-    let result = pre_call_check(check(&server, "get_weather", &arguments)).await;
+    let result = pre_call_check(check(&server, "get_weather", &arguments, None, None)).await;
     assert_eq!(result.unwrap(), PreCallHookResult::default());
 }
 
@@ -472,7 +448,7 @@ async fn openapi_tool_names_match_after_normalization() {
 async fn non_openapi_tool_names_match_verbatim() {
     let server = mcp_server(json!({"allowed_tools": ["Get Weather"]}));
     let arguments = tool_arguments(json!({}));
-    let error = pre_call_check(check(&server, "get_weather", &arguments))
+    let error = pre_call_check(check(&server, "get_weather", &arguments, None, None))
         .await
         .unwrap_err();
     assert_denied(
@@ -485,7 +461,7 @@ async fn non_openapi_tool_names_match_verbatim() {
 async fn empty_spec_path_is_not_openapi() {
     let server = mcp_server(json!({"spec_path": "", "allowed_tools": ["Get Weather"]}));
     let arguments = tool_arguments(json!({}));
-    let error = pre_call_check(check(&server, "get_weather", &arguments))
+    let error = pre_call_check(check(&server, "get_weather", &arguments, None, None))
         .await
         .unwrap_err();
     assert_denied(
@@ -500,7 +476,7 @@ async fn order_reports_allowlist_first() {
     let arguments = tool_arguments(json!({}));
     let access = FakeAccess { answer: Ok(false) };
     let auth = test_auth();
-    let mut input = check(&server, "x", &arguments);
+    let mut input = check(&server, "x", &arguments, None, None);
     input.access = &access;
     input.auth = Some(&auth);
     let error = pre_call_check(input).await.unwrap_err();
@@ -516,7 +492,7 @@ async fn order_reports_pinned_second() {
     let arguments = tool_arguments(json!({}));
     let access = FakeAccess { answer: Ok(false) };
     let auth = test_auth();
-    let mut input = check(&server, "x", &arguments);
+    let mut input = check(&server, "x", &arguments, None, None);
     input.access = &access;
     input.auth = Some(&auth);
     let error = pre_call_check(input).await.unwrap_err();
@@ -532,7 +508,7 @@ async fn order_reports_key_team_third() {
     let arguments = tool_arguments(json!({"unit": "c"}));
     let access = FakeAccess { answer: Ok(false) };
     let auth = test_auth();
-    let mut input = check(&server, "x", &arguments);
+    let mut input = check(&server, "x", &arguments, None, None);
     input.access = &access;
     input.auth = Some(&auth);
     let error = pre_call_check(input).await.unwrap_err();
@@ -547,7 +523,7 @@ async fn hooks_without_logger_still_check() {
     let server = mcp_server(json!({"disallowed_tools": ["danger"]}));
     let arguments = tool_arguments(json!({}));
     let hooks = FakeHooks::default();
-    let error = pre_call_check(hook_check(&server, "danger", &arguments, &hooks))
+    let error = pre_call_check(check(&server, "danger", &arguments, Some(&hooks), None))
         .await
         .unwrap_err();
     assert_denied(

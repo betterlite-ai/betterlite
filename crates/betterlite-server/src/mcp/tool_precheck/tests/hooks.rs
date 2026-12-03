@@ -133,10 +133,16 @@ async fn hook_reports_changed_arguments() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
         arguments: Some(tool_arguments(json!({"city": "lyon"}))),
-        ..FakeHooks::default()
+        headers: None,
+        raw: None,
+        records: None,
+        failure: None,
+        during_calls: Mutex::new(0_usize),
     };
-    let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap();
     assert_eq!(
@@ -151,10 +157,16 @@ async fn hook_omits_unchanged_arguments() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
         arguments: Some(tool_arguments(json!({"city": "paris"}))),
-        ..FakeHooks::default()
+        headers: None,
+        raw: None,
+        records: None,
+        failure: None,
+        during_calls: Mutex::new(0_usize),
     };
-    let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap();
     assert_eq!(result.arguments, None);
@@ -165,10 +177,16 @@ async fn hook_reports_extra_headers() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({}));
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
         headers: Some(BTreeMap::from([("x-injected".to_owned(), "1".to_owned())])),
-        ..FakeHooks::default()
+        raw: None,
+        records: None,
+        failure: None,
+        during_calls: Mutex::new(0_usize),
     };
-    let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap();
     assert_eq!(
@@ -182,10 +200,16 @@ async fn hook_omits_empty_extra_headers() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({}));
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
         headers: Some(BTreeMap::new()),
-        ..FakeHooks::default()
+        raw: None,
+        records: None,
+        failure: None,
+        during_calls: Mutex::new(0_usize),
     };
-    let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap();
     assert_eq!(result.extra_headers, None);
@@ -196,7 +220,7 @@ async fn hook_data_carries_the_synthetic_request() {
     let server = mcp_server(json!({"alias": "srv-alias"}));
     let arguments = tool_arguments(json!({"city": "paris"}));
     let hooks = FakeHooks::default();
-    pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap();
     let seen = hooks
@@ -220,10 +244,16 @@ async fn malformed_hook_arguments_are_rejected() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
+        headers: None,
         raw: Some(("modified_arguments", json!("not-an-object"))),
-        ..FakeHooks::default()
+        records: None,
+        failure: None,
+        during_calls: Mutex::new(0_usize),
     };
-    let error = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    let error = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap_err();
     assert!(matches!(&error, PreCheckError::HookData(_)));
@@ -240,10 +270,16 @@ async fn guardrail_block_propagates() {
         blocked_content: true,
     };
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
+        headers: None,
+        raw: None,
+        records: None,
         failure: Some(failure.clone()),
-        ..FakeHooks::default()
+        during_calls: Mutex::new(0_usize),
     };
-    let error = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    let error = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap_err();
     let PreCheckError::Hooks(raised) = error else {
@@ -264,15 +300,21 @@ async fn guardrail_block_logs_the_block() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
+        headers: None,
+        raw: None,
+        records: None,
         failure: Some(ProxyHookError::GuardrailRaised {
             message: "boom".to_owned(),
             guardrail_name: Some("g".to_owned()),
             status: 400_u16,
             blocked_content: true,
         }),
-        ..FakeHooks::default()
+        during_calls: Mutex::new(0_usize),
     };
-    pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap_err();
     drop(guard);
@@ -285,6 +327,11 @@ async fn guardrail_block_records_evals() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
+        headers: None,
+        raw: None,
         records: Some(json!({
             "standard_logging_guardrail_information": [{"guardrail_name": "blocked"}],
         })),
@@ -294,14 +341,18 @@ async fn guardrail_block_records_evals() {
             status: 400_u16,
             blocked_content: true,
         }),
-        ..FakeHooks::default()
+        during_calls: Mutex::new(0_usize),
     };
     let logging = GuardrailLogWriter::new(GuardrailLogTarget {
         litellm_params: Some(BTreeMap::new()),
         model_call_params: None,
     });
-    pre_call_check(logging_check(
-        &server, "weather", &arguments, &hooks, &logging,
+    pre_call_check(check(
+        &server,
+        "weather",
+        &arguments,
+        Some(&hooks),
+        Some(&logging),
     ))
     .await
     .unwrap_err();
@@ -335,11 +386,16 @@ async fn record_failure_warns() {
     let arguments = tool_arguments(json!({}));
     let hooks = FakeHooks::default();
     let logging = FakeLogger {
+        received: Mutex::new(None),
         fail_sync: true,
-        ..FakeLogger::default()
+        fail_data: false,
     };
-    pre_call_check(logging_check(
-        &server, "weather", &arguments, &hooks, &logging,
+    pre_call_check(check(
+        &server,
+        "weather",
+        &arguments,
+        Some(&hooks),
+        Some(&logging),
     ))
     .await
     .unwrap();
@@ -354,11 +410,16 @@ async fn logger_read_failure_is_reported() {
     let arguments = tool_arguments(json!({}));
     let hooks = FakeHooks::default();
     let logging = FakeLogger {
+        received: Mutex::new(None),
+        fail_sync: false,
         fail_data: true,
-        ..FakeLogger::default()
     };
-    let error = pre_call_check(logging_check(
-        &server, "weather", &arguments, &hooks, &logging,
+    let error = pre_call_check(check(
+        &server,
+        "weather",
+        &arguments,
+        Some(&hooks),
+        Some(&logging),
     ))
     .await
     .unwrap_err();
@@ -371,7 +432,7 @@ async fn hook_receives_the_caller_auth() {
     let arguments = tool_arguments(json!({}));
     let hooks = FakeHooks::default();
     let auth = test_auth();
-    let mut input = hook_check(&server, "weather", &arguments, &hooks);
+    let mut input = check(&server, "weather", &arguments, Some(&hooks), None);
     input.auth = Some(&auth);
     pre_call_check(input).await.unwrap();
     let present = hooks
@@ -387,10 +448,16 @@ async fn during_hook_task_records_to_logger() {
     let arguments = tool_arguments(json!({"city": "paris"}));
     let auth = test_auth();
     let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
+        headers: None,
+        raw: None,
         records: Some(json!({
             "standard_logging_guardrail_information": [{"guardrail_name": "during"}],
         })),
-        ..FakeHooks::default()
+        failure: None,
+        during_calls: Mutex::new(0_usize),
     };
     let hooks = Arc::new(hooks);
     let logging = Arc::new(FakeLogger::default());
@@ -446,7 +513,7 @@ async fn live_hooks_run_the_pre_call_hook() {
     };
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
+    let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap();
     assert_eq!(result, PreCallHookResult::default());
