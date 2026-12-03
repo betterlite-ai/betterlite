@@ -10,6 +10,7 @@ use betterlite_config::sections::mcp_toolset_storage::{
 };
 use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
+use futures_util::FutureExt as _;
 
 use crate::management_payload::otel_span::ManagementSpanTransport;
 
@@ -111,7 +112,7 @@ impl ManagementSpanTransport for InjectedSpan {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        Ok(self.hooks.success(payload, parent_otel_span).await)
+        self.hooks.success(payload, parent_otel_span).map(Ok).await
     }
 
     async fn failure_hook(
@@ -119,6 +120,6 @@ impl ManagementSpanTransport for InjectedSpan {
         payload: &ManagementPayload,
         parent_otel_span: Option<&LiveSpan>,
     ) -> Result<(), Infallible> {
-        Ok(self.hooks.failure(payload, parent_otel_span).await)
+        self.hooks.failure(payload, parent_otel_span).map(Ok).await
     }
 }
