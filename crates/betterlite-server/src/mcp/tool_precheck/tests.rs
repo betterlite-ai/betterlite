@@ -284,6 +284,33 @@ fn results_compare_by_arguments_and_header_secrets() {
     assert_ne!(PreCallHookResult::default(), same);
 }
 
+#[test]
+fn header_maps_compare_every_entry_and_length() {
+    let single = PreCallHookResult {
+        arguments: None,
+        extra_headers: Some(BTreeMap::from([(
+            "x-injected".to_owned(),
+            SecretString::from("1".to_owned()),
+        )])),
+    };
+    let longer = PreCallHookResult {
+        arguments: None,
+        extra_headers: Some(BTreeMap::from([
+            ("x-extra".to_owned(), SecretString::from("3".to_owned())),
+            ("x-injected".to_owned(), SecretString::from("1".to_owned())),
+        ])),
+    };
+    let mixed = PreCallHookResult {
+        arguments: None,
+        extra_headers: Some(BTreeMap::from([
+            ("x-extra".to_owned(), SecretString::from("3".to_owned())),
+            ("x-injected".to_owned(), SecretString::from("2".to_owned())),
+        ])),
+    };
+    assert_ne!(single, longer);
+    assert_ne!(longer, mixed);
+}
+
 #[tokio::test]
 async fn allowlist_denies_unlisted_tool() {
     let server = mcp_server(json!({"allowed_tools": ["weather"]}));

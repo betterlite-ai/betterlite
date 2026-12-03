@@ -18,6 +18,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use subtle::ConstantTimeEq as _;
 
 use crate::credential_headers::{CREDENTIAL_HEADER_NAMES, REDACTED_VALUE};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -72,6 +73,7 @@ impl fmt::Debug for PreCallHookResult {
     }
 }
 
+// header values are credentials, so they compare on the bytes in constant time; only map keys, which are not secret, fail fast
 fn headers_equal(
     left: &BTreeMap<String, SecretString>,
     right: &BTreeMap<String, SecretString>,
@@ -79,15 +81,18 @@ fn headers_equal(
     if left.len() != right.len() {
         return false;
     }
+    let mut equal = true;
     for (name, value) in left {
         let Some(found) = right.get(name) else {
             return false;
         };
-        if found.expose_secret() != value.expose_secret() {
-            return false;
-        }
+        let same = found
+            .expose_secret()
+            .as_bytes()
+            .ct_eq(value.expose_secret().as_bytes());
+        equal &= bool::from(same);
     }
-    true
+    equal
 }
 
 fn printable_headers<'headers>(
