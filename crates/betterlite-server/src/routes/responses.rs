@@ -19,7 +19,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         read,
         guardrail: None,
         failure: None,
-        generator: SseDataGenerator {
+        generator: Arc::new(SseDataGenerator {
             hooks: Arc::new(PassThroughHooks),
             error_state: Arc::new(StreamState),
             cleanup: Arc::new(StreamState),
@@ -32,7 +32,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
                 .clone(),
             expose_fallback_errors: false,
             is_model_router: |_model| false,
-        },
+        }),
     });
     Router::new()
         .route("/v1/responses", post(create))

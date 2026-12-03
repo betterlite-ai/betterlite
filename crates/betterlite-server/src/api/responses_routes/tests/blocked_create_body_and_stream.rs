@@ -35,7 +35,7 @@ pub(super) fn services(config: &betterlite_config::types::Config) -> CreateState
         server,
         guardrail: None,
         failure: None,
-        generator: SseDataGenerator {
+        generator: Arc::new(SseDataGenerator {
             hooks: Arc::new(PassThroughHooks),
             error_state: Arc::new(StreamState),
             cleanup: Arc::new(StreamState),
@@ -43,7 +43,7 @@ pub(super) fn services(config: &betterlite_config::types::Config) -> CreateState
             global_keepalive: None,
             expose_fallback_errors: false,
             is_model_router: |_model| false,
-        },
+        }),
     }
 }
 

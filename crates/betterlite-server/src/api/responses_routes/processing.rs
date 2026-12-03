@@ -71,7 +71,13 @@ pub(super) async fn respond(
     let interval = ttft_interval_for(
         None,
         &JsonValue::Object(prepared.data.clone()),
-        state.generator.global_keepalive.as_ref(),
+        state
+            .server
+            .config
+            .sections
+            .assistant_keepalive
+            .sse_keepalive_ping_interval_seconds
+            .as_ref(),
     )
     .map(|duration| PingSetting::Seconds(duration.as_secs_f64()));
     let call_id = prepared.logging.litellm_call_id.clone();

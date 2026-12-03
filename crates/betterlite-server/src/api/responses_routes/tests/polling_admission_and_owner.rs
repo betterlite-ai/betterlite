@@ -197,3 +197,52 @@ async fn admission_failure_precedes_polling_identity_and_cache() {
     assert_eq!(actual, expected);
     assert!(cache.writes.lock().unwrap().is_empty());
 }
+
+#[rstest::rstest]
+#[case::missing_input(
+    r#"{"model":"gpt-4o","background":true}"#,
+    400,
+    "Missing required parameter"
+)]
+#[case::missing_tracker(
+    r#"{"model":"gpt-4o","input":"hello","background":true}"#,
+    500,
+    "background task tracker unavailable"
+)]
+#[tokio::test]
+async fn polling_requires_input_and_tracked_worker(
+    #[case] body: &str,
+    #[case] status: u16,
+    #[case] message: &str,
+) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n")
+    .unwrap();
+    let mut services = super::blocked_create_body_and_stream::services(&config);
+    let cache = Arc::new(Cache::default());
+    let mut server = state_for(&config);
+    Arc::get_mut(&mut server).unwrap().responses_polling = Arc::new(ResponsePollingStore {
+        cache: Some(cache.clone()),
+        ttl: 17,
+        limits: ApiLimits::default(),
+    });
+    services.server = server;
+    let app = Router::new()
+        .route("/v1/responses", post(create))
+        .with_state(Arc::new(services));
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    assert!(String::from_utf8(bytes.to_vec()).unwrap().contains(message));
+    assert!(cache.writes.lock().unwrap().is_empty());
+}

@@ -32,7 +32,7 @@ use rust_decimal::Decimal;
 use std::convert::Infallible;
 use uuid::Uuid;
 
-use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
+use crate::data_generator_select::GeneratorInput;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_first_chunk::answer::first_chunk_answer;
 use crate::shared_stream::call::StreamAbort;

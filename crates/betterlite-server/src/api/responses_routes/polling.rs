@@ -134,6 +134,12 @@ pub(super) async fn admit(
     context: Option<AuthContext>,
     parts: &Parts,
 ) -> Response {
+    let Some(tasks) = parts.extensions.get::<TaskTracker>().cloned() else {
+        return internal("background task tracker unavailable");
+    };
+    let Ok(data) = transcode(&prepared.data) else {
+        return internal("invalid polling data");
+    };
     let metadata = prepared.data.get("metadata").map(transcode).transpose();
     let Ok(metadata) = metadata else {
         return internal("invalid polling metadata");
@@ -162,9 +168,6 @@ pub(super) async fn admit(
     let Ok(queued) = response else {
         return internal("could not create polling state");
     };
-    let Ok(data) = transcode(&prepared.data) else {
-        return internal("invalid polling data");
-    };
     let scope = PollScope {
         method: parts.method.to_string(),
         path: parts.uri.path().to_owned(),
@@ -180,11 +183,6 @@ pub(super) async fn admit(
             .collect(),
         body: Vec::new(),
     };
-    let tasks = parts
-        .extensions
-        .get::<TaskTracker>()
-        .cloned()
-        .unwrap_or_default();
     tasks.spawn(async move {
         let processor = BackgroundProcessor {
             state: Arc::clone(&state),
@@ -253,6 +251,14 @@ impl PollRequestProcessor for BackgroundProcessor {
             return Err(PollProcessorError {
                 message: format!("polling provider returned {}", response.status()),
             });
+        }
+        if response
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            != Some("text/event-stream")
+        {
+            return Ok(PollProcessed::NonStreaming);
         }
         Ok(PollProcessed::Streaming(Box::new(Chunks(
             response.into_body().into_data_stream().boxed(),

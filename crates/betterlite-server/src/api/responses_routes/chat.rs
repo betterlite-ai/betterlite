@@ -20,6 +20,7 @@ use betterlite_core::shadow_requests::surfaces::environment::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
+use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
 use betterlite_streaming::streamed_response_assembly::{AssemblyError, response::Response};
 use futures_util::{StreamExt as _, stream::BoxStream};
@@ -38,7 +39,18 @@ impl ChatBridge<()> for Provider {
         let cache = empty_cache().map_err(|error| BridgeError {
             message: error.to_string(),
         })?;
-        let request = transcode(call.request).map_err(|error| BridgeError {
+        let mut fields = call.request.clone();
+        fields.insert(
+            String::from("model"),
+            PromptJson::Text(call.model.to_owned()),
+        );
+        fields.insert(
+            String::from("input"),
+            transcode(call.input).map_err(|error| BridgeError {
+                message: error.to_string(),
+            })?,
+        );
+        let request = transcode(&fields).map_err(|error| BridgeError {
             message: error.to_string(),
         })?;
         let kwargs = transcode(call.kwargs).map_err(|error| BridgeError {

@@ -3,8 +3,9 @@ use std::sync::Arc;
 use super::answer::answer;
 use super::{blocked, dispatch, polling, processing};
 use crate::custom_headers::custom_headers;
+use crate::data_generator_select::AsyncDataGenerator;
 use crate::first_byte_sse::ProducedResponse;
-use crate::sse_data_generator::types::SseDataGenerator;
+use crate::sse_data_generator::types::StreamSource;
 use axum::extract::{Extension, Request, State};
 use axum::response::Response;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
@@ -17,7 +18,10 @@ use betterlite_error::envelope::WireField;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
+use bytes::Bytes;
+use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
+use std::io;
 
 use super::provider::Provider;
 use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
@@ -40,7 +44,14 @@ pub(crate) struct CreateState {
     pub(crate) server: Arc<ServerState>,
     pub(crate) read: ResponsesReadState,
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
-    pub(crate) generator: SseDataGenerator<()>,
+    pub(crate) generator: Arc<
+        dyn AsyncDataGenerator<
+                (),
+                Response = StreamSource,
+                Stream = BoxStream<'static, Result<Bytes, io::Error>>,
+            > + Send
+            + Sync,
+    >,
     pub(crate) guardrail: Option<Arc<dyn blocked::CreateGuardrail>>,
     pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
 }
