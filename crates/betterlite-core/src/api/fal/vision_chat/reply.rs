@@ -5,6 +5,7 @@ use betterlite_openai::chat::response::{
     AssistantMessage, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 use crate::api::fal::vision_chat::error::FalAIError;
 use crate::api::fal::vision_chat::token_count::TokenCount;
@@ -99,6 +100,7 @@ pub fn transform_response(
     response.created = created;
     model.clone_into(&mut response.model);
     response.usage = ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: reply.prompt_tokens,
         completion_tokens: reply.completion_tokens,
         total_tokens: reply.total_tokens,

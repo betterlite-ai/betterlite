@@ -78,6 +78,31 @@ pub(super) fn prepare(
     }))
 }
 
+// The request's standard names and provider fields after the OpenAI parameter policy, which the hosted gateway runs with its own allowlist.
+pub(crate) struct StandardParameters {
+    pub standard: OpenAiObject,
+    pub provider_fields: Object,
+    pub additional_drop_params: Vec<String>,
+    pub call_drop: bool,
+}
+
+pub(crate) fn standard_parameters(
+    request: &ChatRequest,
+    deployment: &Deployment,
+    supported: &[&'static str],
+) -> Result<StandardParameters, OperationError> {
+    let fields = body::chat_request_fields(request)?;
+    let (policy, call_drop) = body::parameter_policy(&fields.params, deployment)?;
+    let mapping =
+        body::listed_parameters(&fields.params, supported, &deployment.model, deployment)?;
+    Ok(StandardParameters {
+        standard: body::convert(mapping.standard)?,
+        provider_fields: body::convert(mapping.provider_fields)?,
+        additional_drop_params: policy.additional_drop_params,
+        call_drop,
+    })
+}
+
 // The body the arm posts: the widened parameters, the provider's own transform and the handler's stream flag.
 fn compatible_body(
     regional: Regional,
@@ -86,21 +111,16 @@ fn compatible_body(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<Object, OperationError> {
-    let fields = body::chat_request_fields(request)?;
     let mut chat_messages = request.messages.clone();
     if matches!(regional, Regional::Modelscope) {
         modelscope_chat::flatten_messages(&mut chat_messages)
             .map_err(|error| failure(error.to_string()))?;
     }
-    let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
     let supported = supported_names(regional, &deployment.model, deployment, catalog)?;
-    let mapping =
-        body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
-    let standard: OpenAiObject = body::convert(mapping.standard)?;
-    let mut optional = mapped(regional, &standard, deployment, catalog)?;
-    let extra: Object = body::convert(mapping.provider_fields)?;
-    merge_extra(&mut optional, extra)?;
-    body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
+    let listed = standard_parameters(request, deployment, &supported)?;
+    let mut optional = mapped(regional, &listed.standard, deployment, catalog)?;
+    merge_extra(&mut optional, listed.provider_fields)?;
+    body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
     let mut body = transform(
         regional,
         &deployment.model,
@@ -117,7 +137,7 @@ fn compatible_body(
 }
 
 // The OpenAI client merges extra_body into the request last, so its keys land at the top level over the body's.
-fn flatten_extra(body: &mut Object) -> Result<(), OperationError> {
+pub(crate) fn flatten_extra(body: &mut Object) -> Result<(), OperationError> {
     let Some(extra) = body.shift_remove("extra_body") else {
         return Ok(());
     };
@@ -132,6 +152,32 @@ fn flatten_extra(body: &mut Object) -> Result<(), OperationError> {
     Ok(())
 }
 
+// The OpenAI chat body every compatible host builds: the provider's slug, the widened parameters, the deployment base.
+pub(crate) fn openai_body(
+    model: &str,
+    messages: &[ChatMessage],
+    optional: &Object,
+    provider: &str,
+    api_base: &str,
+) -> Result<Object, OperationError> {
+    let environment: BTreeMap<String, String> = BTreeMap::new();
+    ChatContent {
+        model,
+        messages,
+        optional_params: optional,
+        provider: Some(provider),
+        api_base: Some(api_base),
+        global_api_base: None,
+        openai_system_messages_first: false,
+        environment: &environment,
+        downloads: &RefuseDownloads,
+    }
+    .transform(Mode::Sync)
+    .map_err(|error| content_error(&error))?
+    .to_body()
+    .map_err(|error| content_error(&error))
+}
+
 fn transform(
     regional: Regional,
     model: &str,
@@ -139,10 +185,10 @@ fn transform(
     optional: &Object,
     deployment: &Deployment,
 ) -> Result<Object, OperationError> {
-    let environment: BTreeMap<String, String> = BTreeMap::new();
     match regional {
         Regional::Dashscope | Regional::Qwencloud | Regional::QwenAiPlatform => {
             let brand = family(regional).ok_or_else(|| unavailable(regional))?;
+            let environment: BTreeMap<String, String> = BTreeMap::new();
             let config = dashscope_family::chat_config(brand, &empty_family_env());
             config
                 .transform_request(
@@ -158,21 +204,13 @@ fn transform(
                 .map_err(|error| content_error(&error))
         }
         Regional::Ai21Chat | Regional::Modelscope | Regional::Tencent | Regional::Volcengine => {
-            ChatContent {
+            openai_body(
                 model,
                 messages,
-                optional_params: optional,
-                provider: Some(regional.slug()),
-                api_base: Some(deployment.api_base.as_str()),
-                global_api_base: None,
-                openai_system_messages_first: false,
-                environment: &environment,
-                downloads: &RefuseDownloads,
-            }
-            .transform(Mode::Sync)
-            .map_err(|error| content_error(&error))?
-            .to_body()
-            .map_err(|error| content_error(&error))
+                optional,
+                regional.slug(),
+                &deployment.api_base,
+            )
         }
         Regional::Gigachat | Regional::Minimax | Regional::NlpCloud => Err(unavailable(regional)),
     }
@@ -208,7 +246,7 @@ fn complete_url(regional: Regional, deployment: &Deployment) -> Result<String, O
 }
 
 // OpenAIGPTConfig.get_complete_url: the base keeps no trailing slash, and one already ending in the path stays whole.
-fn gpt_complete_url(api_base: Option<&str>) -> String {
+pub(crate) fn gpt_complete_url(api_base: Option<&str>) -> String {
     let base = api_base.unwrap_or_default().trim_end_matches('/');
     if base.contains("chat/completions") {
         return base.to_owned();

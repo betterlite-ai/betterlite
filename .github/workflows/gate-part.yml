@@ -318,9 +318,9 @@ jobs:
               export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               cargo clippy --locked --all-targets -p betterlite-auth -p betterlite-server --features betterlite-server/saml -- -D warnings || exit 1
               exec cargo nextest run --locked --no-tests=fail -p betterlite-auth --features saml -E 'test(/^saml_signature::/)' ;;
-            tests-*|edited)
-              if [[ $PART == edited ]]; then
-                affected=$(cargo gate affected --edited) || exit 1
+            tests-*|edited-*)
+              if [[ $PART == edited-* ]]; then
+                affected=$(cargo gate affected --edited --shard "${PART#edited-}" --shards "$(jq '[.[] | select(startswith("edited-"))] | length' <<<"$PARTS")") || exit 1
               else
                 affected=$(cargo gate affected --shard "${PART#tests-}" --shards "$(jq '[.[] | select(startswith("tests-"))] | length' <<<"$PARTS")") || exit 1
               fi
