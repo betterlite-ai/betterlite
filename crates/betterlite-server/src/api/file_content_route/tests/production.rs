@@ -68,8 +68,7 @@ async fn production_grants_have_entity_sources() {
     assert!(rule.projects.as_ref().unwrap().store.is_some());
     assert!(rule.member_checks.memberships.is_some());
     assert!((rule.now)() > 1.0_f64);
-    assert_empty_team_caches(&rule).await;
-    assert_empty_project_caches(&rule).await;
+    assert_empty_entity_caches(&rule).await;
     let missing = state_for(
         &ConfigLoader {
             lookup: BTreeMap::new(),
@@ -82,48 +81,22 @@ async fn production_grants_have_entity_sources() {
     assert!(unconfigured.projects.as_ref().unwrap().store.is_some());
 }
 
-async fn assert_empty_team_caches(rule: &EntityModelRule) {
+async fn assert_empty_entity_caches(rule: &EntityModelRule) {
     let teams = rule.teams.as_ref().unwrap();
-    assert!(teams.cache.read_team("team").await.unwrap().is_none());
-    assert!(
-        teams
-            .cache
-            .read_access_group("group")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        teams
-            .permission_cache
-            .read("permission")
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let projects = rule.projects.as_ref().unwrap();
+    let team = teams.cache.read_team("team").await.unwrap();
+    let group = teams.cache.read_access_group("group").await.unwrap();
+    let permission = teams.permission_cache.read("permission").await.unwrap();
+    let organization = projects.cache.read_org("org", false).await.unwrap();
+    let project = projects.cache.read_project("project").await.unwrap();
+    assert!(team.is_none());
+    assert!(group.is_none());
+    assert!(permission.is_none());
+    assert!(organization.is_none());
+    assert!(project.is_none());
     assert_eq!(
         teams.permission_cache.management_ttl().to_bits(),
         0.0_f64.to_bits()
-    );
-}
-
-async fn assert_empty_project_caches(rule: &EntityModelRule) {
-    let projects = rule.projects.as_ref().unwrap();
-    assert!(
-        projects
-            .cache
-            .read_org("org", false)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        projects
-            .cache
-            .read_project("project")
-            .await
-            .unwrap()
-            .is_none()
     );
     assert_eq!(projects.cache.management_ttl().to_bits(), 0.0_f64.to_bits());
 }
