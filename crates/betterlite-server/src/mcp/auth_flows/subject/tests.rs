@@ -257,3 +257,33 @@ async fn the_login_redirect_keeps_the_request_query() {
         )
     );
 }
+
+#[tokio::test]
+async fn an_empty_credential_user_falls_back_to_the_session() {
+    let mut users = FakeUsers::default();
+    users.uses_gateway = true;
+    users.credential_user = Some(String::new());
+    users.session = Some("user-1".to_owned());
+    users.reachable = true;
+    let base = FakeRequestBase::new(PROXY_BASE);
+    let server = flow_server("");
+    let request = request();
+    let mut call = subject_call(&users, &request, &server, &base, "client-state");
+    call.enforce_binding = true;
+    let subject = resolve_authorization_user(&call)
+        .await
+        .expect("the session user reaches the server");
+    let Subject::User(user_id) = subject else {
+        panic!("the subject is a user");
+    };
+    assert_eq!(user_id, "user-1");
+    assert_eq!(
+        users.calls.entries(),
+        vec![
+            "uses_gateway".to_owned(),
+            format!("credential_user {SERVER}"),
+            "session".to_owned(),
+            format!("reach user-1 {SERVER}"),
+        ]
+    );
+}

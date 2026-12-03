@@ -8,8 +8,8 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBridge, World, bridge_callback_server, empty_client_auth, enforced, field, flow_server,
-    header_value, json_body, oauth_error, relay_server, token_args,
+    FakeBridge, World, bridge_callback_server, delegate_server, empty_client_auth, enforced, field,
+    flow_server, header_value, json_body, oauth_error, relay_server, token_args,
 };
 use crate::mcp::auth_flows::{GrantContext, GrantPrep};
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, SERVER, request};
@@ -434,5 +434,97 @@ async fn a_bridge_mint_refusal_answers_the_client() {
     assert_eq!(
         field(&body, "error_description"),
         Json::Text("the envelope keys are missing".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_delegate_that_is_not_a_bridge_arms_no_mint() {
+    let server = delegate_server("");
+    let request = request();
+    let args = token_args(&request, &server);
+    let token_request = empty_client_auth();
+    let context = code_context(&server, &args, &token_request);
+    let world = World::default();
+    let flows = world.flows();
+    let GrantPrep::Ready(grant) = flows
+        .prepare_code_grant(&context)
+        .await
+        .expect("a delegate without a bridge prepares")
+    else {
+        panic!("a delegate without a bridge is not answered early");
+    };
+    assert!(!grant.is_bridge);
+    assert!(grant.mint_ready.is_none());
+    assert!(world.bridge.calls.entries().is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_identity_nonce_is_forbidden() {
+    let server = enforced(flow_server(""));
+    let request = request();
+    let world = World::default();
+    let sealed = sealed_code(&world, SERVER, "user-1", Some(""));
+    let mut args = token_args(&request, &server);
+    args.code = Some(&sealed);
+    args.code_verifier = Some("verifier");
+    let token_request = empty_client_auth();
+    let context = code_context(&server, &args, &token_request);
+    let flows = world.flows();
+    let error = flows
+        .prepare_code_grant(&context)
+        .await
+        .expect_err("an empty nonce is no nonce");
+    assert_eq!(error.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        field(&error.detail, "error"),
+        Json::Text("oauth_identity_binding_failed".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_empty_verifier_under_enforce_binding_is_forbidden() {
+    let server = enforced(flow_server(""));
+    let request = request();
+    let world = World::default();
+    let sealed = sealed_code(&world, SERVER, "user-1", Some("nonce-1"));
+    let mut args = token_args(&request, &server);
+    args.code = Some(&sealed);
+    args.code_verifier = Some("");
+    let token_request = empty_client_auth();
+    let mut context = code_context(&server, &args, &token_request);
+    context.request_user_id = Some("user-1");
+    let flows = world.flows();
+    let error = flows
+        .prepare_code_grant(&context)
+        .await
+        .expect_err("an empty verifier is no verifier");
+    assert_eq!(error.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        field(&error.detail, "error"),
+        Json::Text("oauth_identity_binding_failed".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_relay_with_an_empty_redirect_uri_is_a_bad_request() {
+    let server = relay_server();
+    let request = request();
+    let mut args = token_args(&request, &server);
+    args.redirect_uri = Some("");
+    let token_request = empty_client_auth();
+    let context = code_context(&server, &args, &token_request);
+    let world = World::default();
+    let flows = world.flows();
+    let error = flows
+        .prepare_code_grant(&context)
+        .await
+        .expect_err("an empty redirect_uri does not satisfy a relay");
+    assert_eq!(error.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error.detail,
+        Json::Text(
+            "redirect_uri is required for the authorization_code grant on this server; send the same redirect_uri used on the authorization request"
+                .to_owned()
+        )
     );
 }

@@ -7,11 +7,12 @@ use betterlite_models::decisions::Json;
 
 use super::params::{base_url_without_query, merged_url};
 use crate::mcp::auth_flows::tests::testing::{
-    AUTHORIZATION_URL, CLIENT_REDIRECT, World, bridge_callback_server, enforced, ephemeral, field,
-    flow_server, header_value, location, relay_server, sealed_state_json, stored_client_server,
+    AUTHORIZATION_URL, CLIENT_REDIRECT, TOKEN_URL, World, bridge_callback_server, enforced,
+    ephemeral, field, flow_server, header_value, location, relay_server, sealed_state_json,
+    stored_client_server,
 };
 use crate::mcp::dcr_flows::shared::endpoint_not_configured_detail;
-use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, SERVER, request};
+use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, SERVER, request, server as dcr_server};
 use crate::mcp::oauth_routes::ports::{AuthorizeArgs, FlowError, FlowReply, RequestParts};
 
 const PKCE_REQUIRED: &str = "This server requires PKCE: send code_challenge with code_challenge_method=S256 on the authorization request";
@@ -444,5 +445,118 @@ fn base_url_without_query_keeps_the_fragment() {
     assert_eq!(
         base_url_without_query("https://client.example.test/cb"),
         "https://client.example.test/cb"
+    );
+}
+
+#[tokio::test]
+async fn a_true_passthrough_bridge_resolves_no_subject() {
+    let server = dcr_server(
+        SERVER,
+        &format!(
+            r#","auth_type":"true_passthrough","dcr_bridge":true,"authorization_url":"{AUTHORIZATION_URL}","token_url":"{TOKEN_URL}""#
+        ),
+    );
+    let world = World::default();
+    let flows = world.flows();
+    let request = request();
+    let args = authorize_args(&request, &server);
+    let reply = flows
+        .authorize_with_server(args)
+        .await
+        .expect("a passthrough bridge answers without a login");
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        location(&reply),
+        format!(
+            "{AUTHORIZATION_URL}?client_id=client-1&redirect_uri=https%3A%2F%2Fproxy.example.test%2Fcallback&state=entropy-1-32&response_type=code&code_challenge=challenge&code_challenge_method=S256"
+        )
+    );
+    assert!(world.users.calls.entries().is_empty());
+}
+
+#[tokio::test]
+async fn a_bridge_callback_without_an_ephemeral_client_does_not_relay() {
+    let server = bridge_callback_server();
+    let mut world = World::default();
+    world.users.session = Some("user-1".to_owned());
+    world.users.reachable = true;
+    let flows = world.flows();
+    let request = request();
+    let args = authorize_args(&request, &server);
+    let reply = flows
+        .authorize_with_server(args)
+        .await
+        .expect("a bridge without an upstream registration takes the callback arm");
+    assert_eq!(reply.status, StatusCode::TEMPORARY_REDIRECT);
+    assert!(header_value(&reply, "set-cookie").is_some());
+    assert_eq!(
+        location(&reply),
+        format!(
+            "{AUTHORIZATION_URL}?client_id=client-1&redirect_uri=https%3A%2F%2Fproxy.example.test%2Fcallback&state=entropy-1-32&response_type=code&code_challenge=challenge&code_challenge_method=S256"
+        )
+    );
+    assert_eq!(
+        field(&sealed_state_json(&world.cipher), "mcp_server_id"),
+        Json::Text(SERVER.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_given_relay_response_type_is_forwarded() {
+    let mut server = relay_server();
+    server.fields.authorization_url = Some(format!("{AUTHORIZATION_URL}?prompt=login"));
+    let world = World::default();
+    let flows = world.flows();
+    let request = request();
+    let mut args = authorize_args(&request, &server);
+    args.response_type = Some("token");
+    let reply = flows
+        .authorize_with_server(args)
+        .await
+        .expect("the relay arm answers");
+    assert_eq!(
+        location(&reply),
+        format!(
+            "{AUTHORIZATION_URL}?prompt=login&client_id=client-1&redirect_uri=https%3A%2F%2Fproxy.example.test%2Fclient%2Fcb&state=client-state&response_type=token&code_challenge=challenge&code_challenge_method=S256"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_given_callback_response_type_is_forwarded() {
+    let server = flow_server("");
+    let world = World::default();
+    let flows = world.flows();
+    let request = request();
+    let mut args = authorize_args(&request, &server);
+    args.response_type = Some("token");
+    let reply = flows
+        .authorize_with_server(args)
+        .await
+        .expect("the callback arm answers");
+    assert_eq!(
+        location(&reply),
+        format!(
+            "{AUTHORIZATION_URL}?client_id=client-1&redirect_uri=https%3A%2F%2Fproxy.example.test%2Fcallback&state=entropy-1-32&response_type=token&code_challenge=challenge&code_challenge_method=S256"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_configured_upstream_resource_joins_the_query() {
+    let server = flow_server(r#","upstream_resource":"https://mcp.example.test/sse""#);
+    let world = World::default();
+    let flows = world.flows();
+    let request = request();
+    let args = authorize_args(&request, &server);
+    let reply = flows
+        .authorize_with_server(args)
+        .await
+        .expect("the callback arm answers");
+    assert_eq!(
+        location(&reply),
+        format!(
+            "{AUTHORIZATION_URL}?client_id=client-1&redirect_uri=https%3A%2F%2Fproxy.example.test%2Fcallback&state=entropy-1-32&response_type=code&code_challenge=challenge&code_challenge_method=S256&resource=https%3A%2F%2Fmcp.example.test%2Fsse"
+        )
     );
 }

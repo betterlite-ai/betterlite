@@ -9,8 +9,8 @@ use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBridge, World, bridge_callback_server, empty_client_auth, field, flow_server, header_value,
-    json_body, oauth_error, token_args,
+    FakeBridge, World, bridge_callback_server, delegate_server, empty_client_auth, field,
+    flow_server, header_value, json_body, oauth_error, token_args,
 };
 use crate::mcp::auth_flows::{GrantContext, GrantPrep};
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, request};
@@ -283,4 +283,59 @@ async fn the_caller_scope_wins_over_the_upstream_scope() {
         grant.token_data.last(),
         Some(&("scope".to_owned(), "openid".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn a_delegate_that_is_not_a_bridge_presents_the_client_token() {
+    let server = delegate_server("");
+    let request = request();
+    let mut args = refresh_args(&request, &server);
+    args.refresh_token = Some("caller-refresh");
+    let token_request = empty_client_auth();
+    let context = refresh_context(&server, &args, &token_request);
+    let world = World::default();
+    let flows = world.flows();
+    let GrantPrep::Ready(grant) = flows
+        .prepare_refresh_grant(&context)
+        .await
+        .expect("a delegate without a bridge prepares")
+    else {
+        panic!("a delegate without a bridge is not answered early");
+    };
+    assert_eq!(
+        grant.token_data,
+        vec![
+            ("grant_type".to_owned(), "refresh_token".to_owned()),
+            ("refresh_token".to_owned(), "caller-refresh".to_owned()),
+        ]
+    );
+    let Some(RefreshOwnership::Presented(token)) = grant.refresh_ownership else {
+        panic!("a delegate without a bridge presents its token");
+    };
+    assert_eq!(token.expose_secret(), "caller-refresh");
+    assert!(!grant.is_bridge);
+    assert!(grant.mint_ready.is_none());
+    assert!(world.bridge.calls.entries().is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_upstream_scope_is_not_sent() {
+    let server = bridge_callback_server();
+    let request = request();
+    let mut args = refresh_args(&request, &server);
+    args.refresh_token = Some("sealed-envelope");
+    let token_request = empty_client_auth();
+    let context = refresh_context(&server, &args, &token_request);
+    let mut world = World::default();
+    world.bridge = FakeBridge::default().with_upstream_scope("");
+    let flows = world.flows();
+    let GrantPrep::Ready(grant) = flows
+        .prepare_refresh_grant(&context)
+        .await
+        .expect("a bridge refresh prepares")
+    else {
+        panic!("a bridge refresh is not answered early");
+    };
+    assert_eq!(grant.refresh_scope, None);
+    assert_eq!(grant.token_data.len(), 2);
 }
