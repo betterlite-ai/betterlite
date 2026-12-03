@@ -2,9 +2,7 @@ use super::BridgePrep;
 use crate::mcp::active_subjects::SubjectStore;
 use crate::mcp::active_subjects::revalidate::SubjectRevalidation as _;
 use crate::mcp::credential_write::JwtAdmission;
-use betterlite_mcp::bridge_credentials::{
-    BridgeRefreshResult, envelope_keys_from_master_key, open_bridge_refresh_envelope,
-};
+use betterlite_mcp::bridge_credentials::{BridgeRefreshResult, open_bridge_refresh_envelope};
 use betterlite_mcp::bridge_mint::error::{BridgeMintError, refresh_error_from_failure};
 use betterlite_mcp::bridge_mint::finish::{BridgeMintReady, BridgeRefreshReady};
 use chrono::{DateTime, Utc};
@@ -20,7 +18,11 @@ pub trait RefreshPreparation {
         now: DateTime<Utc>,
     ) -> impl Future<Output = Result<BridgeRefreshReady, BridgeMintError>> + Send;
 }
-impl<S: SubjectStore, J: JwtAdmission> RefreshPreparation for BridgePrep<S, J> {
+impl<S, J> RefreshPreparation for BridgePrep<S, J>
+where
+    S: SubjectStore,
+    J: JwtAdmission,
+{
     async fn prepare_bridge_refresh(
         &self,
         server_id: &str,
@@ -36,7 +38,11 @@ impl<S: SubjectStore, J: JwtAdmission> RefreshPreparation for BridgePrep<S, J> {
         let value = refresh_value
             .filter(|candidate| !candidate.is_empty())
             .ok_or(BridgeMintError::InvalidRefresh)?;
-        let keys = envelope_keys_from_master_key(master)
+        let keys = self
+            .settings
+            .derived_keys
+            .envelope(master)
+            .await
             .map_err(|_error| BridgeMintError::NotConfigured)?;
         let BridgeRefreshResult::BridgeRefreshOpened { identity, refresh } =
             open_bridge_refresh_envelope(value, &keys, now, server_id)
@@ -47,7 +53,10 @@ impl<S: SubjectStore, J: JwtAdmission> RefreshPreparation for BridgePrep<S, J> {
             return Err(refresh_error_from_failure(failure));
         }
         Ok(BridgeRefreshReady {
-            ready: BridgeMintReady { identity, keys },
+            ready: BridgeMintReady {
+                identity,
+                keys: keys.as_ref().clone(),
+            },
             upstream_refresh_token: refresh.refresh_token,
             upstream_scope: refresh.scope,
         })

@@ -1,9 +1,10 @@
 #![cfg(test)]
 use super::RefreshPreparation as _;
 use crate::mcp::active_subjects::SubjectReadError;
+use crate::mcp::bridge_prepare::mint::MintPreparation as _;
 use crate::mcp::bridge_prepare::{BridgeMintSettings, BridgePrep};
-use crate::mcp::credential_write::tests::{Jwt, Store, jwt, subjects};
-use betterlite_mcp::bridge_credentials::envelope_keys_from_master_key;
+use crate::mcp::credential_write::tests::{Jwt, Store, headers, jwt, subjects};
+use crate::mcp::request_admission::derived_keys::DerivedKeys;
 use betterlite_mcp::bridge_mint::error::BridgeMintError;
 use betterlite_mcp::envelope::models::SubjectType;
 use betterlite_mcp::envelope::{
@@ -14,6 +15,7 @@ use chrono::{DateTime, Utc};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
+use std::sync::Arc;
 #[rstest]
 #[case::absent(None)]
 #[case::empty(Some(""))]
@@ -24,6 +26,7 @@ async fn refuses_unsealed_refresh(#[case] candidate: Option<&str>) {
         subjects: subjects("{}"),
         jwt: jwt(),
         settings: BridgeMintSettings {
+            derived_keys: Arc::default(),
             master_key: None,
             jwt_client_field_set: false,
         },
@@ -58,7 +61,7 @@ async fn unwraps_refresh_and_revalidates(
         envelope,
         now,
         identity,
-    } = refresh_fixture();
+    } = refresh_fixture().await;
     let opened = prep
         .prepare_bridge_refresh("server", Some(envelope.token.expose_secret()), now)
         .await
@@ -94,9 +97,10 @@ struct RefreshFixture {
     now: DateTime<Utc>,
     identity: EnvelopeIdentity,
 }
-fn refresh_fixture() -> RefreshFixture {
+async fn refresh_fixture() -> RefreshFixture {
     let master = SecretString::from("master");
-    let keys = envelope_keys_from_master_key(&master).unwrap();
+    let derived_keys = Arc::new(DerivedKeys::default());
+    let keys = derived_keys.envelope(&master).await.unwrap();
     let now = DateTime::from_timestamp(1_780_000_000, 0).unwrap();
     let identity = EnvelopeIdentity {
         server_id: "server".to_owned(),
@@ -114,6 +118,7 @@ fn refresh_fixture() -> RefreshFixture {
         subjects: subjects("{}"),
         jwt: jwt(),
         settings: BridgeMintSettings {
+            derived_keys,
             master_key: Some(master),
             jwt_client_field_set: false,
         },
@@ -124,4 +129,32 @@ fn refresh_fixture() -> RefreshFixture {
         now,
         identity,
     }
+}
+
+#[tokio::test]
+async fn shared_derivations_cover_mint_and_refresh() {
+    let RefreshFixture {
+        mut prep,
+        envelope,
+        now,
+        identity,
+    } = refresh_fixture().await;
+    prep.settings.derived_keys.shutdown().await;
+    let minted = prep
+        .prepare_bridge_mint(&headers("key"), "server", Some("user"))
+        .await
+        .unwrap();
+    assert_eq!(minted.identity.subject, "user");
+    let refreshed = prep
+        .prepare_bridge_refresh("server", Some(envelope.token.expose_secret()), now)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.ready.identity, identity);
+    prep.settings.master_key = Some(SecretString::from("rotated"));
+    assert_eq!(
+        prep.prepare_bridge_refresh("server", Some(envelope.token.expose_secret()), now)
+            .await
+            .unwrap_err(),
+        BridgeMintError::NotConfigured
+    );
 }

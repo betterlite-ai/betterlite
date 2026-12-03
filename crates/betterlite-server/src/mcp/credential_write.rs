@@ -11,7 +11,10 @@ use http::{HeaderMap, Method};
 use secrecy::SecretString;
 use std::future::Future;
 
-pub struct CredentialWrites<S: SubjectStore, J, C, L> {
+pub struct CredentialWrites<S, J, C, L>
+where
+    S: SubjectStore,
+{
     pub subjects: ActiveSubjects<S>,
     pub jwt: J,
     pub checks: C,

@@ -18,11 +18,11 @@
   "compare": {
     "ignore": [
       {
-        "pointer": "/access_token",
+        "pointer": "/value/access_token",
         "why": "Envelope nonces are random; native tests open the bearer."
       },
       {
-        "pointer": "/refresh_token",
+        "pointer": "/value/refresh_token",
         "why": "Envelope nonces are random; native tests open the bearer."
       }
     ]

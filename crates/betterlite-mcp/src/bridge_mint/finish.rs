@@ -5,7 +5,7 @@ use crate::envelope::{
 };
 use betterlite_secrets::secret_codec::NonceSource;
 use chrono::{DateTime, Utc};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 mod tests;
 
@@ -43,21 +43,21 @@ impl BridgeTokenResponse for BridgeTokenBody {
             access_token: self.access_token.expose_secret(),
             token_type: "Bearer",
             expires_in: self.expires_in,
-            refresh_token: self
-                .refresh_token
-                .as_ref()
-                .map(|token| token.expose_secret()),
+            refresh_token: self.refresh_token.as_ref().map(ExposeSecret::expose_secret),
         }
     }
 }
 
-pub fn finish_bridge_mint<N: NonceSource>(
+pub fn finish_bridge_mint<N>(
     ready: &BridgeMintReady,
     server_id: &str,
     response: &TokenResponse,
     now: DateTime<Utc>,
     nonces: &N,
-) -> Result<BridgeTokenBody, BridgeMintError> {
+) -> Result<BridgeTokenBody, BridgeMintError>
+where
+    N: NonceSource,
+{
     let grant = grant_from_token_response(response).map_err(mint_error_from_rejection)?;
     let sealed = mint_envelope(ready.identity.clone(), grant, &ready.keys, now, nonces).map_err(
         |error| match error {
@@ -90,13 +90,16 @@ pub fn finish_bridge_mint<N: NonceSource>(
 }
 
 #[must_use]
-pub fn seal_refresh_envelope<N: NonceSource>(
+pub fn seal_refresh_envelope<N>(
     ready: &BridgeMintReady,
     server_id: &str,
     response: &TokenResponse,
     now: DateTime<Utc>,
     nonces: &N,
-) -> Option<SecretString> {
+) -> Option<SecretString>
+where
+    N: NonceSource,
+{
     let refresh = upstream_refresh_credential(response)?;
     match mint_refresh_envelope(ready.identity.clone(), refresh, &ready.keys, now, nonces) {
         Ok(sealed) => Some(sealed.token),

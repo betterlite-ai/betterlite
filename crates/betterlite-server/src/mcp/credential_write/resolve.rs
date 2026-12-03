@@ -7,11 +7,15 @@ use betterlite_auth::resolved_key::credential::is_jwt;
 use secrecy::SecretString;
 mod tests;
 
-pub async fn resolve_request_auth<S: SubjectStore, J: JwtAdmission>(
+pub async fn resolve_request_auth<S, J>(
     subjects: &ActiveSubjects<S>,
     jwt: &J,
     request: AuthRequest<'_>,
-) -> Option<ResolvedRequestAuth> {
+) -> Option<ResolvedRequestAuth>
+where
+    S: SubjectStore,
+    J: JwtAdmission,
+{
     let token = litellm_key_from_request(request.headers);
     if is_jwt(token.as_deref()) {
         let secret = SecretString::from(token?);

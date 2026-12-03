@@ -6,7 +6,6 @@ use crate::mcp::credential_write::jwt::resolve_jwt_auth;
 use crate::mcp::credential_write::{AuthRequest, JwtAdmission, ResolvedRequestAuth};
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::resolved_key::credential::is_jwt;
-use betterlite_mcp::bridge_credentials::envelope_keys_from_master_key;
 use betterlite_mcp::bridge_mint::error::{BridgeMintError, mint_error_from_failure};
 use betterlite_mcp::bridge_mint::finish::BridgeMintReady;
 use betterlite_mcp::envelope::{EnvelopeIdentity, models::SubjectType};
@@ -23,7 +22,11 @@ pub trait MintPreparation {
         bridge_identity: Option<&str>,
     ) -> impl Future<Output = Result<BridgeMintReady, BridgeMintError>> + Send;
 }
-impl<S: SubjectStore, J: JwtAdmission> MintPreparation for BridgePrep<S, J> {
+impl<S, J> MintPreparation for BridgePrep<S, J>
+where
+    S: SubjectStore,
+    J: JwtAdmission,
+{
     async fn prepare_bridge_mint(
         &self,
         headers: &HeaderMap,
@@ -36,7 +39,11 @@ impl<S: SubjectStore, J: JwtAdmission> MintPreparation for BridgePrep<S, J> {
             .as_ref()
             .filter(|key| !key.expose_secret().is_empty())
             .ok_or(BridgeMintError::NotConfigured)?;
-        let keys = envelope_keys_from_master_key(master)
+        let keys = self
+            .settings
+            .derived_keys
+            .envelope(master)
+            .await
             .map_err(|_error| BridgeMintError::NotConfigured)?;
         let (subject_type, subject) = if let Some(user) = bridge_identity {
             (SubjectType::UserId, user.to_owned())
@@ -49,14 +56,18 @@ impl<S: SubjectStore, J: JwtAdmission> MintPreparation for BridgePrep<S, J> {
                 subject_type,
                 subject,
             },
-            keys,
+            keys: keys.as_ref().clone(),
         })
     }
 }
-async fn key_subject<S: SubjectStore, J: JwtAdmission>(
+async fn key_subject<S, J>(
     prep: &BridgePrep<S, J>,
     headers: &HeaderMap,
-) -> Result<String, BridgeMintError> {
+) -> Result<String, BridgeMintError>
+where
+    S: SubjectStore,
+    J: JwtAdmission,
+{
     let presented = litellm_key_from_request(headers);
     if is_jwt(presented.as_deref()) {
         if prep.settings.jwt_client_field_set {

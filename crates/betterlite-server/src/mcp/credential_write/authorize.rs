@@ -7,8 +7,12 @@ use betterlite_auth::subject_state::active_key_user_id;
 use http::{HeaderMap, Method};
 mod tests;
 
-impl<S: SubjectStore, J: JwtAdmission, C: WriteChecks, L: ServerAccess>
-    CredentialWrites<S, J, C, L>
+impl<S, J, C, L> CredentialWrites<S, J, C, L>
+where
+    S: SubjectStore,
+    J: JwtAdmission,
+    C: WriteChecks,
+    L: ServerAccess,
 {
     pub async fn extract_user_id(&self, headers: &HeaderMap, method: &Method) -> Option<String> {
         let request = AuthRequest {

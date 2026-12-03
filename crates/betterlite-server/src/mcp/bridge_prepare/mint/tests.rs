@@ -9,12 +9,14 @@ use betterlite_mcp::bridge_mint::error::BridgeMintError;
 use betterlite_mcp::envelope::models::SubjectType;
 use rstest::rstest;
 use secrecy::SecretString;
+use std::sync::Arc;
 #[tokio::test]
 async fn master_key_precedes_identity_and_identity_skips_jwt() {
     let mut prep = BridgePrep {
         subjects: subjects("{}"),
         jwt: jwt(),
         settings: BridgeMintSettings {
+            derived_keys: Arc::default(),
             master_key: None,
             jwt_client_field_set: true,
         },
@@ -41,6 +43,7 @@ async fn jwt_policy_precedes_resolution() {
         subjects: subjects("{}"),
         jwt: jwt(),
         settings: BridgeMintSettings {
+            derived_keys: Arc::default(),
             master_key: Some(SecretString::from("master")),
             jwt_client_field_set: true,
         },
@@ -71,6 +74,7 @@ async fn mapped_jwt_requires_a_hash() {
         subjects: subjects("{}"),
         jwt: admission,
         settings: BridgeMintSettings {
+            derived_keys: Arc::default(),
             master_key: Some(SecretString::from("master")),
             jwt_client_field_set: false,
         },
@@ -100,6 +104,7 @@ async fn key_failures(#[case] failure: SubjectReadError, #[case] expected: Bridg
         subjects: subjects("{}"),
         jwt: jwt(),
         settings: BridgeMintSettings {
+            derived_keys: Arc::default(),
             master_key: Some(SecretString::from("master")),
             jwt_client_field_set: false,
         },
@@ -118,6 +123,7 @@ async fn ordinary_key_uses_resolved_hash() {
         subjects: subjects("{}"),
         jwt: jwt(),
         settings: BridgeMintSettings {
+            derived_keys: Arc::default(),
             master_key: Some(SecretString::from("master")),
             jwt_client_field_set: false,
         },
@@ -139,10 +145,31 @@ async fn empty_master_refuses_identity() {
         subjects: subjects("{}"),
         jwt: jwt(),
         settings: BridgeMintSettings {
+            derived_keys: Arc::default(),
             master_key: Some(SecretString::from("")),
             jwt_client_field_set: false,
         },
     };
+    assert_eq!(
+        prep.prepare_bridge_mint(&headers("key"), "server", Some("user"))
+            .await
+            .unwrap_err(),
+        BridgeMintError::NotConfigured
+    );
+}
+
+#[tokio::test]
+async fn closed_derivations_refuse_mint() {
+    let prep = BridgePrep {
+        subjects: subjects("{}"),
+        jwt: jwt(),
+        settings: BridgeMintSettings {
+            master_key: Some(SecretString::from("master")),
+            jwt_client_field_set: false,
+            derived_keys: Arc::default(),
+        },
+    };
+    prep.settings.derived_keys.shutdown().await;
     assert_eq!(
         prep.prepare_bridge_mint(&headers("key"), "server", Some("user"))
             .await

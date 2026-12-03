@@ -5,12 +5,16 @@ use betterlite_auth::subject_state::{key_is_active, user_scim_deactivated};
 use secrecy::SecretString;
 mod tests;
 
-pub async fn resolve_jwt_auth<S: SubjectStore, J: JwtAdmission>(
+pub async fn resolve_jwt_auth<S, J>(
     subjects: &ActiveSubjects<S>,
     jwt: &J,
     token: &SecretString,
     request: AuthRequest<'_>,
-) -> Option<ResolvedRequestAuth> {
+) -> Option<ResolvedRequestAuth>
+where
+    S: SubjectStore,
+    J: JwtAdmission,
+{
     if !jwt.enabled() {
         return None;
     }
@@ -40,11 +44,14 @@ pub async fn resolve_jwt_auth<S: SubjectStore, J: JwtAdmission>(
         }
     }
 }
-async fn jwt_identity<J: JwtAdmission>(
+async fn jwt_identity<J>(
     jwt: &J,
     token: &SecretString,
     request: AuthRequest<'_>,
-) -> Result<Option<ResolvedRequestAuth>, JwtFault> {
+) -> Result<Option<ResolvedRequestAuth>, JwtFault>
+where
+    J: JwtAdmission,
+{
     if request.write_route.is_none() {
         let identity = jwt.resolve_identity(token).await?;
         if identity
