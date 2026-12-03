@@ -14,6 +14,11 @@ config: |-
   router_settings:
     redis_url: "{{redis}}"
 env: {}
+setup:
+  users:
+    - {user_id: owner-a}
+  keys:
+    - {token: sk-owner-a, user_id: owner-a}
 steps:
   - name: completed-stream-preserves-items-usage-and-event-order
     request:
@@ -25,12 +30,37 @@ steps:
       - status: 200
         headers: {content-type: text/event-stream}
         events:
-          - "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n"
-          - "data: {\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}\n\n"
-          - "data: [DONE]\n\n"
+          - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
+          - "{\"type\":\"response.completed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
+          - "[DONE]"
     compare:
       headers: [content-type]
       upstream_headers: [authorization]
       ignore:
         - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
         - {pointer: /1/response/id, why: Response ID encryption uses a fresh random nonce.}
+  - name: unmanaged-continuation-is-rejected-before-provider-http
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer sk-owner-a, content-type: application/json}
+      body: {model: gpt-4o, input: hello, previous_response_id: resp_unissued}
+  - name: committed-response-identity-survives-provider-failure
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {model: gpt-4o, input: hello, stream: true}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\",\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}"
+          - "not-json"
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /1/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /1/response/error/message, why: Error wording differs between implementations.}
