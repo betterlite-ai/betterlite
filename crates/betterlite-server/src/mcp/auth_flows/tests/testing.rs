@@ -90,7 +90,7 @@ impl Default for World {
 
 impl World {
     pub(crate) fn flows(&self) -> FlowFixture {
-        let clock: Arc<dyn Clock> = Arc::clone(&self.clock);
+        let clock: Arc<dyn Clock> = Arc::<FakeClock>::clone(&self.clock);
         let base_url: Arc<dyn RequestBase> = Arc::new(FakeRequestBase::new(&self.base_url));
         let cipher: Arc<dyn SealCipher + Send + Sync> = Arc::new(self.cipher.clone());
         AuthFlows {

@@ -73,10 +73,9 @@ async fn a_missing_code_is_a_bad_request() {
     let context = code_context(&server, &args, &token_request);
     let world = World::default();
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("a code grant without its code is refused");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("a code grant without its code is refused");
+    };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,
@@ -94,10 +93,9 @@ async fn an_empty_code_is_a_bad_request() {
     let context = code_context(&server, &args, &token_request);
     let world = World::default();
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("an empty code is no code");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("an empty code is no code");
+    };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,
@@ -116,10 +114,9 @@ async fn a_sealed_code_for_another_server_is_refused() {
     let token_request = empty_client_auth();
     let context = code_context(&server, &args, &token_request);
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("a code sealed for another server is refused");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("a code sealed for another server is refused");
+    };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,
@@ -210,10 +207,9 @@ async fn a_plain_code_under_enforce_binding_is_forbidden() {
     let context = code_context(&server, &args, &token_request);
     let world = World::default();
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("an enforced server never accepts a plain code");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("an enforced server never accepts a plain code");
+    };
     assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_eq!(
         field(&error.detail, "error"),
@@ -233,10 +229,9 @@ async fn an_identity_without_a_nonce_is_forbidden() {
     let token_request = empty_client_auth();
     let context = code_context(&server, &args, &token_request);
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("an identity without a nonce is refused");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("an identity without a nonce is refused");
+    };
     assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_eq!(
         field(&error.detail, "error"),
@@ -256,10 +251,9 @@ async fn another_users_identity_is_a_principal_mismatch() {
     let mut context = code_context(&server, &args, &token_request);
     context.request_user_id = Some("user-9");
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("the presented user must own the sealed identity");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("the presented user must own the sealed identity");
+    };
     assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_eq!(
         field(&error.detail, "error"),
@@ -279,10 +273,9 @@ async fn a_missing_verifier_under_enforce_binding_is_forbidden() {
     let mut context = code_context(&server, &args, &token_request);
     context.request_user_id = Some("user-1");
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("the binding needs the verifier");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("the binding needs the verifier");
+    };
     assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_eq!(
         field(&error.detail, "error"),
@@ -356,10 +349,9 @@ async fn a_relay_without_a_redirect_uri_is_a_bad_request() {
     let context = code_context(&server, &args, &token_request);
     let world = World::default();
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("a relay needs the client redirect_uri");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("a relay needs the client redirect_uri");
+    };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,
@@ -470,10 +462,9 @@ async fn an_empty_identity_nonce_is_forbidden() {
     let token_request = empty_client_auth();
     let context = code_context(&server, &args, &token_request);
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("an empty nonce is no nonce");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("an empty nonce is no nonce");
+    };
     assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_eq!(
         field(&error.detail, "error"),
@@ -494,10 +485,9 @@ async fn an_empty_verifier_under_enforce_binding_is_forbidden() {
     let mut context = code_context(&server, &args, &token_request);
     context.request_user_id = Some("user-1");
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("an empty verifier is no verifier");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("an empty verifier is no verifier");
+    };
     assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_eq!(
         field(&error.detail, "error"),
@@ -515,10 +505,9 @@ async fn a_relay_with_an_empty_redirect_uri_is_a_bad_request() {
     let context = code_context(&server, &args, &token_request);
     let world = World::default();
     let flows = world.flows();
-    let error = flows
-        .prepare_code_grant(&context)
-        .await
-        .expect_err("an empty redirect_uri does not satisfy a relay");
+    let Err(error) = flows.prepare_code_grant(&context).await else {
+        panic!("an empty redirect_uri does not satisfy a relay");
+    };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,

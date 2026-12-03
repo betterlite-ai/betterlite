@@ -224,9 +224,9 @@ async fn a_reachability_error_is_returned() {
     let server = flow_server("");
     let request = request();
     let call = subject_call(&users, &request, &server, &base, "client-state");
-    let error = resolve_authorization_user(&call)
-        .await
-        .expect_err("a 5xx failure is not hidden");
+    let Err(error) = resolve_authorization_user(&call).await else {
+        panic!("a 5xx failure is not hidden");
+    };
     assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
 }
 

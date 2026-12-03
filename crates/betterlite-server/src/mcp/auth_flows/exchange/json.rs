@@ -104,7 +104,7 @@ impl TokenFields {
         if let Some(id_token) = self.id_token.as_ref().and_then(TokenText::secret_non_empty) {
             fields.insert(
                 "id_token".to_owned(),
-                JsonValue::String(id_token.expose_secret().clone()),
+                JsonValue::String(id_token.expose_secret().to_owned()),
             );
         }
         fields

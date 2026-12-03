@@ -80,10 +80,9 @@ async fn a_missing_refresh_token_is_a_bad_request() {
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
     let flows = world.flows();
-    let error = flows
-        .prepare_refresh_grant(&context)
-        .await
-        .expect_err("a refresh without its token is refused");
+    let Err(error) = flows.prepare_refresh_grant(&context).await else {
+        panic!("a refresh without its token is refused");
+    };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,
@@ -101,10 +100,9 @@ async fn an_empty_refresh_token_is_a_bad_request() {
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
     let flows = world.flows();
-    let error = flows
-        .prepare_refresh_grant(&context)
-        .await
-        .expect_err("an empty refresh token is no token");
+    let Err(error) = flows.prepare_refresh_grant(&context).await else {
+        panic!("an empty refresh token is no token");
+    };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         error.detail,

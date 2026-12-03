@@ -816,26 +816,33 @@ async fn a_non_text_scope_does_not_take_the_refresh_scope() {
 async fn expires_in_keeps_the_json_type_the_upstream_sent() {
     let plain = flow_server("");
     let request = request();
-    let args = token_args(&request, &plain);
     let mut world = World::default();
     world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":"60"}"#);
-    let text = exchange(&world, args).await.expect("the token is relayed");
+    let text = exchange(&world, token_args(&request, &plain))
+        .await
+        .expect("the token is relayed");
     assert_eq!(
         field(&json_body(&text), "expires_in"),
         Json::Text("60".to_owned())
     );
     let mut world = World::default();
     world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":true}"#);
-    let flag = exchange(&world, args).await.expect("the token is relayed");
+    let flag = exchange(&world, token_args(&request, &plain))
+        .await
+        .expect("the token is relayed");
     assert_eq!(field(&json_body(&flag), "expires_in"), Json::Bool(true));
     let mut world = World::default();
     world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
-    let number = exchange(&world, args).await.expect("the token is relayed");
+    let number = exchange(&world, token_args(&request, &plain))
+        .await
+        .expect("the token is relayed");
     assert_eq!(field(&json_body(&number), "expires_in"), json("3600"));
     let mut world = World::default();
     world.form =
         FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":{"seconds":5}}"#);
-    let object = exchange(&world, args).await.expect("the token is relayed");
+    let object = exchange(&world, token_args(&request, &plain))
+        .await
+        .expect("the token is relayed");
     assert_eq!(field(&json_body(&object), "expires_in"), Json::Null);
 }
 
