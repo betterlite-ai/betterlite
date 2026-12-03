@@ -514,7 +514,10 @@ impl IdentityBinding for FakeBinding {
                     RefreshOwnership::Proven => "proven".to_owned(),
                     RefreshOwnership::Presented(_token) => "presented".to_owned(),
                 }),
-                token_fields: call.token_response.keys().cloned().collect(),
+                token_fields: match call.id_token {
+                    Some(_) => vec!["id_token".to_owned()],
+                    None => Vec::new(),
+                },
             });
         match &self.denial {
             Some(denial) => ready(Err(denial.clone())),

@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
 use betterlite_mcp::bridge_mint::error::BridgeMintError;
-use betterlite_mcp::oauth_identity_binding::{EnforceCall, JsonFields};
+use betterlite_mcp::oauth_identity_binding::EnforceCall;
 use betterlite_mcp::oauth_state::token_rules::validate_token_response;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
@@ -96,10 +96,9 @@ where
         if context.args.grant_type != "refresh_token" || !enforce_mode(context.server) {
             return Ok(());
         }
-        let empty = JsonFields::new();
         let call = EnforceCall {
             server: context.server,
-            token_response: &empty,
+            id_token: None,
             litellm_user_id: context.request_user_id,
             grant_type: context.args.grant_type,
             refresh_ownership: grant.refresh_ownership.as_ref(),
@@ -179,8 +178,8 @@ where
         }
         let proof = match body.fields.as_ref() {
             Some(fields) => {
-                let token_response = fields.binding_fields();
-                self.bind_token(context, grant, &token_response).await?
+                self.bind_token(context, grant, fields.binding_id_token())
+                    .await?
             }
             None => None,
         };
@@ -198,7 +197,7 @@ where
         &self,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        token_response: &JsonFields,
+        id_token: Option<&SecretString>,
     ) -> Result<Option<String>, FlowError> {
         let identity_user = grant
             .bridge_identity
@@ -210,7 +209,7 @@ where
             .and_then(|identity| identity.oauth_nonce.as_deref());
         let call = EnforceCall {
             server: context.server,
-            token_response,
+            id_token,
             litellm_user_id: identity_user.or(context.request_user_id),
             grant_type: context.args.grant_type,
             refresh_ownership: grant.refresh_ownership.as_ref(),

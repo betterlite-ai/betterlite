@@ -5,7 +5,7 @@ use std::io::Error as IoError;
 use axum::http::StatusCode;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MAX_STORED_BYTES};
 use betterlite_mcp::bridge_mint::grant::TokenResponse as MintTokenResponse;
-use betterlite_mcp::oauth_identity_binding::{BindingDenied, JsonFields};
+use betterlite_mcp::oauth_identity_binding::BindingDenied;
 use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -47,6 +47,7 @@ pub(crate) struct TokenFields {
 pub(crate) struct UpstreamToken {
     pub(crate) fields: Option<TokenFields>,
     // The provider's own keys, which betterlite does not model, as the bounded stored-JSON value.
+    #[expect(clippy::disallowed_types, reason = "MCP JSON passthrough")]
     provider_fields: BTreeMap<String, JsonValue>,
     pub(crate) mint: MintTokenResponse,
 }
@@ -98,16 +99,9 @@ impl UpstreamToken {
 }
 
 impl TokenFields {
-    // The identity binding port reads only id_token from the response, so only id_token is handed over.
-    pub(crate) fn binding_fields(&self) -> JsonFields {
-        let mut fields = JsonFields::new();
-        if let Some(id_token) = self.id_token.as_ref().and_then(TokenText::secret_non_empty) {
-            fields.insert(
-                "id_token".to_owned(),
-                JsonValue::String(id_token.expose_secret().to_owned()),
-            );
-        }
-        fields
+    // The identity binding port receives this token in its secret type.
+    pub(crate) fn binding_id_token(&self) -> Option<&SecretString> {
+        self.id_token.as_ref().and_then(TokenText::secret_non_empty)
     }
 }
 

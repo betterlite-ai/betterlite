@@ -16,6 +16,7 @@ use super::{
     RejectionCode, UserCredentialStore, caller_field_name,
 };
 use crate::server_record::binding::BindingMode;
+use secrecy::{ExposeSecret as _, SecretString};
 
 mod tests;
 
@@ -81,7 +82,7 @@ where
     ) -> Result<Option<String>, BindingDenied> {
         let call = EnforceCall {
             server: request.server,
-            token_response: request.token_response,
+            id_token: request.id_token,
             litellm_user_id: request.litellm_user_id,
             grant_type: request.grant_type,
             refresh_ownership: request.refresh_ownership,
@@ -96,10 +97,13 @@ where
         binding: &MCPOAuthIdentityBinding,
         call: &EnforceCall<'_>,
     ) -> Result<String, Rejection> {
-        if let Some(JsonValue::String(id_token)) = call.token_response.get("id_token")
-            && !id_token.is_empty()
+        if let Some(id_token) = call
+            .id_token
+            .filter(|token| !token.expose_secret().is_empty())
         {
-            return self.evaluate_id_token(binding, call, id_token).await;
+            return self
+                .evaluate_id_token(binding, call, id_token.expose_secret())
+                .await;
         }
         if call.grant_type != "refresh_token" {
             return Err(Rejection::binding_failed(
@@ -210,21 +214,6 @@ fn log_audit(call: &EnforceCall<'_>, rejection: &Rejection) {
     );
 }
 
-// The port's request carries the same five fields under the names the port task gave them.
-impl<'request, 'data> From<&'request EnforceRequest<'data, MCPServer, RefreshOwnership>>
-    for BindingRequest<'data>
-{
-    fn from(request: &'request EnforceRequest<'data, MCPServer, RefreshOwnership>) -> Self {
-        Self {
-            server: request.server,
-            token_response: request.token_response,
-            litellm_user_id: request.user_id,
-            grant_type: request.grant_type,
-            refresh_ownership: request.ownership,
-        }
-    }
-}
-
 impl<J, U, S, K> BindingValidator for IdentityBinder<J, U, S, K>
 where
     J: JsonGet,
@@ -255,8 +244,28 @@ where
         &self,
         request: &EnforceRequest<'_, MCPServer, RefreshOwnership>,
     ) -> Result<Option<String>, BindingDenied> {
-        self.enforce_without_nonce(&BindingRequest::from(request))
-            .await
+        let id_token = request
+            .token_response
+            .get("id_token")
+            .and_then(|value| match value {
+                JsonValue::String(value) if !value.is_empty() => {
+                    Some(SecretString::from(value.as_str()))
+                }
+                JsonValue::Null
+                | JsonValue::Bool(_)
+                | JsonValue::Number(_)
+                | JsonValue::String(_)
+                | JsonValue::Array(_)
+                | JsonValue::Object(_) => None,
+            });
+        let binding_request = BindingRequest {
+            server: request.server,
+            id_token: id_token.as_ref(),
+            litellm_user_id: request.user_id,
+            grant_type: request.grant_type,
+            refresh_ownership: request.ownership,
+        };
+        self.enforce_without_nonce(&binding_request).await
     }
 
     async fn proof_matches(

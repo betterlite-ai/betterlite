@@ -6,6 +6,7 @@ use betterlite_mcp::oauth_identity_binding::{BindingDenied, RejectionCode};
 use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 use super::{
@@ -140,17 +141,23 @@ fn a_modeled_key_never_reaches_the_provider_fields() {
 }
 
 #[test]
-fn the_binding_input_carries_only_the_id_token() {
+fn the_binding_input_carries_the_id_token_as_a_secret() {
     let token = fields(r#"{"access_token":"a","refresh_token":"r","id_token":"jwt"}"#);
-    let input = token.binding_fields();
-    assert_eq!(
-        input.keys().cloned().collect::<Vec<_>>(),
-        vec!["id_token".to_owned()]
-    );
-    assert_eq!(
-        input.get("id_token"),
-        Some(&JsonValue::String("jwt".to_owned()))
-    );
+    let input = token
+        .binding_id_token()
+        .expect("non-empty id_token is bound");
+    assert_eq!(input.expose_secret(), "jwt");
+    assert!(token.access_token.is_some());
+    assert!(token.refresh_token.is_some());
+}
+
+#[rstest]
+#[case::absent(r#"{}"#)]
+#[case::empty(r#"{"id_token":""}"#)]
+#[case::null(r#"{"id_token":null}"#)]
+#[case::wrong_type(r#"{"id_token":42}"#)]
+fn the_binding_input_omits_absent_empty_or_non_string_id_tokens(#[case] raw: &str) {
+    assert!(fields(raw).binding_id_token().is_none());
 }
 
 #[test]
