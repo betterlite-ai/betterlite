@@ -6,6 +6,9 @@ config: |
         model: nvidia_nim/nvidia/nemotron-4-340b-instruct
         api_base: "{{upstream}}"
         api_key: oracle-nim-key
+        # LiteLLM's OpenAI SDK retries a 429 twice unless the call carries max_retries; one answer per step.
+        allowed_openai_params: [max_retries]
+        max_retries: 0
   router_settings: {num_retries: 0}
 env: {}
 upstream:

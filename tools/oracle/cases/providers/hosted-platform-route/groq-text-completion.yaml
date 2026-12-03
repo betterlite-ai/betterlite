@@ -16,7 +16,8 @@ request:
 upstream:
   - status: 200
     headers: {content-type: application/json}
-    body: {id: groq-text, object: chat.completion, created: 1700000000, model: llama-3.1-8b-instant, choices: [{index: 0, message: {role: assistant, content: hello}, finish_reason: stop}], usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}}
+    # GroqChatConfig.transform_response reads service_tier with no default, so a reply without it 500s LiteLLM.
+    body: {id: groq-text, object: chat.completion, created: 1700000000, model: llama-3.1-8b-instant, choices: [{index: 0, message: {role: assistant, content: hello}, finish_reason: stop}], usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}, service_tier: "default"}
 compare:
   headers: [content-type]
   headers_present: []

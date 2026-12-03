@@ -31,3 +31,4 @@ compare:
   ignore:
     - {pointer: /id, why: LiteLLM and betterlite mint response ids independently.}
     - {pointer: /created, why: LiteLLM and betterlite timestamp responses independently.}
+    - {pointer: /choices/0/message/provider_specific_fields, why: betterlite's shared message type always writes the refusal holder, and LiteLLM writes it only when the reply carries a refusal.}
