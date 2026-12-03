@@ -268,7 +268,7 @@ mod advisor_gateway_tests {
     use crate::messages_call::MessagesCallError;
 
     #[test]
-    fn status_class_maps_http_status_families() {
+    fn status_class_maps_status_code() {
         assert_eq!(status_class(Some(401_u16)), "authentication_error");
         assert_eq!(status_class(Some(403_u16)), "permission_error");
         assert_eq!(status_class(Some(429_u16)), "rate_limit_error");
@@ -278,7 +278,7 @@ mod advisor_gateway_tests {
     }
 
     #[test]
-    fn sub_call_failure_uses_the_status_class_without_an_error_type() {
+    fn sub_call_failure_status_class() {
         let MessagesExecuteError::Raised(exception) = sub_call_failure(MessagesCallError::Blocked)
         else {
             panic!("a blocked model crosses the seam as a raised exception")
