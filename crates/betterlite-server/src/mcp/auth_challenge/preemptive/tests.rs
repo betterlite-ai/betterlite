@@ -330,7 +330,7 @@ async fn forwarded_modes(
     let mut target = server("test-one", mode);
     target.fields.oauth_passthrough = true;
     target.fields.extra_headers = Some(vec!["Authorization".to_owned()]);
-    target.fields.dcr_bridge = Credential::Forwarded;
+    target.fields.dcr_bridge = Some(true);
     let mut ports = FakePorts::for_servers(vec![target.clone()]);
     ports.allowed.push(target);
     let names = vec!["test-one".to_owned(); count];
