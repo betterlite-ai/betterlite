@@ -411,6 +411,13 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
         .expect("bind local upstream");
     let address = listener.local_addr().expect("local upstream address");
     let endpoint = format!("http://{address}/vertex/{model}");
+    let streaming = params.contains(r#""stream":true"#) && !model.starts_with("claude-");
+    let response_body = if streaming {
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n"
+    } else {
+        "denied"
+    };
+    let response_status = if streaming { 200 } else { 429 };
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept upstream request");
         let mut request = Vec::new();
@@ -454,9 +461,12 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
         if model.starts_with("claude-") {
             assert!(request.contains(":streamRawPredict?alt=sse"));
         }
-        let response = b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 6\r\nconnection: close\r\n\r\ndenied";
+        let response = format!(
+            "HTTP/1.1 {response_status} Fixture\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response_body}",
+            response_body.len(),
+        );
         stream
-            .write_all(response)
+            .write_all(response.as_bytes())
             .await
             .expect("write failure response");
     });
@@ -475,16 +485,31 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str, params: &str) 
     let result = timeout(EXCHANGE_TIMEOUT, execute(&prepared, &handlers))
         .await
         .expect("upstream request completes");
-    let error = result.expect_err("the upstream failure is returned");
-    assert_eq!(error.status_code, 429_u16);
-    match route {
-        VertexPartnerRoute::Gemma => assert_eq!(error.message, "Request failed: denied"),
-        VertexPartnerRoute::CountTokens => assert_eq!(
-            error.message,
-            "Token counting request failed with status 429: denied"
-        ),
-        VertexPartnerRoute::Partner | VertexPartnerRoute::ModelGarden => {
-            assert_eq!(error.message, "denied");
+    if streaming {
+        let VertexPartnerResult::Stream(mut stream) = result.expect("the stream is returned")
+        else {
+            panic!("the compatible partner returns a stream");
+        };
+        let chunk = timeout(EXCHANGE_TIMEOUT, stream.next())
+            .await
+            .expect("the stream yields a chunk")
+            .expect("the stream chunk is valid");
+        assert!(matches!(
+            chunk,
+            Some(betterlite_models::decisions::Json::Object(_))
+        ));
+    } else {
+        let error = result.expect_err("the upstream failure is returned");
+        assert_eq!(error.status_code, 429_u16);
+        match route {
+            VertexPartnerRoute::Gemma => assert_eq!(error.message, "Request failed: denied"),
+            VertexPartnerRoute::CountTokens => assert_eq!(
+                error.message,
+                "Token counting request failed with status 429: denied"
+            ),
+            VertexPartnerRoute::Partner | VertexPartnerRoute::ModelGarden => {
+                assert_eq!(error.message, "denied");
+            }
         }
     }
     server.await.expect("upstream fixture completes");
@@ -537,6 +562,16 @@ async fn count_tokens_reaches_the_captured_upstream() {
 #[tokio::test]
 async fn codestral_fim_reaches_the_captured_upstream() {
     capture_endpoint(VertexPartnerRoute::Partner, "codestral", "{}").await;
+}
+
+#[tokio::test]
+async fn mistral_stream_reaches_the_captured_upstream() {
+    capture_endpoint(
+        VertexPartnerRoute::Partner,
+        "mistral-large",
+        r#"{"stream":true}"#,
+    )
+    .await;
 }
 
 #[test]
