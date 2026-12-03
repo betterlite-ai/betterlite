@@ -27,6 +27,7 @@ use crate::operation::OperationError;
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::standard_parameters;
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as STREAM_ABSENT;
 
 use super::{HostedPlatform, HostedSettings};
 
@@ -74,8 +75,20 @@ pub(super) fn optional_params(
         &context,
         listed.call_drop,
     )?;
-    merge_provider_fields(&mut optional, listed.provider_fields)?;
+    let mut provider_fields = listed.provider_fields;
+    provider_fields.retain(|name, _value| name != STREAM_ABSENT);
+    merge_provider_fields(&mut optional, provider_fields)?;
     body::drop_nested_paths(&mut optional, &listed.additional_drop_params)?;
+    // the text route's bridge leaves this key only when its client named no stream, and LiteLLM's text arm then sends none
+    let absent = !request.stream && request.passthrough.contains_key(STREAM_ABSENT);
+    let custom_openai = matches!(
+        platform,
+        HostedPlatform::Perplexity | HostedPlatform::NvidiaNim
+    );
+    // base_llm_http_handler names the flag on every call, and a custom OpenAI deployment's client pops it
+    if !absent && (request.stream || !custom_openai || context.hosted.experimental_handler) {
+        optional.insert(String::from("stream"), Json::Bool(request.stream));
+    }
     Ok(optional)
 }
 

@@ -43,6 +43,48 @@ async fn bridged_text_completions(#[case] name: &str, #[case] model: &str) {
         "{name}"
     );
     assert!(answered.sent.contains("/chat/completions"), "{name}");
+    assert!(
+        !answered.sent.contains("\"stream\""),
+        "{name}: {}",
+        answered.sent
+    );
+}
+
+#[rstest]
+#[case::groq("groq", "groq/llama-3.1-8b-instant", Some(false))]
+#[case::perplexity("perplexity", "perplexity/sonar", None)]
+#[tokio::test]
+async fn named_text_streams_keep_their_rule(
+    #[case] name: &str,
+    #[case] model: &str,
+    #[case] named: Option<bool>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: {model}, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+    );
+    let answered = answered(
+        state_for(&config(&source)),
+        listener,
+        "/v1/completions",
+        r#"{"model":"hosted-text","prompt":"hello","stream":false}"#,
+        (200, HOSTED_CHAT_REPLY),
+    )
+    .await;
+    assert_eq!(answered.status, StatusCode::OK, "{name}: {}", answered.raw);
+    match named {
+        Some(value) => assert!(
+            answered.sent.contains(&format!("\"stream\":{value}")),
+            "{name}: {}",
+            answered.sent
+        ),
+        None => assert!(
+            !answered.sent.contains("\"stream\""),
+            "{name}: {}",
+            answered.sent
+        ),
+    }
 }
 
 #[rstest]

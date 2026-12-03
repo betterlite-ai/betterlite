@@ -8,7 +8,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
@@ -39,6 +39,7 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::{Adapter as _, Provider};
 use crate::regional_host_dispatch::gateway::RegionalResult;
+use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::HostedPlatform;
@@ -182,7 +183,9 @@ fn catalog() -> CatalogCapabilities {
 }
 
 fn chat(model: &str, stream: bool, extra: &str) -> OperationRequest {
-    let body = format!("{{\"model\":\"client\",\"messages\":[],\"stream\":{stream}{extra}}}");
+    let body = format!(
+        "{{\"model\":\"client\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}],\"stream\":{stream}{extra}}}"
+    );
     let operation = Box::new(ChatOperation {
         model: String::from(model),
         request: ChatRequest::parse(body.as_bytes()).unwrap(),
@@ -193,6 +196,22 @@ fn chat(model: &str, stream: bool, extra: &str) -> OperationRequest {
     } else {
         OperationRequest::Chat(operation)
     }
+}
+
+fn prepared_body(
+    platform: HostedPlatform,
+    model: &str,
+    stream: bool,
+    extra: &str,
+    entry: &Deployment,
+) -> Object {
+    let prepared = Provider::HostedPlatform(platform)
+        .prepare(&chat(model, stream, extra), entry, &catalog())
+        .unwrap();
+    let PreparedRequest::HostedPlatform(sent) = prepared else {
+        panic!("hosted chat request");
+    };
+    serde_json::from_slice(&sent.chat.http.body).unwrap()
 }
 
 fn prepare_chat(platform: HostedPlatform, model: &str, stream: bool) {
@@ -214,6 +233,14 @@ fn prepare_chat(platform: HostedPlatform, model: &str, stream: bool) {
     );
     let body: Object = serde_json::from_slice(&sent.chat.http.body).unwrap();
     assert_eq!(body.get("model").and_then(Json::as_str), Some(model));
+    let Some(Json::List(messages)) = body.get("messages") else {
+        panic!("the chat body's messages");
+    };
+    assert_eq!(messages.len(), 1);
+    let Some(Json::Object(message)) = messages.first() else {
+        panic!("the chat body's first message");
+    };
+    assert_eq!(message.get("content").and_then(Json::as_str), Some("hi"));
 }
 
 async fn upstream_reply(
@@ -764,4 +791,98 @@ fn chat_parameter_policy_mapped(#[case] platform: HostedPlatform, #[case] model:
         body.get("max_tokens"),
         Some(&Json::Number(serde_json::Number::from(64_u64)))
     );
+}
+
+// base_llm_http_handler names the flag on a buffered call; a custom OpenAI deployment's client pops it and writes only a true one.
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct",
+    Some(false)
+)]
+#[case::together_ai(
+    HostedPlatform::TogetherAi,
+    "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+    Some(false)
+)]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant", Some(false))]
+#[case::cloudflare(
+    HostedPlatform::Cloudflare,
+    "@cf/meta/llama-3.1-8b-instruct",
+    Some(false)
+)]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar", None)]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct", None)]
+fn buffered_chat_names_the_stream_flag(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+    #[case] named: Option<bool>,
+) {
+    let body = prepared_body(platform, model, false, "", &deployment(model, true));
+    match named {
+        Some(value) => assert_eq!(body.get("stream"), Some(&Json::Bool(value)), "{platform:?}"),
+        None => assert!(body.get("stream").is_none(), "{platform:?}"),
+    }
+}
+
+// The text route's bridge leaves this key only when its client named no stream, and the call it builds then carries none.
+#[rstest]
+#[case::fireworks_ai(
+    HostedPlatform::FireworksAi,
+    "accounts/fireworks/models/llama-v3p1-8b-instruct"
+)]
+#[case::together_ai(HostedPlatform::TogetherAi, "meta-llama/Llama-3.3-70B-Instruct-Turbo")]
+#[case::groq(HostedPlatform::Groq, "llama-3.1-8b-instant")]
+#[case::cloudflare(HostedPlatform::Cloudflare, "@cf/meta/llama-3.1-8b-instruct")]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
+fn an_absent_text_stream_names_nothing(#[case] platform: HostedPlatform, #[case] model: &str) {
+    let extra = format!(",\"{TEXT_COMPLETION_STREAM_ABSENT}\":true");
+    let body = prepared_body(platform, model, false, &extra, &deployment(model, true));
+    assert!(body.get("stream").is_none(), "{platform:?}");
+    assert!(
+        body.get(TEXT_COMPLETION_STREAM_ABSENT).is_none(),
+        "{platform:?}"
+    );
+}
+
+// A custom OpenAI deployment pops the flag its client received, so a buffered call writes it only under the experimental handler.
+#[rstest]
+#[case::perplexity(HostedPlatform::Perplexity, "sonar")]
+#[case::nvidia_nim(HostedPlatform::NvidiaNim, "nvidia/nemotron-4-340b-instruct")]
+fn the_experimental_handler_names_a_buffered_stream(
+    #[case] platform: HostedPlatform,
+    #[case] model: &str,
+) {
+    let body = prepared_body(platform, model, false, "", &experimental_deployment(model));
+    assert_eq!(body.get("stream"), Some(&Json::Bool(false)), "{platform:?}");
+}
+
+// The capability flags come from the bundled cost map: this Fireworks model is marked as having no function calling.
+#[test]
+fn a_fireworks_model_without_function_calling_refuses_tools() {
+    let model = "accounts/fireworks/models/llama-v3p1-8b-instruct";
+    let mut entry = deployment(model, true);
+    Arc::get_mut(entry.regional.as_mut().unwrap())
+        .unwrap()
+        .hosted
+        .catalog = BundledCatalog::default().get();
+    let error = Provider::HostedPlatform(HostedPlatform::FireworksAi)
+        .prepare(
+            &chat(
+                model,
+                false,
+                ",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"get_weather\"}}]",
+            ),
+            &entry,
+            &catalog(),
+        )
+        .unwrap_err();
+    let OperationError::Parameters {
+        source: ParameterError::Unsupported { names, .. },
+    } = error
+    else {
+        panic!("an unsupported parameter error: {error}");
+    };
+    assert_eq!(names, vec![String::from("tools")]);
 }

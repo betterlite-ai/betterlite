@@ -46,7 +46,6 @@ pub(super) fn prepare(
         deployment,
         &operation.request,
         &call.optional_params,
-        stream,
     )?;
     let tools = match body.get("tools") {
         Some(Json::Null) | None => None,
@@ -94,15 +93,10 @@ fn request_body(
     deployment: &Deployment,
     request: &ChatRequest,
     optional: &Object,
-    stream: bool,
 ) -> Result<Object, OperationError> {
     if platform == HostedPlatform::FireworksAi {
-        // Fireworks fills stream_options inside its own transform, so the flag goes in before it runs
-        let mut with_stream = optional.clone();
-        if stream {
-            with_stream.insert(String::from("stream"), Json::Bool(true));
-        }
-        let mut body = fireworks_body(deployment, request, &with_stream)?;
+        // Fireworks fills stream_options inside its own transform, which reads the flag from the parameters
+        let mut body = fireworks_body(deployment, request, optional)?;
         flatten_extra(&mut body)?;
         return Ok(body);
     }
@@ -114,9 +108,6 @@ fn request_body(
         platform.endpoint().slug,
         &deployment.api_base,
     )?;
-    if stream {
-        body.insert(String::from("stream"), Json::Bool(true));
-    }
     // the OpenAI client merges extra_body into the request last, so its keys land at the top level
     flatten_extra(&mut body)?;
     Ok(body)

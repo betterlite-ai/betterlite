@@ -78,6 +78,7 @@ fn mark_text_stream_absent(
             Ok(
                 Provider::Regional(Regional::Gigachat | Regional::Minimax | Regional::NlpCloud)
                     | Provider::SelfHosted(_)
+                    | Provider::HostedPlatform(_)
             )
         )
     {
