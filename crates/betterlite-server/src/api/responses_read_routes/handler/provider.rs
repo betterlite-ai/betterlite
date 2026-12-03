@@ -252,16 +252,10 @@ fn override_response_model(answer: &mut ResponsesApiResponse, request_data: &Jso
     let Some(provider_model) = answer.model.as_ref() else {
         return;
     };
-    let mut body = JsonMap::from_iter([(
-        String::from("model"),
-        JsonValue::String(provider_model.clone()),
-    )]);
-    restamp::override_model(
-        &mut body,
-        &JsonMap::new(),
-        request_data,
-        Some(requested_model),
-    );
+    let model_value = JsonValue::String(provider_model.clone());
+    let mut body = JsonMap::from_iter([("model".to_owned(), model_value)]);
+    let hidden = JsonMap::new();
+    restamp::override_model(&mut body, &hidden, request_data, Some(requested_model));
     if let Some(JsonValue::String(model)) = body.get("model") {
         answer.model = Some(model.clone());
     }
