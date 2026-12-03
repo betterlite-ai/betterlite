@@ -1,9 +1,22 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::Router;
+use betterlite_config::tls::Verification;
 use betterlite_config::types::Config;
+use betterlite_core::api::messages_advisor::credentials::AdvisorUrlValidation;
+use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
+use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
+use betterlite_core::api::messages_advisor::sub_call::{
+    AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls,
+};
+use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::request_destination::model::ModelDefaults;
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use uuid::Uuid;
 
 use crate::api::anthropic_messages_routes::errors::diagnostics::TracingDiagnostics;
 use crate::api::anthropic_messages_routes::handler;
@@ -14,9 +27,9 @@ use crate::api::anthropic_messages_routes::state::{
 };
 use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
 
-use crate::messages_call::outcome::{MessagesDispatch, MessagesRouting};
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome, MessagesRouting};
 use crate::messages_call::standalone::standalone_routing;
-use crate::messages_call::{MessagesCallParts, MessagesCallSteps};
+use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::pre_call::rewrites::CliOverrides;
 use crate::pre_call_step::{PreCall, PreCallSettings, PreCallStep};
 use crate::shared_stream::generator::SharedStreamGenerator;
@@ -62,11 +75,30 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 fn dispatch_and_routing(
     state: &Arc<ServerState>,
 ) -> (Arc<dyn MessagesDispatch>, Option<Arc<dyn MessagesRouting>>) {
-    // B987 puts the advisor interceptor in this slice; until then the route passes none
-    let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(Vec::new());
+    // The advisor loop calls back into these two ports, so each slot is filled once both exist.
+    let dispatch_slot: DispatchSlot = Arc::new(Mutex::new(None));
+    let routing_slot: RoutingSlot = Arc::new(Mutex::new(None));
+    let gateway = Arc::new(AdvisorGateway {
+        dispatch: Arc::clone(&dispatch_slot),
+        routing: Arc::clone(&routing_slot),
+    });
+    let validator = UrlValidator::new(
+        SystemResolver,
+        &state.config.sections.user_url_policy.user_url_allowed_hosts,
+        &Verification::Enabled,
+    );
+    let ids: AdvisorRequestIds = Arc::new(|| Uuid::new_v4().to_string());
+    let advisor: Arc<dyn MessagesInterceptor> = Arc::new(AdvisorOrchestrationHandler::new(
+        AdvisorSettings::from_config(&state.config),
+        gateway,
+        ids,
+        Arc::new(validator),
+    ));
+    let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(vec![advisor]);
     let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
     let dispatch: Arc<dyn MessagesDispatch> =
         Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
+    install(&dispatch_slot, Arc::clone(&dispatch));
     let routing = if state.config.model_list.is_empty() {
         None
     } else {
@@ -76,7 +108,147 @@ fn dispatch_and_routing(
             Arc::clone(&dispatch),
         ))
     };
+    if let Some(active) = &routing {
+        install(&routing_slot, Arc::clone(active));
+    }
     (dispatch, routing)
+}
+
+type DispatchSlot = Arc<Mutex<Option<Arc<dyn MessagesDispatch>>>>;
+type RoutingSlot = Arc<Mutex<Option<Arc<dyn MessagesRouting>>>>;
+
+// The advisor loop's ways back into the messages entry: the public call and the proxy router.
+struct AdvisorGateway {
+    dispatch: DispatchSlot,
+    routing: RoutingSlot,
+}
+
+#[async_trait]
+impl AdvisorSubCalls for AdvisorGateway {
+    fn serves(&self, model: &str) -> bool {
+        let routing = self.routing.lock().ok().and_then(|slot| slot.clone());
+        routing.is_some_and(|active| {
+            active.is_recognized_model(model) || active.has_default_or_pattern()
+        })
+    }
+
+    async fn executor(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
+        self.dispatch_call(&call).await
+    }
+
+    async fn routed(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
+        let routing = wired(&self.routing)?;
+        let data = sub_call_data(&call)?;
+        routing
+            .anthropic_messages(data, false)
+            .await
+            .map_err(sub_call_failure)
+            .and_then(response_json)
+    }
+
+    async fn direct(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
+        self.dispatch_call(&call).await
+    }
+}
+
+impl AdvisorGateway {
+    async fn dispatch_call(&self, call: &AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
+        let dispatch = wired(&self.dispatch)?;
+        let data = sub_call_data(call)?;
+        dispatch
+            .dispatch(data)
+            .await
+            .map_err(sub_call_failure)
+            .and_then(response_json)
+    }
+}
+
+fn install<T>(slot: &Mutex<Option<T>>, value: T) {
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(value);
+    }
+}
+
+fn wired<T: Clone>(slot: &Mutex<Option<T>>) -> Result<T, MessagesExecuteError> {
+    slot.lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .ok_or_else(|| {
+            raised(
+                "InternalServerError",
+                "the messages dispatch is not wired yet".to_owned(),
+                Some(500_u16),
+            )
+        })
+}
+
+fn sub_call_failure(error: MessagesCallError) -> MessagesExecuteError {
+    match error {
+        MessagesCallError::Call(failure) => {
+            MessagesExecuteError::Raised(Box::new(RaisedException {
+                class: failure
+                    .error_type
+                    .unwrap_or_else(|| status_class(failure.status).to_owned()),
+                message: failure.message,
+                status: failure.status,
+                kind: None,
+                param: failure.param,
+                code: None,
+            }))
+        }
+        other => {
+            let status = other.status();
+            raised(status_class(Some(status)), other.to_string(), Some(status))
+        }
+    }
+}
+
+fn status_class(status: Option<u16>) -> &'static str {
+    match status {
+        Some(401_u16) => "authentication_error",
+        Some(403_u16) => "permission_error",
+        Some(429_u16) => "rate_limit_error",
+        Some(code) if code < 500_u16 => "invalid_request_error",
+        Some(_) | None => "internal_server_error",
+    }
+}
+
+fn raised(class: &str, message: String, status: Option<u16>) -> MessagesExecuteError {
+    MessagesExecuteError::Raised(Box::new(RaisedException {
+        class: class.to_owned(),
+        message,
+        status,
+        kind: None,
+        param: None,
+        code: None,
+    }))
+}
+
+fn response_json(outcome: MessagesOutcome) -> Result<Json, MessagesExecuteError> {
+    match outcome {
+        MessagesOutcome::Message { body, .. } => serde_json::to_string(&body)
+            .and_then(|encoded| serde_json::from_str(&encoded))
+            .map_err(sub_call_json_error),
+        MessagesOutcome::Stream { .. } => Err(raised(
+            "InternalServerError",
+            "the messages sub-call answered with a stream".to_owned(),
+            Some(500_u16),
+        )),
+    }
+}
+
+// The kwargs litellm.messages.anthropic_messages receives from the loop.
+fn sub_call_data(call: &AdvisorSubCall<'_>) -> Result<JsonMap, MessagesExecuteError> {
+    let encoded = serde_json::to_string(call).map_err(sub_call_json_error)?;
+    serde_json::from_str(&encoded).map_err(sub_call_json_error)
+}
+
+fn sub_call_json_error(error: serde_json::Error) -> MessagesExecuteError {
+    raised(
+        "InternalServerError",
+        format!("the messages sub-call answered with invalid JSON: {error}"),
+        Some(500_u16),
+    )
 }
 
 fn pre_call_step(config: &Config) -> Arc<dyn PreCall<MessagesKey>> {
