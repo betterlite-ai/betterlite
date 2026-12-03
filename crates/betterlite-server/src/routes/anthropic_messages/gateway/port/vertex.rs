@@ -28,9 +28,6 @@ use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
 use betterlite_vertex::credential_sources::files::StdFiles;
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
-use betterlite_vertex::credential_sources::sdk::{
-    CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
-};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::vertex_messages::PROVIDER as VERTEX_PROVIDER;
@@ -136,18 +133,13 @@ pub(super) async fn execute(
         api_base: selection.api_base.as_deref(),
     };
     let files = StdFiles;
-    let google = GoogleAuth {
-        client: host.anthropic.client.clone(),
-        policy: HttpPolicy::default(),
-    };
     let aws: Arc<dyn AwsCredentialsSource> = host.aws.clone();
-    let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let dependencies = LoadDeps {
         environment: &host.vertex.adc,
         files: &files,
-        http: &google,
+        http: &host.vertex_google,
         aws,
-        clock,
+        clock: Arc::clone(&host.vertex_credential_clock),
     };
     let prepared = validate_environment(&environment_request, |credentials, project| async move {
         let loaded = load_auth(credentials, project, &dependencies)

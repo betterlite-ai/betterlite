@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
@@ -69,7 +70,7 @@ pub enum VertexPartnerPrepared {
 }
 
 // the arguments the four partner handlers receive after selection, URL formation and the per-arm writes
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HandlerCall {
     pub model: String,
     pub messages: Vec<ChatMessage>,
@@ -78,6 +79,21 @@ pub struct HandlerCall {
     pub access_token: SecretString,
     pub headers: BTreeMap<String, String>,
     pub timeout: Option<Duration>,
+}
+
+impl fmt::Debug for HandlerCall {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("HandlerCall")
+            .field("model", &self.model)
+            .field("messages", &self.messages)
+            .field("optional_params", &self.optional_params)
+            .field("url", &self.url)
+            .field("access_token", &"[REDACTED]")
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 // Gemma, Model Garden and count tokens form their own URLs from the deployment's api_base inside their leaves

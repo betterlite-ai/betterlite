@@ -1,4 +1,6 @@
 use super::*;
+use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth, HttpPolicy};
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -6,6 +8,14 @@ struct VertexMessagesRequest {
     line: String,
     head: String,
     body: String,
+}
+
+struct FixedCredentialClock;
+
+impl CredentialClock for FixedCredentialClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+    }
 }
 
 async fn vertex_messages_upstream() -> (String, tokio::task::JoinHandle<Vec<VertexMessagesRequest>>)
@@ -128,7 +138,16 @@ fn the_selector_names_each_registered_json_messages_provider(
 #[tokio::test]
 async fn a_vertex_claude_request_reaches_vertex_credential_validation() {
     let state = state_for(&load(""));
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let dispatch = GatewayMessagesDispatch::new_with_vertex_auth(
+        &state,
+        no_interceptors(),
+        clock(),
+        GoogleAuth {
+            client: state.executor.client.clone(),
+            policy: HttpPolicy::default(),
+        },
+        Arc::new(FixedCredentialClock),
+    );
     let data = object(
         r#"{"model":"vertex_ai/claude-3-5-sonnet@20240620","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"api_key":"sk-upstream"}"#,
     );
@@ -160,7 +179,16 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
         "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n      api_base: {api_base}\n      vertex_project: vertex-project\n      vertex_location: us-central1\n      vertex_credentials:\n        type: authorized_user\n        client_id: client-id\n        client_secret: client-secret\n        refresh_token: refresh-token\n        token_uri: {api_base}/token\n"
     ));
     let state = state_for(&config);
-    let dispatch = GatewayMessagesDispatch::new(&state, no_interceptors(), clock());
+    let dispatch = GatewayMessagesDispatch::new_with_vertex_auth(
+        &state,
+        no_interceptors(),
+        clock(),
+        GoogleAuth {
+            client: state.executor.client.clone(),
+            policy: HttpPolicy::default(),
+        },
+        Arc::new(FixedCredentialClock),
+    );
     let body = answer_of(
         dispatch
             .dispatch(object(

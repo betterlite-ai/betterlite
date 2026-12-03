@@ -281,6 +281,9 @@ fn claude_headers_are_fresh_and_authorized() {
     assert_eq!(call.headers.get("x-shared"), Some(&kept));
     assert_eq!(shared.len(), 1);
     assert!(!shared.contains_key("Authorization"));
+    let debug = format!("{call:?}");
+    assert!(!debug.contains(TOKEN));
+    assert!(debug.contains("Authorization"));
 }
 
 #[test]

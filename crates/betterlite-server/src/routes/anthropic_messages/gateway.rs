@@ -19,6 +19,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_tokenizer::count::error::CountError;
+use betterlite_vertex::credential_sources::sdk::{
+    CredentialClock, GoogleAuth, HttpPolicy, SystemClock,
+};
 use thiserror::Error;
 
 mod bridge;
@@ -83,6 +86,21 @@ impl GatewayMessagesDispatch {
         interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
         clock: host::Clock,
     ) -> Self {
+        let google = GoogleAuth {
+            client: state.executor.client.clone(),
+            policy: HttpPolicy::default(),
+        };
+        let vertex_clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
+        Self::new_with_vertex_auth(state, interceptors, clock, google, vertex_clock)
+    }
+
+    fn new_with_vertex_auth(
+        state: &ServerState,
+        interceptors: Arc<[Arc<dyn MessagesInterceptor>]>,
+        clock: host::Clock,
+        vertex_google: GoogleAuth,
+        vertex_credential_clock: Arc<dyn CredentialClock>,
+    ) -> Self {
         let config = &state.config;
         let executor = Arc::clone(&state.executor);
         let host = host::build(
@@ -92,6 +110,8 @@ impl GatewayMessagesDispatch {
             &state.shared.environment,
             state.shared.aws_credentials.clone(),
             clock,
+            vertex_google,
+            vertex_credential_clock,
         )
         .map(Arc::new)
         .map_err(Arc::new);

@@ -8,7 +8,9 @@ use betterlite_anthropic::capabilities::reasoning::ReasoningEffortError;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_prompts::arguments::json::{Json, Object};
 
-use super::{GemmaStreamError, NativeMessagesBinding, PROVIDER, gemma_stream_factory};
+use super::{
+    GemmaStreamError, NativeMessagesBinding, PROVIDER, gemma_stream_factory as build_gemma_stream,
+};
 use crate::api::messages_native_transform::capabilities::{
     LegacyShapes, Thinking, ThinkingCapabilities,
 };
@@ -212,7 +214,7 @@ fn reply() -> ChatResponse {
 #[tokio::test]
 async fn gemma_stream_factory() {
     let response = reply();
-    let mut stream = gemma_stream_factory(
+    let mut stream = build_gemma_stream(
         &response,
         PROVIDER,
         "gemma-3-12b-it",
@@ -240,12 +242,13 @@ fn a_reply_the_port_shape_cannot_read_is_named() {
     };
     // the port's logprobs are typed, so a provider payload of another shape cannot replay
     choice.logprobs = Some(serde_json::Value::String("not logprobs".to_owned()));
-    let error = gemma_stream_factory(
+    let error = build_gemma_stream(
         &response,
         PROVIDER,
         "gemma-3-12b-it",
         StreamStamps::default(),
     )
-    .expect_err("a string logprobs payload does not become the port choice");
+    .err()
+    .expect("a string logprobs payload does not become the port choice");
     assert!(matches!(error, GemmaStreamError::Convert { .. }));
 }

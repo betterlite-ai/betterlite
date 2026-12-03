@@ -36,6 +36,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -49,6 +50,8 @@ pub(super) struct GatewayHost {
     pub(super) eden: EdenAiEnv,
     pub(super) clock: Clock,
     pub(super) vertex: VertexSettings,
+    pub(super) vertex_google: GoogleAuth,
+    pub(super) vertex_credential_clock: Arc<dyn CredentialClock>,
     pub(super) vertex_embedding: VertexEmbeddingSettings,
     pub(super) vertex_pinned: BTreeMap<String, Pinned>,
     pub(super) vertex_models: BTreeMap<String, String>,
@@ -62,6 +65,8 @@ pub(super) fn build(
     environment: &BTreeMap<String, String>,
     aws: AwsCredentialChain,
     clock: Clock,
+    vertex_google: GoogleAuth,
+    vertex_credential_clock: Arc<dyn CredentialClock>,
 ) -> Result<GatewayHost, GatewaySetupError> {
     let bytes = (BundledCatalog::default().asset)().map_err(GatewaySetupError::Asset)?;
     let map = ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap)?;
@@ -121,6 +126,8 @@ pub(super) fn build(
         eden,
         clock,
         vertex,
+        vertex_google,
+        vertex_credential_clock,
         vertex_embedding,
         vertex_pinned,
         vertex_models,

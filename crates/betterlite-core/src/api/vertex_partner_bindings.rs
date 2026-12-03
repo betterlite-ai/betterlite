@@ -59,9 +59,10 @@ pub fn gemma_stream_factory(
     model: &str,
     stamps: StreamStamps,
 ) -> Result<BridgeStream, GemmaStreamError> {
-    let replayed: PortChatResponse =
-        serde_json::from_value(serde_json::to_value(response).map_err(GemmaStreamError::Convert)?)
-            .map_err(GemmaStreamError::Convert)?;
+    let replayed: PortChatResponse = serde_json::from_value(
+        serde_json::to_value(response).map_err(|source| GemmaStreamError::Convert { source })?,
+    )
+    .map_err(|source| GemmaStreamError::Convert { source })?;
     Ok(BridgeStream::Typed(Box::new(MockStream::new(
         Box::new(replayed),
         provider,
