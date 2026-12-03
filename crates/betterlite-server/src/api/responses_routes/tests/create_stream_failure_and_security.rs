@@ -30,22 +30,35 @@ use std::{
     time::Duration,
 };
 use tower::ServiceExt as _;
-#[rstest]
-#[case::failed(false, false)]
-#[case::terminal_suppresses_failure(true, false)]
-#[case::keepalive_before_provider(false, true)]
-#[tokio::test]
-async fn create_stream_failure_and_security(#[case] terminal: bool, #[case] delayed: bool) {
-    stream_exchange(terminal, delayed).await;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Terminal {
+    Completed,
+    Failed,
 }
 
-pub(super) async fn stream_exchange(terminal: bool, delayed: bool) {
-    let (app, upstream) = stream_fixture(terminal, delayed);
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Pace {
+    Immediate,
+    Delayed,
+}
+
+#[rstest]
+#[case::failed(Terminal::Failed, Pace::Immediate)]
+#[case::terminal_suppresses_failure(Terminal::Completed, Pace::Immediate)]
+#[case::keepalive_before_provider(Terminal::Failed, Pace::Delayed)]
+#[tokio::test]
+async fn create_stream_failure_and_security(#[case] terminal: Terminal, #[case] pace: Pace) {
+    stream_exchange(terminal, pace).await;
+}
+
+pub(super) async fn stream_exchange(terminal: Terminal, pace: Pace) {
+    let (app, upstream) = stream_fixture(terminal, pace);
     let text = stream_text(app).await;
-    if delayed {
+    if matches!(pace, Pace::Delayed) {
         assert!(text.starts_with(": ping\n\n"));
     }
-    assert_stream_events(&text, terminal);
+    assert_stream_events(&text, matches!(terminal, Terminal::Completed));
     assert_eq!(
         upstream.finish().unwrap().line,
         "POST /v1/responses HTTP/1.1"
@@ -172,21 +185,21 @@ fn response_headers_preserve_admission_and_logging() {
     assert_eq!(wire["x-litellm-overhead-duration-ms"], "12.5");
 }
 
-fn stream_fixture(terminal: bool, delayed: bool) -> (Router, Serving) {
+fn stream_fixture(terminal: Terminal, pace: Pace) -> (Router, Serving) {
     let created =
         format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
-    let last = if terminal {
-        format!(r#"{{"type":"response.completed","sequence_number":1,"response":{RESPONSE}}}"#)
-    } else {
-        String::from("not-json")
+    let last = match terminal {
+        Terminal::Completed => {
+            format!(r#"{{"type":"response.completed","sequence_number":1,"response":{RESPONSE}}}"#)
+        }
+        Terminal::Failed => String::from("not-json"),
     };
     let stream = format!("data: {created}\n\ndata: {last}\n\n");
     let upstream = serve(
         reply("200 OK", &[("content-type", "text/event-stream")], &stream),
-        if delayed {
-            Duration::from_millis(100)
-        } else {
-            Duration::ZERO
+        match pace {
+            Pace::Delayed => Duration::from_millis(100),
+            Pace::Immediate => Duration::ZERO,
         },
     )
     .unwrap();
@@ -284,15 +297,15 @@ fn assert_output_usage(last_response: &IndexMap<String, Json>) {
     };
     assert_eq!(
         usage.get("input_tokens"),
-        Some(&Json::Number(serde_json::Number::from(2)))
+        Some(&Json::Number(serde_json::Number::from(2_i32)))
     );
     assert_eq!(
         usage.get("output_tokens"),
-        Some(&Json::Number(serde_json::Number::from(3)))
+        Some(&Json::Number(serde_json::Number::from(3_i32)))
     );
     assert_eq!(
         usage.get("total_tokens"),
-        Some(&Json::Number(serde_json::Number::from(5)))
+        Some(&Json::Number(serde_json::Number::from(5_i32)))
     );
 }
 
@@ -350,7 +363,7 @@ fn assert_synthetic_terminal(events: &[Json]) {
     };
     assert_eq!(
         usage.get("total_tokens"),
-        Some(&Json::Number(serde_json::Number::from(5)))
+        Some(&Json::Number(serde_json::Number::from(5_i32)))
     );
 }
 
@@ -379,7 +392,7 @@ fn header_output() -> PreCallOutput {
     .unwrap();
     logging
         .response_timing_metrics
-        .insert(String::from("litellm_overhead_time_ms"), 12.5);
+        .insert(String::from("litellm_overhead_time_ms"), 12.5_f64);
     PreCallOutput {
         data: serde_json::from_str(
             r#"{"metadata":{"model_group":"group-a","litellm-key-remaining-requests-group-a":7}}"#,

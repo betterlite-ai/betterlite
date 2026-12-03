@@ -33,6 +33,7 @@ use betterlite_openai::openai_base_config::Object;
 use futures_util::{StreamExt as _, stream::BoxStream};
 use http::{header::CONTENT_TYPE, request::Parts};
 use indexmap::IndexMap;
+use std::future::pending;
 use std::sync::{Arc, Mutex};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -57,7 +58,9 @@ pub(super) fn selected(state: &CreateState, data: &Object) -> bool {
     should_use_polling_for_request(
         PollingRequest {
             model,
-            background: data.get("background").and_then(|value| value.as_bool()) == Some(true),
+            background: data
+                .get("background")
+                .is_some_and(|value| value.as_bool() == Some(true)),
             redis_available: state.server.responses_polling.cache.is_some(),
         },
         &state.server.config.sections.responses_poll_state,
@@ -82,7 +85,7 @@ pub(super) async fn admit(
     };
     let (polling_id, queued) = match queue(&state, &prepared.data, context.as_ref()).await {
         Ok(queued) => queued,
-        Err(error) => return error,
+        Err(error) => return *error,
     };
     let scope = PollScope {
         method: parts.method.to_string(),
@@ -112,10 +115,9 @@ async fn queue(
     state: &CreateState,
     data: &Object,
     context: Option<&AuthContext>,
-) -> Result<(String, PolledResponse), Response> {
-    let metadata = data.get("metadata").map(transcode).transpose();
-    let Ok(metadata) = metadata else {
-        return Err(internal("invalid polling metadata"));
+) -> Result<(String, PolledResponse), Box<Response>> {
+    let Ok(metadata) = data.get("metadata").map(transcode).transpose() else {
+        return Err(Box::new(internal("invalid polling metadata")));
     };
     let owner = context.map(|auth| {
         PollOwner::from_principal(
@@ -139,7 +141,7 @@ async fn queue(
         })
         .await;
     let Ok(queued) = response else {
-        return Err(internal("could not create polling state"));
+        return Err(Box::new(internal("could not create polling state")));
     };
     Ok((polling_id, queued))
 }
@@ -174,7 +176,7 @@ pub(super) struct Disconnected;
 #[async_trait]
 impl ClientInbound for Disconnected {
     async fn receive(&mut self) {
-        std::future::pending::<()>().await;
+        pending::<()>().await;
     }
 }
 struct BackgroundProcessor {

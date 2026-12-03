@@ -24,8 +24,8 @@ pub(super) async fn answer(
                     None,
                 ));
             }
-            if let Some(context) = context
-                && let Err(error) = state.read.policy.encrypt(response, &context.principal)
+            if let Some(caller) = context
+                && let Err(error) = state.read.policy.encrypt(response, &caller.principal)
             {
                 return ProducedResponse::Plain(denial_response(
                     error.to_string(),

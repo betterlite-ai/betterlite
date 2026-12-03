@@ -36,25 +36,25 @@ pub(crate) async fn create(
     };
     let (parts, data) = match body(&state, request).await {
         Ok(decoded) => decoded,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
-    admitted(state, context, auth, parts, data).await
+    Box::pin(admitted(state, context, auth, parts, data)).await
 }
 
-async fn body(state: &CreateState, request: Request) -> Result<(Parts, Object), Response> {
+async fn body(state: &CreateState, request: Request) -> Result<(Parts, Object), Box<Response>> {
     let limit = max_body_bytes(&request);
     let (parts, body) = request.into_parts();
     let bytes = match read_body(body, limit).await {
         Ok(bytes) => bytes,
         Err(BufferError::TooLarge { observed }) => {
-            return Err(body_too_large_response(observed, limit));
+            return Err(Box::new(body_too_large_response(observed, limit)));
         }
-        Err(BufferError::Unreadable(_error)) => return Err(unreadable_body_response()),
+        Err(BufferError::Unreadable(_error)) => return Err(Box::new(unreadable_body_response())),
     };
     let data = match request_json(&parts, &bytes, &state.read.request_body, &state.read.limits) {
         Ok(RequestJson::Object(data)) => data,
-        Ok(RequestJson::NonObject(_kind)) => return Err(internal("expected an object")),
-        Err(response) => return Err(*response),
+        Ok(RequestJson::NonObject(_kind)) => return Err(Box::new(internal("expected an object"))),
+        Err(response) => return Err(response),
     };
     Ok((parts, data))
 }
@@ -83,9 +83,15 @@ async fn admitted(
                 return response;
             }
             if poll {
-                return polling::admit(Arc::clone(&state), prepared, context, &parts).await;
+                return Box::pin(polling::admit(
+                    Arc::clone(&state),
+                    prepared,
+                    context,
+                    &parts,
+                ))
+                .await;
             }
-            normal(state, prepared, context, &auth).await
+            Box::pin(normal(state, prepared, context, &auth)).await
         }
         Err(error) => processing::admission_failure(error),
     }
@@ -122,8 +128,7 @@ async fn normal(
         let stream = prepared
             .data
             .get("stream")
-            .and_then(|value| value.as_bool())
-            == Some(true);
+            .is_some_and(|value| value.as_bool() == Some(true));
         return blocked::answer(&error, stream, auth, state.failure.as_deref()).await;
     }
     processing::respond(Arc::clone(&state), prepared, context).await

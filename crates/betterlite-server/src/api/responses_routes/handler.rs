@@ -133,9 +133,9 @@ fn prepare_call(
             None,
         ))
     })?;
-    call.model = deployment.litellm_model.clone();
+    call.model.clone_from(&deployment.litellm_model);
     call.api_base = Some(deployment.api_base.clone());
-    call.api_key = deployment.api_key.clone();
+    call.api_key.clone_from(&deployment.api_key);
     call.timeout = Some(deployment.timeout_seconds);
     Ok((call, deployment.clone()))
 }
@@ -145,13 +145,13 @@ fn authorize(
     data: &mut Object,
     context: Option<&AuthContext>,
 ) -> Result<(), Box<Response>> {
-    if let Some(context) = context {
+    if let Some(caller) = context {
         let mut fields: IndexMap<String, DecisionJson> =
             transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
         state
             .read
             .policy
-            .authorize(ResponsesCall::Create, &mut fields, &context.principal)
+            .authorize(ResponsesCall::Create, &mut fields, &caller.principal)
             .map_err(|error| {
                 Box::new(denial_response(
                     error.to_string(),

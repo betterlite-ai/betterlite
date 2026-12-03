@@ -102,7 +102,7 @@ impl ProxyCallback for Callback {
     fn overrides(&self) -> HookOverrides {
         HookOverrides::default()
     }
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "B080Failure"
     }
     fn is_base_logger(&self) -> bool {

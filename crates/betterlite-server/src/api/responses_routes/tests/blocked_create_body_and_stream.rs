@@ -17,6 +17,7 @@ use axum::{
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
@@ -27,7 +28,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt as _;
 
-pub(super) fn services(config: &betterlite_config::types::Config) -> CreateState {
+pub(super) fn services(config: &Config) -> CreateState {
     let server = state_for(config);
     let read = ResponsesReadState::from_server(&server);
     CreateState {
@@ -146,7 +147,7 @@ fn blocked_app(fail: bool) -> (Router, Arc<Failure>) {
         data: Mutex::new(None),
         fail,
     });
-    state.failure = Some(failure.clone());
+    state.failure = Some(Arc::clone(&failure));
     let app = Router::new()
         .route("/v1/responses", post(create))
         .with_state(Arc::new(state));

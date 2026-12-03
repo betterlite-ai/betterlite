@@ -6,6 +6,8 @@ mod create_stream_failure_and_security;
 mod failure_reporter;
 mod polling_admission_and_owner;
 
+use self::create_stream_failure_and_security::{Pace, Terminal};
+
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -31,7 +33,7 @@ const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":174147
 #[tokio::test]
 async fn openai_provider_operation() {
     provider_exchange("openai/gpt-4o", "/v1/responses", Some("sk-provider")).await;
-    create_stream_failure_and_security::stream_exchange(true, false).await;
+    create_stream_failure_and_security::stream_exchange(Terminal::Completed, Pace::Immediate).await;
 }
 
 #[tokio::test]
@@ -62,60 +64,40 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
 #[case::missing_key(
     None,
     r#"{"input":"hello"}"#,
-    401,
-    "auth_error",
-    "None",
-    "Authentication Error, No api key passed in."
+    (401, "auth_error", "None", "Authentication Error, No api key passed in.")
 )]
 #[case::malformed_key(
     Some("sk-test-master"),
     r#"{"input":"hello"}"#,
-    401,
-    "auth_error",
-    "None",
-    "Authentication Error, Malformed API Key passed in. Ensure Key has `Bearer ` prefix."
+    (401, "auth_error", "None", "Authentication Error, Malformed API Key passed in. Ensure Key has `Bearer ` prefix.")
 )]
 #[case::missing_input(
     Some("Bearer sk-test-master"),
     "{}",
-    400,
-    "invalid_request_error",
-    "input",
-    "/responses: Missing required parameter: 'input'."
+    (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::null_input(
     Some("Bearer sk-test-master"),
     r#"{"input":null}"#,
-    400,
-    "invalid_request_error",
-    "input",
-    "/responses: Missing required parameter: 'input'."
+    (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::background_missing_input(
     Some("Bearer sk-test-master"),
     r#"{"background":true}"#,
-    400,
-    "invalid_request_error",
-    "input",
-    "/responses: Missing required parameter: 'input'."
+    (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::empty_input(
     Some("Bearer sk-test-master"),
     r#"{"model":"gpt-4o","input":"","mock_response":"hello"}"#,
-    200,
-    "",
-    "",
-    ""
+    (200, "", "", "")
 )]
 #[tokio::test]
 async fn create_auth_and_required_input(
     #[case] auth: Option<&str>,
     #[case] body: &str,
-    #[case] status: u16,
-    #[case] kind: &str,
-    #[case] param: &str,
-    #[case] message: &str,
+    #[case] expected_fields: (u16, &str, &str, &str),
 ) {
+    let (status, kind, param, message) = expected_fields;
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
         .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\nrouter_settings:\n  redis_url: redis://127.0.0.1:1\n").unwrap();
     let app = router(

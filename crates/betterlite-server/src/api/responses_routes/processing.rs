@@ -15,6 +15,7 @@ use axum::http::HeaderValue;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::openai_base_config::Object;
 
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 
@@ -69,8 +70,9 @@ pub(super) async fn respond(
 ) -> Response {
     let interval = keepalive(&state, &prepared);
     let call_id = prepared.logging.litellm_call_id.clone();
-    let produced =
-        async move { Ok::<ProducedResponse, SseFailure>(execute(&state, prepared, context).await) };
+    let produced = async move {
+        Ok::<ProducedResponse, SseFailure>(Box::pin(execute(&state, prepared, context)).await)
+    };
     let mut response =
         match open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)
             .await
@@ -136,7 +138,7 @@ pub(super) fn headers(
         cache_key: None,
         api_base: None,
         response_cost: None,
-        hidden_params: Default::default(),
+        hidden_params: Object::default(),
         fastest_batch: None,
         timeout: None,
         extra: Vec::new(),

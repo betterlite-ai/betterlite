@@ -35,7 +35,7 @@ impl ResponsesReadState {
             user_model: None,
             model_defaults: ModelDefaults::default(),
         };
-        let polling: Arc<dyn PollingRouteStore> = state.responses_polling.clone();
+        let polling: Arc<dyn PollingRouteStore> = Arc::clone(&state.responses_polling);
         let policy: Arc<dyn ResponsesIdPolicy> = Arc::new(IdSecurity {
             settings: config.sections.responses_id_security.clone(),
             cipher: stored_cipher(config.general_settings.cipher.clone()),

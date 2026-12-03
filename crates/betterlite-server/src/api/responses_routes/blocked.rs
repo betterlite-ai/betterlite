@@ -51,9 +51,9 @@ impl FailureDispatch for FailureReporter {
         auth: &UserAPIKeyAuth,
     ) -> Result<(), ProviderFailure> {
         let mut data = transcode(&error.request_data)
-            .map_err(|error| ProviderFailure::status(500, error.to_string()))?;
-        let raised =
-            raised_error(error).map_err(|error| ProviderFailure::status(500, error.to_string()))?;
+            .map_err(|rewrite_error| ProviderFailure::status(500, rewrite_error.to_string()))?;
+        let raised = raised_error(error)
+            .map_err(|proxy_error| ProviderFailure::status(500, proxy_error.to_string()))?;
         let replacement = self
             .hook
             .post_call_failure_hook(FailureHookInput {
@@ -102,8 +102,8 @@ pub(super) async fn answer(
     auth: &UserAPIKeyAuth,
     reporter: Option<&dyn FailureDispatch>,
 ) -> Response {
-    if let Some(reporter) = reporter
-        && let Err(failure) = reporter.report(error, auth).await
+    if let Some(dispatcher) = reporter
+        && let Err(failure) = dispatcher.report(error, auth).await
     {
         return failure_response(&failure, None);
     }
@@ -113,7 +113,7 @@ pub(super) async fn answer(
 fn stamped_answer(error: &ModifyResponseFailure, stream: bool) -> Response {
     let original = match error.original_response.as_ref().map(transcode).transpose() {
         Ok(original) => original,
-        Err(error) => return internal(&error.to_string()),
+        Err(cause) => return internal(&cause.to_string()),
     };
     let stamp = BlockStamp {
         response_id: format!("resp_{}", Uuid::new_v4()),
@@ -145,6 +145,6 @@ fn stamped_answer(error: &ModifyResponseFailure, stream: bool) -> Response {
             )
                 .into_response()
         }
-        Err(error) => internal(&error.to_string()),
+        Err(cause) => internal(&cause.to_string()),
     }
 }

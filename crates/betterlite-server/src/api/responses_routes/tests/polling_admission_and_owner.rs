@@ -28,6 +28,7 @@ use betterlite_models::decisions::Json;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -75,9 +76,7 @@ async fn queued_owner_ttl_and_detached_provider() {
     };
     let id = assert_queued_response(&queued);
     tasks.close();
-    tokio::time::timeout(Duration::from_secs(5), tasks.wait())
-        .await
-        .unwrap();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
     assert_poll_records(&cache, &queued, id, &fingerprint);
     let captured = upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
@@ -119,7 +118,7 @@ async fn admission_failure_precedes_polling_identity_and_cache() {
     let cache = Arc::new(Cache::default());
     let mut server = state_for(&config);
     Arc::get_mut(&mut server).unwrap().responses_polling = Arc::new(ResponsePollingStore {
-        cache: Some(cache.clone()),
+        cache: Some(Arc::clone(&cache)),
         ttl: 17,
         limits: ApiLimits::default(),
     });
@@ -175,7 +174,7 @@ async fn polling_requires_input_and_tracked_worker(
     let cache = Arc::new(Cache::default());
     let mut server = state_for(&config);
     Arc::get_mut(&mut server).unwrap().responses_polling = Arc::new(ResponsePollingStore {
-        cache: Some(cache.clone()),
+        cache: Some(Arc::clone(&cache)),
         ttl: 17,
         limits: ApiLimits::default(),
     });
@@ -277,11 +276,7 @@ fn raw_polling_selection(
     let mut services = super::blocked_create_body_and_stream::services(&config);
     let mut server = state_for(&config);
     Arc::get_mut(&mut server).unwrap().responses_polling = Arc::new(ResponsePollingStore {
-        cache: if cache {
-            Some(Arc::new(Cache::default()))
-        } else {
-            None
-        },
+        cache: cache.then_some(Arc::new(Cache::default())),
         ttl: 17,
         limits: ApiLimits::default(),
     });
@@ -315,7 +310,7 @@ fn polling_fixture() -> (Router, Serving, Arc<Cache>, TaskTracker) {
     let mut state = state_for(&config);
     let cache = Arc::new(Cache::default());
     Arc::get_mut(&mut state).unwrap().responses_polling = Arc::new(ResponsePollingStore {
-        cache: Some(cache.clone()),
+        cache: Some(Arc::clone(&cache)),
         ttl: config.sections.responses_poll_state.ttl,
         limits: ApiLimits::default(),
     });
@@ -393,15 +388,15 @@ fn assert_completed_record(completed: &PollRecord) {
     };
     assert_eq!(
         usage.get("input_tokens"),
-        Some(&Json::Number(serde_json::Number::from(2)))
+        Some(&Json::Number(serde_json::Number::from(2_i32)))
     );
     assert_eq!(
         usage.get("output_tokens"),
-        Some(&Json::Number(serde_json::Number::from(3)))
+        Some(&Json::Number(serde_json::Number::from(3_i32)))
     );
     assert_eq!(
         usage.get("total_tokens"),
-        Some(&Json::Number(serde_json::Number::from(5)))
+        Some(&Json::Number(serde_json::Number::from(5_i32)))
     );
 }
 

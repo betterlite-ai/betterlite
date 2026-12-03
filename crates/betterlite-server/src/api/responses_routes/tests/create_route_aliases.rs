@@ -209,7 +209,7 @@ async fn assert_chat_exchange(app: Router, streaming: bool) {
 
 fn continuation_for(address: SocketAddr) -> Continuation {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\n", address
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: sk-provider}}\n"
     )).unwrap();
     let server = state_for(&config);
     let deployment = server.executor.deployments.first().unwrap().clone();

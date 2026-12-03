@@ -110,7 +110,7 @@ impl Pipeline {
     }
 }
 
-fn failure(message: String) -> ResponsesFailure {
+const fn failure(message: String) -> ResponsesFailure {
     ResponsesFailure {
         status: 500,
         message,
