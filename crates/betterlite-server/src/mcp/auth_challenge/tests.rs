@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::{Future, ready};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -47,7 +48,10 @@ impl FakePorts {
     }
 
     fn record(&self, step: &str, name: &str) -> Result<(), McpHttpError> {
-        self.calls.lock().unwrap().push(format!("{step}:{name}"));
+        self.calls
+            .lock()
+            .map_err(|_| port_error())?
+            .push(format!("{step}:{name}"));
         if self.fail == Some(step) {
             return Err(port_error());
         }
@@ -56,44 +60,51 @@ impl FakePorts {
 }
 
 impl ChallengePorts for FakePorts {
-    async fn server_by_name(
+    fn server_by_name(
         &self,
         name: &str,
         client_ip: Option<&str>,
-    ) -> Result<Option<MCPServer>, McpHttpError> {
+    ) -> impl Future<Output = Result<Option<MCPServer>, McpHttpError>> + Send {
         assert_eq!(client_ip, Some("test-ip"));
-        self.record("lookup", name)?;
-        Ok(self
-            .servers
-            .iter()
-            .find(|server| server.fields.name == name)
-            .cloned())
+        ready(self.record("lookup", name).map(|()| {
+            self.servers
+                .iter()
+                .find(|server| server.fields.name == name)
+                .cloned()
+        }))
     }
 
-    async fn ensure_discovered(&self, server: MCPServer) -> Result<MCPServer, McpHttpError> {
-        self.record("discover", &server.fields.server_id)?;
-        Ok(self.discovered.clone().unwrap_or(server))
+    fn ensure_discovered(
+        &self,
+        server: MCPServer,
+    ) -> impl Future<Output = Result<MCPServer, McpHttpError>> + Send {
+        ready(
+            self.record("discover", &server.fields.server_id)
+                .map(|()| self.discovered.clone().unwrap_or(server)),
+        )
     }
 
-    async fn has_user_oauth_token(
+    fn has_user_oauth_token(
         &self,
         server: &MCPServer,
         auth: Option<&UserAPIKeyAuth>,
-    ) -> Result<bool, McpHttpError> {
+    ) -> impl Future<Output = Result<bool, McpHttpError>> + Send {
         if let Some(key) = auth {
             assert_eq!(key_identity(key).user_id, Some("test-user"));
         }
-        self.record("token", &server.fields.server_id)?;
-        Ok(self.stored_token)
+        ready(
+            self.record("token", &server.fields.server_id)
+                .map(|()| self.stored_token),
+        )
     }
 
-    async fn preflight_token_exchange(
+    fn preflight_token_exchange(
         &self,
         server: &MCPServer,
         oauth2_headers: Option<&BTreeMap<String, SecretString>>,
         auth: Option<&UserAPIKeyAuth>,
         raw_headers: Option<&HeaderMap>,
-    ) -> Result<(), McpHttpError> {
+    ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
         if let Some(headers) = oauth2_headers {
             assert_eq!(
                 headers["Authorization"].expose_secret(),
@@ -106,32 +117,38 @@ impl ChallengePorts for FakePorts {
         if let Some(raw) = raw_headers {
             assert_eq!(raw["x-test-raw"], "test-raw");
         }
-        self.record("preflight", &server.fields.server_id)
+        ready(self.record("preflight", &server.fields.server_id))
     }
 
-    async fn token_exchange_challenge(&self, server: &MCPServer, root_path: &str) -> McpHttpError {
+    fn token_exchange_challenge(
+        &self,
+        server: &MCPServer,
+        root_path: &str,
+    ) -> impl Future<Output = McpHttpError> + Send {
         assert_eq!(root_path, "/test-root");
         self.record("exchange", &server.fields.server_id).unwrap();
-        port_error()
+        ready(port_error())
     }
 
-    async fn allowed_servers(
+    fn allowed_servers(
         &self,
         scope: &RequestScope<'_>,
-    ) -> Result<Vec<MCPServer>, McpHttpError> {
+    ) -> impl Future<Output = Result<Vec<MCPServer>, McpHttpError>> + Send {
         assert_eq!(scope.client_ip, Some("test-ip"));
-        self.record("allowed", &scope.mcp_servers.unwrap_or_default().join(","))?;
-        Ok(self.allowed.clone())
+        ready(
+            self.record("allowed", &scope.mcp_servers.unwrap_or_default().join(","))
+                .map(|()| self.allowed.clone()),
+        )
     }
 
-    async fn refuse_empty_initialize(
+    fn refuse_empty_initialize(
         &self,
         allowed: &[MCPServer],
         scope: &RequestScope<'_>,
-    ) -> Result<(), McpHttpError> {
+    ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
         assert_eq!(scope.client_ip, Some("test-ip"));
         assert_eq!(allowed, self.allowed);
-        self.record("refuse", "test-grant")
+        ready(self.record("refuse", "test-grant"))
     }
 
     async fn cache_instructions(&self, server: &MCPServer) -> Result<(), McpHttpError> {
@@ -141,7 +158,7 @@ impl ChallengePorts for FakePorts {
         }
         self.warmed
             .lock()
-            .unwrap()
+            .map_err(|_| port_error())?
             .push(server.fields.server_id.clone());
         if server.fields.name == "test-fails" {
             return Err(port_error());
@@ -149,19 +166,20 @@ impl ChallengePorts for FakePorts {
         Ok(())
     }
 
-    async fn merge_instructions(
+    fn merge_instructions(
         &self,
         allowed: &[MCPServer],
-    ) -> Result<Option<String>, McpHttpError> {
+    ) -> impl Future<Output = Result<Option<String>, McpHttpError>> + Send {
         assert_eq!(allowed, self.allowed);
-        self.record("merge", "test-instructions")?;
-        let mut warmed = self.warmed.lock().unwrap().clone();
-        warmed.sort();
-        if warmed.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(warmed.join("\n")))
-        }
+        ready(self.record("merge", "test-instructions").and_then(|()| {
+            let mut warmed = self.warmed.lock().map_err(|_| port_error())?.clone();
+            warmed.sort();
+            if warmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(warmed.join("\n")))
+            }
+        }))
     }
 
     async fn probe(
