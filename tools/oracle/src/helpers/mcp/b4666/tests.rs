@@ -23,8 +23,11 @@ fn helper_cases(
 #[test]
 fn production_lifetime_adapter() {
     let answer = Op::decode_and_run(
-        &serde_json::json!({"function":"classify_lifetime","values":[0,0.4,"1_0",null]}),
+        &serde_json::json!({"function":"classify_lifetime","values":[0_i64,0.4_f64,"1_0",null]}),
     )
     .unwrap();
-    assert_eq!(answer, serde_json::json!(["expired", 1, 10, "unspecified"]));
+    assert_eq!(
+        answer,
+        serde_json::json!(["expired", 1_i64, 10_i64, "unspecified"])
+    );
 }
