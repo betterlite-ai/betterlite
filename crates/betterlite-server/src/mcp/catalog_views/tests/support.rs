@@ -165,6 +165,14 @@ impl ServerAccessCheck for FakeAccess {
     }
 }
 
+fn record<T>(calls: &Mutex<Vec<T>>, value: T, label: &str) {
+    calls.lock().expect(label).push(value);
+}
+
+fn take<T>(answer: &Mutex<Option<T>>, label: &str) -> Option<T> {
+    answer.lock().expect(label).take()
+}
+
 pub(crate) struct FakeSources {
     contexts: Mutex<Result<Vec<UserAPIKeyAuth>, SourceFailure>>,
     tables: Mutex<VecDeque<Result<Vec<McpServerTable>, SourceFailure>>>,
@@ -195,12 +203,10 @@ impl FakeSources {
     }
 
     pub(crate) fn failing_tables(contexts: Vec<UserAPIKeyAuth>) -> Self {
-        Self {
-            contexts: Mutex::new(Ok(contexts)),
-            tables: Mutex::new(VecDeque::from([Err(SourceFailure { number: 2_u8 })])),
-            context_calls: AtomicUsize::new(0),
-            table_calls: AtomicUsize::new(0),
-        }
+        let sources = Self::answering(contexts, Vec::new());
+        *sources.tables.lock().expect("the tables lock") =
+            VecDeque::from([Err(SourceFailure { number: 2_u8 })]);
+        sources
     }
 
     pub(crate) fn contexts_asked(&self) -> usize {
@@ -350,16 +356,8 @@ impl CatalogHealth for FakeHealth {
     }
 
     async fn check_server(&self, server_id: &str) -> Result<McpServerTable, HealthCheckError> {
-        self.checked
-            .lock()
-            .expect("the checked ids lock")
-            .push(server_id.to_owned());
-        let answer = self
-            .check_answer
-            .lock()
-            .expect("the check answer lock")
-            .take();
-        match answer {
+        record(&self.checked, server_id.to_owned(), "the checked ids lock");
+        match take(&self.check_answer, "the check answer lock") {
             Some(Ok(row)) => Ok(row),
             Some(Err(message)) => Err(HealthCheckError { message }),
             None => Ok(row(&format!(
@@ -439,15 +437,8 @@ impl CatalogDatabase for FakeDatabase {
     }
 
     async fn server(&self, server_id: &str) -> Result<Option<McpServerTable>, McpTableError> {
-        self.server_calls
-            .lock()
-            .expect("the server calls lock")
-            .push(server_id.to_owned());
-        self.server
-            .lock()
-            .expect("the server lock")
-            .take()
-            .unwrap_or_else(|| Ok(None))
+        record(&self.server_calls, server_id.to_owned(), "the server calls");
+        take(&self.server, "the server lock").unwrap_or_else(|| Ok(None))
     }
 
     async fn credential_server_ids(
