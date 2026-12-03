@@ -14,14 +14,15 @@ use rstest::rstest;
 async fn own_and_delegated_tools(#[case] context: &str, #[case] expected: Option<Vec<&str>>) {
     let mut handler = resolver();
     handler.access = team_access(&["server"]);
-    let mut state = handler.access.reads.0.lock().unwrap();
-    state
-        .ceilings
-        .insert("agent".to_owned(), strings(&["server", "b", "a"]));
-    state.human = Some(auth(
-        r#"{"user_id":"human","object_permission":{"object_permission_id":"p","mcp_servers":["server"],"mcp_tool_permissions":{"server":["b","c"]}}}"#,
-    ));
-    drop(state);
+    {
+        let mut state = handler.access.reads.0.lock().unwrap();
+        state
+            .ceilings
+            .insert("agent".to_owned(), strings(&["server", "b", "a"]));
+        state.human = Some(auth(
+            r#"{"user_id":"human","object_permission":{"object_permission_id":"p","mcp_servers":["server"],"mcp_tool_permissions":{"server":["b","c"]}}}"#,
+        ));
+    };
     assert_eq!(
         Box::pin(super::resolve(&handler, "server", &managed(context)))
             .await
@@ -48,15 +49,16 @@ async fn own_and_delegated_tools(#[case] context: &str, #[case] expected: Option
 async fn managed_failure_is_returned(#[case] fault: &'static str, #[case] message: &str) {
     let mut handler = resolver();
     handler.tools.fault = Some(fault);
-    let mut state = handler.access.reads.0.lock().unwrap();
-    state.fault = Some(fault.to_owned());
-    state
-        .ceilings
-        .insert("agent".to_owned(), strings(&["server"]));
-    state.human = Some(auth(
-        r#"{"user_id":"human","object_permission":{"object_permission_id":"p","mcp_servers":["server"]}}"#,
-    ));
-    drop(state);
+    {
+        let mut state = handler.access.reads.0.lock().unwrap();
+        state.fault = Some(fault.to_owned());
+        state
+            .ceilings
+            .insert("agent".to_owned(), strings(&["server"]));
+        state.human = Some(auth(
+            r#"{"user_id":"human","object_permission":{"object_permission_id":"p","mcp_servers":["server"]}}"#,
+        ));
+    };
     let caller = managed(r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#);
     let ToolAccessError::Access(AccessError::Identity(failure)) =
         Box::pin(handler.allowed_tools_for_server("server", Some(&caller), false))
@@ -79,14 +81,15 @@ async fn unrestricted_managed_sides(
 ) {
     let mut handler = resolver();
     handler.access = team_access(&["server"]);
-    let mut state = handler.access.reads.0.lock().unwrap();
-    state
-        .ceilings
-        .insert("agent".to_owned(), serde_json::from_str(agent).unwrap());
-    state.human = Some(auth(&format!(
-        r#"{{"user_id":"human","object_permission":{{"object_permission_id":"p","mcp_servers":["server"],"mcp_tool_permissions":{human}}}}}"#
-    )));
-    drop(state);
+    {
+        let mut state = handler.access.reads.0.lock().unwrap();
+        state
+            .ceilings
+            .insert("agent".to_owned(), serde_json::from_str(agent).unwrap());
+        state.human = Some(auth(&format!(
+            r#"{{"user_id":"human","object_permission":{{"object_permission_id":"p","mcp_servers":["server"],"mcp_tool_permissions":{human}}}}}"#
+        )));
+    };
     let caller = managed(r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#);
     assert_eq!(
         Box::pin(super::resolve(&handler, "server", &caller))
@@ -100,12 +103,13 @@ async fn delegated_team_is_included() {
     use betterlite_auth::source_auth::billed_auth;
     let mut handler = resolver();
     handler.access = team_access(&["server"]);
-    let mut state = handler.access.reads.0.lock().unwrap();
-    state
-        .ceilings
-        .insert("agent".to_owned(), strings(&["b", "a"]));
-    state.human = Some(auth(r#"{"user_id":"human"}"#));
-    drop(state);
+    {
+        let mut state = handler.access.reads.0.lock().unwrap();
+        state
+            .ceilings
+            .insert("agent".to_owned(), strings(&["b", "a"]));
+        state.human = Some(auth(r#"{"user_id":"human"}"#));
+    };
     let key = managed(r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#);
     let caller = billed_auth(&key, "team", None);
     assert_eq!(
