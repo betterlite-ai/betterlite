@@ -16,7 +16,7 @@ use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::acting::{ActingPorts, ToolsetRef};
 use betterlite_mcp::rest_access::allowed::AccessContexts;
-use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
+use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::rest_access::headers::ServerAuthHeader;
 use betterlite_mcp::rest_access::user_tokens::UserTokenReads;
 use betterlite_mcp::server_record::MCPServer;
@@ -30,10 +30,10 @@ use crate::mcp::catalog_guard::guard::{GuardrailCallContext, GuardrailFailure, G
 use crate::mcp::catalog_guard::prefix::PrefixPolicy as CatalogPrefixPolicy;
 use crate::mcp::catalog_guard::types::MCPTool;
 
+use super::error::{ToolFetchError, ToolFilterError};
 use super::flow::ToolListRequest;
 use super::ports::{
-    FaultOutcome, FaultTag, ListFault, OkOutcome, OkStatus, OutcomeWire, ServerOutcome,
-    ServerToolsRequest, ToolListPorts,
+    FaultTag, ListFault, OutcomeWire, ServerOutcome, ServerToolsRequest, ToolListPorts,
 };
 use super::reply::ToolListReply;
 use super::types::VirtualToolDefinition;
@@ -71,7 +71,7 @@ impl ToolListPorts for FakeDeps {
     fn list_server_tools(
         &self,
         request: ServerToolsRequest<'_>,
-    ) -> impl Future<Output = Result<Vec<MCPTool>, super::error::ToolFetchError>> + Send {
+    ) -> impl Future<Output = Result<Vec<MCPTool>, ToolFetchError>> + Send {
         if request.server.fields.pinned_tools.is_none()
             && request.server.fields.tool_name_to_description.is_none()
         {
@@ -91,15 +91,13 @@ impl ToolListPorts for FakeDeps {
         }
         let result = match self.outcomes.get(&request.server.fields.server_id).cloned() {
             Some(FakeOutcome::Tools(tools)) => Ok(tools),
-            Some(FakeOutcome::Fault(fault)) => {
-                Err(super::error::ToolFetchError::Listed(ServerListError {
-                    fault,
-                    server_name: request.server.fields.name.clone(),
-                }))
-            }
+            Some(FakeOutcome::Fault(fault)) => Err(ToolFetchError::Listed(ServerListError {
+                fault,
+                server_name: request.server.fields.name.clone(),
+            })),
             Some(FakeOutcome::Auth(mut error)) => {
                 error.server_name = request.server.fields.name.clone();
-                Err(super::error::ToolFetchError::UpstreamAuth(error))
+                Err(ToolFetchError::UpstreamAuth(error))
             }
             None => Ok(Vec::new()),
         };
@@ -119,10 +117,10 @@ impl ToolListPorts for FakeDeps {
         tools: Vec<MCPTool>,
         _server_id: &str,
         _auth: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<Vec<MCPTool>, String>> + Send {
+    ) -> impl Future<Output = Result<Vec<MCPTool>, ToolFilterError>> + Send {
         self.filter_calls.fetch_add(1, Ordering::SeqCst);
         let result = match &self.permission_failure {
-            Some(message) => Err(message.clone()),
+            Some(message) => Err(ToolFilterError::Permission(message.clone())),
             None => Ok(tools
                 .into_iter()
                 .filter(|tool| tool.name != "denied")
@@ -131,9 +129,9 @@ impl ToolListPorts for FakeDeps {
         std::future::ready(result)
     }
 
-    fn classify_list_failure(&self, error: &super::error::ToolFetchError) -> ListFault {
+    fn classify_list_failure(&self, error: &ToolFetchError) -> ListFault {
         match error {
-            super::error::ToolFetchError::UpstreamAuth(upstream) => ListFault {
+            ToolFetchError::UpstreamAuth(upstream) => ListFault {
                 tag: if upstream.status_code == 403 {
                     FaultTag::Forbidden
                 } else {
@@ -141,7 +139,7 @@ impl ToolListPorts for FakeDeps {
                 },
                 status_code: Some(upstream.status_code),
             },
-            super::error::ToolFetchError::Listed(listed) => listed.fault.clone(),
+            ToolFetchError::Listed(listed) => listed.fault.clone(),
         }
     }
 
@@ -157,14 +155,16 @@ impl ToolListPorts for FakeDeps {
 
     fn outcome_wire_value(&self, outcome: &ServerOutcome) -> OutcomeWire {
         match outcome {
-            ServerOutcome::Ok { tool_count } => OutcomeWire::Ok(OkOutcome {
-                status: OkStatus::Ok,
-                tool_count: *tool_count,
-            }),
-            ServerOutcome::Fault(fault) => OutcomeWire::Fault(FaultOutcome {
-                status: fault.tag,
+            ServerOutcome::Ok { tool_count } => OutcomeWire {
+                status: "ok",
+                tool_count: Some(*tool_count),
+                http_status: None,
+            },
+            ServerOutcome::Fault(fault) => OutcomeWire {
+                status: fault.tag.as_str(),
+                tool_count: None,
                 http_status: fault.status_code,
-            }),
+            },
         }
     }
 
@@ -280,36 +280,26 @@ impl GuardrailHook for ServeAll {
     }
 }
 
-struct BlocksName {
-    name: String,
+struct Blocks {
+    name: Option<String>,
+    description: Option<String>,
 }
 
-impl GuardrailHook for BlocksName {
+impl GuardrailHook for Blocks {
     fn pre_call_hook(
         &self,
         context: GuardrailCallContext<'_>,
     ) -> impl Future<Output = Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure>> + Send
     {
-        let outcome = if context.tool_name == self.name.as_str() {
-            Err(blocked())
-        } else {
-            Ok(None)
+        let by_name = match &self.name {
+            Some(name) => context.tool_name == name.as_str(),
+            None => false,
         };
-        std::future::ready(outcome)
-    }
-}
-
-struct BlocksDescription {
-    text: String,
-}
-
-impl GuardrailHook for BlocksDescription {
-    fn pre_call_hook(
-        &self,
-        context: GuardrailCallContext<'_>,
-    ) -> impl Future<Output = Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure>> + Send
-    {
-        let outcome = if context.description == self.text.as_str() {
+        let by_description = match &self.description {
+            Some(text) => context.description == text.as_str(),
+            None => false,
+        };
+        let outcome = if by_name || by_description {
             Err(blocked())
         } else {
             Ok(None)
@@ -537,8 +527,19 @@ enum OutcomeView {
 }
 
 #[derive(Deserialize)]
-struct DetailView {
-    detail: JsonData,
+struct TextDetailView {
+    detail: String,
+}
+
+#[derive(Deserialize)]
+struct ErrorDetailView {
+    detail: ErrorObject,
+}
+
+#[derive(Deserialize)]
+struct ErrorObject {
+    error: String,
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -554,6 +555,12 @@ struct FlagView {
     issue_type: String,
 }
 
+struct OutcomeFields {
+    status: String,
+    tool_count: Option<usize>,
+    http_status: Option<u16>,
+}
+
 fn decode<T: DeserializeOwned>(reply: &ToolListReply) -> T {
     serde_json::from_str(&reply.body).expect("response body")
 }
@@ -567,61 +574,21 @@ fn names(tools: &[ToolView]) -> Vec<&str> {
     tools.iter().map(|tool| tool.name.as_str()).collect()
 }
 
-fn error_detail(detail: &JsonData) -> (String, String) {
-    match detail {
-        JsonData::Object(fields) => (
-            string_field(fields, "error"),
-            string_field(fields, "message"),
-        ),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::String(_)
-        | JsonData::Array(_) => panic!("detail is not an error object"),
-    }
-}
-
-fn string_field(fields: &BTreeMap<String, JsonData>, name: &str) -> String {
-    match fields.get(name) {
-        Some(JsonData::String(value)) => value.clone(),
-        Some(
-            JsonData::Null
-            | JsonData::Bool(_)
-            | JsonData::Number(_)
-            | JsonData::Array(_)
-            | JsonData::Object(_),
-        )
-        | None => panic!("{name} is not a string"),
-    }
-}
-
-fn detail_text(detail: &JsonData) -> String {
-    match detail {
-        JsonData::String(value) => value.clone(),
-        JsonData::Null
-        | JsonData::Bool(_)
-        | JsonData::Number(_)
-        | JsonData::Array(_)
-        | JsonData::Object(_) => panic!("detail is not text"),
-    }
-}
-
-fn ok_count(outcomes: &BTreeMap<String, OutcomeView>, key: &str) -> usize {
+fn outcome(outcomes: &BTreeMap<String, OutcomeView>, key: &str) -> OutcomeFields {
     match outcomes.get(key) {
-        Some(OutcomeView::Ok { status, tool_count }) => {
-            assert_eq!(status, "ok");
-            *tool_count
-        }
-        Some(OutcomeView::Fault { .. }) | None => panic!("expected an ok outcome for {key}"),
-    }
-}
-
-fn fault_status(outcomes: &BTreeMap<String, OutcomeView>, key: &str) -> (String, Option<u16>) {
-    match outcomes.get(key) {
+        Some(OutcomeView::Ok { status, tool_count }) => OutcomeFields {
+            status: status.clone(),
+            tool_count: Some(*tool_count),
+            http_status: None,
+        },
         Some(OutcomeView::Fault {
             status,
             http_status,
-        }) => (status.clone(), *http_status),
-        Some(OutcomeView::Ok { .. }) | None => panic!("expected a fault outcome for {key}"),
+        }) => OutcomeFields {
+            status: status.clone(),
+            tool_count: None,
+            http_status: *http_status,
+        },
+        None => panic!("missing outcome for {key}"),
     }
 }

@@ -3,17 +3,17 @@ use std::sync::atomic::Ordering;
 
 use betterlite_db::mcp_stored_contracts::{JsonValue, PinnedMCPTool};
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
+use rstest::rstest;
 
 use crate::api::mcp_rest_tools::catalog::fetch_pinnable_tool_catalog;
 use crate::api::mcp_rest_tools::flow::respond;
 use crate::api::mcp_rest_tools::ports::{FaultTag, ListFault};
 
 use super::{
-    AggregateView, BlocksDescription, BlocksName, DetailView, FlagDetailView, ListView, ServeAll,
-    admin_auth, admin_search_auth, allow, alpha, beta, decode, deps, detail_text, error_detail,
-    fault_status, names, oauth_v1, ok_count, pinned_server, pinned_view, plain_auth, request,
-    request_with, restricted, schema, search_auth, state, tool, virtual_tool, with_auth_error,
-    with_fault, with_tools,
+    AggregateView, Blocks, ErrorDetailView, FlagDetailView, ListView, ServeAll, TextDetailView,
+    admin_auth, admin_search_auth, allow, alpha, beta, decode, deps, names, oauth_v1, outcome,
+    pinned_server, pinned_view, plain_auth, request, request_with, restricted, schema, search_auth,
+    state, tool, virtual_tool, with_auth_error, with_fault, with_tools,
 };
 
 #[tokio::test]
@@ -55,18 +55,20 @@ async fn enrichment_keeps_a_missing_alias_as_null() {
     assert_eq!(listing.mcp_info.get("alias"), Some(&JsonValue::Null));
 }
 
+#[rstest]
+#[case("s1")]
+#[case("alpha")]
+#[case("al")]
 #[tokio::test]
-async fn single_server_resolution_accepts_id_name_and_alias() {
-    for requested in ["s1", "alpha", "al"] {
-        let ports = allow(with_tools(deps(), "s1", vec![tool("echo")]), &["s1"]);
-        let state = state(ports, vec![alpha()], ServeAll);
-        let query = format!("server_id={requested}");
-        let reply = respond(&state, &plain_auth(), request(Some(&query))).await;
-        assert_eq!(reply.status, 200, "{requested}");
-        let body: ListView = decode(&reply);
-        assert_eq!(body.error, None, "{requested}");
-        assert_eq!(names(&body.tools), vec!["echo"], "{requested}");
-    }
+async fn single_server_resolution_accepts_id_name_and_alias(#[case] requested: &str) {
+    let ports = allow(with_tools(deps(), "s1", vec![tool("echo")]), &["s1"]);
+    let state = state(ports, vec![alpha()], ServeAll);
+    let query = format!("server_id={requested}");
+    let reply = respond(&state, &plain_auth(), request(Some(&query))).await;
+    assert_eq!(reply.status, 200, "{requested}");
+    let body: ListView = decode(&reply);
+    assert_eq!(body.error, None, "{requested}");
+    assert_eq!(names(&body.tools), vec!["echo"], "{requested}");
 }
 
 #[tokio::test]
@@ -96,10 +98,12 @@ async fn unknown_single_server_is_access_denied() {
     let state = state(deps(), vec![alpha()], ServeAll);
     let reply = respond(&state, &plain_auth(), request(Some("server_id=nope"))).await;
     assert_eq!(reply.status, 403);
-    let detail: DetailView = decode(&reply);
-    let (error, message) = error_detail(&detail.detail);
-    assert_eq!(error, "access_denied");
-    assert_eq!(message, "The key is not allowed to access server nope");
+    let detail: ErrorDetailView = decode(&reply);
+    assert_eq!(detail.detail.error, "access_denied");
+    assert_eq!(
+        detail.detail.message,
+        "The key is not allowed to access server nope"
+    );
 }
 
 #[tokio::test]
@@ -113,11 +117,20 @@ async fn ip_restricted_single_server_is_403_ip_filtering() {
     )
     .await;
     assert_eq!(reply.status, 403);
-    let detail: DetailView = decode(&reply);
-    let (error, message) = error_detail(&detail.detail);
-    assert_eq!(error, "ip_filtering");
-    assert!(message.contains("MCP server 's3' is not accessible from your IP address (8.8.8.8)"));
-    assert!(message.contains("available_on_public_internet: true"));
+    let detail: ErrorDetailView = decode(&reply);
+    assert_eq!(detail.detail.error, "ip_filtering");
+    assert!(
+        detail
+            .detail
+            .message
+            .contains("MCP server 's3' is not accessible from your IP address (8.8.8.8)")
+    );
+    assert!(
+        detail
+            .detail
+            .message
+            .contains("available_on_public_internet: true")
+    );
 }
 
 #[tokio::test]
@@ -130,10 +143,9 @@ async fn single_timeout_fault_is_504() {
     let state = state(ports, vec![alpha()], ServeAll);
     let reply = respond(&state, &plain_auth(), request(Some("server_id=s1"))).await;
     assert_eq!(reply.status, 504);
-    let detail: DetailView = decode(&reply);
-    let (error, message) = error_detail(&detail.detail);
-    assert_eq!(error, "timeout");
-    assert_eq!(message, "Failed to list tools from server al");
+    let detail: ErrorDetailView = decode(&reply);
+    assert_eq!(detail.detail.error, "timeout");
+    assert_eq!(detail.detail.message, "Failed to list tools from server al");
 }
 
 #[tokio::test]
@@ -146,9 +158,8 @@ async fn single_unreachable_fault_is_502() {
     let state = state(ports, vec![alpha()], ServeAll);
     let reply = respond(&state, &plain_auth(), request(Some("server_id=s1"))).await;
     assert_eq!(reply.status, 502);
-    let detail: DetailView = decode(&reply);
-    let (error, _message) = error_detail(&detail.detail);
-    assert_eq!(error, "unreachable");
+    let detail: ErrorDetailView = decode(&reply);
+    assert_eq!(detail.detail.error, "unreachable");
 }
 
 #[tokio::test]
@@ -161,9 +172,8 @@ async fn single_internal_fault_is_500() {
     let state = state(ports, vec![alpha()], ServeAll);
     let reply = respond(&state, &plain_auth(), request(Some("server_id=s1"))).await;
     assert_eq!(reply.status, 500);
-    let detail: DetailView = decode(&reply);
-    let (error, _message) = error_detail(&detail.detail);
-    assert_eq!(error, "internal");
+    let detail: ErrorDetailView = decode(&reply);
+    assert_eq!(detail.detail.error, "internal");
 }
 
 #[tokio::test]
@@ -204,8 +214,8 @@ async fn single_upstream_401_carries_the_challenge() {
             "Bearer resource_metadata=\"https://proxy.example/.well-known/oauth-protected-resource/mcp/alpha\""
         )
     );
-    let detail: DetailView = decode(&reply);
-    assert_eq!(detail_text(&detail.detail), "Unauthorized");
+    let detail: TextDetailView = decode(&reply);
+    assert_eq!(detail.detail, "Unauthorized");
 }
 
 #[tokio::test]
@@ -215,8 +225,8 @@ async fn single_upstream_403_is_forbidden_without_a_challenge() {
     let reply = respond(&state, &plain_auth(), request(Some("server_id=s1"))).await;
     assert_eq!(reply.status, 403);
     assert!(reply.headers.is_empty());
-    let detail: DetailView = decode(&reply);
-    assert_eq!(detail_text(&detail.detail), "Forbidden");
+    let detail: TextDetailView = decode(&reply);
+    assert_eq!(detail.detail, "Forbidden");
 }
 
 #[tokio::test]
@@ -290,9 +300,8 @@ async fn disallowed_client_is_rejected_before_toolset_resolution() {
     let state = state(ports, vec![], ServeAll);
     let reply = respond(&state, &plain_auth(), request(Some("toolset_name=missing"))).await;
     assert_eq!(reply.status, 403);
-    let detail: DetailView = decode(&reply);
-    let (error, _message) = error_detail(&detail.detail);
-    assert_eq!(error, "mcp_client_forbidden");
+    let detail: ErrorDetailView = decode(&reply);
+    assert_eq!(detail.detail.error, "mcp_client_forbidden");
 }
 
 #[tokio::test]
@@ -304,9 +313,9 @@ async fn duplicate_authorization_headers_are_400() {
     ];
     let reply = respond(&state, &plain_auth(), request_with(None, &headers, None)).await;
     assert_eq!(reply.status, 400);
-    let detail: DetailView = decode(&reply);
+    let detail: TextDetailView = decode(&reply);
     assert_eq!(
-        detail_text(&detail.detail),
+        detail.detail,
         "Multiple Authorization headers are not allowed"
     );
 }
@@ -316,8 +325,8 @@ async fn missing_toolset_returns_404_text() {
     let state = state(allow(deps(), &[]), vec![], ServeAll);
     let reply = respond(&state, &plain_auth(), request(Some("toolset_name=missing"))).await;
     assert_eq!(reply.status, 404);
-    let detail: DetailView = decode(&reply);
-    assert_eq!(detail_text(&detail.detail), "Toolset 'missing' not found");
+    let detail: TextDetailView = decode(&reply);
+    assert_eq!(detail.detail, "Toolset 'missing' not found");
 }
 
 #[tokio::test]
@@ -419,7 +428,9 @@ async fn empty_server_id_falls_back_to_the_aggregate() {
     let body: AggregateView = decode(&reply);
     assert_eq!(body.error, None);
     assert_eq!(names(&body.tools), vec!["echo"]);
-    assert_eq!(ok_count(&body.server_outcomes, "al"), 1);
+    let fields = outcome(&body.server_outcomes, "al");
+    assert_eq!(fields.status, "ok");
+    assert_eq!(fields.tool_count, Some(1));
 }
 
 #[tokio::test]
@@ -438,8 +449,12 @@ async fn aggregate_success_tracks_every_server_outcome() {
     assert_eq!(body.message, "Successfully retrieved tools");
     assert_eq!(names(&body.tools), vec!["echo", "ping"]);
     assert_eq!(body.server_outcomes.len(), 2);
-    assert_eq!(ok_count(&body.server_outcomes, "al"), 1);
-    assert_eq!(ok_count(&body.server_outcomes, "beta"), 1);
+    let alpha_outcome = outcome(&body.server_outcomes, "al");
+    assert_eq!(alpha_outcome.status, "ok");
+    assert_eq!(alpha_outcome.tool_count, Some(1));
+    let beta_outcome = outcome(&body.server_outcomes, "beta");
+    assert_eq!(beta_outcome.status, "ok");
+    assert_eq!(beta_outcome.tool_count, Some(1));
 }
 
 #[tokio::test]
@@ -472,14 +487,12 @@ async fn aggregate_partial_failure_only_without_surviving_tools() {
         "Failed to get tools from servers: al: timeout; beta: unreachable"
     );
     assert!(body.tools.is_empty());
-    assert_eq!(
-        fault_status(&body.server_outcomes, "al"),
-        ("timeout".to_owned(), None)
-    );
-    assert_eq!(
-        fault_status(&body.server_outcomes, "beta"),
-        ("unreachable".to_owned(), None)
-    );
+    let alpha_outcome = outcome(&body.server_outcomes, "al");
+    assert_eq!(alpha_outcome.status, "timeout");
+    assert_eq!(alpha_outcome.http_status, None);
+    let beta_outcome = outcome(&body.server_outcomes, "beta");
+    assert_eq!(beta_outcome.status, "unreachable");
+    assert_eq!(beta_outcome.http_status, None);
 }
 
 #[tokio::test]
@@ -520,7 +533,9 @@ async fn aggregate_an_empty_success_does_not_count_as_a_surviving_tool() {
     let reply = respond(&state, &plain_auth(), request(None)).await;
     let body: AggregateView = decode(&reply);
     assert_eq!(body.error.as_deref(), Some("partial_failure"));
-    assert_eq!(ok_count(&body.server_outcomes, "beta"), 0);
+    let beta_outcome = outcome(&body.server_outcomes, "beta");
+    assert_eq!(beta_outcome.status, "ok");
+    assert_eq!(beta_outcome.tool_count, Some(0));
 }
 
 #[tokio::test]
@@ -539,10 +554,9 @@ async fn aggregate_outcome_wire_values_carry_an_optional_http_status() {
     let state = state(ports, vec![alpha()], ServeAll);
     let reply = respond(&state, &plain_auth(), request(None)).await;
     let body: AggregateView = decode(&reply);
-    assert_eq!(
-        fault_status(&body.server_outcomes, "al"),
-        ("forbidden".to_owned(), Some(429))
-    );
+    let alpha_outcome = outcome(&body.server_outcomes, "al");
+    assert_eq!(alpha_outcome.status, "forbidden");
+    assert_eq!(alpha_outcome.http_status, Some(429));
 }
 
 #[tokio::test]
@@ -562,10 +576,9 @@ async fn aggregate_omits_http_status_when_the_fault_has_none() {
     let reply = respond(&state, &plain_auth(), request(None)).await;
     assert!(!reply.body.contains("http_status"));
     let body: AggregateView = decode(&reply);
-    assert_eq!(
-        fault_status(&body.server_outcomes, "al"),
-        ("internal".to_owned(), None)
-    );
+    let alpha_outcome = outcome(&body.server_outcomes, "al");
+    assert_eq!(alpha_outcome.status, "internal");
+    assert_eq!(alpha_outcome.http_status, None);
 }
 
 #[tokio::test]
@@ -576,10 +589,9 @@ async fn aggregate_filter_failure_is_an_internal_fault() {
     let reply = respond(&state, &plain_auth(), request(None)).await;
     let body: AggregateView = decode(&reply);
     assert_eq!(body.error.as_deref(), Some("partial_failure"));
-    assert_eq!(
-        fault_status(&body.server_outcomes, "al"),
-        ("internal".to_owned(), None)
-    );
+    let alpha_outcome = outcome(&body.server_outcomes, "al");
+    assert_eq!(alpha_outcome.status, "internal");
+    assert_eq!(alpha_outcome.http_status, None);
 }
 
 #[tokio::test]
@@ -692,8 +704,9 @@ async fn pinnable_catalog_drops_tools_the_scan_blocks() {
     let state = state(
         ports,
         Vec::new(),
-        BlocksName {
-            name: "bad".to_owned(),
+        Blocks {
+            name: Some("bad".to_owned()),
+            description: None,
         },
     );
     let catalog: BTreeMap<String, PinnedMCPTool> =
@@ -709,8 +722,9 @@ async fn pinnable_catalog_scans_the_overridden_description_view() {
     let state = state(
         ports,
         Vec::new(),
-        BlocksDescription {
-            text: "overridden".to_owned(),
+        Blocks {
+            name: None,
+            description: Some("overridden".to_owned()),
         },
     );
     let catalog: BTreeMap<String, PinnedMCPTool> =
