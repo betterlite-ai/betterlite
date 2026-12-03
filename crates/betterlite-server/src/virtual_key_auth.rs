@@ -15,7 +15,7 @@ use self::builder::Builder;
 use self::intake::{Received, Source};
 use self::pipeline::{Finish, buffer_denied, deny, finish};
 use crate::auth::auth_headers::lowercased_headers;
-use crate::auth::auth_identity::StageFailure;
+use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::body_buffering::{max_body_bytes, read_body};
 use crate::auth::failures::unreadable_body_response;
 use crate::auth::request_body_safety::{CoreMetadata, request_model};
@@ -69,6 +69,10 @@ pub(crate) async fn authorize(
     request: Request<Body>,
     failure_response: fn(&StageFailure) -> Response,
 ) -> Result<Request<Body>, Denied> {
+    // only the server inserts a caller, so a request that already carries one is authenticated and keeps it
+    if request.extensions().get::<AuthContext>().is_some() {
+        return Ok(request);
+    }
     let (parts, bytes, received, mut parsed) = receive_request(&state, request).await?;
     let route = request_route(&parts);
     let scope = state.virtual_key_auth.scopes.enter();

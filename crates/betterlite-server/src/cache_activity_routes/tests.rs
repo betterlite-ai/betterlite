@@ -880,8 +880,8 @@ async fn the_cache_activity_route_is_mounted_before_authentication() {
         .oneshot(Request::get(REPORT_URI).body(Body::empty()).unwrap())
         .await
         .unwrap();
-    // without a master key no caller context reaches the handler, and an unmounted path would answer 404 instead
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // without a master key the pipeline authenticates an anonymous caller, so the mounted route answers its own missing-dates 422 where an unmounted path would answer 404
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]

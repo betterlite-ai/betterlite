@@ -6,8 +6,9 @@ use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderValue, Request, StatusCode};
-use axum::routing::post;
+use axum::routing::{get, post};
 use betterlite_auth::auth_errors::request_state::BodySource as _;
+use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
@@ -16,7 +17,7 @@ use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, TimeZone as _, Utc};
 use tower::ServiceExt as _;
 
-use crate::auth::auth_identity::StageFailure;
+use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::routes;
 use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
@@ -895,6 +896,41 @@ async fn revoked_key_no_dispatch() {
     assert!(text.contains("invalid virtual key"), "{text}");
     assert!(!called.load(Ordering::Acquire));
     assert_eq!(resolver.calls.load(Ordering::Acquire), 1_usize);
+}
+
+async fn echo_caller(Extension(context): Extension<AuthContext>) -> String {
+    context.principal.subject.clone()
+}
+
+#[tokio::test]
+async fn pre_authenticated_request_keeps_its_caller() {
+    let state = state_yaml("general_settings:\n  master_key: sk-master\n");
+    let principal: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"pre-authenticated","auth_method":"api_key"}"#,
+    )
+    .expect("the pre-authenticated principal");
+    let application = routes::router(
+        state,
+        Arc::new(AtomicBool::new(false)),
+        Router::new().route("/v1/chat/completions", get(echo_caller)),
+        Router::new(),
+    );
+    let mut request = Request::get("/v1/chat/completions")
+        .body(Body::empty())
+        .expect("the request builds");
+    request.extensions_mut().insert(AuthContext { principal });
+    let response = application
+        .oneshot(request)
+        .await
+        .expect("the request reaches the router");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the body is readable");
+    assert_eq!(
+        String::from_utf8(bytes.to_vec()).expect("the body is UTF-8"),
+        "pre-authenticated"
+    );
 }
 
 #[test]
