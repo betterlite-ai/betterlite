@@ -22,7 +22,10 @@ impl TryFrom<Wire> for Server {
         // RawValue metadata needs a JSON deserializer, not the tagged enum's buffered content.
         wire.record.fields.mcp_info = wire
             .mcp_info
-            .map(|info| serde_json::to_string(&info).and_then(|text| serde_json::from_str(&text)))
+            .map(|info| {
+                let text = serde_json::to_string(&info)?;
+                serde_json::from_str(&text)
+            })
             .transpose()?;
         Ok(Self {
             record: wire.record,
