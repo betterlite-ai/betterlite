@@ -6,8 +6,9 @@ use axum::{Extension, Json};
 use betterlite_mcp::registry::resolution::ServerAccessCheck;
 use serde::{Deserialize, Serialize};
 
-use super::{CatalogRouteError, CatalogViews, caller_auth, query, require_admin_view};
+use super::{CatalogRouteError, CatalogViews, query, require_admin_view};
 use crate::auth::auth_identity::AuthContext;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp::openapi_registry::{OPENAPI_REGISTRY_JSON, OpenApiRegistry, openapi_registry};
 
@@ -135,7 +136,8 @@ where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
 {
-    let auth = caller_auth::<Access, Sources>(caller)?;
+    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
+    let auth = default_management_auth(source_key.as_ref())?;
     require_admin_view::<Access, Sources>(&auth, "Only proxy admins can access MCP discovery.")?;
     let query = query::all_values(raw_query.as_deref(), "query").pop();
     let category = query::all_values(raw_query.as_deref(), "category").pop();
@@ -157,7 +159,8 @@ where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
 {
-    let auth = caller_auth::<Access, Sources>(caller)?;
+    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
+    let auth = default_management_auth(source_key.as_ref())?;
     require_admin_view::<Access, Sources>(
         &auth,
         "Only proxy admins can access the OpenAPI registry.",

@@ -662,7 +662,10 @@ impl Fixture {
             clock: Arc::new(clock),
             network: TrustedNetworkSettings {
                 proxy_base_url: String::from("https://gateway.example.test"),
-                ..TrustedNetworkSettings::default()
+                use_x_forwarded_for: false,
+                trusted_proxy_ranges: None,
+                mcp_trusted_proxy_ranges: None,
+                mcp_xff_num_trusted_hops: None,
             },
             gateway_name: String::from("litellm-mcp-server"),
             gateway_description: String::from("MCP Server for LiteLLM"),

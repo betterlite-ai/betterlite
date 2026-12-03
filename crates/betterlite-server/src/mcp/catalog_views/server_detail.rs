@@ -19,17 +19,19 @@ use chrono::NaiveDateTime;
 
 use super::ports::DatabaseLookup;
 use super::refusal::HttpRefusal;
-use super::{
-    CatalogError, CatalogRouteError, CatalogViews, caller_auth, request_facts, response_status,
-};
+use super::{CatalogError, CatalogRouteError, CatalogViews, request_facts, response_status};
 use crate::auth::auth_identity::AuthContext;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::admin_credential_view::redact_mcp_credentials;
 use crate::mcp::management_access::get_prisma_client_or_throw;
 use crate::mcp::management_server_access::{
-    AccessibleServerSources, is_restricted_virtual_key_request,
+    AccessibleServerSources,
+    is_restricted_virtual_key_request as restricted_key_request, // ast-grep-ignore: no-long-names - LiteLLM's predicate name, the name the task sets
 };
 use crate::mcp::management_visibility::{
-    sanitize_mcp_server_for_non_admin, sanitize_mcp_server_for_virtual_key, user_is_full_admin,
+    sanitize_mcp_server_for_non_admin as sanitize_non_admin, // ast-grep-ignore: no-long-names - LiteLLM's sanitizer name, kept for the MCP management routes
+    sanitize_mcp_server_for_virtual_key as sanitize_virtual_key, // ast-grep-ignore: no-long-names - LiteLLM's sanitizer name, kept for the MCP management routes
+    user_is_full_admin,
 };
 use crate::mcp_user_env_routes::error::DATABASE_NOT_CONNECTED;
 use crate::model_query::read_query;
@@ -91,7 +93,8 @@ where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
 {
-    let auth = caller_auth::<Access, Sources>(caller)?;
+    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
+    let auth = default_management_auth(source_key.as_ref())?;
     let (_values, [include_reachability]) =
         match read_query(raw_query.as_deref(), ["include_reachability"]) {
             Ok(parsed) => parsed,
@@ -101,7 +104,7 @@ where
     let (parts, _body) = request.into_parts();
     let facts = request_facts(&parts, &views.network);
     let is_admin_view = user_api_key_has_admin_view(&auth);
-    let restricted = is_restricted_virtual_key_request(&auth);
+    let restricted = restricted_key_request(&auth);
     let lookup = DatabaseLookup(&**database);
     let (resolved, allow_catalog_view) = {
         let registry = views.registry.read().await;
@@ -170,9 +173,9 @@ where
     let redacted =
         redact_mcp_credentials(&row, &registry, public_ids).map_err(CatalogError::Redaction)?;
     let visible = if restricted {
-        sanitize_mcp_server_for_virtual_key(&redacted, &registry, public_ids)
+        sanitize_virtual_key(&redacted, &registry, public_ids)
     } else if !user_is_full_admin(&auth) {
-        sanitize_mcp_server_for_non_admin(&redacted, &registry, public_ids)
+        sanitize_non_admin(&redacted, &registry, public_ids)
     } else {
         Ok(redacted)
     };

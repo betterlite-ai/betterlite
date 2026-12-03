@@ -7,8 +7,9 @@ use betterlite_mcp::registry::resolution::ServerAccessCheck;
 use betterlite_mcp::tools::schemas::McpTool;
 use serde::{Deserialize, Serialize};
 
-use super::{CatalogRouteError, CatalogViews, caller_auth, request_facts};
+use super::{CatalogRouteError, CatalogViews, request_facts};
 use crate::auth::auth_identity::AuthContext;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::management_server_access::AccessibleServerSources;
 
 #[cfg(test)]
@@ -37,7 +38,8 @@ where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
 {
-    let auth = caller_auth::<Access, Sources>(caller)?;
+    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
+    let auth = default_management_auth(source_key.as_ref())?;
     let tools = views.tools.list_tools(&auth).await?;
     Ok(Json(ToolsResponse { tools }))
 }

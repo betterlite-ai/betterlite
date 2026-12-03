@@ -9,10 +9,12 @@ use betterlite_db::managed_resource_rows::mcp::McpStatus;
 use betterlite_mcp::registry::resolution::ServerAccessCheck;
 use serde::{Deserialize, Serialize};
 
-use super::{CatalogError, CatalogRouteError, CatalogViews, caller_auth, query, response_status};
+use super::{CatalogError, CatalogRouteError, CatalogViews, query, response_status};
 use crate::auth::auth_identity::AuthContext;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::management_server_access::{
-    AccessibleServerSources, is_restricted_virtual_key_request,
+    AccessibleServerSources,
+    is_restricted_virtual_key_request as restricted_key_request, // ast-grep-ignore: no-long-names - LiteLLM's predicate name, the name the task sets
 };
 use crate::model_query::read_query;
 
@@ -34,7 +36,8 @@ where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
 {
-    let auth = caller_auth::<Access, Sources>(caller)?;
+    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
+    let auth = default_management_auth(source_key.as_ref())?;
     let (_values, [include_reachability]) =
         match read_query(raw_query.as_deref(), ["include_reachability"]) {
             Ok(parsed) => parsed,
@@ -42,7 +45,7 @@ where
         };
     let server_ids =
         Some(query::all_values(raw_query.as_deref(), "server_ids")).filter(|ids| !ids.is_empty());
-    let restricted = is_restricted_virtual_key_request(&auth);
+    let restricted = restricted_key_request(&auth);
     let statuses = if views.mode == ManagementMode::ViewAll && !restricted {
         let rows = views
             .health

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::sync::Arc;
 
-use axum::Extension;
 use axum::Json;
 use axum::Router;
 use axum::http::StatusCode;
@@ -25,8 +24,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use self::refusal::HttpRefusal;
-use crate::auth::auth_identity::AuthContext;
-use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp::oauth_browser::reply::request_context;
@@ -172,17 +169,6 @@ where
             get(openapi_registry_route::<Access, Sources>),
         )
         .with_state(Arc::new(state))
-}
-
-pub(crate) fn caller_auth<Access, Sources>(
-    caller: Option<Extension<AuthContext>>,
-) -> Result<UserAPIKeyAuth, CatalogRouteError<Access, Sources>>
-where
-    Access: ServerAccessCheck,
-    Sources: AccessibleServerSources,
-{
-    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
-    default_management_auth(source_key.as_ref()).map_err(CatalogError::DefaultAuth)
 }
 
 #[derive(Deserialize)]

@@ -8,25 +8,36 @@ mod support;
 async fn all_nine_routes_answer_under_the_v1_mcp_prefix() {
     let fixture = Fixture::new().with_config_server(SERVER_ONE).view_all();
     let caller = admin();
-    let cases = [
-        ("/v1/mcp/tools", Some(&caller)),
-        ("/v1/mcp/access_groups", Some(&caller)),
-        ("/v1/mcp/network/client-ip", Some(&caller)),
-        ("/v1/mcp/registry.json", None),
-        ("/v1/mcp/server", Some(&caller)),
-        ("/v1/mcp/server/health", Some(&caller)),
-        ("/v1/mcp/server/test-srv-1", Some(&caller)),
-        ("/v1/mcp/discover", Some(&caller)),
-        ("/v1/mcp/openapi-registry", Some(&caller)),
-    ];
-    for (uri, caller) in cases {
-        let request = match caller {
-            Some(caller) => get_for(uri, caller),
-            None => get_anonymous(uri),
-        };
-        let reply = call(fixture.router(), request).await;
-        assert_eq!(reply.status(), StatusCode::OK, "{uri}");
-    }
+    let tools = call(fixture.router(), get_for("/v1/mcp/tools", &caller)).await;
+    assert_eq!(tools.status(), StatusCode::OK);
+    let access_groups = call(fixture.router(), get_for("/v1/mcp/access_groups", &caller)).await;
+    assert_eq!(access_groups.status(), StatusCode::OK);
+    let client_ip = call(
+        fixture.router(),
+        get_for("/v1/mcp/network/client-ip", &caller),
+    )
+    .await;
+    assert_eq!(client_ip.status(), StatusCode::OK);
+    let registry = call(fixture.router(), get_anonymous("/v1/mcp/registry.json")).await;
+    assert_eq!(registry.status(), StatusCode::OK);
+    let list = call(fixture.router(), get_for("/v1/mcp/server", &caller)).await;
+    assert_eq!(list.status(), StatusCode::OK);
+    let health = call(fixture.router(), get_for("/v1/mcp/server/health", &caller)).await;
+    assert_eq!(health.status(), StatusCode::OK);
+    let detail = call(
+        fixture.router(),
+        get_for("/v1/mcp/server/test-srv-1", &caller),
+    )
+    .await;
+    assert_eq!(detail.status(), StatusCode::OK);
+    let discover = call(fixture.router(), get_for("/v1/mcp/discover", &caller)).await;
+    assert_eq!(discover.status(), StatusCode::OK);
+    let openapi = call(
+        fixture.router(),
+        get_for("/v1/mcp/openapi-registry", &caller),
+    )
+    .await;
+    assert_eq!(openapi.status(), StatusCode::OK);
 }
 
 #[tokio::test]

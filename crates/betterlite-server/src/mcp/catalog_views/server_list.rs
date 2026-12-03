@@ -14,14 +14,19 @@ use betterlite_mcp::registry::resolution::ServerAccessCheck;
 use betterlite_mcp::registry::table::ServerTables as _;
 
 use super::refusal::HttpRefusal;
-use super::{CatalogError, CatalogRouteError, CatalogViews, caller_auth};
+use super::{CatalogError, CatalogRouteError, CatalogViews};
 use crate::auth::auth_identity::AuthContext;
+use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::management_server_access::{
-    AccessibleServerSources, is_restricted_virtual_key_request, resolve_accessible_mcp_servers,
+    AccessibleServerSources,
+    is_restricted_virtual_key_request as restricted_key_request, // ast-grep-ignore: no-long-names - LiteLLM's predicate name, the name the task sets
+    resolve_accessible_mcp_servers,
 };
 use crate::mcp::management_visibility::{
-    redact_mcp_credentials_list, sanitize_mcp_server_list_for_non_admin,
-    sanitize_mcp_server_list_for_virtual_key, user_is_full_admin,
+    redact_mcp_credentials_list,
+    sanitize_mcp_server_list_for_non_admin as sanitize_non_admin_list, // ast-grep-ignore: no-long-names - LiteLLM's sanitizer name, kept for the MCP management routes
+    sanitize_mcp_server_list_for_virtual_key as sanitize_virtual_key_list, // ast-grep-ignore: no-long-names - LiteLLM's sanitizer name, kept for the MCP management routes
+    user_is_full_admin,
 };
 use crate::model_query::read_query;
 
@@ -146,13 +151,14 @@ where
     Access: ServerAccessCheck + 'static,
     Sources: AccessibleServerSources + 'static,
 {
-    let auth = caller_auth::<Access, Sources>(caller)?;
+    let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
+    let auth = default_management_auth(source_key.as_ref())?;
     let (values, [connected_app_view]) =
         match read_query(raw_query.as_deref(), ["connected_app_view"]) {
             Ok(parsed) => parsed,
             Err(error) => return Ok(error.into_response()),
         };
-    let restricted = is_restricted_virtual_key_request(&auth);
+    let restricted = restricted_key_request(&auth);
     let requested_team = values.get("team_id").map(|text| text.trim().to_owned());
     let team_branch = requested_team.as_deref().filter(|id| !id.is_empty());
     let mut rows = match team_branch {
@@ -178,9 +184,9 @@ where
     let registry = views.registry.read().await;
     let public_ids = registry.public_mcp_servers();
     let visible = if restricted {
-        sanitize_mcp_server_list_for_virtual_key(&rows, &registry, public_ids)
+        sanitize_virtual_key_list(&rows, &registry, public_ids)
     } else if !user_is_full_admin(&auth) {
-        sanitize_mcp_server_list_for_non_admin(&rows, &registry, public_ids)
+        sanitize_non_admin_list(&rows, &registry, public_ids)
     } else {
         Ok(rows)
     };
