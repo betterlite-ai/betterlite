@@ -112,6 +112,8 @@ where
         .await
     {
         if rejection_is_401(&error) {
+            // the rejection is not Send, so it must not live across the challenge await
+            drop(error);
             return Err(session_challenge_error(ctx).await);
         }
         return Err(RequestAdmissionError::Live(error));
