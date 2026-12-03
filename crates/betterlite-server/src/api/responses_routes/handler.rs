@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{blocked, polling, stream};
+use super::{blocked, dispatch, polling, stream};
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::SseDataGenerator;
 use axum::Json;
@@ -9,16 +9,12 @@ use axum::extract::{Extension, Request, State};
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
+use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::operation::responses::ResponsesAnswer;
 use betterlite_error::envelope::WireField;
-use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-};
-use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
@@ -148,41 +144,10 @@ pub(super) async fn execute(
         server: Arc::clone(&state.server),
         deployment,
     };
-    let env = PrePostEnv {
-        debug: DebugSettings::default(),
-        globals: GlobalFlags::default(),
-        decision: Decision {
-            content: false,
-            key_info: false,
-        },
-        redactor: &state.server.executor.redactor,
-        log: &TracingSink,
-        input_callbacks: &[],
-        sentry: None,
-        logger_fn: None,
-        now: prepared.logging.start_time,
-    };
-    let mut log = LogContext {
-        state: &mut prepared.logging,
-        env: &env,
-    };
-    let mut response = match provider.invoke(&call, &mut log).await {
-        Ok(created) => {
-            answer(
-                state,
-                created,
-                context.as_ref(),
-                call.background == Some(true),
-            )
-            .await
-        }
-        Err(error) => {
-            let failure = error.sdk_failure(&state.server.executor.redactor);
-            failure_response(
-                &ProviderFailure::status(failure.status, failure.message),
-                Some(&call_id),
-            )
-        }
+    let background = call.background == Some(true);
+    let mut response = match dispatch::execute(provider, call, prepared.logging).await {
+        Ok(created) => answer(state, created, context.as_ref(), background).await,
+        Err(error) => dispatch_failure(error, &call_id),
     };
     if let Ok(value) = HeaderValue::from_str(&call_id) {
         response.headers_mut().insert("x-litellm-call-id", value);
@@ -235,40 +200,34 @@ fn prepare_call(
 
 async fn answer(
     state: &CreateState,
-    created: Created<()>,
+    created: ResponsesAnswer,
     context: Option<&AuthContext>,
     background: bool,
 ) -> Response {
     match created {
-        Created::Responses(mut stamped) => {
-            if background
-                && matches!(
-                    stamped.response.status.as_deref(),
-                    Some("queued" | "in_progress")
-                )
-            {
+        ResponsesAnswer::Response {
+            mut response,
+            hidden: _,
+        } => {
+            if background && matches!(response.status.as_deref(), Some("queued" | "in_progress")) {
                 let missing = format!("No module named '{}{}'", "litellm_", "enterprise");
                 return failure_response(&ProviderFailure::status(500, missing), None);
             }
             if let Some(context) = context
-                && let Err(error) = state
-                    .read
-                    .policy
-                    .encrypt(&mut stamped.response, &context.principal)
+                && let Err(error) = state.read.policy.encrypt(&mut response, &context.principal)
             {
                 return denial_response(error.to_string(), error.status_code(), None);
             }
-            Json(stamped.response).into_response()
+            Json(response).into_response()
         }
-        Created::Raw(raw) => Json(raw).into_response(),
-        Created::Live(live) => {
+        ResponsesAnswer::Raw(raw) => Json(raw).into_response(),
+        ResponsesAnswer::Live(live) => {
             stream_response(stream::answer(*live, state, context.cloned()).await)
         }
-        Created::Synthetic(value) => match stream::synthetic(*value) {
+        ResponsesAnswer::Synthetic(value) => match stream::synthetic(*value) {
             Ok(live) => stream_response(stream::answer(live, state, context.cloned()).await),
             Err(error) => internal(&error.to_string()),
         },
-        Created::Chat(_) => internal("unexpected unadapted chat response"),
     }
 }
 
@@ -282,4 +241,26 @@ fn stream_response(produced: ProducedResponse) -> Response {
         )
             .into_response(),
     }
+}
+
+fn dispatch_failure(error: DispatchError, call_id: &str) -> Response {
+    let failure = if let DispatchError::Rejected {
+        status,
+        error_type,
+        param,
+        code,
+        message,
+    } = error
+    {
+        ProviderFailure {
+            status,
+            message,
+            error_type: WireField::Text(error_type),
+            param: param.map_or(WireField::Null, WireField::Text),
+            code: WireField::Text(code),
+        }
+    } else {
+        ProviderFailure::status(500, error.to_string())
+    };
+    failure_response(&failure, Some(call_id))
 }
