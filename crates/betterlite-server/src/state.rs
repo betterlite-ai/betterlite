@@ -72,8 +72,10 @@ use crate::routing::routing_state::RoutingState;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
 use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_openai::chat::execution::ChatExecutor;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 pub struct ServerState {
     pub(crate) responses_polling: Arc<ResponsePollingStore>,
@@ -81,6 +83,7 @@ pub struct ServerState {
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,
     pub shared: Arc<Shared>,
+    pub managed_batch_store: Mutex<Option<Option<Arc<PostgresStore>>>>,
     pub adaptive_persistence: adaptive_persistence::Slot,
     pub anthropic_runtime: anthropic_runtime::Slot,
     pub auth_admission: auth_admission::Slot,
@@ -159,6 +162,7 @@ impl ServerState {
             config: config.clone(),
             responses_polling: polling::store(config),
             executor,
+            managed_batch_store: Mutex::new(None),
             // the loaded config's fallback_generalizations rules, which every route reads through the routing state
             routing: RoutingState::new(config),
             adaptive_persistence: adaptive_persistence::Slot::new(config, &shared),

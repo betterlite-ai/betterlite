@@ -1,0 +1,1 @@
+{"kind": "helper", "name": "mcp-tool-grants-tool-granted-prefixed-name-denies", "call": {"b4672": {"function": "tool", "name": "read", "allowed": ["server-read"]}}, "env": {}, "compare": {"ignore": []}}

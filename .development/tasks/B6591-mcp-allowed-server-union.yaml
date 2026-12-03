@@ -10,6 +10,8 @@ description: >-
   ServerUnion<U: UnionReads, G: GrantSource, C: ToolsetCache> holds settings: UnionSettings { respects_scope: bool }, registry: &ServerRegistry (B4731) or a shared pointer to it, reads: U, grants: G and cache: C, all in a struct literal. GrantSource is the port to B4671 and B4670 with these methods: managed_servers(auth) -> Result<Vec<String>, UnionError> (B4671's allowed_servers for an auth that has a managed agent policy), access(auth) -> Result<ServerAccess, UnionError> (B4671's server_access) and admin_unscoped(auth) -> Result<bool, UnionError> (B4670's admin_view_unscoped). B4731 does not depend on this task, so no cycle. UnionReads is the async store port: submitted_server_ids(user_id) -> Result<Vec<String>, UnionError> (B4711's get_active_submitted_mcp_server_ids_for_user) and toolsets(toolset_ids, use_writer) -> Result<Vec<ToolsetRow>, UnionError> (B4681's list_mcp_toolsets) with ToolsetRow { tools: Vec<ToolRef { server_id, tool_name }> }. ToolsetCache has async get(key) -> Option<Cache value> and set(key, value, ttl_secs) and delete(key), each returning a Result whose failure the callers below log and ignore, with the value type JSON (serde_json::Value). The cache TTL for toolset permissions is LiteLLM's get_management_object_ttl of the shared cache. Take it as a field toolset_ttl_secs: u64 in UnionSettings, filled by the wave 17 part B8620 (default 60).
 
 
+  Reading the auth. UserAPIKeyAuth keeps its fields pub(crate), so add two fields to B4671's SourceIdentity in crates/betterlite-auth/src/source_auth.rs and fill them in source_identity(auth): mcp_session_resource_server_id: Option<&str> from extra.mcp_session_resource_server_id and via_virtual_key: bool from extra.provenance.via_virtual_key. session_scope and the scoped virtual-key filtering read them through source_identity(auth); no other betterlite-auth file changes, and a test in source_auth/tests.rs checks both fields.
+
   Functions to build (LiteLLM name in backticks, each a method on ServerUnion).
 
   1. `session_scope` (`_admitted_session_resource_scope`): None for no auth or an auth that is not a keyless admitted subject (B4679's key_identity(auth).mcp_admitted_user_subject); else the auth's mcp_session_resource_server_id.
@@ -43,6 +45,8 @@ scope:
     - crates/betterlite-server/src/mcp/union_reads/**
     - crates/betterlite-config/src/sections/mcp_allow_all_scope.rs
     - crates/betterlite-config/src/sections/mcp_allow_all_scope/**
+    - crates/betterlite-auth/src/source_auth.rs
+    - crates/betterlite-auth/src/source_auth/tests.rs
   lint_tables: false
 
 references:
@@ -80,7 +84,8 @@ dod:
     proof: [reads-tests]
 
 checks:
-  optional: []
+  optional: [mutants]
+  mutants_tests: 'test(/^allowed_union::/) | test(/^sections::mcp_allow_all_scope::/) | test(/^mcp::union_reads::/) | test(/^source_auth::/)'
   commands:
     - id: union-tests
       why: the allowed server union, its guard fallback or the table list is missing or wrong
