@@ -48,11 +48,17 @@ impl Recording {
         }
         let index = self.trace.len();
         let Some(reply) = self.script.replies.get(index) else {
+            let message = format!(
+                "provider answer sequence exhausted: {} {} came after all {} answers of the case",
+                request.method,
+                request.path,
+                self.script.replies.len()
+            );
             self.trace.push(ProviderCall {
                 request,
                 outcome: CallOutcome::Exhausted,
             });
-            return Err(Error::other("provider answer sequence exhausted"));
+            return Err(Error::other(message));
         };
         let pause = pause(&mut self.barriers, &self.script.barriers, &reply.wait)?;
         let then = reply.then.clone();
