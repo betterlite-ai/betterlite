@@ -702,7 +702,10 @@ fn configured(model_name: &str, model: Option<&str>) -> ModelDeployment {
             tpm: None,
             weight: None,
         },
-        model_info: ModelInfo { id: None },
+        model_info: ModelInfo {
+            id: None,
+            access_groups: Vec::new(),
+        },
     }
 }
 
