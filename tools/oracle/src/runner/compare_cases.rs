@@ -9,6 +9,9 @@ use crate::compare;
 use crate::http::Response;
 use betterlite_oracle_runner::compare::Difference;
 use betterlite_oracle_runner::mock::ProviderRequest;
+use serde_json::Value;
+
+mod tests;
 
 pub(crate) fn compare_group(
     root: &Path,
@@ -23,8 +26,12 @@ pub(crate) fn compare_group(
         let name = &case.name;
         match &difference {
             None => writeln!(io::stdout().lock(), "PASS {name}").map_err(OracleError::Output)?,
-            Some(found) => writeln!(io::stdout().lock(), "FAIL {name}: {}", found.pointer)
-                .map_err(OracleError::Output)?,
+            Some(found) => {
+                let slices = case_slices(case, captures, response_offset, request_offset);
+                let lines = failure_lines(name, &found.pointer, slices);
+                writeln!(io::stdout().lock(), "{}", lines.join("\n"))
+                    .map_err(OracleError::Output)?;
+            }
         }
         outcomes.push(difference.is_some());
         // A steps-based case contributes one response per step, so the offset stays flat.
@@ -35,18 +42,84 @@ pub(crate) fn compare_group(
     Ok(outcomes)
 }
 
+// a fix round reads only this output, so a FAIL line also shows what each side answered at the pointer
+fn failure_lines(name: &str, pointer: &str, slices: CaseSlices<'_>) -> Vec<String> {
+    let (first, second, first_requests, second_requests) = slices;
+    let mut lines = vec![format!("FAIL {name}: {pointer}")];
+    for (label, responses, requests) in [
+        ("litellm", first, first_requests),
+        ("betterlite", second, second_requests),
+    ] {
+        if let Some(value) = answered_at(responses, requests, pointer) {
+            lines.push(format!("     {label}: {value}"));
+        }
+    }
+    lines
+}
+
+fn answered_at(
+    responses: &[Response],
+    requests: &[ProviderRequest],
+    pointer: &str,
+) -> Option<String> {
+    let (index, rest) = match pointer
+        .strip_prefix("/upstream/")
+        .or_else(|| pointer.strip_prefix("/steps/"))
+    {
+        Some(tail) => {
+            let end = tail.find('/').unwrap_or(tail.len());
+            (tail.get(..end)?.parse().ok()?, tail.get(end..)?)
+        }
+        None => (0, pointer),
+    };
+    let value = if pointer.starts_with("/upstream/") {
+        upstream_value(requests.get(index)?, rest)?
+    } else {
+        response_value(responses.get(index)?, rest)?
+    };
+    Some(value.to_string().chars().take(300).collect())
+}
+
+fn response_value(response: &Response, rest: &str) -> Option<Value> {
+    if rest == "/status" {
+        return Some(Value::from(response.status));
+    }
+    if let Some(name) = rest.strip_prefix("/headers/") {
+        return response
+            .headers
+            .get(name)
+            .map(|value| Value::from(value.as_str()));
+    }
+    response.body.pointer(rest).cloned()
+}
+
+fn upstream_value(request: &ProviderRequest, rest: &str) -> Option<Value> {
+    if rest.is_empty() {
+        return Some(Value::from(format!("{} {}", request.method, request.path)));
+    }
+    if let Some(name) = rest.strip_prefix("/headers/") {
+        return request
+            .headers
+            .get(name)
+            .map(|value| Value::from(value.as_str()));
+    }
+    request.body.pointer(rest.strip_prefix("/body")?).cloned()
+}
+
+type CaseSlices<'slices> = (
+    &'slices [Response],
+    &'slices [Response],
+    &'slices [ProviderRequest],
+    &'slices [ProviderRequest],
+);
+
 // Both proxies answer the same case, so their slices share one offset pair.
 fn case_slices<'slices>(
     case: &Case,
     captures: &'slices GroupCapture,
     response_offset: usize,
     request_offset: usize,
-) -> (
-    &'slices [Response],
-    &'slices [Response],
-    &'slices [ProviderRequest],
-    &'slices [ProviderRequest],
-) {
+) -> CaseSlices<'slices> {
     let response_count = case.steps.as_ref().map_or(1, Vec::len);
     let response_end = response_offset.saturating_add(response_count);
     (
