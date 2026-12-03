@@ -43,9 +43,11 @@ use super::stage_input;
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageInput, dispatch,
 };
+use crate::auth::failures::stage_failure_response;
 use crate::auth::prefetch_stage;
 use crate::routes;
 use crate::routes::tests::state_for;
+use crate::virtual_key_auth::authorize;
 
 // a recognized route, so the auth chain runs before the marking handler
 const MODEL_ROUTE: &str = "/v1/files";
@@ -385,4 +387,38 @@ fn debug_lists_the_rule_fields() {
     let rendered = format!("{:?}", rule(Arc::new(Policy::passing())));
     assert!(rendered.contains("custom_auth_configured"), "{rendered}");
     assert!(rendered.contains("no_auth_dev_mode"), "{rendered}");
+}
+
+#[rstest::rstest]
+#[case::ordinary(false, StatusCode::OK, 1_usize)]
+#[case::forced(true, StatusCode::UNAUTHORIZED, 0_usize)]
+#[tokio::test]
+async fn forced_rule_keeps_route_policy(
+    #[case] forced: bool,
+    #[case] expected: StatusCode,
+    #[case] runs: usize,
+) {
+    let settings = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("{}")
+    .unwrap();
+    let state = state_for(&settings);
+    let policy = Arc::new(Policy::passing());
+    let mut injected = rule(Arc::clone(&policy));
+    Arc::get_mut(&mut injected)
+        .unwrap()
+        .force_virtual_key_checks = CheckSwitch(forced);
+    let mut request = Request::get("/global/spend/reset")
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(injected);
+    request.extensions_mut().insert(Arc::clone(&state));
+    let result = Box::pin(authorize(state, None, request, stage_failure_response)).await;
+    let status = match result {
+        Ok(_) => StatusCode::OK,
+        Err(denied) => denied.response.status(),
+    };
+    assert_eq!(status, expected);
+    assert_eq!(policy.runs.load(Ordering::Acquire), runs);
 }

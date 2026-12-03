@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod exemptions;
 mod http;
 mod internal;
 mod oracle_adapter;

@@ -146,3 +146,22 @@ async fn oracle_websocket_denial_records_close_code() {
     assert_eq!(answer.status, Some(403));
     assert_eq!(answer.close, Some(1008));
 }
+
+#[rstest::rstest]
+#[case::metrics(
+    r#"{"mode":"http","master_key":"sk-master","metrics_required":false,"path":"/metrics"}"#
+)]
+#[case::no_master_admin(
+    r#"{"mode":"http","path":"/global/spend/reset","headers":{"authorization":"Bearer sk-user"}}"#
+)]
+#[case::no_master_user_auth(
+    r#"{"mode":"http","path":"/user/auth","headers":{"authorization":"Bearer sk-master"}}"#
+)]
+#[case::public_health(r#"{"mode":"http","master_key":"sk-master","path":"/health/liveliness"}"#)]
+#[tokio::test]
+async fn exempt_requests_pass_full_pipeline(#[case] source: &str) {
+    let input = serde_json::from_str::<ObserveInput>(source).unwrap();
+    let answer = observe(input).await.unwrap();
+    assert_eq!(answer.outcome, "allowed");
+    assert_eq!(answer.status, None);
+}

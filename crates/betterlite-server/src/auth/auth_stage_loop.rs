@@ -9,7 +9,7 @@ use secrecy::SecretString;
 use super::{prefetch_stage, resolver_for, stage_input};
 use crate::auth::auth_errors::FailureContext;
 use crate::auth::auth_identity::{
-    AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, dispatch,
+    AuthBackend, AuthContext, INSTALLED_STAGES, PipelineCredential, StageFailure, dispatch,
 };
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
@@ -23,7 +23,7 @@ pub(crate) async fn run_stages(
     let resolver = resolver_for(&request);
     let mut authenticated: Option<AuthContext> = None;
     let mut body: Option<Bytes> = None;
-    for backend in INSTALLED_STAGES {
+    for backend in stages(&request) {
         // the policy and safety stages read the body; only an authenticated caller makes them buffer anything
         if matches!(
             *backend,
@@ -92,4 +92,24 @@ pub(crate) async fn forward(
         *request.body_mut() = Body::from(bytes);
     }
     next.run(request).await
+}
+
+// Exempt identities still pass transport/body safety and the supplied admission services.
+fn stages(request: &Request<Body>) -> &'static [AuthBackend] {
+    if request
+        .extensions()
+        .get::<PipelineCredential>()
+        .is_some_and(|credential| credential.0.skips())
+    {
+        &[
+            AuthBackend::AuthKeyLookup,
+            AuthBackend::TrustedNetwork,
+            AuthBackend::AuthRequestPolicy,
+            AuthBackend::RequestBodySafety,
+            AuthBackend::AuthAdmission,
+            AuthBackend::CentralAuthChecks,
+        ]
+    } else {
+        INSTALLED_STAGES
+    }
 }

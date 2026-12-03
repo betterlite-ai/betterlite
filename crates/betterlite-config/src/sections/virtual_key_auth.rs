@@ -1,11 +1,9 @@
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
-use betterlite_models::decisions::Json;
 use serde::Deserialize;
 mod tests;
 const ALLOW_USER_AUTH_PATH: &str = "general_settings.allow_user_auth";
-const CUSTOM_AUTH_PATH: &str = "general_settings.custom_auth";
 const POST_CHECKS_PATH: &str = "litellm_settings.enable_post_custom_auth_checks";
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -17,7 +15,6 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct General {
     allow_user_auth: Option<RawFlag>,
-    custom_auth: Option<Json>,
 }
 #[derive(Debug, Default, Deserialize)]
 struct Library {
@@ -40,16 +37,6 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        if self
-            .general_settings
-            .custom_auth
-            .as_ref()
-            .is_some_and(|value| *value != Json::Null)
-        {
-            return Err(ConfigError::Unsupported {
-                paths: vec![CUSTOM_AUTH_PATH.to_owned()],
-            });
-        }
         Ok(Settings {
             allow_user_auth: flag(
                 self.general_settings.allow_user_auth,

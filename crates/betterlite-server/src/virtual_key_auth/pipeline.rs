@@ -4,7 +4,7 @@ use super::lifecycle;
 use crate::auth::auth_context_sources::PreAuthenticated;
 use crate::auth::auth_context_sources::rewrite;
 use crate::auth::auth_errors::{FailureContext, ServerPorts};
-use crate::auth::auth_identity::{AuthContext, PipelineCredential, StageFailure};
+use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::auth_key_lookup::ConfiguredMasterKey;
 use crate::auth::auth_model_budgets::SharedViews;
 use crate::auth::auth_resource_grants::denial_response;
@@ -158,6 +158,7 @@ fn staged_request(
     master: Option<&SecretString>,
 ) -> Request<Body> {
     let context = lifecycle::context(state, &parts, token);
+    let credential = super::stages::credential(state, &parts, master);
     let mut request = Request::from_parts(parts, Body::from(bytes));
     if let Some(configured) = master {
         request
@@ -165,7 +166,7 @@ fn staged_request(
             .insert(ConfiguredMasterKey(configured.clone()));
     }
     request.extensions_mut().insert(SharedViews::default());
-    request.extensions_mut().insert(PipelineCredential);
+    request.extensions_mut().insert(credential);
     request.extensions_mut().insert(PreAuthenticated(context));
     request
 }

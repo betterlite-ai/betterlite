@@ -4,6 +4,7 @@ use axum::body::{Body, Bytes};
 use axum::http::Request;
 use betterlite_auth::auth_identity::errors::AuthError;
 use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
+use betterlite_auth::central_auth_checks::exemptions::Exemption;
 pub(crate) use betterlite_server_base::auth_context::AuthContext;
 use secrecy::SecretString;
 
@@ -59,7 +60,7 @@ use crate::auth::virtual_key_routes::VirtualKeyRouteStageInput;
 use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
 use crate::error_body::AuthenticationFailure;
 #[derive(Clone)]
-pub(crate) struct PipelineCredential;
+pub(crate) struct PipelineCredential(pub(crate) Exemption);
 #[derive(Clone, Debug)]
 pub struct CarriedStageInput {
     pub context: AuthContext,

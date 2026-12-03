@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rstest::rstest;
 
-use crate::loader::ConfigLoader;
+use crate::loader::{ConfigError, ConfigLoader};
 use crate::types::Config;
 
 fn load(source: &str) -> Config {
@@ -64,14 +64,35 @@ fn post_checks_default_false(#[case] source: &str, #[case] expected: bool) {
     assert_eq!(load(source).sections.virtual_key_auth.post_checks, expected);
 }
 
-#[test]
-fn uninstalled_backend_rejected() {
+#[rstest]
+#[case::named("general_settings:\n  custom_auth: example.auth")]
+#[case::before_environment(include_str!("../../../tests/fixtures/litellm/pass_through_config.yaml"))]
+fn uninstalled_backend_rejected(#[case] source: &str) {
     let error = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings:\n  custom_auth: example.auth")
+    .load(source)
     .unwrap_err();
-    assert!(error.to_string().contains("general_settings.custom_auth"));
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("uninstalled hooks must fail before resolving unrelated environment settings");
+    };
+    assert_eq!(paths, vec!["general_settings.custom_auth".to_owned()]);
+}
+
+#[rstest]
+#[case::disabled(false)]
+#[case::enabled(true)]
+fn flags_resolve_environment(#[case] enabled: bool) {
+    let configured = ConfigLoader {
+        lookup: BTreeMap::from([("B052_AUTH_FLAG".to_owned(), enabled.to_string())]),
+    }
+    .load("general_settings:\n  allow_user_auth: os.environ/B052_AUTH_FLAG\nlitellm_settings:\n  enable_post_custom_auth_checks: os.environ/B052_AUTH_FLAG")
+    .unwrap();
+    assert_eq!(
+        configured.sections.virtual_key_auth.allow_user_auth,
+        enabled
+    );
+    assert_eq!(configured.sections.virtual_key_auth.post_checks, enabled);
 }
 
 // this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do

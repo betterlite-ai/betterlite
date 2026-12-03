@@ -7,6 +7,7 @@ mod lifecycle;
 pub mod oracle_support;
 mod pipeline;
 pub mod ports;
+mod stages;
 mod tests;
 pub mod websocket;
 
