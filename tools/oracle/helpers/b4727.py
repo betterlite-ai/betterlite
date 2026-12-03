@@ -79,7 +79,8 @@ class StubManager:
 def run(input_value: Input) -> list[ToolResponse]:
     server = SERVER.validate_python(input_value["server"])
     tools = TOOLS.validate_python(input_value["tools"])
-    setattr(rest_endpoints, "global_mcp_server_manager", StubManager(server, tools))  # ast-grep-ignore: no-reflection  # noqa: B010  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1020-L1032
+    manager = StubManager(server, tools)
+    setattr(rest_endpoints, "global_mcp_server_manager", manager)  # ast-grep-ignore: no-reflection  # noqa: B010  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1020-L1032
     scope: Scope = {
         "type": "http", "method": "GET", "path": "/mcp-rest/tools/list",
         "headers": list[tuple[bytes, bytes]](), "query_string": b"",
