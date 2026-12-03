@@ -200,6 +200,39 @@ async fn replay_uses_key_disabled_callbacks() {
     );
 }
 
+#[tokio::test]
+async fn replay_drops_proxy_secret_fields() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+    let fixture = listener_fixture(
+        &listener,
+        "general_settings:\n  forward_llm_provider_auth_headers: true\n",
+    );
+    let auth = auth_for(key(r#"{"api_key":"sk-secret-fields"}"#));
+    let body = json(r#"{"model":"g","messages":[],"secret_fields":{"forged":"body-secret"}}"#);
+    let (sent, response) = exchange(
+        &fixture,
+        listener,
+        &auth,
+        post(
+            "/v1/chat/completions",
+            &body,
+            &[
+                ("x-api-key", "provider-secret"),
+                ("authorization", "Bearer auth-secret"),
+            ],
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let upstream = sent.expect("the provider is called");
+    assert!(!upstream.body.contains_key("secret_fields"));
+    let upstream_body = json_text(&upstream.body);
+    for secret in ["provider-secret", "Bearer auth-secret"] {
+        assert!(!upstream_body.contains(secret));
+    }
+}
+
 #[test]
 fn replay_carries_intake_user() {
     let fixture = request_fixture(

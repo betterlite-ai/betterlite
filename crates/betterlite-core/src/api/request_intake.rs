@@ -9,3 +9,5 @@ pub mod pipeline;
 mod projection;
 pub mod settings;
 mod stages;
+
+pub use controls::UNTRUSTED_ROOT_CONTROL_FIELDS;

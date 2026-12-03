@@ -22,7 +22,7 @@ mod harness;
 const FIXED_TIME: f64 = 1_000.0;
 const RECEIVED_AT: f64 = 1_700_000_000.0;
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
-const ROOT_CONTROLS: [&str; 34] = [
+const ROOT_CONTROLS: [&str; 35] = [
     "weights",
     "_router_weights",
     "proxy_server_request",
@@ -47,6 +47,7 @@ const ROOT_CONTROLS: [&str; 34] = [
     "callbacks",
     "service_callback",
     "logger_fn",
+    "litellm_trusted_callback_vars",
     "litellm_disabled_callbacks",
     "_agentic_loop_depth",
     "_agentic_loop_fingerprints",

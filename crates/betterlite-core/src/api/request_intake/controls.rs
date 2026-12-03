@@ -11,7 +11,7 @@ const HEADERS_KEY: &str = "headers";
 const USER_API_KEY_PREFIX: &str = "user_api_key_";
 
 // every proxy-owned root key a caller may not set, in LiteLLM's tuple order
-pub(super) const UNTRUSTED_ROOT_CONTROL_FIELDS: [&str; 34] = [
+pub const UNTRUSTED_ROOT_CONTROL_FIELDS: [&str; 35] = [
     "weights",
     "_router_weights",
     "proxy_server_request",
@@ -36,6 +36,7 @@ pub(super) const UNTRUSTED_ROOT_CONTROL_FIELDS: [&str; 34] = [
     "callbacks",
     "service_callback",
     "logger_fn",
+    "litellm_trusted_callback_vars",
     "litellm_disabled_callbacks",
     "_agentic_loop_depth",
     "_agentic_loop_fingerprints",
