@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::io;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::admitted_user::ReadFault;
@@ -21,6 +22,7 @@ use crate::mcp::live_admission::{
     AdmissionGates, AdmissionRejection, AdmissionRequest, GateFailure,
 };
 use crate::mcp::request_admission::RequestAdmissionError;
+use crate::mcp::request_admission::derived_keys::{DerivedKeyError, Slot};
 use crate::mcp::request_admission::tests::{
     ArmFixture, GateScript, MASTER_KEY, challenge_of, harness, recorded, session_bearer,
     www_authenticate,
@@ -308,9 +310,20 @@ async fn session_wrapped_gate_401_challenges() {
 }
 
 #[tokio::test]
-async fn session_wrapped_proxy_401_challenges() {
+async fn session_wrapped_proxy_401_passes_through() {
     let error = wrapped_session_error(WrappedFailure::Proxy("401")).await;
-    assert!(matches!(error, RequestAdmissionError::Challenge(_)));
+    match error {
+        RequestAdmissionError::Live(AdmissionRejection::Gate(GateRejection::Auth(failure))) => {
+            match *failure {
+                WrappedAuthFailure::Proxy { exception, .. } => {
+                    assert_eq!(exception.code, "401");
+                    assert_eq!(exception.message, "credential rejected");
+                }
+                other => panic!("expected the proxy failure, got {other:?}"),
+            }
+        }
+        other => panic!("expected the wrapped proxy rejection, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -354,4 +367,102 @@ async fn session_keys_are_cached_per_master_key() {
         .await
         .unwrap();
     assert!(!Arc::ptr_eq(&first, &third));
+}
+
+fn secret(text: &str) -> SecretString {
+    SecretString::from(text.to_owned())
+}
+
+#[tokio::test]
+async fn session_concurrent_derivations_share_one_kdf() {
+    let slot: Slot<u32> = Slot::default();
+    let launched = Arc::new(AtomicUsize::new(0));
+    let key = secret("concurrent-master-key");
+    let first = slot.derived(&key, {
+        let launched = Arc::clone(&launched);
+        move |_key| {
+            launched.fetch_add(1, Ordering::SeqCst);
+            Ok(1_u32)
+        }
+    });
+    let second = slot.derived(&key, {
+        let launched = Arc::clone(&launched);
+        move |_key| {
+            launched.fetch_add(1, Ordering::SeqCst);
+            Ok(2_u32)
+        }
+    });
+    let outcomes = tokio::join!(first, second);
+    let shared = outcomes.0.unwrap();
+    let repeated = outcomes.1.unwrap();
+    assert!(Arc::ptr_eq(&shared, &repeated));
+    assert_eq!(launched.load(Ordering::SeqCst), 1_usize);
+}
+
+#[tokio::test]
+async fn session_cancelled_derivation_still_fills_the_cache() {
+    let slot: Slot<u32> = Slot::default();
+    let launched = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(2));
+    let key = secret("cancelled-master-key");
+    let mut pending = Box::pin(slot.derived(&key, {
+        let launched = Arc::clone(&launched);
+        let barrier = Arc::clone(&barrier);
+        move |_key| {
+            let _unblocked = barrier.wait();
+            launched.fetch_add(1, Ordering::SeqCst);
+            Ok(9_u32)
+        }
+    }));
+    tokio::select! {
+        biased;
+        outcome = &mut pending => panic!("the derivation finished before its request was cancelled: {outcome:?}"),
+        () = ready(()) => {}
+    }
+    drop(pending);
+    let _released = barrier.wait();
+    let reused = slot
+        .derived(&key, {
+            let launched = Arc::clone(&launched);
+            move |_key| {
+                launched.fetch_add(1, Ordering::SeqCst);
+                Ok(11_u32)
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(*reused, 9_u32);
+    assert_eq!(launched.load(Ordering::SeqCst), 1_usize);
+}
+
+#[tokio::test]
+async fn session_failed_derivation_is_not_cached() {
+    let slot: Slot<u32> = Slot::default();
+    let key = secret("failed-master-key");
+    let failure = slot
+        .derived(&key, move |_key| Err(DerivedKeyError::Lost))
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, DerivedKeyError::Lost));
+    let derived = slot.derived(&key, move |_key| Ok(5_u32)).await.unwrap();
+    assert_eq!(*derived, 5_u32);
+}
+
+#[tokio::test]
+async fn session_cache_is_keyed_by_the_exact_master_key() {
+    let slot: Slot<u32> = Slot::default();
+    let key = secret("alpha-master-key");
+    let first = slot.derived(&key, |_key| Ok(1_u32)).await.unwrap();
+    let repeated = slot.derived(&key, |_key| Ok(2_u32)).await.unwrap();
+    assert!(Arc::ptr_eq(&first, &repeated));
+    let same_length = slot
+        .derived(&secret("alpha-master-kez"), |_key| Ok(3_u32))
+        .await
+        .unwrap();
+    assert!(!Arc::ptr_eq(&first, &same_length));
+    let other_length = slot
+        .derived(&secret("alpha-master-key-longer"), |_key| Ok(4_u32))
+        .await
+        .unwrap();
+    assert!(!Arc::ptr_eq(&first, &other_length));
 }

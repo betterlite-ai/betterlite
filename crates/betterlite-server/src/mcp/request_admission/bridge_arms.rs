@@ -17,9 +17,8 @@ use super::{
     required_master_key,
 };
 use crate::mcp::admission_fallback::challenge::bridge_invalid_token_challenge;
-use crate::mcp::live_admission::envelope_match::{
-    explicit_credential_matches_envelope as credential_matches_envelope, // ast-grep-ignore: no-long-names
-};
+// ast-grep-ignore: no-long-names - B4679's matcher, named by the task
+use crate::mcp::live_admission::envelope_match::explicit_credential_matches_envelope as credential_matches_envelope;
 use crate::mcp::live_admission::live_policy::map_gate_failure;
 use crate::mcp::live_admission::{AdmissionGates, AdmittedKeyStore};
 

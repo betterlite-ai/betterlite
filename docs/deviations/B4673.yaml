@@ -18,7 +18,10 @@ deviations:
   - what: A failure deriving the gateway session keys from master_key is answered as Http 500 with the mcp_session_token_signing detail.
     why: The configured signing defect path is LiteLLM's own 500, and a derivation failure is an unhandled 500 there. betterlite keeps the 500 status. With the fixed derivation the extra branch is unreachable.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1008
-  - what: The envelope keys and the default session key are derived on the blocking pool and cached in the shared Arc<DerivedKeys> every RequestAdmission carries, keyed by the master key.
-    why: LiteLLM keeps both master-key KDFs in a process-global lru_cache, which betterlite has no place for (no globals) and must not run on an async worker. B8621 must hold one Arc<DerivedKeys> per settings generation so every request of that generation shares it.
+  - what: The envelope keys and the default session key are cached in the shared Arc<DerivedKeys> every RequestAdmission carries, with at most one KDF per slot in flight; a derivation a cancelled request started stays in the admission-owned JoinSet, and the next caller joins it instead of deriving again.
+    why: LiteLLM keeps both master-key KDFs in a process-global lru_cache, which betterlite has no place for (no globals) and must not run on an async worker; coalescing and retaining the job keeps a cache miss to one scrypt run per generation. B8621 must hold one Arc<DerivedKeys> per settings generation so every request of that generation shares it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/outbound_credentials/bridge_credentials.py#L50-L52
+  - what: A configured RS256 session key is resolved on the blocking pool in a slot that does not cache it, and master keys are compared in constant time before a cached derivation is reused.
+    why: LiteLLM re-resolves a configured key on every call and compares its lru_cache keys with ordinary equality; betterlite keeps the fresh resolve and keeps the key comparison off the timing side channel.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/outbound_credentials/session_credentials.py#L50-L52
 kept_bugs: []

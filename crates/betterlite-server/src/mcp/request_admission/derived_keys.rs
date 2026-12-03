@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use betterlite_config::sections::mcp_bearer_credentials::Settings as SigningConfig;
 use betterlite_mcp::bridge_credentials::{BridgeKeyError, envelope_keys_from_master_key};
@@ -8,18 +8,53 @@ use betterlite_mcp::session_credentials::{
 };
 use betterlite_mcp::types::SessionSigningKeys;
 use secrecy::{ExposeSecret as _, SecretString};
+use subtle::ConstantTimeEq as _;
+use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
-// As in LiteLLM's lru_cache(maxsize=8), each master-key KDF runs once per key, not per request
+// As in LiteLLM's lru_cache(maxsize=8), each master-key KDF runs once per settings generation
 #[derive(Default)]
 pub struct DerivedKeys {
-    envelope: Mutex<Option<Cached<EnvelopeKeys>>>,
-    session: Mutex<Option<Cached<SessionSigningKeys>>>,
+    envelope: Slot<EnvelopeKeys>,
+    session: Slot<SessionSigningKeys>,
+    configured_session: Slot<SessionSigningKeys>,
 }
 
-struct Cached<K> {
-    master_key: SecretString,
-    keys: Arc<K>,
+impl DerivedKeys {
+    // The envelope signing and encryption keys, one coalesced KDF per master key
+    pub async fn envelope(
+        &self,
+        master_key: &SecretString,
+    ) -> Result<Arc<EnvelopeKeys>, DerivedKeyError> {
+        self.envelope
+            .derived(master_key, |key| {
+                envelope_keys_from_master_key(key).map_err(DerivedKeyError::from)
+            })
+            .await
+    }
+
+    // Only the scrypt default is cached, as in LiteLLM; a configured RS256 key re-resolves
+    pub async fn session(
+        &self,
+        master_key: &SecretString,
+        signing: &SigningConfig,
+    ) -> Result<Arc<SessionSigningKeys>, DerivedKeyError> {
+        if matches!(signing, SigningConfig::Absent) {
+            return self
+                .session
+                .derived(master_key, |key| {
+                    resolve_session_signing_keys(key, &SigningConfig::Absent)
+                        .map_err(DerivedKeyError::from)
+                })
+                .await;
+        }
+        let configured = signing.clone();
+        self.configured_session
+            .once(master_key, move |key| {
+                resolve_session_signing_keys(key, &configured).map_err(DerivedKeyError::from)
+            })
+            .await
+    }
 }
 
 // A derivation failure, including the blocking task that carried it
@@ -35,79 +70,142 @@ pub enum DerivedKeyError {
     Lost,
 }
 
-impl DerivedKeys {
-    // The envelope signing and encryption keys, derived off the async worker on a cold slot
-    pub async fn envelope(
+struct Cached<K> {
+    master_key: SecretString,
+    keys: Arc<K>,
+}
+
+// The derivation's master key travels back with its outcome, so a waiter knows what it collected
+type Derived<K> = (SecretString, Result<K, DerivedKeyError>);
+
+// The KDFs one key kind owns, so a cancelled request leaves its work and its result behind
+pub(crate) struct Slot<K> {
+    state: Mutex<SlotState<K>>,
+}
+
+struct SlotState<K> {
+    ready: Option<Cached<K>>,
+    tasks: JoinSet<Derived<K>>,
+}
+
+impl<K> Default for SlotState<K> {
+    fn default() -> Self {
+        Self {
+            ready: None,
+            tasks: JoinSet::new(),
+        }
+    }
+}
+
+impl<K> Default for Slot<K> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(SlotState::default()),
+        }
+    }
+}
+
+impl<K: Send + 'static> Slot<K> {
+    // A second caller, cancelled or not, joins the first: at most one KDF per slot at a time
+    pub(crate) async fn derived<D>(
         &self,
         master_key: &SecretString,
-    ) -> Result<Arc<EnvelopeKeys>, DerivedKeyError> {
-        if let Some(keys) = cached(&self.envelope, master_key) {
+        derive: D,
+    ) -> Result<Arc<K>, DerivedKeyError>
+    where
+        D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
+    {
+        let mut state = self.state.lock().await;
+        if let Some(keys) = Self::drain(&mut state, master_key).await? {
             return Ok(keys);
         }
-        let key = master_key.clone();
-        let derived = derive_in_blocking(move || envelope_keys_from_master_key(&key)).await?;
-        let keys = Arc::new(derived?);
-        store(&self.envelope, master_key, &keys);
-        Ok(keys)
+        spawn_derivation(&mut state, master_key, derive);
+        match state.tasks.join_next().await {
+            Some(Ok((key, Ok(material)))) => {
+                let keys = Arc::new(material);
+                state.ready = Some(Cached {
+                    master_key: key,
+                    keys: Arc::clone(&keys),
+                });
+                Ok(keys)
+            }
+            Some(Ok((_key, Err(error)))) => Err(error),
+            Some(Err(error)) => Err(DerivedKeyError::Task(error)),
+            None => Err(DerivedKeyError::Lost),
+        }
     }
 
-    // Only the scrypt-derived default is cached, as in LiteLLM; a configured RS256 key re-resolves
-    pub async fn session(
+    // A configured signing key is not cached, as in LiteLLM, but its job outlives its request
+    pub(crate) async fn once<D>(
         &self,
         master_key: &SecretString,
-        signing: &SigningConfig,
-    ) -> Result<Arc<SessionSigningKeys>, DerivedKeyError> {
-        if !matches!(signing, SigningConfig::Absent) {
-            return derive_session(master_key, signing).await;
+        derive: D,
+    ) -> Result<Arc<K>, DerivedKeyError>
+    where
+        D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
+    {
+        let mut state = self.state.lock().await;
+        if state.tasks.is_empty() {
+            spawn_derivation(&mut state, master_key, derive);
         }
-        if let Some(keys) = cached(&self.session, master_key) {
-            return Ok(keys);
+        match state.tasks.join_next().await {
+            Some(Ok((_key, outcome))) => outcome.map(Arc::new),
+            Some(Err(error)) => Err(DerivedKeyError::Task(error)),
+            None => Err(DerivedKeyError::Lost),
         }
-        let keys = derive_session(master_key, signing).await?;
-        store(&self.session, master_key, &keys);
-        Ok(keys)
+    }
+
+    // Collect jobs an earlier caller left in the slot until the cache answers or no work remains
+    async fn drain(
+        state: &mut SlotState<K>,
+        master_key: &SecretString,
+    ) -> Result<Option<Arc<K>>, DerivedKeyError> {
+        loop {
+            if let Some(cached) = state.ready.as_ref()
+                && master_keys_match(&cached.master_key, master_key)
+            {
+                return Ok(Some(Arc::clone(&cached.keys)));
+            }
+            if state.tasks.is_empty() {
+                return Ok(None);
+            }
+            match state.tasks.join_next().await {
+                Some(Ok((key, Ok(keys)))) => {
+                    state.ready = Some(Cached {
+                        master_key: key,
+                        keys: Arc::new(keys),
+                    });
+                }
+                Some(Ok((job_key, Err(error)))) => {
+                    if master_keys_match(&job_key, master_key) {
+                        return Err(error);
+                    }
+                }
+                Some(Err(error)) => return Err(DerivedKeyError::Task(error)),
+                None => return Ok(None),
+            }
+        }
     }
 }
 
-// Resolve both the default and the configured session keys on the blocking pool
-async fn derive_session(
-    master_key: &SecretString,
-    signing: &SigningConfig,
-) -> Result<Arc<SessionSigningKeys>, DerivedKeyError> {
-    let key = master_key.clone();
-    let signing = signing.clone();
-    let derived = derive_in_blocking(move || resolve_session_signing_keys(&key, &signing)).await?;
-    Ok(Arc::new(derived?))
-}
-
-fn cached<K>(slot: &Mutex<Option<Cached<K>>>, master_key: &SecretString) -> Option<Arc<K>> {
-    let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    let entry = guard.as_ref()?;
-    if entry.master_key.expose_secret() != master_key.expose_secret() {
-        return None;
-    }
-    Some(Arc::clone(&entry.keys))
-}
-
-fn store<K>(slot: &Mutex<Option<Cached<K>>>, master_key: &SecretString, keys: &Arc<K>) {
-    let entry = Cached {
-        master_key: master_key.clone(),
-        keys: Arc::clone(keys),
-    };
-    let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    *guard = Some(entry);
-}
-
-async fn derive_in_blocking<D, T>(derive: D) -> Result<T, DerivedKeyError>
+fn spawn_derivation<K, D>(state: &mut SlotState<K>, master_key: &SecretString, derive: D)
 where
-    D: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
+    K: Send + 'static,
+    D: FnOnce(&SecretString) -> Result<K, DerivedKeyError> + Send + 'static,
 {
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(derive);
-    match tasks.join_next().await {
-        Some(Ok(value)) => Ok(value),
-        Some(Err(error)) => Err(DerivedKeyError::Task(error)),
-        None => Err(DerivedKeyError::Lost),
-    }
+    let key = master_key.clone();
+    state.tasks.spawn_blocking(move || {
+        let outcome = derive(&key);
+        (key, outcome)
+    });
+}
+
+// A constant-time compare, so a shared prefix never shows through a longer compare time
+fn master_keys_match(stored: &SecretString, presented: &SecretString) -> bool {
+    bool::from(
+        stored
+            .expose_secret()
+            .as_bytes()
+            .ct_eq(presented.expose_secret().as_bytes()),
+    )
 }

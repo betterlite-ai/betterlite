@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use betterlite_auth::admitted_user::{AdmittedUserReload, TeamLimits, UserReads};
+use betterlite_auth::admitted_user::{TeamLimits, UserReads};
 // ast-grep-ignore: no-long-names - B10126's setter, named by the task
 use betterlite_auth::admitted_user::with_session_resource_server_id;
 use betterlite_auth::auth_errors::conversion::AuthFailure as GateAuthFailure;
@@ -15,9 +15,7 @@ use super::{
 };
 use crate::mcp::admission_fallback::challenge::gateway_dcr_challenge;
 use crate::mcp::admission_fallback::targets::TargetQuery;
-use crate::mcp::live_admission::envelope_match::{
-    is_auth_admission_code, is_auth_admission_status,
-};
+use crate::mcp::live_admission::envelope_match::is_auth_admission_status;
 use crate::mcp::live_admission::live_gates::mapping::GateRejection;
 use crate::mcp::live_admission::live_policy::map_gate_failure;
 use crate::mcp::live_admission::{AdmissionGates, AdmissionRejection, AdmittedKeyStore};
@@ -126,9 +124,8 @@ impl GateStatus for GateRejection {
                 | GateAuthFailure::ModelAccessDenied { status_code, .. } => {
                     is_auth_admission_status(*status_code)
                 }
-                GateAuthFailure::Proxy { exception, .. } => {
-                    is_auth_admission_code(Some(exception.code.as_str()))
-                }
+                // ProxyException is not an HTTPException, so that catch lets it through
+                GateAuthFailure::Proxy { .. } => false,
                 GateAuthFailure::BudgetExceeded { .. }
                 | GateAuthFailure::Database(_)
                 | GateAuthFailure::Other { .. } => false,
