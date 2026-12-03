@@ -95,12 +95,16 @@ impl GrantReads for Reads {
     }
     async fn team(&self, id: &str, fresh: bool) -> Result<Option<TeamRecord>, GrantReadError> {
         drop(self.record(format!("grant:{id}:{fresh}")));
-        let object_permission = self.team_permission(id, fresh).await.unwrap();
-        Ok(Some(TeamRecord {
-            blocked: false,
-            access_group_ids: Vec::new(),
-            object_permission,
-        }))
+        self.team_permission(id, fresh)
+            .await
+            .map(|object_permission| {
+                Some(TeamRecord {
+                    blocked: false,
+                    access_group_ids: Vec::new(),
+                    object_permission,
+                })
+            })
+            .map_err(|never| match never {})
     }
     async fn user_team_ids(
         &self,
