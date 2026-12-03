@@ -59,16 +59,11 @@ struct CatalogStreamCostCalculator<'lookup> {
 impl StreamCostCalculator for CatalogStreamCostCalculator<'_> {
     fn completion_cost(
         &self,
-        usage: &Usage,
+        _usage: &Usage,
         model_name: &str,
         service_tier: Option<&str>,
     ) -> Option<Decimal> {
-        let usage = CostUsage {
-            prompt_tokens: usage.prompt_tokens,
-            completion_tokens: usage.completion_tokens,
-            total_tokens: usage.total_tokens,
-            ..CostUsage::default()
-        };
+        let usage = CostUsage::default();
         let extras = PromptExtras::default();
         let request = GenericCostRequest {
             model: model_name,
