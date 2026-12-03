@@ -179,13 +179,13 @@ async fn bridge_delegate_refused_key_reload_stays_a_live_401() {
         RequestAdmissionError::Live(AdmissionRejection::Http { status, .. }) => {
             assert_eq!(status, 401);
         }
-        other @ RequestAdmissionError::Headers(_)
-        | other @ RequestAdmissionError::Auth(_)
-        | other @ RequestAdmissionError::Live(_)
-        | other @ RequestAdmissionError::Reload(_)
-        | other @ RequestAdmissionError::Http { .. }
-        | other @ RequestAdmissionError::Challenge(_)
-        | other @ RequestAdmissionError::Anonymous(_) => {
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Reload(_)
+        | RequestAdmissionError::Http { .. }
+        | RequestAdmissionError::Challenge(_)
+        | RequestAdmissionError::Anonymous(_)) => {
             panic!("expected the live 401, got {other:?}")
         }
     }
@@ -235,12 +235,12 @@ async fn bridge_dual_credential_principal_mismatch_is_403() {
             };
             assert_eq!(detail, serde_json::to_value(expected).unwrap());
         }
-        other @ RequestAdmissionError::Headers(_)
-        | other @ RequestAdmissionError::Auth(_)
-        | other @ RequestAdmissionError::Live(_)
-        | other @ RequestAdmissionError::Reload(_)
-        | other @ RequestAdmissionError::Challenge(_)
-        | other @ RequestAdmissionError::Anonymous(_) => {
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Reload(_)
+        | RequestAdmissionError::Challenge(_)
+        | RequestAdmissionError::Anonymous(_)) => {
             panic!("expected the 403, got {other:?}")
         }
     }

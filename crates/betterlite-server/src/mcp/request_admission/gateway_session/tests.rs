@@ -5,7 +5,7 @@ use std::future::{Future, ready};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_auth::admitted_user::ReadFault;
@@ -97,12 +97,12 @@ async fn session_invalid_signing_config_is_500() {
                 ))
             );
         }
-        other @ RequestAdmissionError::Headers(_)
-        | other @ RequestAdmissionError::Auth(_)
-        | other @ RequestAdmissionError::Live(_)
-        | other @ RequestAdmissionError::Reload(_)
-        | other @ RequestAdmissionError::Challenge(_)
-        | other @ RequestAdmissionError::Anonymous(_) => {
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Reload(_)
+        | RequestAdmissionError::Challenge(_)
+        | RequestAdmissionError::Anonymous(_)) => {
             panic!("expected the signing 500, got {other:?}")
         }
     }
@@ -187,12 +187,12 @@ async fn session_reload_503_passes_through() {
     .unwrap_err();
     match error {
         RequestAdmissionError::Reload(failure) => assert_eq!(failure.status(), 503),
-        other @ RequestAdmissionError::Headers(_)
-        | other @ RequestAdmissionError::Auth(_)
-        | other @ RequestAdmissionError::Live(_)
-        | other @ RequestAdmissionError::Http { .. }
-        | other @ RequestAdmissionError::Challenge(_)
-        | other @ RequestAdmissionError::Anonymous(_) => {
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Http { .. }
+        | RequestAdmissionError::Challenge(_)
+        | RequestAdmissionError::Anonymous(_)) => {
             panic!("expected the reload 503, got {other:?}")
         }
     }
@@ -235,13 +235,13 @@ async fn session_live_policy_503_passes_through() {
         RequestAdmissionError::Live(AdmissionRejection::Http { status, .. }) => {
             assert_eq!(status, 503);
         }
-        other @ RequestAdmissionError::Headers(_)
-        | other @ RequestAdmissionError::Auth(_)
-        | other @ RequestAdmissionError::Live(_)
-        | other @ RequestAdmissionError::Reload(_)
-        | other @ RequestAdmissionError::Http { .. }
-        | other @ RequestAdmissionError::Challenge(_)
-        | other @ RequestAdmissionError::Anonymous(_) => {
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Reload(_)
+        | RequestAdmissionError::Http { .. }
+        | RequestAdmissionError::Challenge(_)
+        | RequestAdmissionError::Anonymous(_)) => {
             panic!("expected the live 503, got {other:?}")
         }
     }
@@ -265,13 +265,13 @@ async fn session_budget_failure_passes_through() {
         RequestAdmissionError::Live(AdmissionRejection::Http { status, .. }) => {
             assert_eq!(status, 429);
         }
-        other @ RequestAdmissionError::Headers(_)
-        | other @ RequestAdmissionError::Auth(_)
-        | other @ RequestAdmissionError::Live(_)
-        | other @ RequestAdmissionError::Reload(_)
-        | other @ RequestAdmissionError::Http { .. }
-        | other @ RequestAdmissionError::Challenge(_)
-        | other @ RequestAdmissionError::Anonymous(_) => {
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Reload(_)
+        | RequestAdmissionError::Http { .. }
+        | RequestAdmissionError::Challenge(_)
+        | RequestAdmissionError::Anonymous(_)) => {
             panic!("expected the budget status, got {other:?}")
         }
     }
@@ -362,12 +362,12 @@ async fn session_wrapped_gate_401_challenges() {
             assert_eq!(challenge.status, 401);
             assert!(www_authenticate(&challenge).contains("invalid_token"));
         }
-        other @ RequestAdmissionError::Headers(_)
-        | other @ RequestAdmissionError::Auth(_)
-        | other @ RequestAdmissionError::Live(_)
-        | other @ RequestAdmissionError::Reload(_)
-        | other @ RequestAdmissionError::Http { .. }
-        | other @ RequestAdmissionError::Anonymous(_) => {
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Reload(_)
+        | RequestAdmissionError::Http { .. }
+        | RequestAdmissionError::Anonymous(_)) => {
             panic!("expected the wrapped 401 challenge, got {other:?}")
         }
     }
@@ -383,22 +383,22 @@ async fn session_wrapped_proxy_401_passes_through() {
                     assert_eq!(exception.code, "401");
                     assert_eq!(exception.message, "credential rejected");
                 }
-                other @ WrappedAuthFailure::BudgetExceeded { .. }
-                | other @ WrappedAuthFailure::ModelAccessDenied { .. }
-                | other @ WrappedAuthFailure::Http { .. }
-                | other @ WrappedAuthFailure::Database(_)
-                | other @ WrappedAuthFailure::Other { .. } => {
+                other @ (WrappedAuthFailure::BudgetExceeded { .. }
+                | WrappedAuthFailure::ModelAccessDenied { .. }
+                | WrappedAuthFailure::Http { .. }
+                | WrappedAuthFailure::Database(_)
+                | WrappedAuthFailure::Other { .. }) => {
                     panic!("expected the proxy failure, got {other:?}")
                 }
             }
         }
-        other @ RequestAdmissionError::Headers(_)
-        | other @ RequestAdmissionError::Auth(_)
-        | other @ RequestAdmissionError::Live(_)
-        | other @ RequestAdmissionError::Reload(_)
-        | other @ RequestAdmissionError::Http { .. }
-        | other @ RequestAdmissionError::Challenge(_)
-        | other @ RequestAdmissionError::Anonymous(_) => {
+        other @ (RequestAdmissionError::Headers(_)
+        | RequestAdmissionError::Auth(_)
+        | RequestAdmissionError::Live(_)
+        | RequestAdmissionError::Reload(_)
+        | RequestAdmissionError::Http { .. }
+        | RequestAdmissionError::Challenge(_)
+        | RequestAdmissionError::Anonymous(_)) => {
             panic!("expected the wrapped proxy rejection, got {other:?}")
         }
     }
@@ -451,6 +451,8 @@ fn secret(text: &str) -> SecretString {
     SecretString::from(text.to_owned())
 }
 
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
+
 // A blocking KDF gate: the job marks itself started, then waits until the test releases it
 #[derive(Default)]
 struct DerivationGate {
@@ -464,18 +466,39 @@ impl DerivationGate {
     // Runs inside the blocking job, never on the test's runtime thread
     fn block_until_released(&self) {
         self.started.notify_one();
+        let deadline = Instant::now().checked_add(RELEASE_TIMEOUT);
         let mut guard = self.guard.lock().unwrap_or_else(PoisonError::into_inner);
         while !self.released.load(Ordering::SeqCst) {
-            guard = self
+            let Some(end) = deadline else {
+                return;
+            };
+            let Some(remaining) = end.checked_duration_since(Instant::now()) else {
+                return;
+            };
+            let (next, _timeout) = self
                 .signal
-                .wait(guard)
+                .wait_timeout(guard, remaining)
                 .unwrap_or_else(PoisonError::into_inner);
+            guard = next;
         }
     }
 
     fn release(&self) {
+        let guard = self.guard.lock().unwrap_or_else(PoisonError::into_inner);
         self.released.store(true, Ordering::SeqCst);
         self.signal.notify_all();
+        drop(guard);
+    }
+}
+
+// Releases the KDF on assertion failures, so a failed test cannot leave the blocking job stuck
+struct GateRelease {
+    gate: Arc<DerivationGate>,
+}
+
+impl Drop for GateRelease {
+    fn drop(&mut self) {
+        self.gate.release();
     }
 }
 
@@ -518,6 +541,9 @@ async fn session_cancelled_derivation_still_fills_the_cache() {
     let slot: Slot<u32> = Slot::default();
     let launched = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(DerivationGate::default());
+    let _release = GateRelease {
+        gate: Arc::clone(&gate),
+    };
     let key = secret("cancelled-master-key");
     let mut pending = Box::pin(slot.derived(
         &key,
@@ -561,6 +587,9 @@ async fn session_cancelled_derivation_still_fills_the_cache() {
 async fn session_shutdown_awaits_a_cancelled_derivation() {
     let slot: Slot<u32> = Slot::default();
     let gate = Arc::new(DerivationGate::default());
+    let _release = GateRelease {
+        gate: Arc::clone(&gate),
+    };
     let key = secret("shutdown-master-key");
     let mut pending = Box::pin(slot.derived(
         &key,
