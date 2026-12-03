@@ -14,15 +14,21 @@ use super::BatchListRouteState;
 use super::{credentials, response, transport};
 use crate::auth::auth_model_patterns::ModelPatternRule;
 
-pub(super) async fn list_target(
+pub(super) enum ModelListKind {
+    Model,
+    Target,
+}
+
+pub(super) async fn list_model_or_target(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
     model: &str,
     principal: Option<&Principal>,
     rule: Arc<ModelPatternRule>,
     max_recurse_depth: i64,
+    kind: ModelListKind,
 ) -> Response {
-    let _credentials = match authorized_model_credentials(
+    let credentials = match authorized_model_credentials(
         state,
         principal,
         rule,
@@ -34,6 +40,17 @@ pub(super) async fn list_target(
         Ok(credentials) => credentials,
         Err(response) => return response,
     };
+    match kind {
+        ModelListKind::Target => list_target_deployments(state, input, model).await,
+        ModelListKind::Model => list_model_page(state, input, model, credentials).await,
+    }
+}
+
+async fn list_target_deployments(
+    state: &BatchListRouteState,
+    input: &BatchListRouteInput,
+    model: &str,
+) -> Response {
     let deployments: Vec<_> = state
         .server
         .executor
@@ -67,26 +84,12 @@ pub(super) async fn list_target(
     Json(BatchListRouteResult::merged(pages)).into_response()
 }
 
-pub(super) async fn list_model(
+async fn list_model_page(
     state: &BatchListRouteState,
     input: &BatchListRouteInput,
     model: &str,
-    principal: Option<&Principal>,
-    rule: Arc<ModelPatternRule>,
-    max_recurse_depth: i64,
+    credentials: JsonObject,
 ) -> Response {
-    let credentials = match authorized_model_credentials(
-        state,
-        principal,
-        rule,
-        max_recurse_depth,
-        model,
-    )
-    .await
-    {
-        Ok(credentials) => credentials,
-        Err(response) => return response,
-    };
     let provider = credentials::text_field(&credentials, "custom_llm_provider")
         .unwrap_or_else(|| String::from("openai"));
     let provider_input = transport::provider_input(

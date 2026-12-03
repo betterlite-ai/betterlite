@@ -106,24 +106,26 @@ pub(crate) async fn list(
     match plan(&input) {
         Err(error) => response::typed_input_failure(&error),
         Ok(BatchListPlan::Model { model }) => {
-            dispatch::list_model(
+            dispatch::list_model_or_target(
                 &state,
                 &input,
                 &model,
                 principal.as_ref(),
                 model_rule,
                 max_recurse_depth,
+                dispatch::ModelListKind::Model,
             )
             .await
         }
         Ok(BatchListPlan::Target { model, .. }) => {
-            dispatch::list_target(
+            dispatch::list_model_or_target(
                 &state,
                 &input,
                 &model,
                 principal.as_ref(),
                 model_rule,
                 max_recurse_depth,
+                dispatch::ModelListKind::Target,
             )
             .await
         }
