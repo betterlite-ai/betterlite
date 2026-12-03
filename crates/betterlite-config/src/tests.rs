@@ -137,3 +137,53 @@ fn a_key_is_unknown_only_when_every_view_ignores_it(#[case] views: &str, #[case]
     let expected: Vec<&str> = unknown.split_whitespace().collect();
     assert_eq!(super::loader::unknown_paths(&sets), expected);
 }
+
+#[rstest::rstest]
+#[case::absent("{}", Vec::<String>::new())]
+#[case::null("{access_groups: null}", Vec::<String>::new())]
+#[case::empty("{access_groups: []}", Vec::<String>::new())]
+#[case::groups("{access_groups: [files, '', files]}", vec![String::from("files"), String::new(), String::from("files")])]
+fn model_info_access_groups_keep_declared_values(
+    #[case] info: &str,
+    #[case] expected: Vec<String>,
+) {
+    let source = format!("model_list:\n  - model_name: chat\n    model_info: {info}\n");
+    let config = map_loader(BTreeMap::new()).load(&source).unwrap();
+    assert_eq!(config.model_list[0].model_info.access_groups, expected);
+}
+
+#[rstest::rstest]
+#[case::scalar("files")]
+#[case::mapping("{files: chat}")]
+#[case::item("[null]")]
+fn model_info_access_groups_reject_wrong_types(#[case] groups: &str) {
+    let source =
+        format!("model_list:\n  - model_name: chat\n    model_info: {{access_groups: {groups}}}\n");
+    let error = map_loader(BTreeMap::new()).load(&source).unwrap_err();
+    assert!(matches!(error, ConfigError::Yaml { .. }));
+}
+
+#[test]
+fn model_info_access_groups_resolve_environment_entries() {
+    let source = "model_list:\n  - model_name: chat\n    model_info: {access_groups: [os.environ/FILES_GROUP]}\n";
+    let values = BTreeMap::from([(String::from("FILES_GROUP"), String::from("files"))]);
+    let config = map_loader(values).load(source).unwrap();
+    assert_eq!(config.model_list[0].model_info.access_groups, ["files"]);
+    let error = map_loader(BTreeMap::new()).load(source).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::MissingEnvironment { path, variable }
+        if path == "model_list.0.model_info.access_groups.0" && variable == "FILES_GROUP")
+    );
+}
+
+#[rstest::rstest]
+#[case::absent("{}", "ModelInfo { id: None }")]
+#[case::groups(
+    "{access_groups: [files]}",
+    r#"ModelInfo { id: None, access_groups: ["files"] }"#
+)]
+fn model_info_debug_shows_configured_groups(#[case] info: &str, #[case] expected: &str) {
+    let source = format!("model_list:\n  - model_name: chat\n    model_info: {info}\n");
+    let config = map_loader(BTreeMap::new()).load(&source).unwrap();
+    assert_eq!(format!("{:?}", config.model_list[0].model_info), expected);
+}
