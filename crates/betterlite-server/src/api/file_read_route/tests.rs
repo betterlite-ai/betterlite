@@ -490,40 +490,40 @@ async fn assert_invalid_list_limits() {
     let limit_state = Setup::new(Arc::new(Sdk::default()))
         .with_pre_call(Arc::clone(&limit_pre_call))
         .state();
-    assert_below_minimum_limit(&limit_state).await;
-    assert_above_maximum_limit(&limit_state).await;
+    assert_out_of_range_limits(&limit_state).await;
     assert_unparsable_limit(&limit_state).await;
     assert!(limit_pre_call.calls().is_empty());
 }
 
-async fn assert_below_minimum_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
-    let below_minimum_reply = call(state, Some(&caller()), "/files?limit=0").await;
-    assert_envelope(
-        &below_minimum_reply,
-        StatusCode::BAD_REQUEST,
-        "invalid_request_error",
-        Some("limit"),
-        "400",
-    );
-    assert_eq!(
-        text(&below_minimum_reply.body, "/error/message"),
-        "Invalid 'limit': integer below minimum value. Expected a value >= 1, but got 0 instead."
-    );
+async fn assert_out_of_range_limits(state: &Arc<FileReadState<support::Catalog, Grants>>) {
+    assert_out_of_range_limit(
+        state,
+        "0",
+        "Invalid 'limit': integer below minimum value. Expected a value >= 1, but got 0 instead.",
+    )
+    .await;
+    assert_out_of_range_limit(
+        state,
+        "10001",
+        "Invalid 'limit': integer above maximum value. Expected a value <= 10000, but got 10001 instead.",
+    )
+    .await;
 }
 
-async fn assert_above_maximum_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
-    let above_maximum_reply = call(state, Some(&caller()), "/files?limit=10001").await;
+async fn assert_out_of_range_limit(
+    state: &Arc<FileReadState<support::Catalog, Grants>>,
+    value: &str,
+    message: &str,
+) {
+    let reply = call(state, Some(&caller()), &format!("/files?limit={value}")).await;
     assert_envelope(
-        &above_maximum_reply,
+        &reply,
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
         Some("limit"),
         "400",
     );
-    assert_eq!(
-        text(&above_maximum_reply.body, "/error/message"),
-        "Invalid 'limit': integer above maximum value. Expected a value <= 10000, but got 10001 instead."
-    );
+    assert_eq!(text(&reply.body, "/error/message"), message);
 }
 
 async fn assert_unparsable_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
