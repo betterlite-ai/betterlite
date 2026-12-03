@@ -8,8 +8,8 @@ use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::codestral_records::reply::CodestralReply;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_vertex::endpoint_target::partner::Partner;
 use betterlite_vertex::model_policy::error::VertexAiError;
-use betterlite_vertex::model_policy::partners::should_use_openai_handler;
 use betterlite_vertex::partner_count::response::PartnerCount;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use secrecy::SecretString;
@@ -146,8 +146,8 @@ fn partner(
             input.litellm_params.get(TEXT_COMPLETION),
             Some(Value::Bool(true))
         );
-    let claude = !fim && model.contains("claude");
-    let openai_like = !fim && !claude && should_use_openai_handler(&model);
+    let claude = !fim && partner == Partner::Claude;
+    let openai_like = !fim && partner == Partner::Llama;
     if fim {
         input
             .optional_params

@@ -173,6 +173,7 @@ async fn dispatched(prepared: &VertexPartnerPrepared) -> (String, u16) {
 #[case::claude("claude-sonnet-4-6", "claude")]
 // the OpenAI-shaped handler wins even when the model also names Mistral
 #[case::openai_handler_first("llama-mistral-hybrid", "openai_like")]
+#[case::openai_handler_first_claude("claude-llama-hybrid", "openai_like")]
 #[tokio::test]
 async fn selection_dispatches_to_the_partner_arm(#[case] model: &str, #[case] arm: &'static str) {
     let prepared =
