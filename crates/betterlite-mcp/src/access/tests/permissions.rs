@@ -1,5 +1,5 @@
 #![cfg(test)]
-use super::support::{Reads, permission};
+use super::support::{Reads, State, permission};
 use crate::auth::object_permission_hydration::reads::{
     CachedLink, EndUserEntitlement, ObjectPermission, ObjectPermissionReads, OrgPermissionLink,
 };
@@ -8,6 +8,21 @@ use crate::server_grants::{GrantReads, RegistryGrantReads, TeamRecord, ToolGrant
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+
+fn team_grant(state: &State, id: &str) -> TeamRecord {
+    let object_permission = match state.fault.as_deref() {
+        Some("unloadable") => Some(
+            serde_json::from_str(r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#)
+                .unwrap(),
+        ),
+        Some(_) | None => state.grants.get(id).map(|ids| permission(ids)),
+    };
+    TeamRecord {
+        blocked: false,
+        access_group_ids: Vec::new(),
+        object_permission,
+    }
+}
 
 impl ObjectPermissionReads for Reads {
     type Error = Infallible;
@@ -35,16 +50,7 @@ impl ObjectPermissionReads for Reads {
         id: &str,
         _fresh: bool,
     ) -> Result<Option<ObjectPermission>, Infallible> {
-        let state = self.0.lock().unwrap();
-        match state.fault.as_deref() {
-            Some("unloadable") => Ok(Some(
-                serde_json::from_str(
-                    r#"{"object_permission_id":"lost","mcp_toolsets":["missing"]}"#,
-                )
-                .unwrap(),
-            )),
-            Some(_) | None => Ok(state.grants.get(id).map(|ids| permission(ids))),
-        }
+        Ok(team_grant(&self.0.lock().unwrap(), id).object_permission)
     }
     async fn org_object_permission_link(&self, _id: &str) -> Result<OrgPermissionLink, Infallible> {
         Ok(OrgPermissionLink::NoPermission)
@@ -94,17 +100,10 @@ impl GrantReads for Reads {
         self
     }
     async fn team(&self, id: &str, fresh: bool) -> Result<Option<TeamRecord>, GrantReadError> {
-        drop(self.record(format!("grant:{id}:{fresh}")));
-        self.team_permission(id, fresh)
-            .await
-            .map(|object_permission| {
-                Some(TeamRecord {
-                    blocked: false,
-                    access_group_ids: Vec::new(),
-                    object_permission,
-                })
-            })
-            .map_err(|never| match never {})
+        Ok(Some(team_grant(
+            &self.record(format!("grant:{id}:{fresh}")),
+            id,
+        )))
     }
     async fn user_team_ids(
         &self,
