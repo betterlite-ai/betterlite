@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::Path;
 
@@ -73,37 +74,38 @@ fn answered_at(
         None => (0, pointer),
     };
     let value = if pointer.starts_with("/upstream/") {
-        upstream_value(requests.get(index)?, rest)?
+        let request = requests.get(index)?;
+        if rest.is_empty() {
+            Value::from(format!("{} {}", request.method, request.path))
+        } else {
+            part_value(
+                &request.headers,
+                &request.body,
+                rest,
+                rest.strip_prefix("/body"),
+            )?
+        }
     } else {
-        response_value(responses.get(index)?, rest)?
+        let response = responses.get(index)?;
+        if rest == "/status" {
+            Value::from(response.status)
+        } else {
+            part_value(&response.headers, &response.body, rest, Some(rest))?
+        }
     };
     Some(value.to_string().chars().take(300).collect())
 }
 
-fn response_value(response: &Response, rest: &str) -> Option<Value> {
-    if rest == "/status" {
-        return Some(Value::from(response.status));
+fn part_value(
+    headers: &BTreeMap<String, String>,
+    body: &Value,
+    rest: &str,
+    body_pointer: Option<&str>,
+) -> Option<Value> {
+    match rest.strip_prefix("/headers/") {
+        Some(name) => headers.get(name).map(|value| Value::from(value.as_str())),
+        None => body.pointer(body_pointer?).cloned(),
     }
-    if let Some(name) = rest.strip_prefix("/headers/") {
-        return response
-            .headers
-            .get(name)
-            .map(|value| Value::from(value.as_str()));
-    }
-    response.body.pointer(rest).cloned()
-}
-
-fn upstream_value(request: &ProviderRequest, rest: &str) -> Option<Value> {
-    if rest.is_empty() {
-        return Some(Value::from(format!("{} {}", request.method, request.path)));
-    }
-    if let Some(name) = rest.strip_prefix("/headers/") {
-        return request
-            .headers
-            .get(name)
-            .map(|value| Value::from(value.as_str()));
-    }
-    request.body.pointer(rest.strip_prefix("/body")?).cloned()
 }
 
 type CaseSlices<'slices> = (

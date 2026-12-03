@@ -24,11 +24,12 @@ fn response(model: &str) -> Response {
 }
 
 fn request(model: &str) -> ProviderRequest {
+    let Response { headers, body, .. } = response(model);
     ProviderRequest {
         method: "POST".to_owned(),
         path: format!("/v1/{model}"),
-        headers: BTreeMap::from([("x-model".to_owned(), model.to_owned())]),
-        body: parsed(&format!(r#"{{"model": "{model}"}}"#)),
+        headers,
+        body,
     }
 }
 
