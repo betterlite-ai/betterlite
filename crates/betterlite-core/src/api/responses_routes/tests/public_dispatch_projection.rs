@@ -70,7 +70,12 @@ fn missing_required_parameters_decline() {
         PublicDecline::Binding
     );
     assert_eq!(
-        public_request(PublicSignature::Sync, &[text("x"); 30], &BTreeMap::new()).unwrap_err(),
+        public_request(
+            PublicSignature::Sync,
+            &vec![text("x"); 30],
+            &BTreeMap::new()
+        )
+        .unwrap_err(),
         PublicDecline::Binding
     );
     let duplicate = keyword_map(vec![("input", text("again")), ("model", text("gpt-4o"))]);
@@ -121,6 +126,7 @@ fn api_key_and_base_follow_dispatch_precedence() {
     keyword.insert(String::from("api_base"), text("http://direct"));
     let direct = project(PublicSignature::Sync, &[], &keyword);
     assert_eq!(direct.connection.api_base.as_deref(), Some("http://direct"));
+    keyword.insert(String::from("api_base"), text(""));
     keyword.insert(String::from("base_url"), text(""));
     let empty = project(PublicSignature::Sync, &[], &keyword);
     assert_eq!(empty.connection.api_base.as_deref(), Some(""));

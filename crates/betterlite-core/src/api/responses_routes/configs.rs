@@ -50,7 +50,7 @@ pub struct ResponsesProviderConfig<'env> {
 impl ResponsesProviderConfig<'_> {
     const fn provider(&self) -> ProviderId {
         match self.kind {
-            Kind::OpenAi => ProviderId::OpenAi,
+            Kind::OpenAi => ProviderId::Openai,
             Kind::HostedVllm => ProviderId::HostedVllm,
         }
     }

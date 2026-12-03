@@ -76,7 +76,7 @@ pub fn loads_polling_settings(
     environment: &dyn EnvironmentLookup,
 ) -> Result<PollingSettings, ConfigError> {
     let (raw, _ignored) = parse_view::<Raw>(source)?;
-    raw.convert(environment)
+    raw.settings(environment)
 }
 
 impl Section for Raw {
@@ -86,6 +86,12 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
+        self.settings(environment)
+    }
+}
+
+impl Raw {
+    fn settings(self, environment: &dyn EnvironmentLookup) -> Result<Settings, ConfigError> {
         let mode = self
             .litellm_settings
             .responses
