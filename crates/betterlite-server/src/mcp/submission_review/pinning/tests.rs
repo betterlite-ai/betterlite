@@ -192,11 +192,14 @@ async fn pin_answers_the_generic_500_when_the_write_fails() {
     let reply = call(fixture.router(), post(PIN_PATH, Some(&admin()), "")).await;
     assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(reply.error().kind, "internal_server_error");
-    assert!(
-        !fixture
-            .journal()
-            .iter()
-            .any(|entry| entry.starts_with("registry."))
+    assert_eq!(
+        fixture.journal(),
+        vec![
+            String::from("store.get_mcp_server:test-srv-1"),
+            String::from("registry.server_by_id:test-srv-1"),
+            String::from("catalog.fetch_pinnable:test-srv-1"),
+            String::from("store.set_mcp_server_pinned_tools:test-srv-1"),
+        ]
     );
 }
 
