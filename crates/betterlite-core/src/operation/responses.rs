@@ -18,10 +18,10 @@ pub struct ResponsesRequest {
 #[async_trait]
 pub trait ResponsesCall: Send + Sync {
     async fn create(&self, call: &ResponsesCreateCall)
-    -> Result<ResponsesAnswer, ResponsesFailure>;
+    -> Result<ResponsesResult, ResponsesFailure>;
 }
 
-pub type ResponsesAnswer = Created<()>;
+pub type ResponsesResult = Created<()>;
 
 // The route-shaped failure a create answers with; not_built carries the interception entry the route refuses
 #[derive(Debug)]

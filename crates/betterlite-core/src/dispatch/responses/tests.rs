@@ -16,7 +16,7 @@ use crate::dispatch::NoRules;
 use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::TracingCallLog;
 use crate::operation::responses::{
-    ResponsesAnswer, ResponsesCall, ResponsesFailure, ResponsesRequest,
+    ResponsesCall, ResponsesFailure, ResponsesRequest, ResponsesResult,
 };
 use crate::operation::{CallResult, Operation};
 
@@ -27,8 +27,8 @@ impl ResponsesCall for AnsweredCall {
     async fn create(
         &self,
         _call: &ResponsesCreateCall,
-    ) -> Result<ResponsesAnswer, ResponsesFailure> {
-        Ok(ResponsesAnswer::Raw(raw()))
+    ) -> Result<ResponsesResult, ResponsesFailure> {
+        Ok(ResponsesResult::Raw(raw()))
     }
 }
 
@@ -41,7 +41,7 @@ impl ResponsesCall for RefusingCall {
     async fn create(
         &self,
         _call: &ResponsesCreateCall,
-    ) -> Result<ResponsesAnswer, ResponsesFailure> {
+    ) -> Result<ResponsesResult, ResponsesFailure> {
         Err(ResponsesFailure {
             status: 429,
             error_type: Some(String::from("rate_limit_error")),
@@ -87,7 +87,7 @@ async fn execute(calls: Arc<dyn ResponsesCall>) -> Result<CallResult, DispatchEr
 #[tokio::test]
 async fn the_port_answer_reaches_the_caller() {
     let result = execute(Arc::new(AnsweredCall)).await;
-    let Ok(CallResult::Responses(ResponsesAnswer::Raw(value))) = result else {
+    let Ok(CallResult::Responses(ResponsesResult::Raw(value))) = result else {
         panic!("the entry should answer with the port's raw response");
     };
     assert_eq!(value.get(), "{\"id\":\"resp_1\"}");

@@ -27,7 +27,7 @@ pub fn refusal_entry(error: &InterceptionError) -> Option<&'static str> {
 pub struct RefusingInterception;
 
 #[async_trait]
-impl<Context: Send> CreateInterception<Context> for RefusingInterception {
+impl<Context: Send + 'static> CreateInterception<Context> for RefusingInterception {
     fn mcp_requested(&self, tools: Option<&[JsonValue]>) -> bool {
         tools.is_some_and(|entries| entries.iter().any(names_gateway))
     }

@@ -1,15 +1,14 @@
 use betterlite_context::call_context::CallContext;
 
-use super::Dispatch;
 use super::error::DispatchError;
 use super::log::CallOutcome;
 use crate::operation::Entry;
-use crate::operation::responses::{ResponsesAnswer, ResponsesFailure, ResponsesRequest};
+use crate::operation::responses::{ResponsesFailure, ResponsesRequest, ResponsesResult};
 
 pub async fn execute<Metadata, Client>(
     request: ResponsesRequest,
     context: &CallContext<'_, Metadata, Client>,
-) -> Result<ResponsesAnswer, DispatchError>
+) -> Result<ResponsesResult, DispatchError>
 where
     Metadata: Sync,
     Client: Sync,

@@ -6,16 +6,16 @@ use crate::api::responses_read_routes::{
 use crate::auth::auth_identity::AuthContext;
 use crate::first_byte_sse::ProducedResponse;
 use axum::{Json, response::IntoResponse as _};
-use betterlite_core::operation::responses::ResponsesAnswer;
+use betterlite_core::operation::responses::ResponsesResult;
 
 pub(super) async fn answer(
     state: &CreateState,
-    created: ResponsesAnswer,
+    created: ResponsesResult,
     context: Option<&AuthContext>,
     background: bool,
 ) -> ProducedResponse {
     let plain = match created {
-        ResponsesAnswer::Responses(mut stamped) => {
+        ResponsesResult::Responses(mut stamped) => {
             let response = &mut stamped.response;
             if background && matches!(response.status.as_deref(), Some("queued" | "in_progress")) {
                 let missing = format!("No module named '{}{}'", "litellm_", "enterprise");
@@ -35,10 +35,10 @@ pub(super) async fn answer(
             }
             Json(response).into_response()
         }
-        ResponsesAnswer::Chat(_) => internal("unexpected unadapted chat response"),
-        ResponsesAnswer::Raw(raw) => Json(raw).into_response(),
-        ResponsesAnswer::Live(live) => return stream::answer(*live, state, context.cloned()).await,
-        ResponsesAnswer::Synthetic(value) => match stream::synthetic(*value) {
+        ResponsesResult::Chat(_) => internal("unexpected unadapted chat response"),
+        ResponsesResult::Raw(raw) => Json(raw).into_response(),
+        ResponsesResult::Live(live) => return stream::answer(*live, state, context.cloned()).await,
+        ResponsesResult::Synthetic(value) => match stream::synthetic(*value) {
             Ok(live) => return stream::answer(live, state, context.cloned()).await,
             Err(error) => internal(&error.to_string()),
         },

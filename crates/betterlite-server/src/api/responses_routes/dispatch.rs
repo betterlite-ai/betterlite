@@ -8,7 +8,7 @@ use betterlite_core::dispatch::{
     Dispatch, NoRules, error::DispatchError, log::TracingCallLog, responses,
 };
 use betterlite_core::operation::responses::{
-    ResponsesAnswer, ResponsesCall, ResponsesFailure, ResponsesRequest,
+    ResponsesCall, ResponsesFailure, ResponsesRequest, ResponsesResult,
 };
 use betterlite_logging::logging_pre_post::{
     context::LogContext,
@@ -28,7 +28,7 @@ pub(super) async fn execute(
     provider: Provider,
     call: ResponsesCreateCall,
     logging: LoggingState,
-) -> Result<ResponsesAnswer, DispatchError> {
+) -> Result<ResponsesResult, DispatchError> {
     let dispatch = Arc::new(Dispatch::new(
         Vec::new(),
         Arc::new(NoRules),
@@ -57,7 +57,7 @@ impl ResponsesCall for Pipeline {
     async fn create(
         &self,
         call: &ResponsesCreateCall,
-    ) -> Result<ResponsesAnswer, ResponsesFailure> {
+    ) -> Result<ResponsesResult, ResponsesFailure> {
         let mut logging = self
             .logging
             .lock()

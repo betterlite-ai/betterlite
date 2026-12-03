@@ -13,7 +13,7 @@ use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::operation::responses::ResponsesAnswer;
+use betterlite_core::operation::responses::ResponsesResult;
 use betterlite_error::envelope::WireField;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -90,14 +90,14 @@ pub(super) async fn execute(
 
 async fn complete(
     state: &CreateState,
-    result: Result<ResponsesAnswer, DispatchError>,
+    result: Result<ResponsesResult, DispatchError>,
     context: Option<&AuthContext>,
     background: bool,
     headers: &mut CustomHeadersInput,
 ) -> ProducedResponse {
     match result {
         Ok(created) => {
-            if let ResponsesAnswer::Responses(stamped) = &created {
+            if let ResponsesResult::Responses(stamped) = &created {
                 headers.hidden_params = match transcode(&stamped.hidden) {
                     Ok(hidden) => hidden,
                     Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
