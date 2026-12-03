@@ -66,10 +66,14 @@ fn page_for_input(
     mut batches: Vec<(Option<String>, BatchObject)>,
     input: &BatchListRouteInput,
 ) -> BatchListRouteResult {
-    filter_target_model(&mut batches, input);
-    drop_before_cursor(&mut batches, input);
-    let page_limit = page_limit(input);
-    let has_more = take_page(&mut batches, page_limit);
+    filter_batches(&mut batches, input);
+    let page_limit = input
+        .query
+        .limit
+        .and_then(|limit| usize::try_from(limit).ok())
+        .unwrap_or(DEFAULT_PAGE_LIMIT);
+    let has_more = batches.len() > page_limit;
+    batches.truncate(page_limit);
     let mut data = Vec::with_capacity(batches.len());
     for (model_name, mut batch) in batches {
         if let Some(model_name) = model_name.as_deref() {
@@ -90,10 +94,7 @@ fn page_for_input(
     }
 }
 
-fn filter_target_model(
-    batches: &mut Vec<(Option<String>, BatchObject)>,
-    input: &BatchListRouteInput,
-) {
+fn filter_batches(batches: &mut Vec<(Option<String>, BatchObject)>, input: &BatchListRouteInput) {
     let target_model = input
         .query
         .target_model_names
@@ -115,12 +116,6 @@ fn filter_target_model(
     batches.retain(|(model_name, _batch)| {
         target_model.is_none_or(|target| model_name.as_deref() == Some(target))
     });
-}
-
-fn drop_before_cursor(
-    batches: &mut Vec<(Option<String>, BatchObject)>,
-    input: &BatchListRouteInput,
-) {
     let position = input
         .query
         .after
@@ -134,20 +129,6 @@ fn drop_before_cursor(
     if let Some(position) = position {
         batches.drain(..=position);
     }
-}
-
-fn page_limit(input: &BatchListRouteInput) -> usize {
-    input
-        .query
-        .limit
-        .and_then(|limit| usize::try_from(limit).ok())
-        .unwrap_or(DEFAULT_PAGE_LIMIT)
-}
-
-fn take_page(batches: &mut Vec<(Option<String>, BatchObject)>, page_limit: usize) -> bool {
-    let has_more = batches.len() > page_limit;
-    batches.truncate(page_limit);
-    has_more
 }
 
 async fn read_batches(

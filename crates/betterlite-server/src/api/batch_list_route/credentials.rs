@@ -3,8 +3,6 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::http::StatusCode;
-use axum::response::IntoResponse as _;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
 use betterlite_auth::auth_request_models::RequestedModels;
@@ -177,17 +175,7 @@ pub(super) fn failure_response(
 ) -> axum::response::Response {
     match error {
         AuthorizedCredentialsError::Unauthorized(exception) => {
-            let status = exception
-                .code
-                .parse::<u16>()
-                .ok()
-                .and_then(|code| StatusCode::from_u16(code).ok())
-                .unwrap_or(StatusCode::FORBIDDEN);
-            response::ProxyErrorEnvelope {
-                status,
-                error: exception.to_body(),
-            }
-            .into_response()
+            crate::api::genai_routes::error::failure_response(&exception, false)
         }
         AuthorizedCredentialsError::Credentials(CredentialLookupError::RouterMissing) => {
             response::no_router_failure()

@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_core::api::batch_list_route::BatchListRouteError;
 use betterlite_core::api::batch_list_route::limit::BatchListLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
-use betterlite_error::proxy_exception::body::ProxyErrorBody;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -86,17 +86,16 @@ pub(super) fn proxy_failure(
     code: &str,
     message: &str,
 ) -> Response {
-    ProxyErrorEnvelope {
-        status,
-        error: ProxyErrorBody {
-            message: message.to_owned(),
-            error_type: error_type.to_owned(),
-            param: param.map(str::to_owned),
-            code: code.to_owned(),
-            provider_specific_fields: BTreeMap::default(),
-        },
-    }
-    .into_response()
+    let exception = ProxyException::new(ProxyExceptionInit {
+        message: message.to_owned(),
+        error_type: error_type.to_owned(),
+        param: param.map(str::to_owned),
+        code: ExceptionCode::Text(code.to_owned()),
+        headers: BTreeMap::default(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::default(),
+    });
+    crate::api::genai_routes::error::failure_response(&exception, false)
 }
 
 #[derive(Serialize)]
@@ -110,21 +109,4 @@ struct ValidationIssue {
     msg: String,
     #[serde(rename = "type")]
     kind: String,
-}
-
-pub(super) struct ProxyErrorEnvelope {
-    pub(super) status: StatusCode,
-    pub(super) error: ProxyErrorBody,
-}
-
-impl IntoResponse for ProxyErrorEnvelope {
-    fn into_response(self) -> Response {
-        let Self { status, error } = self;
-        (status, Json(ProxyErrorBodyEnvelope { error })).into_response()
-    }
-}
-
-#[derive(Serialize)]
-struct ProxyErrorBodyEnvelope {
-    error: ProxyErrorBody,
 }

@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_config::sections::xai_identity::Settings as XaiSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::batch_list_route::BatchListRouteInput;
@@ -22,7 +22,6 @@ use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use secrecy::SecretString;
-use std::collections::BTreeMap;
 
 pub(crate) struct ProviderInput {
     provider: BatchListProvider,
@@ -231,16 +230,12 @@ pub(crate) fn failure_response(error: &ProviderError) -> Response {
     if let ProviderError::Limit(limit) = &error {
         return super::response::limit_failure(limit);
     }
-    let body = betterlite_error::proxy_exception::body::ProxyErrorBody {
-        message: error.to_string(),
-        error_type: String::from("internal_server_error"),
-        param: None,
-        code: status.as_u16().to_string(),
-        provider_specific_fields: BTreeMap::default(),
-    };
-    super::response::ProxyErrorEnvelope {
+    let code = status.as_u16().to_string();
+    super::response::proxy_failure(
         status,
-        error: body,
-    }
-    .into_response()
+        "internal_server_error",
+        None,
+        &code,
+        &error.to_string(),
+    )
 }
