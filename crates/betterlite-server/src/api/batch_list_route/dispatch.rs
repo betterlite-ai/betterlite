@@ -59,14 +59,7 @@ pub(super) async fn list_target(
             deployment.api_key.clone(),
             deployment.organization.clone(),
         );
-        match transport::list(
-            &state.server.shared.client,
-            &state.provider_settings,
-            &state.xai_settings,
-            provider_input,
-        )
-        .await
-        {
+        match run_provider_page(state, provider_input).await {
             Ok(page) => pages.push(page),
             Err(error) => return transport::failure_response(error),
         }
@@ -103,14 +96,7 @@ pub(super) async fn list_model(
         credentials::text_field(&credentials, "api_key").map(secrecy::SecretString::from),
         credentials::text_field(&credentials, "organization"),
     );
-    match transport::list(
-        &state.server.shared.client,
-        &state.provider_settings,
-        &state.xai_settings,
-        provider_input,
-    )
-    .await
-    {
+    match run_provider_page(state, provider_input).await {
         Ok(page) => Json(page.encode_for_model(model)).into_response(),
         Err(error) => transport::failure_response(error),
     }
@@ -189,15 +175,21 @@ pub(super) async fn list_provider_page(
         credentials::text_field(&data, "api_key").map(secrecy::SecretString::from),
         credentials::text_field(&data, "organization"),
     );
-    match transport::list(
-        &state.server.shared.client,
-        &state.provider_settings,
-        &state.xai_settings,
-        provider_input,
-    )
-    .await
-    {
+    match run_provider_page(state, provider_input).await {
         Ok(page) => Json(page).into_response(),
         Err(error) => transport::failure_response(error),
     }
+}
+
+async fn run_provider_page(
+    state: &BatchListRouteState,
+    input: transport::ProviderInput,
+) -> Result<BatchListRouteResult, transport::ProviderError> {
+    transport::list(
+        &state.server.shared.client,
+        &state.provider_settings,
+        &state.xai_settings,
+        input,
+    )
+    .await
 }
