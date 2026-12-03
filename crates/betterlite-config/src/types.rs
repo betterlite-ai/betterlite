@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 
 use betterlite_secrets::secret_codec::CipherSettings;
 use secrecy::SecretString;
@@ -42,9 +43,22 @@ pub struct LiteLlmParams {
     pub weight: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ModelInfo {
     pub id: Option<String>,
+    pub access_groups: Vec<String>,
+}
+
+// Empty groups add no catalog metadata; keep existing config debug snapshots unchanged in that case.
+impl fmt::Debug for ModelInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut info = f.debug_struct("ModelInfo");
+        info.field("id", &self.id);
+        if !self.access_groups.is_empty() {
+            info.field("access_groups", &self.access_groups);
+        }
+        info.finish()
+    }
 }
 
 #[derive(Debug, Clone)]

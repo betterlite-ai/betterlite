@@ -82,6 +82,7 @@ fn deployment_of(
         // the dispatch looks a deployment up by its model id, which LiteLLM's model_info.id pins
         model_info: ModelInfo {
             id: Some(resolved.model),
+            access_groups: Vec::new(),
         },
     };
     ChatDeployment::resolve_with(&declared, &core.defaults, None, &core.context(globals)).ok()
@@ -154,3 +155,5 @@ fn fallback_arguments(arguments: &RequestMap, entry: &Json) -> RequestMap {
     }
     attempt
 }
+
+mod tests;
