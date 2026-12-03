@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::fmt;
 use std::future::Future;
 
 use axum::http::{HeaderMap, StatusCode, Uri};
@@ -84,17 +85,39 @@ pub struct ResolveArgs<'flow> {
     pub redirect_uri: &'flow str,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum FlowBody {
     Json(Json),
     Redirect,
 }
 
-#[derive(Clone, Debug)]
+// The JSON body can carry bearer tokens, so Debug shows its shape and never its values.
+impl fmt::Debug for FlowBody {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Json(_body) => formatter.write_str("Json(<redacted>)"),
+            Self::Redirect => formatter.write_str("Redirect"),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct FlowReply {
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: FlowBody,
+}
+
+// A Location or Set-Cookie header can carry a grant, so Debug names the headers and omits their values.
+impl fmt::Debug for FlowReply {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FlowReply")
+            .field("status", &self.status)
+            .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]

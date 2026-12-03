@@ -17,7 +17,7 @@ use betterlite_mcp::server_record::binding::{BindingMode, CallerField};
 use betterlite_mcp::server_record::{MCPOAuthIdentityBinding, MCPServer};
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, Utc};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::failure_hook::ports::Clock;
 use crate::mcp::auth_flows::{
@@ -188,6 +188,14 @@ pub(crate) fn empty_client_auth() -> TokenEndpointClientAuth {
         headers: BTreeMap::new(),
         body: BTreeMap::new(),
     }
+}
+
+// The transport boundary exposes the form's secrets for the assertions that check what was sent.
+pub(crate) fn exposed(values: &[(String, SecretString)]) -> Vec<(String, String)> {
+    values
+        .iter()
+        .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
+        .collect()
 }
 
 pub(crate) fn field(body: &Json, name: &str) -> Json {
@@ -531,16 +539,16 @@ impl UpstreamForm for FakeForm {
     fn post_form(
         &self,
         url: &str,
-        headers: &[(String, String)],
-        form: &[(String, String)],
+        headers: &[(String, SecretString)],
+        form: &[(String, SecretString)],
     ) -> impl Future<Output = Result<UpstreamReply, TransportFailure>> + Send {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(FormCall {
                 url: url.to_owned(),
-                headers: headers.to_vec(),
-                form: form.to_vec(),
+                headers: exposed(headers),
+                form: exposed(form),
             });
         let reply = self
             .replies

@@ -3,15 +3,17 @@ use betterlite_mcp::bridge_mint::finish::{BridgeMintReady, BridgeTokenBody};
 use betterlite_models::decisions::Json;
 use chrono::Utc;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use super::super::{
     AuthFlows, BridgeMint, FaultRenderer, GrantContext, PreparedGrant, no_cache_headers,
     oauth_error_reply,
 };
-use crate::mcp::auth_flows::store::{non_empty_text, token_field};
+use super::json::{ExpiresIn, TextValue, TokenFields, TokenResponse, TokenText};
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowReply};
+
+const NO_ACCESS_TOKEN: &str = "the upstream token response has no usable access_token";
 
 impl<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
     AuthFlows<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
@@ -25,52 +27,92 @@ where
         ready: &BridgeMintReady,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        body: &Json,
+        body: &TokenResponse,
     ) -> FlowReply {
-        let body = with_refresh_scope(body, grant.refresh_scope.as_deref());
+        let token_response = match body {
+            TokenResponse::Fields(fields) => Json::Object(
+                with_refresh_scope(fields, grant.refresh_scope.as_deref()).wire_fields(),
+            ),
+            TokenResponse::Other(_) => Json::Null,
+        };
         let now = self.clock.now().with_timezone(&Utc);
-        match self.bridge.finish_mint(ready, context.server, &body, now) {
+        match self
+            .bridge
+            .finish_mint(ready, context.server, &token_response, now)
+        {
             Ok(minted) => minted_reply(&minted),
             Err(error) => oauth_error_reply(&error),
         }
     }
 
     // The plain arm keeps the upstream token fields LiteLLM forwards, under no-cache headers.
-    pub(super) fn plain_token_reply(&self, body: &Json) -> FlowReply {
-        let Some(access_token) = token_field(body, "access_token").and_then(non_empty_text) else {
-            return self
-                .faults
-                .protocol_fault("the upstream token response has no usable access_token");
+    pub(super) fn plain_token_reply(&self, body: &TokenResponse) -> FlowReply {
+        let Some(fields) = body.fields() else {
+            return self.faults.protocol_fault(NO_ACCESS_TOKEN);
         };
-        let mut reply = IndexMap::new();
-        reply.insert(
-            "access_token".to_owned(),
-            Json::Text(access_token.to_owned()),
-        );
-        let token_type = token_field(body, "token_type")
-            .filter(|value| !matches!(value, Json::Null))
-            .cloned()
-            .unwrap_or_else(|| Json::Text("Bearer".to_owned()));
-        reply.insert("token_type".to_owned(), token_type);
-        let expires_in =
-            token_field(body, "expires_in").filter(|value| !matches!(value, Json::Null));
-        if let Some(expires_in) = expires_in {
-            reply.insert("expires_in".to_owned(), expires_in.clone());
-        }
-        if let Some(refresh_token) = token_field(body, "refresh_token").and_then(non_empty_text) {
-            reply.insert(
-                "refresh_token".to_owned(),
-                Json::Text(refresh_token.to_owned()),
-            );
-        }
-        if let Some(scope) = token_field(body, "scope").and_then(non_empty_text) {
-            reply.insert("scope".to_owned(), Json::Text(scope.to_owned()));
-        }
+        let Some(access_token) = fields
+            .access_token
+            .as_ref()
+            .and_then(TokenText::secret_non_empty)
+        else {
+            return self.faults.protocol_fault(NO_ACCESS_TOKEN);
+        };
+        let reply = TokenReplyBody {
+            access_token,
+            token_type: fields.token_type.as_ref(),
+            expires_in: fields.expires_in.as_ref(),
+            refresh_token: fields
+                .refresh_token
+                .as_ref()
+                .and_then(TokenText::secret_non_empty),
+            scope: fields.scope.as_ref().and_then(TextValue::text_non_empty),
+        };
         FlowReply {
             status: StatusCode::OK,
             headers: no_cache_headers(),
-            body: FlowBody::Json(Json::Object(reply)),
+            body: FlowBody::Json(reply.into_json()),
         }
+    }
+}
+
+// The RFC 6749 5.1 reply; the bearer values stay SecretString until the wire body is built.
+struct TokenReplyBody<'body> {
+    access_token: &'body SecretString,
+    token_type: Option<&'body TextValue>,
+    expires_in: Option<&'body ExpiresIn>,
+    refresh_token: Option<&'body SecretString>,
+    scope: Option<&'body str>,
+}
+
+impl TokenReplyBody<'_> {
+    fn into_json(self) -> Json {
+        let mut body = IndexMap::new();
+        body.insert(
+            "access_token".to_owned(),
+            Json::Text(self.access_token.expose_secret().clone()),
+        );
+        body.insert("token_type".to_owned(), reply_token_type(self.token_type));
+        if let Some(expires_in) = self.expires_in.and_then(ExpiresIn::to_json) {
+            body.insert("expires_in".to_owned(), expires_in);
+        }
+        if let Some(refresh_token) = self.refresh_token {
+            body.insert(
+                "refresh_token".to_owned(),
+                Json::Text(refresh_token.expose_secret().clone()),
+            );
+        }
+        if let Some(scope) = self.scope {
+            body.insert("scope".to_owned(), Json::Text(scope.to_owned()));
+        }
+        Json::Object(body)
+    }
+}
+
+// token_response.get("token_type", "Bearer"), with null and a non-text value both taking the default.
+fn reply_token_type(value: Option<&TextValue>) -> Json {
+    match value {
+        Some(TextValue::Text(text)) => Json::Text(text.clone()),
+        Some(TextValue::Other(_)) | None => Json::Text("Bearer".to_owned()),
     }
 }
 
@@ -100,25 +142,22 @@ fn minted_reply(minted: &BridgeTokenBody) -> FlowReply {
 }
 
 // The refresh request scope answers a body without scope, so the client keeps the renewed grant.
-fn with_refresh_scope(body: &Json, refresh_scope: Option<&str>) -> Json {
+fn with_refresh_scope(fields: &TokenFields, refresh_scope: Option<&str>) -> TokenFields {
     let Some(scope) = refresh_scope else {
-        return body.clone();
+        return fields.clone();
     };
-    let Json::Object(fields) = body else {
-        return body.clone();
-    };
-    if has_scope(fields) {
-        return body.clone();
+    if has_scope(fields.scope.as_ref()) {
+        return fields.clone();
     }
     let mut updated = fields.clone();
-    updated.insert("scope".to_owned(), Json::Text(scope.to_owned()));
-    Json::Object(updated)
+    updated.scope = Some(TextValue::Text(scope.to_owned()));
+    updated
 }
 
-fn has_scope(fields: &IndexMap<String, Json>) -> bool {
-    match fields.get("scope") {
-        Some(Json::Text(text)) => !text.is_empty(),
-        Some(Json::Null) | None => false,
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => true,
+fn has_scope(scope: Option<&TextValue>) -> bool {
+    match scope {
+        Some(TextValue::Text(text)) => !text.is_empty(),
+        Some(TextValue::Other(_)) => true,
+        None => false,
     }
 }

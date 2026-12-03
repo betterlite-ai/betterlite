@@ -4,16 +4,15 @@ use betterlite_mcp::oauth_identity_binding::{EnforceCall, JsonFields};
 use betterlite_mcp::oauth_state::token_rules::validate_token_response;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
-use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
+use secrecy::SecretString;
 use tracing::info;
 
-use self::json::{binding_rejection, stored_value, validation_rejection};
+use self::json::{TokenFields, TokenResponse, binding_rejection, validation_rejection};
 use super::authorize::enforce_mode;
 use super::token_request::{client_auth, credential_source};
 use super::{
     AuthFlows, BridgeMint, GrantContext, GrantPrep, IdentityBinding, PreparedGrant, TokenOutcome,
-    UpstreamForm, UserAccess, UserTokenStore, bad_request, oauth_error_reply,
+    UpstreamForm, UserAccess, UserTokenStore, oauth_error_reply,
 };
 use crate::mcp::dcr_flows::shared::{
     endpoint_not_configured_detail, server_not_oauth2, server_with_endpoints, token_needed_endpoint,
@@ -22,7 +21,7 @@ use crate::mcp::dcr_flows::{DiscoveryJoin, FaultRenderer, UpstreamReply};
 use crate::mcp::oauth_routes::oauth2_gate::ensure_oauth2;
 use crate::mcp::oauth_routes::ports::{FlowError, FlowReply, TokenArgs};
 
-mod json;
+pub(crate) mod json;
 mod reply;
 mod tests;
 
@@ -46,7 +45,10 @@ where
     ) -> Result<FlowReply, FlowError> {
         ensure_oauth2(args.server).map_err(|rejection| server_not_oauth2(rejection.message))?;
         if !matches!(args.grant_type, "authorization_code" | "refresh_token") {
-            return Err(bad_request("Unsupported grant_type"));
+            return Err(FlowError {
+                status: StatusCode::BAD_REQUEST,
+                detail: Json::Text("Unsupported grant_type".to_owned()),
+            });
         }
         let server =
             server_with_endpoints(&self.join, args.server.clone(), token_needed_endpoint).await?;
@@ -116,9 +118,9 @@ where
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
     ) -> Result<TokenOutcome, FlowError> {
-        let mut headers = vec![("Accept".to_owned(), "application/json".to_owned())];
+        let mut headers = vec![("Accept".to_owned(), SecretString::from("application/json"))];
         for (name, value) in &context.token_request.headers {
-            headers.push((name.clone(), value.expose_secret().to_owned()));
+            headers.push((name.clone(), value.clone()));
         }
         let reply = self
             .form
@@ -131,7 +133,7 @@ where
         if !(200..300).contains(&reply.status) {
             return Ok(self.rejected_token(context, grant, &reply));
         }
-        let Ok(body) = serde_json::from_str::<Json>(&reply.body) else {
+        let Ok(body) = serde_json::from_str::<TokenResponse>(&reply.body) else {
             return Ok(TokenOutcome::Reply(
                 self.faults.protocol_fault(INVALID_JSON_BODY),
             ));
@@ -167,20 +169,20 @@ where
         &self,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        body: Json,
+        body: TokenResponse,
     ) -> Result<FlowReply, FlowError> {
         let rules = context.server.fields.token_validation.as_ref();
         if let Some(rules) = rules.filter(|rules| !rules.is_empty()) {
             validate_token_response(
-                &stored_value(&body),
+                &body.validation_value(),
                 rules,
                 &context.server.fields.server_id,
             )
             .map_err(validation_rejection)?;
         }
-        let proof = match &body {
-            Json::Object(fields) => self.bind_token(context, grant, fields).await?,
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
+        let proof = match body.fields() {
+            Some(fields) => self.bind_token(context, grant, fields).await?,
+            None => None,
         };
         if context.server.needs_user_oauth_token() {
             self.store_per_user_token(context, grant, &body, proof.as_deref())
@@ -196,12 +198,9 @@ where
         &self,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        fields: &IndexMap<String, Json>,
+        fields: &TokenFields,
     ) -> Result<Option<String>, FlowError> {
-        let token_response: JsonFields = fields
-            .iter()
-            .map(|(key, value)| (key.clone(), stored_value(value)))
-            .collect();
+        let token_response: JsonFields = fields.json_fields();
         let identity_user = grant
             .bridge_identity
             .as_ref()

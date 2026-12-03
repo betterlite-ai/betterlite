@@ -59,6 +59,35 @@ async fn a_code_exchange_returns_the_upstream_token() {
 }
 
 #[tokio::test]
+async fn the_reply_debug_hides_the_token_values() {
+    let plain = flow_server("");
+    let request = request();
+    let args = token_args(&request, &plain);
+    let mut world = World::default();
+    world.form = FakeForm::default()
+        .with_body(r#"{"access_token":"up-access-secret","refresh_token":"up-refresh-secret"}"#);
+    let reply = exchange(&world, args).await.expect("the token is relayed");
+    let rendered = format!("{reply:?}");
+    assert!(rendered.contains("Json(<redacted>)"));
+    assert!(!rendered.contains("up-access-secret"));
+    assert!(!rendered.contains("up-refresh-secret"));
+}
+
+#[tokio::test]
+async fn a_non_text_token_type_is_answered_as_bearer() {
+    let plain = flow_server("");
+    let request = request();
+    let args = token_args(&request, &plain);
+    let mut world = World::default();
+    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","token_type":42}"#);
+    let reply = exchange(&world, args).await.expect("the token is relayed");
+    assert_eq!(
+        field(&json_body(&reply), "token_type"),
+        Json::Text("Bearer".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn the_form_carries_the_code_and_the_gateway_callback() {
     let plain = flow_server("");
     let request = request();

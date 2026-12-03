@@ -8,8 +8,8 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBridge, World, bridge_callback_server, delegate_server, empty_client_auth, enforced, field,
-    flow_server, header_value, json_body, oauth_error, relay_server, token_args,
+    FakeBridge, World, bridge_callback_server, delegate_server, empty_client_auth, enforced,
+    exposed, field, flow_server, header_value, json_body, oauth_error, relay_server, token_args,
 };
 use crate::mcp::auth_flows::{GrantContext, GrantPrep};
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, SERVER, request};
@@ -50,7 +50,7 @@ async fn a_plain_code_uses_the_gateway_callback() {
         panic!("a plain code is not answered early");
     };
     assert_eq!(
-        grant.token_data,
+        exposed(&grant.token_data),
         vec![
             ("grant_type".to_owned(), "authorization_code".to_owned()),
             ("code".to_owned(), "raw-code".to_owned()),
@@ -146,7 +146,7 @@ async fn a_sealed_code_opens_to_its_upstream_code() {
         panic!("a sealed code is not answered early");
     };
     assert_eq!(
-        grant.token_data.get(1),
+        exposed(&grant.token_data).get(1),
         Some(&("code".to_owned(), "upstream-code".to_owned()))
     );
     let identity = grant
@@ -196,7 +196,7 @@ async fn the_given_verifier_joins_the_form() {
         panic!("a plain code is not answered early");
     };
     assert_eq!(
-        grant.token_data.last(),
+        exposed(&grant.token_data).last(),
         Some(&("code_verifier".to_owned(), "verifier".to_owned()))
     );
 }
@@ -311,7 +311,7 @@ async fn an_enforced_sealed_code_passes_the_binding() {
         panic!("an enforced sealed code is not answered early");
     };
     assert_eq!(
-        grant.token_data.last(),
+        exposed(&grant.token_data).last(),
         Some(&("code_verifier".to_owned(), "verifier".to_owned()))
     );
     let identity = grant
@@ -340,7 +340,7 @@ async fn a_relay_keeps_the_client_redirect_uri() {
         panic!("a relay code is not answered early");
     };
     assert_eq!(
-        grant.token_data.get(2),
+        exposed(&grant.token_data).get(2),
         Some(&("redirect_uri".to_owned(), client_callback.to_owned()))
     );
     assert!(grant.is_bridge);

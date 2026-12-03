@@ -1,9 +1,9 @@
+use axum::http::StatusCode;
 use betterlite_mcp::oauth_identity_binding::RefreshOwnership;
+use betterlite_models::decisions::Json;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{
-    AuthFlows, BridgeMint, GrantContext, GrantPrep, PreparedGrant, bad_request, oauth_error_reply,
-};
+use super::{AuthFlows, BridgeMint, GrantContext, GrantPrep, PreparedGrant, oauth_error_reply};
 use crate::mcp::oauth_routes::ports::FlowError;
 
 impl<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
@@ -19,7 +19,7 @@ where
         let is_bridge = context.server.is_oauth_delegate() && context.server.is_dcr_bridge();
         let mut upstream_scope = None;
         let mut mint_ready = None;
-        let mut refresh_token = context.args.refresh_token.map(str::to_owned);
+        let mut refresh_token = context.args.refresh_token.map(SecretString::from);
         if is_bridge {
             match self
                 .bridge
@@ -28,21 +28,23 @@ where
             {
                 Ok(ready) => {
                     upstream_scope = ready.upstream_scope;
-                    refresh_token = Some(ready.upstream_refresh_token.expose_secret().to_owned());
+                    refresh_token = Some(ready.upstream_refresh_token);
                     mint_ready = Some(ready.ready);
                 }
                 Err(error) => return Ok(GrantPrep::Reply(oauth_error_reply(&error))),
             }
         }
-        let Some(refresh_token) = refresh_token.filter(|value| !value.is_empty()) else {
-            return Err(bad_request(
-                "refresh_token is required for refresh_token grant",
-            ));
+        let Some(refresh_token) = refresh_token.filter(|token| !token.expose_secret().is_empty())
+        else {
+            return Err(FlowError {
+                status: StatusCode::BAD_REQUEST,
+                detail: Json::Text("refresh_token is required for refresh_token grant".to_owned()),
+            });
         };
         let refresh_ownership = if is_bridge {
             RefreshOwnership::Proven
         } else {
-            RefreshOwnership::Presented(SecretString::from(refresh_token.clone()))
+            RefreshOwnership::Presented(refresh_token.clone())
         };
         let refresh_scope = context
             .args
@@ -52,14 +54,14 @@ where
             .or(upstream_scope)
             .filter(|value| !value.is_empty());
         let mut token_data = vec![
-            ("grant_type".to_owned(), "refresh_token".to_owned()),
+            ("grant_type".to_owned(), SecretString::from("refresh_token")),
             ("refresh_token".to_owned(), refresh_token),
         ];
         for (key, value) in &context.token_request.body {
-            token_data.push((key.clone(), value.expose_secret().to_owned()));
+            token_data.push((key.clone(), value.clone()));
         }
         if let Some(scope) = &refresh_scope {
-            token_data.push(("scope".to_owned(), scope.clone()));
+            token_data.push(("scope".to_owned(), SecretString::from(scope.clone())));
         }
         Ok(GrantPrep::Ready(PreparedGrant {
             token_data,

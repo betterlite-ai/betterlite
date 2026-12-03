@@ -1,11 +1,12 @@
+use axum::http::StatusCode;
 use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod;
 use betterlite_mcp::credential_contracts::token_endpoint_auth::TokenEndpointClientAuth;
 use betterlite_mcp::oauth_resource::resource_identity::{
     UpstreamServer, build_upstream_token_request,
 };
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_models::decisions::Json;
 
-use super::bad_request;
 use crate::mcp::dcr_flows::CredentialSource;
 use crate::mcp::oauth_routes::ports::{FlowError, TokenArgs};
 
@@ -66,7 +67,10 @@ pub(crate) fn client_auth(
         Some(client_id),
         client_secret.as_ref(),
     )
-    .map_err(|error| bad_request(&error.to_string()))
+    .map_err(|error| FlowError {
+        status: StatusCode::BAD_REQUEST,
+        detail: Json::Text(error.to_string()),
+    })
 }
 
 const fn auth_method_text(method: MCPTokenEndpointAuthMethod) -> &'static str {

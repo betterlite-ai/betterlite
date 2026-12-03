@@ -1,13 +1,13 @@
+use axum::http::StatusCode;
 use betterlite_mcp::oauth_state::SealCipher;
 use betterlite_mcp::oauth_state::sealed::{BridgeAuthorizationCode, open_bridge_code};
 use betterlite_mcp::server_record::MCPServer;
-use secrecy::ExposeSecret as _;
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
+use secrecy::SecretString;
 
 use super::authorize::enforce_mode;
-use super::{
-    AuthFlows, BridgeMint, GrantContext, GrantPrep, PreparedGrant, bad_request, forbidden,
-    oauth_error_reply,
-};
+use super::{AuthFlows, BridgeMint, GrantContext, GrantPrep, PreparedGrant, oauth_error_reply};
 use crate::mcp::dcr_flows::shared::bridge_relays_registration;
 use crate::mcp::oauth_routes::ports::FlowError;
 
@@ -28,7 +28,10 @@ where
         context: &GrantContext<'_>,
     ) -> Result<GrantPrep, FlowError> {
         let Some(code) = context.args.code.filter(|value| !value.is_empty()) else {
-            return Err(bad_request("code is required for authorization_code grant"));
+            return Err(FlowError {
+                status: StatusCode::BAD_REQUEST,
+                detail: Json::Text("code is required for authorization_code grant".to_owned()),
+            });
         };
         let opened = open_code(context.server, self.cipher.as_ref(), code)?;
         if enforce_mode(context.server) {
@@ -76,9 +79,12 @@ fn open_code(
         });
     };
     if identity.mcp_server_id != server.fields.server_id {
-        return Err(bad_request(
-            "Authorization code was issued for a different MCP server",
-        ));
+        return Err(FlowError {
+            status: StatusCode::BAD_REQUEST,
+            detail: Json::Text(
+                "Authorization code was issued for a different MCP server".to_owned(),
+            ),
+        });
     }
     Ok(OpenedCode {
         code: identity.upstream_code.clone(),
@@ -92,20 +98,38 @@ fn verify_binding_request(
     identity: Option<&BridgeAuthorizationCode>,
 ) -> Result<(), FlowError> {
     let Some(identity) = identity else {
-        return Err(forbidden("oauth_identity_binding_failed"));
+        return Err(FlowError {
+            status: StatusCode::FORBIDDEN,
+            detail: Json::Object(IndexMap::from([(
+                "error".to_owned(),
+                Json::Text("oauth_identity_binding_failed".to_owned()),
+            )])),
+        });
     };
     let nonce = identity
         .oauth_nonce
         .as_deref()
         .filter(|nonce| !nonce.is_empty());
     if nonce.is_none() {
-        return Err(forbidden("oauth_identity_binding_failed"));
+        return Err(FlowError {
+            status: StatusCode::FORBIDDEN,
+            detail: Json::Object(IndexMap::from([(
+                "error".to_owned(),
+                Json::Text("oauth_identity_binding_failed".to_owned()),
+            )])),
+        });
     }
     if context
         .request_user_id
         .is_some_and(|user_id| user_id != identity.litellm_user_id.as_str())
     {
-        return Err(forbidden("oauth_principal_mismatch"));
+        return Err(FlowError {
+            status: StatusCode::FORBIDDEN,
+            detail: Json::Object(IndexMap::from([(
+                "error".to_owned(),
+                Json::Text("oauth_principal_mismatch".to_owned()),
+            )])),
+        });
     }
     if context
         .args
@@ -113,7 +137,13 @@ fn verify_binding_request(
         .filter(|value| !value.is_empty())
         .is_none()
     {
-        return Err(forbidden("oauth_identity_binding_failed"));
+        return Err(FlowError {
+            status: StatusCode::FORBIDDEN,
+            detail: Json::Object(IndexMap::from([(
+                "error".to_owned(),
+                Json::Text("oauth_identity_binding_failed".to_owned()),
+            )])),
+        });
     }
     Ok(())
 }
@@ -123,10 +153,14 @@ fn upstream_redirect_uri(context: &GrantContext<'_>) -> Result<String, FlowError
     let relayed = context.args.redirect_uri.filter(|value| !value.is_empty());
     if bridge_relays_registration(context.server) {
         let Some(redirect_uri) = relayed else {
-            return Err(bad_request(
-                "redirect_uri is required for the authorization_code grant on this server; \
-                 send the same redirect_uri used on the authorization request",
-            ));
+            return Err(FlowError {
+                status: StatusCode::BAD_REQUEST,
+                detail: Json::Text(
+                    "redirect_uri is required for the authorization_code grant on this server; \
+                     send the same redirect_uri used on the authorization request"
+                        .to_owned(),
+                ),
+            });
         };
         return Ok(redirect_uri.to_owned());
     }
@@ -137,17 +171,20 @@ fn code_token_data(
     context: &GrantContext<'_>,
     code: String,
     redirect_uri: &str,
-) -> Vec<(String, String)> {
+) -> Vec<(String, SecretString)> {
     let mut token_data = vec![
-        ("grant_type".to_owned(), "authorization_code".to_owned()),
-        ("code".to_owned(), code),
-        ("redirect_uri".to_owned(), redirect_uri.to_owned()),
+        (
+            "grant_type".to_owned(),
+            SecretString::from("authorization_code"),
+        ),
+        ("code".to_owned(), SecretString::from(code)),
+        ("redirect_uri".to_owned(), SecretString::from(redirect_uri)),
     ];
     for (key, value) in &context.token_request.body {
-        token_data.push((key.clone(), value.expose_secret().to_owned()));
+        token_data.push((key.clone(), value.clone()));
     }
     if let Some(verifier) = context.args.code_verifier.filter(|value| !value.is_empty()) {
-        token_data.push(("code_verifier".to_owned(), verifier.to_owned()));
+        token_data.push(("code_verifier".to_owned(), SecretString::from(verifier)));
     }
     token_data
 }

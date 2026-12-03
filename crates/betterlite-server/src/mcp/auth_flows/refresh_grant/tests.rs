@@ -9,7 +9,7 @@ use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBridge, World, bridge_callback_server, delegate_server, empty_client_auth, field,
+    FakeBridge, World, bridge_callback_server, delegate_server, empty_client_auth, exposed, field,
     flow_server, header_value, json_body, oauth_error, token_args,
 };
 use crate::mcp::auth_flows::{GrantContext, GrantPrep};
@@ -54,7 +54,7 @@ async fn a_plain_refresh_presents_the_client_token() {
         panic!("a plain refresh is not answered early");
     };
     assert_eq!(
-        grant.token_data,
+        exposed(&grant.token_data),
         vec![
             ("grant_type".to_owned(), "refresh_token".to_owned()),
             ("refresh_token".to_owned(), "caller-refresh".to_owned()),
@@ -131,7 +131,7 @@ async fn the_caller_scope_joins_the_form() {
         panic!("a plain refresh is not answered early");
     };
     assert_eq!(
-        grant.token_data.last(),
+        exposed(&grant.token_data).last(),
         Some(&("scope".to_owned(), "read".to_owned()))
     );
     assert_eq!(grant.refresh_scope, Some("read".to_owned()));
@@ -178,7 +178,7 @@ async fn a_bridge_refresh_opens_the_envelope() {
     };
     assert!(grant.is_bridge);
     assert_eq!(
-        grant.token_data,
+        exposed(&grant.token_data),
         vec![
             ("grant_type".to_owned(), "refresh_token".to_owned()),
             ("refresh_token".to_owned(), "upstream-refresh".to_owned()),
@@ -254,7 +254,7 @@ async fn the_upstream_scope_is_sent_when_the_caller_gives_none() {
     };
     assert_eq!(grant.refresh_scope, Some("read write".to_owned()));
     assert_eq!(
-        grant.token_data.last(),
+        exposed(&grant.token_data).last(),
         Some(&("scope".to_owned(), "read write".to_owned()))
     );
 }
@@ -280,7 +280,7 @@ async fn the_caller_scope_wins_over_the_upstream_scope() {
     };
     assert_eq!(grant.refresh_scope, Some("openid".to_owned()));
     assert_eq!(
-        grant.token_data.last(),
+        exposed(&grant.token_data).last(),
         Some(&("scope".to_owned(), "openid".to_owned()))
     );
 }
@@ -303,7 +303,7 @@ async fn a_delegate_that_is_not_a_bridge_presents_the_client_token() {
         panic!("a delegate without a bridge is not answered early");
     };
     assert_eq!(
-        grant.token_data,
+        exposed(&grant.token_data),
         vec![
             ("grant_type".to_owned(), "refresh_token".to_owned()),
             ("refresh_token".to_owned(), "caller-refresh".to_owned()),

@@ -24,7 +24,9 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
+use self::exchange::json::TokenResponse;
 use crate::failure_hook::ports::Clock;
 use crate::mcp::dcr_flows::{StoreFailure, TransportFailure, UpstreamReply};
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply, RequestParts, TokenArgs};
@@ -95,13 +97,13 @@ pub trait IdentityBinding: Send + Sync {
     ) -> impl Future<Output = Result<Option<String>, BindingDenied>> + Send;
 }
 
-// The Oauth2Check client: a form post with the headers this task builds.
+// The Oauth2Check client: a form post whose header and form values stay secret until it sends them.
 pub trait UpstreamForm: Send + Sync {
     fn post_form(
         &self,
         url: &str,
-        headers: &[(String, String)],
-        form: &[(String, String)],
+        headers: &[(String, SecretString)],
+        form: &[(String, SecretString)],
     ) -> impl Future<Output = Result<UpstreamReply, TransportFailure>> + Send;
 }
 
@@ -162,7 +164,7 @@ pub(crate) struct GrantContext<'flow> {
 
 // What each grant branch prepares before the upstream call.
 pub(crate) struct PreparedGrant {
-    pub(crate) token_data: Vec<(String, String)>,
+    pub(crate) token_data: Vec<(String, SecretString)>,
     pub(crate) refresh_ownership: Option<RefreshOwnership>,
     pub(crate) bridge_identity: Option<BridgeAuthorizationCode>,
     pub(crate) mint_ready: Option<BridgeMintReady>,
@@ -178,7 +180,7 @@ pub(crate) enum GrantPrep {
 
 // The upstream call either yields a token body or a reply the flow returns as is.
 pub(crate) enum TokenOutcome {
-    Body(Json),
+    Body(TokenResponse),
     Reply(FlowReply),
 }
 
@@ -211,24 +213,5 @@ pub(crate) fn oauth_error_reply(error: &OauthError) -> FlowReply {
         status: StatusCode::from_u16(error.status).unwrap_or(StatusCode::BAD_GATEWAY),
         headers: no_cache_headers(),
         body: FlowBody::Json(Json::Object(detail)),
-    }
-}
-
-#[must_use]
-pub(crate) fn bad_request(detail: &str) -> FlowError {
-    FlowError {
-        status: StatusCode::BAD_REQUEST,
-        detail: Json::Text(detail.to_owned()),
-    }
-}
-
-// HTTPException(403, {"error": code}) at the identity-binding request checks.
-#[must_use]
-pub(crate) fn forbidden(error: &str) -> FlowError {
-    let mut detail = IndexMap::new();
-    detail.insert("error".to_owned(), Json::Text(error.to_owned()));
-    FlowError {
-        status: StatusCode::FORBIDDEN,
-        detail: Json::Object(detail),
     }
 }

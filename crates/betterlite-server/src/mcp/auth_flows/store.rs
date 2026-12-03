@@ -1,25 +1,35 @@
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_models::decisions::Json;
+use secrecy::{ExposeSecret as _, SecretString};
 use tracing::{info, warn};
 
+use super::exchange::json::{ExpiresIn, TextValue, TokenResponse, TokenText};
 use super::{AuthFlows, GrantContext, PreparedGrant, UserAccess, UserTokenStore};
 
 // The values _store_per_user_token_server_side hands B4713's typed credential row.
-pub struct StoredTokenFields<'token> {
-    pub access_token: &'token str,
-    pub refresh_token: Option<&'token str>,
-    pub expires_in: Option<i64>,
-    pub scopes: Option<Vec<String>>,
+pub(crate) struct StoredTokenFields<'token> {
+    pub(crate) access_token: &'token SecretString,
+    pub(crate) refresh_token: Option<&'token SecretString>,
+    pub(crate) expires_in: Option<i64>,
+    pub(crate) scopes: Option<Vec<String>>,
 }
 
 // _store_per_user_token_server_side's field extraction (L637-L648); no usable access_token gives None.
 #[must_use]
-pub fn stored_token_fields(token_response: &Json) -> Option<StoredTokenFields<'_>> {
-    let access_token = token_field(token_response, "access_token").and_then(non_empty_text)?;
-    let refresh_token = token_field(token_response, "refresh_token").and_then(non_empty_text);
-    let expires_in = token_field(token_response, "expires_in").and_then(expires_in_seconds);
-    let scopes = token_field(token_response, "scope")
-        .and_then(non_empty_text)
+pub(crate) fn stored_token_fields(token_response: &TokenResponse) -> Option<StoredTokenFields<'_>> {
+    let fields = token_response.fields()?;
+    let access_token = fields
+        .access_token
+        .as_ref()
+        .and_then(TokenText::secret_non_empty)?;
+    let refresh_token = fields
+        .refresh_token
+        .as_ref()
+        .and_then(TokenText::secret_non_empty);
+    let expires_in = fields.expires_in.as_ref().and_then(ExpiresIn::seconds);
+    let scopes = fields
+        .scope
+        .as_ref()
+        .and_then(TextValue::text_non_empty)
         .map(|scope| scope.split_whitespace().map(str::to_owned).collect());
     Some(StoredTokenFields {
         access_token,
@@ -34,14 +44,15 @@ pub(crate) async fn store_user_token<Tokens: UserTokenStore>(
     tokens: &Tokens,
     server: &MCPServer,
     user_id: &str,
-    token_response: &Json,
+    token_response: &TokenResponse,
     identity_binding_proof: Option<&str>,
 ) {
     let Some(token) = stored_token_fields(token_response) else {
         return;
     };
+    let stored = token_response.to_json();
     if let Err(failure) = tokens
-        .store(server, user_id, token_response, identity_binding_proof)
+        .store(server, user_id, &stored, identity_binding_proof)
         .await
     {
         warn!(
@@ -58,7 +69,7 @@ pub(crate) async fn store_user_token<Tokens: UserTokenStore>(
         .warm_cache(
             server,
             user_id,
-            token.access_token,
+            token.access_token.expose_secret(),
             token.expires_in,
             identity_binding_proof,
         )
@@ -82,7 +93,7 @@ where
         &self,
         context: &GrantContext<'_>,
         grant: &PreparedGrant,
-        body: &Json,
+        body: &TokenResponse,
         proof: Option<&str>,
     ) {
         let sealed_user = grant
@@ -116,34 +127,6 @@ where
             return;
         }
         store_user_token(&self.tokens, context.server, user_id, body, proof).await;
-    }
-}
-
-pub(crate) fn token_field<'json>(token_response: &'json Json, name: &str) -> Option<&'json Json> {
-    match token_response {
-        Json::Object(fields) => fields.get(name),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
-    }
-}
-
-pub(crate) fn non_empty_text(value: &Json) -> Option<&str> {
-    match value {
-        Json::Text(text) if !text.is_empty() => Some(text.as_str()),
-        Json::Null
-        | Json::Bool(_)
-        | Json::Number(_)
-        | Json::Text(_)
-        | Json::List(_)
-        | Json::Object(_) => None,
-    }
-}
-
-// int(raw_expires): the integer value, a numeric text, or None where Python's int() raises.
-fn expires_in_seconds(value: &Json) -> Option<i64> {
-    match value {
-        Json::Number(number) => number.as_i64(),
-        Json::Text(text) => text.trim().parse::<i64>().ok(),
-        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
 
