@@ -46,14 +46,7 @@ impl PreCheckError {
 
 #[derive(Debug, Error)]
 #[error("the key and team tool permission could not be read")]
-pub struct KeyTeamAccessError(#[source] Box<dyn StdError + Send + Sync>);
-
-impl KeyTeamAccessError {
-    #[must_use]
-    pub fn from_source<Source>(source: Source) -> Self
-    where
-        Source: StdError + Send + Sync + 'static,
-    {
-        Self(Box::new(source))
-    }
+pub struct KeyTeamAccessError {
+    #[source]
+    pub source: Box<dyn StdError + Send + Sync>,
 }

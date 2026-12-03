@@ -3,8 +3,6 @@ use std::collections::BTreeMap;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_principal_metadata::PrincipalFacts;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_models::decisions::Json;
-use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use crate::mcp::catalog_guard::headers::{HeaderSanitizeContext, logging_safe_mcp_headers};
@@ -58,7 +56,9 @@ pub fn during_kwargs(inputs: &DuringHookInputs<'_>) -> Result<McpHookKwargs, Pre
     kwargs.server_name = Some(inputs.server_name.to_owned());
     if let Some(auth) = inputs.auth {
         // Python's during hook kwargs carry the auth record and not its id fields
-        kwargs.user_api_key_auth = Some(auth_record(auth)?);
+        let value = serde_json::to_value(auth).map_err(PreCheckError::Data)?;
+        kwargs.user_api_key_auth =
+            Some(serde_json::from_value(value).map_err(PreCheckError::Data)?);
     }
     Ok(kwargs)
 }
@@ -91,18 +91,14 @@ fn base_kwargs(
 
 fn apply_auth(kwargs: &mut McpHookKwargs, auth: &UserAPIKeyAuth) -> Result<(), PreCheckError> {
     let value = serde_json::to_value(auth).map_err(PreCheckError::Data)?;
-    let facts: PrincipalFacts = serde_json::from_value(value).map_err(PreCheckError::Data)?;
-    kwargs.user_api_key_auth = Some(auth_record(auth)?);
+    let facts: PrincipalFacts =
+        serde_json::from_value(value.clone()).map_err(PreCheckError::Data)?;
+    kwargs.user_api_key_auth = Some(serde_json::from_value(value).map_err(PreCheckError::Data)?);
     kwargs.user_api_key_user_id = facts.user_id;
     kwargs.user_api_key_team_id = facts.team_id;
     kwargs.user_api_key_end_user_id = facts.end_user_id;
     kwargs.user_api_key_hash = facts.api_key_hash;
     Ok(())
-}
-
-fn auth_record(auth: &UserAPIKeyAuth) -> Result<IndexMap<String, Json>, PreCheckError> {
-    let value = serde_json::to_value(auth).map_err(PreCheckError::Data)?;
-    serde_json::from_value(value).map_err(PreCheckError::Data)
 }
 
 fn rate_limit_name(server: &MCPServer) -> String {

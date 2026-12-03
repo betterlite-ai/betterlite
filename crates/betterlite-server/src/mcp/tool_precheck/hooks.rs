@@ -63,11 +63,11 @@ impl McpGuardrailHooks for ProxyLoggingHooks {
         key: Option<&UserAPIKeyAuth>,
         data: &mut JsonMap,
     ) -> Result<(), ProxyHookError> {
-        let key = hook_key(key)?;
+        let record = hook_key(key)?;
         let passed = std::mem::take(data);
         let returned = route_hooks::pre_call_hook(
             self.logging.as_ref(),
-            &key,
+            &record,
             Some(passed),
             CallType::CallMcpTool,
             EndpointType::Generic,
@@ -84,9 +84,13 @@ impl McpGuardrailHooks for ProxyLoggingHooks {
         key: Option<&UserAPIKeyAuth>,
         data: &mut JsonMap,
     ) -> Result<(), ProxyHookError> {
-        let key = hook_key(key)?;
-        route_hooks::during_call_hook(self.logging.as_ref(), data, &key, CallType::CallMcpTool)
-            .await
+        route_hooks::during_call_hook(
+            self.logging.as_ref(),
+            data,
+            &hook_key(key)?,
+            CallType::CallMcpTool,
+        )
+        .await
     }
 }
 

@@ -1,7 +1,5 @@
-use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_records::sync::sync_log_target;
@@ -48,8 +46,9 @@ impl GuardrailLogWriter {
 impl RequestLogger for GuardrailLogWriter {
     fn data(&self) -> Result<JsonValue, RecordError> {
         let target = self.target.lock().unwrap_or_else(PoisonError::into_inner);
-        let params = params_json(&target.litellm_params)?;
-        let model_params = params_json(&target.model_call_params)?;
+        let params = serde_json::to_value(&target.litellm_params).map_err(RecordError::Target)?;
+        let model_params =
+            serde_json::to_value(&target.model_call_params).map_err(RecordError::Target)?;
         Ok(json!({
             "litellm_params": params,
             "model_call_details": {"litellm_params": model_params},
@@ -62,12 +61,6 @@ impl RequestLogger for GuardrailLogWriter {
         sync_log_target(&buckets, &mut target);
         Ok(())
     }
-}
-
-fn params_json(
-    params: &Option<BTreeMap<String, GuardrailValue>>,
-) -> Result<JsonValue, RecordError> {
-    serde_json::to_value(params).map_err(RecordError::Target)
 }
 
 // LiteLLM's _record_mcp_guardrail_evaluations: only the decision records move, and a failure must never replace a block
