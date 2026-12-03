@@ -73,15 +73,17 @@ pub(super) fn build(
     let mut vertex_pinned = BTreeMap::new();
     let mut vertex_models = BTreeMap::new();
     for (deployment, settings) in config.model_list.iter().zip(&vertex_embedding.deployments) {
+        let Some(full_model) = deployment.litellm_params.model.as_deref() else {
+            continue;
+        };
+        let Some(model) = full_model.strip_prefix("vertex_ai/") else {
+            continue;
+        };
         let pinned = pin(&settings.0).map_err(GatewaySetupError::VertexDispatch)?;
         vertex_pinned.insert(deployment.model_name.clone(), pinned.clone());
-        if let Some(model) = deployment.litellm_params.model.as_deref() {
-            vertex_pinned.insert(model.to_owned(), pinned.clone());
-            if let Some(model) = model.strip_prefix("vertex_ai/") {
-                vertex_pinned.insert(model.to_owned(), pinned);
-                vertex_models.insert(deployment.model_name.clone(), model.to_owned());
-            }
-        }
+        vertex_pinned.insert(full_model.to_owned(), pinned.clone());
+        vertex_pinned.insert(model.to_owned(), pinned);
+        vertex_models.insert(deployment.model_name.clone(), model.to_owned());
     }
     let eden = EdenAiEnv {
         api_key: environment
