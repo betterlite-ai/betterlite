@@ -8,6 +8,10 @@ const HOSTED_CHAT_STREAM: &str = concat!(
     "data: [DONE]\n\n",
 );
 const HOSTED_CHAT_REPLY: &str = r#"{"id":"chat-reply","object":"chat.completion","created":1,"model":"upstream","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+const HOSTED_CHAT_STREAM_WITH_USAGE: &str = concat!(
+    "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n",
+    "data: [DONE]\n\n",
+);
 
 #[rstest]
 #[case::groq("groq", "groq/llama-3.1-8b-instant")]
@@ -123,5 +127,34 @@ async fn hosted_text_completion_streams_use_the_gateway_runtime(
         answered.sent.contains("\"stream\":true"),
         "{name}: {}",
         answered.sent
+    );
+}
+
+#[rstest]
+#[case::groq("groq", "groq/llama-3.1-8b-instant")]
+#[case::perplexity("perplexity", "perplexity/sonar")]
+#[tokio::test]
+async fn hosted_text_completion_streams_carry_usage_when_asked(
+    #[case] name: &str,
+    #[case] model: &str,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: {model}, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+    );
+    let answered = answered(
+        state_for(&config(&source)),
+        listener,
+        "/v1/completions",
+        r#"{"model":"hosted-text","prompt":"hello","stream":true,"stream_options":{"include_usage":true}}"#,
+        (200, HOSTED_CHAT_STREAM_WITH_USAGE),
+    )
+    .await;
+    assert_eq!(answered.status, StatusCode::OK, "{name}: {}", answered.raw);
+    assert!(
+        answered.raw.contains("\"usage\":{"),
+        "{name}: {}",
+        answered.raw
     );
 }
