@@ -570,9 +570,7 @@ impl Harness {
             byok: Arc::new(FakeByok {
                 journal: journal.clone(),
             }),
-            tokens: Arc::new(FakeTokens {
-                journal: journal.clone(),
-            }),
+            tokens: Arc::new(FakeTokens { journal }),
             batch: Vec::new(),
             batch_fails: false,
             database: true,
