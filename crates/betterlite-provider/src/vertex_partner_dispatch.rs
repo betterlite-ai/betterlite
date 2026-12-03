@@ -146,8 +146,8 @@ fn partner(
             input.litellm_params.get(TEXT_COMPLETION),
             Some(Value::Bool(true))
         );
-    let claude = !fim && partner == Partner::Claude;
-    let openai_like = !fim && partner == Partner::Llama;
+    let claude = partner == Partner::Claude;
+    let openai_like = partner == Partner::Llama;
     if fim {
         input
             .optional_params
