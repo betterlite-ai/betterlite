@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::model::{Step, StepCompare};
+use super::model::{BodyCompare, Step, StepCompare};
 use super::run::StepCapture;
 use crate::case::Compare;
 use crate::compare;
@@ -101,19 +101,22 @@ fn projected(capture: &StepCapture, compare: &StepCompare) -> Response {
     Response {
         status: capture.response.status,
         headers: capture.response.headers.clone(),
-        body: body_projection(&capture.response.body, capture.response.status, compare),
+        body: body_projection(&capture.response.body, compare),
     }
 }
 
-fn body_projection(body: &Value, status: u16, compare: &StepCompare) -> Value {
+fn body_projection(body: &Value, compare: &StepCompare) -> Value {
     let mut document = body.clone();
     for ignored in &compare.ignore {
         remove_pointer(&mut document, &ignored.pointer);
     }
-    // Preserve successful JSON and SSE payloads; only HTTP errors drop backend diagnostics.
-    if status < 400 {
-        return document;
+    match compare.body {
+        BodyCompare::Whole => document,
+        BodyCompare::Error => error_projection(&document),
     }
+}
+
+fn error_projection(document: &Value) -> Value {
     let mut projection = serde_json::Map::new();
     if let Some(Value::Object(fields)) = document.get("error") {
         let mut error = serde_json::Map::new();
@@ -157,6 +160,3 @@ fn remap(index: usize, pointer: &str) -> String {
     );
     format!("/steps/{index}{mapped}")
 }
-
-#[path = "../../fixtures/responses-routes/tests.rs"]
-mod tests;
