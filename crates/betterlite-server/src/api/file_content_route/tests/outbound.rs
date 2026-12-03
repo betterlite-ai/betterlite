@@ -45,7 +45,7 @@ async fn provider_only_stream_uses_team_key_with_global_wildcard() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, b"team content");
     };
-    let (_, served) = timeout(Duration::from_secs(5), async {
+    let ((), served) = timeout(Duration::from_secs(5), async {
         tokio::join!(exchange, async { provider.await })
     })
     .await

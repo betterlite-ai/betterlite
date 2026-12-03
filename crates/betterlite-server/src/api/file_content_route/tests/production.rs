@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::state::entity_model_access::content::production_rule;
 use axum::http::StatusCode;
 use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
 use betterlite_azure::azure_files::error::AzureFilesError;
@@ -31,9 +30,11 @@ use super::super::key::ContentKey;
 use super::super::open::{environment_variables, failure, integer, kwargs, stream, text, text_map};
 use super::super::ports::{OpenCall, OpenFailure};
 use super::support;
+use crate::auth::entity_model_access::EntityModelRule;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
 use crate::routes::tests::state_for;
+use crate::state::entity_model_access::content::production_rule;
 
 fn dispatch() -> ContentDispatch {
     let config = ConfigLoader {
@@ -67,6 +68,21 @@ async fn production_grants_have_entity_sources() {
     assert!(rule.projects.as_ref().unwrap().store.is_some());
     assert!(rule.member_checks.memberships.is_some());
     assert!((rule.now)() > 1.0_f64);
+    assert_empty_team_caches(&rule).await;
+    assert_empty_project_caches(&rule).await;
+    let missing = state_for(
+        &ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load("{}")
+        .unwrap(),
+    );
+    let unconfigured =
+        production_rule::<support::Catalog>(&missing, &key, &TaskTracker::new(), None).unwrap();
+    assert!(unconfigured.projects.as_ref().unwrap().store.is_some());
+}
+
+async fn assert_empty_team_caches(rule: &EntityModelRule) {
     let teams = rule.teams.as_ref().unwrap();
     assert!(teams.cache.read_team("team").await.unwrap().is_none());
     assert!(
@@ -85,7 +101,13 @@ async fn production_grants_have_entity_sources() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(teams.permission_cache.management_ttl(), 0.0_f64);
+    assert_eq!(
+        teams.permission_cache.management_ttl().to_bits(),
+        0.0_f64.to_bits()
+    );
+}
+
+async fn assert_empty_project_caches(rule: &EntityModelRule) {
     let projects = rule.projects.as_ref().unwrap();
     assert!(
         projects
@@ -103,17 +125,7 @@ async fn production_grants_have_entity_sources() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(projects.cache.management_ttl(), 0.0_f64);
-    let missing = state_for(
-        &ConfigLoader {
-            lookup: BTreeMap::new(),
-        }
-        .load("{}")
-        .unwrap(),
-    );
-    let unconfigured =
-        production_rule::<support::Catalog>(&missing, &key, &TaskTracker::new(), None).unwrap();
-    assert!(unconfigured.projects.as_ref().unwrap().store.is_some());
+    assert_eq!(projects.cache.management_ttl().to_bits(), 0.0_f64.to_bits());
 }
 
 #[test]
@@ -388,6 +400,11 @@ async fn the_pre_call_data_starts_from_the_path_file_id() {
         .replies(vec![Ok(support::buffered_reply(200, &[], b""))]);
     let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
     assert_eq!(support::read(response).await.0, StatusCode::OK);
+    let seen = fixture.pre_call.seen();
+    assert_eq!(
+        seen[0].data.get("file_id"),
+        Some(&JsonValue::String(String::from("file-1")))
+    );
     let calls = support::locked(fixture.opener.calls()).clone();
     assert_eq!(
         calls[0].data.get("file_id"),

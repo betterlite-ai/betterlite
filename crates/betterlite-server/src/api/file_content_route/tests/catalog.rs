@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
+use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
@@ -223,7 +224,7 @@ fn a_stale_catalog_row_is_a_500() {
     let router = catalog.router.as_mut().unwrap();
     let mut snapshot = router.catalog_snapshot().as_ref().clone();
     snapshot.models.clear();
-    *router.catalog.write().unwrap() = std::sync::Arc::new(snapshot);
+    *router.catalog.write().unwrap() = Arc::new(snapshot);
     let error = catalog
         .credentials_with_provider("dep-1", None)
         .unwrap_err();
@@ -261,7 +262,7 @@ fn access_groups_read_the_router_snapshot() {
         String::from("access_groups"),
         Json::List(vec![Json::Text(String::from("files"))]),
     );
-    *router.catalog.write().unwrap() = std::sync::Arc::new(snapshot);
+    *router.catalog.write().unwrap() = Arc::new(snapshot);
     let groups = catalog.model_access_groups().unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups["files"], ["chat"]);

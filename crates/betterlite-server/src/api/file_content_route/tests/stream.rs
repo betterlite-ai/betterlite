@@ -1,5 +1,6 @@
+use std::future::pending;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,16 +15,17 @@ use betterlite_core::api::file_stream_logging::source::{
 };
 use betterlite_core::api::file_stream_logging::{FileContentStreamingResponse, FileStreamSetup};
 use betterlite_models::model_registration::JsonObject;
+use futures_util::future::{Either, select};
 use indexmap::IndexMap;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
-use super::super::ports::{ContentHooks, OpenFailure, OpenedContent, StreamHidden, StreamedReply};
+use super::super::ports::{ContentHooks, OpenedContent, StreamHidden, StreamedReply};
 use super::super::pump::ContentPump;
 use super::support::{self, Fixture};
 
-fn failing_reply() -> Result<OpenedContent, OpenFailure> {
+fn failing_reply() -> OpenedContent {
     let response = FileContentStreamingResponse::new(
         FileStreamSetup {
             source: StreamSource::Sync(Box::new(EmptySource)),
@@ -34,11 +36,11 @@ fn failing_reply() -> Result<OpenedContent, OpenFailure> {
         },
         Arc::new(support::FixedClock),
     );
-    Ok(OpenedContent::Streamed(Box::new(StreamedReply {
+    OpenedContent::Streamed(Box::new(StreamedReply {
         headers: IndexMap::new(),
         response,
         hidden: StreamHidden::default(),
-    })))
+    }))
 }
 
 // the streaming reply is a 200 body of the chunks: provider headers first, then the route's custom headers
@@ -244,7 +246,7 @@ async fn cancelled_stream_closes_without_logging() {
 
 // the source a sync pump wraps: its close is the only observable cleanup
 struct ClosingSyncSource {
-    closed: Arc<std::sync::atomic::AtomicBool>,
+    closed: Arc<AtomicBool>,
 }
 
 impl SyncByteSource for ClosingSyncSource {
@@ -268,14 +270,14 @@ impl ContentHooks for BlockingFailureHooks {
 
     async fn post_call_failure(&self, _data: &JsonObject, _auth: &UserAPIKeyAuth, _error: &str) {
         self.entered.notify_one();
-        std::future::pending::<()>().await;
+        pending::<()>().await;
     }
 }
 
 // a client that disconnects inside the failure hook still closes the stream, because the response is handed only to the tracked close
 #[tokio::test]
 async fn a_pump_dropped_during_the_failure_hook_still_closes() {
-    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let closed = Arc::new(AtomicBool::new(false));
     let response = FileContentStreamingResponse::new(
         FileStreamSetup {
             source: StreamSource::Sync(Box::new(ClosingSyncSource {
@@ -300,10 +302,14 @@ async fn a_pump_dropped_during_the_failure_hook_still_closes() {
         tasks.clone(),
     );
     let mut body = Box::pin(to_bytes(pump.body(), usize::MAX));
-    tokio::select! {
-        () = entered.notified() => {}
-        _ = &mut body => panic!("the failure hook did not block"),
-    }
+    let notified = Box::pin(entered.notified());
+    let outcome = timeout(Duration::from_secs(1), select(notified, &mut body))
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, Either::Left(_)),
+        "the failure hook did not block"
+    );
     drop(body);
     tasks.close();
     timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
@@ -313,13 +319,11 @@ async fn a_pump_dropped_during_the_failure_hook_still_closes() {
 // a source error reaches the failure hook and breaks the committed body, never a JSON envelope
 async fn source_error_breaks_the_body() {
     let fixture = support::basic();
-    fixture.opener.replies(vec![failing_reply()]);
+    fixture.opener.replies(vec![Ok(failing_reply())]);
     let response = support::send(&fixture, support::get("/v1/files/file-1/content")).await;
     assert_eq!(response.status(), StatusCode::OK);
     let broken = to_bytes(response.into_body(), usize::MAX).await;
-    if broken.is_ok() {
-        panic!("a source error reached the client as a whole body");
-    }
+    broken.expect_err("a source error reached the client as a whole body");
     let events = fixture.hooks.events();
     assert_eq!(events.len(), 1);
     assert!(events[0].starts_with("failure:"));
@@ -348,7 +352,7 @@ async fn dropped_stream_closes() {
 // a source whose close waits until the test releases it, so the tracker's wait can prove which tracker owns it
 struct HoldingCloseSource {
     released: Arc<Notify>,
-    closed: Arc<std::sync::atomic::AtomicBool>,
+    closed: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -373,7 +377,7 @@ impl AsyncByteSource for HoldingCloseSource {
 async fn the_route_pump_runs_on_the_servers_task_tracker() {
     let fixture = support::basic();
     let released = Arc::new(Notify::new());
-    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let closed = Arc::new(AtomicBool::new(false));
     let response = FileContentStreamingResponse::new(
         FileStreamSetup {
             source: StreamSource::Async(Box::new(HoldingCloseSource {
@@ -402,9 +406,7 @@ async fn the_route_pump_runs_on_the_servers_task_tracker() {
     tasks.close();
     // the blocked close keeps wait pending only when the pump spawned it on this tracker
     let blocked = timeout(Duration::from_millis(100), tasks.wait()).await;
-    if blocked.is_ok() {
-        panic!("the pump's close did not wait on the request's tracker");
-    }
+    blocked.expect_err("the pump's close did not wait on the request's tracker");
     released.notify_one();
     timeout(Duration::from_secs(1), tasks.wait()).await.unwrap();
     assert!(closed.load(Ordering::SeqCst));

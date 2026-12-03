@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::time::Duration;
 
 use axum::Router;
@@ -49,19 +50,14 @@ async fn configured_model_content(
         let response = app.oneshot(request).await.unwrap();
         let (status, _, body) = support::read(response).await;
         stop.cancel();
-        assert_eq!(
-            status,
-            expected,
-            "{}",
-            String::from_utf8(body.clone()).unwrap()
-        );
+        assert_eq!(status, expected, "{}", from_utf8(&body).unwrap());
         if expected == StatusCode::OK {
             assert_eq!(body, b"configured content");
         } else {
             assert_eq!(support::error_body(&body)["error"]["param"], "model");
         }
     };
-    let (_, served) = timeout(Duration::from_secs(5), async {
+    let ((), served) = timeout(Duration::from_secs(5), async {
         tokio::join!(exchange, async { upstream.await })
     })
     .await

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -79,12 +80,7 @@ async fn production_entity_grants_gate_content(#[case] key: &str, #[case] expect
     );
     request.extensions_mut().insert(state);
     let (status, _, body) = support::read(support::send(&fixture, request).await).await;
-    assert_eq!(
-        status,
-        expected,
-        "{}",
-        String::from_utf8(body.clone()).unwrap()
-    );
+    assert_eq!(status, expected, "{}", from_utf8(&body).unwrap());
     if expected == StatusCode::OK {
         assert_eq!(body, b"allowed");
         assert_eq!(fixture.opener.recorded().len(), 1);
@@ -143,12 +139,7 @@ async fn encoded_model_uses_catalog_access_group(
         .unwrap(),
     ));
     let (status, _, body) = support::read(support::send(&fixture, request).await).await;
-    assert_eq!(
-        status,
-        expected,
-        "{}",
-        String::from_utf8(body.clone()).unwrap()
-    );
+    assert_eq!(status, expected, "{}", from_utf8(&body).unwrap());
     if expected == StatusCode::OK {
         assert_eq!(body, b"allowed");
         assert_eq!(fixture.opener.recorded()[0].file_id, "file-7");

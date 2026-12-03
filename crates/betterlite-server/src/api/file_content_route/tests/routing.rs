@@ -14,12 +14,8 @@ use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::pre_call::route_type::RouteType;
 
-fn buffered() -> Result<OpenedContent, OpenFailure> {
-    Ok(support::buffered_reply(
-        200,
-        &[("content-type", "text/plain")],
-        b"\0abc\xff",
-    ))
+fn buffered() -> OpenedContent {
+    support::buffered_reply(200, &[("content-type", "text/plain")], b"\0abc\xff")
 }
 
 fn recorded(fixture: &Fixture) -> Vec<support::RecordedOpen> {
@@ -46,9 +42,12 @@ async fn assert_alias_body(fixture: &Fixture, path: &str) {
 #[tokio::test]
 async fn content_route_aliases() {
     let fixture = support::basic();
-    fixture
-        .opener
-        .replies(vec![buffered(), buffered(), buffered(), buffered()]);
+    fixture.opener.replies(vec![
+        Ok(buffered()),
+        Ok(buffered()),
+        Ok(buffered()),
+        Ok(buffered()),
+    ]);
     assert_alias_body(&fixture, "/v1/files/file-1/content").await;
     assert_alias_body(&fixture, "/files/file-1/content").await;
     assert_alias_body(&fixture, "/azure/v1/files/file-1/content").await;
@@ -79,6 +78,10 @@ async fn missing_and_anonymous(fixture: &Fixture) {
     assert_eq!(support::error_body(&missing_body)["detail"], "Not Found");
     assert_eq!(fixture.pre_call.seen().len(), 4);
     assert_eq!(support::locked(fixture.opener.calls()).len(), 4);
+    anonymous_is_denied(fixture).await;
+}
+
+async fn anonymous_is_denied(fixture: &Fixture) {
     let anonymous = support::request("GET", "/v1/files/file-4/content", None, &[], None);
     let anonymous_response = support::send(fixture, anonymous).await;
     let (anonymous_status, _, anonymous_body) = support::read(anonymous_response).await;
@@ -106,7 +109,7 @@ async fn content_provider_and_model_selection() {
 }
 
 async fn provider_hints_win(fixture: &Fixture) {
-    fixture.opener.replies(vec![buffered(), buffered()]);
+    fixture.opener.replies(vec![Ok(buffered()), Ok(buffered())]);
     let path_request = support::request(
         "GET",
         "/azure/v1/files/f1/content?custom_llm_provider=openai",
@@ -153,7 +156,7 @@ async fn fallback_cases(fixture: &Fixture) {
         ("/v1/files/f8/content?custom_llm_provider=azure", "{}", ""),
     ];
     for (path, text, header) in cases {
-        fixture.opener.replies(vec![buffered()]);
+        fixture.opener.replies(vec![Ok(buffered())]);
         let headers = [("custom-llm-provider", header)];
         let request = support::request("GET", path, Some("{}"), &headers, Some(text));
         let response = support::send(fixture, request).await;
@@ -186,7 +189,7 @@ fn assert_providers(fixture: &Fixture) {
 
 // the stream query parameter never selects streaming; only the provider does
 async fn stream_flag_is_ignored(fixture: &Fixture) {
-    fixture.opener.replies(vec![buffered(), buffered()]);
+    fixture.opener.replies(vec![Ok(buffered()), Ok(buffered())]);
     let never = support::send(fixture, support::get("/v1/files/f9/content?stream=false")).await;
     assert_eq!(support::read(never).await.0, StatusCode::OK);
     let always = support::send(
@@ -249,7 +252,7 @@ async fn content_encoded_model_overrides_hints() {
         None,
         Vec::new(),
     );
-    fixture.opener.replies(vec![buffered()]);
+    fixture.opener.replies(vec![Ok(buffered())]);
     let encoded = encode_file_id_with_model("file-9", "gpt-4o", RoutingIdType::File);
     let path = format!("/v1/files/{encoded}/content?model=hinted");
     let request = support::request(
@@ -358,7 +361,7 @@ async fn content_buffered_keeps_the_routed_model() {
         None,
         Vec::new(),
     );
-    fixture.opener.replies(vec![buffered()]);
+    fixture.opener.replies(vec![Ok(buffered())]);
     let encoded = encode_file_id_with_model("file-8", "azure-model", RoutingIdType::File);
     let path = format!("/v1/files/{encoded}/content");
     let (logs, _guard) = support::capture_logs();
@@ -463,7 +466,7 @@ async fn denied_unified_id() {
         support::error_body(&body)["error"]["type"],
         "permission_error"
     );
-    assert_eq!(managed.asked(), [unified.clone()]);
+    assert_eq!(managed.asked(), [unified]);
     assert!(support::locked(fixture.opener.calls()).is_empty());
 }
 

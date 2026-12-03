@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, HeaderName, Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -81,14 +81,6 @@ pub(crate) fn empty_key() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
 }
 
-pub(crate) fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    for (name, value) in pairs {
-        headers.insert(name.parse::<HeaderName>().unwrap(), value.parse().unwrap());
-    }
-    headers
-}
-
 #[derive(Default)]
 pub(crate) struct Catalog {
     credentials: IndexMap<String, JsonObject>,
@@ -151,18 +143,10 @@ impl CredentialCatalog for Catalog {
 
 #[derive(Default)]
 pub(crate) struct Grants {
-    denial: Option<ProxyException>,
     asked: Mutex<Vec<String>>,
 }
 
 impl Grants {
-    pub(crate) fn denying(exception: ProxyException) -> Self {
-        Self {
-            denial: Some(exception),
-            asked: Mutex::new(Vec::new()),
-        }
-    }
-
     pub(crate) fn asked(&self) -> Vec<String> {
         locked(&self.asked).clone()
     }
@@ -174,7 +158,7 @@ impl ModelGrant<Catalog> for Grants {
 
     async fn authorize(&self, request: &GrantRequest<'_, Catalog>) -> Result<(), ProxyException> {
         locked(&self.asked).push(request.model.to_owned());
-        self.denial.clone().map_or(Ok(()), Err)
+        Ok(())
     }
 }
 
@@ -360,7 +344,6 @@ pub(crate) struct Fixture {
     pub(crate) opener: Arc<RecordingOpener>,
     pub(crate) hooks: Arc<RecordingHooks>,
     pub(crate) grants: Arc<Grants>,
-    pub(crate) managed: Option<Arc<Managed>>,
 }
 
 pub(crate) fn fixture(
@@ -397,7 +380,6 @@ pub(crate) fn fixture(
         opener,
         hooks,
         grants: shared_grants,
-        managed,
     }
 }
 
