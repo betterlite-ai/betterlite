@@ -138,7 +138,7 @@ pub(crate) fn transport_unavailable_error() -> MCPToolsetStorageError {
     }))
 }
 
-// The SQLSTATE the database answered a statement with, its code deciding 503 or 500
+// A SQLSTATE error whose driver error carries no server message, so no outage keyword can match
 pub(crate) fn sql_state_error(code: SqlState) -> MCPToolsetStorageError {
     MCPToolsetStorageError::Table(TableError::Database(DbError::SqlState {
         code,
