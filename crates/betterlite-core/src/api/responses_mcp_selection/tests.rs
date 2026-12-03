@@ -321,6 +321,7 @@ async fn registered_gateway_url(#[case] server_url: &str) {
 #[case::short_prefix("Wx9", true)]
 #[case::lower_short_prefix("wx9", true)]
 #[case::display_name("Zapier", true)]
+#[case::display_name_only("Weather", true)]
 #[case::access_group("team-a", true)]
 #[case::access_group_case_sensitive("TEAM-A", false)]
 #[case::unknown("zapier-extra", false)]
