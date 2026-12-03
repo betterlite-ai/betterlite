@@ -109,20 +109,21 @@ impl<
                 keyless_source,
             ));
         }
-        self.single_credential_tools(server_id, caller, keyless_source)
-            .await
+        Ok(self
+            .single_credential_tools(server_id, caller, keyless_source)
+            .await)
     }
     pub async fn single_credential_tools(
         &self,
         server_id: &str,
         auth: &UserAPIKeyAuth,
         keyless_source: bool,
-    ) -> ToolResult<Option<Vec<String>>, T, C> {
-        Ok(allowed_tools::guard(
+    ) -> Option<Vec<String>> {
+        allowed_tools::guard(
             allowed_tools::resolve(self, server_id, auth, keyless_source).await,
             auth,
             keyless_source,
-        ))
+        )
     }
     pub async fn admitted_subject_tools(
         &self,
@@ -150,26 +151,26 @@ impl<
             }
             let tools = self
                 .single_credential_tools(server_id, &grant.source, true)
-                .await?;
+                .await;
             let Some(names) = tools else {
-                return self.narrow_to_toolset(None, server_id, auth).await;
+                return Ok(self.narrow_to_toolset(None, server_id, auth).await?);
             };
             allowed.extend(names);
         }
-        self.narrow_to_toolset(Some(allowed.into_iter().collect()), server_id, auth)
-            .await
+        Ok(self
+            .narrow_to_toolset(Some(allowed.into_iter().collect()), server_id, auth)
+            .await?)
     }
     pub async fn narrow_to_toolset(
         &self,
         tools: Option<Vec<String>>,
         server_id: &str,
         auth: &UserAPIKeyAuth,
-    ) -> ToolResult<Option<Vec<String>>, T, C> {
-        Ok(admitted_subject::narrow(
-            tools,
-            self.access.toolset_scope(auth).await?,
-            server_id,
-        ))
+    ) -> Result<Option<Vec<String>>, AccessError> {
+        self.access
+            .toolset_scope(auth)
+            .await
+            .map(|scope| admitted_subject::narrow(tools, scope, server_id))
     }
     pub async fn is_tool_allowed_for_server(
         &self,

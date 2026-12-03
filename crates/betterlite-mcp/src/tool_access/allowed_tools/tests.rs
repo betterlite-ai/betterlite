@@ -177,8 +177,7 @@ async fn keyless_user_skip_and_org_fault() {
     assert_eq!(
         handler
             .single_credential_tools("server", &caller, true)
-            .await
-            .unwrap(),
+            .await,
         Some(vec![])
     );
     assert!(
@@ -194,8 +193,7 @@ async fn keyless_user_skip_and_org_fault() {
     assert_eq!(
         handler
             .single_credential_tools("server", &caller, false)
-            .await
-            .unwrap(),
+            .await,
         None
     );
 }
