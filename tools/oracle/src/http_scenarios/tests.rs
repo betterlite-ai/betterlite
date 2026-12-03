@@ -26,7 +26,7 @@ use support::{
 
 use super::compare::compare_transcripts;
 use super::decode_http_scenario;
-use super::model::{Limits, Step, StepCompare};
+use super::model::{BodyCompare, Limits, Step, StepCompare};
 use crate::case::{Case, LoadedCase, Request, decode_case, load_http_scenario_cases, parse_case};
 use crate::http_scenarios::run::{StepCapture, failure_lines};
 use betterlite_oracle_runner::case::Ignore;
@@ -470,6 +470,8 @@ enum ChangeKind {
     ProviderPath,
     ProviderHeader,
     IgnoredError,
+    SuccessBody,
+    WholeBody,
 }
 
 struct Comparison {
@@ -502,6 +504,8 @@ fn change_documents(kind: ChangeKind) -> Comparison {
         ChangeKind::ProviderPath => provider_documents("path"),
         ChangeKind::ProviderHeader => provider_documents("header"),
         ChangeKind::IgnoredError => error_documents("type", Some("/error/type")),
+        ChangeKind::SuccessBody => success_body_documents(BodyCompare::Error),
+        ChangeKind::WholeBody => success_body_documents(BodyCompare::Whole),
     }
 }
 
@@ -517,6 +521,7 @@ fn error_documents(field: &str, ignored: Option<&str>) -> Comparison {
             })
             .into_iter()
             .collect(),
+        body: BodyCompare::Error,
     };
     Comparison {
         first: vec![
@@ -528,6 +533,21 @@ fn error_documents(field: &str, ignored: Option<&str>) -> Comparison {
             capture(400, error_body(field, "second")),
         ],
         steps: vec![step_with_compare(compare); 2],
+    }
+}
+
+fn success_body_documents(body: BodyCompare) -> Comparison {
+    let compare = StepCompare {
+        headers: Vec::new(),
+        headers_present: Vec::new(),
+        upstream_headers: Vec::new(),
+        ignore: Vec::new(),
+        body,
+    };
+    Comparison {
+        first: vec![capture(200, json("{\"output\":\"first\"}"))],
+        second: vec![capture(200, json("{\"output\":\"second\"}"))],
+        steps: vec![step_with_compare(compare)],
     }
 }
 
@@ -574,6 +594,7 @@ fn provider_documents(change: &str) -> Comparison {
         headers_present: Vec::new(),
         upstream_headers,
         ignore: Vec::new(),
+        body: BodyCompare::Error,
     };
     let rust = match change {
         "body" => provider_request("POST", "/v1/echo", json("{\"echo\":\"second\"}")),
@@ -607,6 +628,8 @@ fn provider_documents(change: &str) -> Comparison {
     Some("/steps/0/provider/0/headers/x-upstream")
 )]
 #[case::ignored_error(ChangeKind::IgnoredError, None)]
+#[case::success_body(ChangeKind::SuccessBody, None)]
+#[case::whole_body(ChangeKind::WholeBody, Some("/steps/0/response/output"))]
 fn changed_state_detected(#[case] kind: ChangeKind, #[case] pointer: Option<&str>) {
     assert_eq!(changed_pointer(kind).as_deref(), pointer);
 }
