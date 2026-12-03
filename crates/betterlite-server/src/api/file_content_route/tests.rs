@@ -2,6 +2,7 @@
 
 mod access;
 mod catalog;
+mod configured;
 mod entities;
 mod outbound;
 mod production;
