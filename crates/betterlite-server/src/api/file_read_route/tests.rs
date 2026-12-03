@@ -22,7 +22,7 @@ use self::support::{
     encoded_file, file, file_reply, header, hidden, listing_reply, managed_id, null_at, number,
     page, text,
 };
-use super::ports::{FileReadFailure, FileReply, Operation, ReadCall};
+use super::ports::{FileReadFailure, FileReadState, FileReply, Operation, ReadCall};
 use crate::pre_call::route_type::RouteType;
 
 async fn recorded_retrieve(uri: &str, payload: &str, headers: &[(&str, &str)]) -> ReadCall {
@@ -265,32 +265,31 @@ async fn retrieve_managed_requirement() {
 async fn assert_unrouted_managed_behavior(unified: &str) {
     let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
     let state = Setup::new(Arc::clone(&sdk)).state();
-    let reply = call(&state, Some(&caller()), &format!("/files/{unified}")).await;
-    assert_envelope(
-        &reply,
+    assert_route_error(
+        &state,
+        &format!("/files/{unified}"),
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
-    );
-    assert_eq!(
-        text(&reply.body, "/error/message"),
-        MANAGED_HOOK_MISSING_MESSAGE
-    );
+        MANAGED_HOOK_MISSING_MESSAGE,
+    )
+    .await;
     assert!(sdk.answers().is_empty());
 
     let required = Setup::new(Arc::new(Sdk::default()))
         .requiring_managed_files()
         .state();
-    let reply_2 = call(&required, Some(&caller()), &format!("/files/{unified}")).await;
-    assert_envelope(
-        &reply_2,
+    assert_route_error(
+        &required,
+        &format!("/files/{unified}"),
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
-    );
-    assert_eq!(text(&reply_2.body, "/error/message"), OWNERSHIP_UNAVAILABLE);
+        OWNERSHIP_UNAVAILABLE,
+    )
+    .await;
 
     assert_raw_file_requires_managed_id().await;
 }
@@ -299,15 +298,16 @@ async fn assert_raw_file_requires_managed_id() {
     let required = Setup::new(Arc::new(Sdk::default()))
         .requiring_managed_files()
         .state();
-    let reply = call(&required, Some(&caller()), "/files/f").await;
-    assert_envelope(
-        &reply,
+    assert_route_error(
+        &required,
+        "/files/f",
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
         None,
         "400",
-    );
-    assert_eq!(text(&reply.body, "/error/message"), RAW_FILE);
+        RAW_FILE,
+    )
+    .await;
 }
 
 async fn assert_managed_ownership_behavior(unified: &str) {
@@ -315,36 +315,32 @@ async fn assert_managed_ownership_behavior(unified: &str) {
     let state = Setup::new(Arc::clone(&sdk))
         .with_checker(CheckerAccess::Denied, true)
         .state();
-    let reply = call(&state, Some(&caller()), &format!("/files/{unified}")).await;
-    assert_envelope(
-        &reply,
+    assert_route_error(
+        &state,
+        &format!("/files/{unified}"),
         StatusCode::FORBIDDEN,
         "permission_error",
         None,
         "403",
-    );
-    assert_eq!(
-        text(&reply.body, "/error/message"),
-        "The caller does not have access to this managed file id."
-    );
+        "The caller does not have access to this managed file id.",
+    )
+    .await;
     assert!(sdk.answers().is_empty());
 
     let sdk_2 = Arc::new(Sdk::default());
     let state_2 = Setup::new(Arc::clone(&sdk_2))
         .with_checker(CheckerAccess::Allowed, true)
         .state();
-    let reply_2 = call(&state_2, Some(&caller()), &format!("/files/{unified}")).await;
-    assert_envelope(
-        &reply_2,
+    assert_route_error(
+        &state_2,
+        &format!("/files/{unified}"),
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
-    );
-    assert_eq!(
-        text(&reply_2.body, "/error/message"),
-        MANAGED_HOOK_MISSING_MESSAGE
-    );
+        MANAGED_HOOK_MISSING_MESSAGE,
+    )
+    .await;
     assert!(sdk_2.answers().is_empty());
 }
 
@@ -356,18 +352,16 @@ async fn assert_managed_model_routing_behavior() {
 async fn assert_missing_model_router() {
     let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
     let state = Setup::new(Arc::clone(&sdk)).state();
-    let reply = call(&state, Some(&caller()), "/files/f?model=m").await;
-    assert_envelope(
-        &reply,
+    assert_route_error(
+        &state,
+        "/files/f?model=m",
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
-    );
-    assert_eq!(
-        text(&reply.body, "/error/message"),
-        "{'error': 'Router not initialized. Cannot use model-based routing.'}"
-    );
+        "{'error': 'Router not initialized. Cannot use model-based routing.'}",
+    )
+    .await;
     assert!(sdk.answers().is_empty());
 }
 
@@ -389,15 +383,33 @@ async fn assert_forbidden_model_grant() {
         )]))
         .with_grants(grants)
         .state();
-    let reply = call(&state, Some(&caller()), "/files/f?model=m").await;
-    assert_envelope(
-        &reply,
+    assert_route_error(
+        &state,
+        "/files/f?model=m",
         StatusCode::FORBIDDEN,
         "permission_error",
         None,
         "403",
-    );
+        "",
+    )
+    .await;
     assert!(sdk.answers().is_empty());
+}
+
+async fn assert_route_error(
+    state: &Arc<FileReadState<support::Catalog, Grants>>,
+    uri: &str,
+    status: StatusCode,
+    error_type: &str,
+    param: Option<&str>,
+    code: &str,
+    message: &str,
+) {
+    let response = call(state, Some(&caller()), uri).await;
+    assert_envelope(&response, status, error_type, param, code);
+    if !message.is_empty() {
+        assert_eq!(text(&response.body, "/error/message"), message);
+    }
 }
 
 #[tokio::test]

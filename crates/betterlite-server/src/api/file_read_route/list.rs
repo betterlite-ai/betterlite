@@ -13,7 +13,6 @@ use betterlite_core::api::file_routing_ids::legacy::validate_file_list_limit;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
@@ -119,28 +118,41 @@ where
     Catalog: CredentialCatalog + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
-    match select_target(query.target_model_names.as_deref()) {
-        TargetSelection::One(target) => {
-            if flow.state.catalog.is_none() {
-                return Err(Failure::Refused(errors::http(
-                    500,
-                    ROUTER_NOT_INITIALIZED_MESSAGE,
-                )));
-            }
-            let credentials = authorized_credentials(
-                flow.state.catalog.as_deref(),
-                flow.state.grants.as_ref(),
-                target,
-                flow.principal,
-                "file list",
-            )
-            .await
-            .map_err(|error| Failure::Refused(errors::routing(error)))?;
-            credential_read(flow, query, &credentials).await
-        }
-        TargetSelection::Many => Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE))),
-        TargetSelection::Missing => provider_read(flow, provider_path, query).await,
+    let target = select_target(query.target_model_names.as_deref());
+    if let TargetSelection::One(target_name) = &target {
+        return target_credentials_read(flow, query, target_name).await;
     }
+    if let TargetSelection::Many = &target {
+        return Err(Failure::Refused(errors::http(400, TARGET_NAMES_MESSAGE)));
+    }
+    provider_read(flow, provider_path, query).await
+}
+
+async fn target_credentials_read<Catalog, Grants>(
+    flow: &mut Flow<'_, Catalog, Grants>,
+    query: &Query,
+    target: &str,
+) -> Result<Option<FileReply>, Failure>
+where
+    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
+{
+    if flow.state.catalog.is_none() {
+        return Err(Failure::Refused(errors::http(
+            500,
+            ROUTER_NOT_INITIALIZED_MESSAGE,
+        )));
+    }
+    let credentials = authorized_credentials(
+        flow.state.catalog.as_deref(),
+        flow.state.grants.as_ref(),
+        target,
+        flow.principal,
+        "file list",
+    )
+    .await
+    .map_err(|error| Failure::Refused(errors::routing(error)))?;
+    credential_read(flow, query, &credentials).await
 }
 
 async fn provider_read<Catalog, Grants>(
@@ -168,9 +180,8 @@ where
     )
     .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
     flow.data = request::untyped(&data);
-    flow::dispatch::read(
-        flow.state,
-        &flow.data,
+    dispatch_read(
+        flow,
         flow::dispatch::ReadRequest {
             operation: Operation::List,
             file_id: String::new(),
@@ -180,7 +191,6 @@ where
         },
     )
     .await
-    .map_err(Failure::Refused)
 }
 
 async fn finish_list<Catalog, Grants>(
@@ -217,9 +227,8 @@ where
     let mut data = request::typed(&flow.data);
     let trusted = prepare_data_with_credentials(&mut data, credentials, None, true);
     flow.data = request::untyped(&data);
-    flow::dispatch::read(
-        flow.state,
-        &flow.data,
+    dispatch_read(
+        flow,
         flow::dispatch::ReadRequest {
             operation: Operation::List,
             file_id: String::new(),
@@ -229,5 +238,17 @@ where
         },
     )
     .await
-    .map_err(Failure::Refused)
+}
+
+async fn dispatch_read<Catalog, Grants>(
+    flow: &Flow<'_, Catalog, Grants>,
+    request: flow::dispatch::ReadRequest<'_>,
+) -> Result<Option<FileReply>, Failure>
+where
+    Catalog: Sync,
+    Grants: Sync,
+{
+    flow::dispatch::read(flow.state, &flow.data, request)
+        .await
+        .map_err(Failure::Refused)
 }
