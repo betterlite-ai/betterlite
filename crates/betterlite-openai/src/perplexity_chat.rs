@@ -2,11 +2,19 @@ mod catalog;
 mod enhance;
 mod tests;
 
-use std::error::Error;
+use std::error::Error as StdError;
 
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_models::lookup::info::ModelInfoError;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum LookupError {
+    #[error(transparent)]
+    Catalog(#[from] ModelInfoError),
+}
 
 const DEFAULT_API_BASE: &str = "https://api.perplexity.ai";
 const API_BASE_ENV: &str = "PERPLEXITY_API_BASE";
@@ -28,7 +36,7 @@ const SUPPORTED_PARAMS: [&str; 10] = [
 
 // The two capability answers come from the caller, so this module never reaches the catalog.
 pub trait CapabilityLookup {
-    type Error: Error;
+    type Error: StdError;
 
     fn supports_reasoning(&self, model: &str) -> Result<bool, Self::Error>;
     fn supports_web_search(&self, model: &str) -> Result<bool, Self::Error>;

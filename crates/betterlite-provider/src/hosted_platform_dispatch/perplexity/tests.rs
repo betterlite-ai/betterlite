@@ -31,8 +31,8 @@ use crate::hosted_platform_dispatch::call::{EmbeddingCall, ResourceCall};
 use crate::hosted_platform_dispatch::context::DispatchSettings;
 use crate::hosted_platform_dispatch::embedding::dispatch;
 use crate::hosted_platform_dispatch::error::DispatchError;
+use crate::hosted_platform_dispatch::gateway::HostedPlatform;
 use crate::hosted_platform_dispatch::perplexity;
-use crate::hosted_platform_dispatch::perplexity::adapter::Perplexity;
 use crate::operation::{EmbeddingOperation, OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
@@ -110,7 +110,7 @@ fn catalog() -> CatalogCapabilities {
 }
 
 fn prepared_embedding() -> PreparedRequest {
-    Perplexity
+    HostedPlatform::Perplexity
         .prepare(
             &embedding_operation(r#"{"input":"hello"}"#),
             &perplexity_deployment(Some("sk-deployment")),
@@ -159,8 +159,11 @@ fn reaches_config_embedding_through_the_perplexity_arm() {
 #[test]
 fn reaches_config_embedding_through_the_perplexity_adapter() {
     let provider = Provider::from_slug("perplexity", &Arc::new(Composition::default())).unwrap();
-    assert_eq!(provider, Provider::Perplexity(Perplexity));
-    assert_eq!(provider.name(), "perplexity");
+    assert_eq!(
+        provider,
+        Provider::HostedPlatform(HostedPlatform::Perplexity)
+    );
+    assert_eq!(provider.name(), "hosted_platform");
     let operation = embedding_operation(
         r#"{"model":"pplx","input":"hello","encoding_format":"float","dimensions":8}"#,
     );
@@ -194,7 +197,7 @@ fn reaches_config_embedding_through_the_perplexity_adapter() {
 
 #[test]
 fn reaches_config_embedding_user_without_drop_params_is_refused() {
-    let refused = Perplexity
+    let refused = HostedPlatform::Perplexity
         .prepare(
             &embedding_operation(r#"{"input":"hello","user":"u1"}"#),
             &perplexity_deployment(Some("sk-deployment")),
@@ -220,7 +223,7 @@ fn reaches_config_embedding_user_with_drop_params_is_dropped(#[case] call_flag: 
         global_drop_params: !call_flag,
         ..perplexity_deployment(Some("sk-deployment"))
     };
-    let prepared = Perplexity
+    let prepared = HostedPlatform::Perplexity
         .prepare(
             &embedding_operation(r#"{"input":"hello","user":"u1"}"#),
             &deployment,
@@ -238,7 +241,7 @@ fn reaches_config_embedding_user_with_drop_params_is_dropped(#[case] call_flag: 
 
 #[test]
 fn reaches_config_embedding_extra_fields_reach_the_body() {
-    let prepared = Perplexity
+    let prepared = HostedPlatform::Perplexity
         .prepare(
             &embedding_operation(
                 r#"{"input":"hello","encoding_format":"float","dimensions":8,"foo":"bar","dropped":null,"extra_body":{"baz":1,"model":"other","kept":null}}"#,
@@ -260,7 +263,7 @@ fn reaches_config_embedding_extra_fields_reach_the_body() {
 
 #[test]
 fn reaches_config_embedding_extra_body_must_be_an_object() {
-    let refused = Perplexity
+    let refused = HostedPlatform::Perplexity
         .prepare(
             &embedding_operation(r#"{"input":"hello","extra_body":"nope"}"#),
             &perplexity_deployment(Some("sk-deployment")),
@@ -278,7 +281,7 @@ fn reaches_config_embedding_extra_body_must_be_an_object() {
 
 #[test]
 fn reaches_config_embedding_mock_controls_stay_out_of_the_body() {
-    let prepared = Perplexity
+    let prepared = HostedPlatform::Perplexity
         .prepare(
             &embedding_operation(
                 r#"{"input":"hello","mock_response":[0.5,0.25],"mock_tool_calls":[{"id":"call-1"}]}"#,
@@ -298,7 +301,7 @@ fn reaches_config_embedding_mock_controls_stay_out_of_the_body() {
 
 #[test]
 fn reaches_config_embedding_without_a_key_sends_bearer_none() {
-    let prepared = Perplexity
+    let prepared = HostedPlatform::Perplexity
         .prepare(
             &embedding_operation(r#"{"input":["a","b"]}"#),
             &perplexity_deployment(None),
@@ -325,7 +328,7 @@ fn reaches_config_embedding_without_a_key_sends_bearer_none() {
 
 #[test]
 fn reaches_config_embedding_and_refuses_other_operations() {
-    let refused = Perplexity
+    let refused = HostedPlatform::Perplexity
         .prepare(
             &OperationRequest::AiohttpOpenAi(AiohttpOpenAiRequest),
             &perplexity_deployment(None),
@@ -337,7 +340,7 @@ fn reaches_config_embedding_and_refuses_other_operations() {
     };
     assert_eq!(provider, "perplexity");
     let other = PreparedRequest::AiohttpOpenAi(AiohttpOpenAiPrepared);
-    let Err(decoded) = Perplexity.decode(&other, buffered(200, "{}")) else {
+    let Err(decoded) = HostedPlatform::Perplexity.decode(&other, buffered(200, "{}")) else {
         panic!("only an embedding reply is decoded");
     };
     assert!(matches!(
@@ -349,7 +352,7 @@ fn reaches_config_embedding_and_refuses_other_operations() {
 #[test]
 fn reaches_config_embedding_reply_decodes_int8_into_floats() {
     let reply = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":"AH+B"}],"usage":{"total_tokens":2}}"#;
-    let OperationResult::Embedding(response) = Perplexity
+    let OperationResult::Embedding(response) = HostedPlatform::Perplexity
         .decode(&prepared_embedding(), buffered(200, reply))
         .unwrap()
     else {
@@ -367,7 +370,7 @@ fn reaches_config_embedding_reply_decodes_int8_into_floats() {
 
 #[test]
 fn reaches_config_embedding_reply_names_the_client_model() {
-    let prepared = Perplexity
+    let prepared = HostedPlatform::Perplexity
         .prepare(
             &embedding_operation(r#"{"model":"pplx-embed","input":"hello"}"#),
             &perplexity_deployment(Some("sk-deployment")),
@@ -375,8 +378,9 @@ fn reaches_config_embedding_reply_names_the_client_model() {
         )
         .unwrap();
     let reply = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":"AH+B"}],"model":"pplx-embed-v1-0.6b","usage":{"total_tokens":2}}"#;
-    let OperationResult::Embedding(response) =
-        Perplexity.decode(&prepared, buffered(200, reply)).unwrap()
+    let OperationResult::Embedding(response) = HostedPlatform::Perplexity
+        .decode(&prepared, buffered(200, reply))
+        .unwrap()
     else {
         panic!("an embedding response");
     };
@@ -391,7 +395,7 @@ fn reaches_config_embedding_reply_keeps_the_provider_failure(
     #[case] text: &str,
 ) {
     let Err(OperationError::Provider { response }) =
-        Perplexity.decode(&prepared_embedding(), buffered(status, text))
+        HostedPlatform::Perplexity.decode(&prepared_embedding(), buffered(status, text))
     else {
         panic!("the provider's own failure");
     };
@@ -404,7 +408,8 @@ fn reaches_config_embedding_reply_keeps_the_provider_failure(
 #[case::wrong_shape(r#"{"data":"nope"}"#)]
 #[case::missing_record_fields(r#"{"data":[{"embedding":[0.5]}]}"#)]
 fn reaches_config_embedding_reply_of_a_bad_shape_is_a_decode_error(#[case] text: &str) {
-    let Err(failed) = Perplexity.decode(&prepared_embedding(), buffered(200, text)) else {
+    let Err(failed) = HostedPlatform::Perplexity.decode(&prepared_embedding(), buffered(200, text))
+    else {
         panic!("a bad reply is a decode error");
     };
     assert!(matches!(
@@ -419,7 +424,9 @@ fn reaches_config_embedding_reply_of_a_bad_shape_is_a_decode_error(#[case] text:
 #[test]
 fn reaches_config_embedding_reply_over_the_limit_is_too_large() {
     let text = " ".repeat(MAX_REPLY_BYTES.checked_add(1).unwrap());
-    let Err(failed) = Perplexity.decode(&prepared_embedding(), buffered(200, &text)) else {
+    let Err(failed) =
+        HostedPlatform::Perplexity.decode(&prepared_embedding(), buffered(200, &text))
+    else {
         panic!("an oversized reply is refused");
     };
     assert!(matches!(failed, OperationError::TooLarge { limit } if limit == MAX_REPLY_BYTES));
