@@ -7,6 +7,7 @@ use betterlite_vertex::endpoint_target::partner::Partner;
 use betterlite_vertex::endpoint_target::target::{PartnerRequest, get_complete_vertex_url};
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::model_policy::partners::should_use_openai_handler;
+use betterlite_vertex::token_cache::probe::AccessToken;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
@@ -54,6 +55,7 @@ pub(super) fn select(model: &str) -> Result<Partner, VertexAiError> {
 pub(super) fn vertex_url(
     catalog: &ModelCatalog,
     input: &VertexPartnerInput,
+    access_token: &AccessToken,
     partner: Partner,
     stream: bool,
 ) -> Result<String, VertexAiError> {
@@ -63,7 +65,7 @@ pub(super) fn vertex_url(
             custom_api_base: input.api_base.as_deref(),
             location: input.vertex_location.as_deref(),
             vertex_project: input.vertex_project.as_deref(),
-            project_id: input.access_token.project.as_str(),
+            project_id: access_token.project.as_str(),
             partner,
             stream,
             model: input.model.as_str(),

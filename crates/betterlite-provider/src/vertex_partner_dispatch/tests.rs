@@ -2,9 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
@@ -19,9 +23,9 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 
 use super::{
-    EndpointCall, HandlerCall, VertexPartnerHandlers, VertexPartnerInput, VertexPartnerPrepared,
-    VertexPartnerRequest, VertexPartnerResult, VertexPartnerRoute, chat_operation, execute,
-    prepare,
+    EndpointCall, HandlerCall, ProductionHandlers, VertexPartnerHandlers, VertexPartnerInput,
+    VertexPartnerPrepared, VertexPartnerRequest, VertexPartnerResult, VertexPartnerRoute,
+    chat_operation, execute, prepare_with_token,
 };
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
 
@@ -30,6 +34,18 @@ const PROJECT: &str = "partner-project";
 const API_BASE: &str = "https://partner.example";
 const LOCATION: &str = "us-central1";
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn production_handlers() -> ProductionHandlers {
+    let proxy = Arc::new(
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
+            .expect("an empty proxy environment resolves"),
+    );
+    let client = ProxiedClient::outbound(&proxy).expect("the proxy client builds");
+    ProductionHandlers {
+        client,
+        credentials: None,
+    }
+}
 
 fn object(source: &str) -> Object {
     serde_json::from_str(source).expect("the test params are an object")
@@ -44,16 +60,29 @@ fn input(model: &str, params: &str) -> VertexPartnerInput {
         litellm_params: Object::new(),
         vertex_credentials: None,
         vertex_project: Some(PROJECT.to_owned()),
-        access_token: AccessToken {
-            token: SecretString::from(TOKEN.to_owned()),
-            project: PROJECT.to_owned(),
-        },
-        vertex_project: None,
         vertex_location: Some(LOCATION.to_owned()),
         api_base: Some(API_BASE.to_owned()),
         extra_headers: BTreeMap::new(),
         timeout: None,
     }
+}
+
+fn prepare(
+    request: VertexPartnerInput,
+    catalog: &ModelCatalog,
+) -> Result<VertexPartnerPrepared, VertexAiError> {
+    let project = request
+        .vertex_project
+        .clone()
+        .unwrap_or_else(|| PROJECT.to_owned());
+    prepare_with_token(
+        request,
+        AccessToken {
+            token: SecretString::from(TOKEN.to_owned()),
+            project,
+        },
+        catalog,
+    )
 }
 
 fn routed(route: VertexPartnerRoute, model: &str) -> VertexPartnerInput {
@@ -306,10 +335,7 @@ fn claude_request_carries_vertex_body_flags() {
 #[test]
 fn a_missing_project_is_a_vertex_500() {
     let mut request = input("claude-sonnet-4-6", "{}");
-    request.access_token = AccessToken {
-        token: SecretString::from(TOKEN.to_owned()),
-        project: String::new(),
-    };
+    request.vertex_project = Some(String::new());
     let error = prepare(request, &ModelCatalog::default()).expect_err("the URL needs a project");
     assert_eq!(error.status_code, 500_u16);
 }
@@ -340,119 +366,6 @@ async fn each_route_is_a_distinct_operation_arm(
     let (dispatched_arm, status) = dispatched(&prepared).await;
     assert_eq!(dispatched_arm, arm);
     assert_eq!(status, 429_u16);
-}
-
-struct EndpointCapture;
-
-impl EndpointCapture {
-    async fn post(&self, call: &EndpointCall) -> Result<VertexPartnerResult, VertexAiError> {
-        let url = call.api_base.as_deref().expect("the endpoint URL is set");
-        let parsed = url::Url::parse(url).expect("the endpoint URL parses");
-        let host = parsed.host_str().expect("the endpoint has a host");
-        let port = parsed
-            .port_or_known_default()
-            .expect("the endpoint has a port");
-        let mut stream = tokio::net::TcpStream::connect((host, port))
-            .await
-            .expect("the local upstream accepts a connection");
-        let body = serde_json::json!({
-            "model": &call.model,
-            "messages": &call.messages,
-            "optional_params": &call.optional_params,
-        });
-        let encoded = serde_json::to_vec(&body).expect("the endpoint body serializes");
-        let path = if parsed.path().is_empty() {
-            "/"
-        } else {
-            parsed.path()
-        };
-        let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            call.access_token.token.expose_secret(),
-            encoded.len(),
-        );
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .expect("the request headers are written");
-        stream
-            .write_all(&encoded)
-            .await
-            .expect("the request body is written");
-        let mut response = Vec::new();
-        stream
-            .read_to_end(&mut response)
-            .await
-            .expect("the upstream response is read");
-        let response = String::from_utf8(response).expect("the response is UTF-8");
-        let (head, body) = response
-            .split_once("\r\n\r\n")
-            .expect("the response has headers and a body");
-        let status_code = head
-            .split_whitespace()
-            .nth(1)
-            .expect("the response status exists")
-            .parse::<u16>()
-            .expect("the response status is numeric");
-        if status_code >= 400_u16 {
-            return Err(VertexAiError {
-                status_code,
-                message: body.to_owned(),
-                headers: None,
-            });
-        }
-        Err(VertexAiError {
-            status_code: 500_u16,
-            message: "the test upstream unexpectedly succeeded".to_owned(),
-            headers: None,
-        })
-    }
-}
-
-macro_rules! unexpected_partner_handlers {
-    ($($handler:ident),+ $(,)?) => {
-        $(
-            fn $handler(
-                &self,
-                _call: &HandlerCall,
-            ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
-                ready(Err(VertexAiError {
-                    status_code: 500_u16,
-                    message: concat!("unexpected ", stringify!($handler), " arm").to_owned(),
-                    headers: None,
-                }))
-            }
-        )+
-    };
-}
-
-impl VertexPartnerHandlers for EndpointCapture {
-    unexpected_partner_handlers!(codestral_fim, claude, openai_like, compatible);
-
-    fn gemma(
-        &self,
-        call: &EndpointCall,
-    ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
-        self.post(call)
-    }
-
-    fn model_garden(
-        &self,
-        call: &EndpointCall,
-    ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
-        self.post(call)
-    }
-
-    fn count_tokens(
-        &self,
-        _call: &EndpointCall,
-    ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send {
-        ready(Err(VertexAiError {
-            status_code: 500_u16,
-            message: "unexpected count_tokens arm".to_owned(),
-            headers: None,
-        }))
-    }
 }
 
 async fn capture_endpoint(route: VertexPartnerRoute, model: &str) {
@@ -501,7 +414,8 @@ async fn capture_endpoint(route: VertexPartnerRoute, model: &str) {
     let mut request = routed(route, model);
     request.api_base = Some(endpoint);
     let prepared = prepare(request, &ModelCatalog::default()).expect("the endpoint prepares");
-    let result = timeout(EXCHANGE_TIMEOUT, execute(&prepared, &EndpointCapture))
+    let handlers = production_handlers();
+    let result = timeout(EXCHANGE_TIMEOUT, execute(&prepared, &handlers))
         .await
         .expect("upstream request completes");
     let error = result.expect_err("the upstream failure is returned");

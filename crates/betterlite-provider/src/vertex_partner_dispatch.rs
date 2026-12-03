@@ -4,6 +4,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
@@ -16,6 +18,7 @@ use betterlite_vertex::partner_count::response::PartnerCount;
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::access_token_source::configured_credentials;
 use betterlite_vertex::token_cache::probe::AccessToken;
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::SecretString;
 use serde_json::Value;
 
@@ -55,8 +58,6 @@ pub struct VertexPartnerInput {
     pub litellm_params: Object,
     // Keep deployment credentials raw until the completion boundary, where the shared cache resolves them once.
     pub vertex_credentials: Option<Json>,
-    pub vertex_project: Option<String>,
-    pub access_token: AccessToken,
     pub vertex_project: Option<String>,
     pub vertex_location: Option<String>,
     pub api_base: Option<String>,
@@ -121,19 +122,28 @@ pub enum VertexPartnerResult {
     Count(Box<PartnerCount>),
 }
 
+pub struct ProductionHandlers {
+    pub client: ProxiedClient,
+    pub credentials: Option<CredentialCache>,
+}
+
 // LiteLLM's partner completion selects a partner before it forms the URL, and only then strips a versioned model
-pub fn prepare(
+fn prepare_with_token(
     input: VertexPartnerInput,
+    access_token: AccessToken,
     catalog: &ModelCatalog,
 ) -> Result<VertexPartnerPrepared, VertexAiError> {
     match input.route {
-        VertexPartnerRoute::Partner => partner(input, catalog),
-        VertexPartnerRoute::Gemma => Ok(VertexPartnerPrepared::Gemma(Box::new(endpoint(input)))),
+        VertexPartnerRoute::Partner => partner(input, access_token, catalog),
+        VertexPartnerRoute::Gemma => Ok(VertexPartnerPrepared::Gemma(Box::new(endpoint(
+            input,
+            access_token,
+        )))),
         VertexPartnerRoute::ModelGarden => Ok(VertexPartnerPrepared::ModelGarden(Box::new(
-            endpoint(input),
+            endpoint(input, access_token),
         ))),
         VertexPartnerRoute::CountTokens => Ok(VertexPartnerPrepared::CountTokens(Box::new(
-            endpoint(input),
+            endpoint(input, access_token),
         ))),
     }
 }
@@ -155,11 +165,12 @@ pub fn chat_operation(operation: &OperationRequest) -> Result<&ChatOperation, Op
 
 fn partner(
     mut input: VertexPartnerInput,
+    access_token: AccessToken,
     catalog: &ModelCatalog,
 ) -> Result<VertexPartnerPrepared, VertexAiError> {
     let stream = stream_flag(&mut input.optional_params)?;
     let partner = select(input.model.as_str())?;
-    let url = vertex_url(catalog, &input, partner, stream)?;
+    let url = vertex_url(catalog, &input, &access_token, partner, stream)?;
     // the URL keeps the versioned model; only the handler's body model loses the @ suffix
     let model = strip_version(input.model.as_str()).to_owned();
     // litellm_params.get("text_completion") is True compares with the boolean singleton, so only true turns the FIM path on
@@ -185,7 +196,7 @@ fn partner(
             .insert(VERTEX_REQUEST.to_owned(), Value::Bool(true));
     }
     let headers = if claude {
-        bearer_headers(&input.extra_headers, &input.access_token.token)
+        bearer_headers(&input.extra_headers, &access_token.token)
     } else {
         input.extra_headers
     };
@@ -194,7 +205,7 @@ fn partner(
         messages: input.messages,
         optional_params: input.optional_params,
         url,
-        access_token: input.access_token.token,
+        access_token: access_token.token,
         headers,
         timeout: input.timeout,
     });
@@ -210,13 +221,13 @@ fn partner(
     Ok(VertexPartnerPrepared::Compatible(call))
 }
 
-fn endpoint(input: VertexPartnerInput) -> EndpointCall {
+fn endpoint(input: VertexPartnerInput, access_token: AccessToken) -> EndpointCall {
     EndpointCall {
         model: input.model,
         messages: input.messages,
         optional_params: input.optional_params,
         api_base: input.api_base,
-        access_token: input.access_token,
+        access_token,
         headers: input.extra_headers,
         timeout: input.timeout,
     }
@@ -259,6 +270,205 @@ pub trait VertexPartnerHandlers {
     ) -> impl Future<Output = Result<VertexPartnerResult, VertexAiError>> + Send;
 }
 
+impl VertexPartnerHandlers for ProductionHandlers {
+    async fn codestral_fim(
+        &self,
+        call: &HandlerCall,
+    ) -> Result<VertexPartnerResult, VertexAiError> {
+        post_chat(
+            &self.client,
+            call.url.as_str(),
+            &call.model,
+            &call.messages,
+            &call.optional_params,
+            &call.access_token,
+            &call.headers,
+            call.timeout,
+        )
+        .await
+    }
+
+    async fn claude(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
+        post_chat(
+            &self.client,
+            call.url.as_str(),
+            &call.model,
+            &call.messages,
+            &call.optional_params,
+            &call.access_token,
+            &call.headers,
+            call.timeout,
+        )
+        .await
+    }
+
+    async fn openai_like(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
+        post_chat(
+            &self.client,
+            call.url.as_str(),
+            &call.model,
+            &call.messages,
+            &call.optional_params,
+            &call.access_token,
+            &call.headers,
+            call.timeout,
+        )
+        .await
+    }
+
+    async fn compatible(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
+        post_chat(
+            &self.client,
+            call.url.as_str(),
+            &call.model,
+            &call.messages,
+            &call.optional_params,
+            &call.access_token,
+            &call.headers,
+            call.timeout,
+        )
+        .await
+    }
+
+    async fn gemma(&self, call: &EndpointCall) -> Result<VertexPartnerResult, VertexAiError> {
+        post_endpoint(&self.client, call).await
+    }
+
+    async fn model_garden(
+        &self,
+        call: &EndpointCall,
+    ) -> Result<VertexPartnerResult, VertexAiError> {
+        post_endpoint(&self.client, call).await
+    }
+
+    async fn count_tokens(
+        &self,
+        call: &EndpointCall,
+    ) -> Result<VertexPartnerResult, VertexAiError> {
+        post_endpoint(&self.client, call).await
+    }
+}
+
+async fn post_chat(
+    client: &ProxiedClient,
+    url: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    options: &Object,
+    token: &SecretString,
+    headers: &BTreeMap<String, String>,
+    timeout: Option<Duration>,
+) -> Result<VertexPartnerResult, VertexAiError> {
+    let messages = serde_json::to_value(messages).map_err(internal_error)?;
+    let mut body = Object::from_iter([
+        (String::from("model"), Value::String(model.to_owned())),
+        (String::from("messages"), messages),
+    ]);
+    body.extend(
+        options
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    send_json(client, url, Value::Object(body), token, headers, timeout).await
+}
+
+async fn post_endpoint(
+    client: &ProxiedClient,
+    call: &EndpointCall,
+) -> Result<VertexPartnerResult, VertexAiError> {
+    let url = call
+        .api_base
+        .as_deref()
+        .ok_or_else(|| internal_error("api_base is required"))?;
+    let messages = serde_json::to_value(&call.messages).map_err(internal_error)?;
+    let mut body = Object::from_iter([
+        (String::from("model"), Value::String(call.model.clone())),
+        (String::from("messages"), messages),
+    ]);
+    body.extend(
+        call.optional_params
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    send_json(
+        client,
+        url,
+        Value::Object(body),
+        &call.access_token.token,
+        &call.headers,
+        call.timeout,
+    )
+    .await
+}
+
+async fn send_json(
+    client: &ProxiedClient,
+    url: &str,
+    body: Value,
+    token: &SecretString,
+    headers: &BTreeMap<String, String>,
+    timeout: Option<Duration>,
+) -> Result<VertexPartnerResult, VertexAiError> {
+    let url = url::Url::parse(url).map_err(internal_error)?;
+    let body = serde_json::to_vec(&body).map_err(internal_error)?;
+    let mut header_map = HeaderMap::new();
+    header_map.insert(
+        HeaderName::from_static("authorization"),
+        HeaderValue::try_from(format!(
+            "Bearer {}",
+            secrecy::ExposeSecret::expose_secret(token)
+        ))
+        .map_err(internal_error)?,
+    );
+    for (name, value) in headers {
+        header_map.insert(
+            HeaderName::try_from(name.as_str()).map_err(internal_error)?,
+            HeaderValue::try_from(value.as_str()).map_err(internal_error)?,
+        );
+    }
+    let response = client
+        .send_following(OutboundRequest {
+            method: Method::POST,
+            url,
+            query: Vec::new(),
+            headers: header_map,
+            body: RequestBody::Json(body),
+            deadline: timeout.unwrap_or(client.limits.read_timeout),
+        })
+        .await
+        .map_err(internal_error)?
+        .buffered(client.limits.body_bytes)
+        .await
+        .map_err(internal_error)?;
+    if !(200..300).contains(&response.status) {
+        let headers = response
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.to_string(), value.to_owned()))
+            })
+            .collect();
+        return Err(VertexAiError {
+            status_code: response.status,
+            message: String::from_utf8_lossy(&response.body).into_owned(),
+            headers: Some(headers),
+        });
+    }
+    let response = serde_json::from_slice(&response.body).map_err(internal_error)?;
+    Ok(VertexPartnerResult::Chat(Box::new(response)))
+}
+
+fn internal_error(error: impl fmt::Display) -> VertexAiError {
+    VertexAiError {
+        status_code: 500,
+        message: error.to_string(),
+        headers: None,
+    }
+}
+
 pub async fn execute<Handlers>(
     prepared: &VertexPartnerPrepared,
     handlers: &Handlers,
@@ -279,15 +489,11 @@ where
 
 // The public completion boundary mirrors VertexAIPartnerModels.completion: resolve credentials once,
 // then perform partner selection and invoke the selected operation leaf.
-pub async fn completion<Handlers>(
-    mut input: VertexPartnerInput,
+pub async fn completion(
+    input: VertexPartnerInput,
     catalog: &ModelCatalog,
-    credentials: &CredentialCache,
-    handlers: &Handlers,
-) -> Result<VertexPartnerResult, VertexAiError>
-where
-    Handlers: VertexPartnerHandlers + Sync,
-{
+    handlers: &ProductionHandlers,
+) -> Result<VertexPartnerResult, VertexAiError> {
     let configured =
         configured_credentials(input.vertex_credentials.as_ref()).map_err(|error| {
             VertexAiError {
@@ -296,7 +502,11 @@ where
                 headers: None,
             }
         })?;
-    input.access_token = credentials
+    let credential_cache = handlers
+        .credentials
+        .as_ref()
+        .ok_or_else(|| internal_error("Vertex credential cache is unavailable"))?;
+    let access_token = credential_cache
         .get_access_token(configured.as_ref(), input.vertex_project.as_deref())
         .await
         .map_err(|error| VertexAiError {
@@ -304,6 +514,6 @@ where
             message: error.to_string(),
             headers: None,
         })?;
-    let prepared = prepare(input, catalog)?;
+    let prepared = prepare_with_token(input, access_token, catalog)?;
     execute(&prepared, handlers).await
 }
