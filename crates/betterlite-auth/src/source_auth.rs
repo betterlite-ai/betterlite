@@ -13,6 +13,8 @@ pub enum ManagedPolicy {
     Present,
 }
 
+pub type AuthFlag = bool;
+
 #[derive(Clone, Copy, Debug)]
 pub struct SourceIdentity<'auth> {
     pub user_id: Option<&'auth str>,
@@ -22,6 +24,8 @@ pub struct SourceIdentity<'auth> {
     pub agent_id: Option<&'auth str>,
     pub requires_fresh_policy: bool,
     pub mcp_toolset_id: Option<&'auth str>,
+    pub mcp_session_resource_server_id: Option<&'auth str>,
+    pub via_virtual_key: AuthFlag,
     pub mcp_explicit_grants_only: bool,
     pub has_managed_agent_policy: ManagedPolicy,
 }
@@ -86,6 +90,8 @@ pub fn source_identity(auth: &UserAPIKeyAuth) -> SourceIdentity<'_> {
         agent_id: auth.view.token.agent_id.as_deref(),
         requires_fresh_policy: auth.extra.requires_fresh_policy,
         mcp_toolset_id: auth.extra.mcp_toolset_id.as_deref(),
+        mcp_session_resource_server_id: auth.extra.mcp_session_resource_server_id.as_deref(),
+        via_virtual_key: auth.extra.provenance.via_virtual_key,
         mcp_explicit_grants_only: auth.extra.mcp_access.mcp_explicit_grants_only,
         has_managed_agent_policy: if auth.extra.managed_agent_policy.is_some() {
             ManagedPolicy::Present
