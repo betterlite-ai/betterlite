@@ -1,4 +1,6 @@
+use secrecy::SecretString;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::http::HeaderMap;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
@@ -9,7 +11,7 @@ use crate::virtual_key_auth::websocket::{
     self, SocketAnswer, SocketDenied, SocketException, SocketRequest,
 };
 
-fn socket<'request>(headers: &'request HeaderMap) -> SocketRequest<'request> {
+fn socket(headers: &HeaderMap) -> SocketRequest<'_> {
     SocketRequest {
         headers,
         query: None,
@@ -53,8 +55,14 @@ async fn websocket_scope_defeats_host_poisoning() {
         ("host", "poisoned.example"),
         ("authorization", "Bearer sk-master"),
     ]);
-    let token =
-        authenticated(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let token = authenticated(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert_eq!(route_of(&token).as_deref(), Some("/v1/models"));
     assert_eq!(
         token_view(&token).api_key.as_deref(),
@@ -71,13 +79,22 @@ async fn websocket_header_precedence_and_case() {
         ("SEC-WEBSOCKET-PROTOCOL", "openai-insecure-api-key.sk-worse"),
         ("x-litellm-api-key", "sk-wrong"),
     ]);
-    let token =
-        authenticated(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let token = authenticated(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert_eq!(
         token_view(&token).api_key.as_deref(),
         Some("litellm_proxy_master_key")
     );
+}
 
+#[tokio::test]
+async fn websocket_custom_header_overrides_authorization() {
     let state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: x-litellm-api-key\n",
     );
@@ -85,8 +102,14 @@ async fn websocket_header_precedence_and_case() {
         ("authorization", "Bearer sk-master"),
         ("x-litellm-api-key", "Bearer sk-other"),
     ]);
-    let denial =
-        denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let denial = denied(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     match denial.exception {
         SocketException::Http { status, detail } => {
             assert_eq!(status, 403);
@@ -96,14 +119,23 @@ async fn websocket_header_precedence_and_case() {
             panic!("a custom key header takes precedence, got WebSocket {code}")
         }
     }
+}
 
+#[tokio::test]
+async fn websocket_api_key_precedes_protocol() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[
         ("api-key", "sk-master"),
         ("sec-websocket-protocol", "openai-insecure-api-key.sk-worse"),
     ]);
-    let token =
-        authenticated(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let token = authenticated(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert_eq!(
         token_view(&token).api_key.as_deref(),
         Some("litellm_proxy_master_key")
@@ -117,8 +149,14 @@ async fn websocket_first_protocol_empty_stops() {
         "sec-websocket-protocol",
         "openai-insecure-api-key.,openai-insecure-api-key.sk-master",
     )]);
-    let denial =
-        denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let denial = denied(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert_eq!(denial.close_code, Some(1008));
     match &denial.exception {
         SocketException::Http { status, detail } => {
@@ -133,8 +171,14 @@ async fn websocket_first_protocol_empty_stops() {
 async fn websocket_empty_bearer_reaches_auth() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[("authorization", "Bearer ")]);
-    let denial =
-        denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let denial = denied(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert_eq!(denial.close_code, Some(1008));
     match &denial.exception {
         SocketException::Http { status, detail } => {
@@ -149,8 +193,14 @@ async fn websocket_empty_bearer_reaches_auth() {
 async fn websocket_missing_and_malformed_close1008_http403() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[]);
-    let denial =
-        denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let denial = denied(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert_eq!(denial.close_code, Some(1008));
     match &denial.exception {
         SocketException::Http { status, detail } => {
@@ -159,11 +209,20 @@ async fn websocket_missing_and_malformed_close1008_http403() {
         }
         SocketException::WebSocket { code } => panic!("an HTTP rejection closes, got {code}"),
     }
+}
 
+#[tokio::test]
+async fn websocket_malformed_authorization_closes() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[("authorization", "Token sk-x")]);
-    let denial =
-        denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let denial = denied(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert_eq!(denial.close_code, Some(1008));
     match &denial.exception {
         SocketException::Http { status, detail } => {
@@ -186,11 +245,17 @@ async fn websocket_invalid_key_quiet1008() {
             .master_database_auth
             .resolver
             .lock()
-            .expect("the resolver slot locks") = Some(port);
-    }
+            .expect("the resolver slot locks") = Some(port)
+    };
     let headers = header_map(&[("authorization", "Bearer sk-revoked")]);
-    let denial =
-        denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let denial = denied(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert!(denial.close_code.is_none());
     match &denial.exception {
         SocketException::WebSocket { code } => assert_eq!(*code, 1008),
@@ -198,18 +263,21 @@ async fn websocket_invalid_key_quiet1008() {
             panic!("an invalid key is quiet, got HTTP {status}: {detail}")
         }
     }
-    assert_eq!(
-        resolver.calls.load(std::sync::atomic::Ordering::Acquire),
-        1_usize
-    );
+    assert_eq!(resolver.calls.load(Ordering::Acquire), 1_usize);
 }
 
 #[tokio::test]
 async fn websocket_other_failure_logs_close403() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let headers = header_map(&[("authorization", "Bearer sk-unknown")]);
-    let denied =
-        denied(websocket::authenticate(state, master("sk-master"), socket(&headers)).await);
+    let denied = denied(
+        websocket::authenticate(
+            state,
+            Some(SecretString::from("sk-master")),
+            socket(&headers),
+        )
+        .await,
+    );
     assert_eq!(denied.close_code, Some(1008));
     match &denied.exception {
         SocketException::Http { status, detail } => {

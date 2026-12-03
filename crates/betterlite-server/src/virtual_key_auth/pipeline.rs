@@ -71,7 +71,7 @@ pub(super) async fn finish(
             context,
         ));
     }
-    finish_stages(answer, scope).await
+    Box::pin(finish_stages(answer, scope)).await
 }
 
 fn dispatched_request(
@@ -135,7 +135,7 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
         return Ok(staged);
     }
     drop(scope);
-    finalize_stages(
+    Box::pin(finalize_stages(
         &state,
         FinalizedStages {
             staged,
@@ -146,7 +146,7 @@ async fn finish_stages(answer: Finish, scope: Box<dyn Send + '_>) -> Result<Requ
             received,
         },
         failure_response,
-    )
+    ))
     .await
 }
 

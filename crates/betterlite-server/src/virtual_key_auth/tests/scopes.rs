@@ -51,8 +51,8 @@ async fn scopes_cover_builder_and_close_on_failure(
         slot.custom = Some(Arc::new(ScopedAuth {
             order: Arc::clone(&order),
             reject,
-        }));
-    }
+        }))
+    };
     let result = authorized(&state, None, request("GET", "/v1/models", &[], "")).await;
     assert_eq!(result.is_err(), reject);
     assert_eq!(*order.lock().unwrap(), expected);

@@ -1,9 +1,11 @@
 #[path = "oracle/error.rs"]
 pub mod error;
 
-use self::error::Error;
+use self::error::OracleError;
+use crate::auth::failures::stage_failure_response;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::PoisonError;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request};
@@ -24,54 +26,58 @@ use crate::virtual_key_auth::Denied;
 use crate::virtual_key_auth::authorize;
 use crate::virtual_key_auth::websocket::{self, SocketAnswer, SocketRequest};
 
-pub(super) fn config(source: &str) -> Result<Config, Error> {
+pub(super) fn config(source: &str) -> Result<Config, OracleError> {
     ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(source)
-    .map_err(|cause| Error::Config(Box::new(cause)))
+    .map_err(|cause| OracleError::Config(Box::new(cause)))
 }
 
-pub(super) fn state(config: Config) -> Result<Arc<ServerState>, Error> {
-    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .map_err(|cause| Error::Setup(Box::new(cause)))?;
+pub(super) fn state(config: &Config) -> Result<Arc<ServerState>, OracleError> {
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1))
+        .map_err(|cause| OracleError::Setup(Box::new(cause)))?;
     let shared = Arc::new(
         shared(
             Arc::clone(&executor.bundled_catalog),
             executor.client.clone(),
             BTreeMap::new(),
         )
-        .map_err(|cause| Error::Shared(Box::new(cause)))?,
+        .map_err(|cause| OracleError::Shared(Box::new(cause)))?,
     );
     Ok(Arc::new(ServerState::new(
-        &config,
+        config,
         Arc::new(executor),
         shared,
     )))
 }
 
-pub(super) fn state_yaml(source: &str, has_database: bool) -> Result<Arc<ServerState>, Error> {
-    let mut state = state(config(source)?)?;
+pub(super) fn state_yaml(
+    source: &str,
+    has_database: bool,
+) -> Result<Arc<ServerState>, OracleError> {
+    let mut state = state(&config(source)?)?;
     if has_database {
         let Some(slot) = Arc::get_mut(&mut state) else {
-            return Err(Error::SharedState);
+            return Err(OracleError::SharedState);
         };
         slot.auth_key_validation.has_database = true;
         *slot
             .master_database_auth
             .resolver
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(OracleUnknownKey));
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(OracleUnknownKey));
     }
     Ok(state)
 }
 
-pub(super) fn header_map(headers: &[(&str, &str)]) -> Result<HeaderMap, Error> {
+pub(super) fn header_map(headers: &[(&str, &str)]) -> Result<HeaderMap, OracleError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(Error::HeaderName)?;
-        let value = HeaderValue::from_str(value).map_err(Error::HeaderValue)?;
-        map.insert(name, value);
+        let parsed_name =
+            HeaderName::from_bytes(name.as_bytes()).map_err(OracleError::HeaderName)?;
+        let parsed_value = HeaderValue::from_str(value).map_err(OracleError::HeaderValue)?;
+        map.insert(parsed_name, parsed_value);
     }
     Ok(map)
 }
@@ -81,28 +87,27 @@ pub(super) fn request(
     uri: &str,
     headers: &[(&str, &str)],
     body: &str,
-) -> Result<Request<Body>, Error> {
+) -> Result<Request<Body>, OracleError> {
     let mut builder = Request::builder().method(method).uri(uri);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
     builder
         .body(Body::from(body.to_owned()))
-        .map_err(Error::Request)
+        .map_err(OracleError::Request)
 }
 
 pub(super) async fn authorized(
     state: &Arc<ServerState>,
     master_key: Option<SecretString>,
-    request: Request<Body>,
+    mut request: Request<Body>,
 ) -> Result<Request<Body>, Denied> {
-    let mut request = request;
     request.extensions_mut().insert(Arc::clone(state));
     Box::pin(authorize(
         Arc::clone(state),
         master_key,
         request,
-        crate::auth::failures::stage_failure_response,
+        stage_failure_response,
     ))
     .await
 }
@@ -114,11 +119,11 @@ pub struct ObserveInput {
     #[serde(default)]
     pub master_key: Option<String>,
     #[serde(default)]
-    pub allow_user_auth: Option<bool>,
+    pub allow_user_auth: bool,
     #[serde(default)]
-    pub metrics_required: Option<bool>,
+    pub metrics_required: bool,
     #[serde(default)]
-    pub has_database: Option<bool>,
+    pub has_database: bool,
     #[serde(default)]
     pub litellm_key_header_name: Option<String>,
     #[serde(default)]
@@ -142,10 +147,9 @@ pub struct Observed {
     pub close: Option<u16>,
 }
 
-#[must_use]
-pub async fn observe(input: ObserveInput) -> Result<Observed, Error> {
+pub async fn observe(input: ObserveInput) -> Result<Observed, OracleError> {
     let source = generated_config(&input);
-    let state = state_yaml(&source, input.has_database.unwrap_or(false))?;
+    let state = state_yaml(&source, input.has_database)?;
     let headers = header_map(
         &input
             .headers
@@ -157,28 +161,28 @@ pub async fn observe(input: ObserveInput) -> Result<Observed, Error> {
     let observed = if input.mode == "websocket" {
         observe_websocket(&input, state, master, &headers).await
     } else {
-        observe_http(&input, state, master).await
+        observe_http(&input, state, master, headers).await
     };
     Ok(observed)
 }
 
 fn generated_config(input: &ObserveInput) -> String {
-    let allow = input.allow_user_auth.unwrap_or(false);
-    let metrics = input.metrics_required.unwrap_or(false);
+    let allow = input.allow_user_auth;
+    let metrics = input.metrics_required;
     let key_header = input
         .litellm_key_header_name
         .as_ref()
         .map_or_else(String::new, |name| {
             format!("  litellm_key_header_name: {name}\n")
         });
-    match &input.master_key {
-        Some(key) => format!(
-            "general_settings:\n  master_key: {key}\n  allow_user_auth: {allow}\n{key_header}litellm_settings:\n  require_auth_for_metrics_endpoint: {metrics}\n"
-        ),
-        None => format!(
+    input.master_key.as_ref().map_or_else(
+        || format!(
             "general_settings:\n  allow_user_auth: {allow}\n{key_header}litellm_settings:\n  require_auth_for_metrics_endpoint: {metrics}\n"
         ),
-    }
+        |key| format!(
+            "general_settings:\n  master_key: {key}\n  allow_user_auth: {allow}\n{key_header}litellm_settings:\n  require_auth_for_metrics_endpoint: {metrics}\n"
+        ),
+    )
 }
 
 struct OracleUnknownKey;
@@ -241,6 +245,7 @@ async fn observe_http(
     input: &ObserveInput,
     state: Arc<ServerState>,
     master: Option<SecretString>,
+    headers: HeaderMap,
 ) -> Observed {
     let method = if input.method.is_empty() {
         "GET"
@@ -252,23 +257,14 @@ async fn observe_http(
     } else {
         input.path.as_str()
     };
-    let request = request(
-        method,
-        path,
-        &input
-            .headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect::<Vec<(&str, &str)>>(),
-        &input.body,
-    );
-    let Ok(request) = request else {
+    let Ok(mut request) = request(method, path, &[], &input.body) else {
         return Observed {
             outcome: "denied".to_owned(),
             status: Some(400),
             close: None,
         };
     };
+    *request.headers_mut() = headers;
     match Box::pin(authorized(&state, master, request)).await {
         Ok(_) => Observed {
             outcome: "allowed".to_owned(),

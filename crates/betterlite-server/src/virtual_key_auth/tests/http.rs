@@ -1,17 +1,19 @@
+use secrecy::SecretString;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::{Bytes, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::routing::post;
-use betterlite_auth::auth_errors::request_state::BodySource;
+use betterlite_auth::auth_errors::request_state::BodySource as _;
+use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
 use betterlite_auth::resolved_key::auth::ParentOtelSpan;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
-use chrono::{TimeZone as _, Utc};
+use chrono::{DateTime, TimeZone as _, Utc};
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::StageFailure;
@@ -26,8 +28,7 @@ use crate::virtual_key_auth::ports::{
 };
 use crate::virtual_key_auth::tests::support::*;
 
-#[tokio::test]
-async fn receive_span_before_body_then_preflight() {
+fn timed_state() -> (Arc<ServerState>, Arc<RecordingTelemetry>, DateTime<Utc>) {
     let moment = Utc
         .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
         .single()
@@ -38,9 +39,15 @@ async fn receive_span_before_body_then_preflight() {
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.virtual_key_auth.clock = Arc::new(FixedClock(moment));
-        slot.virtual_key_auth.telemetry = Some(recorded);
-    }
-    let master_key = master("sk-master");
+        slot.virtual_key_auth.telemetry = Some(recorded)
+    };
+    (state, telemetry, moment)
+}
+
+#[tokio::test]
+async fn receive_span_before_body_then_preflight() {
+    let (state, telemetry, moment) = timed_state();
+    let master_key = Some(SecretString::from("sk-master"));
     let authenticated = authorized(
         &state,
         master_key,
@@ -57,7 +64,11 @@ async fn receive_span_before_body_then_preflight() {
     let stamp = received(&authenticated);
     assert_eq!(stamp.at, Some(moment));
     assert!(matches!(stamp.span, Some(ParentOtelSpan::Opaque)));
+}
 
+#[tokio::test]
+async fn receive_preserves_timestamp() {
+    let (state, telemetry, moment) = timed_state();
     let existing = moment - chrono::Duration::minutes(1);
     let mut request_with_timestamp = request(
         "GET",
@@ -69,12 +80,20 @@ async fn receive_span_before_body_then_preflight() {
         at: Some(existing),
         span: None,
     });
-    let authenticated = authorized(&state, master("sk-master"), request_with_timestamp)
-        .await
-        .unwrap_or_else(|_| panic!("an existing receive timestamp is preserved"));
+    let authenticated = authorized(
+        &state,
+        Some(SecretString::from("sk-master")),
+        request_with_timestamp,
+    )
+    .await
+    .unwrap_or_else(|_| panic!("an existing receive timestamp is preserved"));
     assert_eq!(received(&authenticated).at, Some(existing));
-    assert_eq!(telemetry.started.load(Ordering::Acquire), 2_usize);
+    assert_eq!(telemetry.started.load(Ordering::Acquire), 1_usize);
+}
 
+#[tokio::test]
+async fn receive_reuses_parent_span() {
+    let (state, telemetry, existing) = timed_state();
     let mut request_with_span = request(
         "GET",
         "/v1/models",
@@ -85,19 +104,26 @@ async fn receive_span_before_body_then_preflight() {
         at: Some(existing),
         span: Some(ParentOtelSpan::Opaque),
     });
-    let authenticated = authorized(&state, master("sk-master"), request_with_span)
-        .await
-        .unwrap_or_else(|_| panic!("an existing parent span is reused"));
+    let authenticated = authorized(
+        &state,
+        Some(SecretString::from("sk-master")),
+        request_with_span,
+    )
+    .await
+    .unwrap_or_else(|_| panic!("an existing parent span is reused"));
     assert!(matches!(
         received(&authenticated).span,
         Some(ParentOtelSpan::Opaque)
     ));
-    assert_eq!(telemetry.started.load(Ordering::Acquire), 2_usize);
+    assert_eq!(telemetry.started.load(Ordering::Acquire), 0_usize);
+}
 
+#[tokio::test]
+async fn preflight_rejects_before_credentials() {
     let denied_state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  allowed_routes:\n    - /v1/embeddings\n",
     );
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let denied = authorized(
         &denied_state,
         master_key,
@@ -122,7 +148,7 @@ async fn safety_before_credentials() {
     let state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  allowed_routes:\n    - /v1/embeddings\n",
     );
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let failure = build(
         &state,
         master_key.as_ref(),
@@ -150,7 +176,7 @@ async fn named_header_overrides_selection() {
     let state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: x-custom-key\n",
     );
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let resolved = build(
         &state,
         master_key.as_ref(),
@@ -169,8 +195,14 @@ async fn named_header_overrides_selection() {
     let view = token_view(&resolved.token);
     assert_eq!(view.user_role.as_deref(), Some("proxy_admin"));
     assert_eq!(view.api_key.as_deref(), Some("litellm_proxy_master_key"));
+}
 
-    let master_key = master("sk-master");
+#[tokio::test]
+async fn named_header_wrong_key_defeats_valid_authorization() {
+    let state = state_yaml(
+        "general_settings:\n  master_key: sk-master\n  litellm_key_header_name: x-custom-key\n",
+    );
+    let master_key = Some(SecretString::from("sk-master"));
     let failure = build(
         &state,
         master_key.as_ref(),
@@ -217,7 +249,10 @@ async fn mit_custom_structured_string_and_postcheck() {
     );
     assert!(custom_of(&resolved.token));
     assert_eq!(answer.calls.load(Ordering::Acquire), 1_usize);
+}
 
+#[tokio::test]
+async fn custom_auth_string_is_rejected() {
     let mut string_state = state_yaml("");
     let string_port: Arc<dyn CustomAuth> =
         Arc::new(CustomAnswer::new(JsonData::String("sk-string".to_owned())));
@@ -237,7 +272,10 @@ async fn mit_custom_structured_string_and_postcheck() {
         "{}",
         wire.error.message
     );
+}
 
+#[tokio::test]
+async fn custom_auth_postcheck_replaces_identity() {
     let mut post_state = state_yaml("litellm_settings:\n  enable_post_custom_auth_checks: true\n");
     let post_check = Arc::new(PostCheck::new(Some("post-user")));
     let post_port: Arc<dyn PostCustomAuth> = Arc::<PostCheck>::clone(&post_check);
@@ -248,8 +286,8 @@ async fn mit_custom_structured_string_and_postcheck() {
     {
         let slot = Arc::get_mut(&mut post_state).expect("the state is unshared");
         slot.virtual_key_auth.custom = Some(custom_port);
-        slot.virtual_key_auth.post = Some(post_port);
-    }
+        slot.virtual_key_auth.post = Some(post_port)
+    };
     let resolution = build(
         &post_state,
         None,
@@ -262,7 +300,10 @@ async fn mit_custom_structured_string_and_postcheck() {
         Some("post-user")
     );
     assert_eq!(post_check.calls.load(Ordering::Acquire), 1_usize);
+}
 
+#[tokio::test]
+async fn custom_auth_postcheck_requires_hook() {
     let mut missing = state_yaml("litellm_settings:\n  enable_post_custom_auth_checks: true\n");
     let missing_port: Arc<dyn CustomAuth> = Arc::new(CustomAnswer::fields(vec![(
         "user_id",
@@ -306,11 +347,11 @@ async fn custom_before_public_route() {
         .expect("the state is unshared")
         .virtual_key_auth
         .custom = Some(port);
-    let resolved = build(&custom_state, None, request("GET", "/metrics", &[], ""))
+    let custom_resolved = build(&custom_state, None, request("GET", "/metrics", &[], ""))
         .await
         .expect("the custom hook answers before the public route");
     assert_eq!(
-        token_view(&resolved.token).user_id.as_deref(),
+        token_view(&custom_resolved.token).user_id.as_deref(),
         Some("custom-user")
     );
 }
@@ -320,7 +361,7 @@ async fn metrics_public_override() {
     let state = state_yaml(
         "general_settings:\n  master_key: sk-master\nlitellm_settings:\n  require_auth_for_metrics_endpoint: false\n",
     );
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let resolved = build(
         &state,
         master_key.as_ref(),
@@ -334,7 +375,6 @@ async fn metrics_public_override() {
     );
 
     let protected = state_yaml("general_settings:\n  master_key: sk-master\n");
-    let master_key = master("sk-master");
     let failure = build(
         &protected,
         master_key.as_ref(),
@@ -356,7 +396,7 @@ async fn passthrough_auth_return() {
     let state = state_yaml(
         "general_settings:\n  master_key: sk-master\n  pass_through_endpoints:\n    - path: /v1/rerank\n      auth: false\n",
     );
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let resolved = build(
         &state,
         master_key.as_ref(),
@@ -368,7 +408,6 @@ async fn passthrough_auth_return() {
     assert!(view.api_key.is_none());
     assert!(view.user_role.is_none());
 
-    let master_key = master("sk-master");
     let failure = build(
         &state,
         master_key.as_ref(),
@@ -398,16 +437,15 @@ async fn no_master_internal_user() {
     let view = token_view(&resolved.token);
     assert_eq!(view.user_role.as_deref(), Some("internal_user"));
     assert_eq!(view.api_key.as_deref(), Some("sk-user"));
-    let mut token = resolved.token.clone();
-    let fields =
-        betterlite_auth::auth_key_validation::request_identity::request_identity(&mut token);
+    let mut token = resolved.token;
+    let fields = request_identity(&mut token);
     assert!(fields.parent_span.is_none());
 }
 
 #[tokio::test]
 async fn null_and_empty_credential_error_fields() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let failure = build(
         &state,
         master_key.as_ref(),
@@ -424,29 +462,28 @@ async fn null_and_empty_credential_error_fields() {
     assert_eq!(wire.error.param.as_deref(), Some("None"));
     assert_eq!(wire.error.code, "401");
 
-    let master_key = master("sk-master");
-    let failure = build(
+    let empty_failure = build(
         &state,
         master_key.as_ref(),
         request("GET", "/v1/models", &[("authorization", "Bearer ")], ""),
     )
     .await
     .expect_err("an empty credential fails");
-    let wire = failure_error(&failure).await;
+    let empty_wire = failure_error(&empty_failure).await;
     assert_eq!(
-        wire.error.message,
+        empty_wire.error.message,
         "Authentication Error, Malformed API Key passed in. Ensure Key has `Bearer ` prefix."
     );
-    assert_eq!(wire.error.kind, "auth_error");
-    assert_eq!(wire.error.param.as_deref(), Some("None"));
-    assert_eq!(wire.error.code, "401");
+    assert_eq!(empty_wire.error.kind, "auth_error");
+    assert_eq!(empty_wire.error.param.as_deref(), Some("None"));
+    assert_eq!(empty_wire.error.code, "401");
 }
 
 #[tokio::test]
 async fn user_auth_exact_true_or403() {
     let allowed =
         state_yaml("general_settings:\n  master_key: sk-master\n  allow_user_auth: true\n");
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let resolved = build(
         &allowed,
         master_key.as_ref(),
@@ -462,9 +499,12 @@ async fn user_auth_exact_true_or403() {
     let view = token_view(&resolved.token);
     assert!(view.user_role.is_none());
     assert!(view.api_key.is_none());
+}
 
+#[tokio::test]
+async fn user_auth_default_is_forbidden() {
+    let master_key = Some(SecretString::from("sk-master"));
     let refused = state_yaml("general_settings:\n  master_key: sk-master\n");
-    let master_key = master("sk-master");
     let failure = build(
         &refused,
         master_key.as_ref(),
@@ -502,7 +542,7 @@ async fn master_stage_delegation() {
         .resolver
         .lock()
         .expect("the resolver slot locks") = Some(port);
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let master_outcome = build(
         &state,
         master_key.as_ref(),
@@ -527,7 +567,7 @@ async fn malformed_body_wins_after_auth_failure() {
     let state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let denied = authorized(
         &state,
-        master("sk-master"),
+        Some(SecretString::from("sk-master")),
         request(
             "POST",
             "/v1/chat/completions",
@@ -568,7 +608,7 @@ async fn malformed_body_no_admission_or_reservation() {
         "{",
     );
     req.extensions_mut().insert(Arc::clone(&rule));
-    let denied = authorized(&state, master("sk-master"), req)
+    let denied = authorized(&state, Some(SecretString::from("sk-master")), req)
         .await
         .expect_err("the malformed body answers before admission");
     assert_eq!(denied_status(&denied), StatusCode::BAD_REQUEST);
@@ -577,6 +617,7 @@ async fn malformed_body_no_admission_or_reservation() {
     assert_eq!(seen.len(), 1_usize);
     assert_eq!(seen[0].user_id.as_deref(), Some("default_user_id"));
     assert!(!seen[0].has_reservation);
+    drop(seen);
 }
 
 #[tokio::test]
@@ -593,7 +634,7 @@ async fn recovered_admission_early_return() {
         "",
     );
     req.extensions_mut().insert(Arc::clone(&rule));
-    let authenticated = authorized(&state, master("secret-master-key"), req)
+    let authenticated = authorized(&state, Some(SecretString::from("secret-master-key")), req)
         .await
         .unwrap_or_else(|_| panic!("the outage recovery lets the request through"));
     assert!(rule.recovered.load(Ordering::Acquire));
@@ -624,9 +665,9 @@ async fn scopes_close_before_identity_baggage() {
     {
         let slot = Arc::get_mut(&mut state).expect("the state is unshared");
         slot.virtual_key_auth.scopes = scopes;
-        slot.virtual_key_auth.identity_seal = seal;
-    }
-    let master_key = master("sk-master");
+        slot.virtual_key_auth.identity_seal = seal
+    };
+    let master_key = Some(SecretString::from("sk-master"));
     authorized(
         &state,
         master_key,
@@ -656,7 +697,7 @@ async fn deferred_body_failure_logging() {
         .hook = Mutex::new(Some(hook_port));
     let denied = authorized(
         &state,
-        master("sk-master"),
+        Some(SecretString::from("sk-master")),
         request(
             "POST",
             "/v1/models",
@@ -678,7 +719,12 @@ async fn deferred_body_failure_logging() {
         "{}",
         seen[0].error_type
     );
+    drop(seen);
+}
 
+#[test]
+fn body_source_preserves_path_parameters() {
+    let state = state_yaml("");
     let request = request("POST", "/v1/models", &[], "");
     let (parts, _) = request.into_parts();
     let bytes = Bytes::new();
@@ -701,7 +747,7 @@ async fn principal_projection_warns_without_second_lookup() {
         .expect("the state is unshared")
         .virtual_key_auth
         .principal = port;
-    let master_key = master("sk-master");
+    let master_key = Some(SecretString::from("sk-master"));
     let authenticated = authorized(
         &state,
         master_key,
@@ -730,10 +776,10 @@ async fn agent_header_casefold_first_trim_and_nonagent_ignore() {
 
     let mut first = header_map(&[("x-litellm-user-id", "first")]);
     first.append("x-litellm-user-id", HeaderValue::from_static("second"));
-    let mut agent = token(&[("agent_id", JsonData::String("agent-1".to_owned()))]);
-    lifecycle::prepare(&mut agent, &first);
+    let mut first_agent = token(&[("agent_id", JsonData::String("agent-1".to_owned()))]);
+    lifecycle::prepare(&mut first_agent, &first);
     assert_eq!(
-        caller_of(&agent)
+        caller_of(&first_agent)
             .expect("the first header value wins")
             .user_id
             .as_deref(),
@@ -741,9 +787,9 @@ async fn agent_header_casefold_first_trim_and_nonagent_ignore() {
     );
 
     let empty = header_map(&[("x-litellm-user-id", ""), ("x-litellm-team-id", "")]);
-    let mut agent = token(&[("agent_id", JsonData::String("agent-1".to_owned()))]);
-    lifecycle::prepare(&mut agent, &empty);
-    assert!(caller_of(&agent).is_none());
+    let mut empty_agent = token(&[("agent_id", JsonData::String("agent-1".to_owned()))]);
+    lifecycle::prepare(&mut empty_agent, &empty);
+    assert!(caller_of(&empty_agent).is_none());
 
     let mut plain = token(&[("user_id", JsonData::String("user-1".to_owned()))]);
     lifecycle::prepare(&mut plain, &headers);
@@ -770,20 +816,23 @@ async fn concurrent_request_isolation() {
         &[("authorization", "Bearer sk-second")],
         "",
     );
-    let (first, second) = tokio::join!(
+    let (first_result, second_result) = tokio::join!(
         authorized(&state, None, first),
         authorized(&state, None, second)
     );
-    let first = first.unwrap_or_else(|_| panic!("the first request authenticates"));
-    let second = second.unwrap_or_else(|_| panic!("the second request authenticates"));
-    assert_eq!(principal_subject(&first).as_deref(), Some("sk-first"));
-    assert_eq!(principal_subject(&second).as_deref(), Some("sk-second"));
+    let first_auth = first_result.unwrap_or_else(|_| panic!("the first request authenticates"));
+    let second_auth = second_result.unwrap_or_else(|_| panic!("the second request authenticates"));
+    assert_eq!(principal_subject(&first_auth).as_deref(), Some("sk-first"));
     assert_eq!(
-        token_view(&extension(&first)).user_id.as_deref(),
+        principal_subject(&second_auth).as_deref(),
+        Some("sk-second")
+    );
+    assert_eq!(
+        token_view(&extension(&first_auth)).user_id.as_deref(),
         Some("sk-first")
     );
     assert_eq!(
-        token_view(&extension(&second)).user_id.as_deref(),
+        token_view(&extension(&second_auth)).user_id.as_deref(),
         Some("sk-second")
     );
 }
@@ -813,7 +862,7 @@ async fn unauthorized_never_dispatches() {
     let response = application
         .oneshot(
             Request::post("/v1/chat/completions")
-                .body(axum::body::Body::empty())
+                .body(Body::empty())
                 .expect("the request builds"),
         )
         .await
@@ -834,14 +883,14 @@ async fn revoked_key_no_dispatch() {
             .master_database_auth
             .resolver
             .lock()
-            .expect("the resolver slot locks") = Some(port);
-    }
+            .expect("the resolver slot locks") = Some(port)
+    };
     let called = Arc::new(AtomicBool::new(false));
     let response = application(state, Arc::clone(&called))
         .oneshot(
             Request::post("/v1/chat/completions")
                 .header("authorization", "Bearer sk-revoked")
-                .body(axum::body::Body::empty())
+                .body(Body::empty())
                 .expect("the request builds"),
         )
         .await

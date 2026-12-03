@@ -12,8 +12,10 @@ use secrecy::SecretString;
 
 use crate::auth::auth_identity::StageFailure;
 use crate::auth::failures::stage_failure_response;
+use crate::state::ServerState;
+use crate::virtual_key_auth::Denied;
 use crate::virtual_key_auth::internal_job;
-use crate::virtual_key_auth::ports::InternalAdmission;
+use crate::virtual_key_auth::ports::{InternalAdmission, PrincipalProjection};
 use crate::virtual_key_auth::tests::support::*;
 
 struct StoredHashResolver {
@@ -32,9 +34,9 @@ impl StoredHashResolver {
 
 #[async_trait]
 impl MasterKeyResolver for StoredHashResolver {
-    async fn resolve(&self, looked_up: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+    async fn resolve(&self, hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
         self.calls.fetch_add(1, Ordering::AcqRel);
-        if looked_up == self.stored {
+        if hashed_token == self.stored {
             return Ok(token(&[
                 ("token", JsonData::String(self.stored.to_owned())),
                 ("user_id", JsonData::String("user-1".to_owned())),
@@ -77,9 +79,9 @@ impl InternalAdmission for RecordingAdmission {
     }
 }
 
-fn internal_state(resolver: Arc<StoredHashResolver>) -> Arc<crate::state::ServerState> {
+fn internal_state(resolver: &Arc<StoredHashResolver>) -> Arc<ServerState> {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
-    let port: Arc<dyn MasterKeyResolver> = Arc::<StoredHashResolver>::clone(&resolver);
+    let port: Arc<dyn MasterKeyResolver> = Arc::<StoredHashResolver>::clone(resolver);
     let slot = Arc::get_mut(&mut state).expect("the state is unshared");
     slot.auth_key_validation.has_database = true;
     *slot
@@ -93,14 +95,18 @@ fn internal_state(resolver: Arc<StoredHashResolver>) -> Arc<crate::state::Server
 #[tokio::test]
 async fn internal_hash_not_external_bearer() {
     let resolver = Arc::new(StoredHashResolver::new("stored-hash"));
-    let state = internal_state(Arc::clone(&resolver));
+    let state = internal_state(&resolver);
     let hash = SecretString::from("stored-hash".to_owned());
     let master_key = SecretString::from("sk-master".to_owned());
     let uri = Uri::from_static("/v1/embeddings");
     let headers = HeaderMap::new();
-    let authorized = internal_job::authorize(&state, &master_key, job(&hash, &uri, &headers, b""))
-        .await
-        .expect("the server-owned hash resolves without the external prefix rules");
+    let authorized = Box::pin(internal_job::authorize(
+        &state,
+        &master_key,
+        job(&hash, &uri, &headers, b""),
+    ))
+    .await
+    .expect("the server-owned hash resolves without the external prefix rules");
     assert_eq!(
         token_view(&authorized.token).user_id.as_deref(),
         Some("user-1")
@@ -112,8 +118,8 @@ async fn internal_hash_not_external_bearer() {
     assert!(authorized.principal.is_some());
     assert_eq!(resolver.calls.load(Ordering::Acquire), 1_usize);
 
-    let master_key = master("sk-master");
-    let denied = authorized_external(&state, master_key, "stored-hash").await;
+    let external_master = Some(SecretString::from("sk-master"));
+    let denied = authorized_external(&state, external_master, "stored-hash").await;
     assert_eq!(denied_status(&denied), StatusCode::UNAUTHORIZED);
     assert_eq!(
         resolver.calls.load(Ordering::Acquire),
@@ -123,10 +129,10 @@ async fn internal_hash_not_external_bearer() {
 }
 
 async fn authorized_external(
-    state: &Arc<crate::state::ServerState>,
+    state: &Arc<ServerState>,
     master_key: Option<SecretString>,
     presented: &str,
-) -> crate::virtual_key_auth::Denied {
+) -> Denied {
     let header = format!("Bearer {presented}");
     let request = request("GET", "/v1/models", &[("authorization", &header)], "");
     authorized(state, master_key, request)
@@ -148,15 +154,19 @@ async fn internal_resolve_before_safety() {
             .master_database_auth
             .resolver
             .lock()
-            .expect("the resolver slot locks") = Some(port);
-    }
+            .expect("the resolver slot locks") = Some(port)
+    };
     let hash = SecretString::from("stored-hash".to_owned());
     let master_key = SecretString::from("sk-master".to_owned());
     let uri = Uri::from_static("/v1/models");
     let headers = HeaderMap::new();
-    let failure = internal_job::authorize(&state, &master_key, job(&hash, &uri, &headers, b""))
-        .await
-        .expect_err("the pre-db route check rejects the job");
+    let failure = Box::pin(internal_job::authorize(
+        &state,
+        &master_key,
+        job(&hash, &uri, &headers, b""),
+    ))
+    .await
+    .expect_err("the pre-db route check rejects the job");
     assert!(matches!(
         failure.failure.as_ref(),
         StageFailure::AuthRequestPolicy(_)
@@ -171,7 +181,7 @@ async fn internal_resolve_before_safety() {
 #[tokio::test]
 async fn internal_forced_admission_recovery() {
     let resolver = Arc::new(StoredHashResolver::new("stored-hash"));
-    let mut state = internal_state(Arc::clone(&resolver));
+    let mut state = internal_state(&resolver);
     let admission = Arc::new(RecoveringAdmission::new(token(&[(
         "user_id",
         JsonData::String("recovered-user".to_owned()),
@@ -185,9 +195,13 @@ async fn internal_forced_admission_recovery() {
     let master_key = SecretString::from("sk-master".to_owned());
     let uri = Uri::from_static("/v1/embeddings");
     let headers = HeaderMap::new();
-    let authorized = internal_job::authorize(&state, &master_key, job(&hash, &uri, &headers, b""))
-        .await
-        .expect("the forced admission recovers the job");
+    let authorized = Box::pin(internal_job::authorize(
+        &state,
+        &master_key,
+        job(&hash, &uri, &headers, b""),
+    ))
+    .await
+    .expect("the forced admission recovers the job");
     assert_eq!(admission.calls.load(Ordering::Acquire), 1_usize);
     assert_eq!(
         token_view(&authorized.token).user_id.as_deref(),
@@ -199,7 +213,7 @@ async fn internal_forced_admission_recovery() {
 #[tokio::test]
 async fn internal_raw_route_and_principal_error_propagates() {
     let resolver = Arc::new(StoredHashResolver::new("stored-hash"));
-    let mut state = internal_state(Arc::clone(&resolver));
+    let mut state = internal_state(&resolver);
     let admission = Arc::new(RecordingAdmission::new());
     let port: Arc<dyn InternalAdmission> = Arc::<RecordingAdmission>::clone(&admission);
     Arc::get_mut(&mut state)
@@ -210,9 +224,13 @@ async fn internal_raw_route_and_principal_error_propagates() {
     let master_key = SecretString::from("sk-master".to_owned());
     let uri = Uri::from_static("/v1/embeddings");
     let headers = HeaderMap::new();
-    let authorized = internal_job::authorize(&state, &master_key, job(&hash, &uri, &headers, b""))
-        .await
-        .expect("the job authenticates");
+    let authorized = Box::pin(internal_job::authorize(
+        &state,
+        &master_key,
+        job(&hash, &uri, &headers, b""),
+    ))
+    .await
+    .expect("the job authenticates");
     assert_eq!(
         admission
             .route
@@ -225,12 +243,14 @@ async fn internal_raw_route_and_principal_error_propagates() {
         route_of(&authorized.token).as_deref(),
         Some("/v1/embeddings")
     );
+}
 
+#[tokio::test]
+async fn internal_principal_error_propagates() {
     let resolver = Arc::new(StoredHashResolver::new("stored-hash"));
-    let mut state = internal_state(Arc::clone(&resolver));
+    let mut state = internal_state(&resolver);
     let principal = Arc::new(FailingPrincipal::new());
-    let port: Arc<dyn crate::virtual_key_auth::ports::PrincipalProjection> =
-        Arc::<FailingPrincipal>::clone(&principal);
+    let port: Arc<dyn PrincipalProjection> = Arc::<FailingPrincipal>::clone(&principal);
     Arc::get_mut(&mut state)
         .expect("the state is unshared")
         .virtual_key_auth
@@ -239,9 +259,13 @@ async fn internal_raw_route_and_principal_error_propagates() {
     let master_key = SecretString::from("sk-master".to_owned());
     let uri = Uri::from_static("/v1/embeddings");
     let headers = HeaderMap::new();
-    let failure = internal_job::authorize(&state, &master_key, job(&hash, &uri, &headers, b""))
-        .await
-        .expect_err("a principal error propagates from the internal path");
+    let failure = Box::pin(internal_job::authorize(
+        &state,
+        &master_key,
+        job(&hash, &uri, &headers, b""),
+    ))
+    .await
+    .expect_err("a principal error propagates from the internal path");
     assert!(matches!(failure.failure.as_ref(), StageFailure::Unhandled));
     assert_eq!(principal.calls.load(Ordering::Acquire), 1_usize);
     assert_eq!(

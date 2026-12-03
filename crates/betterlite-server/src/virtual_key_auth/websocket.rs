@@ -45,10 +45,13 @@ pub async fn authenticate(
         Err(denied) => return SocketAnswer::Denied(denied),
     };
     match Box::pin(authorize(state, master, request, stage_failure_response)).await {
-        Ok(authenticated) => match authenticated.extensions().get::<UserAPIKeyAuth>() {
-            Some(token) => SocketAnswer::Authenticated(Box::new(token.clone())),
-            None => SocketAnswer::Denied(other("authentication returned no identity")),
-        },
+        Ok(authenticated) => authenticated
+            .extensions()
+            .get::<UserAPIKeyAuth>()
+            .map_or_else(
+                || SocketAnswer::Denied(other("authentication returned no identity")),
+                |token| SocketAnswer::Authenticated(Box::new(token.clone())),
+            ),
         Err(denied) => classify(denied),
     }
 }

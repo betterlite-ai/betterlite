@@ -9,6 +9,7 @@ mod websocket;
 
 use crate::routes;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
 use crate::state::auth_key_validation::Installed;
 use async_trait::async_trait;
@@ -93,8 +94,7 @@ async fn downstream(Extension(called): Extension<Arc<AtomicBool>>) {
     called.store(true, Ordering::SeqCst);
 }
 
-#[tokio::test]
-async fn builder_errors_keep_resolved_identity() {
+fn state_with_user_budgets() -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -117,6 +117,12 @@ async fn builder_errors_keep_resolved_identity() {
         defaults: None,
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
     }));
+    state
+}
+
+#[tokio::test]
+async fn builder_errors_keep_resolved_identity() {
+    let state = state_with_user_budgets();
     let hook = Arc::new(Hook::default());
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::<Hook>::clone(&hook));
     let called = Arc::new(AtomicBool::new(false));
@@ -145,4 +151,5 @@ async fn builder_errors_keep_resolved_identity() {
         identity.user_model_max_budget,
         Some(BTreeMap::from([("live".to_owned(), 10_i64)]))
     );
+    drop(seen);
 }

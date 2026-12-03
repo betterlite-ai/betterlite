@@ -6,7 +6,7 @@ use betterlite_config::loader::ConfigError;
 use crate::server::error::ChatSetupError;
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum OracleError {
     #[error("oracle configuration failed: {0}")]
     Config(#[source] Box<ConfigError>),
     #[error("oracle server setup failed: {0}")]

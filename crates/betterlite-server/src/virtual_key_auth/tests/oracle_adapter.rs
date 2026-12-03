@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::error::Error as _;
 
-use crate::virtual_key_auth::oracle_support::error::Error;
+use crate::virtual_key_auth::oracle_support::error::OracleError;
 use crate::virtual_key_auth::oracle_support::{ObserveInput, config, header_map, observe, request};
 
 #[tokio::test]
@@ -30,15 +31,11 @@ async fn oracle_adapter_preserves_http_and_websocket_answers() {
     let denied = observe(ObserveInput {
         mode: "http".to_owned(),
         master_key: Some("sk-master".to_owned()),
-        allow_user_auth: Some(false),
-        metrics_required: Some(false),
-        has_database: Some(false),
-        litellm_key_header_name: None,
         method: "POST".to_owned(),
         path: "/v1/chat/completions".to_owned(),
-        headers: std::collections::BTreeMap::new(),
+        headers: BTreeMap::new(),
         body: r#"{"model":"gpt-test"}"#.to_owned(),
-        model: None,
+        ..ObserveInput::default()
     })
     .await
     .unwrap();
@@ -48,18 +45,10 @@ async fn oracle_adapter_preserves_http_and_websocket_answers() {
     let allowed = observe(ObserveInput {
         mode: "websocket".to_owned(),
         master_key: Some("sk-master".to_owned()),
-        allow_user_auth: Some(false),
-        metrics_required: Some(false),
-        has_database: Some(false),
-        litellm_key_header_name: None,
-        method: String::new(),
         path: "/v1/realtime".to_owned(),
         model: Some("gpt-test".to_owned()),
-        headers: std::collections::BTreeMap::from([(
-            "authorization".to_owned(),
-            "Bearer sk-master".to_owned(),
-        )]),
-        body: String::new(),
+        headers: BTreeMap::from([("authorization".to_owned(), "Bearer sk-master".to_owned())]),
+        ..ObserveInput::default()
     })
     .await
     .unwrap();
@@ -82,20 +71,37 @@ async fn oracle_adapter_preserves_http_and_websocket_answers() {
 #[test]
 fn oracle_errors_preserve_causes() {
     let error = header_map(&[("invalid header", "value")]).unwrap_err();
-    assert!(matches!(&error, Error::HeaderName(_)));
+    assert!(matches!(&error, OracleError::HeaderName(_)));
     assert!(error.source().is_some());
 
-    let error = header_map(&[("x-test", "invalid\nvalue")]).unwrap_err();
-    assert!(matches!(&error, Error::HeaderValue(_)));
-    assert!(error.source().is_some());
+    let value_error = header_map(&[("x-test", "invalid\nvalue")]).unwrap_err();
+    assert!(matches!(&value_error, OracleError::HeaderValue(_)));
+    assert!(value_error.source().is_some());
 
-    let error = request("invalid method", "/", &[], "").unwrap_err();
-    assert!(matches!(&error, Error::Request(_)));
-    assert!(error.source().is_some());
+    let request_error = request("invalid method", "/", &[], "").unwrap_err();
+    assert!(matches!(&request_error, OracleError::Request(_)));
+    assert!(request_error.source().is_some());
 
-    let Err(error) = config("general_settings: [") else {
+    let Err(config_error) = config("general_settings: [") else {
         panic!("malformed configuration must fail");
     };
-    assert!(matches!(&error, Error::Config(_)));
-    assert!(error.source().is_some());
+    assert!(matches!(&config_error, OracleError::Config(_)));
+    assert!(config_error.source().is_some());
+}
+
+#[rstest::rstest]
+#[case::absent(r#"{"mode":"http"}"#, false)]
+#[case::disabled(
+    r#"{"mode":"http","allow_user_auth":false,"metrics_required":false,"has_database":false}"#,
+    false
+)]
+#[case::enabled(
+    r#"{"mode":"http","allow_user_auth":true,"metrics_required":true,"has_database":true}"#,
+    true
+)]
+fn oracle_boolean_fields_use_wire_defaults(#[case] source: &str, #[case] expected: bool) {
+    let input = serde_json::from_str::<ObserveInput>(source).unwrap();
+    assert_eq!(input.allow_user_auth, expected);
+    assert_eq!(input.metrics_required, expected);
+    assert_eq!(input.has_database, expected);
 }

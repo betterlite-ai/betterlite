@@ -1,3 +1,4 @@
+pub(super) use crate::virtual_key_auth::oracle_support::authorized;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -545,11 +546,6 @@ pub(super) fn header_map(headers: &[(&str, &str)]) -> HeaderMap {
     oracle_support::header_map(headers).unwrap()
 }
 
-pub(super) fn master(key: &str) -> Option<SecretString> {
-    Some(SecretString::from(key.to_owned()))
-}
-
-#[must_use]
 pub(super) async fn build(
     state: &Arc<ServerState>,
     master_key: Option<&SecretString>,
@@ -577,15 +573,6 @@ pub(super) async fn build(
         master: master_key,
     };
     Box::pin(builder.run()).await
-}
-
-#[must_use]
-pub(super) async fn authorized(
-    state: &Arc<ServerState>,
-    master_key: Option<SecretString>,
-    request: Request<Body>,
-) -> Result<Request<Body>, Denied> {
-    oracle_support::authorized(state, master_key, request).await
 }
 
 pub(super) fn denied_status(denied: &Denied) -> StatusCode {
