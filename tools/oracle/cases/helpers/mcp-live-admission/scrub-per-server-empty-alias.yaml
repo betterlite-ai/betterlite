@@ -1,0 +1,29 @@
+{
+  "kind": "helper",
+  "name": "scrub-per-server-empty-alias",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "scrub",
+      "admitted": false,
+      "headers": {
+        "oauth2_headers": {},
+        "raw_headers": [],
+        "mcp_auth_header": null,
+        "mcp_server_auth_headers": {
+          "empty": {},
+          "drop": {
+            "any": "llm_env_x"
+          },
+          "mixed": {
+            "keep": "plain",
+            "drop": "llm_session_x"
+          }
+        }
+      }
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}
