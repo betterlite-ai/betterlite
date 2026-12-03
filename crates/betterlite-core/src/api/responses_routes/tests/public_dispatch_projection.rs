@@ -159,6 +159,7 @@ fn extra_headers_keep_string_mappings() {
     ]);
     let projected = project(PublicSignature::Sync, &[], &not_mapping);
     assert!(projected.connection.extra_headers.is_none());
+    assert!(projected.create_call().unwrap().extra_headers.is_none());
     let mut numbers = IndexMap::new();
     numbers.insert(String::from("x-trace"), number(1));
     let bad_values = keyword_map(vec![

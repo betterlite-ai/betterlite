@@ -143,6 +143,33 @@ async fn continuation_uses_the_responses_dispatcher() {
         provider: Provider { server, deployment },
         call_id: String::from("recursive-a"),
     };
+    use betterlite_core::api::responses_agentic_execution::executor::AnthropicContinuation;
+    use betterlite_core::api::responses_hook_policy::callbacks::{
+        DeploymentHookDispatcher as _, NamedCallbackResolver as _,
+    };
+    assert!(continuation.provider.resolve("uninstalled").is_none());
+    assert!(
+        continuation
+            .provider
+            .pre_call_deployment_hook(IndexMap::new(), "aresponses")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let unsupported = continuation
+        .anthropic_messages(&AnthropicContinuation {
+            model: String::from("claude"),
+            messages: Vec::new(),
+            max_tokens: 16,
+            stream: false,
+            params: IndexMap::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        unsupported.to_string(),
+        "an Anthropic continuation requires the messages executor"
+    );
     let answer = continuation
         .responses(&ResponsesContinuation {
             model: String::from("gpt-4o"),

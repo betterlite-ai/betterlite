@@ -240,3 +240,56 @@ async fn managed_id_decodes_to_the_admitted_owner() {
         "POST /v1/responses HTTP/1.1"
     );
 }
+
+#[tokio::test]
+async fn synthetic_events_preserve_output_and_usage() {
+    use crate::api::responses_routes::stream::{StreamState, synthetic};
+    use betterlite_core::api::response_synthetic_events::stamping::{
+        CostTarget, ResponsesCostCalculator as _,
+    };
+    use betterlite_core::api::responses_create_http::service::{CreateSynthetic, StreamSetup};
+    use indexmap::IndexMap;
+    assert_eq!(
+        StreamState
+            .response_cost(&CostTarget::Object(&IndexMap::new()))
+            .unwrap(),
+        None
+    );
+    let mut live = synthetic(CreateSynthetic {
+        setup: StreamSetup {
+            model: String::from("gpt-4o"),
+            custom_llm_provider: String::from("openai"),
+            litellm_metadata: None,
+            request_data: None,
+            call_type: Some(String::from("responses")),
+        },
+        response: serde_json::from_str(RESPONSE).unwrap(),
+    })
+    .unwrap();
+    assert_eq!(live.setup.model, "gpt-4o");
+    let mut events = Vec::new();
+    while let Some(payload) = live.source.next_payload().await {
+        events.push(serde_json::from_slice::<Json>(&payload.unwrap()).unwrap());
+    }
+    let Some(Json::Object(last)) = events.last() else {
+        panic!("missing terminal event")
+    };
+    assert_eq!(
+        last.get("type"),
+        Some(&Json::Text(String::from("response.completed")))
+    );
+    let Some(Json::Object(response)) = last.get("response") else {
+        panic!("missing response")
+    };
+    let Json::Object(original) = serde_json::from_str::<Json>(RESPONSE).unwrap() else {
+        panic!("invalid fixture")
+    };
+    assert_eq!(response.get("output"), original.get("output"));
+    let Some(Json::Object(usage)) = response.get("usage") else {
+        panic!("missing usage")
+    };
+    assert_eq!(
+        usage.get("total_tokens"),
+        Some(&Json::Number(serde_json::Number::from(5)))
+    );
+}

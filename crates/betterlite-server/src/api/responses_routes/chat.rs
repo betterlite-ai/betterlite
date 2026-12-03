@@ -19,6 +19,7 @@ use betterlite_core::shadow_requests::surfaces::environment::{
     NoBridge, NoParameters, empty_cache,
 };
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
@@ -39,20 +40,7 @@ impl ChatBridge<()> for Provider {
         let cache = empty_cache().map_err(|error| BridgeError {
             message: error.to_string(),
         })?;
-        let mut fields = call.request.clone();
-        fields.insert(
-            String::from("model"),
-            PromptJson::Text(call.model.to_owned()),
-        );
-        fields.insert(
-            String::from("input"),
-            transcode(call.input).map_err(|error| BridgeError {
-                message: error.to_string(),
-            })?,
-        );
-        let request = transcode(&fields).map_err(|error| BridgeError {
-            message: error.to_string(),
-        })?;
+        let request = bridge_request(call)?;
         let kwargs = transcode(call.kwargs).map_err(|error| BridgeError {
             message: error.to_string(),
         })?;
@@ -89,13 +77,35 @@ impl ChatBridge<()> for Provider {
         .map_err(|error| BridgeError {
             message: error.to_string(),
         })?;
-        match outcome {
-            CallOutcome::Response(assembled) => Ok(Created::Responses(Box::new(StampedResponse {
-                response: assembled.response,
-                hidden: IndexMap::new(),
-            }))),
-            CallOutcome::Stream(mut stream) => {
-                let chunks = async_stream::stream! {
+        Ok(bridge_answer(outcome, call))
+    }
+}
+
+fn bridge_request(call: &BridgeCall<'_>) -> Result<ResponsesApiRequestParams, BridgeError> {
+    let mut fields = call.request.clone();
+    fields.insert(
+        String::from("model"),
+        PromptJson::Text(call.model.to_owned()),
+    );
+    fields.insert(
+        String::from("input"),
+        transcode(call.input).map_err(|error| BridgeError {
+            message: error.to_string(),
+        })?,
+    );
+    transcode(&fields).map_err(|error| BridgeError {
+        message: error.to_string(),
+    })
+}
+
+fn bridge_answer(outcome: CallOutcome<Assembly>, call: &BridgeCall<'_>) -> Created<()> {
+    match outcome {
+        CallOutcome::Response(assembled) => Created::Responses(Box::new(StampedResponse {
+            response: assembled.response,
+            hidden: IndexMap::new(),
+        })),
+        CallOutcome::Stream(mut stream) => {
+            let chunks = async_stream::stream! {
                     loop {
                         match stream.next_event_async().await {
                             Ok(Some(event)) => yield serde_json::to_vec(&event).map_err(|error| SourceFailure::Decode(error.to_string())),
@@ -104,20 +114,16 @@ impl ChatBridge<()> for Provider {
                         }
                     }
                 }.boxed();
-                Ok(Created::Live(Box::new(CreateLive {
-                    setup: StreamSetup {
-                        model: call.model.to_owned(),
-                        custom_llm_provider: call
-                            .custom_llm_provider
-                            .unwrap_or("openai")
-                            .to_owned(),
-                        litellm_metadata: None,
-                        request_data: None,
-                        call_type: Some(String::from("responses")),
-                    },
-                    source: Box::new(ChatChunks(chunks)),
-                })))
-            }
+            Created::Live(Box::new(CreateLive {
+                setup: StreamSetup {
+                    model: call.model.to_owned(),
+                    custom_llm_provider: call.custom_llm_provider.unwrap_or("openai").to_owned(),
+                    litellm_metadata: None,
+                    request_data: None,
+                    call_type: Some(String::from("responses")),
+                },
+                source: Box::new(ChatChunks(chunks)),
+            }))
         }
     }
 }

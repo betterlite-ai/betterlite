@@ -3,6 +3,7 @@
 mod blocked_create_body_and_stream;
 mod create_route_aliases;
 mod create_stream_failure_and_security;
+mod failure_reporter;
 mod polling_admission_and_owner;
 
 use std::collections::BTreeMap;

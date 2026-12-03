@@ -47,7 +47,7 @@ pub(super) fn services(config: &betterlite_config::types::Config) -> CreateState
     }
 }
 
-struct Block;
+pub(super) struct Block;
 #[async_trait]
 impl CreateGuardrail for Block {
     async fn check(&self, _data: &Object) -> Result<(), Box<ModifyResponseFailure>> {

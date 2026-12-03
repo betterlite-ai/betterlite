@@ -326,3 +326,67 @@ async fn redis_polling_round_trip_and_ttl(#[case] location: &str) {
             .is_none()
     );
 }
+
+#[rstest::rstest]
+#[case::provider_match(
+    "[openai]",
+    "[]",
+    true,
+    r#"{"model":"matched","background":true}"#,
+    true
+)]
+#[case::provider_mismatch(
+    "[openai]",
+    "[]",
+    true,
+    r#"{"model":"other","background":true}"#,
+    false
+)]
+#[case::no_cache("all", "[]", false, r#"{"model":"matched","background":true}"#, false)]
+#[case::native(
+    "all",
+    "[matched]",
+    true,
+    r#"{"model":"matched","background":true}"#,
+    false
+)]
+#[case::disabled("[]", "[]", true, r#"{"model":"matched","background":true}"#, false)]
+#[case::foreground("all", "[]", true, r#"{"model":"matched"}"#, false)]
+#[case::not_boolean("all", "[]", true, r#"{"model":"matched","background":1}"#, false)]
+#[case::missing_model("[openai]", "[]", true, r#"{"background":true}"#, false)]
+fn raw_polling_selection(
+    #[case] selector: &str,
+    #[case] native: &str,
+    #[case] cache: bool,
+    #[case] body: &str,
+    #[case] expected: bool,
+) {
+    use crate::api::responses_routes::polling::selected;
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: matched\n    litellm_params: {{model: openai/gpt-4o}}\n  - model_name: other\n    litellm_params: {{model: anthropic/claude-3}}\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: {selector}\n      native_background_mode: {native}\n"
+    )).unwrap();
+    let mut services = super::blocked_create_body_and_stream::services(&config);
+    let mut server = state_for(&config);
+    Arc::get_mut(&mut server).unwrap().responses_polling = Arc::new(ResponsePollingStore {
+        cache: if cache {
+            Some(Arc::new(Cache::default()))
+        } else {
+            None
+        },
+        ttl: 17,
+        limits: ApiLimits::default(),
+    });
+    services.server = server;
+    assert_eq!(
+        selected(&services, &serde_json::from_str(body).unwrap()),
+        expected
+    );
+}
+
+#[tokio::test]
+async fn detached_inbound_never_observes_client_disconnect() {
+    use crate::api::responses_routes::polling::Disconnected;
+    use betterlite_core::api::responses_poll_stream::ports::ClientInbound as _;
+    use futures_util::FutureExt as _;
+    assert!(Disconnected.receive().now_or_never().is_none());
+}

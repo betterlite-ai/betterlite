@@ -37,7 +37,9 @@ impl<Context: Send> CreateInterception<Context> for RefusingInterception {
         _args: &DispatchArgs<'_>,
         _context: Context,
     ) -> InterceptionResult<Context> {
-        Err(refusal(MCP_ENTRY))
+        Err(InterceptionError {
+            message: MCP_ENTRY.to_owned(),
+        })
     }
 
     async fn file_search(
@@ -45,13 +47,9 @@ impl<Context: Send> CreateInterception<Context> for RefusingInterception {
         _args: &FileSearchArgs<'_>,
         _context: Context,
     ) -> InterceptionResult<Context> {
-        Err(refusal(FILE_SEARCH_ENTRY))
-    }
-}
-
-fn refusal(entry: &str) -> InterceptionError {
-    InterceptionError {
-        message: entry.to_owned(),
+        Err(InterceptionError {
+            message: FILE_SEARCH_ENTRY.to_owned(),
+        })
     }
 }
 
@@ -73,6 +71,6 @@ fn proxy_path_mcp_name(url: &str) -> Option<&str> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return None;
     }
-    let (before, name) = url.rsplit_once(MCP_PATH)?;
-    (!before.is_empty() && !name.is_empty() && !name.contains('/')).then_some(name)
+    let (_before, name) = url.rsplit_once(MCP_PATH)?;
+    (!name.is_empty() && !name.contains('/')).then_some(name)
 }

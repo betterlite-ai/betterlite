@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use betterlite_models::controls::json_value::JsonValue;
-use indexmap::IndexMap;
 
 use super::super::interception::{
     FILE_SEARCH_ENTRY, MCP_ENTRY, RefusingInterception, refusal_entry,

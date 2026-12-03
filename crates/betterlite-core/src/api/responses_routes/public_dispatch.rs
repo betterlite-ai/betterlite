@@ -81,6 +81,10 @@ impl PublicProjection {
                 .stream
                 .map_or(JsonValue::Null, JsonValue::Bool),
         );
+        fields.insert(
+            "extra_headers".to_owned(),
+            transcode(&self.connection.extra_headers).map_err(|_error| PublicDecline::Request)?,
+        );
         let mut call: ResponsesCreateCall =
             transcode(&fields).map_err(|_error| PublicDecline::Request)?;
         call.api_key = self.connection.api_key.clone();

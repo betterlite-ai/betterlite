@@ -170,7 +170,7 @@ async fn worker(
     }
 }
 
-struct Disconnected;
+pub(super) struct Disconnected;
 #[async_trait]
 impl ClientInbound for Disconnected {
     async fn receive(&mut self) {
