@@ -21,10 +21,9 @@ description: >-
   Compose routes through their existing owners, registering none here.
   The package's get_vertex_ai_partner_model_config selector and the partner reply transforms
   it hands to B3642's passthrough logging are B10159's; this task calls only its Llama3 one.
-  Add booted-proxy HTTP fixtures for POST /v1/chat/completions and /chat/completions with
-  vertex_ai/claude-sonnet-4-6, vertex_ai/meta/llama-3.3-70b-instruct-maas, vertex_ai/jamba-1.5-large,
-  vertex_ai/gemma/gemma-3-12b-it-1222199011122 and a vertex_ai/openai/123 endpoint. Native
-  POST /v1/messages and /claude_code_gateway/v1/messages use B081's routes and B10246's dispatch with B081's gateway flag enabled.
+  Add booted-proxy HTTP fixtures for native POST /v1/messages and /claude_code_gateway/v1/messages,
+  through B081's routes and B10246's dispatch with B081's gateway flag enabled. The chat completion
+  fixtures belong to B031, which wires vertex_ai into the public chat path (see Production handlers below).
   Assert captured upstream URL/body/auth, caller header immutability, status/type/param/code and
   response headers, including a failed partner call. Rust unsupported_operation and
   codestral_fim_selection tests cover the dispatch contract separately. Core's
@@ -40,6 +39,8 @@ description: >-
   The Messages gateway arm. B10246 left the vertex_ai Claude arm of the Messages gateway Unbuilt for the provider task, and this is that task: GatewaySelector in crates/betterlite-server/src/routes/anthropic_messages/gateway/selector.rs answers Unbuilt("anthropic_messages_vertex_ai") for provider vertex_ai with a claude model, and GatewayNativePort in gateway/port.rs turns that into the not-built 500, so native.yaml and gateway.yaml can't reach the partner adapter. Give vertex_ai Claude its own GatewayMessagesConfig variant (bedrock_mantle, azure_ai and github_copilot stay Unbuilt), and let the port run it through core's NativeMessagesBinding from api::vertex_partner_bindings, the way the Anthropic arm runs AnthropicMessagesHost::send (LiteLLM utils.py L8959-L8965 picks VertexAIPartnerModelsAnthropicMessagesConfig there). If a model group still can't reach its vertex_ai deployment because the gateway host builds AnthropicMessagesHost with an empty known_model_names (gateway/host.rs L80), fill it from the router's model names in host.rs. Test the arm in routes::anthropic_messages::gateway::tests. B8634's selector chain later moves the arms it lists; this arm is one of them.
 
   Gemma and Model Garden have no oracle case. The reference venv installs litellm without its google extra, so LiteLLM answers both with VertexAIError 400 "vertexai import failed" (vertex_gemma_models/main.py L63-L72, vertex_model_garden/main.py L80-L86) before any call, while LiteLLM's proxy images, which bundle google-cloud-aiplatform, make the call; betterlite needs no SDK and makes it too. Adding the extra to the venv would change the oracle answer cache key for every helper case and the helpers' static types, so it stays out. Delete tools/oracle/cases/chat/vertex-partner/gemma.yaml and model-garden.yaml, test both arms in vertex_partner_dispatch::tests against a captured local upstream (URL, body, auth, and a failed call), which the partner-dispatch check runs, and add a docs/deviations/B032.yaml row: betterlite serves vertex_ai/gemma and Model Garden models without the vertexai SDK where a LiteLLM install without google-cloud-aiplatform answers 400, with the two LiteLLM links above pinned at d665dc1a.
+
+  Production handlers. The partner operation is incomplete while only the tests implement VertexPartnerHandlers. Build the production implementation in vertex_partner_dispatch: one struct that holds its dependencies (the HTTP client and B1302's CredentialCache from betterlite_vertex::token_cache), with Codestral FIM through B1412, Claude through B1333 and B582's Anthropic execution, OpenAI-like through B1335 on the base HTTP executor, Jamba and Mistral through B1428's compatible_chat_call with custom_endpoint=true, Gemma through B1337, Model Garden through B1338 and counts through B1332. Add a public completion entry for B031 to call that matches VertexAIPartnerModels.completion's inputs (model, messages, optional_params, litellm_params, headers, timeout, api_base, vertex_project, vertex_location, vertex_credentials): it acquires the token once through B1302 (_ensure_access_token, main.py L123-L127), so VertexPartnerInput carries the raw vertex_credentials and project instead of a token taken before the call, then prepares and executes. Drive the vertex_partner_dispatch::tests for every arm through the production handlers against a captured local upstream (URL, body, auth header, a stream, and a failed call); the Recorder double stays only for the selection tests. This task changes no chat caller: provider_call.rs, the VertexAi Adapter, ChatDeployment and Deployment::from_chat are B031's, and so are the chat oracle cases. Delete tools/oracle/cases/chat/vertex-partner/claude.yaml, llama-stream.yaml, jamba.yaml and upstream-error.yaml from this branch.
 scope:
   paths:
     - "crates/betterlite-server/src/routes/anthropic_messages/gateway.rs"
@@ -88,15 +89,12 @@ checks:
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/chat/vertex-partner tools/oracle/cases/api/vertex-partner-messages)" && test -f tools/oracle/cases/api/vertex-partner-messages/gateway.yaml
       why: The provider must be verified through booted HTTP routes rather than a handler helper.
 oracle_cases:
-  - tools/oracle/cases/chat/vertex-partner/claude.yaml
-  - tools/oracle/cases/chat/vertex-partner/llama-stream.yaml
-  - tools/oracle/cases/chat/vertex-partner/jamba.yaml
-  - tools/oracle/cases/chat/vertex-partner/upstream-error.yaml
   - tools/oracle/cases/api/vertex-partner-messages/native.yaml
   - tools/oracle/cases/api/vertex-partner-messages/gateway.yaml
 deviations: []
 out_of_scope:
   - B031 owns _complete_vertex_ai and _complete_vertex_ai_beta in litellm/main.py and calls this installed partner operation.
+  - B031 wires vertex_ai into the public chat path (provider_call.rs, the VertexAi Adapter, the vertex_project, vertex_location and vertex_credentials fields of ChatDeployment and Deployment::from_chat) and owns the chat oracle cases under tools/oracle/cases/chat/vertex-partner/.
   - B1306 owns PartnerModelPrefixes and both partner predicates; B1332 owns count_tokens; B1333/B1335/B1337/B1338/B1339 own every concrete partner/Gemma/Garden transformation.
   - B036 and B038 retain generic Codestral/Mistral/OpenAILike implementations; B081/B004/B005 retain route registration.
   - vertex_ai.py declarations outside VertexPartnerProvider belong to the consuming tasks in B031/B033/B034; this composition adds no byte decoder.
@@ -105,5 +103,5 @@ pitfalls:
   - The partner URL uses the versioned model before Mistral/Codestral body model suffix removal.
   - Claude Authorization must be written into a fresh header map because deployments share extra_headers.
   - The native gateway alias is enabled by B081's existing flag, not a second Vertex route.
-budget: {max_changed_lines: 1500, max_new_expects: 1}
+budget: {max_changed_lines: 1800, max_new_expects: 1}
 review_level: security
