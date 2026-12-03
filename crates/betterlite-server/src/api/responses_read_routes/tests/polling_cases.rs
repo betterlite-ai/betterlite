@@ -102,6 +102,7 @@ fn router_for_poll_cache(
     polling_router(server, memory_store(Arc::clone(cache)))
 }
 
+#[derive(Clone, Copy)]
 enum PollExpectation {
     State(&'static str),
     Deleted,
@@ -118,6 +119,81 @@ enum PollCacheCase {
     OwnerSuccess,
     Missing,
 }
+
+struct PollCacheContext<'context> {
+    router: &'context Router,
+    caller: &'context AuthContext,
+    fake: &'context Arc<FakeProcessor>,
+    cache: &'context Arc<MemoryCache>,
+    id: &'context str,
+}
+
+const ALIAS_POLL_CASES: [(Method, &str, PollExpectation); 2] = [
+    (
+        Method::GET,
+        "/responses/litellm_poll_alias",
+        PollExpectation::State("in_progress"),
+    ),
+    (
+        Method::GET,
+        "/openai/v1/responses/litellm_poll_alias",
+        PollExpectation::State("in_progress"),
+    ),
+];
+
+const DENIED_OWNER_POLL_CASES: [(Method, &str, PollExpectation); 3] = [
+    (
+        Method::GET,
+        "/v1/responses/litellm_poll_owned",
+        PollExpectation::Forbidden,
+    ),
+    (
+        Method::DELETE,
+        "/v1/responses/litellm_poll_owned",
+        PollExpectation::Forbidden,
+    ),
+    (
+        Method::POST,
+        "/v1/responses/litellm_poll_owned/cancel",
+        PollExpectation::Forbidden,
+    ),
+];
+
+const OWNER_POLL_CASES: [(Method, &str, PollExpectation); 3] = [
+    (
+        Method::GET,
+        "/v1/responses/litellm_poll_owned",
+        PollExpectation::State("in_progress"),
+    ),
+    (
+        Method::POST,
+        "/v1/responses/litellm_poll_owned/cancel",
+        PollExpectation::State("cancelled"),
+    ),
+    (
+        Method::DELETE,
+        "/v1/responses/litellm_poll_owned",
+        PollExpectation::Deleted,
+    ),
+];
+
+const MISSING_POLL_CASES: [(Method, &str, PollExpectation); 3] = [
+    (
+        Method::GET,
+        "/v1/responses/litellm_poll_absent",
+        PollExpectation::Detail("Polling response litellm_poll_absent not found or expired"),
+    ),
+    (
+        Method::DELETE,
+        "/v1/responses/litellm_poll_absent",
+        PollExpectation::Detail("Polling response litellm_poll_absent not found"),
+    ),
+    (
+        Method::POST,
+        "/v1/responses/litellm_poll_absent/cancel",
+        PollExpectation::Detail("Polling response litellm_poll_absent not found"),
+    ),
+];
 
 async fn assert_poll_cases(
     router: &Router,
@@ -164,176 +240,67 @@ async fn polling_cache_cases(server: &Arc<ServerState>, caller: &AuthContext, ca
         PollCacheCase::Missing => ("litellm_poll_absent", Arc::new(MemoryCache::default())),
     };
     let (router, fake) = router_for_poll_cache(server, &cache);
+    let context = PollCacheContext {
+        router: &router,
+        caller,
+        fake: &fake,
+        cache: &cache,
+        id,
+    };
     match case {
-        PollCacheCase::Get => assert_poll_cache_get(&router, caller, &fake, &cache, id).await,
-        PollCacheCase::Delete => assert_poll_cache_delete(&router, caller, &fake, &cache, id).await,
-        PollCacheCase::Aliases => assert_poll_cache_aliases(&router, caller, &cache).await,
-        PollCacheCase::DeniedOwner => {
-            assert_poll_cache_owner_denied(&router, caller, &cache, id).await
+        PollCacheCase::Get | PollCacheCase::Delete => {
+            assert_poll_cache_result(&context, case).await;
         }
-        PollCacheCase::OwnerSuccess => {
-            assert_poll_cache_owner_success(&router, caller, &cache, id).await
-        }
-        PollCacheCase::Missing => assert_poll_cache_missing(&router, caller).await,
+        other => assert_poll_cache_paths(&context, other).await,
     }
 }
 
-async fn assert_poll_cache_get(
-    router: &Router,
-    caller: &AuthContext,
-    fake: &Arc<FakeProcessor>,
-    cache: &Arc<MemoryCache>,
-    id: &str,
-) {
-    let answer = poll_request(router, Method::GET, id, "", caller).await;
+async fn assert_poll_cache_result(context: &PollCacheContext<'_>, case: PollCacheCase) {
+    let (method, body, operations, remains) = match case {
+        PollCacheCase::Get => (
+            Method::GET,
+            r#"{"id":"litellm_poll_get","object":"response","status":"in_progress","output":[]}"#,
+            vec![String::from("read")],
+            true,
+        ),
+        PollCacheCase::Delete => (
+            Method::DELETE,
+            r#"{"id":"litellm_poll_mutate","object":"response","deleted":true}"#,
+            vec![String::from("read"), String::from("delete")],
+            false,
+        ),
+        PollCacheCase::Aliases
+        | PollCacheCase::DeniedOwner
+        | PollCacheCase::OwnerSuccess
+        | PollCacheCase::Missing => return,
+    };
+    let answer = poll_request(context.router, method, context.id, "", context.caller).await;
     assert_eq!(answer.status, StatusCode::OK);
-    assert!(fake.calls().is_empty());
-    assert_eq!(
-        answer.json(),
-        parse_json(
-            r#"{"id":"litellm_poll_get","object":"response","status":"in_progress","output":[]}"#
-        )
-    );
-    assert_eq!(op_kinds(cache), vec![String::from("read")]);
-    assert!(cache.stored(id).is_some());
+    assert!(context.fake.calls().is_empty());
+    assert_eq!(answer.json(), parse_json(body));
+    assert_eq!(op_kinds(context.cache), operations);
+    assert_eq!(context.cache.stored(context.id).is_some(), remains);
 }
 
-async fn assert_poll_cache_delete(
-    router: &Router,
-    caller: &AuthContext,
-    fake: &Arc<FakeProcessor>,
-    cache: &Arc<MemoryCache>,
-    id: &str,
-) {
-    let answer = poll_request(router, Method::DELETE, id, "", caller).await;
-    assert_eq!(answer.status, StatusCode::OK);
-    assert!(fake.calls().is_empty());
-    assert_eq!(
-        answer.json(),
-        parse_json(r#"{"id":"litellm_poll_mutate","object":"response","deleted":true}"#)
-    );
-    assert_eq!(
-        op_kinds(cache),
-        vec![String::from("read"), String::from("delete")]
-    );
-    assert!(cache.stored(id).is_none());
-}
-
-async fn assert_poll_cache_aliases(
-    router: &Router,
-    caller: &AuthContext,
-    cache: &Arc<MemoryCache>,
-) {
-    assert_poll_cases(
-        router,
-        caller,
-        &[
-            (
-                Method::GET,
-                "/responses/litellm_poll_alias",
-                PollExpectation::State("in_progress"),
-            ),
-            (
-                Method::GET,
-                "/openai/v1/responses/litellm_poll_alias",
-                PollExpectation::State("in_progress"),
-            ),
-        ],
-    )
-    .await;
-    assert_eq!(
-        op_kinds(cache),
-        vec![String::from("read"), String::from("read")]
-    );
-}
-
-async fn assert_poll_cache_owner_denied(
-    router: &Router,
-    caller: &AuthContext,
-    cache: &Arc<MemoryCache>,
-    id: &str,
-) {
-    assert_poll_cases(
-        router,
-        caller,
-        &[
-            (
-                Method::GET,
-                "/v1/responses/litellm_poll_owned",
-                PollExpectation::Forbidden,
-            ),
-            (
-                Method::DELETE,
-                "/v1/responses/litellm_poll_owned",
-                PollExpectation::Forbidden,
-            ),
-            (
-                Method::POST,
-                "/v1/responses/litellm_poll_owned/cancel",
-                PollExpectation::Forbidden,
-            ),
-        ],
-    )
-    .await;
-    assert!(cache.stored(id).is_some());
-}
-
-async fn assert_poll_cache_owner_success(
-    router: &Router,
-    caller: &AuthContext,
-    cache: &Arc<MemoryCache>,
-    id: &str,
-) {
-    assert_poll_cases(
-        router,
-        caller,
-        &[
-            (
-                Method::GET,
-                "/v1/responses/litellm_poll_owned",
-                PollExpectation::State("in_progress"),
-            ),
-            (
-                Method::POST,
-                "/v1/responses/litellm_poll_owned/cancel",
-                PollExpectation::State("cancelled"),
-            ),
-            (
-                Method::DELETE,
-                "/v1/responses/litellm_poll_owned",
-                PollExpectation::Deleted,
-            ),
-        ],
-    )
-    .await;
-    assert!(cache.stored(id).is_none());
-}
-
-async fn assert_poll_cache_missing(router: &Router, caller: &AuthContext) {
-    assert_poll_cases(
-        router,
-        caller,
-        &[
-            (
-                Method::GET,
-                "/v1/responses/litellm_poll_absent",
-                PollExpectation::Detail(
-                    "Polling response litellm_poll_absent not found or expired",
-                ),
-            ),
-            (
-                Method::DELETE,
-                "/v1/responses/litellm_poll_absent",
-                PollExpectation::Detail("Polling response litellm_poll_absent not found"),
-            ),
-            (
-                Method::POST,
-                "/v1/responses/litellm_poll_absent/cancel",
-                PollExpectation::Detail("Polling response litellm_poll_absent not found"),
-            ),
-        ],
-    )
-    .await;
+async fn assert_poll_cache_paths(context: &PollCacheContext<'_>, case: PollCacheCase) {
+    let (cases, operations, cached) = match case {
+        PollCacheCase::Aliases => (
+            &ALIAS_POLL_CASES[..],
+            Some(vec![String::from("read"), String::from("read")]),
+            None,
+        ),
+        PollCacheCase::DeniedOwner => (&DENIED_OWNER_POLL_CASES[..], None, Some(true)),
+        PollCacheCase::OwnerSuccess => (&OWNER_POLL_CASES[..], None, Some(false)),
+        PollCacheCase::Missing => (&MISSING_POLL_CASES[..], None, None),
+        PollCacheCase::Get | PollCacheCase::Delete => return,
+    };
+    assert_poll_cases(context.router, context.caller, cases).await;
+    if let Some(expected) = operations {
+        assert_eq!(op_kinds(context.cache), expected);
+    }
+    if let Some(expected) = cached {
+        assert_eq!(context.cache.stored(context.id).is_some(), expected);
+    }
 }
 
 async fn assert_polling_error(

@@ -624,11 +624,17 @@ async fn answer_provider_after(
     parse_provider_call(&received)
 }
 
+pub(super) struct ProviderResponse<'response> {
+    pub(super) status: u16,
+    pub(super) body: &'response str,
+    pub(super) delay: Duration,
+}
+
 pub(super) async fn timed_provider_exchange(
     router: &Router,
     request: Request<Body>,
-    listener: Arc<TcpListener>,
-    delay: Duration,
+    listener: &TcpListener,
+    response: ProviderResponse<'_>,
 ) -> (Answer, ProviderCall, Duration) {
     let (answer_and_time, call) = tokio::join!(
         async {
@@ -636,7 +642,7 @@ pub(super) async fn timed_provider_exchange(
             let answer = send(router, request).await;
             (answer, started.elapsed())
         },
-        answer_provider_after(&listener, 200, GET_BODY, delay)
+        answer_provider_after(listener, response.status, response.body, response.delay)
     );
     let (answer, elapsed) = answer_and_time;
     let call = call.expect("the provider received the request");
@@ -650,11 +656,14 @@ pub(super) async fn exchange(
     status: u16,
     reply: &str,
 ) -> (Answer, ProviderCall) {
-    let (answer, call) = tokio::join!(
-        send(router, request),
-        answer_provider_after(listener, status, reply, Duration::ZERO)
-    );
-    (answer, call.expect("the provider received the request"))
+    let response = ProviderResponse {
+        status,
+        body: reply,
+        delay: Duration::ZERO,
+    };
+    let (answer, call, _elapsed) =
+        timed_provider_exchange(router, request, listener, response).await;
+    (answer, call)
 }
 
 pub(super) async fn live_rig() -> (TcpListener, Arc<ServerState>, Router, Arc<RecordingPreCall>) {

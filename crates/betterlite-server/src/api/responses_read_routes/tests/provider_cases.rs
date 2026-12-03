@@ -14,10 +14,10 @@ use tokio::net::TcpListener;
 
 use super::harness::{
     Answer, CANCEL_BODY, DELETE_BODY, DELETE_REJECTED, FakeProcessor, FakeReply, GET_BODY,
-    ITEMS_BODY, MODEL_BODY, OVERRIDE_BODY, PROVIDER_BUSY, RecordedCall, RecordedProviderCall,
-    RecordingPreCall, config, error_member, exchange, live_rig, managed_response_id,
-    no_cache_store, operation_for, provider_request, query_params, read_state, router_for, send,
-    text_at, timed_provider_exchange,
+    ITEMS_BODY, MODEL_BODY, OVERRIDE_BODY, PROVIDER_BUSY, ProviderResponse, RecordedCall,
+    RecordedProviderCall, RecordingPreCall, config, error_member, exchange, live_rig,
+    managed_response_id, no_cache_store, operation_for, provider_request, query_params, read_state,
+    router_for, send, text_at, timed_provider_exchange,
 };
 use crate::api::responses_read_routes::processor::ResponsesProcessor;
 use crate::auth::auth_identity::AuthContext;
@@ -616,7 +616,6 @@ async fn run_provider_error_routes(
 
 pub(super) async fn provider_options_reach_all_operations() {
     let (listener, server, router, _recorder) = live_rig().await;
-    let shared_listener = Arc::new(listener);
     let caller = master_caller();
     let operations = [
         (Method::GET, "", "resp_get"),
@@ -637,8 +636,12 @@ pub(super) async fn provider_options_reach_all_operations() {
         let (answer, call, elapsed) = timed_provider_exchange(
             &router,
             request,
-            Arc::clone(&shared_listener),
-            Duration::from_millis(200),
+            &listener,
+            ProviderResponse {
+                status: 200,
+                body: GET_BODY,
+                delay: Duration::from_millis(200),
+            },
         )
         .await;
         assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
