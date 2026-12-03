@@ -18,6 +18,7 @@ use harness::{
 
 mod extra;
 mod harness;
+mod principal;
 
 const FIXED_TIME: f64 = 1_000.0;
 const RECEIVED_AT: f64 = 1_700_000_000.0;
@@ -599,6 +600,7 @@ const BUDGET_PRINCIPAL: &str = r#"{
     "team_spend": 2.5,
     "team_max_budget": 20,
     "end_user_max_budget": 40,
+    "end_user_model_max_budget": 40,
     "team_id": "team-1",
     "team_alias": "Team",
     "user_id": "user-1",

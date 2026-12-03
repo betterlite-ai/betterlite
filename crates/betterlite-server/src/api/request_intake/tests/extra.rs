@@ -143,7 +143,7 @@ fn replay_keeps_provider_controls_out_of_chat_validation() {
             ("authorization", "Bearer proxy-key"),
             ("x-api-key", "provider-key"),
             ("cache-control", "s-maxage=60"),
-            ("user-agent", "ClaudeCode/1.0"),
+            ("user-agent", "claude-code/1.0"),
         ],
         None,
         None,

@@ -34,6 +34,15 @@ use crate::auth::auth_identity::AuthContext;
 use crate::state::ServerState;
 
 const METHOD: &str = "POST";
+const BUDGET_FIELDS: [&str; 7] = [
+    "spend",
+    "max_budget",
+    "user_spend",
+    "user_max_budget",
+    "team_spend",
+    "team_max_budget",
+    "end_user_max_budget",
+];
 pub(crate) struct IntakeCaller {
     pub(crate) server: Option<Arc<ServerState>>,
     pub(crate) auth: Option<AuthContext>,
@@ -236,8 +245,11 @@ fn auth_data(auth_key: &UserAPIKeyAuth) -> Result<Json, IntakeFailure> {
             ));
         }
     };
-    if matches!(auth_fields.get("spend"), Some(Json::Null)) {
-        auth_fields.shift_remove("spend");
+    // Flattened Decimal adapters reject null; omitted fields use their typed zero/None defaults.
+    for field in BUDGET_FIELDS {
+        if matches!(auth_fields.get(field), Some(Json::Null)) {
+            auth_fields.shift_remove(field);
+        }
     }
     Ok(Json::Object(auth_fields))
 }

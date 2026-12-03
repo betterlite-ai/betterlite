@@ -12,7 +12,7 @@
     "body": {
       "model": "g",
       "messages": [],
-      "metadata": []
+      "litellm_metadata": []
     }
   },
   "upstream": [],
@@ -22,6 +22,11 @@
     ],
     "headers_present": [],
     "upstream_headers": [],
-    "ignore": []
+    "ignore": [
+      {
+        "pointer": "/error/message",
+        "why": "betterlite writes its own error message; status, type, param, and code remain compared"
+      }
+    ]
   }
 }
