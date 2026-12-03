@@ -1,11 +1,8 @@
 pub mod body;
 pub(crate) mod error;
-pub(crate) mod flows;
 pub(crate) mod management;
 pub mod ports;
-pub(crate) mod query;
 pub mod router;
-pub(crate) mod status;
 pub mod types;
 
 mod tests;
@@ -17,17 +14,17 @@ use betterlite_mcp::registry::resolution::{DbLookup, ServerAccessCheck};
 use betterlite_mcp::registry::servers::SharedRegistry;
 
 use crate::failure_hook::ports::Clock;
+use crate::mcp::management_server_access::AccessibleServerSources;
 
 use self::ports::{
-    ByokCredentialInvalidation, CredentialServerSources, OAuthTokenCache, ServerBatchRead,
-    UserCredentialStore,
+    ByokCredentialInvalidation, OAuthTokenCache, ServerBatchRead, UserCredentialStore,
 };
 
 // The ports the mount task fills: no route reads a global, and the store and the caches are only contracts here
 pub struct UserCredentialRoutesState<Access, Sources>
 where
     Access: ServerAccessCheck,
-    Sources: CredentialServerSources,
+    Sources: AccessibleServerSources,
 {
     pub database: Option<Arc<PostgresStore>>,
     pub store: Arc<dyn UserCredentialStore>,
@@ -44,7 +41,7 @@ where
 impl<Access, Sources> Clone for UserCredentialRoutesState<Access, Sources>
 where
     Access: ServerAccessCheck,
-    Sources: CredentialServerSources,
+    Sources: AccessibleServerSources,
 {
     fn clone(&self) -> Self {
         Self {

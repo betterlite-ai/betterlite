@@ -36,8 +36,8 @@ pub fn decode_oauth_request(
     );
     let scopes = take(&mut fields, "scopes", Want::Texts, &mut issues, list_items)
         .map(|items| texts_at(items, "scopes", &mut issues));
-    checked(access_token, issues).map(|access_token| MCPOAuthUserCredentialRequest {
-        access_token: SecretString::from(access_token),
+    checked(access_token, issues).map(|secret| MCPOAuthUserCredentialRequest {
+        access_token: SecretString::from(secret),
         refresh_token: refresh_token.map(SecretString::from),
         expires_in,
         scopes,

@@ -32,6 +32,18 @@ pub struct MCPOAuthUserCredentialStatus {
     pub connected_at: Option<String>,
 }
 
+impl MCPOAuthUserCredentialStatus {
+    pub(crate) fn disconnected(server_id: &str) -> Self {
+        Self {
+            server_id: server_id.to_owned(),
+            has_credential: false,
+            expires_at: None,
+            is_expired: false,
+            connected_at: None,
+        }
+    }
+}
+
 // LiteLLM's MCPUserCredentialListItem: the per-user connection list entry, names blanked by visibility
 #[derive(Debug, Serialize)]
 pub struct MCPUserCredentialListItem {

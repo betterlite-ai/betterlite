@@ -13,15 +13,15 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
+use crate::mcp::management_server_access::AccessibleServerSources;
 
 use super::UserCredentialRoutesState;
 use super::error::{RouteError, UserCredentialRouteError};
-use super::ports::CredentialServerSources;
 
 impl<Access, Sources> UserCredentialRoutesState<Access, Sources>
 where
     Access: ServerAccessCheck,
-    Sources: CredentialServerSources,
+    Sources: AccessibleServerSources,
 {
     // B865's wrapper around one handler: the routes send no alert and no span, and evict no cached key
     pub(crate) async fn manage<R, Body, Fut>(
@@ -53,8 +53,7 @@ where
             http_request: None,
         };
         let body_auth = auth.clone();
-        // the wrapper future is past clippy's size limit, so it lives on the heap here
-        Box::pin(management_endpoint_wrapper::<
+        management_endpoint_wrapper::<
             R,
             RouteError<Access, Sources>,
             _,
@@ -66,7 +65,7 @@ where
                 let exception = error.facts();
                 ManagementFailure { exception, error }
             })
-        }))
+        })
         .await
     }
 }

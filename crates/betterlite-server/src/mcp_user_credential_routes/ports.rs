@@ -1,13 +1,11 @@
-use std::error::Error as StdError;
-use std::future::Future;
-
 use async_trait::async_trait;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_user_credentials::types::{
     CredentialError, McpUserCredentialListItem, OAuthCredentialPayload, StoreOAuthCredential,
 };
+use betterlite_db::oauth_token_resolution::{UserTokenCaches, invalidate_user_token_cache};
+use betterlite_mcp::byok_token_exchange::ports::{ByokCredentialSink, SinkError};
 use secrecy::SecretString;
 
 // B4713's credential store as these routes read and write it; the mount task delegates each call one to one
@@ -42,13 +40,35 @@ pub trait UserCredentialStore: Send + Sync {
 }
 
 // LiteLLM's _invalidate_byok_cred_cache: B5121 drops the local entry, B878 publishes the key to its peers
+#[async_trait]
 pub trait ByokCredentialInvalidation: Send + Sync {
-    fn invalidate(&self, user_id: &str, server_id: &str) -> impl Future<Output = ()> + Send;
+    async fn invalidate(&self, user_id: &str, server_id: &str) -> Result<(), SinkError>;
 }
 
-// B4715's invalidate_user_token_cache behind one call: the discovery lists, the v2 store and the legacy cache
+#[async_trait]
+impl<Sink> ByokCredentialInvalidation for Sink
+where
+    Sink: ByokCredentialSink,
+{
+    async fn invalidate(&self, user_id: &str, server_id: &str) -> Result<(), SinkError> {
+        self.invalidate_cache(user_id, server_id).await
+    }
+}
+
+// B4715's invalidate_user_token_cache behind an object-safe call: the state holds the UserTokenCaches implementation
+#[async_trait]
 pub trait OAuthTokenCache: Send + Sync {
-    fn invalidate(&self, user_id: &str, server_id: &str) -> impl Future<Output = ()> + Send;
+    async fn invalidate(&self, user_id: &str, server_id: &str);
+}
+
+#[async_trait]
+impl<Caches> OAuthTokenCache for Caches
+where
+    Caches: UserTokenCaches,
+{
+    async fn invalidate(&self, user_id: &str, server_id: &str) {
+        invalidate_user_token_cache(self, user_id, server_id).await;
+    }
 }
 
 // B4711's get_mcp_servers: one batched read for every server the caller's credentials name
@@ -58,19 +78,4 @@ pub trait ServerBatchRead: Send + Sync {
         &self,
         server_ids: &[String],
     ) -> Result<Vec<McpServerTable>, McpTableError>;
-}
-
-// B10127's build_effective_auth_contexts plus B6591's get_allowed_mcp_servers, the allowed set route 6 keeps
-pub trait CredentialServerSources: Send + Sync {
-    type Error: StdError + Send + Sync + 'static;
-
-    fn effective_auth_contexts(
-        &self,
-        auth: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, Self::Error>> + Send;
-
-    fn allowed_server_ids(
-        &self,
-        auth: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<Vec<String>, Self::Error>> + Send;
 }

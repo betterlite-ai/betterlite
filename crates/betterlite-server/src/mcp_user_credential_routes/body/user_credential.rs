@@ -19,8 +19,8 @@ pub fn decode_user_credential_request(
         text_value,
     );
     let save = take(&mut fields, "save", Want::Bool, &mut issues, bool_value).unwrap_or(true);
-    checked(credential, issues).map(|credential| MCPUserCredentialRequest {
-        credential: SecretString::from(credential),
+    checked(credential, issues).map(|secret| MCPUserCredentialRequest {
+        credential: SecretString::from(secret),
         save,
     })
 }

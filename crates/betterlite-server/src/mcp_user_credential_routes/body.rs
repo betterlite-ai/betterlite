@@ -48,17 +48,11 @@ struct TextBody {
 }
 
 impl InputRefusal {
-    pub(crate) const fn class_name(&self) -> &'static str {
+    // The exception class and status FastAPI reports for this failure
+    pub(crate) const fn report(&self) -> (&'static str, StatusCode) {
         match self {
-            Self::Validation(_) => "RequestValidationError",
-            Self::Unreadable => "HTTPException",
-        }
-    }
-
-    pub(crate) const fn status(&self) -> StatusCode {
-        match self {
-            Self::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::Unreadable => StatusCode::BAD_REQUEST,
+            Self::Validation(_) => ("RequestValidationError", StatusCode::UNPROCESSABLE_ENTITY),
+            Self::Unreadable => ("HTTPException", StatusCode::BAD_REQUEST),
         }
     }
 }
@@ -86,16 +80,13 @@ fn object_body(
     content_type: Option<&HeaderValue>,
     body: &[u8],
 ) -> Result<IndexMap<String, JsonValue>, InputRefusal> {
+    let missing = || InputRefusal::Validation(vec![issue("missing", &["body"], REQUIRED)]);
     if body.is_empty() {
-        return Err(missing_body());
+        return Err(missing());
     }
     if !reads_as_json(content_type) {
         return Err(not_a_dictionary());
     }
-    object_value(parse_body(body)?)
-}
-
-fn parse_body(body: &[u8]) -> Result<JsonValue, InputRefusal> {
     let Ok(text) = str::from_utf8(body) else {
         return Err(InputRefusal::Unreadable);
     };
@@ -106,21 +97,13 @@ fn parse_body(body: &[u8]) -> Result<JsonValue, InputRefusal> {
             JSON_DECODE_ERROR,
         )]));
     };
-    Ok(parsed)
-}
-
-fn object_value(parsed: JsonValue) -> Result<IndexMap<String, JsonValue>, InputRefusal> {
     match parsed {
         JsonValue::Object(fields) => Ok(fields),
-        JsonValue::Null => Err(missing_body()),
+        JsonValue::Null => Err(missing()),
         JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Text(_) | JsonValue::List(_) => {
             Err(not_a_dictionary())
         }
     }
-}
-
-fn missing_body() -> InputRefusal {
-    InputRefusal::Validation(vec![issue("missing", &["body"], REQUIRED)])
 }
 
 fn not_a_dictionary() -> InputRefusal {
@@ -139,17 +122,6 @@ enum Want {
     Bool,
     Integer,
     Texts,
-}
-
-impl Want {
-    const fn error(self) -> (&'static str, &'static str) {
-        match self {
-            Self::RequiredText | Self::OptionalText => ("string_type", STRING_TYPE),
-            Self::Bool => ("bool_type", BOOL_TYPE),
-            Self::Integer => ("int_type", INT_TYPE),
-            Self::Texts => ("list_type", LIST_TYPE),
-        }
-    }
 }
 
 fn take<T>(
@@ -172,9 +144,14 @@ fn take<T>(
         return None;
     }
     match convert(value) {
-        Some(value) => Some(value),
+        Some(converted) => Some(converted),
         None => {
-            let (kind, message) = want.error();
+            let (kind, message) = match want {
+                Want::RequiredText | Want::OptionalText => ("string_type", STRING_TYPE),
+                Want::Bool => ("bool_type", BOOL_TYPE),
+                Want::Integer => ("int_type", INT_TYPE),
+                Want::Texts => ("list_type", LIST_TYPE),
+            };
             issues.push(issue(kind, &["body", name], message));
             None
         }
@@ -235,10 +212,7 @@ fn checked<T>(value: Option<T>, issues: Vec<Issue>) -> Result<T, InputRefusal> {
     if !issues.is_empty() {
         return Err(InputRefusal::Validation(issues));
     }
-    match value {
-        Some(value) => Ok(value),
-        None => Err(InputRefusal::Validation(Vec::new())),
-    }
+    value.ok_or_else(|| InputRefusal::Validation(Vec::new()))
 }
 
 // FastAPI's test: an absent or empty header parses JSON, and so does an application/*+json subtype
@@ -256,17 +230,12 @@ fn reads_as_json(content_type: Option<&HeaderValue>) -> bool {
     let Some((main, subtype)) = essence.split_once('/') else {
         return false;
     };
-    if !main.eq_ignore_ascii_case("application") {
-        return false;
-    }
-    subtype.eq_ignore_ascii_case("json") || subtype.to_ascii_lowercase().ends_with("+json")
+    main.eq_ignore_ascii_case("application")
+        && (subtype.eq_ignore_ascii_case("json") || subtype.to_ascii_lowercase().ends_with("+json"))
 }
 
 fn issue(kind: &'static str, loc: &[&str], msg: &'static str) -> Issue {
-    let mut parts = Vec::with_capacity(loc.len());
-    for part in loc {
-        parts.push(String::from(*part));
-    }
+    let parts = loc.iter().map(|part| String::from(*part)).collect();
     Issue {
         kind,
         loc: parts,

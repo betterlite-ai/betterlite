@@ -8,16 +8,18 @@ use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_user_credentials::types::CredentialError;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
+use betterlite_mcp::byok_token_exchange::ports::SinkError;
 use betterlite_mcp::registry::resolution::{ResolveError, ServerAccessCheck};
 use betterlite_models::decisions::Json as JsonValue;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::mcp::management_visibility::{CredentialTargetError, MISSING_USER_ID};
+use crate::error_handlers::request::failure_facts;
+use crate::mcp::management_server_access::AccessibleServerSources;
+use crate::mcp::management_visibility::CredentialTargetError;
 use crate::proxy_helpers::checks::ProxyCheckError;
 
 use super::body::InputRefusal;
-use super::ports::CredentialServerSources;
 
 pub(crate) const DATABASE_NOT_CONNECTED: &str =
     "Database not connected. Connect a database to your proxy";
@@ -32,7 +34,7 @@ const INTERNAL_TYPE: &str = "internal_server_error";
 
 pub(crate) type RouteError<Access, Sources> = UserCredentialRouteError<
     <Access as ServerAccessCheck>::Error,
-    <Sources as CredentialServerSources>::Error,
+    <Sources as AccessibleServerSources>::Error,
 >;
 
 // A FastAPI HTTPException: the status it raises and the object under "detail"
@@ -46,12 +48,8 @@ impl HttpRefusal {
     pub(crate) fn new(status: StatusCode, message: &'static str) -> Self {
         Self {
             status,
-            detail: BTreeMap::from([("error".to_owned(), JsonValue::Text(message.to_owned()))]),
+            detail: BTreeMap::from([("error".to_owned(), JsonValue::Text(String::from(message)))]),
         }
-    }
-
-    pub(crate) fn missing_user_id() -> Self {
-        Self::new(StatusCode::BAD_REQUEST, MISSING_USER_ID)
     }
 
     pub(crate) fn from_target(error: CredentialTargetError) -> Self {
@@ -93,7 +91,7 @@ impl HttpRefusal {
                 ),
                 (
                     "server_id".to_owned(),
-                    JsonValue::Text(server_id.to_owned()),
+                    JsonValue::Text(String::from(server_id)),
                 ),
                 ("credential_stored".to_owned(), JsonValue::Bool(false)),
             ]),
@@ -101,21 +99,13 @@ impl HttpRefusal {
     }
 
     fn message(&self) -> String {
-        match self.detail.get("error") {
-            Some(JsonValue::Text(text)) => text.clone(),
-            Some(
-                JsonValue::Null
-                | JsonValue::Bool(_)
-                | JsonValue::Number(_)
-                | JsonValue::List(_)
-                | JsonValue::Object(_),
-            )
-            | None => self
-                .status
-                .canonical_reason()
-                .unwrap_or_default()
-                .to_owned(),
+        if let Some(JsonValue::Text(text)) = self.detail.get("error") {
+            return text.clone();
         }
+        self.status
+            .canonical_reason()
+            .unwrap_or_default()
+            .to_owned()
     }
 }
 
@@ -128,9 +118,11 @@ where
     #[error(transparent)]
     Input(#[from] InputRefusal),
     #[error("{}", .0.message())]
-    Refusal(#[from] HttpRefusal),
+    Refusal(HttpRefusal),
     #[error("the per-user MCP credential could not be read or written")]
     Store(#[from] CredentialError),
+    #[error(transparent)]
+    Invalidate(#[from] SinkError),
     #[error("the MCP server rows could not be read")]
     Servers(#[from] McpTableError),
     #[error("the MCP server could not be resolved")]
@@ -168,36 +160,24 @@ where
     // What a failure span receives in LiteLLM's place: the class, the status and a message with no value in it
     pub(crate) fn facts(&self) -> ExceptionFacts {
         let (class_name, status) = match self {
-            Self::Input(refusal) => (refusal.class_name(), Some(refusal.status())),
+            Self::Input(refusal) => {
+                let (class_name, refusal_status) = refusal.report();
+                (class_name, Some(refusal_status))
+            }
             Self::Refusal(refusal) => ("HTTPException", Some(refusal.status)),
             Self::Store(_)
+            | Self::Invalidate(_)
             | Self::Servers(_)
             | Self::Lookup(_)
             | Self::Access(_)
             | Self::Sources(_)
             | Self::DefaultAuth(_) => ("Exception", None),
         };
-        let status_code = status.as_ref().map(StatusCode::as_u16);
-        ExceptionFacts {
-            class_name: class_name.to_owned(),
-            class: None,
-            message: Some(self.to_string()),
-            code: None,
-            status_code,
-            response_status_code: status_code,
-            llm_provider: None,
-            category: None,
-            rate_limit_type: None,
-            budget_entity_type: None,
-            budget_entity_id: None,
-            budget_limit: None,
-            budget_spend: None,
-            proxy_type: None,
-            headers: None,
-            response_headers: None,
-            litellm_response_headers: None,
-            traceback_lines: Vec::new(),
-        }
+        failure_facts(
+            class_name,
+            self.to_string(),
+            status.as_ref().map(StatusCode::as_u16),
+        )
     }
 }
 
@@ -218,6 +198,7 @@ where
             )
                 .into_response(),
             internal @ (Self::Store(_)
+            | Self::Invalidate(_)
             | Self::Servers(_)
             | Self::Lookup(_)
             | Self::Access(_)
