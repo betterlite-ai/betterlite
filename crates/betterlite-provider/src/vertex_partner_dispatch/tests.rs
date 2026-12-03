@@ -277,6 +277,20 @@ fn partner_url_keeps_the_versioned_model(#[case] model: &str, #[case] expected: 
 }
 
 #[test]
+fn vertex_url_uses_the_captured_partner_base() {
+    let prepared = prepare(
+        input("meta/llama-3.3-70b-instruct-maas", "{}"),
+        &ModelCatalog::default(),
+    )
+    .expect("the partner model prepares");
+    let call = handler_call(&prepared).expect("a partner call carries its URL");
+    assert_eq!(
+        call.url,
+        "https://partner.example/v1/projects/partner-project/locations/us-central1/endpoints/openapi/chat/completions"
+    );
+}
+
+#[test]
 fn claude_stream_url_asks_for_sse() {
     let prepared = prepare(
         input("claude-sonnet-4-6", r#"{"stream": true}"#),
