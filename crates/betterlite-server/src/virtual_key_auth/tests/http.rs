@@ -36,11 +36,9 @@ fn timed_state() -> (Arc<ServerState>, Arc<RecordingTelemetry>, DateTime<Utc>) {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let telemetry = Arc::new(RecordingTelemetry::default());
     let recorded: Telemetry = Arc::<RecordingTelemetry>::clone(&telemetry);
-    {
-        let slot = Arc::get_mut(&mut state).expect("the state is unshared");
-        slot.virtual_key_auth.clock = Arc::new(FixedClock(moment));
-        slot.virtual_key_auth.telemetry = Some(recorded)
-    };
+    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
+    slot.virtual_key_auth.clock = Arc::new(FixedClock(moment));
+    slot.virtual_key_auth.telemetry = Some(recorded);
     (state, telemetry, moment)
 }
 
@@ -283,11 +281,9 @@ async fn custom_auth_postcheck_replaces_identity() {
         "user_id",
         JsonData::String("custom-user".to_owned()),
     )]));
-    {
-        let slot = Arc::get_mut(&mut post_state).expect("the state is unshared");
-        slot.virtual_key_auth.custom = Some(custom_port);
-        slot.virtual_key_auth.post = Some(post_port)
-    };
+    let slot = Arc::get_mut(&mut post_state).expect("the state is unshared");
+    slot.virtual_key_auth.custom = Some(custom_port);
+    slot.virtual_key_auth.post = Some(post_port);
     let resolution = build(
         &post_state,
         None,
@@ -662,11 +658,9 @@ async fn scopes_close_before_identity_baggage() {
     let seal: Arc<dyn IdentitySeal> = Arc::new(RecordingSeal {
         order: Arc::clone(&order),
     });
-    {
-        let slot = Arc::get_mut(&mut state).expect("the state is unshared");
-        slot.virtual_key_auth.scopes = scopes;
-        slot.virtual_key_auth.identity_seal = seal
-    };
+    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
+    slot.virtual_key_auth.scopes = scopes;
+    slot.virtual_key_auth.identity_seal = seal;
     let master_key = Some(SecretString::from("sk-master"));
     authorized(
         &state,
@@ -876,15 +870,13 @@ async fn revoked_key_no_dispatch() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let resolver = Arc::new(FakeResolver::invalid());
     let port: Arc<dyn MasterKeyResolver> = Arc::<FakeResolver>::clone(&resolver);
-    {
-        let slot = Arc::get_mut(&mut state).expect("the state is unshared");
-        slot.auth_key_validation.has_database = true;
-        *slot
-            .master_database_auth
-            .resolver
-            .lock()
-            .expect("the resolver slot locks") = Some(port)
-    };
+    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
+    slot.auth_key_validation.has_database = true;
+    *slot
+        .master_database_auth
+        .resolver
+        .lock()
+        .expect("the resolver slot locks") = Some(port);
     let called = Arc::new(AtomicBool::new(false));
     let response = application(state, Arc::clone(&called))
         .oneshot(

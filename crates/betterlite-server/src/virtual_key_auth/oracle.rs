@@ -1,6 +1,9 @@
+#[path = "oracle/database.rs"]
+pub mod database;
 #[path = "oracle/error.rs"]
 pub mod error;
 
+use self::database::DatabaseFixture;
 use self::error::OracleError;
 use crate::auth::failures::stage_failure_response;
 use std::collections::BTreeMap;
@@ -122,8 +125,8 @@ pub struct ObserveInput {
     pub allow_user_auth: bool,
     #[serde(default)]
     pub metrics_required: bool,
-    #[serde(default)]
-    pub has_database: bool,
+    #[serde(default, rename = "has_database")]
+    pub database: DatabaseFixture,
     #[serde(default)]
     pub litellm_key_header_name: Option<String>,
     #[serde(default)]
@@ -149,7 +152,7 @@ pub struct Observed {
 
 pub async fn observe(input: ObserveInput) -> Result<Observed, OracleError> {
     let source = generated_config(&input);
-    let state = state_yaml(&source, input.has_database)?;
+    let state = state_yaml(&source, bool::from(input.database))?;
     let header_pairs = input
         .headers
         .iter()

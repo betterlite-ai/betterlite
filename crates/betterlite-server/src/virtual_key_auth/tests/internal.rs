@@ -147,15 +147,13 @@ async fn internal_resolve_before_safety() {
         "general_settings:\n  master_key: sk-master\n  allowed_routes:\n    - /v1/embeddings\n",
     );
     let port: Arc<dyn MasterKeyResolver> = Arc::<StoredHashResolver>::clone(&resolver);
-    {
-        let slot = Arc::get_mut(&mut state).expect("the state is unshared");
-        slot.auth_key_validation.has_database = true;
-        *slot
-            .master_database_auth
-            .resolver
-            .lock()
-            .expect("the resolver slot locks") = Some(port)
-    };
+    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
+    slot.auth_key_validation.has_database = true;
+    *slot
+        .master_database_auth
+        .resolver
+        .lock()
+        .expect("the resolver slot locks") = Some(port);
     let hash = SecretString::from("stored-hash".to_owned());
     let master_key = SecretString::from("sk-master".to_owned());
     let uri = Uri::from_static("/v1/models");

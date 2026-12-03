@@ -238,15 +238,13 @@ async fn websocket_invalid_key_quiet1008() {
     let mut state = state_yaml("general_settings:\n  master_key: sk-master\n");
     let resolver = Arc::new(FakeResolver::invalid());
     let port: Arc<dyn MasterKeyResolver> = Arc::<FakeResolver>::clone(&resolver);
-    {
-        let slot = Arc::get_mut(&mut state).expect("the state is unshared");
-        slot.auth_key_validation.has_database = true;
-        *slot
-            .master_database_auth
-            .resolver
-            .lock()
-            .expect("the resolver slot locks") = Some(port)
-    };
+    let slot = Arc::get_mut(&mut state).expect("the state is unshared");
+    slot.auth_key_validation.has_database = true;
+    *slot
+        .master_database_auth
+        .resolver
+        .lock()
+        .expect("the resolver slot locks") = Some(port);
     let headers = header_map(&[("authorization", "Bearer sk-revoked")]);
     let denial = denied(
         websocket::authenticate(
