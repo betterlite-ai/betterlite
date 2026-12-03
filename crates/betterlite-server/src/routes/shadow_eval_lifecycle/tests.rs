@@ -76,8 +76,7 @@ fn caller(user_id: &str, roles: &[Role]) -> Extension<AuthContext> {
 fn state() -> Arc<LifecycleState> {
     Arc::new(LifecycleState {
         store: None,
-        api_key: None,
-        api_base: None,
+        globals: GlobalCredentials::default(),
         anthropic: AnthropicSettings::default(),
     })
 }
@@ -223,10 +222,22 @@ fn lifecycle_state_carries_the_configured_credentials_into_start_validation(
     assert_eq!(settings.anthropic_version, ANTHROPIC_VERSION);
     assert!(state.store.is_some());
     assert_eq!(
-        state.api_key.as_ref().map(ExposeSecret::expose_secret),
+        state
+            .globals
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         Some("sk-resource-key")
     );
-    assert_eq!(state.api_base.as_deref(), Some("https://resource.example"));
+    assert_eq!(
+        state.globals.api_base.as_deref(),
+        Some("https://resource.example")
+    );
+    carried_credentials(&state, want_key, want_token);
+}
+
+// The start validation reads the same credentials the lifecycle state was built from.
+fn carried_credentials(state: &LifecycleState, want_key: Option<&str>, want_token: Option<&str>) {
     let mut bundled = BundledCatalog::default();
     let catalog = bundled.get();
     let no_names = BTreeSet::new();
@@ -242,7 +253,7 @@ fn lifecycle_state_carries_the_configured_credentials_into_start_validation(
     };
     let cache = ProviderCache::default();
     let sdk = UnbuiltJudgeSdk;
-    let deps = start_deps(&state, &sdk, &resolution, &cache);
+    let deps = start_deps(state, &sdk, &resolution, &cache);
     let carried = deps.credentials.settings;
     assert_eq!(
         carried.api_key.as_ref().map(ExposeSecret::expose_secret),

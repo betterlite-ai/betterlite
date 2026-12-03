@@ -16,6 +16,7 @@ use crate::azure_dispatch::call::Composition;
 use crate::operation::OperationError;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
 const DEFAULT_TIMEOUT_SECONDS: f64 = 6000.0;
@@ -41,6 +42,7 @@ pub struct Deployment {
     pub provider_affinity_header: Option<String>,
     pub anthropic: Option<Arc<AnthropicRuntime>>,
     pub regional: Option<Arc<RegionalRuntime>>,
+    pub self_hosted: Option<Arc<SelfHostedRuntime>>,
     // The model_list entry id, so the regional gateway keeps one uploader per deployment.
     pub model_id: Option<String>,
 }
@@ -67,6 +69,7 @@ impl Deployment {
             provider_affinity_header: None,
             anthropic: None,
             regional: None,
+            self_hosted: None,
             model_id: Some(deployment.model_id.clone()),
         }
     }
@@ -107,6 +110,7 @@ impl Deployment {
             provider_affinity_header,
             anthropic: None,
             regional: None,
+            self_hosted: None,
             model_id: None,
         })
     }
