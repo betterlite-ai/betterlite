@@ -3,7 +3,7 @@ use std::sync::Arc;
 pub(crate) use super::admission::create;
 use super::answer::answer;
 use super::{blocked, dispatch, processing};
-use crate::custom_headers::custom_headers;
+use crate::custom_headers::{custom_headers, input::CustomHeadersInput};
 use crate::data_generator_select::AsyncDataGenerator;
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::StreamSource;
@@ -58,7 +58,6 @@ pub(super) async fn execute(
         Ok(headers) => headers,
         Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
     };
-    let call_id = prepared.logging.litellm_call_id.clone();
     let (call, deployment) = match prepare_call(state, &mut prepared.data, context.as_ref()) {
         Ok(call) => call,
         Err(mut response) => {
@@ -76,18 +75,8 @@ pub(super) async fn execute(
         deployment,
     };
     let background = call.background == Some(true);
-    let mut response = match dispatch::execute(provider, call, prepared.logging).await {
-        Ok(created) => {
-            if let ResponsesAnswer::Responses(stamped) = &created {
-                headers.hidden_params = match transcode(&stamped.hidden) {
-                    Ok(hidden) => hidden,
-                    Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
-                };
-            }
-            answer(state, created, context.as_ref(), background).await
-        }
-        Err(error) => ProducedResponse::Plain(dispatch_failure(error, &call_id)),
-    };
+    let created = dispatch::execute(provider, call, prepared.logging).await;
+    let mut response = complete(state, created, context.as_ref(), background, &mut headers).await;
     let target = match &mut response {
         ProducedResponse::Plain(plain) => plain.headers_mut(),
         ProducedResponse::Streaming(streamed) => &mut streamed.headers,
@@ -96,27 +85,36 @@ pub(super) async fn execute(
     response
 }
 
+async fn complete(
+    state: &CreateState,
+    result: Result<ResponsesAnswer, DispatchError>,
+    context: Option<&AuthContext>,
+    background: bool,
+    headers: &mut CustomHeadersInput,
+) -> ProducedResponse {
+    match result {
+        Ok(created) => {
+            if let ResponsesAnswer::Responses(stamped) = &created {
+                headers.hidden_params = match transcode(&stamped.hidden) {
+                    Ok(hidden) => hidden,
+                    Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+                };
+            }
+            answer(state, created, context, background).await
+        }
+        Err(error) => ProducedResponse::Plain(dispatch_failure(
+            error,
+            headers.call_id.as_deref().unwrap_or_default(),
+        )),
+    }
+}
+
 fn prepare_call(
     state: &CreateState,
     data: &mut Object,
     context: Option<&AuthContext>,
 ) -> Result<(ResponsesCreateCall, ChatDeployment), Box<Response>> {
-    if let Some(context) = context {
-        let mut fields: IndexMap<String, DecisionJson> =
-            transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
-        state
-            .read
-            .policy
-            .authorize(ResponsesCall::Create, &mut fields, &context.principal)
-            .map_err(|error| {
-                Box::new(denial_response(
-                    error.to_string(),
-                    error.status_code(),
-                    None,
-                ))
-            })?;
-        *data = transcode(&fields).map_err(|error| Box::new(internal(&error.to_string())))?;
-    }
+    authorize(state, data, context)?;
     let fields = transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
     let projection = public_request(PublicSignature::Async, &[], &fields)
         .map_err(|error| Box::new(internal(&format!("{error:?}"))))?;
@@ -137,6 +135,30 @@ fn prepare_call(
     call.api_key = deployment.api_key.clone();
     call.timeout = Some(deployment.timeout_seconds);
     Ok((call, deployment.clone()))
+}
+
+fn authorize(
+    state: &CreateState,
+    data: &mut Object,
+    context: Option<&AuthContext>,
+) -> Result<(), Box<Response>> {
+    if let Some(context) = context {
+        let mut fields: IndexMap<String, DecisionJson> =
+            transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
+        state
+            .read
+            .policy
+            .authorize(ResponsesCall::Create, &mut fields, &context.principal)
+            .map_err(|error| {
+                Box::new(denial_response(
+                    error.to_string(),
+                    error.status_code(),
+                    None,
+                ))
+            })?;
+        *data = transcode(&fields).map_err(|error| Box::new(internal(&error.to_string())))?;
+    }
+    Ok(())
 }
 
 fn dispatch_failure(error: DispatchError, call_id: &str) -> Response {

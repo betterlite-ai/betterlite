@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse as _, Response},
 };
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_guardrails::failure_hook::hook::{FailureHook, FailureHookInput, FailureKey};
@@ -52,20 +52,8 @@ impl FailureDispatch for FailureReporter {
     ) -> Result<(), ProviderFailure> {
         let mut data = transcode(&error.request_data)
             .map_err(|error| ProviderFailure::status(500, error.to_string()))?;
-        let original_response = error
-            .original_response
-            .as_ref()
-            .map(transcode)
-            .transpose()
-            .map_err(|error| ProviderFailure::status(500, error.to_string()))?;
-        let raised = ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
-            message: error.message.clone(),
-            model: error.model.clone(),
-            guardrail_name: error.guardrail_name.clone(),
-            detection_info: transcode(&error.detection_info)
-                .map_err(|error| ProviderFailure::status(500, error.to_string()))?,
-            original_response,
-        }));
+        let raised =
+            raised_error(error).map_err(|error| ProviderFailure::status(500, error.to_string()))?;
         let replacement = self
             .hook
             .post_call_failure_hook(FailureHookInput {
@@ -89,6 +77,23 @@ impl FailureDispatch for FailureReporter {
             None => Ok(()),
         }
     }
+}
+
+fn raised_error(error: &ModifyResponseFailure) -> Result<ProxyHookError, ResponseRewriteError> {
+    let original_response = error
+        .original_response
+        .as_ref()
+        .map(transcode)
+        .transpose()?;
+    Ok(ProxyHookError::ModifyResponse(Box::new(
+        ModifiedResponseError {
+            message: error.message.clone(),
+            model: error.model.clone(),
+            guardrail_name: error.guardrail_name.clone(),
+            detection_info: transcode(&error.detection_info)?,
+            original_response,
+        },
+    )))
 }
 
 pub(super) async fn answer(
