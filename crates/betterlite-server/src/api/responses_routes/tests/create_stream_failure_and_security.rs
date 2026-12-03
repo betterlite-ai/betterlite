@@ -30,6 +30,10 @@ use tower::ServiceExt as _;
 #[case::keepalive_before_provider(false, true)]
 #[tokio::test]
 async fn create_stream_failure_and_security(#[case] terminal: bool, #[case] delayed: bool) {
+    stream_exchange(terminal, delayed).await;
+}
+
+pub(super) async fn stream_exchange(terminal: bool, delayed: bool) {
     let created =
         format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
     let last = if terminal {
@@ -111,6 +115,17 @@ async fn create_stream_failure_and_security(#[case] terminal: bool, #[case] dela
         panic!("expected response")
     };
     assert_eq!(first_response.get("id"), last_response.get("id"));
+    assert_eq!(
+        first.get("type"),
+        Some(&Json::Text(String::from("response.created")))
+    );
+    if terminal {
+        let Json::Object(original) = serde_json::from_str::<Json>(RESPONSE).unwrap() else {
+            panic!("expected fixture")
+        };
+        assert_eq!(last_response.get("output"), original.get("output"));
+        assert_eq!(last_response.get("usage"), original.get("usage"));
+    }
     assert_eq!(
         last_event.get("sequence_number"),
         Some(&Json::Number(serde_json::Number::from(1_i64)))

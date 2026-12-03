@@ -28,6 +28,7 @@ const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":174147
 #[tokio::test]
 async fn openai_provider_operation() {
     provider_exchange("openai/gpt-4o", "/v1/responses", Some("sk-provider")).await;
+    create_stream_failure_and_security::stream_exchange(true, false).await;
 }
 
 #[tokio::test]
@@ -58,7 +59,7 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
                 .header("content-type", "application/json")
                 .header("x-litellm-call-id", "call-a")
                 .body(Body::from(format!(
-                    r#"{{"model":"{model}","input":"hello"}}"#
+                    r#"{{"model":"{model}","input":"hello","tools":[{{"type":"file_search","vector_store_ids":["vs_a"]}}]}}"#
                 )))
                 .unwrap(),
         )
@@ -95,6 +96,8 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
     let captured = upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
     assert!(captured.body.contains("hello"));
+    assert!(captured.body.contains("file_search"));
+    assert!(captured.body.contains("vs_a"));
     assert!(
         captured
             .head
