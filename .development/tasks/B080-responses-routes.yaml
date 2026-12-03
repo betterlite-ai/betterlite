@@ -61,6 +61,10 @@ description: >-
   B1100 registers routes/responses.rs as a stub, so fill only crates/betterlite-server/src/routes/responses.rs and leave routes.rs and state.rs as they are. The generator reaches the handlers through a port in the route state (B7324's AsyncDataGenerator): routes/responses.rs builds B8604's SseDataGenerator with pass-through hooks, B937's error state and a cleanup that does nothing, and B8636 later replaces that one construction with app::inference::stream_generator(state, cleanup).
 scope:
   paths:
+  - "crates/betterlite-server/src/state.rs"
+  - "crates/betterlite-server/src/pre_call_step.rs"
+  - "crates/betterlite-server/src/api/responses_read_routes/state.rs"
+  - "crates/betterlite-core/src/api/responses_poll_state/store.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/responses_routes.rs
   - crates/betterlite-server/src/api/responses_routes/**
