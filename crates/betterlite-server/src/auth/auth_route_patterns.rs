@@ -116,14 +116,14 @@ fn gateway_disabled(request: &Request) -> bool {
         })
 }
 
-// Dependency auth returns a 401 for missing or invalid credentials.
+// Dependency auth returns a 401 for a missing credential.
 fn dependency_failure_response(failure: &StageFailure) -> Response {
     if matches!(
         failure,
         StageFailure::Authentication(authentication)
             if matches!(
                 **authentication,
-                AuthenticationFailure::Missing | AuthenticationFailure::Invalid
+                AuthenticationFailure::Missing
             )
     ) {
         return unauthenticated();

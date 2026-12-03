@@ -782,7 +782,10 @@ async fn auth_invalid() {
         .oneshot(request)
         .await
         .expect("the route answers");
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = to_bytes(response.into_body(), 4096).await.expect("bounded");
+    let error = str::from_utf8(&body).expect("the error body is UTF-8");
+    assert!(error.contains("\"type\":\"no_db_connection\",\"param\":null,\"code\":\"400\""));
 }
 
 #[tokio::test]
