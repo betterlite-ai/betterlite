@@ -20,7 +20,7 @@ use self::support::{
     tool_loop_answers, tool_use, tool_use_named,
 };
 use super::credentials::AdvisorUrlValidation as _;
-use super::settings::AdvisorSettings;
+use super::settings::{AdvisorFlag, AdvisorSettings};
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
 use crate::api::messages_native_execute::error::MessagesExecuteError;
@@ -501,7 +501,7 @@ async fn advisor_deployment_credentials(#[case] case: CredentialCase) {
     }
     let settings = AdvisorSettings {
         allow_client_side_credentials: true,
-        tls_verification_disabled: case.tls_verification_disabled,
+        tls_verification_disabled: AdvisorFlag(case.tls_verification_disabled),
         user_url_validation: case.user_url_validation,
     };
     let harness = Arc::new(harness);
@@ -657,7 +657,7 @@ async fn advisor_context_injection(
     assert_eq!(
         calls[1].messages,
         vec![
-            hello,
+            hello.clone(),
             stripped,
             next.clone(),
             object(vec![

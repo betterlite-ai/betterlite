@@ -11,14 +11,14 @@ use super::super::messages_native_execute::seams::{
     ADVISOR_TOOL_TYPE, InterceptorRequest, MessagesInterceptor, advisor_requested,
 };
 use super::context::{
-    AdvisorToolUse, build_advisor_context, extract_response_text, find_advisor_tool_use,
-    inject_advisor_turn, strip_prior_advisor_blocks,
+    build_advisor_context, extract_response_text, find_advisor_tool_use, inject_advisor_turn,
+    strip_prior_advisor_blocks,
 };
 use super::credentials::{self, AdvisorUrlValidation};
 use super::error::raised;
 use super::settings::AdvisorSettings;
 use super::sub_call::{AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls};
-use super::tool::{ADVISOR_MAX_USES, advisor_config, advisor_model, executor_tools};
+use super::tool::{ADVISOR_MAX_USES, advisor_model, executor_tools, tool_config};
 use super::wire::{forwarded, max_uses_message, metadata_base, owned, sub_call_metadata};
 use super::{MessagesAdvisorInput, MessagesAdvisorResult};
 
@@ -50,7 +50,12 @@ impl AdvisorOrchestrationHandler {
         &self,
         input: &InterceptorRequest<'_>,
     ) -> Result<MessagesAdvisorInput, MessagesExecuteError> {
-        let config = advisor_config(input.tools).ok_or_else(no_advisor_tool)?;
+        let config = input
+            .tools
+            .unwrap_or(&[])
+            .iter()
+            .find_map(tool_config)
+            .ok_or_else(no_advisor_tool)?;
         let model = advisor_model(&config)?;
         let max_uses =
             owned(config.max_uses.as_ref(), "max_uses", "an integer")?.unwrap_or(ADVISOR_MAX_USES);
@@ -98,26 +103,14 @@ impl AdvisorOrchestrationHandler {
                     max_uses_message(prepared.max_uses),
                 ));
             }
-            current_messages = self
-                .advisor_turn(input, prepared, &current_messages, &response, &block)
+            let advisor_messages = build_advisor_context(&current_messages, &response, &block)?;
+            let advisor_response = self
+                .sub_call(input, prepared, &advisor_messages, AdvisorSide::Advisor)
                 .await?;
+            let advisor_text = extract_response_text(&advisor_response)?;
+            current_messages =
+                inject_advisor_turn(&current_messages, &response, &block, &advisor_text)?;
         }
-    }
-
-    async fn advisor_turn(
-        &self,
-        input: &InterceptorRequest<'_>,
-        prepared: &MessagesAdvisorInput,
-        messages: &[Json],
-        executor_response: &Json,
-        block: &AdvisorToolUse,
-    ) -> Result<Vec<Json>, MessagesExecuteError> {
-        let advisor_messages = build_advisor_context(messages, executor_response, block)?;
-        let advisor_response = self
-            .sub_call(input, prepared, &advisor_messages, AdvisorSide::Advisor)
-            .await?;
-        let advisor_text = extract_response_text(&advisor_response)?;
-        inject_advisor_turn(messages, executor_response, block, &advisor_text)
     }
 
     // One litellm.messages.anthropic_messages call for either side of the loop.
@@ -222,7 +215,7 @@ fn side_call<'call>(
     }
 }
 
-fn final_result(stream: bool, response: Json) -> MessagesAdvisorResult {
+const fn final_result(stream: bool, response: Json) -> MessagesAdvisorResult {
     if stream {
         MessagesAdvisorResult::Stream(response)
     } else {

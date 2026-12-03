@@ -70,10 +70,12 @@ pub fn install<T>(slot: &Mutex<Option<T>>, value: T) {
 }
 
 #[must_use]
-pub fn wired_port<T: ?Sized>(slot: &Mutex<Option<Weak<T>>>) -> Option<Arc<T>> {
-    slot.lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().and_then(Weak::upgrade))
+pub fn wired_port<T>(slot: &Mutex<Option<Weak<T>>>) -> Option<Arc<T>>
+where
+    T: ?Sized,
+{
+    let guard = slot.lock().ok()?;
+    guard.as_ref().and_then(Weak::upgrade)
 }
 
 #[must_use]

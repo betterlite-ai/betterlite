@@ -11,7 +11,7 @@ use serde_json::Number;
 use crate::api::messages_advisor::credentials::{AdvisorUrlError, AdvisorUrlValidation};
 use crate::api::messages_advisor::error::raised;
 use crate::api::messages_advisor::handler::AdvisorOrchestrationHandler;
-use crate::api::messages_advisor::settings::AdvisorSettings;
+use crate::api::messages_advisor::settings::{AdvisorFlag, AdvisorSettings};
 use crate::api::messages_advisor::sub_call::{AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls};
 use crate::api::messages_native_execute::error::MessagesExecuteError;
 use crate::api::messages_native_execute::seams::{ADVISOR_TOOL_TYPE, InterceptorRequest};
@@ -244,18 +244,20 @@ pub(super) fn handler(
     settings: AdvisorSettings,
 ) -> AdvisorOrchestrationHandler {
     let ids: AdvisorRequestIds = Arc::new(|| "generated-parent".to_owned());
+    let transports = Arc::clone(harness);
+    let url_validation = Arc::clone(harness);
     AdvisorOrchestrationHandler {
         settings,
-        transports: Arc::clone(harness),
+        transports,
         ids,
-        url_validation: Arc::clone(harness),
+        url_validation,
     }
 }
 
 pub(super) fn settings(allow_client_side_credentials: bool) -> AdvisorSettings {
     AdvisorSettings {
         allow_client_side_credentials,
-        tls_verification_disabled: false,
+        tls_verification_disabled: AdvisorFlag(false),
         user_url_validation: true,
     }
 }

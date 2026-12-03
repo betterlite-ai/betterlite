@@ -53,18 +53,10 @@ struct ContentBlock {
     extensions: IndexMap<String, Json>,
 }
 
-// A modeled text field: its text, or the JSON that arrived in another shape.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum TextValue {
-    Text(String),
-    Other(Json),
-}
-
-// The input of an advisor tool_use block: the question, or the JSON that arrived in another shape.
+// The input of an advisor tool_use block, read for the question it carries.
 #[derive(Deserialize)]
 struct QuestionInput {
-    question: Option<TextValue>,
+    question: Option<Json>,
 }
 
 // One message the loop appends, with the content shape its role carries.
@@ -144,8 +136,10 @@ fn advisor_question(input: Option<&Json>) -> Result<String, MessagesExecuteError
         None | Some(Json::Null) => Ok(DEFAULT_QUESTION.to_owned()),
         Some(value @ Json::Object(_)) => match project::<QuestionInput>(value)?.question {
             None => Ok(DEFAULT_QUESTION.to_owned()),
-            Some(TextValue::Text(question)) => Ok(question),
-            Some(TextValue::Other(_)) => Err(MessagesExecuteError::FieldType {
+            Some(Json::Text(question)) => Ok(question),
+            Some(
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
+            ) => Err(MessagesExecuteError::FieldType {
                 field: "input.question",
                 expected: "a string",
             }),

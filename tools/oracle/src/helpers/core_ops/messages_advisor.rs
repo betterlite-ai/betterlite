@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_config::tls::Verification;
 use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
-use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
+use betterlite_core::api::messages_advisor::settings::{AdvisorFlag, AdvisorSettings};
 use betterlite_core::api::messages_advisor::sub_call::{
     AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls,
 };
@@ -32,12 +32,17 @@ pub(crate) struct Input {
     advisor: Vec<Json>,
 }
 
+// A bool on the wire; the newtype keeps struct_excessive_bools off the case input.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(transparent)]
+struct Flag(bool);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     allow_client_side_credentials: bool,
     user_url_validation: bool,
-    tls_verification_disabled: bool,
+    tls_verification_disabled: Flag,
 }
 
 #[derive(Deserialize)]
@@ -83,16 +88,18 @@ impl Helper for Op {
         });
         let settings = AdvisorSettings {
             allow_client_side_credentials: input.settings.allow_client_side_credentials,
-            tls_verification_disabled: input.settings.tls_verification_disabled,
+            tls_verification_disabled: AdvisorFlag(input.settings.tls_verification_disabled.0),
             user_url_validation: input.settings.user_url_validation,
         };
         let ids: AdvisorRequestIds = Arc::new(|| "generated-parent".to_owned());
         let validator = UrlValidator::new(SystemResolver, &[], &Verification::Enabled);
+        let transports = Arc::clone(&script);
+        let url_validation = Arc::new(validator);
         let handler = AdvisorOrchestrationHandler {
             settings,
-            transports: Arc::clone(&script),
+            transports,
             ids,
-            url_validation: Arc::new(validator),
+            url_validation,
         };
         let api_key = input.call.api_key.clone().map(SecretString::from);
         let request = sub_call_request(input, api_key.as_ref());

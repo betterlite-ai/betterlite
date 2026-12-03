@@ -24,16 +24,8 @@ pub struct AdvisorConfig {
     pub(crate) api_base: Option<Wire<String>>,
 }
 
-// Every advisor tool in the list, read from the tool object itself.
-pub fn advisor_config(tools: Option<&[Json]>) -> Option<AdvisorConfig> {
-    match tools {
-        None => None,
-        Some(list) => list.iter().find_map(tool_config),
-    }
-}
-
 // t.get("type") == ANTHROPIC_ADVISOR_TOOL_TYPE, with each field read from the tool object.
-fn tool_config(tool: &Json) -> Option<AdvisorConfig> {
+pub(crate) fn tool_config(tool: &Json) -> Option<AdvisorConfig> {
     let Json::Object(fields) = tool else {
         return None;
     };
@@ -58,6 +50,7 @@ pub fn advisor_model(config: &AdvisorConfig) -> Result<String, MessagesExecuteEr
 }
 
 // Every advisor tool becomes the synthetic function tool the provider understands.
+#[must_use]
 pub fn executor_tools(tools: &[Json]) -> Vec<Json> {
     tools
         .iter()
@@ -71,6 +64,7 @@ pub fn executor_tools(tools: &[Json]) -> Vec<Json> {
         .collect()
 }
 
+#[must_use]
 pub fn synthetic_advisor_tool() -> Json {
     let mut question = IndexMap::new();
     question.insert("type".to_owned(), Json::Text("string".to_owned()));

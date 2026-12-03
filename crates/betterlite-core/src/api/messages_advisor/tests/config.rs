@@ -142,7 +142,7 @@ fn loads_settings(
                 allow_client_side_credentials
             );
             assert_eq!(
-                settings.tls_verification_disabled,
+                settings.tls_verification_disabled.0,
                 tls_verification_disabled
             );
             assert_eq!(settings.user_url_validation, user_url_validation);

@@ -16,7 +16,10 @@ pub(crate) enum Wire<T> {
 }
 
 // Read a field through its serde record, so the code names the shape it models.
-pub(crate) fn project<T: DeserializeOwned>(value: &Json) -> Result<T, MessagesExecuteError> {
+pub(crate) fn project<T>(value: &Json) -> Result<T, MessagesExecuteError>
+where
+    T: DeserializeOwned,
+{
     let encoded = serde_json::to_string(value).map_err(TransformError::from)?;
     serde_json::from_str(&encoded)
         .map_err(TransformError::from)
@@ -24,7 +27,10 @@ pub(crate) fn project<T: DeserializeOwned>(value: &Json) -> Result<T, MessagesEx
 }
 
 // A tool field read through its serde record: its typed value, or the value that failed the type.
-pub(crate) fn tool_field<T: DeserializeOwned>(value: Option<&Json>) -> Option<Wire<T>> {
+pub(crate) fn tool_field<T>(value: Option<&Json>) -> Option<Wire<T>>
+where
+    T: DeserializeOwned,
+{
     match value {
         None | Some(Json::Null) => None,
         Some(given) => project::<Wire<T>>(given).ok(),
@@ -43,7 +49,10 @@ pub(crate) fn secret_field(value: Option<&Json>) -> Option<Wire<SecretString>> {
 }
 
 // Write a typed record back as the contract JSON the messages handler carries.
-pub(crate) fn to_contract<T: Serialize>(value: &T) -> Result<Json, MessagesExecuteError> {
+pub(crate) fn to_contract<T>(value: &T) -> Result<Json, MessagesExecuteError>
+where
+    T: Serialize,
+{
     let encoded = serde_json::to_string(value).map_err(TransformError::from)?;
     serde_json::from_str(&encoded)
         .map_err(TransformError::from)
@@ -51,11 +60,14 @@ pub(crate) fn to_contract<T: Serialize>(value: &T) -> Result<Json, MessagesExecu
 }
 
 // A modeled field's typed value, or the value that arrived in another shape.
-pub(crate) fn owned<T: Clone>(
+pub(crate) fn owned<T>(
     value: Option<&Wire<T>>,
     field: &'static str,
     expected: &'static str,
-) -> Result<Option<T>, MessagesExecuteError> {
+) -> Result<Option<T>, MessagesExecuteError>
+where
+    T: Clone,
+{
     match value {
         None => Ok(None),
         Some(Wire::Value(typed)) => Ok(Some(typed.clone())),

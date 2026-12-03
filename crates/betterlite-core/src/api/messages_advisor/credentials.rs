@@ -90,7 +90,7 @@ pub async fn resolve(
         );
         return Err(raised("ValueError", message));
     }
-    if settings.tls_verification_disabled {
+    if settings.tls_verification_disabled.0 {
         return Err(raised("ValueError", TLS_DISABLED.to_owned()));
     }
     if settings.user_url_validation
