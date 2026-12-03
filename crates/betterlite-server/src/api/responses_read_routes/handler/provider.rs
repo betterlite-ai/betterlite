@@ -55,7 +55,17 @@ pub(super) async fn provider_flow(
         Ok(output) => output,
         Err(error) => return pre_call_failure(error),
     };
-    finish_provider(state, &context, &key, operation, client_model, output).await
+    finish_provider(
+        state,
+        ProviderCompletion {
+            context: &context,
+            key: &key,
+            operation,
+            client_model,
+        },
+        output,
+    )
+    .await
 }
 
 async fn prepare_request(
@@ -105,14 +115,24 @@ async fn prepare_request(
     Ok((data, parts, key, client_model))
 }
 
-async fn finish_provider(
-    state: &ResponsesReadState,
-    context: &AuthContext,
-    key: &MessagesKey,
+struct ProviderCompletion<'context> {
+    context: &'context AuthContext,
+    key: &'context MessagesKey,
     operation: ProviderOperation,
     client_model: Option<String>,
+}
+
+async fn finish_provider(
+    state: &ResponsesReadState,
+    completion: ProviderCompletion<'_>,
     output: PreCallOutput,
 ) -> Response {
+    let ProviderCompletion {
+        context,
+        key,
+        operation,
+        client_model,
+    } = completion;
     let call_id = output.logging.litellm_call_id.clone();
     let routed = match authorize(state, context, output.data, operation) {
         Ok(routed) => routed,
@@ -196,6 +216,7 @@ struct BodyResponse<'response> {
 }
 
 fn body_response(input: BodyResponse<'_>) -> Response {
+    let body = response_body(&input);
     let BodyResponse {
         state,
         key,
@@ -204,17 +225,8 @@ fn body_response(input: BodyResponse<'_>) -> Response {
         operation,
         outcome,
         request_data,
-        client_model,
+        client_model: _,
     } = input;
-    let body = response_body(
-        state,
-        context,
-        operation,
-        call_id,
-        &outcome.body,
-        &request_data,
-        client_model.as_deref(),
-    );
     let headers_input = CustomHeadersInput {
         key: key.headers.clone(),
         call_id: Some(call_id.to_owned()),
@@ -238,22 +250,28 @@ fn body_response(input: BodyResponse<'_>) -> Response {
     response
 }
 
-fn response_body(
-    state: &ResponsesReadState,
-    context: &AuthContext,
-    operation: ProviderOperation,
-    call_id: &str,
-    body: &ProviderBody,
-    request_data: &JsonMap,
-    client_model: Option<&str>,
-) -> Response {
-    match body {
+fn response_body(input: &BodyResponse<'_>) -> Response {
+    match &input.outcome.body {
         ProviderBody::Response(response) => {
             let mut answer = (**response).clone();
-            if operation == ProviderOperation::Get || operation == ProviderOperation::Cancel {
-                override_response_model(&mut answer, request_data, client_model);
-                if let Err(error) = state.policy.encrypt(&mut answer, &context.principal) {
-                    return denial_response(error.to_string(), error.status_code(), Some(call_id));
+            if input.operation == ProviderOperation::Get
+                || input.operation == ProviderOperation::Cancel
+            {
+                override_response_model(
+                    &mut answer,
+                    &input.request_data,
+                    input.client_model.as_deref(),
+                );
+                if let Err(error) = input
+                    .state
+                    .policy
+                    .encrypt(&mut answer, &input.context.principal)
+                {
+                    return denial_response(
+                        error.to_string(),
+                        error.status_code(),
+                        Some(input.call_id),
+                    );
                 }
             }
             Json(answer).into_response()
