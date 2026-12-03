@@ -28,7 +28,6 @@ mod audit;
 mod session;
 mod toolset;
 
-#[cfg(test)]
 mod tests;
 
 // LiteLLM mounts the MCP router at /v1/mcp, so every path carries the whole prefix
