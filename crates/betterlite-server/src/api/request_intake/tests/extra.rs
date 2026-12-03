@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::http::{HeaderMap, HeaderValue};
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_logging::logging_service_events::types::{ServiceEvent, ServiceType};
@@ -10,6 +12,7 @@ use tokio_util::task::TaskTracker;
 use super::*;
 use crate::api::request_intake::request::mcp_credential_header_names;
 use crate::api::request_intake::{IntakeCaller, IntakeServiceEventRecorder, replay, run};
+use crate::state::ServerState;
 
 pub(super) fn assert_secret_field(result: &RequestIntakeResult) {
     let secret_fields = object_field(&result.data, "secret_fields");
@@ -511,60 +514,4 @@ fn system_clock_returns_epoch_seconds() {
     let seconds = SystemClock.now_seconds();
     assert!(seconds > 1_600_000_000.0_f64);
     assert!(seconds < 2_500_000_000.0_f64);
-}
-
-pub(super) fn assert_handoff_fields(result: &RequestIntakeResult) {
-    assert_eq!(text(&result.data, "model"), Some("key-g"));
-    assert_eq!(
-        text_list(&result.data, "success_callback"),
-        vec![String::from("langfuse")]
-    );
-    assert_eq!(
-        text_list(&result.data, "failure_callback"),
-        vec![String::from("langfuse")]
-    );
-    assert_eq!(text(&result.data, "langfuse_public_key"), Some("pk"));
-    assert_eq!(
-        result.data.get("litellm_trusted_callback_vars"),
-        Some(&json(r#"{"langfuse_public_key":"pk"}"#))
-    );
-    assert_eq!(
-        text_list(&result.data, "litellm_disabled_callbacks"),
-        vec![String::from("datadog")]
-    );
-    assert_eq!(
-        text_list(slot_of(&result), "guardrails"),
-        vec![String::from("g1")]
-    );
-}
-
-pub(super) fn assert_bare_callback_settings(fixture: &Fixture) {
-    let bare = run_core(
-        fixture,
-        json(CHAT),
-        facts_with(&[], None, None),
-        r#"{"api_key":"sk-handoff","team_metadata":{"callback_settings":{"success_callback":["langfuse"]}}}"#,
-    );
-    assert_eq!(
-        bare.data.get("litellm_trusted_callback_vars"),
-        Some(&json("{}")),
-        "callback settings without vars still mark the trusted field"
-    );
-    assert_eq!(
-        text_list(&bare.data, "success_callback"),
-        vec![String::from("langfuse")]
-    );
-    assert_eq!(
-        text_list(&bare.data, "failure_callback"),
-        Vec::<String>::new()
-    );
-}
-
-pub(super) fn assert_handoff_event(result: &RequestIntakeResult) {
-    assert_eq!(result.event.service, "proxy_pre_call");
-    assert_eq!(result.event.call_type, "add_litellm_data_to_request");
-    assert_eq!(result.event.start_time.to_bits(), FIXED_TIME.to_bits());
-    assert_eq!(result.event.end_time.to_bits(), FIXED_TIME.to_bits());
-    assert_eq!(result.event.duration_seconds.to_bits(), 0.0_f64.to_bits());
-    assert_eq!(result.event.parent_otel_span, None);
 }

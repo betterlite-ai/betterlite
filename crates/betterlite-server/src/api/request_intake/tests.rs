@@ -1,47 +1,21 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-
-use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::extract::{ConnectInfo, Extension};
-use axum::http::{Request, StatusCode};
+use axum::body::to_bytes;
+use axum::http::StatusCode;
 use axum::response::Response;
-use betterlite_auth::auth_identity::records::{
-    CredentialRef, NetworkContext, Principal, SourceKey,
-};
-use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::types::Config;
 use betterlite_core::api::request_intake::input::{
     RequestFacts, RequestIntakeInput, RequestIntakeResult,
 };
-use betterlite_core::api::request_intake::settings::{IntakeClock, IntakeObserver};
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::time::timeout;
-use tower::ServiceExt as _;
-
-use crate::auth::auth_identity::AuthContext;
-use crate::routes::chat::chat_routes_with_call_id;
-use crate::routes::chat::streaming::ChatCalls;
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
-use crate::state::ServerState;
 
 use extra::{assert_budget_fields, assert_provenance, budget_body};
+use harness::{Fixture, auth_for, exchange, key, listener_fixture, post, request_fixture};
 
 mod extra;
+mod harness;
 
 const FIXED_TIME: f64 = 1_000.0;
 const RECEIVED_AT: f64 = 1_700_000_000.0;
@@ -115,41 +89,6 @@ const METADATA_CONTROLS: [&str; 29] = [
 ];
 const CHAT: &str = r#"{"model":"g","messages":[{"role":"user","content":"hi"}]}"#;
 
-struct Fixture {
-    server: Arc<ServerState>,
-    recorder: Arc<Recorder>,
-}
-
-#[derive(Default)]
-struct Recorder {
-    results: Mutex<Vec<RequestIntakeResult>>,
-}
-
-impl IntakeObserver for Recorder {
-    fn record(&self, result: &RequestIntakeResult) {
-        self.results
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(result.clone());
-    }
-}
-
-impl Recorder {
-    fn single(&self) -> RequestIntakeResult {
-        let results = self.results.lock().unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(results.len(), 1, "exactly one intake record");
-        results.first().cloned().expect("the recorded intake")
-    }
-}
-
-struct FixedClock(f64);
-
-impl IntakeClock for FixedClock {
-    fn now_seconds(&self) -> f64 {
-        self.0
-    }
-}
-
 fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the test JSON")
 }
@@ -168,151 +107,6 @@ where
     T: serde::Serialize + ?Sized,
 {
     serde_json::to_string(value).expect("the value serializes")
-}
-
-fn source(base: &str, extra: &str) -> String {
-    format!(
-        "model_list:\n  - {{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: deployment-key, timeout: 30}}}}\n{extra}"
-    )
-}
-
-fn request_fixture(base: &str, extra: &str) -> Fixture {
-    let config: Config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source(base, extra))
-    .expect("the config loads");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).expect("the executor");
-    let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
-        executor.client.clone(),
-        BTreeMap::new(),
-    )
-    .expect("the shared state");
-    let server = Arc::new(ServerState::new(
-        &config,
-        Arc::new(executor),
-        Arc::new(shared),
-    ));
-    let recorder = Arc::new(Recorder::default());
-    let recorder_clone = Arc::clone(&recorder);
-    server.request_intake.set_observer(recorder_clone);
-    server
-        .request_intake
-        .set_clock(Arc::new(FixedClock(FIXED_TIME)));
-    Fixture { server, recorder }
-}
-
-fn listener_fixture(listener: &TcpListener, extra: &str) -> Fixture {
-    let base = format!(
-        "http://{}/v1",
-        listener.local_addr().expect("the bound address")
-    );
-    request_fixture(&base, extra)
-}
-
-fn key(fields: &str) -> UserAPIKeyAuth {
-    let decoded: BTreeMap<String, JsonData> = serde_json::from_str(fields).expect("key fields");
-    UserAPIKeyAuth::construct(AuthInput::Dict(decoded)).expect("a key record")
-}
-
-fn auth_for(key: UserAPIKeyAuth) -> AuthContext {
-    AuthContext {
-        principal: Principal {
-            principal_type: PrincipalType::ServiceAccount,
-            subject: String::new(),
-            issuer: None,
-            audience: Vec::new(),
-            user: None,
-            organization: None,
-            teams: Vec::new(),
-            project: None,
-            end_user: None,
-            roles: Vec::new(),
-            scopes: Vec::new(),
-            auth_method: AuthMethod::ApiKey,
-            credential_ref: CredentialRef::default(),
-            network: NetworkContext::default(),
-            source_key: SourceKey(Some(key)),
-        },
-    }
-}
-
-fn router(fixture: &Fixture, auth: &AuthContext, peer: Option<SocketAddr>) -> Router {
-    let calls = ChatCalls::new(
-        &fixture.server.config,
-        Arc::clone(&fixture.server.executor),
-        &fixture.server,
-    )
-    .expect("the chat calls");
-    let mut router = chat_routes_with_call_id(Arc::new(calls), false)
-        .expect("the chat routes")
-        .layer(Extension(Arc::clone(&fixture.server)))
-        .layer(Extension(auth.clone()));
-    if let Some(socket_addr) = peer {
-        router = router.layer(Extension(ConnectInfo(socket_addr)));
-    }
-    router
-}
-
-fn post(path: &str, body: &Json, headers: &[(&str, &str)]) -> Request<Body> {
-    let mut builder = Request::post(path)
-        .header("host", "proxy.local")
-        .header("content-type", "application/json");
-    for (name, value) in headers {
-        builder = builder.header(*name, *value);
-    }
-    let encoded = serde_json::to_vec(body).expect("the body serializes");
-    builder.body(Body::from(encoded)).expect("the request")
-}
-
-struct Upstream {
-    head: String,
-    body: IndexMap<String, Json>,
-}
-
-async fn upstream(listener: TcpListener) -> Option<Upstream> {
-    let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await else {
-        return None;
-    };
-    let mut head_bytes = Vec::new();
-    while !head_bytes.ends_with(b"\r\n\r\n") {
-        head_bytes.push(stream.read_u8().await.ok()?);
-    }
-    let head_text = String::from_utf8(head_bytes).expect("the request head is UTF-8");
-    let length = head_text
-        .lines()
-        .find_map(|line| {
-            line.to_ascii_lowercase()
-                .strip_prefix("content-length:")
-                .map(str::to_owned)
-        })
-        .and_then(|text| text.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    let mut body = vec![0_u8; length];
-    stream.read_exact(&mut body).await.ok()?;
-    let reply = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{ANSWER}",
-        ANSWER.len()
-    );
-    stream.write_all(reply.as_bytes()).await.ok()?;
-    Some(Upstream {
-        head: head_text,
-        body: object(serde_json::from_slice(&body).expect("the provider body is JSON")),
-    })
-}
-
-async fn exchange(
-    fixture: &Fixture,
-    listener: TcpListener,
-    auth: &AuthContext,
-    request: Request<Body>,
-    peer: Option<SocketAddr>,
-) -> (Option<Upstream>, Response) {
-    let answered = router(fixture, auth, peer).oneshot(request);
-    let (sent, response) = tokio::join!(upstream(listener), answered);
-    (sent, response.expect("the route answers"))
 }
 
 fn slot_of(result: &RequestIntakeResult) -> &IndexMap<String, Json> {
@@ -967,7 +761,63 @@ async fn final_handoff_order() {
         "aliases": {"team-g": "key-g"}
     }"#;
     let result = run_core(&fixture, json(CHAT), facts_with(&[], None, None), principal);
-    extra::assert_handoff_fields(&result);
-    extra::assert_bare_callback_settings(&fixture);
-    extra::assert_handoff_event(&result);
+    assert_handoff_fields(&result);
+    assert_bare_callback_settings(&fixture);
+    assert_handoff_event(&result);
+}
+
+fn assert_handoff_fields(result: &RequestIntakeResult) {
+    assert_eq!(text(&result.data, "model"), Some("key-g"));
+    assert_eq!(
+        text_list(&result.data, "success_callback"),
+        vec![String::from("langfuse")]
+    );
+    assert_eq!(
+        text_list(&result.data, "failure_callback"),
+        vec![String::from("langfuse")]
+    );
+    assert_eq!(text(&result.data, "langfuse_public_key"), Some("pk"));
+    assert_eq!(
+        result.data.get("litellm_trusted_callback_vars"),
+        Some(&json(r#"{"langfuse_public_key":"pk"}"#))
+    );
+    assert_eq!(
+        text_list(&result.data, "litellm_disabled_callbacks"),
+        vec![String::from("datadog")]
+    );
+    assert_eq!(
+        text_list(slot_of(result), "guardrails"),
+        vec![String::from("g1")]
+    );
+}
+
+fn assert_bare_callback_settings(fixture: &Fixture) {
+    let bare = run_core(
+        fixture,
+        json(CHAT),
+        facts_with(&[], None, None),
+        r#"{"api_key":"sk-handoff","team_metadata":{"callback_settings":{"success_callback":["langfuse"]}}}"#,
+    );
+    assert_eq!(
+        bare.data.get("litellm_trusted_callback_vars"),
+        Some(&json("{}")),
+        "callback settings without vars still mark the trusted field"
+    );
+    assert_eq!(
+        text_list(&bare.data, "success_callback"),
+        vec![String::from("langfuse")]
+    );
+    assert_eq!(
+        text_list(&bare.data, "failure_callback"),
+        Vec::<String>::new()
+    );
+}
+
+fn assert_handoff_event(result: &RequestIntakeResult) {
+    assert_eq!(result.event.service, "proxy_pre_call");
+    assert_eq!(result.event.call_type, "add_litellm_data_to_request");
+    assert_eq!(result.event.start_time.to_bits(), FIXED_TIME.to_bits());
+    assert_eq!(result.event.end_time.to_bits(), FIXED_TIME.to_bits());
+    assert_eq!(result.event.duration_seconds.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(result.event.parent_otel_span, None);
 }
