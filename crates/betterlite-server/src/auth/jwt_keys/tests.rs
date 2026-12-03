@@ -209,16 +209,15 @@ async fn non_llm_route_skips_the_early_key_fetch() {
         .body(Body::empty())
         .unwrap();
     request.extensions_mut().insert(Arc::clone(&state));
-    let denied = match Box::pin(authorize(
+    let Err(denied) = Box::pin(authorize(
         state,
         Some(SecretString::from("secret-master-key".to_owned())),
         request,
         stage_failure_response,
     ))
     .await
-    {
-        Ok(_) => panic!("the non-LLM route authenticated instead of answering with user auth"),
-        Err(denied) => denied,
+    else {
+        panic!("the non-LLM route authenticated instead of answering with user auth");
     };
     let response = *denied.response;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
