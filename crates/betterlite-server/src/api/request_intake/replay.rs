@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use betterlite_core::api::request_intake::input::RequestIntakeResult;
-use betterlite_core::api::request_intake::{
+use betterlite_core::api::request_intake::controls::UNTRUSTED_ROOT_CONTROL_FIELDS;
+use betterlite_core::api::request_intake::handoff::{
     FAILURE_CALLBACK_KEY, SUCCESS_CALLBACK_KEY, TRUSTED_CALLBACK_VARS_FIELD,
-    UNTRUSTED_ROOT_CONTROL_FIELDS,
 };
+use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
