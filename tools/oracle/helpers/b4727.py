@@ -54,23 +54,23 @@ RESPONSE: Final[TypeAdapter[list[ToolResponse]]] = TypeAdapter(list[ToolResponse
 
 class StubManager(MCPServerManager):
     def __init__(self, server: MCPServer, tools: list[Tool]) -> None:
-        self.server = server
+        self.registry = {server.server_id: server}
+        self.config_mcp_servers = {}
         self.tools = tools
 
     @override
-    async def get_allowed_mcp_servers(self, *args: object, **kwargs: object) -> list[str]:
+    async def get_allowed_mcp_servers(
+        # ast-grep-ignore: no-loose-types
+        self, *args: object, **kwargs: object
+    ) -> list[str]:
         del args, kwargs
-        return [self.server.server_id]
+        return list(self.registry)
 
     @override
-    def get_mcp_server_by_id(
-        self, server_id: str, client_ip: str | None = None
-    ) -> MCPServer | None:
-        del client_ip
-        return self.server if server_id == self.server.server_id else None
-
-    @override
-    async def _get_tools_from_server(self, *args: object, **kwargs: object) -> list[Tool]:
+    async def _get_tools_from_server(
+        # ast-grep-ignore: no-loose-types
+        self, *args: object, **kwargs: object
+    ) -> list[Tool]:
         del args, kwargs
         return self.tools
 
