@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_mcp::rest_access::error::RestDetail;
 use betterlite_mcp::wire_compat::errors::HttpException;
@@ -108,7 +108,7 @@ impl ToolListReply {
             .status(status)
             .header(header::CONTENT_TYPE, "application/json");
         for (name, value) in &self.headers {
-            let Ok(header_name) = header::HeaderName::from_bytes(name.as_bytes()) else {
+            let Ok(header_name) = HeaderName::from_bytes(name.as_bytes()) else {
                 continue;
             };
             let Ok(header_value) = HeaderValue::from_str(value) else {

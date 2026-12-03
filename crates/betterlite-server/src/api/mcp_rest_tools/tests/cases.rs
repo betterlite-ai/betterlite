@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::future::ready;
 use std::sync::atomic::Ordering;
 
 use axum::body::{Body, to_bytes};
@@ -753,7 +754,7 @@ impl GuardrailHook for CallerCheck {
             Some(caller) if caller.user_id.as_deref() == Some("u1") => Ok(None),
             Some(_) | None => Err(blocked()),
         };
-        std::future::ready(outcome)
+        ready(outcome)
     }
 }
 

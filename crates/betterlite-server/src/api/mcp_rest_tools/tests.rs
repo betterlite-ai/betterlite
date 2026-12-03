@@ -4,6 +4,7 @@ mod cases;
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -102,7 +103,7 @@ impl ToolListPorts for FakeDeps {
             }
             None => Ok(Vec::new()),
         };
-        std::future::ready(result)
+        ready(result)
     }
 
     fn filter_allowed_tools(&self, tools: Vec<MCPTool>, _server: &MCPServer) -> Vec<MCPTool> {
@@ -127,7 +128,7 @@ impl ToolListPorts for FakeDeps {
                 .filter(|tool| tool.name != "denied")
                 .collect()),
         };
-        std::future::ready(result)
+        ready(result)
     }
 
     fn classify_list_failure(&self, error: &ToolFetchError) -> ListFault {
@@ -203,7 +204,7 @@ impl ActingPorts for FakeDeps {
             Some(error) => Err(error.clone()),
             None => Ok(auth.clone()),
         };
-        std::future::ready(outcome)
+        ready(outcome)
     }
 
     fn toolset_by_name(
@@ -216,7 +217,7 @@ impl ActingPorts for FakeDeps {
             })),
             Some(_) | None => Ok(None),
         };
-        std::future::ready(found)
+        ready(found)
     }
 
     fn apply_toolset_scope(
@@ -224,7 +225,7 @@ impl ActingPorts for FakeDeps {
         auth: &UserAPIKeyAuth,
         _toolset_id: &str,
     ) -> impl Future<Output = Result<UserAPIKeyAuth, RestAccessError>> + Send {
-        std::future::ready(Ok(auth.clone()))
+        ready(Ok(auth.clone()))
     }
 }
 
@@ -233,7 +234,7 @@ impl AccessContexts for FakeDeps {
         &self,
         auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, RestAccessError>> + Send {
-        std::future::ready(Ok(vec![auth.clone()]))
+        ready(Ok(vec![auth.clone()]))
     }
 
     fn allowed_servers(
@@ -241,7 +242,7 @@ impl AccessContexts for FakeDeps {
         _context: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<String>, RestAccessError>> + Send {
         let servers = self.allowed_servers.clone();
-        std::future::ready(Ok(servers))
+        ready(Ok(servers))
     }
 }
 
@@ -251,7 +252,7 @@ impl UserTokenReads for FakeDeps {
         _user_id: &str,
         _server_id: &str,
     ) -> impl Future<Output = Result<Option<OAuthCredentialPayload>, RestAccessError>> + Send {
-        std::future::ready(Ok(None))
+        ready(Ok(None))
     }
 
     fn user_credentials(
@@ -260,7 +261,7 @@ impl UserTokenReads for FakeDeps {
     ) -> impl Future<Output = Result<Vec<(String, OAuthCredentialPayload)>, RestAccessError>> + Send
     {
         self.credential_calls.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok(Vec::new()))
+        ready(Ok(Vec::new()))
     }
 
     fn valid_token(
@@ -269,7 +270,7 @@ impl UserTokenReads for FakeDeps {
         _server: &MCPServer,
         credential: Option<OAuthCredentialPayload>,
     ) -> impl Future<Output = Result<Option<OAuthCredentialPayload>, RestAccessError>> + Send {
-        std::future::ready(Ok(credential))
+        ready(Ok(credential))
     }
 }
 
@@ -281,7 +282,7 @@ impl GuardrailHook for ServeAll {
         _context: GuardrailCallContext<'_>,
     ) -> impl Future<Output = Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure>> + Send
     {
-        std::future::ready(Ok(None))
+        ready(Ok(None))
     }
 }
 
@@ -309,7 +310,7 @@ impl GuardrailHook for Blocks {
         } else {
             Ok(None)
         };
-        std::future::ready(outcome)
+        ready(outcome)
     }
 }
 
