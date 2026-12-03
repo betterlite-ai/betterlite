@@ -3,7 +3,9 @@ use std::sync::Arc;
 use super::handler::{CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::auth::auth_identity::AuthContext;
-use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
+use crate::custom_headers::input::{
+    CustomHeadersError, CustomHeadersInput, KeyHeaderView, LoggingHeaderView,
+};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{PingSetting, ttft_interval_for};
 use crate::management_effects::wrapper::default_management_auth;
@@ -13,8 +15,8 @@ use axum::http::HeaderValue;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::response_id_traversal::error::ResponseRewriteError;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
+
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_openai::openai_base_config::Object;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;

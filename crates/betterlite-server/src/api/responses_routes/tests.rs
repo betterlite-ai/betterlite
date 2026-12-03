@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 mod blocked_create_body_and_stream;
+mod create_route_aliases;
+mod create_stream_failure_and_security;
 mod polling_admission_and_owner;
 
 use std::collections::BTreeMap;
@@ -22,15 +24,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
-
-#[rstest]
-#[case::versioned("/v1/responses")]
-#[case::bare("/responses")]
-#[case::openai_alias("/openai/v1/responses")]
-#[tokio::test]
-async fn create_route_aliases(#[case] path: &str) {
-    provider_exchange("openai/gpt-4o", path, Some("sk-provider")).await;
-}
 
 #[tokio::test]
 async fn openai_provider_operation() {
@@ -229,101 +222,4 @@ async fn native_background_without_managed_hook(#[case] status: &str, #[case] ex
         panic!("expected a request object")
     };
     assert_eq!(fields.get("background"), Some(&Json::Bool(true)));
-}
-
-#[rstest]
-#[case::failed(false, false)]
-#[case::terminal_suppresses_failure(true, false)]
-#[case::keepalive_before_provider(false, true)]
-#[tokio::test]
-async fn create_stream_failure_and_security(#[case] terminal: bool, #[case] delayed: bool) {
-    let created =
-        format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
-    let last = if terminal {
-        format!(r#"{{"type":"response.completed","sequence_number":1,"response":{RESPONSE}}}"#)
-    } else {
-        String::from("not-json")
-    };
-    let stream = format!("data: {created}\n\ndata: {last}\n\n");
-    let upstream = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
-        if delayed {
-            Duration::from_millis(100)
-        } else {
-            Duration::ZERO
-        },
-    )
-    .unwrap();
-    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 0.01\n", upstream.address
-    )).unwrap();
-    let app = router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
-    let response = app
-        .oneshot(
-            Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    r#"{"model":"gpt-4o","input":"hello","stream":true}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        response
-            .headers()
-            .get("content-type")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .starts_with("text/event-stream")
-    );
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-    let text = String::from_utf8(bytes.to_vec()).unwrap();
-    if delayed {
-        assert!(text.starts_with(": ping\n\n"));
-    }
-    let events: Vec<Json> = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("data: "))
-        .filter(|payload| *payload != "[DONE]")
-        .map(|payload| serde_json::from_str(payload).unwrap())
-        .collect();
-    assert_eq!(events.len(), 2);
-    let Json::Object(first) = &events[0] else {
-        panic!("expected event")
-    };
-    let Json::Object(last_event) = &events[1] else {
-        panic!("expected event")
-    };
-    assert_eq!(
-        last_event.get("type"),
-        Some(&Json::Text(String::from(if terminal {
-            "response.completed"
-        } else {
-            "response.failed"
-        })))
-    );
-    let Some(Json::Object(first_response)) = first.get("response") else {
-        panic!("expected response")
-    };
-    let Some(Json::Object(last_response)) = last_event.get("response") else {
-        panic!("expected response")
-    };
-    assert_eq!(first_response.get("id"), last_response.get("id"));
-    assert_eq!(
-        last_event.get("sequence_number"),
-        Some(&Json::Number(serde_json::Number::from(1_i64)))
-    );
-    assert_eq!(
-        upstream.finish().unwrap().line,
-        "POST /v1/responses HTTP/1.1"
-    );
 }

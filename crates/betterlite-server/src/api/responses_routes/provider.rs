@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::Arc;
 
+use super::continuation::Continuation;
 use async_trait::async_trait;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
-use betterlite_core::api::responses_agentic_execution::http::ResponsesHttpExecutor;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
 use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
 use betterlite_core::api::responses_create::bridge::Created;
@@ -24,7 +24,6 @@ use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
-use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -33,12 +32,11 @@ use betterlite_models::resolution::{
 };
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
-use http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
 
 use crate::state::ServerState;
 
+#[derive(Clone)]
 pub(super) struct Provider {
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
@@ -107,19 +105,9 @@ impl Provider {
                 transcode(&normalize_responses_request(&params)).map_err(ConfigFailure::new)
             },
         };
-        let mut headers = HeaderMap::new();
-        if let Some(key) = &call.api_key
-            && let Ok(value) = HeaderValue::from_str(&format!("Bearer {}", key.expose_secret()))
-        {
-            headers.insert("authorization", value);
-        }
-        let continuation = ResponsesHttpExecutor {
-            client: self.server.shared.client.clone(),
-            api_base: call.api_base.clone().unwrap_or_default(),
-            provider: ProviderId::Openai,
-            headers,
-            model_info: None,
-            deadline: self.deployment.timeout,
+        let continuation = Continuation {
+            provider: self.clone(),
+            call_id: log.state.litellm_call_id.clone(),
         };
         let deps = ResponsesCreateDeps {
             resolver: self,

@@ -1,0 +1,213 @@
+use super::RESPONSE;
+use crate::api::responses_routes::handler::create;
+use crate::auth::auth_key_lookup::tests::{caller_through_key_stage, master_caller};
+use crate::cache_settings_read::route::stored_cipher;
+use crate::routes::{router, tests::state_for};
+use axum::routing::post;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::response_id_codecs::response::decode_response_id;
+use betterlite_core::api::responses_id_security::owned_id::{
+    DecodedResponseId, decode_owned_response_id,
+};
+use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_models::decisions::Json;
+use rstest::rstest;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+use tower::ServiceExt as _;
+#[rstest]
+#[case::failed(false, false)]
+#[case::terminal_suppresses_failure(true, false)]
+#[case::keepalive_before_provider(false, true)]
+#[tokio::test]
+async fn create_stream_failure_and_security(#[case] terminal: bool, #[case] delayed: bool) {
+    let created =
+        format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
+    let last = if terminal {
+        format!(r#"{{"type":"response.completed","sequence_number":1,"response":{RESPONSE}}}"#)
+    } else {
+        String::from("not-json")
+    };
+    let stream = format!("data: {created}\n\ndata: {last}\n\n");
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        if delayed {
+            Duration::from_millis(100)
+        } else {
+            Duration::ZERO
+        },
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 0.01\n", upstream.address
+    )).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":"hello","stream":true}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    if delayed {
+        assert!(text.starts_with(": ping\n\n"));
+    }
+    let events: Vec<Json> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|payload| *payload != "[DONE]")
+        .map(|payload| serde_json::from_str(payload).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2);
+    let Json::Object(first) = &events[0] else {
+        panic!("expected event")
+    };
+    let Json::Object(last_event) = &events[1] else {
+        panic!("expected event")
+    };
+    assert_eq!(
+        last_event.get("type"),
+        Some(&Json::Text(String::from(if terminal {
+            "response.completed"
+        } else {
+            "response.failed"
+        })))
+    );
+    let Some(Json::Object(first_response)) = first.get("response") else {
+        panic!("expected response")
+    };
+    let Some(Json::Object(last_response)) = last_event.get("response") else {
+        panic!("expected response")
+    };
+    assert_eq!(first_response.get("id"), last_response.get("id"));
+    assert_eq!(
+        last_event.get("sequence_number"),
+        Some(&Json::Number(serde_json::Number::from(1_i64)))
+    );
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/responses HTTP/1.1"
+    );
+}
+
+#[rstest]
+#[case::ordinary("", false, 403)]
+#[case::disabled("  disable_responses_id_security: true\n", false, 200)]
+#[case::allowed("  allow_unmanaged_response_ids: true\n", false, 200)]
+#[case::admin("", true, 200)]
+#[tokio::test]
+async fn unmanaged_id_policy_precedes_http(
+    #[case] settings: &str,
+    #[case] admin: bool,
+    #[case] status: u16,
+) {
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\n{settings}"
+    )).unwrap();
+    let state = super::blocked_create_body_and_stream::services(&config);
+    let caller = if admin {
+        master_caller()
+    } else {
+        caller_through_key_stage(r#"{"user_id":"owner-a","team_id":"team-a"}"#)
+    };
+    let app = Router::new()
+        .route("/v1/responses", post(create))
+        .with_state(Arc::new(state));
+    let mut request = Request::post("/v1/responses").header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"gpt-4o","input":"hello","previous_response_id":"resp_unissued","mock_response":"hello"}"#)).unwrap();
+    request.extensions_mut().insert(caller);
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status().as_u16(), status);
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    if status == 403 {
+        assert!(text.contains("permission_error"));
+        assert!(text.contains(r#""param":null"#));
+        assert!(text.contains(r#""code":"403""#));
+    } else {
+        assert!(text.contains("output_text"));
+    }
+}
+
+#[tokio::test]
+async fn managed_id_decodes_to_the_admitted_owner() {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], RESPONSE),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let cipher = stored_cipher(config.general_settings.cipher.clone());
+    let state = super::blocked_create_body_and_stream::services(&config);
+    let caller = caller_through_key_stage(r#"{"user_id":"owner-a","team_id":"team-a"}"#);
+    let app = Router::new()
+        .route("/v1/responses", post(create))
+        .with_state(Arc::new(state));
+    let mut request = Request::post("/v1/responses")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"gpt-4o","input":"hello"}"#))
+        .unwrap();
+    request.extensions_mut().insert(caller);
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let Json::Object(body) = serde_json::from_slice::<Json>(&bytes).unwrap() else {
+        panic!("expected response");
+    };
+    let Some(Json::Text(id)) = body.get("id") else {
+        panic!("expected response id");
+    };
+    let decoded =
+        decode_owned_response_id(id.as_bytes(), cipher.as_ref(), ApiLimits::default()).unwrap();
+    let DecodedResponseId::Managed {
+        original_id,
+        user_id,
+        team_id,
+    } = decoded
+    else {
+        panic!("expected managed id");
+    };
+    assert_eq!(user_id, "owner-a");
+    assert_eq!(team_id, "team-a");
+    assert_eq!(
+        decode_response_id(&original_id).response_id.as_deref(),
+        Some("resp_a")
+    );
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/responses HTTP/1.1"
+    );
+}
