@@ -37,7 +37,7 @@ pub(crate) fn owned<T: Clone>(
 ) -> Result<Option<T>, MessagesExecuteError> {
     match value {
         None => Ok(None),
-        Some(Wire::Value(value)) => Ok(Some(value.clone())),
+        Some(Wire::Value(typed)) => Ok(Some(typed.clone())),
         Some(Wire::Other(_)) => Err(MessagesExecuteError::FieldType { field, expected }),
     }
 }
