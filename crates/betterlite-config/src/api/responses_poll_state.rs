@@ -4,6 +4,7 @@ use serde::Deserialize;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
 use crate::raw::RawNumber;
 use crate::resolve::{resolve_number, resolve_string};
+use crate::sections::Section;
 
 mod tests;
 
@@ -17,6 +18,8 @@ pub const DEFAULT_POLLING_TTL: i64 = 3600;
 type SelectorResult = Result<PollingSelector, ConfigError>;
 type ProviderNames = Result<Vec<String>, ConfigError>;
 type TtlSeconds = Result<i64, ConfigError>;
+
+pub type Settings = PollingSettings;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum PollingSelector {
@@ -46,7 +49,7 @@ impl Default for PollingSettings {
 
 // the proxy's startup branch reads exactly these three keys through the loader's own YAML decoding
 #[derive(Debug, Default, Deserialize)]
-struct Raw {
+pub struct Raw {
     #[serde(default)]
     litellm_settings: RawSettings,
 }
@@ -73,16 +76,30 @@ pub fn loads_polling_settings(
     environment: &dyn EnvironmentLookup,
 ) -> Result<PollingSettings, ConfigError> {
     let (raw, _ignored) = parse_view::<Raw>(source)?;
-    let mode = raw
-        .litellm_settings
-        .responses
-        .and_then(|responses| responses.background_mode)
-        .unwrap_or_default();
-    Ok(PollingSettings {
-        polling_via_cache: selector(mode.polling_via_cache, environment)?,
-        native_background_mode: native_background_mode(mode.native_background_mode, environment)?,
-        ttl: ttl(mode.ttl, environment)?,
-    })
+    raw.convert(environment)
+}
+
+impl Section for Raw {
+    type Settings = Settings;
+
+    fn convert<L>(self, environment: &L) -> Result<Self::Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
+        let mode = self
+            .litellm_settings
+            .responses
+            .and_then(|responses| responses.background_mode)
+            .unwrap_or_default();
+        Ok(PollingSettings {
+            polling_via_cache: selector(mode.polling_via_cache, environment)?,
+            native_background_mode: native_background_mode(
+                mode.native_background_mode,
+                environment,
+            )?,
+            ttl: ttl(mode.ttl, environment)?,
+        })
+    }
 }
 
 // false, true and numbers are YAML scalars the source accepts; only "all" and provider lists select

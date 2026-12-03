@@ -8,7 +8,7 @@ use super::{
     DEFAULT_POLLING_TTL, NATIVE_BACKGROUND_MODE_PATH, POLLING_VIA_CACHE_PATH, PollingSelector,
     PollingSettings, TTL_PATH,
 };
-use crate::loader::ConfigError;
+use crate::loader::{ConfigError, ConfigLoader};
 
 enum Expected {
     Settings(PollingSettings),
@@ -170,4 +170,43 @@ fn loads_polling_settings(
 #[rstest]
 fn defaults_match_the_proxy_settings_defaults() {
     assert_eq!(PollingSettings::default().ttl, DEFAULT_POLLING_TTL);
+}
+
+#[test]
+fn config_section_recognizes_polling_settings() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        "model_list: []\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n      native_background_mode: [gpt-4o]\n      ttl: 17\n",
+    )
+    .expect("the polling keys are registered config settings");
+
+    assert_eq!(
+        config.sections.responses_poll_state,
+        PollingSettings {
+            polling_via_cache: PollingSelector::All,
+            native_background_mode: vec!["gpt-4o".to_owned()],
+            ttl: 17,
+        }
+    );
+}
+
+#[test]
+fn config_section_keeps_rejecting_unknown_polling_siblings() {
+    let result = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        "model_list: []\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n      unsupported: true\n",
+    );
+
+    let error = result.expect_err("unknown polling keys remain unsupported");
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("expected unsupported key error");
+    };
+    assert_eq!(
+        paths,
+        ["litellm_settings.responses.background_mode.unsupported"]
+    );
 }
