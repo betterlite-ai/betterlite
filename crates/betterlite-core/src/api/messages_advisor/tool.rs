@@ -6,7 +6,7 @@ use serde::Deserialize;
 use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::super::messages_native_execute::seams::ADVISOR_TOOL_TYPE;
 use super::error::raised;
-use super::wire::{Wire, owned, project};
+use super::wire::{Wire, owned, project_tool};
 
 pub const ADVISOR_MAX_USES: i64 = 5;
 pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
@@ -34,7 +34,7 @@ pub fn advisor_config(
     tools: Option<&[Json]>,
 ) -> Result<Option<AdvisorConfig>, MessagesExecuteError> {
     for tool in tools.unwrap_or(&[]) {
-        let Wire::Value(config) = project::<Wire<AdvisorConfig>>(tool)? else {
+        let Wire::Value(config) = project_tool::<Wire<AdvisorConfig>>(tool)? else {
             continue;
         };
         if matches!(&config.kind, Some(Wire::Value(kind)) if kind.as_str() == ADVISOR_TOOL_TYPE) {
@@ -53,7 +53,7 @@ pub fn advisor_model(config: &AdvisorConfig) -> Result<String, MessagesExecuteEr
 }
 
 fn is_advisor_tool(tool: &Json) -> bool {
-    match project::<Wire<AdvisorConfig>>(tool) {
+    match project_tool::<Wire<AdvisorConfig>>(tool) {
         Ok(Wire::Value(config)) => {
             matches!(&config.kind, Some(Wire::Value(kind)) if kind.as_str() == ADVISOR_TOOL_TYPE)
         }
