@@ -98,7 +98,7 @@ async fn managed_batch_database() -> (PostgresFixture, Pool) {
     (fixture, pool)
 }
 
-fn batch_list_upstream(request: Request<Body>, requests: Arc<AtomicUsize>) -> Response {
+fn batch_list_upstream(request: &Request<Body>, requests: &Arc<AtomicUsize>) -> Response {
     requests.fetch_add(1, Ordering::SeqCst);
     let authorization = request
         .headers()
@@ -600,7 +600,7 @@ async fn target_model_names_merge_all_deployments_without_encoding_ids() {
         "/v1/batches",
         any(move |request: Request<Body>| {
             let request_capture = Arc::clone(&upstream_requests);
-            async move { batch_list_upstream(request, request_capture) }
+            async move { batch_list_upstream(&request, &request_capture) }
         }),
     );
     let (address, mut upstream_tasks) = start_upstream(upstream).await;
