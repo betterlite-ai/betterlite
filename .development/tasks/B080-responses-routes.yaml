@@ -82,6 +82,7 @@ scope:
   - crates/betterlite-core/src/operation/responses/**
   - crates/betterlite-core/src/dispatch/responses.rs
   - crates/betterlite-core/src/dispatch/responses/**
+  - crates/betterlite-sdk/src/completion_call/target.rs
   - tools/oracle/cases/api/responses-routes/**
   - tools/oracle/src/sdk_http/responses_public_dispatch.rs
   - tools/oracle/src/sdk_http/responses_public_dispatch/**

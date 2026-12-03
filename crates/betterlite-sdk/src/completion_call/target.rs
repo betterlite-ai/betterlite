@@ -17,10 +17,9 @@ use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_config::sections::mock_response::{MockResponse, MockToolCall};
 use betterlite_core::dispatch::Dispatch;
+use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock;
-use betterlite_core::operation::Operation;
 use betterlite_core::operation::chat::ChatCall;
-use betterlite_core::operation::responses::ResponsesRequest;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
@@ -52,7 +51,7 @@ impl CompletionTarget<'_> {
     ) -> Result<CallOutcome, CompletionCallError> {
         match prepared {
             PreparedCompletion::Dispatch(call) => self.dispatch_call(&call).await,
-            PreparedCompletion::ResponsesBridge(call) => self.bridge_call(&call).await,
+            PreparedCompletion::ResponsesBridge(call) => Self::bridge_call(&call),
             PreparedCompletion::McpLoop(call) => self.mcp.run(&call, acompletion).await,
             PreparedCompletion::Mock(call) => self.mock_call(&call),
             PreparedCompletion::Fallbacks(call) => {
@@ -79,17 +78,14 @@ impl CompletionTarget<'_> {
         )
         .await
     }
-    async fn bridge_call(&self, call: &PreparedCall) -> Result<CallOutcome, CompletionCallError> {
+    fn bridge_call(call: &PreparedCall) -> Result<CallOutcome, CompletionCallError> {
         if call.custom_llm_provider.as_deref() == Some("palm") {
             return Err(CompletionCallError::Palm);
         }
-        request::execute(
-            &self.dispatch,
-            Operation::Responses(ResponsesRequest),
-            call.timeout.as_ref(),
-            self.stream_bytes,
-        )
-        .await
+        // the target holds no port to the Responses create pipeline, so the bridge answers as the stub entry did
+        Err(CompletionCallError::Dispatch(DispatchError::NotBuilt {
+            entry: "responses",
+        }))
     }
     fn mock_call(&self, call: &MockCall) -> Result<CallOutcome, CompletionCallError> {
         let mock_response: Option<MockResponse> = optional_kwarg(&call.call, "mock_response")?;
