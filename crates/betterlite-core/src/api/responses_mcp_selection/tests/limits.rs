@@ -238,71 +238,77 @@ enum ParentField {
 fn capped_parent(field: ParentField) -> (ResponsesMcpSelectionInput, usize) {
     let mut input = ResponsesMcpSelectionInput::default();
     let size = match field {
-        ParentField::Metadata => {
-            let metadata: MetadataMap = [("team".to_owned(), Json::Text("payments".to_owned()))]
-                .into_iter()
-                .collect();
-            let size = serde_json::to_vec(&metadata).unwrap().len();
-            input.parent_request = Some(ParentRequest {
-                litellm_params: None,
-                metadata: Some(metadata),
-                litellm_metadata: None,
-                proxy_server_request: None,
-            });
-            size
-        }
-        ParentField::LitellmMetadata => {
-            let litellm_metadata: MetadataMap =
-                [("team".to_owned(), Json::Text("payments".to_owned()))]
-                    .into_iter()
-                    .collect();
-            let size = serde_json::to_vec(&litellm_metadata).unwrap().len();
-            input.parent_request = Some(ParentRequest {
-                litellm_params: None,
-                metadata: None,
-                litellm_metadata: Some(litellm_metadata),
-                proxy_server_request: None,
-            });
-            size
-        }
-        ParentField::ParamsMetadata => {
-            let metadata: MetadataMap = [("team".to_owned(), Json::Text("payments".to_owned()))]
-                .into_iter()
-                .collect();
-            let size = serde_json::to_vec(&metadata).unwrap().len();
-            input.parent_request = Some(ParentRequest {
-                litellm_params: Some(ParentParams {
-                    metadata: Some(metadata),
-                    litellm_metadata: None,
-                    proxy_server_request: None,
-                }),
-                metadata: None,
-                litellm_metadata: None,
-                proxy_server_request: None,
-            });
-            size
-        }
-        ParentField::Headers => {
-            let request: ParentRequest = serde_json::from_str(
-                r#"{"proxy_server_request":{"headers":{"user-agent":"sdk/1.2"}}}"#,
-            )
-            .unwrap();
-            let size = serde_json::to_vec(
-                request
-                    .proxy_server_request
-                    .as_ref()
-                    .unwrap()
-                    .headers
-                    .as_ref()
-                    .unwrap(),
-            )
-            .unwrap()
-            .len();
-            input.parent_request = Some(request);
-            size
-        }
+        ParentField::Metadata => capped_metadata(&mut input),
+        ParentField::LitellmMetadata => capped_litellm_metadata(&mut input),
+        ParentField::ParamsMetadata => capped_params_metadata(&mut input),
+        ParentField::Headers => capped_headers(&mut input),
     };
     (input, size)
+}
+
+fn capped_metadata(input: &mut ResponsesMcpSelectionInput) -> usize {
+    let metadata: MetadataMap = [("team".to_owned(), Json::Text("payments".to_owned()))]
+        .into_iter()
+        .collect();
+    let size = serde_json::to_vec(&metadata).unwrap().len();
+    input.parent_request = Some(ParentRequest {
+        litellm_params: None,
+        metadata: Some(metadata),
+        litellm_metadata: None,
+        proxy_server_request: None,
+    });
+    size
+}
+
+fn capped_litellm_metadata(input: &mut ResponsesMcpSelectionInput) -> usize {
+    let litellm_metadata: MetadataMap = [("team".to_owned(), Json::Text("payments".to_owned()))]
+        .into_iter()
+        .collect();
+    let size = serde_json::to_vec(&litellm_metadata).unwrap().len();
+    input.parent_request = Some(ParentRequest {
+        litellm_params: None,
+        metadata: None,
+        litellm_metadata: Some(litellm_metadata),
+        proxy_server_request: None,
+    });
+    size
+}
+
+fn capped_params_metadata(input: &mut ResponsesMcpSelectionInput) -> usize {
+    let metadata: MetadataMap = [("team".to_owned(), Json::Text("payments".to_owned()))]
+        .into_iter()
+        .collect();
+    let size = serde_json::to_vec(&metadata).unwrap().len();
+    input.parent_request = Some(ParentRequest {
+        litellm_params: Some(ParentParams {
+            metadata: Some(metadata),
+            litellm_metadata: None,
+            proxy_server_request: None,
+        }),
+        metadata: None,
+        litellm_metadata: None,
+        proxy_server_request: None,
+    });
+    size
+}
+
+fn capped_headers(input: &mut ResponsesMcpSelectionInput) -> usize {
+    let request: ParentRequest =
+        serde_json::from_str(r#"{"proxy_server_request":{"headers":{"user-agent":"sdk/1.2"}}}"#)
+            .unwrap();
+    let size = serde_json::to_vec(
+        request
+            .proxy_server_request
+            .as_ref()
+            .unwrap()
+            .headers
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap()
+    .len();
+    input.parent_request = Some(request);
+    size
 }
 
 #[rstest]

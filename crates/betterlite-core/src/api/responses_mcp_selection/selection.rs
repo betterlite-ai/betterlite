@@ -101,6 +101,14 @@ where
                 known_count: allowed_name_count(tool),
             }))?;
         }
+        self.check_payloads(input)
+    }
+
+    // the payloads the selection clones or indexes, measured against one cumulative JSON byte cap
+    fn check_payloads(
+        &self,
+        input: &ResponsesMcpSelectionInput,
+    ) -> Result<(), ResponsesMcpSelectionError> {
         let mut budget = JsonBudget {
             written: 0,
             limit: self.limits.max_json_bytes,
