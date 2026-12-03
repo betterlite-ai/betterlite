@@ -182,6 +182,16 @@ async fn reject_stores_the_notes_and_skips_the_reload_for_a_pending_row() {
     let body: McpServerTable = reply.json();
     assert_eq!(body.approval_status.as_deref(), Some("rejected"));
     assert_eq!(body.review_notes.as_deref(), Some("missing documentation"));
+    let credentials = body.credentials.as_ref().unwrap();
+    assert!(credentials.client_secret.is_none());
+    assert_eq!(
+        credentials
+            .upstream_resource
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(String::as_str),
+        Some("resource")
+    );
     let calls = fixture.store().reject_calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].server_id, "test-srv-1");
