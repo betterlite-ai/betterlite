@@ -228,9 +228,8 @@ async fn replay_drops_proxy_secret_fields() {
     let upstream = sent.expect("the provider is called");
     assert!(!upstream.body.contains_key("secret_fields"));
     let upstream_body = json_text(&upstream.body);
-    for secret in ["provider-secret", "Bearer auth-secret"] {
-        assert!(!upstream_body.contains(secret));
-    }
+    assert!(!upstream_body.contains("provider-secret"));
+    assert!(!upstream_body.contains("Bearer auth-secret"));
 }
 
 #[test]
