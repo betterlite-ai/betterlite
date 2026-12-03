@@ -41,8 +41,10 @@ pub(crate) fn stage_input_for(headers: &HeaderMap, extensions: &Extensions) -> S
         .map(Arc::clone)
         .or_else(|| {
             extensions
-                .get::<Arc<ServerState>>()
-                .and_then(|state| state.jwt_keys.resolver.clone())
+                .get::<Arc<ServerState>>()?
+                .jwt_keys
+                .resolver
+                .clone()
         });
     StageInput::JwtKeys(Box::new(JwtKeyStageInput {
         resolver,

@@ -504,7 +504,7 @@ fn forced_checks_follow_the_stage_or_the_rule() {
     Arc::get_mut(&mut rule)
         .expect("the rule is unshared")
         .force_virtual_key_checks = true;
-    let mut stage = AuthAdmissionStageInput {
+    let mut admission = AuthAdmissionStageInput {
         context,
         rule: None,
         route: CHAT_ROUTE.to_owned(),
@@ -516,7 +516,7 @@ fn forced_checks_follow_the_stage_or_the_rule() {
         force_virtual_key_checks: false,
     };
     let mut token = key();
-    let input = super::authorize_input(&rule, &mut stage, &mut token);
+    let input = super::authorize_input(&rule, &mut admission, &mut token);
     assert!(
         input.force_virtual_key_checks,
         "the rule's forced checks reach the admission order"

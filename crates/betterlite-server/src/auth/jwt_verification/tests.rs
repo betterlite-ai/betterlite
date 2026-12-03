@@ -192,14 +192,9 @@ fn stage_input_debug_marks_presence_without_the_token() {
 #[tokio::test]
 async fn stage_is_registered() {
     assert_eq!(
-        INSTALLED_STAGES.first(),
-        Some(&AuthBackend::JwtKeys),
-        "the key fetch still runs first"
-    );
-    assert_eq!(
-        INSTALLED_STAGES.get(1),
-        Some(&AuthBackend::JwtVerification),
-        "the signature check runs right after the key fetch"
+        INSTALLED_STAGES.get(..2),
+        Some(&[AuthBackend::JwtKeys, AuthBackend::JwtVerification][..]),
+        "the key fetch runs first, then the signature check"
     );
     let lookup = INSTALLED_STAGES
         .iter()

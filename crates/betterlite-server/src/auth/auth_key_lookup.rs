@@ -71,8 +71,10 @@ pub(crate) fn authenticator_for(extensions: &Extensions) -> Option<Arc<dyn KeyAu
         .map(Arc::clone)
         .or_else(|| {
             extensions
-                .get::<Arc<ServerState>>()
-                .and_then(|state| state.auth_key_lookup.authenticator.clone())
+                .get::<Arc<ServerState>>()?
+                .auth_key_lookup
+                .authenticator
+                .clone()
         })
 }
 
