@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::http::StatusCode;
 use axum::http::request::Parts;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
@@ -144,10 +144,8 @@ pub fn routes(state: SubmissionReview) -> Router {
             get(submissions::get_mcp_server_submissions),
         )
         .route(REGISTER_PATH, post(submissions::register_mcp_server))
-        .route(
-            PIN_PATH,
-            post(pinning::pin_mcp_server_tools).delete(pinning::unpin_mcp_server_tools),
-        )
+        .route(PIN_PATH, post(pinning::pin_mcp_server_tools))
+        .route(UNPIN_PATH, delete(pinning::unpin_mcp_server_tools))
         .route(APPROVE_PATH, put(review::approve_mcp_server_submission))
         .route(REJECT_PATH, put(review::reject_mcp_server_submission))
         .with_state(state)

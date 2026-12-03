@@ -342,7 +342,8 @@ impl DbReads for FakeStore {
             payload: payload.clone(),
             touched_by: touched_by.to_owned(),
         });
-        match *self.create_behavior.lock().unwrap() {
+        let behavior = *self.create_behavior.lock().unwrap();
+        match behavior {
             CreateBehavior::Auto => {
                 let mut table = row(BASE_ROW);
                 table.server_id = payload
@@ -538,7 +539,8 @@ impl CatalogFetcher for FakeCatalog {
             user_id: key_identity(auth).user_id,
             forwarded_header,
         });
-        match &*self.behavior.lock().unwrap() {
+        let behavior = self.behavior.lock().unwrap();
+        match &*behavior {
             CatalogBehavior::Ok(tools) => Ok(tools.clone()),
             CatalogBehavior::Exception { status, message } => Err(CatalogFetchError::Exception {
                 status: *status,

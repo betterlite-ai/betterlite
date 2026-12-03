@@ -6,6 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::request::Parts;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::mcp_stored_contracts::PinnedMCPTool;
+use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_visibility::user_is_full_admin;
@@ -19,8 +20,16 @@ mod unpin;
 pub(crate) use self::unpin::unpin_mcp_server_tools;
 
 pub(super) const PIN_PATH: &str = "/v1/mcp/server/{server_id}/pin";
+pub(super) const UNPIN_PATH: &str = "/v1/mcp/server/{server_id}/pin";
 
 const PIN_FUNCTION: &str = "pin_mcp_server_tools";
+
+// the DELETE body the unpin handler builds; the fields carry both values
+#[derive(Serialize)]
+pub(super) struct UnpinResponse {
+    server_id: String,
+    status: &'static str,
+}
 
 // POST /v1/mcp/server/{server_id}/pin: only PROXY_ADMIN, and the registry must carry the server too
 pub(super) async fn pin_mcp_server_tools(

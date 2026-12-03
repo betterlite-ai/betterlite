@@ -2,14 +2,13 @@ use axum::Extension;
 use axum::Json;
 use axum::extract::{Path, State};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use serde::Serialize;
 
 use crate::auth::auth_identity::AuthContext;
 use crate::mcp::management_visibility::user_is_full_admin;
 
 use super::super::shared::{manage, require_database};
 use super::super::{DATABASE_MESSAGE, ReviewError, SubmissionReview};
-use super::store_pinned_tools;
+use super::{UnpinResponse, store_pinned_tools};
 
 const UNPIN_FUNCTION: &str = "unpin_mcp_server_tools";
 
@@ -25,12 +24,6 @@ pub(crate) async fn unpin_mcp_server_tools(
     })
     .await?;
     Ok(Json(reply))
-}
-
-#[derive(Serialize)]
-struct UnpinResponse {
-    server_id: String,
-    status: &'static str,
 }
 
 async fn unpin_tools(
