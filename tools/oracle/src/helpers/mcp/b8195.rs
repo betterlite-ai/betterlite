@@ -12,6 +12,7 @@ use betterlite_server::mcp::ops_scoping::resolution::reachable_servers;
 use betterlite_server::mcp::ops_scoping::tools::{apply_display_names, filter_tools};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use server::Server;
 use std::future::ready;
 use std::io::Error;
 use tokio::runtime::Builder;
@@ -26,11 +27,11 @@ pub(crate) struct Input {
 #[serde(tag = "function", rename_all = "snake_case", deny_unknown_fields)]
 enum Call {
     Filter {
-        server: Box<MCPServer>,
+        server: Box<Server>,
         tools: Vec<String>,
     },
     Display {
-        server: Box<MCPServer>,
+        server: Box<Server>,
         tools: Vec<String>,
     },
     Scope(ScopeInput),
@@ -43,7 +44,7 @@ enum Call {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScopeInput {
-    servers: Vec<MCPServer>,
+    servers: Vec<Server>,
     allowed_ids: Vec<String>,
     requested: Option<Vec<String>>,
     client_ip: Option<String>,
@@ -70,8 +71,8 @@ impl Helper for Op {
 }
 async fn answer(call: &Call) -> HelperResult {
     match call {
-        Call::Filter { server, tools } => tools_answer(server, tools, true),
-        Call::Display { server, tools } => tools_answer(server, tools, false),
+        Call::Filter { server, tools } => tools_answer(&server.record, tools, true),
+        Call::Display { server, tools } => tools_answer(&server.record, tools, false),
         Call::Scope(scope) => {
             let records = scoped(scope).await;
             serde_json::to_value(scope_answer(&scope.servers, &records)).or_value_error()
@@ -103,7 +104,7 @@ fn tools_answer(server: &MCPServer, tools: &[String], filter: bool) -> HelperRes
     Ok(json!({"tools": records.iter().map(|tool| &tool.name).collect::<Vec<_>>()}))
 }
 fn scope_answer<'servers>(
-    servers: &'servers [MCPServer],
+    servers: &'servers [Server],
     selected: &[MCPServer],
 ) -> ScopeAnswer<'servers> {
     let mut allowed = Vec::new();
@@ -111,9 +112,9 @@ fn scope_answer<'servers>(
     for server in servers {
         if selected
             .iter()
-            .any(|record| record.fields.server_id == server.fields.server_id)
+            .any(|record| record.fields.server_id == server.record.fields.server_id)
         {
-            allowed.push(server.fields.server_id.as_str());
+            allowed.push(server.record.fields.server_id.as_str());
             statuses.push(200_u16);
         } else {
             statuses.push(403_u16);
@@ -128,7 +129,11 @@ async fn scoped(input: &ScopeInput) -> Vec<MCPServer> {
             public_hub_strict: false,
             internal_ip_ranges: None,
         },
-        input.servers.clone(),
+        input
+            .servers
+            .iter()
+            .map(|server| server.record.clone())
+            .collect(),
         Vec::new(),
     );
     let reachable = reachable_servers(&registry, &input.allowed_ids, input.client_ip.as_deref());
@@ -141,4 +146,5 @@ async fn scoped(input: &ScopeInput) -> Vec<MCPServer> {
     .await
 }
 
+mod server;
 mod tests;

@@ -91,7 +91,7 @@ async fn allowed_calls_union(#[case] fail: bool) {
         cache: Fake { fail },
     };
     let auth = UserAPIKeyAuth::construct(AuthInput::Dict(
-        serde_json::from_str(r#"{"user_id":"u","object_permission":{"mcp_servers":["id"]}}"#)
+        serde_json::from_str(r#"{"user_id":"u","object_permission":{"object_permission_id":"permission","mcp_servers":["id"]}}"#)
             .unwrap(),
     ))
     .unwrap();
