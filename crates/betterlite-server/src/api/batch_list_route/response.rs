@@ -35,7 +35,7 @@ pub(super) fn body_failure(error: &RequestBodyError) -> Response {
         code: facts.code.to_owned(),
         provider_specific_fields: BTreeMap::default(),
     };
-    error_response(status, error)
+    (status, Json(ProxyErrorEnvelope { error })).into_response()
 }
 pub(super) fn validation_failure(
     location: &str,
@@ -43,17 +43,16 @@ pub(super) fn validation_failure(
     kind: &str,
     message: &str,
 ) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(DetailErrors {
-            detail: vec![ValidationIssue {
-                loc: vec![location.to_owned(), parameter.to_owned()],
-                msg: message.to_owned(),
-                kind: kind.to_owned(),
-            }],
-        }),
-    )
-        .into_response()
+    let mut response = Json(DetailErrors {
+        detail: vec![ValidationIssue {
+            loc: vec![location.to_owned(), parameter.to_owned()],
+            msg: message.to_owned(),
+            kind: kind.to_owned(),
+        }],
+    })
+    .into_response();
+    *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+    response
 }
 pub(super) fn no_router_failure() -> Response {
     proxy_failure(
@@ -84,25 +83,25 @@ pub(super) fn proxy_failure(
         openai_code: None,
         provider_specific_fields: BTreeMap::default(),
     });
-    exception_failure(&exception)
-}
-pub(super) fn exception_failure(exception: &ProxyException) -> Response {
     let status = status_from_code(&exception.code);
-    error_response(status, exception.to_body())
+    (
+        status,
+        Json(ProxyErrorEnvelope {
+            error: exception.to_body(),
+        }),
+    )
+        .into_response()
 }
-fn status_from_code(code: &str) -> StatusCode {
+pub(super) fn status_from_code(code: &str) -> StatusCode {
     code.parse::<u16>()
         .ok()
         .and_then(|value| StatusCode::from_u16(value).ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
-fn error_response(status: StatusCode, error: ProxyErrorBody) -> Response {
-    (status, Json(ProxyErrorEnvelope { error })).into_response()
-}
 
 #[derive(Serialize)]
-struct ProxyErrorEnvelope {
-    error: ProxyErrorBody,
+pub(super) struct ProxyErrorEnvelope {
+    pub(super) error: ProxyErrorBody,
 }
 #[derive(Serialize)]
 struct DetailErrors {
