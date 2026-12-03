@@ -534,3 +534,10 @@ path = "fuzz_targets/enrich_request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mcp_session_selectors"
+path = "fuzz_targets/mcp_session_selectors.rs"
+test = false
+doc = false
+bench = false
