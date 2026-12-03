@@ -819,3 +819,23 @@ fn capture_logs() -> (LogBuffer, DefaultGuard) {
         .finish();
     (buffer, set_default(subscriber))
 }
+
+#[rstest::rstest]
+#[case::missing("{}", None)]
+#[case::empty("{access_groups: []}", None)]
+#[case::groups("{access_groups: [files, files]}", Some(vec![Json::Text(String::from("files")), Json::Text(String::from("files"))]))]
+fn config_projects_access_groups(#[case] info: &str, #[case] expected: Option<Vec<Json>>) {
+    let source = format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o}}\n    model_info: {info}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let entry = model_entry(&config.model_list[0]);
+    assert_eq!(
+        entry.model_info.get("access_groups"),
+        expected.map(Json::List).as_ref()
+    );
+}
