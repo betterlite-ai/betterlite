@@ -176,8 +176,8 @@ async fn credential_read<Catalog, Grants>(
     input: CredentialInput,
 ) -> Result<Option<FileReply>, Failure>
 where
-    Catalog: CredentialCatalog + Sync,
-    Grants: Sync,
+    Catalog: CredentialCatalog + Send + Sync + 'static,
+    Grants: Send + Sync + 'static,
 {
     let mut data = request::typed(&flow.data);
     let (provider, trusted) = prepare_credentials(flow, &mut data, input)?;
@@ -216,7 +216,7 @@ where
                 credentials: CredentialSnapshot::new(Vec::new()),
             };
             apply_team_credentials(
-                &mut data,
+                data,
                 flow.state.catalog.as_deref(),
                 flow.principal,
                 &provider,
@@ -254,8 +254,8 @@ async fn dispatch_read<Catalog, Grants>(
     request: flow::dispatch::ReadRequest<'_>,
 ) -> Result<Option<FileReply>, Failure>
 where
-    Catalog: Sync,
-    Grants: Sync,
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
 {
     flow::dispatch::read(flow.state, &flow.data, request)
         .await
