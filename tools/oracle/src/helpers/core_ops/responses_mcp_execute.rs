@@ -50,7 +50,7 @@ impl Helper for Op {
         if input.status.is_some() {
             for result in &mut output.tool_results {
                 if result.result.starts_with("Tool call failed:") {
-                    result.result = "failure".to_owned();
+                    "failure".clone_into(&mut result.result);
                 }
             }
         }

@@ -61,10 +61,10 @@ impl McpToolExecution for Script<'_> {
                 name: call.name.to_owned(),
                 arguments: call.arguments.clone(),
             });
-        match self.input.status {
-            Some(status) => Err(ExecuteError::Http { status }),
-            None => Ok(self.input.response.clone()),
-        }
+        self.input.status.map_or_else(
+            || Ok(self.input.response.clone()),
+            |status| Err(ExecuteError::Http { status }),
+        )
     }
     async fn post_mcp_call_hook(
         &self,

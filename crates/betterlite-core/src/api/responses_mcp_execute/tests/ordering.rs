@@ -49,6 +49,7 @@ async fn continues_after_a_denied_call_in_order() {
 }
 
 fn assert_results(results: &[McpToolResult]) {
+    assert_eq!(results.len(), 3);
     let identities: Vec<Option<&str>> = results
         .iter()
         .map(|result| result.tool_call_id.as_deref())
