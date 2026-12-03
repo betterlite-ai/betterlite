@@ -710,7 +710,7 @@ async fn auth_missing(#[case] method: &str, #[case] path: &str) {
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     assert_eq!(
         reply.text,
-        r#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#
+        r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
 }
 
@@ -727,7 +727,7 @@ async fn auth_invalid() {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(
         reply.text,
-        r#"{"error":{"message":"the API key is not valid","type":"no_db_connection","param":null,"code":"400"}}"#
+        r#"{"error":{"message":"No connected db.","type":"no_db_connection","param":null,"code":"400"}}"#
     );
 }
 

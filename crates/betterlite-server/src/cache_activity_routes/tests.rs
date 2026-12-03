@@ -901,7 +901,7 @@ async fn route_a_missing_credential_answers_401_before_the_missing_dates() {
     // the route answers the dependency's 401 with betterlite's own message, as the oracle case ignores it
     assert_eq!(
         &*body,
-        br#"{"error":{"message":"the API key is not valid","type":"auth_error","param":"None","code":"401"}}"#
+        br#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
     );
 }
 

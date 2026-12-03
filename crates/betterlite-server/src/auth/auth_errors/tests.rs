@@ -28,6 +28,7 @@ use crate::state::auth_errors::AuthFailureHook;
 const ROUTE: &str = "/v1/files";
 const MASTER_KEY: &str = "secret-master-key";
 const DENIED_IP: &str = "203.0.113.9";
+const ALLOWED_IP: &str = "10.0.0.1";
 
 fn config(extra: &str) -> Config {
     ConfigLoader {
@@ -86,10 +87,15 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 }
 
 async fn send(hook: Option<&Arc<Hook>>, key: &str) -> (StatusCode, String, bool) {
-    send_with(hook, key, "").await
+    send_with(hook, key, "", DENIED_IP).await
 }
 
-async fn send_with(hook: Option<&Arc<Hook>>, key: &str, extra: &str) -> (StatusCode, String, bool) {
+async fn send_with(
+    hook: Option<&Arc<Hook>>,
+    key: &str,
+    extra: &str,
+    forwarded_for: &str,
+) -> (StatusCode, String, bool) {
     let state = state_for(&config(extra));
     if let Some(installed) = hook {
         let cloned = Arc::clone(installed);
@@ -119,7 +125,7 @@ async fn send_with(hook: Option<&Arc<Hook>>, key: &str, extra: &str) -> (StatusC
         .header(header::AUTHORIZATION, format!("Bearer {key}"))
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::USER_AGENT, "curl/8.5")
-        .header("x-forwarded-for", DENIED_IP)
+        .header("x-forwarded-for", forwarded_for)
         .body(Body::from(r#"{"model":"gpt-4o"}"#))
         .unwrap();
     let response = application.oneshot(request).await.unwrap();
@@ -184,7 +190,7 @@ async fn failure_stops_downstream() {
 async fn outage_setting_never_lets_an_unmatched_key_through() {
     let hook = Hook::replying(Reply::Raise);
     let outage = "  allow_requests_on_db_unavailable: true\n";
-    let (status, _, reached) = send_with(Some(&hook), "sk-wrong-key", outage).await;
+    let (status, _, reached) = send_with(Some(&hook), "sk-wrong-key", outage, DENIED_IP).await;
     assert_eq!(
         (status, reached),
         (StatusCode::INTERNAL_SERVER_ERROR, false)
@@ -229,17 +235,23 @@ async fn without_a_hook_the_raised_failure_is_answered_and_logged() {
     assert!(!output.contains(MASTER_KEY), "{output}");
 }
 
+// LiteLLM hands every builder exception to the failure hook, a missing credential included
 #[rstest]
-#[case::invalid_key("sk-wrong-key", Some("the API key is not valid"))]
-#[case::missing_key("", None)]
+#[case::invalid_key("sk-wrong-key", "No connected db.")]
+#[case::malformed_key("", "Malformed API Key passed in. Ensure Key has `Bearer ` prefix.")]
 #[tokio::test]
-async fn invalid_key_reaches_the_hook_and_a_missing_key_does_not(
+async fn builder_failures_reach_the_hook_through_the_production_router(
     #[case] key: &str,
-    #[case] original: Option<&str>,
+    #[case] original: &str,
 ) {
     let hook = Hook::replying(Reply::Replace);
-    let (_, _, reached) = send(Some(&hook), key).await;
+    let (status, text, reached) = send_with(Some(&hook), key, "", ALLOWED_IP).await;
     assert!(!reached);
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        text,
+        r#"{"error":{"message":"rejected by a callback","type":"auth_error","param":"None","code":"429"}}"#
+    );
     let seen: Vec<String> = hook
         .seen
         .lock()
@@ -247,8 +259,5 @@ async fn invalid_key_reaches_the_hook_and_a_missing_key_does_not(
         .iter()
         .map(|(_, _, failure)| failure.clone())
         .collect();
-    assert_eq!(
-        seen,
-        original.map(str::to_owned).into_iter().collect::<Vec<_>>()
-    );
+    assert_eq!(seen, vec![original.to_owned()]);
 }
