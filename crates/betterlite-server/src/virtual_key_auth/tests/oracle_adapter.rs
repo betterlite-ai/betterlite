@@ -105,3 +105,15 @@ fn oracle_boolean_fields_use_wire_defaults(#[case] source: &str, #[case] expecte
     assert_eq!(input.metrics_required, expected);
     assert_eq!(input.has_database, expected);
 }
+
+#[tokio::test]
+async fn oracle_http_keeps_first_casefolded_header() {
+    let input = serde_json::from_str::<ObserveInput>(
+        r#"{"mode":"http","master_key":"sk-master","path":"/v1/models",
+        "headers":{"Authorization":"Bearer sk-master","authorization":"Bearer sk-wrong"}}"#,
+    )
+    .unwrap();
+    let answer = observe(input).await.unwrap();
+    assert_eq!(answer.outcome, "allowed");
+    assert_eq!(answer.status, None);
+}
