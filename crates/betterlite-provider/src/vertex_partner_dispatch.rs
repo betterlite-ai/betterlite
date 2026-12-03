@@ -15,9 +15,7 @@ use betterlite_vertex::token_cache::probe::AccessToken;
 use secrecy::SecretString;
 use serde_json::Value;
 
-use self::selection::{
-    bearer_headers, select, stream_flag, strip_version, text_completion, vertex_url,
-};
+use self::selection::{bearer_headers, select, stream_flag, strip_version, vertex_url};
 use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 
 mod selection;
