@@ -154,10 +154,7 @@ struct InternalMessage {
 
 // LiteLLM's is_database_service_unavailable_error: no pooled connection, a driver transport failure, or a canceled statement (57014)
 fn database_unavailable(error: &MCPToolsetStorageError) -> bool {
-    let MCPToolsetStorageError::Table(table) = error else {
-        return false;
-    };
-    let TableError::Database(database) = table else {
+    let MCPToolsetStorageError::Table(TableError::Database(database)) = error else {
         return false;
     };
     match database {
@@ -240,16 +237,12 @@ impl RouteError {
 }
 
 // Every field named: the fact payload a failure span receives, with the status as its only extra
-fn exception_facts(
-    class_name: &str,
-    message: String,
-    status: Option<StatusCode>,
-) -> ExceptionFacts {
+fn exception_facts(class_name: &str, text: String, status: Option<StatusCode>) -> ExceptionFacts {
     let status_code = status.as_ref().map(StatusCode::as_u16);
     ExceptionFacts {
         class_name: class_name.to_owned(),
         class: None,
-        message: Some(message),
+        message: Some(text),
         code: None,
         status_code,
         response_status_code: status_code,
