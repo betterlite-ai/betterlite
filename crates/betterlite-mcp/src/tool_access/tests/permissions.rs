@@ -107,17 +107,20 @@ impl GrantReads for Reads {
     fn registry(&self) -> &Self {
         self
     }
-    fn team(
+    async fn team(
         &self,
         team_id: &str,
-        _requires_fresh_policy: bool,
-    ) -> impl Future<Output = Result<Option<TeamRecord>, GrantReadError>> + Send {
-        let state = self.0.lock().unwrap();
-        ready(Ok(Some(TeamRecord {
+        requires_fresh_policy: bool,
+    ) -> Result<Option<TeamRecord>, GrantReadError> {
+        let object_permission = self
+            .team_permission(team_id, requires_fresh_policy)
+            .await
+            .unwrap();
+        Ok(Some(TeamRecord {
             blocked: false,
             access_group_ids: Vec::new(),
-            object_permission: state.grants.get(team_id).map(|servers| permission(servers)),
-        })))
+            object_permission,
+        }))
     }
     fn user_team_ids(
         &self,
