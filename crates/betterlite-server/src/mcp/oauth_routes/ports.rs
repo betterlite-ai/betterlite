@@ -25,10 +25,8 @@ pub struct RequestParts {
     pub client_ip: Option<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct EphemeralDcrClient {
-    pub client_id: String,
-}
+// A DCR client minted for one authorize round trip; B7531 owns the shape, including its secret.
+pub use crate::mcp::dcr_flows::mint::EphemeralDcrClient;
 
 #[derive(Clone, Debug)]
 pub struct SealedCode {
