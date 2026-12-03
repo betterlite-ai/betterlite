@@ -142,7 +142,12 @@ fn partner(
     let url = vertex_url(catalog, &input, partner, stream)?;
     // the URL keeps the versioned model; only the handler's body model loses the @ suffix
     let model = strip_version(input.model.as_str()).to_owned();
-    let fim = model.contains("codestral") && text_completion(&input.litellm_params);
+    // litellm_params.get("text_completion") is True compares with the boolean singleton, so only true turns the FIM path on
+    let fim = model.contains("codestral")
+        && matches!(
+            input.litellm_params.get(TEXT_COMPLETION),
+            Some(Value::Bool(true))
+        );
     let claude = !fim && model.contains("claude");
     let openai_like = !fim && !claude && should_use_openai_handler(&model);
     if fim {

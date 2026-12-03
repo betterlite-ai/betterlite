@@ -10,7 +10,7 @@ use betterlite_vertex::model_policy::partners::should_use_openai_handler;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
-use super::{STREAM, TEXT_COMPLETION, VertexPartnerInput};
+use super::{STREAM, VertexPartnerInput};
 
 // optional_params.get("stream", False) or False, written back; docs/compatibility.md makes a wrong type a named error
 pub(super) fn stream_flag(optional_params: &mut Object) -> Result<bool, VertexAiError> {
@@ -78,11 +78,6 @@ pub(super) fn strip_version(model: &str) -> &str {
         return model.split('@').next().unwrap_or(model);
     }
     model
-}
-
-// litellm_params.get("text_completion") is True compares with the boolean singleton, so only true turns the FIM path on
-pub(super) fn text_completion(litellm_params: &Object) -> bool {
-    matches!(litellm_params.get(TEXT_COMPLETION), Some(Value::Bool(true)))
 }
 
 // the deployment's extra_headers stay shared: the Claude call gets a fresh map with the bearer token in it
