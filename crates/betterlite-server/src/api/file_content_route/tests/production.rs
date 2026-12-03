@@ -60,7 +60,8 @@ async fn production_grants_have_entity_sources() {
         .unwrap();
     let state = state_for(&config);
     let key = support::empty_key();
-    let rule = production_rule(&state, &key, &TaskTracker::new());
+    let rule =
+        production_rule::<support::Catalog>(&state, &key, &TaskTracker::new(), None).unwrap();
     assert!(rule.key.is_some());
     assert!(rule.teams.as_ref().unwrap().database.is_some());
     assert!(rule.projects.as_ref().unwrap().store.is_some());
@@ -110,7 +111,8 @@ async fn production_grants_have_entity_sources() {
         .load("{}")
         .unwrap(),
     );
-    let unconfigured = production_rule(&missing, &key, &TaskTracker::new());
+    let unconfigured =
+        production_rule::<support::Catalog>(&missing, &key, &TaskTracker::new(), None).unwrap();
     assert!(unconfigured.projects.as_ref().unwrap().store.is_some());
 }
 

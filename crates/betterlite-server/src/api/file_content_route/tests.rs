@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod access;
 mod catalog;
 mod entities;
 mod outbound;

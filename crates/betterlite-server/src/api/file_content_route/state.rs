@@ -10,7 +10,6 @@ use betterlite_core::api::file_credentials::routing::ModelGrant;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_error::proxy_exception::ProxyException;
 
-use super::catalog::CredentialSecret;
 use super::handler::content;
 use super::key::ContentKey;
 use super::ports::{ContentHooks, ContentOpener};
@@ -32,7 +31,7 @@ pub(crate) struct FileContentState<Catalog, Grants> {
 
 impl<Catalog, Grants> FileContentState<Catalog, Grants>
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync + 'static,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
     // the three LiteLLM aliases, mounted once and ahead of the generic file-id routes

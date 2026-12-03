@@ -7,7 +7,7 @@ use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 
-use super::super::catalog::{ConfigCatalog, ContentGrants, CredentialSecret};
+use super::super::catalog::{ConfigCatalog, ContentGrants};
 use super::support;
 
 const DEPLOYMENTS: &str = r#"
@@ -59,7 +59,7 @@ fn credentials_carry_the_model_and_its_connection_fields() {
     assert_eq!(credentials.get("api_key"), None);
     assert_eq!(
         catalog
-            .secret_for("chat")
+            .provider_secret("chat", None)
             .map(|secret| secret.expose_secret().to_owned()),
         Some(String::from("sk-up"))
     );
@@ -126,10 +126,17 @@ fn a_bare_model_name_defaults_to_openai() {
 fn configured_api_keys_stay_out_of_the_catalog() {
     let catalog = configured();
     assert_eq!(
-        catalog.catalog.models[0].litellm_params.get("api_key"),
+        catalog.router.as_ref().unwrap().catalog_snapshot().models[0]
+            .litellm_params
+            .get("api_key"),
         None
     );
-    assert_eq!(catalog.catalog.models[0].model_info.get("api_key"), None);
+    assert_eq!(
+        catalog.router.as_ref().unwrap().catalog_snapshot().models[0]
+            .model_info
+            .get("api_key"),
+        None
+    );
     assert!(catalog.secrets[0].is_some());
     let exposed = catalog.deployments().unwrap();
     assert_eq!(exposed[0].model_info.get("api_key"), None);
@@ -213,7 +220,10 @@ async fn an_unrestricted_key_can_call_the_model() {
 #[test]
 fn a_stale_catalog_row_is_a_500() {
     let mut catalog = configured();
-    catalog.catalog.models.clear();
+    let router = catalog.router.as_mut().unwrap();
+    let mut snapshot = router.catalog_snapshot().as_ref().clone();
+    snapshot.models.clear();
+    *router.catalog.write().unwrap() = std::sync::Arc::new(snapshot);
     let error = catalog
         .credentials_with_provider("dep-1", None)
         .unwrap_err();
@@ -240,4 +250,19 @@ async fn a_zero_recursion_limit_rejects_the_model() {
         "{}",
         error.message
     );
+}
+
+#[test]
+fn access_groups_read_the_router_snapshot() {
+    let catalog = configured();
+    let router = catalog.router.as_ref().unwrap();
+    let mut snapshot = router.catalog_snapshot().as_ref().clone();
+    snapshot.models[0].model_info.insert(
+        String::from("access_groups"),
+        Json::List(vec![Json::Text(String::from("files"))]),
+    );
+    *router.catalog.write().unwrap() = std::sync::Arc::new(snapshot);
+    let groups = catalog.model_access_groups().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups["files"], ["chat"]);
 }

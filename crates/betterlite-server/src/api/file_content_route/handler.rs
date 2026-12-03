@@ -9,7 +9,6 @@ use betterlite_error::proxy_exception::ProxyException;
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
-use super::catalog::CredentialSecret;
 use super::flow::{self, ContentRequest};
 use super::state::FileContentState;
 use crate::api::vector_file_routes::failure::detail_response;
@@ -32,7 +31,7 @@ pub(super) async fn content<Catalog, Grants>(
     mut request: Request,
 ) -> Response
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync + 'static,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
     let caller = authenticated.caller();

@@ -39,7 +39,6 @@ use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
-use super::super::catalog::CredentialSecret;
 use super::super::key::ContentKey;
 use super::super::ports::{
     BufferedReply, ContentHooks, ContentOpener, OpenCall, OpenFailure, OpenedContent, StreamHidden,
@@ -89,6 +88,7 @@ pub(crate) fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
 #[derive(Default)]
 pub(crate) struct Catalog {
     credentials: IndexMap<String, JsonObject>,
+    pub(crate) rows: Vec<DeploymentRow>,
 }
 
 impl Catalog {
@@ -120,12 +120,6 @@ impl CredentialSource for Catalog {
     }
 
     fn provider_secret(&self, model_id: &str, _team_id: Option<&str>) -> Option<SecretString> {
-        CredentialSecret::secret_for(self, model_id)
-    }
-}
-
-impl CredentialSecret for Catalog {
-    fn secret_for(&self, model_id: &str) -> Option<SecretString> {
         match self.credentials.get(model_id)?.get("api_key")? {
             Json::Text(text) => Some(SecretString::from(text.clone())),
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
@@ -143,7 +137,7 @@ impl CredentialCatalog for Catalog {
     }
 
     fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
-        Ok(Vec::new())
+        Ok(self.rows.clone())
     }
 
     fn resolved_model_info(&self, _model_id: &str) -> Result<Option<JsonObject>, ProxyException> {

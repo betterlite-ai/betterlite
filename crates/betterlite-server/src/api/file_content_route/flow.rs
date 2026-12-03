@@ -13,7 +13,6 @@ use http::request::Parts;
 use tokio_util::task::TaskTracker;
 
 use self::answer::{buffered, open_answered, refuse};
-use super::catalog::CredentialSecret;
 use super::ports::OpenCall;
 use super::state::FileContentState;
 use crate::api::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
@@ -53,7 +52,7 @@ pub(super) async fn run<Catalog, Grants>(
     request: ContentRequest<'_>,
 ) -> Response
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     match route(state, caller, request).await {
@@ -70,7 +69,7 @@ async fn route<Catalog, Grants>(
     request: ContentRequest<'_>,
 ) -> Result<Response, Refusal>
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     let mut data = intake::prepare(state, caller, &request).await?;

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::file_credentials::catalog::DeploymentRow;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser as _;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -92,4 +93,66 @@ async fn production_entity_grants_gate_content(#[case] key: &str, #[case] expect
         assert_eq!(support::error_body(&body)["error"]["param"], "model");
     }
     database.close_async().await.unwrap();
+}
+
+#[rstest::rstest]
+#[case::group("chat", "files", "", StatusCode::OK)]
+#[case::other("chat", "other", "", StatusCode::FORBIDDEN)]
+#[case::provider("gpt-4o", "openai/*", "", StatusCode::OK)]
+#[case::alias(
+    "alias",
+    "chat",
+    "litellm_settings:\n  model_alias_map: {alias: chat}\n",
+    StatusCode::OK
+)]
+#[case::router_alias(
+    "alias",
+    "chat",
+    "router_settings:\n  model_group_alias: {alias: chat}\n",
+    StatusCode::OK
+)]
+#[tokio::test]
+async fn encoded_model_uses_catalog_access_group(
+    #[case] model: &str,
+    #[case] group: &str,
+    #[case] yaml: &str,
+    #[case] expected: StatusCode,
+) {
+    let mut catalog = support::Catalog::with(&[(model, r#"{"custom_llm_provider":"openai"}"#)]);
+    catalog.rows.push(DeploymentRow {
+        model_name: String::from("chat"),
+        model_info: support::object(r#"{"access_groups":["files"]}"#),
+    });
+    let fixture = support::fixture(catalog, support::Grants::default(), false, None, Vec::new());
+    fixture
+        .opener
+        .replies(vec![Ok(support::buffered_reply(200, &[], b"allowed"))]);
+    let encoded = support::encoded(&format!("litellm:file-7;model,{model}"));
+    let mut request = support::request(
+        "GET",
+        &format!("/v1/files/{encoded}/content"),
+        Some(&format!(r#"{{"models":["{group}"]}}"#)),
+        &[],
+        None,
+    );
+    request.extensions_mut().insert(state_for(
+        &ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load(yaml)
+        .unwrap(),
+    ));
+    let (status, _, body) = support::read(support::send(&fixture, request).await).await;
+    assert_eq!(
+        status,
+        expected,
+        "{}",
+        String::from_utf8(body.clone()).unwrap()
+    );
+    if expected == StatusCode::OK {
+        assert_eq!(body, b"allowed");
+        assert_eq!(fixture.opener.recorded()[0].file_id, "file-7");
+    } else {
+        assert!(fixture.opener.recorded().is_empty());
+    }
 }

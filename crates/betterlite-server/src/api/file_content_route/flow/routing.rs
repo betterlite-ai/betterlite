@@ -15,7 +15,7 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 
-use super::super::catalog::{ContentGrants, CredentialSecret};
+use super::super::catalog::ContentGrants;
 use super::super::state::FileContentState;
 use super::support::{NoProviders, model_hints, routing_envelope};
 use super::{Chosen, ContentRequest, Refusal};
@@ -34,24 +34,27 @@ where
     Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
+    let catalog = state.catalog.as_deref();
     let hints = model_hints(request.parts, request.body);
     let routing = RoutingRequest {
         file_id: request.file_id,
         hints: &hints,
         check_file_id_encoding: true,
     };
-    let rule = request
+    let mut rule = request
         .parts
         .extensions
         .get::<Arc<EntityModelRule>>()
-        .cloned()
-        .or_else(|| {
-            request
-                .parts
-                .extensions
-                .get::<Arc<ServerState>>()
-                .map(|server| production_rule(server, caller.auth, &request.tasks))
-        });
+        .cloned();
+    if rule.is_none()
+        && let Some(server) = request.parts.extensions.get::<Arc<ServerState>>()
+    {
+        let built = production_rule(server, caller.auth, &request.tasks, catalog);
+        rule = Some(built.map_err(|error| Refusal {
+            data: Box::new(data.clone()),
+            envelope: ErrorEnvelope::new(500, error.to_string()),
+        })?);
+    }
     let grants = match rule.as_deref() {
         Some(entity) => ContentGrants::Entity {
             rule: entity,
@@ -59,17 +62,12 @@ where
         },
         None => ContentGrants::Shared(state.grants.as_ref()),
     };
-    handle_model_based_routing(
-        state.catalog.as_deref(),
-        &grants,
-        &routing,
-        caller.principal,
-    )
-    .await
-    .map_err(|error| Refusal {
-        data: Box::new(data.clone()),
-        envelope: routing_envelope(&error),
-    })
+    handle_model_based_routing(catalog, &grants, &routing, caller.principal)
+        .await
+        .map_err(|error| Refusal {
+            data: Box::new(data.clone()),
+            envelope: routing_envelope(&error),
+        })
 }
 
 // get_credentials_for_model fills the provider's credentials in place; a failure is the handler's 500
@@ -89,19 +87,17 @@ where
         credentials: &credentials,
         deployments: None,
     };
-    match apply_team_trusted(
+    apply_team_trusted(
         data,
         state.catalog.as_deref(),
         caller.principal,
         provider,
         &expansion,
-    ) {
-        Ok(trusted) => Ok(trusted),
-        Err(error) => Err(Refusal {
-            data: Box::new(data.clone()),
-            envelope: ErrorEnvelope::new(500, error.to_string()),
-        }),
-    }
+    )
+    .map_err(|error| Refusal {
+        data: Box::new(data.clone()),
+        envelope: ErrorEnvelope::new(500, error.to_string()),
+    })
 }
 
 pub(super) fn stream_params<Catalog>(
@@ -111,7 +107,7 @@ pub(super) fn stream_params<Catalog>(
     chosen: &Chosen<'_>,
 ) -> Result<ResolvedStreamingParams, Refusal>
 where
-    Catalog: CredentialSecret,
+    Catalog: CredentialCatalog,
 {
     let call = StreamingParamsCall {
         custom_llm_provider: chosen.provider,
@@ -121,25 +117,21 @@ where
         original_file_id: chosen.outcome.original_file_id.as_deref(),
         credentials: chosen.outcome.credentials.as_ref(),
     };
-    match resolve_streaming_params(&call) {
-        Ok(mut resolved) => {
-            let secret = chosen
-                .outcome
-                .model
-                .as_deref()
-                .and_then(|model| catalog.and_then(|source| source.secret_for(model)));
-            if let Some(key) = secret {
-                let snapshot = resolved.trusted_credentials.get_or_insert_default();
-                snapshot.values.insert(String::from("api_key"), key);
-            }
-            if resolved.trusted_credentials.is_none() {
-                resolved.trusted_credentials = chosen.team_credentials.clone();
-            }
-            Ok(resolved)
-        }
-        Err(error) => Err(Refusal {
-            data: Box::new(data.clone()),
-            envelope: ErrorEnvelope::new(500, error.to_string()),
-        }),
+    let mut resolved = resolve_streaming_params(&call).map_err(|error| Refusal {
+        data: Box::new(data.clone()),
+        envelope: ErrorEnvelope::new(500, error.to_string()),
+    })?;
+    let secret = chosen
+        .outcome
+        .model
+        .as_deref()
+        .and_then(|model| catalog.and_then(|source| source.provider_secret(model, None)));
+    if let Some(key) = secret {
+        let snapshot = resolved.trusted_credentials.get_or_insert_default();
+        snapshot.values.insert(String::from("api_key"), key);
     }
+    if resolved.trusted_credentials.is_none() {
+        resolved.trusted_credentials = chosen.team_credentials.clone();
+    }
+    Ok(resolved)
 }

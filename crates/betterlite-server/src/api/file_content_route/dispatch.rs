@@ -48,7 +48,6 @@ pub(super) enum DispatchError {
     Reply,
 }
 
-// B2464's provider file configs live above this crate; the MIT proxy registers none, so no generic target is reachable
 pub(super) struct ContentDispatch {
     pub(super) openai: FilesApi<ProxiedClient>,
     pub(super) client: ProxiedClient,

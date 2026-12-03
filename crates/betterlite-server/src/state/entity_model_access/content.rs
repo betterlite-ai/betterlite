@@ -15,26 +15,34 @@ use betterlite_auth::membership_load::error::MembershipLoadError;
 use betterlite_auth::membership_load::rows::{DatabaseTeamMembership, TeamMembershipRows as _};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::team_budget_admission::sources::{Membership, MembershipSource};
+use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_db::database_failures::gate::{DbLookupStallTracker, SystemClock};
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
+use betterlite_error::proxy_exception::ProxyException;
 use chrono::Utc;
 use tokio_util::task::TaskTracker;
 
 use self::cache::Uncached;
+use self::view::{ProviderCatalog, access_view};
 use crate::app::spend::cli_writer_store;
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::state::ServerState;
 
 mod cache;
+pub(crate) mod view;
 
-pub(crate) fn production_rule(
+pub(crate) fn production_rule<Catalog>(
     state: &Arc<ServerState>,
     key: &UserAPIKeyAuth,
     tasks: &TaskTracker,
-) -> Arc<EntityModelRule> {
+    catalog: Option<&Catalog>,
+) -> Result<Arc<EntityModelRule>, Box<ProxyException>>
+where
+    Catalog: CredentialCatalog<Error = ProxyException>,
+{
     let store = cli_writer_store(state).unwrap_or_else(|| Arc::new(PostgresStore { pool: None }));
     let context = ReadContext {
         default_deadline_seconds: state.config.sections.database_failures.deadline_seconds,
@@ -45,30 +53,32 @@ pub(crate) fn production_rule(
         tasks: tasks.clone(),
     };
     let (team_rows, membership_rule) = database_sources(&store, &context);
-    Arc::new(EntityModelRule {
+    let provider = ProviderCatalog(Arc::clone(&state.shared.bundled_catalog));
+    let projects = OrgLookup {
+        store: Some(Arc::new(DatabaseOrgStore {
+            reader: store.as_ref().clone(),
+            writer: store.as_ref().clone(),
+            availability: Arc::new(Availability::default()),
+            default_deadline_seconds: context.default_deadline_seconds,
+            tracker: Arc::clone(&context.tracker),
+            tasks: context.tasks.clone(),
+        })),
+        cache: Arc::new(Uncached),
+        in_memory_ttl: 0.0,
+    };
+    Ok(Arc::new(EntityModelRule {
         key: Some(key.clone()),
         user: None,
         org: None,
         model: RequestedModels::None,
-        view: None,
-        provider: None,
-        global_model_aliases: BTreeMap::new(),
-        teams: Some(Arc::new(teams(&store, &context, team_rows))),
-        projects: Some(Arc::new(OrgLookup {
-            store: Some(Arc::new(DatabaseOrgStore {
-                reader: store.as_ref().clone(),
-                writer: store.as_ref().clone(),
-                availability: Arc::new(Availability::default()),
-                default_deadline_seconds: context.default_deadline_seconds,
-                tracker: Arc::clone(&context.tracker),
-                tasks: context.tasks.clone(),
-            })),
-            cache: Arc::new(Uncached),
-            in_memory_ttl: 0.0,
-        })),
+        view: Some(Arc::new(access_view(catalog, &state.config)?)),
+        provider: Some(Arc::new(provider)),
+        global_model_aliases: state.config.sections.pre_call.model_alias_map.clone(),
+        teams: Some(Arc::new(teams(&store, context, team_rows))),
+        projects: Some(Arc::new(projects)),
         member_checks: Arc::new(membership_rule),
         now: timestamp,
-    })
+    }))
 }
 
 fn database_sources(
@@ -112,7 +122,7 @@ fn database_sources(
     (team, rule)
 }
 
-fn teams(store: &PostgresStore, context: &ReadContext, rows: DatabaseTeamStore) -> TeamLookup {
+fn teams(store: &PostgresStore, context: ReadContext, rows: DatabaseTeamStore) -> TeamLookup {
     let permission = Arc::new(BoundedPermissionStore {
         table: Arc::new(PermissionTable {
             reader: store.clone(),
@@ -120,11 +130,7 @@ fn teams(store: &PostgresStore, context: &ReadContext, rows: DatabaseTeamStore) 
             availability: Arc::new(Availability::default()),
             use_writer: false,
         }),
-        context: ReadContext {
-            default_deadline_seconds: context.default_deadline_seconds,
-            tracker: Arc::clone(&context.tracker),
-            tasks: context.tasks.clone(),
-        },
+        context,
     });
     TeamLookup {
         cache: Arc::new(Uncached),

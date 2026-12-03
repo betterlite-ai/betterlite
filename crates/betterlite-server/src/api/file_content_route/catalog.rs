@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -15,20 +16,13 @@ use betterlite_core::api::model_credentials::CredentialSource;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::catalog_updates::entries::deployment_inputs;
-use betterlite_router::deployment_credentials::error::CredentialError;
-use betterlite_router::deployment_credentials::resolve::credentials_with_provider;
+use betterlite_router::deployment_credentials::resolve::credentials_with_provider as resolve_credentials;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
-use betterlite_router::deployment_identity::construct::DeploymentInput;
-use betterlite_router::deployment_identity::error::InvalidDeployment;
-use betterlite_router::deployment_identity::params::litellm_params;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::wildcard_catalog::error::PatternCatalogError;
+use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use uuid::Uuid;
 
 use crate::auth::entity_model_access::EntityModelRule;
 use crate::auth::key_context::errors::model_exception;
@@ -36,45 +30,58 @@ use crate::auth::key_context::errors::model_exception;
 const ENTRY_KEY: &str = "__betterlite_config_entry";
 static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
 
-#[derive(Debug, thiserror::Error)]
-enum RegistrationError {
-    #[error(transparent)]
-    Invalid(#[from] InvalidDeployment),
-    #[error(transparent)]
-    Patterns(#[from] PatternCatalogError),
-}
-
 pub(crate) struct ConfigCatalog {
-    pub(super) catalog: DeploymentCatalog,
+    pub(super) router: Result<ProxyRouter, ProxyRouterError>,
     pub(super) secrets: Vec<Option<SecretString>>,
 }
 
 impl ConfigCatalog {
     pub(crate) fn from_config(config: &Config) -> Self {
-        let mut catalog = DeploymentCatalog::default();
-        for (index, input) in deployment_inputs(&RouterParts::from_config(config, false).entries)
-            .into_iter()
-            .enumerate()
-        {
-            match register_deployment(&mut catalog, input, index) {
-                Ok(()) => {}
-                Err(error) => {
-                    tracing::error!(
-                        "Error creating deployment: {error}, ignoring and continuing with other deployments."
-                    );
-                }
-            }
+        let mut parts = RouterParts::from_config(config, false);
+        for (index, entry) in parts.entries.iter_mut().enumerate() {
+            entry.litellm_params.shift_remove("api_key");
+            entry
+                .extra
+                .insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
         }
+        let router = ProxyRouter::build(parts);
         let secrets = config
             .model_list
             .iter()
             .map(|deployment| deployment.litellm_params.api_key.clone())
             .collect();
-        Self { catalog, secrets }
+        Self { router, secrets }
+    }
+}
+
+impl CredentialSource for ConfigCatalog {
+    type Error = ProxyException;
+
+    fn credentials_with_provider(
+        &self,
+        model_id: &str,
+        team_id: Option<&str>,
+    ) -> Result<Option<JsonObject>, ProxyException> {
+        let router = self.router.as_ref().map_err(|error| failed(error))?;
+        resolve_credentials(
+            &router.catalog_snapshot(),
+            model_id,
+            team_id,
+            &NO_CREDENTIALS,
+        )
+        .map(|credentials| credentials.map(|entry| entry.fields))
+        .map_err(|error| failed(&error))
     }
 
-    fn secret(&self, deployment: &DeploymentSpec) -> Option<SecretString> {
-        let Some(Json::Text(entry)) = deployment.extra.get(ENTRY_KEY) else {
+    fn provider_secret(&self, model_id: &str, team_id: Option<&str>) -> Option<SecretString> {
+        let selected = credential_deployment(
+            &self.router.as_ref().ok()?.catalog_snapshot(),
+            model_id,
+            team_id,
+        )
+        .ok()
+        .flatten()?;
+        let Some(Json::Text(entry)) = selected.deployment.extra.get(ENTRY_KEY) else {
             return None;
         };
         let index: usize = entry.parse().ok()?;
@@ -82,67 +89,7 @@ impl ConfigCatalog {
     }
 }
 
-fn register_deployment(
-    catalog: &mut DeploymentCatalog,
-    input: DeploymentInput,
-    index: usize,
-) -> Result<(), RegistrationError> {
-    let mut entry_params = input.litellm_params;
-    entry_params.shift_remove("api_key");
-    let mut extra = input.extra;
-    extra.insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
-    let params = litellm_params(&entry_params).map_err(RegistrationError::Invalid)?;
-    let spec = DeploymentSpec::new(input.model_name, params, input.model_info, extra, || {
-        Uuid::new_v4().to_string()
-    })
-    .map_err(RegistrationError::Invalid)?;
-    catalog
-        .index_patterns(&spec)
-        .map_err(RegistrationError::Patterns)?;
-    catalog.push(spec);
-    Ok(())
-}
-
-pub(crate) trait CredentialSecret {
-    fn secret_for(&self, model_id: &str) -> Option<SecretString>;
-}
-
-impl CredentialSecret for ConfigCatalog {
-    fn secret_for(&self, model_id: &str) -> Option<SecretString> {
-        let selected = credential_deployment(&self.catalog, model_id, None)
-            .ok()
-            .flatten()?;
-        self.secret(&selected.deployment)
-    }
-}
-
-impl CredentialSource for ConfigCatalog {
-    type Error = ProxyException;
-
-    // Router.get_deployment_credentials_with_provider; its api_key travels separately as a SecretString
-    fn credentials_with_provider(
-        &self,
-        model_id: &str,
-        team_id: Option<&str>,
-    ) -> Result<Option<JsonObject>, ProxyException> {
-        let Some(credentials) =
-            credentials_with_provider(&self.catalog, model_id, team_id, &NO_CREDENTIALS)
-                .map_err(|error| failed(&error))?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(credentials.fields))
-    }
-
-    fn provider_secret(&self, model_id: &str, team_id: Option<&str>) -> Option<SecretString> {
-        let selected = credential_deployment(&self.catalog, model_id, team_id)
-            .ok()
-            .flatten()?;
-        self.secret(&selected.deployment)
-    }
-}
-
-fn failed(error: &CredentialError) -> ProxyException {
+pub(crate) fn failed(error: &dyn Display) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message: error.to_string(),
         error_type: String::from("internal_server_error"),
@@ -155,24 +102,32 @@ fn failed(error: &CredentialError) -> ProxyException {
 }
 
 impl CredentialCatalog for ConfigCatalog {
-    fn model_names(&self, _team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
-        Ok(self
-            .catalog
-            .models
-            .iter()
-            .map(|deployment| deployment.model_name.clone())
-            .collect())
+    fn model_names(&self, team_id: Option<&str>) -> Result<Vec<String>, ProxyException> {
+        let router = self.router.as_ref().map_err(|error| failed(error))?;
+        let snapshot = router.catalog_snapshot();
+        router
+            .catalog_queries(&snapshot)
+            .lookup
+            .get_model_names(team_id)
+            .map_err(|error| failed(&error))
     }
 
-    // an empty map is the only answer, so cargo-mutants' default replacement is equivalent
-    #[cfg_attr(test, mutants::skip)]
     fn model_access_groups(&self) -> Result<IndexMap<String, Vec<String>>, ProxyException> {
-        Ok(IndexMap::new())
+        let router = self.router.as_ref().map_err(|error| failed(error))?;
+        let snapshot = router.catalog_snapshot();
+        let queries = router.catalog_queries(&snapshot);
+        queries
+            .access_groups
+            .get_model_access_groups(&queries.lookup, None, None, None)
+            .map_err(|error| failed(&error))
     }
 
     fn deployments(&self) -> Result<Vec<DeploymentRow>, ProxyException> {
         Ok(self
-            .catalog
+            .router
+            .as_ref()
+            .map_err(|error| failed(error))?
+            .catalog_snapshot()
             .models
             .iter()
             .map(|deployment| DeploymentRow {
@@ -183,12 +138,10 @@ impl CredentialCatalog for ConfigCatalog {
     }
 
     fn resolved_model_info(&self, model_id: &str) -> Result<Option<JsonObject>, ProxyException> {
-        let Some(selected) =
-            credential_deployment(&self.catalog, model_id, None).map_err(|error| failed(&error))?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(selected.deployment.model_info))
+        let router = self.router.as_ref().map_err(|error| failed(error))?;
+        credential_deployment(&router.catalog_snapshot(), model_id, None)
+            .map(|selected| selected.map(|entry| entry.deployment.model_info))
+            .map_err(|error| failed(&error))
     }
 }
 
@@ -216,7 +169,11 @@ impl<Catalog: Sync> ModelGrant<Catalog> for ContentGrants<'_, Catalog> {
             } => (Some(*rule), *max_recurse_depth),
             Self::Shared(shared) => return shared.authorize(request).await,
         };
-        authorize_key(request, rule, depth)
+        let key = rule.map_or_else(
+            || request.principal.source_key.0.as_ref(),
+            |entry| entry.key.as_ref(),
+        );
+        key_grant(rule, key, request.model, depth)
             .await
             .map_err(|error| *error)
     }
@@ -224,18 +181,6 @@ impl<Catalog: Sync> ModelGrant<Catalog> for ContentGrants<'_, Catalog> {
 
 static EMPTY_ALIASES: BTreeMap<String, String> = BTreeMap::new();
 static UNRESOLVED_PROVIDER: UnresolvedProviderInference = UnresolvedProviderInference;
-
-async fn authorize_key<Catalog: Sync>(
-    request: &GrantRequest<'_, Catalog>,
-    rule: Option<&EntityModelRule>,
-    max_recurse_depth: i64,
-) -> Result<(), Box<ProxyException>> {
-    let key = rule.map_or_else(
-        || request.principal.source_key.0.as_ref(),
-        |entry| entry.key.as_ref(),
-    );
-    key_grant(rule, key, request.model, max_recurse_depth).await
-}
 
 async fn key_grant(
     rule: Option<&EntityModelRule>,

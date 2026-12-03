@@ -10,7 +10,6 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::model_registration::JsonObject;
 use tokio_util::task::TaskTracker;
 
-use super::super::catalog::CredentialSecret;
 use super::super::open::text;
 use super::super::ports::{BufferedReply, ContentHooks, OpenCall, OpenFailure, OpenedContent};
 use super::super::reply::{buffered_response, envelope_response};
@@ -30,7 +29,7 @@ pub(super) async fn buffered<Catalog, Grants>(
     chosen: &Chosen<'_>,
 ) -> Response
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + CredentialSecret + Send + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     let (call_file_id, call_provider, trusted) = if chosen.outcome.use_model_routing {
@@ -69,7 +68,7 @@ fn routed_call<Catalog>(
     outcome: &RoutingOutcome,
 ) -> Result<(String, String, Option<TrustedCredentials>), ErrorEnvelope>
 where
-    Catalog: CredentialSecret,
+    Catalog: CredentialCatalog,
 {
     let Some(credentials) = outcome.credentials.as_ref() else {
         return Err(ErrorEnvelope::new(
@@ -86,7 +85,7 @@ where
     let mut trusted =
         prepare_data_with_credentials(data, credentials, outcome.original_file_id.as_deref(), true);
     let used = outcome.model.as_deref().unwrap_or_default();
-    if let Some(secret) = catalog.and_then(|source| source.secret_for(used)) {
+    if let Some(secret) = catalog.and_then(|source| source.provider_secret(used, None)) {
         let snapshot = trusted.get_or_insert_default();
         snapshot.values.insert(String::from("api_key"), secret);
     }
