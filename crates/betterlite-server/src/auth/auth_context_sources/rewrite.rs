@@ -21,7 +21,7 @@ use secrecy::SecretString;
 
 use crate::api::request_body::read_request_body;
 use crate::auth::auth_errors::FailureContext;
-use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, dispatch};
+use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput, dispatch};
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::jwt_keys;
@@ -72,7 +72,10 @@ pub(crate) async fn prepare(
     if !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
         return Ok(request);
     }
-    let context = match early_identity(&request, master_key).await {
+    let jwt = jwt_keys::stage_input_for(request.headers(), request.extensions());
+    let verification = jwt_verification::stage_input_for(request.headers(), request.extensions());
+    let lookup = key_lookup_stage_input(&request);
+    let context = match early_identity(jwt, verification, lookup, master_key).await {
         Ok(context) => context,
         // the stage loop answers its failures through the auth error hook, so this early lookup does the same
         Err(failure) => {
@@ -94,14 +97,14 @@ pub(crate) async fn prepare(
 
 // The JWT key fetch and signature check run before the key lookup here, as they first do in the stage loop.
 async fn early_identity(
-    request: &Request<Body>,
+    jwt: StageInput,
+    verification: StageInput,
+    lookup: StageInput,
     master_key: &SecretString,
 ) -> Result<AuthContext, StageFailure> {
-    let headers = request.headers();
-    let extensions = request.extensions();
-    prefetch_stage(jwt_keys::stage_input_for(headers, extensions)).await?;
-    prefetch_stage(jwt_verification::stage_input_for(headers, extensions)).await?;
-    let input = prefetch_stage(key_lookup_stage_input(request)).await?;
+    prefetch_stage(jwt).await?;
+    prefetch_stage(verification).await?;
+    let input = prefetch_stage(lookup).await?;
     dispatch(AuthBackend::AuthKeyLookup, &input, master_key)
 }
 
