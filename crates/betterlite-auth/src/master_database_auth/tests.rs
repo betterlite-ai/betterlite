@@ -25,7 +25,7 @@ use super::ports::{
     ConfiguredMaster, MasterDatabaseDependencies, MasterKeyCacheSink, MasterKeyResolver,
     PresentedCredential,
 };
-use super::{MasterDatabaseRequest, MasterOutcome, resolve_with_state};
+use super::{MasterDatabaseRequest, MasterOutcome, is_master_record, resolve_with_state};
 
 const HINT: &str = " This key has the structure of a JWT, but JWT auth is not enabled on this proxy, so it was treated as a virtual key. Set `enable_jwt_auth: true` under `general_settings` in your proxy config to authenticate with JWTs.";
 const LONG_KEY: &str = "sk-abcdefghijklmnop1234";
@@ -672,6 +672,16 @@ async fn failure_keeps_resolved_overlay() {
         "Key is blocked. Update via `/key/unblock` if you're an admin."
     );
     assert_eq!(harness.resolver.hashed().len(), 1_usize);
+}
+
+// the master branch writes the stable alias into the token field, which is how the server recognizes a master record
+#[test]
+fn master_alias_marks_the_master_record() {
+    assert!(is_master_record(&key(
+        r#"{"token":"litellm_proxy_master_key"}"#
+    )));
+    assert!(!is_master_record(&key(r#"{"token":"sk-user"}"#)));
+    assert!(!is_master_record(&key("{}")));
 }
 
 mod failure_state;
