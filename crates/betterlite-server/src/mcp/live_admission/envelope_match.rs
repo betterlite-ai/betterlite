@@ -22,7 +22,7 @@ pub fn explicit_credential_matches_envelope(
 }
 #[must_use]
 // ast-grep-ignore: no-one-line-functions - B4679 requires separate public checks for HTTP and proxy errors.
-pub fn is_auth_admission_status(status: u16) -> bool {
+pub const fn is_auth_admission_status(status: u16) -> bool {
     status == 401
 }
 #[must_use]
