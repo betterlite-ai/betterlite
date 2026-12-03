@@ -1,19 +1,26 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::atomic::Ordering;
 
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use betterlite_db::mcp_stored_contracts::{JsonValue, PinnedMCPTool};
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use crate::api::mcp_rest_tools::catalog::fetch_pinnable_tool_catalog;
 use crate::api::mcp_rest_tools::flow::respond;
 use crate::api::mcp_rest_tools::ports::{FaultTag, ListFault};
+use crate::api::mcp_rest_tools::{TOOLS_LIST_PATH, mount};
+use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::mcp::catalog_guard::guard::{GuardrailCallContext, GuardrailFailure, GuardrailHook};
 
 use super::{
     AggregateView, Blocks, ErrorDetailView, FlagDetailView, ListView, ServeAll, TextDetailView,
-    admin_auth, admin_search_auth, allow, alpha, beta, decode, deps, names, oauth_v1, outcome,
-    pinned_server, pinned_view, plain_auth, request, request_with, restricted, schema, search_auth,
-    state, tool, virtual_tool, with_auth_error, with_fault, with_tools,
+    admin_auth, admin_search_auth, allow, alpha, beta, blocked, decode, deps, names, oauth_v1,
+    outcome, pinned_server, pinned_view, plain_auth, request, request_with, restricted, schema,
+    search_auth, state, tool, virtual_tool, with_auth_error, with_fault, with_tools,
 };
 
 #[tokio::test]
@@ -732,4 +739,63 @@ async fn pinnable_catalog_scans_the_overridden_description_view() {
             .await
             .expect("catalog");
     assert!(catalog.is_empty());
+}
+
+struct CallerCheck;
+
+impl GuardrailHook for CallerCheck {
+    fn pre_call_hook(
+        &self,
+        context: GuardrailCallContext<'_>,
+    ) -> impl Future<Output = Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure>> + Send
+    {
+        let outcome = match context.caller {
+            Some(caller) if caller.user_id.as_deref() == Some("u1") => Ok(None),
+            Some(_) | None => Err(blocked()),
+        };
+        std::future::ready(outcome)
+    }
+}
+
+#[tokio::test]
+async fn mounted_route_lists_tools_through_the_http_handler() {
+    let ports = allow(with_tools(deps(), "s1", vec![tool("echo")]), &["s1"]);
+    let router = mount(state(ports, vec![alpha()], ServeAll));
+    let request = Request::builder()
+        .uri(TOOLS_LIST_PATH)
+        .extension(master_caller())
+        .body(Body::empty())
+        .expect("request");
+    let response = router.oneshot(request).await.expect("router response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("response body");
+    let listing: ListView = serde_json::from_slice(&body).expect("list body");
+    assert_eq!(names(&listing.tools), vec!["echo"]);
+}
+
+#[tokio::test]
+async fn acting_error_with_a_server_id_relays_its_status() {
+    let mut ports = deps();
+    ports.acting_error = Some(RestAccessError::Http {
+        status: 403,
+        detail: RestDetail::Text("acting denied".to_owned()),
+    });
+    let state = state(ports, Vec::new(), ServeAll);
+    let reply = respond(&state, &plain_auth(), request(Some("server_id=s1"))).await;
+    assert_eq!(reply.status, 403);
+    let detail: TextDetailView = decode(&reply);
+    assert_eq!(detail.detail, "acting denied");
+}
+
+#[tokio::test]
+async fn pinnable_catalog_scan_sees_the_caller_identity() {
+    let ports = with_tools(deps(), "s1", vec![tool("echo")]);
+    let state = state(ports, Vec::new(), CallerCheck);
+    let catalog: BTreeMap<String, PinnedMCPTool> =
+        fetch_pinnable_tool_catalog(&state, &alpha(), request(None), &plain_auth())
+            .await
+            .expect("catalog");
+    assert_eq!(catalog.keys().collect::<Vec<_>>(), vec!["echo"]);
 }

@@ -56,6 +56,7 @@ struct FakeDeps {
     outcomes: BTreeMap<String, FakeOutcome>,
     virtual_tools: Vec<VirtualToolDefinition>,
     reject: Option<RestAccessError>,
+    acting_error: Option<RestAccessError>,
     allowed_servers: Vec<String>,
     permission_failure: Option<String>,
     toolset: Option<String>,
@@ -198,7 +199,11 @@ impl ActingPorts for FakeDeps {
         &self,
         auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<UserAPIKeyAuth, RestAccessError>> + Send {
-        std::future::ready(Ok(auth.clone()))
+        let outcome = match &self.acting_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(auth.clone()),
+        };
+        std::future::ready(outcome)
     }
 
     fn toolset_by_name(
@@ -321,6 +326,7 @@ fn deps() -> FakeDeps {
         outcomes: BTreeMap::new(),
         virtual_tools: Vec::new(),
         reject: None,
+        acting_error: None,
         allowed_servers: Vec::new(),
         permission_failure: None,
         toolset: None,
