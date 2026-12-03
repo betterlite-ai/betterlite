@@ -4,8 +4,6 @@ use betterlite_db::mcp_stored_contracts::JsonValue;
 use indexmap::IndexMap;
 use serde::Serialize;
 
-use crate::mcp::catalog_guard::types::MCPTool;
-
 use super::ports::OutcomeWire;
 
 // ListMCPToolsRestAPIResponseObject: the tool fields keep defaults except name, description and inputSchema
@@ -24,24 +22,6 @@ pub struct ToolResponseObject {
     #[serde(rename = "_meta")]
     pub meta: Option<BTreeMap<String, JsonValue>>,
     pub mcp_info: BTreeMap<String, JsonValue>,
-}
-
-impl ToolResponseObject {
-    #[must_use]
-    pub fn from_tool(tool: &MCPTool, mcp_info: BTreeMap<String, JsonValue>) -> Self {
-        Self {
-            name: tool.name.clone(),
-            title: None,
-            description: tool.description.clone(),
-            input_schema: tool.input_schema.clone(),
-            execution: None,
-            output_schema: None,
-            icons: None,
-            annotations: None,
-            meta: None,
-            mcp_info,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::mcp::catalog_guard::types::MCPTool;
 
-use super::error::ToolFetchError;
+use super::error::{ToolFetchError, ToolFilterError};
 use super::types::VirtualToolDefinition;
 
 // The named arguments of _list_server_tools; the manager fetch itself is owned behind this port.
@@ -27,7 +27,6 @@ pub struct ServerToolsRequest<'request> {
     pub guardrails: bool,
 }
 
-// ServerListFault.tag
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FaultTag {
@@ -53,55 +52,25 @@ impl FaultTag {
     }
 }
 
-// ServerListFault
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ListFault {
     pub tag: FaultTag,
     pub status_code: Option<u16>,
 }
 
-// ServerListOk | ServerListFault
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ServerOutcome {
     Ok { tool_count: usize },
     Fault(ListFault),
 }
 
-impl ServerOutcome {
-    #[must_use]
-    pub const fn fault_tag(&self) -> Option<&'static str> {
-        match self {
-            Self::Ok { .. } => None,
-            Self::Fault(fault) => Some(fault.tag.as_str()),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OkStatus {
-    Ok,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct OkOutcome {
-    pub status: OkStatus,
-    pub tool_count: usize,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct FaultOutcome {
-    pub status: FaultTag,
+pub struct OutcomeWire {
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
-}
-
-// outcome_wire_value: {"status": "ok", "tool_count": n} or {"status": tag, "http_status": status?}
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum OutcomeWire {
-    Ok(OkOutcome),
-    Fault(FaultOutcome),
 }
 
 pub trait ToolListPorts: Send + Sync {
@@ -117,7 +86,7 @@ pub trait ToolListPorts: Send + Sync {
         tools: Vec<MCPTool>,
         server_id: &str,
         auth: &UserAPIKeyAuth,
-    ) -> impl Future<Output = Result<Vec<MCPTool>, String>> + Send;
+    ) -> impl Future<Output = Result<Vec<MCPTool>, ToolFilterError>> + Send;
 
     fn classify_list_failure(&self, error: &ToolFetchError) -> ListFault;
 

@@ -20,28 +20,41 @@ pub struct ToolListReply {
 
 impl ToolListReply {
     #[must_use]
-    pub fn json<T: Serialize>(status: u16, body: &T) -> Self {
+    pub fn json<T: Serialize + ?Sized>(status: u16, body: &T) -> Self {
         match serde_json::to_string(body) {
             Ok(body) => Self {
                 status,
                 headers: BTreeMap::new(),
                 body,
             },
-            Err(_error) => Self::detail(
-                500,
-                RestDetail::Text("response serialization failed".to_owned()),
-            ),
+            Err(_error) => Self {
+                status: 500,
+                headers: BTreeMap::new(),
+                body: "{\"detail\":\"response serialization failed\"}".to_owned(),
+            },
         }
     }
 
     #[must_use]
-    pub fn detail(status: u16, detail: RestDetail) -> Self {
-        detail_body(status, &detail)
+    pub fn success<T: Serialize>(tools: Vec<T>) -> Self {
+        Self::json(
+            200,
+            &ToolsBody {
+                tools,
+                error: None,
+                message: "Successfully retrieved tools".to_owned(),
+            },
+        )
     }
 
     #[must_use]
     pub fn exception(exception: HttpException) -> Self {
-        let mut reply = Self::detail(exception.status_code, RestDetail::Text(exception.detail));
+        let mut reply = Self::json(
+            exception.status_code,
+            &DetailBody {
+                detail: &RestDetail::Text(exception.detail),
+            },
+        );
         reply.headers = exception.headers;
         reply
     }
@@ -71,14 +84,19 @@ impl ToolListReply {
                         issue_type: "bool_parsing",
                     })
                     .collect();
-                detail_body(422, &detail)
+                Self::json(422, &DetailBody { detail: &detail })
             }
-            ModelError::Detail(status, detail) => {
-                Self::detail(status.as_u16(), RestDetail::Text(detail))
-            }
-            ModelError::Unsupported(feature) => Self::detail(
+            ModelError::Detail(status, detail) => Self::json(
+                status.as_u16(),
+                &DetailBody {
+                    detail: &RestDetail::Text(detail),
+                },
+            ),
+            ModelError::Unsupported(feature) => Self::json(
                 501,
-                RestDetail::Text(format!("betterlite does not support {feature} yet")),
+                &DetailBody {
+                    detail: &RestDetail::Text(format!("betterlite does not support {feature} yet")),
+                },
             ),
         }
     }
@@ -106,8 +124,8 @@ impl ToolListReply {
 }
 
 #[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
+pub struct DetailBody<'body, T: Serialize + ?Sized> {
+    pub detail: &'body T,
 }
 
 #[derive(Serialize)]
@@ -116,16 +134,4 @@ struct FlagIssue {
     msg: &'static str,
     #[serde(rename = "type")]
     issue_type: &'static str,
-}
-
-fn detail_body<T: Serialize>(status: u16, detail: &T) -> ToolListReply {
-    let body = match serde_json::to_string(&DetailBody { detail }) {
-        Ok(body) => body,
-        Err(_error) => "{\"detail\":\"response serialization failed\"}".to_owned(),
-    };
-    ToolListReply {
-        status,
-        headers: BTreeMap::new(),
-        body,
-    }
 }

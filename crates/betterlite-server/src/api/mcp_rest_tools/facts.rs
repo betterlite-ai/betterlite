@@ -5,6 +5,7 @@ use betterlite_auth::trusted_network::request::{
     NetworkRequest, get_mcp_client_ip, is_request_from_trusted_proxy,
 };
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
+use betterlite_mcp::auth::object_permission_hydration::record::McpAuth;
 use betterlite_mcp::oauth_resource::base_url::{RequestOrigin, get_request_base_url};
 use betterlite_mcp::request_headers::raw_headers::{
     DUPLICATE_AUTHORIZATION_DETAIL, DuplicateAuthorization, RawHeaders,
@@ -18,20 +19,11 @@ use crate::mcp::catalog_guard::guard::CallerContext;
 use super::error::ToolListError;
 use super::flow::ToolListRequest;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
-struct AuthFields {
-    user_id: Option<String>,
-    team_id: Option<String>,
-    end_user_id: Option<String>,
-    api_key: Option<String>,
-    object_permission: Option<PermissionFields>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct PermissionFields {
-    mcp_tool_search_enabled: Option<bool>,
+struct KeyHash {
+    #[serde(rename = "api_key")]
+    api_key_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -45,15 +37,22 @@ pub struct CallerFacts {
 
 impl CallerFacts {
     pub fn read(auth: &UserAPIKeyAuth) -> Result<Self, ToolListError> {
-        // UserAPIKeyAuth is Serialize-only, so the fields are read through its wire form
-        let text = serde_json::to_string(auth).map_err(auth_record_error)?;
-        let fields: AuthFields = serde_json::from_str(&text).map_err(auth_record_error)?;
+        // UserAPIKeyAuth is Serialize-only, so its MCP view and hashed key are read through the wire form
+        let mcp = McpAuth::from_auth(auth).map_err(|error| {
+            ToolListError::Internal(format!("the caller's auth record is not readable: {error}"))
+        })?;
+        let text = serde_json::to_string(auth).map_err(|error| {
+            ToolListError::Internal(format!("the caller's auth record is not readable: {error}"))
+        })?;
+        let key: KeyHash = serde_json::from_str(&text).map_err(|error| {
+            ToolListError::Internal(format!("the caller's auth record is not readable: {error}"))
+        })?;
         Ok(Self {
-            user_id: fields.user_id,
-            team_id: fields.team_id,
-            end_user_id: fields.end_user_id,
-            api_key_hash: fields.api_key,
-            tool_search_enabled: fields
+            user_id: mcp.user_id,
+            team_id: mcp.team_id,
+            end_user_id: mcp.end_user_id,
+            api_key_hash: key.api_key_hash,
+            tool_search_enabled: mcp
                 .object_permission
                 .and_then(|permission| permission.mcp_tool_search_enabled)
                 .unwrap_or(false),
@@ -123,10 +122,6 @@ impl RequestFacts {
             request_path,
         })
     }
-}
-
-fn auth_record_error(error: serde_json::Error) -> ToolListError {
-    ToolListError::Internal(format!("the caller's auth record is not readable: {error}"))
 }
 
 fn duplicate_authorization(error: DuplicateAuthorization) -> ToolListError {

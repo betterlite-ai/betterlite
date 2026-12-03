@@ -42,7 +42,14 @@ where
         )
     };
     let Some(server) = resolved? else {
-        return Ok(server_not_found(request.requested));
+        return Ok(ToolListReply::json(
+            200,
+            &ToolsBody::<ToolResponseObject> {
+                tools: Vec::new(),
+                error: Some("server_not_found".to_owned()),
+                message: format!("Server with id {} not found", request.requested),
+            },
+        ));
     };
     let context = ToolFetchContext {
         facts: request.facts,
@@ -53,7 +60,7 @@ where
         prefetched: None,
     };
     match fetch_server_tools(state.ports.as_ref(), &context, &server).await {
-        Ok(tools) => Ok(success(tools)),
+        Ok(tools) => Ok(ToolListReply::success(tools)),
         Err(error) => single_error(state.ports.as_ref(), &server, &state.server_prefix, error),
     }
 }
@@ -140,46 +147,19 @@ where
                 },
             }));
         }
-        ToolListError::Access(_) | ToolListError::Internal(_) => {
-            return Ok(server_error(server, &error));
+        ToolListError::Access(_) | ToolListError::Filter(_) | ToolListError::Internal(_) => {
+            return Ok(ToolListReply::json(
+                200,
+                &ToolsBody::<ToolResponseObject> {
+                    tools: Vec::new(),
+                    error: Some("server_error".to_owned()),
+                    message: format!(
+                        "Failed to get tools from server {}: {error}",
+                        server.fields.name
+                    ),
+                },
+            ));
         }
     }
     Err(error)
-}
-
-fn server_not_found(requested: &str) -> ToolListReply {
-    ToolListReply::json(
-        200,
-        &ToolsBody::<ToolResponseObject> {
-            tools: Vec::new(),
-            error: Some("server_not_found".to_owned()),
-            message: format!("Server with id {requested} not found"),
-        },
-    )
-}
-
-fn success(tools: Vec<ToolResponseObject>) -> ToolListReply {
-    ToolListReply::json(
-        200,
-        &ToolsBody {
-            tools,
-            error: None,
-            message: "Successfully retrieved tools".to_owned(),
-        },
-    )
-}
-
-fn server_error(server: &MCPServer, error: &ToolListError) -> ToolListReply {
-    ToolListReply::json(
-        200,
-        &ToolsBody::<ToolResponseObject> {
-            tools: Vec::new(),
-            error: Some("server_error".to_owned()),
-            message: format!(
-                "Failed to get tools from server {}: {}",
-                server.fields.name,
-                error.detail_message()
-            ),
-        },
-    )
 }

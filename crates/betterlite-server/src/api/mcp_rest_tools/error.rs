@@ -5,6 +5,12 @@ use thiserror::Error;
 use super::ports::ListFault;
 
 #[derive(Debug, Error)]
+pub enum ToolFilterError {
+    #[error("{0}")]
+    Permission(String),
+}
+
+#[derive(Debug, Error)]
 pub enum ToolFetchError {
     #[error(transparent)]
     UpstreamAuth(#[from] UpstreamAuthError),
@@ -18,17 +24,8 @@ pub enum ToolListError {
     Fetch(#[from] ToolFetchError),
     #[error(transparent)]
     Access(#[from] RestAccessError),
+    #[error(transparent)]
+    Filter(#[from] ToolFilterError),
     #[error("{0}")]
     Internal(String),
-}
-
-impl ToolListError {
-    #[must_use]
-    pub fn detail_message(&self) -> String {
-        match self {
-            Self::Fetch(error) => error.to_string(),
-            Self::Access(error) => error.to_string(),
-            Self::Internal(message) => message.clone(),
-        }
-    }
 }

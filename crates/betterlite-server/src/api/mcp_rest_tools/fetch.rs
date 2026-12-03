@@ -72,11 +72,11 @@ where
     P: ToolListPorts,
 {
     let fetched = fetch_raw_tools(ports, context, server).await?;
-    let filtered = filter_tools(ports, context, server, fetched).await?;
-    enrich::enrich_tools(&filtered, server)
+    let permitted = permitted_tools(ports, context, server, fetched).await?;
+    enrich::enrich_tools(&permitted, server)
 }
 
-async fn filter_tools<P>(
+async fn permitted_tools<P>(
     ports: &P,
     context: &ToolFetchContext<'_>,
     server: &MCPServer,
@@ -92,5 +92,5 @@ where
     ports
         .filter_key_permissions(allowed, &server.fields.server_id, context.auth)
         .await
-        .map_err(ToolListError::Internal)
+        .map_err(ToolListError::Filter)
 }

@@ -15,7 +15,18 @@ pub fn enrich_tools(
     let mcp_info = enriched_mcp_info(server)?;
     Ok(tools
         .iter()
-        .map(|tool| ToolResponseObject::from_tool(tool, mcp_info.clone()))
+        .map(|tool| ToolResponseObject {
+            name: tool.name.clone(),
+            title: None,
+            description: tool.description.clone(),
+            input_schema: tool.input_schema.clone(),
+            execution: None,
+            output_schema: None,
+            icons: None,
+            annotations: None,
+            meta: None,
+            mcp_info: mcp_info.clone(),
+        })
         .collect())
 }
 
@@ -35,16 +46,12 @@ fn enriched_mcp_info(server: &MCPServer) -> Result<BTreeMap<String, JsonValue>, 
     );
     info.insert(
         "alias".to_owned(),
-        alias_value(server.fields.alias.as_ref()),
+        match server.fields.alias.as_ref() {
+            Some(alias) => JsonValue::String(alias.clone()),
+            None => JsonValue::Null,
+        },
     );
     Ok(info)
-}
-
-fn alias_value(alias: Option<&String>) -> JsonValue {
-    match alias {
-        Some(value) => JsonValue::String(value.clone()),
-        None => JsonValue::Null,
-    }
 }
 
 #[must_use]

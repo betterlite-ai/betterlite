@@ -3,7 +3,6 @@ use indexmap::IndexMap;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::oauth_token_resolution::ports::PrefetchedCredentials;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
-use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_ip_filter::IpFilteredIds;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
 use betterlite_mcp::rest_access::user_tokens::{prefetch_user_oauth_creds, v1_oauth2_server_ids};
@@ -42,7 +41,15 @@ where
         )));
     }
     let prefetched = prefetch_credentials(state, request.filtered, request.caller).await?;
-    let servers = registry_servers(&state.registry, &request.filtered.server_ids).await;
+    let servers: Vec<MCPServer> = {
+        let guard = state.registry.read().await;
+        request
+            .filtered
+            .server_ids
+            .iter()
+            .filter_map(|id| guard.server_by_id(id, None).cloned())
+            .collect()
+    };
     let context = ToolFetchContext {
         facts: request.facts,
         auth: request.auth,
@@ -76,13 +83,6 @@ where
     ))
 }
 
-async fn registry_servers(registry: &SharedRegistry, ids: &[String]) -> Vec<MCPServer> {
-    let guard = registry.read().await;
-    ids.iter()
-        .filter_map(|id| guard.server_by_id(id, None).cloned())
-        .collect()
-}
-
 async fn fetch_all<P>(
     ports: &P,
     context: &ToolFetchContext<'_>,
@@ -105,27 +105,23 @@ where
                 tools.extend(objects);
             }
             Err(error) => {
+                let fault = match &error {
+                    ToolListError::Fetch(fetch_error) => ports.classify_list_failure(fetch_error),
+                    ToolListError::Access(_)
+                    | ToolListError::Filter(_)
+                    | ToolListError::Internal(_) => ListFault {
+                        tag: FaultTag::Internal,
+                        status_code: None,
+                    },
+                };
                 outcomes.insert(
                     ports.aggregate_server_key(server),
-                    ServerOutcome::Fault(classify(ports, &error)),
+                    ServerOutcome::Fault(fault),
                 );
             }
         }
     }
     (tools, outcomes)
-}
-
-fn classify<P>(ports: &P, error: &ToolListError) -> ListFault
-where
-    P: ToolListPorts,
-{
-    match error {
-        ToolListError::Fetch(fetch_error) => ports.classify_list_failure(fetch_error),
-        ToolListError::Access(_) | ToolListError::Internal(_) => ListFault {
-            tag: FaultTag::Internal,
-            status_code: None,
-        },
-    }
 }
 
 fn aggregate_reply<P>(
@@ -138,7 +134,10 @@ where
 {
     let errors: Vec<String> = outcomes
         .iter()
-        .filter_map(|(key, outcome)| outcome.fault_tag().map(|tag| format!("{key}: {tag}")))
+        .filter_map(|(key, outcome)| match outcome {
+            ServerOutcome::Ok { .. } => None,
+            ServerOutcome::Fault(fault) => Some(format!("{key}: {}", fault.tag.as_str())),
+        })
         .collect();
     let server_outcomes = outcomes
         .iter()

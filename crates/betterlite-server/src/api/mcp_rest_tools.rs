@@ -10,7 +10,6 @@ pub mod reply;
 pub mod single;
 pub mod types;
 
-#[cfg(test)]
 mod tests;
 
 use std::net::SocketAddr;

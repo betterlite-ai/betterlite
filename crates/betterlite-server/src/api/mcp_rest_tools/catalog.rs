@@ -74,7 +74,7 @@ where
     fetch_raw_tools(state.ports.as_ref(), &context, &cleared).await
 }
 
-fn pinnable_catalog(
+pub fn pinnable_catalog(
     upstream: &[MCPTool],
     served: &[MCPTool],
 ) -> Result<BTreeMap<String, PinnedMCPTool>, ToolListError> {
@@ -84,7 +84,20 @@ fn pinnable_catalog(
         if !served_names.contains(tool.name.as_str()) {
             continue;
         }
-        entries.insert(tool.name.clone(), pinned_entry(tool));
+        // PinnedMCPTool(description=tool.description or "", input_schema=tool.input_schema)
+        entries.insert(
+            tool.name.clone(),
+            JsonValue::Object(BTreeMap::from([
+                (
+                    "description".to_owned(),
+                    JsonValue::String(tool.description.clone().unwrap_or_default()),
+                ),
+                (
+                    "input_schema".to_owned(),
+                    JsonValue::Object(tool.input_schema.clone()),
+                ),
+            ])),
+        );
     }
     let parsed = parse_pinned_tools(JsonValue::Object(entries)).map_err(|error| {
         ToolListError::Internal(format!(
@@ -92,18 +105,4 @@ fn pinnable_catalog(
         ))
     })?;
     Ok(parsed.unwrap_or_default())
-}
-
-// PinnedMCPTool(description=tool.description or "", input_schema=tool.input_schema)
-fn pinned_entry(tool: &MCPTool) -> JsonValue {
-    JsonValue::Object(BTreeMap::from([
-        (
-            "description".to_owned(),
-            JsonValue::String(tool.description.clone().unwrap_or_default()),
-        ),
-        (
-            "input_schema".to_owned(),
-            JsonValue::Object(tool.input_schema.clone()),
-        ),
-    ]))
 }

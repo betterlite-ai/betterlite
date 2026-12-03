@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, user_api_key_has_admin_view};
 use betterlite_mcp::registry::servers::SharedRegistry;
-use betterlite_mcp::registry_ip_filter::{IpFilteredIds, filter_server_ids_by_ip_with_info};
+use betterlite_mcp::registry_ip_filter::{self as ip_filter, IpFilteredIds};
 use betterlite_mcp::rest_access::acting::resolve_acting_auth;
 use betterlite_mcp::rest_access::allowed::AccessContexts;
 use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
@@ -16,9 +16,9 @@ use super::aggregate::{AggregateRequest, list_aggregate};
 use super::error::{ToolFetchError, ToolListError};
 use super::facts::{CallerFacts, RequestFacts};
 use super::ports::ToolListDeps;
-use super::reply::ToolListReply;
+use super::reply::{DetailBody, ToolListReply};
 use super::single::{SingleRequest, list_single};
-use super::types::{ToolsBody, VirtualToolDefinition};
+use super::types::ToolsBody;
 
 pub struct ToolListRequest<'request> {
     pub query: Option<&'request str>,
@@ -45,11 +45,21 @@ where
     };
     let facts = match RequestFacts::read(&request, &state.network) {
         Ok(facts) => facts,
-        Err(error) => return header_failure_reply(&error),
+        Err(error) => return failure_reply(&error, None, true),
     };
     // reject_disallowed_mcp_client sits outside the try block, so its rejection always propagates
     if let Err(error) = state.ports.reject_client(&facts.raw, auth) {
-        return rejection_reply(&error);
+        return match error {
+            RestAccessError::Http { status, detail } => {
+                ToolListReply::json(status, &DetailBody { detail: &detail })
+            }
+            RestAccessError::Port(message) => ToolListReply::json(
+                500,
+                &DetailBody {
+                    detail: &RestDetail::Text(message),
+                },
+            ),
+        };
     }
     match run(state, auth, &params, &facts).await {
         Ok(reply) => reply,
@@ -68,23 +78,22 @@ where
     H: GuardrailHook + Sync,
 {
     // Before the mcp_server_name fallback the query's own server_id is what the error path decides on
-    let original_present = params
-        .server_id
-        .as_deref()
-        .is_some_and(|value| !value.is_empty());
+    let server_id = params.server_id.as_deref();
+    let original_present = server_id.is_some_and(|value| !value.is_empty());
     let acting = resolve_acting_auth(params.toolset_name.as_deref(), auth, state.ports.as_ref())
         .await
         .map_err(|error| (ToolListError::Access(error), original_present))?;
-    let server_present = params.server_present();
+    let server_present = params.merged().is_some_and(|value| !value.is_empty());
     let apply_tool_filters = !(params.include_disabled && user_api_key_has_admin_view(&acting));
     let caller = CallerFacts::read(&acting).map_err(|error| (error, server_present))?;
-    if virtual_tools_apply(
-        apply_tool_filters,
-        params.merged(),
-        params.toolset_name.as_deref(),
-        &caller,
-    ) {
-        return Ok(virtual_tools_reply(state.ports.virtual_tool_definitions()));
+    if apply_tool_filters
+        && params.merged().is_none()
+        && params.toolset_name.is_none()
+        && caller.tool_search_enabled
+    {
+        return Ok(ToolListReply::success(
+            state.ports.virtual_tool_definitions(),
+        ));
     }
     let allowed = allowed_ids(
         state.ports.as_ref(),
@@ -152,29 +161,6 @@ where
     }
 }
 
-fn virtual_tools_apply(
-    apply_filters: bool,
-    merged_server_id: Option<&str>,
-    toolset_name: Option<&str>,
-    caller: &CallerFacts,
-) -> bool {
-    apply_filters
-        && merged_server_id.is_none()
-        && toolset_name.is_none()
-        && caller.tool_search_enabled
-}
-
-fn virtual_tools_reply(tools: Vec<VirtualToolDefinition>) -> ToolListReply {
-    ToolListReply::json(
-        200,
-        &ToolsBody {
-            tools,
-            error: None,
-            message: "Successfully retrieved tools".to_owned(),
-        },
-    )
-}
-
 async fn allowed_ids<P>(
     ports: &P,
     registry: &SharedRegistry,
@@ -191,27 +177,10 @@ where
     }
     let ids: Vec<String> = union.into_iter().collect();
     let guard = registry.read().await;
-    Ok(filter_server_ids_by_ip_with_info(&guard, &ids, client_ip))
-}
-
-fn header_failure_reply(error: &ToolListError) -> ToolListReply {
-    match error {
-        ToolListError::Access(RestAccessError::Http { status, detail }) => {
-            ToolListReply::detail(*status, detail.clone())
-        }
-        ToolListError::Fetch(_)
-        | ToolListError::Access(RestAccessError::Port(_))
-        | ToolListError::Internal(_) => failure_reply(error, None, false),
-    }
-}
-
-fn rejection_reply(error: &RestAccessError) -> ToolListReply {
-    match error {
-        RestAccessError::Http { status, detail } => ToolListReply::detail(*status, detail.clone()),
-        RestAccessError::Port(message) => {
-            ToolListReply::detail(500, RestDetail::Text(message.clone()))
-        }
-    }
+    // ast-grep-ignore: no-long-names - a merged B10145 helper whose name the reference fixes
+    Ok(ip_filter::filter_server_ids_by_ip_with_info(
+        &guard, &ids, client_ip,
+    ))
 }
 
 fn failure_reply(
@@ -227,7 +196,7 @@ fn failure_reply(
         }
         ToolListError::Access(RestAccessError::Http { status, detail }) => {
             if *status == 404 || server_present {
-                ToolListReply::detail(*status, detail.clone())
+                ToolListReply::json(*status, &DetailBody { detail })
             } else {
                 ToolListReply::unexpected(format!("An unexpected error occurred: {detail}"))
             }
@@ -235,6 +204,9 @@ fn failure_reply(
         ToolListError::Access(RestAccessError::Port(message))
         | ToolListError::Internal(message) => {
             ToolListReply::unexpected(format!("An unexpected error occurred: {message}"))
+        }
+        ToolListError::Filter(error) => {
+            ToolListReply::unexpected(format!("An unexpected error occurred: {error}"))
         }
         ToolListError::Fetch(ToolFetchError::Listed(error)) => {
             ToolListReply::unexpected(format!("An unexpected error occurred: {error}"))
@@ -265,9 +237,5 @@ impl QueryParams {
             Some(value) => Some(value),
             None => self.mcp_server_name.as_deref(),
         }
-    }
-
-    fn server_present(&self) -> bool {
-        self.merged().is_some_and(|value| !value.is_empty())
     }
 }
