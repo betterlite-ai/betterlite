@@ -150,18 +150,17 @@ pub struct Observed {
 pub async fn observe(input: ObserveInput) -> Result<Observed, OracleError> {
     let source = generated_config(&input);
     let state = state_yaml(&source, input.has_database)?;
-    let headers = header_map(
-        &input
-            .headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect::<Vec<(&str, &str)>>(),
-    )?;
+    let header_pairs = input
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect::<Vec<(&str, &str)>>();
+    let headers = header_map(&header_pairs)?;
     let master = input.master_key.as_deref().map(SecretString::from);
     let observed = if input.mode == "websocket" {
         observe_websocket(&input, state, master, &headers).await
     } else {
-        observe_http(&input, state, master, headers).await
+        observe_http(&input, state, master, &header_pairs).await
     };
     Ok(observed)
 }
@@ -245,7 +244,7 @@ async fn observe_http(
     input: &ObserveInput,
     state: Arc<ServerState>,
     master: Option<SecretString>,
-    headers: HeaderMap,
+    headers: &[(&str, &str)],
 ) -> Observed {
     let method = if input.method.is_empty() {
         "GET"
@@ -257,14 +256,13 @@ async fn observe_http(
     } else {
         input.path.as_str()
     };
-    let Ok(mut request) = request(method, path, &[], &input.body) else {
+    let Ok(request) = request(method, path, headers, &input.body) else {
         return Observed {
             outcome: "denied".to_owned(),
             status: Some(400),
             close: None,
         };
     };
-    *request.headers_mut() = headers;
     match Box::pin(authorized(&state, master, request)).await {
         Ok(_) => Observed {
             outcome: "allowed".to_owned(),
