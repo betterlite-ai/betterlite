@@ -27,9 +27,11 @@ use tower::ServiceExt as _;
 
 use super::JwtKeyStageInput;
 use crate::auth::auth_identity::{AuthBackend, INSTALLED_STAGES, StageInput, dispatch};
+use crate::auth::failures::stage_failure_response;
 use crate::auth::prefetch_stage;
 use crate::routes;
 use crate::routes::tests::state_for;
+use crate::virtual_key_auth::authorize;
 
 const TOKEN: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJzdWIiOiJ1c2VyLTEifQ.c2ln";
 
@@ -199,19 +201,26 @@ async fn non_llm_route_skips_the_early_key_fetch() {
     }
     .load("general_settings:\n  master_key: secret-master-key\n")
     .unwrap();
-    let application = routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let state = state_for(&config);
     let http: Arc<dyn JwksHttp> = Arc::new(UnreachableJwks);
-    let request = Request::get("/user/auth")
+    let mut request = Request::get("/user/auth")
         .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
         .extension(resolver_with(http))
         .body(Body::empty())
         .unwrap();
-    let response = application.oneshot(request).await.unwrap();
+    request.extensions_mut().insert(Arc::clone(&state));
+    let denied = match Box::pin(authorize(
+        state,
+        Some(SecretString::from("secret-master-key".to_owned())),
+        request,
+        stage_failure_response,
+    ))
+    .await
+    {
+        Ok(_) => panic!("the non-LLM route authenticated instead of answering with user auth"),
+        Err(denied) => denied,
+    };
+    let response = *denied.response;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let text = String::from_utf8(body.to_vec()).unwrap();
