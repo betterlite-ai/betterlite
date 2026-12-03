@@ -62,7 +62,10 @@ macro_rules! project_budget_fields {
                     .clone()
                     .unwrap_or(Json::Null),
             ),
-            (USER_SPEND_KEY, decimal_json(logged.user_spend)),
+            (
+                USER_SPEND_KEY,
+                logged.user_spend.map_or(Json::Null, decimal_json),
+            ),
             (
                 USER_MAX_BUDGET_KEY,
                 logged.user_max_budget.map_or(Json::Null, decimal_json),
