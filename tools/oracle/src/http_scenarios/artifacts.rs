@@ -169,7 +169,7 @@ fn write_log(path: &Path, log: &str, secrets: &[SecretString]) -> Result<(), Sce
     })
 }
 
-fn redact_text(text: &str, secrets: &[SecretString]) -> String {
+pub(super) fn redact_text(text: &str, secrets: &[SecretString]) -> String {
     let mut redacted = text.to_owned();
     for secret in secrets {
         let raw = secret.expose_secret();
