@@ -1,0 +1,13 @@
+{
+  "kind": "helper",
+  "name": "mcp-access-source-team-no-user-grants",
+  "call": {
+    "b4671": {
+      "function": "source_team"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
