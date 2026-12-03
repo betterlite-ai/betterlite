@@ -118,3 +118,130 @@ fn answer_message_carries_the_refusal_holder(
         "{message}"
     );
 }
+
+// Usage maps the ANTHROPIC and DEEPSEEK cache counts into prompt_tokens_details and still keeps them through setattr.
+#[test]
+fn cache_usage_counts_fill_prompt_token_details() {
+    let provider = Provider::HostedPlatform(HostedPlatform::Perplexity);
+    let prepared = provider
+        .prepare(
+            &chat("sonar", false, ""),
+            &deployment("sonar", true),
+            &catalog(),
+        )
+        .unwrap();
+    let response = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"id":"reply","object":"chat.completion","created":1,"model":"sonar","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11,"cache_read_input_tokens":6,"cache_creation_input_tokens":2}}"#.to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("chat reply")
+    };
+    let details = reply.usage.prompt_tokens_details.as_ref().unwrap();
+    assert_eq!(details.get("cached_tokens"), Some(&Some(6_u64)));
+    assert_eq!(details.get("cache_write_tokens"), Some(&Some(2_u64)));
+    assert_eq!(
+        reply.usage.passthrough.get("cache_read_input_tokens"),
+        Some(&serde_json::json!(6_u64))
+    );
+    assert_eq!(
+        reply.usage.passthrough.get("cache_creation_input_tokens"),
+        Some(&serde_json::json!(2_u64))
+    );
+}
+
+// Usage maps DEEPSEEK's cache hit count into the same cached_tokens the ANTHROPIC key fills.
+#[test]
+fn prompt_cache_hit_tokens_fill_cached_tokens() {
+    let provider = Provider::HostedPlatform(HostedPlatform::Perplexity);
+    let prepared = provider
+        .prepare(
+            &chat("sonar", false, ""),
+            &deployment("sonar", true),
+            &catalog(),
+        )
+        .unwrap();
+    let response = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"id":"reply","object":"chat.completion","created":1,"model":"sonar","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5,"prompt_cache_hit_tokens":2}}"#.to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("chat reply")
+    };
+    let details = reply.usage.prompt_tokens_details.as_ref().unwrap();
+    assert_eq!(details.get("cached_tokens"), Some(&Some(2_u64)));
+    assert_eq!(
+        reply.usage.passthrough.get("prompt_cache_hit_tokens"),
+        Some(&serde_json::json!(2_u64))
+    );
+}
+
+// server_tool_use and cost are Usage's own parameters, so a value that is present is kept and passes through.
+#[test]
+fn server_tool_use_and_cost_pass_through_when_present() {
+    let provider = Provider::HostedPlatform(HostedPlatform::Perplexity);
+    let prepared = provider
+        .prepare(
+            &chat("sonar", false, ""),
+            &deployment("sonar", true),
+            &catalog(),
+        )
+        .unwrap();
+    let response = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"id":"reply","object":"chat.completion","created":1,"model":"sonar","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"server_tool_use":{"web_search_requests":3},"cost":0.5}}"#.to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("chat reply")
+    };
+    assert_eq!(
+        reply.usage.passthrough.get("server_tool_use"),
+        Some(&serde_json::json!({"web_search_requests": 3}))
+    );
+    assert_eq!(
+        reply.usage.passthrough.get("cost"),
+        Some(&serde_json::json!(0.5))
+    );
+}
+
+// Usage keeps an unconsumed key even when it is null, and deletes only its own null parameters.
+#[test]
+fn a_null_unconsumed_usage_key_is_kept() {
+    let provider = Provider::HostedPlatform(HostedPlatform::Perplexity);
+    let prepared = provider
+        .prepare(
+            &chat("sonar", false, ""),
+            &deployment("sonar", true),
+            &catalog(),
+        )
+        .unwrap();
+    let response = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"id":"reply","object":"chat.completion","created":1,"model":"sonar","choices":[{"index":0,"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"custom_field":null,"server_tool_use":null,"cost":null}}"#.to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("chat reply")
+    };
+    assert_eq!(
+        reply.usage.passthrough.get("custom_field"),
+        Some(&serde_json::json!(null))
+    );
+    assert!(!reply.usage.passthrough.contains_key("server_tool_use"));
+    assert!(!reply.usage.passthrough.contains_key("cost"));
+}

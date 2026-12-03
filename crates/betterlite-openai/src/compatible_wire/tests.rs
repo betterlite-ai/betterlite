@@ -574,8 +574,10 @@ fn replays_the_compatible_reply_corpus(#[files("fuzz/corpus/compatible_reply/*")
 async fn the_fireworks_flag_reads_the_bundled_cost_map() {
     let bundled = BundledCatalog::default().get();
     let mut catalog = &*bundled;
-    let granted = catalog
+    let refused = catalog
         .supports_function_calling("accounts/fireworks/models/llama-v3p1-8b-instruct")
         .await;
-    assert!(!granted);
+    assert!(!refused);
+    let granted = catalog.supports_function_calling("deepseek-r1").await;
+    assert!(granted);
 }
