@@ -172,6 +172,7 @@ out_of_scope:
   - B2326 owns master_and_database; B875/B876 fill the backend/cached-session slots built here with the enabled and cached paths.
   - B054 supplies the custom/post-check ports owned here; enterprise-only bearer replacement is absent.
   - B855/B1225 own admission and reservation; B757 owns exception conversion and telemetry helpers.
+  - "B10249 builds the production ports behind B855's AuthAdmissionRule and CentralAuthChecksRule and inserts both rules from server state; the stages here run with whatever rule the request carries, and the tests insert one."
 pitfalls:
   - Authentication still runs for malformed bodies, but authorization and reservation must not run.
   - The master cache key is its hash; downstream identity must remain the stable master alias.
