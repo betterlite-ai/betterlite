@@ -65,15 +65,7 @@ where
     Catalog: CredentialCatalog + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
-    validate_managed_id(
-        flow.state.require_managed_files,
-        Some(file_id),
-        ResourceKind::File,
-        flow.state.managed_files.as_deref(),
-        flow.principal,
-    )
-    .await
-    .map_err(|error| Failure::Refused(errors::managed(&error)))?;
+    validate_managed_file(flow, file_id).await?;
     flow.absorb().await?;
     let selected = flow.provider(provider_path, query, Some("openai"))?;
     let custom_llm_provider = selected.unwrap_or_else(|| String::from("openai"));
@@ -97,6 +89,25 @@ where
     }
 
     unmanaged_read(flow, file_id, &custom_llm_provider).await
+}
+
+async fn validate_managed_file<Catalog, Grants>(
+    flow: &Flow<'_, Catalog, Grants>,
+    file_id: &str,
+) -> Result<(), Failure>
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
+    validate_managed_id(
+        flow.state.require_managed_files,
+        Some(file_id),
+        ResourceKind::File,
+        flow.state.managed_files.as_deref(),
+        flow.principal,
+    )
+    .await
+    .map_err(|error| Failure::Refused(errors::managed(&error)))
 }
 
 struct ModelRouting {

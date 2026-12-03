@@ -216,16 +216,16 @@ async fn verify_encoded_file_routing() {
     );
 
     let empty = r#"{"id":"","object":"file","bytes":3,"created_at":1,"filename":"a.txt","purpose":"assistants"}"#;
-    let sdk = Arc::new(Sdk::replying(Some(file_reply(file(empty)))));
-    let state = Setup::new(Arc::clone(&sdk))
+    let sdk_2 = Arc::new(Sdk::replying(Some(file_reply(file(empty)))));
+    let state_2 = Setup::new(Arc::clone(&sdk_2))
         .with_catalog(catalog(&[(
             "m",
             credentials("openai", "sk-routed", "https://routed.mock"),
         )]))
         .state();
-    let reply = call(&state, Some(&caller()), &format!("/files/{encoded}")).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(text(&reply.body, "/id"), "");
+    let reply_2 = call(&state_2, Some(&caller()), &format!("/files/{encoded}")).await;
+    assert_eq!(reply_2.status, StatusCode::OK);
+    assert_eq!(text(&reply_2.body, "/id"), "");
 }
 
 async fn verify_unmanaged_team_credentials() {
@@ -257,26 +257,32 @@ async fn verify_unmanaged_team_credentials() {
 #[tokio::test]
 async fn retrieve_managed_requirement() {
     let unified = managed_id("file-abc");
-    let sdk_1 = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
-    let state_1 = Setup::new(Arc::clone(&sdk_1)).state();
-    let reply_1 = call(&state_1, Some(&caller()), &format!("/files/{unified}")).await;
+    assert_unrouted_managed_behavior(&unified).await;
+    assert_managed_ownership_behavior(&unified).await;
+    assert_managed_model_routing_behavior().await;
+}
+
+async fn assert_unrouted_managed_behavior(unified: &str) {
+    let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
+    let state = Setup::new(Arc::clone(&sdk)).state();
+    let reply = call(&state, Some(&caller()), &format!("/files/{unified}")).await;
     assert_envelope(
-        &reply_1,
+        &reply,
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
     );
     assert_eq!(
-        text(&reply_1.body, "/error/message"),
+        text(&reply.body, "/error/message"),
         MANAGED_HOOK_MISSING_MESSAGE
     );
-    assert!(sdk_1.answers().is_empty());
+    assert!(sdk.answers().is_empty());
 
-    let state_2 = Setup::new(Arc::new(Sdk::default()))
+    let required = Setup::new(Arc::new(Sdk::default()))
         .requiring_managed_files()
         .state();
-    let reply_2 = call(&state_2, Some(&caller()), &format!("/files/{unified}")).await;
+    let reply_2 = call(&required, Some(&caller()), &format!("/files/{unified}")).await;
     assert_envelope(
         &reply_2,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -286,73 +292,88 @@ async fn retrieve_managed_requirement() {
     );
     assert_eq!(text(&reply_2.body, "/error/message"), OWNERSHIP_UNAVAILABLE);
 
-    let state_3 = Setup::new(Arc::new(Sdk::default()))
+    assert_raw_file_requires_managed_id().await;
+}
+
+async fn assert_raw_file_requires_managed_id() {
+    let required = Setup::new(Arc::new(Sdk::default()))
         .requiring_managed_files()
         .state();
-    let reply_3 = call(&state_3, Some(&caller()), "/files/f").await;
+    let reply = call(&required, Some(&caller()), "/files/f").await;
     assert_envelope(
-        &reply_3,
+        &reply,
         StatusCode::BAD_REQUEST,
         "invalid_request_error",
         None,
         "400",
     );
-    assert_eq!(text(&reply_3.body, "/error/message"), RAW_FILE);
+    assert_eq!(text(&reply.body, "/error/message"), RAW_FILE);
+}
 
-    let sdk_2 = Arc::new(Sdk::default());
-    let state_4 = Setup::new(Arc::clone(&sdk_2))
+async fn assert_managed_ownership_behavior(unified: &str) {
+    let sdk = Arc::new(Sdk::default());
+    let state = Setup::new(Arc::clone(&sdk))
         .with_checker(CheckerAccess::Denied, true)
         .state();
-    let reply_4 = call(&state_4, Some(&caller()), &format!("/files/{unified}")).await;
+    let reply = call(&state, Some(&caller()), &format!("/files/{unified}")).await;
     assert_envelope(
-        &reply_4,
+        &reply,
         StatusCode::FORBIDDEN,
         "permission_error",
         None,
         "403",
     );
     assert_eq!(
-        text(&reply_4.body, "/error/message"),
+        text(&reply.body, "/error/message"),
         "The caller does not have access to this managed file id."
     );
-    assert!(sdk_2.answers().is_empty());
+    assert!(sdk.answers().is_empty());
 
-    let sdk_3 = Arc::new(Sdk::default());
-    let state_5 = Setup::new(Arc::clone(&sdk_3))
+    let sdk_2 = Arc::new(Sdk::default());
+    let state_2 = Setup::new(Arc::clone(&sdk_2))
         .with_checker(CheckerAccess::Allowed, true)
         .state();
-    let reply_5 = call(&state_5, Some(&caller()), &format!("/files/{unified}")).await;
+    let reply_2 = call(&state_2, Some(&caller()), &format!("/files/{unified}")).await;
     assert_envelope(
-        &reply_5,
+        &reply_2,
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
     );
     assert_eq!(
-        text(&reply_5.body, "/error/message"),
+        text(&reply_2.body, "/error/message"),
         MANAGED_HOOK_MISSING_MESSAGE
     );
-    assert!(sdk_3.answers().is_empty());
+    assert!(sdk_2.answers().is_empty());
+}
 
-    let sdk_4 = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
-    let state_6 = Setup::new(Arc::clone(&sdk_4)).state();
-    let reply_6 = call(&state_6, Some(&caller()), "/files/f?model=m").await;
+async fn assert_managed_model_routing_behavior() {
+    assert_missing_model_router().await;
+    assert_forbidden_model_grant().await;
+}
+
+async fn assert_missing_model_router() {
+    let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
+    let state = Setup::new(Arc::clone(&sdk)).state();
+    let reply = call(&state, Some(&caller()), "/files/f?model=m").await;
     assert_envelope(
-        &reply_6,
+        &reply,
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
     );
     assert_eq!(
-        text(&reply_6.body, "/error/message"),
+        text(&reply.body, "/error/message"),
         "{'error': 'Router not initialized. Cannot use model-based routing.'}"
     );
-    assert!(sdk_4.answers().is_empty());
+    assert!(sdk.answers().is_empty());
+}
 
-    let sdk_5 = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
-    let grants_1 = Arc::new(Grants::denying(ProxyException::new(ProxyExceptionInit {
+async fn assert_forbidden_model_grant() {
+    let sdk = Arc::new(Sdk::replying(Some(file_reply(file(FILE)))));
+    let grants = Arc::new(Grants::denying(ProxyException::new(ProxyExceptionInit {
         message: String::from("denied"),
         error_type: String::from("permission_error"),
         param: None,
@@ -361,26 +382,32 @@ async fn retrieve_managed_requirement() {
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })));
-    let state_7 = Setup::new(Arc::clone(&sdk_5))
+    let state = Setup::new(Arc::clone(&sdk))
         .with_catalog(catalog(&[(
             "m",
             credentials("openai", "sk-m", "https://m.mock"),
         )]))
-        .with_grants(grants_1)
+        .with_grants(grants)
         .state();
-    let reply_7 = call(&state_7, Some(&caller()), "/files/f?model=m").await;
+    let reply = call(&state, Some(&caller()), "/files/f?model=m").await;
     assert_envelope(
-        &reply_7,
+        &reply,
         StatusCode::FORBIDDEN,
         "permission_error",
         None,
         "403",
     );
-    assert!(sdk_5.answers().is_empty());
+    assert!(sdk.answers().is_empty());
 }
 
 #[tokio::test]
 async fn list_limits_and_ignored_cursor() {
+    assert_provider_ignores_list_parameters().await;
+    assert_invalid_list_limits().await;
+    assert_managed_list_is_allowed().await;
+}
+
+async fn assert_provider_ignores_list_parameters() {
     let listing = FileListing::Files(vec![file(FILE), file(SECOND)]);
     let sdk_1 = Arc::new(Sdk::replying(Some(listing_reply(listing.clone()))));
     let pre_call = Arc::new(PreCallFake::default());
@@ -412,7 +439,9 @@ async fn list_limits_and_ignored_cursor() {
     assert_eq!(recorded[2].kwargs.limit, None);
     assert_eq!(recorded[2].kwargs.after, None);
     assert_eq!(recorded[2].purpose, None);
+}
 
+async fn assert_invalid_list_limits() {
     let limit_pre_call = Arc::new(PreCallFake::default());
     let state_2 = Setup::new(Arc::new(Sdk::default()))
         .with_pre_call(Arc::clone(&limit_pre_call))
@@ -449,189 +478,211 @@ async fn list_limits_and_ignored_cursor() {
     assert_eq!(text(&reply_6.body, "/detail/0/input"), "abc");
     assert!(reply_6.body.pointer("/error").is_none());
     assert!(limit_pre_call.calls().is_empty());
+}
 
-    let sdk_2 = Arc::new(Sdk::replying(Some(listing_reply(listing))));
-    let state_3 = Setup::new(Arc::clone(&sdk_2))
+async fn assert_managed_list_is_allowed() {
+    let sdk = Arc::new(Sdk::replying(Some(listing_reply(FileListing::Files(
+        vec![file(FILE)],
+    )))));
+    let state = Setup::new(Arc::clone(&sdk))
         .requiring_managed_files()
         .state();
-    let reply_7 = call(&state_3, Some(&caller()), "/files").await;
-    assert_eq!(reply_7.status, StatusCode::OK);
-    assert_eq!(sdk_2.answers().len(), 1);
+    let reply = call(&state, Some(&caller()), "/files").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(sdk.answers().len(), 1);
 }
 
 #[tokio::test]
 async fn list_target_selection() {
+    assert_model_precedes_list_targets().await;
+    assert_invalid_list_targets().await;
+    assert_single_target_and_team_credentials().await;
+    assert_provider_path_precedence().await;
+}
+
+async fn assert_model_precedes_list_targets() {
     let listing = FileListing::Files(vec![file(FILE)]);
-    let grants_1 = Arc::new(Grants::default());
-    let sdk_1 = Arc::new(Sdk::replying(Some(listing_reply(listing.clone()))));
-    let state_1 = Setup::new(Arc::clone(&sdk_1))
+    let grants = Arc::new(Grants::default());
+    let sdk = Arc::new(Sdk::replying(Some(listing_reply(listing))));
+    let state = Setup::new(Arc::clone(&sdk))
         .with_catalog(catalog(&[(
             "m",
             credentials("openai", "sk-m", "https://m.mock"),
         )]))
-        .with_grants(Arc::clone(&grants_1))
+        .with_grants(Arc::clone(&grants))
         .state();
-    let reply_1 = call(
-        &state_1,
+    let reply = call(
+        &state,
         Some(&caller()),
         "/files?model=m&target_model_names=a%2Cb",
     )
     .await;
-    assert_eq!(reply_1.status, StatusCode::OK);
-    assert_eq!(grants_1.asked(), vec![String::from("m")]);
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(grants.asked(), vec![String::from("m")]);
     assert_eq!(
-        sdk_1.answers()[0].kwargs.api_base.as_deref(),
+        sdk.answers()[0].kwargs.api_base.as_deref(),
         Some("https://m.mock")
     );
+}
 
-    let state_2 = Setup::new(Arc::new(Sdk::default()))
+async fn assert_invalid_list_targets() {
+    let state = Setup::new(Arc::new(Sdk::default()))
         .with_catalog(catalog(&[(
             "a",
             credentials("openai", "sk-a", "https://a.mock"),
         )]))
         .state();
-    let reply_2 = call(&state_2, Some(&caller()), "/files?target_model_names=a%2Cb").await;
+    for uri in [
+        "/files?target_model_names=a%2Cb",
+        "/files?target_model_names=a%2C",
+    ] {
+        let reply = call(&state, Some(&caller()), uri).await;
+        assert_envelope(
+            &reply,
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            None,
+            "400",
+        );
+        assert_eq!(text(&reply.body, "/error/message"), TARGET_NAMES_MESSAGE);
+    }
+    let no_router = Setup::new(Arc::new(Sdk::default())).state();
+    let reply_2 = call(&no_router, Some(&caller()), "/files?target_model_names=a").await;
     assert_envelope(
         &reply_2,
-        StatusCode::BAD_REQUEST,
-        "invalid_request_error",
-        None,
-        "400",
-    );
-    assert_eq!(text(&reply_2.body, "/error/message"), TARGET_NAMES_MESSAGE);
-    let reply_3 = call(&state_2, Some(&caller()), "/files?target_model_names=a%2C").await;
-    assert_envelope(
-        &reply_3,
-        StatusCode::BAD_REQUEST,
-        "invalid_request_error",
-        None,
-        "400",
-    );
-    assert_eq!(text(&reply_3.body, "/error/message"), TARGET_NAMES_MESSAGE);
-
-    let state_3 = Setup::new(Arc::new(Sdk::default())).state();
-    let reply_4 = call(&state_3, Some(&caller()), "/files?target_model_names=a").await;
-    assert_envelope(
-        &reply_4,
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
     );
     assert_eq!(
-        text(&reply_4.body, "/error/message"),
+        text(&reply_2.body, "/error/message"),
         ROUTER_NOT_INITIALIZED_MESSAGE
     );
+}
 
-    let grants_2 = Arc::new(Grants::default());
-    let sdk_2 = Arc::new(Sdk::replying(Some(listing_reply(listing.clone()))));
-    let state_4 = Setup::new(Arc::clone(&sdk_2))
+async fn assert_single_target_and_team_credentials() {
+    let listing = FileListing::Files(vec![file(FILE)]);
+    let grants = Arc::new(Grants::default());
+    let sdk = Arc::new(Sdk::replying(Some(listing_reply(listing))));
+    let state = Setup::new(Arc::clone(&sdk))
         .with_catalog(catalog(&[(
             " a ",
             credentials("openai", "sk-space", "https://space.mock"),
         )]))
-        .with_grants(Arc::clone(&grants_2))
+        .with_grants(Arc::clone(&grants))
         .state();
-    let reply_5 = call(
-        &state_4,
-        Some(&caller()),
-        "/files?target_model_names=%20a%20",
-    )
-    .await;
-    assert_eq!(reply_5.status, StatusCode::OK);
-    assert_eq!(grants_2.asked(), vec![String::from(" a ")]);
+    let reply = call(&state, Some(&caller()), "/files?target_model_names=%20a%20").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(grants.asked(), vec![String::from(" a ")]);
     assert_eq!(
-        sdk_2.answers()[0].kwargs.api_base.as_deref(),
+        sdk.answers()[0].kwargs.api_base.as_deref(),
         Some("https://space.mock")
     );
 
-    let sdk_3 = Arc::new(Sdk::replying(Some(listing_reply(listing.clone()))));
-    let state_5 = Setup::new(Arc::clone(&sdk_3))
+    assert_purpose_values_are_preserved().await;
+}
+
+async fn assert_purpose_values_are_preserved() {
+    let sdk = Arc::new(Sdk::replying(Some(listing_reply(FileListing::Files(
+        vec![file(FILE)],
+    )))));
+    let state = Setup::new(Arc::clone(&sdk))
         .with_catalog(catalog(&[(
             "gpt-4o",
             credentials("openai", "sk-team", "https://team.mock"),
         )]))
         .state();
-    let reply_6 = call(
-        &state_5,
+    let reply = call(
+        &state,
         Some(&caller()),
         "/files?target_model_names=&purpose=batch",
     )
     .await;
-    assert_eq!(reply_6.status, StatusCode::OK);
-    assert_eq!(sdk_3.answers()[0].purpose.as_deref(), Some("batch"));
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(sdk.answers()[0].purpose.as_deref(), Some("batch"));
     assert_eq!(
-        sdk_3.answers()[0].kwargs.api_base.as_deref(),
+        sdk.answers()[0].kwargs.api_base.as_deref(),
         Some("https://team.mock")
     );
-    let reply_7 = call(&state_5, Some(&caller()), "/files?purpose=").await;
-    assert_eq!(reply_7.status, StatusCode::OK);
+    let empty_purpose = call(&state, Some(&caller()), "/files?purpose=").await;
+    assert_eq!(empty_purpose.status, StatusCode::OK);
     assert_eq!(
-        sdk_3.answers().last().and_then(|call| call.purpose.clone()),
+        sdk.answers().last().and_then(|call| call.purpose.clone()),
         Some(String::new())
     );
+}
 
-    let path_sdk = Arc::new(Sdk::replying(Some(listing_reply(listing.clone()))));
-    let path_state = Setup::new(Arc::clone(&path_sdk))
+async fn assert_provider_path_precedence() {
+    let sdk = Arc::new(Sdk::replying(Some(listing_reply(FileListing::Files(
+        vec![file(FILE)],
+    )))));
+    let state = Setup::new(Arc::clone(&sdk))
         .with_catalog(catalog(&[(
             "gpt-4o",
             credentials("openai", "sk-team", "https://team.mock"),
         )]))
         .state();
-    let reply_8 = call(
-        &path_state,
+    let reply = call(
+        &state,
         Some(&caller()),
         "/openai/v1/files?custom_llm_provider=zzz",
     )
     .await;
-    assert_eq!(reply_8.status, StatusCode::OK);
+    assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(
-        path_sdk.answers()[0].kwargs.custom_llm_provider.0,
+        sdk.answers()[0].kwargs.custom_llm_provider.0,
         String::from("openai")
     );
 }
 
 #[tokio::test]
 async fn list_page_and_hooks() {
-    let hooks_1 = Arc::new(Hooks::default());
+    assert_file_list_projection_and_hooks().await;
+    assert_empty_list_and_existing_page().await;
+    assert_null_listing_error().await;
+    assert_list_hook_replacements().await;
+}
+
+async fn assert_file_list_projection_and_hooks() {
+    let hooks = Arc::new(Hooks::default());
     let pre_call = Arc::new(PreCallFake::with_call_id("call-1"));
-    let state_1 = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
+    let state = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
         FileListing::Files(vec![file(FILE), file(SECOND)]),
     )))))
-    .with_hooks(Arc::clone(&hooks_1))
+    .with_hooks(Arc::clone(&hooks))
     .with_pre_call(Arc::clone(&pre_call))
     .state();
-    let reply_1 = call(&state_1, Some(&caller()), "/files").await;
-    assert_eq!(reply_1.status, StatusCode::OK);
-    assert_eq!(text(&reply_1.body, "/object"), "list");
-    assert_eq!(text(&reply_1.body, "/data/0/id"), "f");
-    assert_eq!(text(&reply_1.body, "/data/1/id"), "g");
-    assert_eq!(text(&reply_1.body, "/first_id"), "f");
-    assert_eq!(text(&reply_1.body, "/last_id"), "g");
+    let reply = call(&state, Some(&caller()), "/files").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(text(&reply.body, "/object"), "list");
+    assert_eq!(text(&reply.body, "/data/0/id"), "f");
+    assert_eq!(text(&reply.body, "/data/1/id"), "g");
+    assert_eq!(text(&reply.body, "/first_id"), "f");
+    assert_eq!(text(&reply.body, "/last_id"), "g");
     assert_eq!(
-        reply_1
-            .body
-            .pointer("/has_more")
-            .and_then(JsonValue::as_bool),
+        reply.body.pointer("/has_more").and_then(JsonValue::as_bool),
         Some(false)
     );
     assert_eq!(
         pre_call.calls()[0].route_type,
         RouteType::ListFineTuningJobs
     );
-    assert_eq!(hooks_1.successes(), vec![String::from("call-1")]);
-    assert_eq!(hooks_1.statuses(), vec![String::from("call-1")]);
+    assert_eq!(hooks.successes(), vec![String::from("call-1")]);
+    assert_eq!(hooks.statuses(), vec![String::from("call-1")]);
+}
 
-    let state_2 = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
+async fn assert_empty_list_and_existing_page() {
+    let empty = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
         FileListing::Files(Vec::new()),
     )))))
     .state();
-    let reply_2 = call(&state_2, Some(&caller()), "/files").await;
-    assert_eq!(reply_2.status, StatusCode::OK);
-    null_at(&reply_2.body, "/first_id");
-    null_at(&reply_2.body, "/last_id");
+    let reply = call(&empty, Some(&caller()), "/files").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    null_at(&reply.body, "/first_id");
+    null_at(&reply.body, "/last_id");
     assert_eq!(
-        reply_2
+        reply
             .body
             .pointer("/data")
             .and_then(JsonValue::as_array)
@@ -639,64 +690,74 @@ async fn list_page_and_hooks() {
         Some(0)
     );
 
-    let state_3 = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
+    let existing = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
         FileListing::Page(Box::new(page(PAGE))),
     )))))
     .state();
-    let reply_3 = call(&state_3, Some(&caller()), "/files").await;
-    assert_eq!(reply_3.status, StatusCode::OK);
-    assert_eq!(text(&reply_3.body, "/object"), "list");
-    assert_eq!(text(&reply_3.body, "/first_id"), "f");
+    let page_reply = call(&existing, Some(&caller()), "/files").await;
+    assert_eq!(page_reply.status, StatusCode::OK);
+    assert_eq!(text(&page_reply.body, "/object"), "list");
+    assert_eq!(text(&page_reply.body, "/first_id"), "f");
     assert_eq!(
-        reply_3
+        page_reply
             .body
             .pointer("/has_more")
             .and_then(JsonValue::as_bool),
         Some(true)
     );
+}
 
-    let state_4 = Setup::new(Arc::new(Sdk::replying(None))).state();
-    let reply_4 = call(&state_4, Some(&caller()), "/files").await;
+async fn assert_null_listing_error() {
+    let state = Setup::new(Arc::new(Sdk::replying(None))).state();
+    let reply = call(&state, Some(&caller()), "/files").await;
     assert_envelope(
-        &reply_4,
+        &reply,
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
     );
     assert_eq!(
-        text(&reply_4.body, "/error/message"),
+        text(&reply.body, "/error/message"),
         PROVIDER_OR_TARGET_MESSAGE
     );
+}
 
-    let hooks_2 = Arc::new(Hooks::replacing(ListedResponse::File(FileMetadata::from(
+async fn assert_list_hook_replacements() {
+    let hooks = Arc::new(Hooks::replacing(ListedResponse::File(FileMetadata::from(
         &file(SECOND),
     ))));
-    let state_5 = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
+    let state = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
         FileListing::Files(vec![file(FILE)]),
     )))))
-    .with_hooks(Arc::clone(&hooks_2))
+    .with_hooks(Arc::clone(&hooks))
     .state();
-    let reply_5 = call(&state_5, Some(&caller()), "/files").await;
-    assert_eq!(reply_5.status, StatusCode::OK);
-    assert_eq!(text(&reply_5.body, "/id"), "g");
-    assert_eq!(hooks_2.successes().len(), 1);
+    let reply = call(&state, Some(&caller()), "/files").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(text(&reply.body, "/id"), "g");
+    assert_eq!(hooks.successes().len(), 1);
 
-    let hooks_3 = Arc::new(Hooks::replacing(ListedResponse::Built(built_page(&[
+    let hooks_2 = Arc::new(Hooks::replacing(ListedResponse::Built(built_page(&[
         file(SECOND),
     ]))));
-    let state_6 = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
+    let state_2 = Setup::new(Arc::new(Sdk::replying(Some(listing_reply(
         FileListing::Files(vec![file(FILE)]),
     )))))
-    .with_hooks(Arc::clone(&hooks_3))
+    .with_hooks(hooks_2)
     .state();
-    let reply_6 = call(&state_6, Some(&caller()), "/files").await;
-    assert_eq!(reply_6.status, StatusCode::OK);
-    assert_eq!(text(&reply_6.body, "/data/0/id"), "f");
+    let reply_2 = call(&state_2, Some(&caller()), "/files").await;
+    assert_eq!(reply_2.status, StatusCode::OK);
+    assert_eq!(text(&reply_2.body, "/data/0/id"), "f");
 }
 
 #[tokio::test]
 async fn read_headers_and_errors() {
+    assert_hidden_response_headers().await;
+    assert_upstream_status_and_http_errors().await;
+    assert_raised_proxy_and_normalized_errors().await;
+}
+
+async fn assert_hidden_response_headers() {
     let hidden_reply = FileReply {
         answer: ReadAnswer::File(Box::new(file(FILE))),
         hidden: hidden(&[
@@ -705,80 +766,88 @@ async fn read_headers_and_errors() {
             ("api_base", "https://mock.test/v1?secret=x"),
         ]),
     };
-    let state_1 = Setup::new(Arc::new(Sdk::replying(Some(hidden_reply)))).state();
-    let reply_1 = call(&state_1, Some(&caller()), "/files/f").await;
-    assert_eq!(reply_1.status, StatusCode::OK);
-    assert_eq!(header(&reply_1, "x-litellm-model-id"), "d");
-    assert_eq!(header(&reply_1, "x-litellm-cache-key"), "c");
+    let state = Setup::new(Arc::new(Sdk::replying(Some(hidden_reply)))).state();
+    let reply = call(&state, Some(&caller()), "/files/f").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(header(&reply, "x-litellm-model-id"), "d");
+    assert_eq!(header(&reply, "x-litellm-cache-key"), "c");
     assert_eq!(
-        header(&reply_1, "x-litellm-model-api-base"),
+        header(&reply, "x-litellm-model-api-base"),
         "https://mock.test/v1"
     );
-    assert_eq!(header(&reply_1, "x-litellm-version"), VERSION);
-    assert_eq!(header(&reply_1, "content-type"), "application/json");
+    assert_eq!(header(&reply, "x-litellm-version"), VERSION);
+    assert_eq!(header(&reply, "content-type"), "application/json");
 
     let owner = context(r#"{"api_key":"sk-test","allowed_model_region":"eu"}"#);
-    let reply_2 = call(&state_1, Some(&owner), "/files/f").await;
-    assert_eq!(header(&reply_2, "x-litellm-model-region"), "eu");
+    let owner_reply = call(&state, Some(&owner), "/files/f").await;
+    assert_eq!(header(&owner_reply, "x-litellm-model-region"), "eu");
 
-    let state_2 = Setup::new(Arc::new(Sdk::replying(Some(file_reply(file(FILE)))))).state();
-    let reply_3 = call(&state_2, Some(&caller()), "/files/f").await;
-    assert!(!reply_3.headers.contains_key("x-litellm-model-id"));
-    assert!(!reply_3.headers.contains_key("x-litellm-cache-key"));
-    assert!(!reply_3.headers.contains_key("x-litellm-model-api-base"));
-    assert_eq!(header(&reply_3, "x-litellm-version"), VERSION);
+    let missing = Setup::new(Arc::new(Sdk::replying(Some(file_reply(file(FILE)))))).state();
+    let missing_reply = call(&missing, Some(&caller()), "/files/f").await;
+    assert!(!missing_reply.headers.contains_key("x-litellm-model-id"));
+    assert!(!missing_reply.headers.contains_key("x-litellm-cache-key"));
+    assert!(
+        !missing_reply
+            .headers
+            .contains_key("x-litellm-model-api-base")
+    );
+    assert_eq!(header(&missing_reply, "x-litellm-version"), VERSION);
+}
 
-    let status_1 = StatusError {
+async fn assert_upstream_status_and_http_errors() {
+    let status = StatusError {
         status: 404,
         message: String::from("Error code: 404 - missing"),
         error_type: Some(String::from("invalid_request_error")),
         param: Some(String::from("file_id")),
         code: Some(String::from("404")),
     };
-    let hooks_1 = Arc::new(Hooks::default());
-    let state_3 = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Status(Box::new(
-        status_1,
+    let hooks = Arc::new(Hooks::default());
+    let state = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Status(Box::new(
+        status,
     )))))
-    .with_hooks(Arc::clone(&hooks_1))
+    .with_hooks(Arc::clone(&hooks))
     .state();
-    let reply_4 = call(&state_3, Some(&caller()), "/files/f").await;
+    let reply = call(&state, Some(&caller()), "/files/f").await;
     assert_envelope(
-        &reply_4,
+        &reply,
         StatusCode::NOT_FOUND,
         "invalid_request_error",
         Some("file_id"),
         "404",
     );
-    assert_eq!(hooks_1.failures(), vec![String::from("status 404")]);
+    assert_eq!(hooks.failures(), vec![String::from("status 404")]);
 
-    let state_4 = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Http {
+    let state_2 = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Http {
         status: 403,
         detail: String::from("forbidden"),
     })))
     .state();
-    let reply_5 = call(&state_4, Some(&caller()), "/files/f").await;
+    let reply_2 = call(&state_2, Some(&caller()), "/files/f").await;
     assert_envelope(
-        &reply_5,
+        &reply_2,
         StatusCode::FORBIDDEN,
         "permission_error",
         None,
         "403",
     );
+}
 
-    let state_5 = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Raised(
+async fn assert_raised_proxy_and_normalized_errors() {
+    let state = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Raised(
         String::from("boom"),
     ))))
     .state();
-    let reply_6 = call(&state_5, Some(&caller()), "/files/f").await;
+    let reply = call(&state, Some(&caller()), "/files/f").await;
     assert_envelope(
-        &reply_6,
+        &reply,
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal_server_error",
         None,
         "500",
     );
 
-    let list_failure = FileReadFailure::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
+    let proxy = ProxyException::new(ProxyExceptionInit {
         message: String::from("kept"),
         error_type: String::from("permission_error"),
         param: Some(String::from("None")),
@@ -786,31 +855,38 @@ async fn read_headers_and_errors() {
         headers: BTreeMap::new(),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
-    })));
-    let state_6 = Setup::new(Arc::new(Sdk::failing(list_failure))).state();
-    let reply_7 = call(&state_6, Some(&caller()), "/files").await;
+    });
+    let state_2 = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Proxy(Box::new(
+        proxy,
+    )))))
+    .state();
+    let reply_2 = call(&state_2, Some(&caller()), "/files").await;
     assert_envelope(
-        &reply_7,
+        &reply_2,
         StatusCode::FORBIDDEN,
         "permission_error",
         None,
         "403",
     );
 
-    let status_2 = StatusError {
+    assert_literal_none_error_param_is_normalized().await;
+}
+
+async fn assert_literal_none_error_param_is_normalized() {
+    let status = StatusError {
         status: 401,
         message: String::from("Error code: 401 - unauthorized"),
         error_type: None,
         param: Some(String::from("None")),
         code: None,
     };
-    let state_7 = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Status(Box::new(
-        status_2,
+    let state = Setup::new(Arc::new(Sdk::failing(FileReadFailure::Status(Box::new(
+        status,
     )))))
     .state();
-    let reply_8 = call(&state_7, Some(&caller()), "/files/f").await;
+    let reply = call(&state, Some(&caller()), "/files/f").await;
     assert_envelope(
-        &reply_8,
+        &reply,
         StatusCode::UNAUTHORIZED,
         "authentication_error",
         None,
