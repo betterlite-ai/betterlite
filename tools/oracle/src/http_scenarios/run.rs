@@ -232,9 +232,12 @@ pub(super) fn failure_lines(
         ("litellm", &difference.reference),
         ("betterlite", &difference.rust),
     ] {
-        let at = side
-            .pointer(&inner)
-            .map_or_else(|| "absent".to_owned(), Value::to_string);
+        let at = if side.is_object() {
+            side.pointer(&inner)
+                .map_or_else(|| "absent".to_owned(), Value::to_string)
+        } else {
+            side.to_string()
+        };
         let body = side
             .pointer("/body")
             .filter(|_| !inner.starts_with("/body"))
