@@ -245,9 +245,11 @@ fn apply_otel_service_names(
     slot: MetadataField,
     metadata: Option<&Metadata>,
 ) {
-    for (name, value) in metadata.into_iter().flatten() {
-        if OTEL_SERVICE_NAME_KEYS.contains(&name.as_str())
-            && let Some(text) = as_text(value).filter(|text| !text.trim().is_empty())
+    for name in OTEL_SERVICE_NAME_KEYS {
+        if let Some(text) = metadata
+            .and_then(|fields| fields.get(name))
+            .and_then(as_text)
+            .filter(|text| !text.trim().is_empty())
         {
             write_slot(data, slot, name, Json::Text(text.to_owned()));
         }
