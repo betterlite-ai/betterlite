@@ -45,6 +45,8 @@ dod:
     proof: [port-tests]
   - text: B855's admission state holds the port, so a server with a database admits managed agent keys through the real store.
     proof: [port-tests, port-postgres-tests]
+  - text: The installed port replaces the None B10249 left in state/auth_admission.rs, so a plain agent key passes admission again.
+    proof: [port-tests, port-postgres-tests]
 checks:
   optional: []
   commands:
