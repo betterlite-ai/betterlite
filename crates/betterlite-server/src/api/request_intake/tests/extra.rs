@@ -1,11 +1,15 @@
+use axum::http::{HeaderMap, HeaderValue};
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
 use betterlite_logging::logging_service_events::types::{ServiceEvent, ServiceType};
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
 use indexmap::IndexMap;
 use std::sync::Mutex;
 use tokio_util::task::TaskTracker;
 
 use super::*;
+use crate::api::request_intake::request::mcp_credential_header_names;
+use crate::api::request_intake::{IntakeCaller, IntakeServiceEventRecorder, replay, run};
 
 pub(super) fn assert_secret_field(result: &RequestIntakeResult) {
     let secret_fields = object_field(&result.data, "secret_fields");
@@ -39,11 +43,8 @@ pub(super) async fn assert_proxy_pre_call_event_is_scheduled() {
     let fixture = fixture("http://127.0.0.1:9/v1", "");
     let recorder = Arc::new(RecordedIntakeEvents::default());
     let tasks = TaskTracker::new();
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        "x-litellm-call-id",
-        axum::http::HeaderValue::from_static("call-1"),
-    );
+    let mut headers = HeaderMap::new();
+    headers.insert("x-litellm-call-id", HeaderValue::from_static("call-1"));
     let captured = Arc::clone(&recorder);
     let event_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
         captured.0.lock().expect("event lock").push(event);
@@ -168,7 +169,7 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
         server: Some(Arc::clone(&fixture.server)),
         auth: None,
         uri: "/v1/chat/completions".parse().expect("a URI"),
-        headers: axum::http::HeaderMap::new(),
+        headers: HeaderMap::new(),
         host: None,
         client_host: None,
         event_recorder: None,
@@ -232,7 +233,7 @@ fn chat_safe_header_exclusions_keep_provider_auth_for_redaction() {
         server: Some(Arc::clone(&carveout_fixture.server)),
         auth: None,
         uri: "/v1/chat/completions".parse().expect("a URI"),
-        headers: axum::http::HeaderMap::new(),
+        headers: HeaderMap::new(),
         host: None,
         client_host: None,
         event_recorder: None,

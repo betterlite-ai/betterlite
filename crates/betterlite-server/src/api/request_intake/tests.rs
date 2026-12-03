@@ -17,9 +17,8 @@ use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_intake::input::{
-    IntakePrincipal, RequestFacts, RequestIntakeInput, RequestIntakeResult,
+    RequestFacts, RequestIntakeInput, RequestIntakeResult,
 };
 use betterlite_core::api::request_intake::settings::{IntakeClock, IntakeObserver};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -549,8 +548,9 @@ async fn invalid_metadata_field(field: &str, body: Json) {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(sent.is_none(), "the provider is never called");
-    let reply: ErrorReply =
-        serde_json::from_value(response_json(response).await).expect("the error body");
+    let response = serde_json::to_value(response_json(response).await)
+        .expect("the response serializes as JSON");
+    let reply: ErrorReply = serde_json::from_value(response).expect("the error body");
     assert_eq!(reply.error.error_type, "bad_request_error");
     assert_eq!(reply.error.code, "400");
     assert_eq!(reply.error.param.as_deref(), Some(field));

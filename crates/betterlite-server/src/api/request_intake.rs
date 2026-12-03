@@ -78,7 +78,7 @@ where
                 .map(|ConnectInfo(address)| address.ip().to_string()),
             event_recorder: parts
                 .extensions
-                .get::<Arc<dyn IntakeServiceEventRecorder>>()
+                .get::<Arc<IntakeServiceEventRecorder>>()
                 .cloned(),
             tasks: parts.extensions.get::<TaskTracker>().cloned(),
         }))
