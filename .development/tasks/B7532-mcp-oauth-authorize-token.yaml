@@ -38,6 +38,7 @@ scope:
     - "crates/betterlite-server/src/mcp/dcr_flows/tests/testing.rs"
     - "crates/betterlite-server/src/mcp/dcr_flows.rs"
     - "crates/betterlite-server/src/mcp/oauth_routes/ports.rs"
+    - crates/betterlite-server/src/mcp/oauth_routes/wire.rs
     - "crates/betterlite-server/src/mcp/dcr_flows/mint.rs"
     - crates/betterlite-server/src/mcp/auth_flows.rs
     - crates/betterlite-server/src/mcp/auth_flows/**
@@ -107,5 +108,5 @@ pitfalls:
 review_level: security
 
 budget:
-  max_changed_lines: 2000
+  max_changed_lines: 2100
   max_new_expects: 0
