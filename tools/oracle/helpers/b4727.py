@@ -4,26 +4,27 @@ from contextlib import redirect_stdout
 from typing import Final, Protocol, TypedDict, cast
 
 from litellm.proxy._experimental.mcp_server import operations, rest_endpoints
+from litellm.proxy._experimental.mcp_server.mcp_server_manager import MCPServerManager
 from litellm.proxy._experimental.mcp_server.rest_endpoints import list_tool_rest_api  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L935-L948
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
 from mcp.types import Tool
-from pydantic import JsonValue as Json
-from pydantic import TypeAdapter
+from pydantic import JsonValue as Json, TypeAdapter
 from starlette.requests import Request
 from starlette.types import Scope
+from typing_extensions import override
 
 
 class ToolResponse(TypedDict):
     name: str
-    title: str | None
+    title: None
     description: str | None
     inputSchema: dict[str, Json]
-    execution: dict[str, Json] | None
-    outputSchema: dict[str, Json] | None
-    icons: list[Json] | None
-    annotations: dict[str, Json] | None
-    _meta: dict[str, Json] | None
+    execution: None
+    outputSchema: None
+    icons: None
+    annotations: None
+    _meta: None
     mcp_info: dict[str, Json]
 
 
@@ -51,36 +52,33 @@ TOOLS: Final[TypeAdapter[list[Tool]]] = TypeAdapter(list[Tool])
 RESPONSE: Final[TypeAdapter[list[ToolResponse]]] = TypeAdapter(list[ToolResponse])
 
 
-class StubManager:
+class StubManager(MCPServerManager):
     def __init__(self, server: MCPServer, tools: list[Tool]) -> None:
         self.server = server
         self.tools = tools
 
-    async def get_allowed_mcp_servers(self, user_api_key_auth: UserAPIKeyAuth) -> list[str]:
-        del user_api_key_auth
+    @override
+    async def get_allowed_mcp_servers(self, *args: object, **kwargs: object) -> list[str]:
+        del args, kwargs
         return [self.server.server_id]
 
-    def filter_server_ids_by_ip_with_info(  # ast-grep-ignore: no-long-names  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1020-L1032
-        self, server_ids: list[str], client_ip: str | None
-    ) -> tuple[list[str], int]:
+    @override
+    def get_mcp_server_by_id(
+        self, server_id: str, client_ip: str | None = None
+    ) -> MCPServer | None:
         del client_ip
-        return server_ids, 0
+        return self.server if server_id == self.server.server_id else None
 
-    def get_mcp_server_by_id(self, server_id: str) -> MCPServer | None:
-        if server_id != self.server.server_id:
-            return None
-        return self.server
-
-    async def _get_tools_from_server(self, **kwargs: Json) -> list[Tool]:
-        del kwargs
+    @override
+    async def _get_tools_from_server(self, *args: object, **kwargs: object) -> list[Tool]:
+        del args, kwargs
         return self.tools
 
 
 def run(input_value: Input) -> list[ToolResponse]:
     server = SERVER.validate_python(input_value["server"])
     tools = TOOLS.validate_python(input_value["tools"])
-    manager = StubManager(server, tools)
-    setattr(rest_endpoints, "global_mcp_server_manager", manager)  # ast-grep-ignore: no-reflection  # noqa: B010  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1020-L1032
+    rest_endpoints.global_mcp_server_manager = StubManager(server, tools)  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1020-L1032
     scope: Scope = {
         "type": "http", "method": "GET", "path": "/mcp-rest/tools/list",
         "headers": list[tuple[bytes, bytes]](), "query_string": b"",
