@@ -198,27 +198,9 @@ fn caller_for_server(server: Arc<ServerState>) -> IntakeCaller {
 }
 
 fn credential_header_data() -> IndexMap<String, Json> {
-    IndexMap::from([(
-        String::from("extra_headers"),
-        Json::Object(IndexMap::from([
-            (
-                String::from("x-provider-token"),
-                Json::Text(String::from("configured")),
-            ),
-            (
-                String::from("x-user-name"),
-                Json::Text(String::from("identity")),
-            ),
-            (
-                String::from("x-user-role"),
-                Json::Text(String::from("identity")),
-            ),
-            (
-                String::from("authorization"),
-                Json::Text(String::from("auth")),
-            ),
-        ])),
-    )])
+    object(json(
+        r#"{"extra_headers":{"x-provider-token":"configured","x-user-name":"identity","x-user-role":"identity","authorization":"auth"}}"#,
+    ))
 }
 
 fn mcp_header_map() -> IndexMap<String, String> {
