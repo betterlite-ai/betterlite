@@ -102,7 +102,7 @@ pub(super) fn read_state(
 ) -> (ResponsesReadState, Arc<RecordingPreCall>) {
     let mut state = ResponsesReadState::from_server(server);
     let recorder = RecordingPreCall::new(pre_call_settings(&server.config, defaults));
-    let pre_call: Arc<dyn PreCall<MessagesKey>> = Arc::clone(&recorder);
+    let pre_call: Arc<dyn PreCall<MessagesKey>> = Arc::<RecordingPreCall>::clone(&recorder);
     state.pre_call = pre_call;
     state.processor = processor;
     state.polling = polling;
@@ -406,7 +406,7 @@ pub(super) fn polling_router(
     polling: Arc<dyn PollingRouteStore>,
 ) -> (Router, Arc<FakeProcessor>) {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
     let (state, _recorder) = read_state(server, ModelDefaults::default(), processor, polling);
     (router_for(state), fake)
 }

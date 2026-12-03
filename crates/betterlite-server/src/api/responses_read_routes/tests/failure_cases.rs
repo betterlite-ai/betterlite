@@ -72,7 +72,7 @@ fn provider_label_is_openai(server: &Arc<ServerState>) {
 
 async fn failing_pre_call(server: &Arc<ServerState>, failure: PreCallFailure) -> Answer {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
     let (mut state, _recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -120,7 +120,7 @@ async fn assert_pre_call_failure(
 
 async fn non_object_body_is_internal(server: &Arc<ServerState>) {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
     let (state, _recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -183,7 +183,7 @@ async fn assert_managed_echo(server: &Arc<ServerState>, caller: &AuthContext, ca
     } = case;
     let managed = managed_id(server, &caller.principal);
     let fake = FakeProcessor::new(reply);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
     let (state, _recorder) = read_state(
         server,
         ModelDefaults::default(),

@@ -28,7 +28,7 @@ async fn foreign_provider_id_denied(
     caller: &AuthContext,
 ) {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
     let (state, _recorder) = read_state(server, completion_default(), processor, no_cache_store());
     let router = router_for(state);
     let path = format!("/v1/responses/{managed}");
@@ -115,7 +115,7 @@ async fn admin_reaches_managed_provider_id(
     caller: &AuthContext,
 ) {
     let fake = FakeProcessor::new(FakeReply::Get);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
     let (state, _recorder) = read_state(server, completion_default(), processor, no_cache_store());
     let router = router_for(state);
     let path = format!("/v1/responses/{managed}");

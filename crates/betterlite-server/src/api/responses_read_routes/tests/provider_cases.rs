@@ -32,7 +32,7 @@ async fn fake_exchange(
     reply: FakeReply,
 ) -> (Answer, Vec<RecordedCall>, Vec<RecordedProviderCall>) {
     let fake = FakeProcessor::new(reply);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
     let (state, recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -111,7 +111,7 @@ fn assert_reply_body(answer: &Answer, reply: FakeReply) {
 async fn check_alias(server: &Arc<ServerState>, version: &str, prefix: &str, alias: &Alias) {
     let path = format!("{prefix}/responses/{}{}", alias.id, alias.suffix);
     let fake = FakeProcessor::new(alias.reply);
-    let processor: Arc<dyn ResponsesProcessor> = Arc::clone(&fake);
+    let processor: Arc<dyn ResponsesProcessor> = Arc::<FakeProcessor>::clone(&fake);
     let (state, recorder) = read_state(
         server,
         ModelDefaults::default(),
@@ -401,8 +401,8 @@ enum SuccessRoute {
     Items,
 }
 
-struct SuccessCase<'a> {
-    managed: &'a str,
+struct SuccessCase<'response> {
+    managed: &'response str,
     route: SuccessRoute,
 }
 
@@ -489,11 +489,11 @@ fn assert_success_result(answer: &Answer, server: &Arc<ServerState>, route: Succ
     }
 }
 
-struct ProviderErrorCase<'a> {
-    managed: &'a str,
+struct ProviderErrorCase<'provider_error> {
+    managed: &'provider_error str,
     method: Method,
     status: u16,
-    reply: &'a str,
+    reply: &'provider_error str,
     error_type: JsonValue,
     error_code: JsonValue,
 }
