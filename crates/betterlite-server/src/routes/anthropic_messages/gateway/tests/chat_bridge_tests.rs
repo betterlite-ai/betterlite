@@ -18,17 +18,20 @@ async fn routed_chat_bridge_preserves_url_userinfo_authentication() {
     assert_eq!(text_of(&body), Some("bridged"));
     let request = upstream.finish().unwrap();
     assert!(request.line.contains("/chat/completions"));
+    let authorization_values: Vec<_> = request
+        .head
+        .lines()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("authorization")
+                .then_some(value.trim())
+        })
+        .collect();
+    assert!(authorization_values.contains(&"Basic cm91dGVyOnNlY3JldA=="));
     assert!(
-        request
-            .head
-            .to_ascii_lowercase()
-            .contains("authorization: basic cm91dGVyOnNlY3JldA==")
-    );
-    assert!(
-        !request
-            .head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer")
+        !authorization_values
+            .iter()
+            .any(|value| value.starts_with("Bearer "))
     );
     assert!(!request.body.contains("sk-routed"));
 }

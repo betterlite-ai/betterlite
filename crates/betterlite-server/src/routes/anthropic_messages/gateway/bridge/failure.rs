@@ -8,8 +8,8 @@ use betterlite_openai::chat::RequestError;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
-use super::chat::GatewayChatError;
-use super::render;
+use super::super::chat::GatewayChatError;
+use super::super::render;
 use crate::messages_call::MessagesCallError;
 
 pub(super) fn chat_failure(
