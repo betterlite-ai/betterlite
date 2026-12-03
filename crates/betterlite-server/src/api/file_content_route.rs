@@ -2,7 +2,7 @@ mod body;
 pub(crate) mod catalog;
 mod dispatch;
 mod flow;
-mod handler;
+pub(crate) mod handler;
 pub(crate) mod key;
 pub(crate) mod open;
 pub(crate) mod ports;

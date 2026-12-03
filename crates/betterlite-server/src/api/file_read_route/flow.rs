@@ -1,0 +1,190 @@
+use std::collections::BTreeMap;
+use std::mem;
+
+use super::ports::{FileReadFailure, FileReadState, Operation, ReadKey};
+use super::request::Query;
+use crate::api::fine_tuning_reply;
+use crate::api::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
+use crate::api::request_payload::{RequestJson, request_json};
+use crate::auth::body_buffering::{BufferError, read_body};
+use crate::auth::failures::{body_too_large_response, unreadable_body_response};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCallInput, PreCallOutput};
+use axum::body::Body;
+use axum::http::HeaderValue;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::Response;
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_read_route::{ProviderHints, ProviderSelection, select_provider};
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use http::request::Parts;
+use serde::Serialize;
+
+pub(super) mod dispatch;
+pub(super) mod failure;
+pub(super) mod provider;
+
+const CALL_ID: &str = "litellm_call_id";
+
+pub(super) enum Failure {
+    Response(Box<Response>),
+    Refused(FileReadFailure),
+}
+
+pub(super) struct Start<'flow, Catalog, Grants> {
+    pub(super) state: &'flow FileReadState<Catalog, Grants>,
+    pub(super) principal: &'flow Principal,
+    pub(super) auth: &'flow UserAPIKeyAuth,
+    pub(super) key: ReadKey,
+    pub(super) parts: &'flow Parts,
+    pub(super) body: Body,
+}
+
+pub(super) struct Flow<'flow, Catalog, Grants> {
+    pub(super) state: &'flow FileReadState<Catalog, Grants>,
+    pub(super) principal: &'flow Principal,
+    pub(super) auth: &'flow UserAPIKeyAuth,
+    pub(super) key: ReadKey,
+    pub(super) parts: &'flow Parts,
+    pub(super) operation: Operation,
+    pub(super) data: JsonMap,
+    // the parsed request body; LiteLLM reads it for the provider hint but never merges it into data
+    pub(super) body_data: JsonMap,
+    pub(super) hidden: JsonMap,
+    pub(super) body: Body,
+}
+
+impl<Catalog, Grants> Flow<'_, Catalog, Grants> {
+    pub(super) async fn pre_call(&mut self, route_type: RouteType) -> Result<(), Failure>
+    where
+        Catalog: Send + Sync,
+        Grants: Send + Sync,
+    {
+        let input = PreCallInput {
+            data: mem::take(&mut self.data),
+            request: self.parts,
+            key: &self.key,
+            route_type,
+            version: Some(self.state.version.as_str()),
+            model: None,
+            skip_guardrails: false,
+        };
+        match self.state.pre_call.pre_call(input).await {
+            Ok(PreCallOutput { data, .. }) => {
+                self.data = data;
+                Ok(())
+            }
+            Err(error) => {
+                self.data = error.data;
+                Err(Failure::Refused(failure::refused_pre_call(error.failure)))
+            }
+        }
+    }
+
+    pub(super) fn provider(
+        &self,
+        provider_path: Option<&str>,
+        query: &Query,
+        fallback: Option<&str>,
+    ) -> Result<Option<String>, Failure> {
+        let query_provider = provider_from_query(self.parts.uri.query());
+        let header = provider_from_headers(&self.parts.headers);
+        let body = self
+            .body_data
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let hints = ProviderHints {
+            path: provider_path.or(query.provider.as_deref()),
+            header: header.as_deref(),
+            query: query_provider.as_deref(),
+            body: provider_from_body(&body),
+        };
+        match select_provider(hints, fallback) {
+            ProviderSelection::Named(name) => Ok(Some(name)),
+            ProviderSelection::Missing => Ok(None),
+            ProviderSelection::NotText(value) => {
+                let rendered = serde_json::to_string(&value).unwrap_or_default();
+                Err(Failure::Refused(FileReadFailure::Raised(format!(
+                    "{rendered} is not a valid LlmProviders"
+                ))))
+            }
+        }
+    }
+
+    pub(super) async fn absorb(&mut self) -> Result<(), Failure>
+    where
+        Catalog: Send + Sync,
+        Grants: Send + Sync,
+    {
+        let limit = self.state.limits.max_json_bytes;
+        let bytes =
+            read_body(mem::take(&mut self.body), limit)
+                .await
+                .map_err(|error| match error {
+                    BufferError::TooLarge { observed } => {
+                        Failure::Response(Box::new(body_too_large_response(observed, limit)))
+                    }
+                    BufferError::Unreadable(_reason) => {
+                        Failure::Response(Box::new(unreadable_body_response()))
+                    }
+                })?;
+        let parsed = request_json(
+            self.parts,
+            &bytes,
+            &self.state.request_body,
+            &self.state.limits,
+        )
+        .map_err(Failure::Response)?;
+        if let RequestJson::Object(object) = parsed {
+            self.body_data = object;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish<Payload>(&self, body: &Payload) -> Result<Response, Failure>
+    where
+        Payload: Serialize,
+    {
+        let encoded = serde_json::to_vec(body)
+            .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
+        let mut response = Response::new(Body::from(encoded));
+        response
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        let headers = fine_tuning_reply::success_headers(
+            self.state.version.as_str(),
+            self.state.detailed_timing,
+            self.auth,
+            &self.hidden,
+        )
+        .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
+        response.headers_mut().extend(headers);
+        let call_id = self
+            .data
+            .get(CALL_ID)
+            .and_then(JsonValue::as_str)
+            .unwrap_or_default();
+        self.state.hooks.success_status(call_id);
+        Ok(response)
+    }
+}
+
+pub(super) fn routed_debug(operation: Operation, model: &str, original_file_id: Option<&str>) {
+    match operation {
+        Operation::Retrieve => {
+            if let Some(original) = original_file_id.filter(|original| !original.is_empty()) {
+                tracing::debug!(
+                    "Retrieved file using model: {}, original_id: {}",
+                    model,
+                    original
+                );
+            } else {
+                tracing::debug!("Retrieved file using model: {}", model);
+            }
+        }
+        Operation::List => tracing::debug!("Listed files using model: {}", model),
+    }
+}

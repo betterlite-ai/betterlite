@@ -1,0 +1,24 @@
+task: B1034
+deviations:
+  - what: A file read for Azure or a generic provider files config answers 500 with B1029's "the {config} file call is not implemented in this build" error; only openai, hosted_vllm and litellm_proxy reach the Files API.
+    why: The server implements the OpenAI-compatible branch of B1029's FileProviderRead dispatch; Azure and generic provider targets remain unbuilt in this server adapter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9411-L9445
+  - what: A deployment with no api_key and no team credential is called without an OpenAI key; OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_API_BASE, OPENAI_ORGANIZATION and the proxy's global api_key/api_base are not read as fallbacks.
+    why: betterlite reads credentials only from the request, the routed deployment row and the team snapshot; the environment and proxy-global fallbacks are not built for file reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L358-L378
+  - what: A team's BYOK file credentials are never preferred over the deployment's own key; apply_team_credentials sees an empty credential snapshot.
+    why: MIT carries no managed-file BYOK rows, so the team snapshot handed to B1020 has no entries and only the deployment row's model_info contributes credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L506-L519
+  - what: A limit query value outside the 64-bit integer range answers 422 int_parsing; LiteLLM's own bound check answers 400 invalid_request_error for any integer outside 1..=10000.
+    why: The query decoder parses limit into an i64 before the list limit validation runs, and a value it cannot hold is rejected as malformed input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L44-L59
+  - what: A files request without Authorization answers 401 auth_error with param "None" and code "401"; LiteLLM raises a bare exception and answers 500 Internal server error.
+    why: B756/B2326 own the missing-credential response, and betterlite answers a typed 401 instead of an unhandled exception.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1883-L1884
+kept_bugs:
+  - what: An unrouted legacy managed file id answers 500 internal_server_error with message "Managed files hook not found".
+    why: MIT LiteLLM without the enterprise hook behaves this way, and betterlite builds no managed files (decision 2026-10-31), so a setup that sends such an id gets the same error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1350-L1360
+  - what: With no model and no target_model_names, listing falls back to the provider files path for openai and does not forward limit or after to it.
+    why: The MIT list path ignores the managed filter arguments and lists through the provider, and a working MIT setup relies on that fallback answering its list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1770-L1799
