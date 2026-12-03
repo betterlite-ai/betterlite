@@ -59,33 +59,33 @@ async fn receive_span_before_body_then_preflight() {
     assert!(matches!(stamp.span, Some(ParentOtelSpan::Opaque)));
 
     let existing = moment - chrono::Duration::minutes(1);
-    let mut request = request(
+    let mut request_with_timestamp = request(
         "GET",
         "/v1/models",
         &[("authorization", "Bearer sk-master")],
         "",
     );
-    request.extensions_mut().insert(Received {
+    request_with_timestamp.extensions_mut().insert(Received {
         at: Some(existing),
         span: None,
     });
-    let authenticated = authorized(&state, master("sk-master"), request)
+    let authenticated = authorized(&state, master("sk-master"), request_with_timestamp)
         .await
         .unwrap_or_else(|_| panic!("an existing receive timestamp is preserved"));
     assert_eq!(received(&authenticated).at, Some(existing));
     assert_eq!(telemetry.started.load(Ordering::Acquire), 2_usize);
 
-    let mut request = request(
+    let mut request_with_span = request(
         "GET",
         "/v1/models",
         &[("authorization", "Bearer sk-master")],
         "",
     );
-    request.extensions_mut().insert(Received {
+    request_with_span.extensions_mut().insert(Received {
         at: Some(existing),
         span: Some(ParentOtelSpan::Opaque),
     });
-    let authenticated = authorized(&state, master("sk-master"), request)
+    let authenticated = authorized(&state, master("sk-master"), request_with_span)
         .await
         .unwrap_or_else(|_| panic!("an existing parent span is reused"));
     assert!(matches!(
