@@ -21,32 +21,28 @@ use crate::routes::tests::state_for;
     None,
     StatusCode::UNAUTHORIZED,
     "auth_error",
-    Some("None"),
-    "Authentication Error, No api key passed in."
+    (Some("None"), "Authentication Error, No api key passed in.")
 )]
 #[case::gateway_missing(
     GATEWAY_PATH,
     None,
     StatusCode::UNAUTHORIZED,
     "auth_error",
-    Some("None"),
-    "Authentication Error, No api key passed in."
+    (Some("None"), "Authentication Error, No api key passed in.")
 )]
 #[case::ordinary_invalid(
     MESSAGES_PATH,
     Some("sk-wrong"),
     StatusCode::BAD_REQUEST,
     "no_db_connection",
-    None,
-    "No connected db."
+    (None, "No connected db.")
 )]
 #[case::gateway_invalid(
     GATEWAY_PATH,
     Some("sk-wrong"),
     StatusCode::BAD_REQUEST,
     "no_db_connection",
-    None,
-    "No connected db."
+    (None, "No connected db.")
 )]
 #[tokio::test]
 async fn server_router_rejects_missing_and_invalid_keys(
@@ -54,9 +50,9 @@ async fn server_router_rejects_missing_and_invalid_keys(
     #[case] key: Option<&str>,
     #[case] status: StatusCode,
     #[case] error_type: &str,
-    #[case] param: Option<&str>,
-    #[case] message: &str,
+    #[case] expected: (Option<&str>, &str),
 ) {
+    let (param, message) = expected;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
