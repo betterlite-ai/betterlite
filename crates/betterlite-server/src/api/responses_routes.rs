@@ -4,6 +4,7 @@ mod chat;
 mod continuation;
 mod dispatch;
 pub(crate) mod handler;
+mod poll_cache;
 pub(crate) mod polling;
 pub(crate) mod processing;
 mod provider;
