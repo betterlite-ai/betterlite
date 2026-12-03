@@ -100,12 +100,10 @@ async fn run_openai_list(
     window: BatchListWindow,
     provider: OpenAiBatchListCall,
 ) -> Result<BatchListRouteResult, ProviderError> {
-    let page = batches_api(client)
-        .list_batches(
-            openai_connection(&window, provider),
-            window.after.as_deref(),
-            window.limit,
-        )
+    let connection = openai_connection(&window, provider);
+    let api = batches_api(client);
+    let page = api
+        .list_batches(connection, window.after.as_deref(), window.limit)
         .await
         .map_err(ProviderError::OpenAi)?;
     BatchListRouteResult::from_openai_page(page).map_err(ProviderError::Page)
@@ -124,6 +122,7 @@ fn openai_connection(window: &BatchListWindow, provider: OpenAiBatchListCall) ->
         client: None,
     }
 }
+
 async fn run_xai_list(
     client: &ProxiedClient,
     settings: &XaiSettings,
@@ -149,6 +148,7 @@ async fn run_xai_list(
         Err(error) => Err(ProviderError::Xai(error)),
     }
 }
+
 fn provider_request(input: ProviderInput) -> BatchProviderListInput {
     BatchProviderListInput {
         provider: input.provider,
