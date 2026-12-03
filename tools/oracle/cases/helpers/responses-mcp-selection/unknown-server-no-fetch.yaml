@@ -1,0 +1,57 @@
+kind: helper
+name: unknown-server-no-fetch
+call:
+  responses_mcp_selection:
+    settings:
+      separator: "-"
+      short_prefix_enabled: false
+      disable_user_agent_tags: false
+      extra_spend_tag_headers: []
+    servers: []
+    database: true
+    toolset_found: []
+    toolset_errors:
+      mystery: lookup failed
+    permissions: {}
+    permission_error: null
+    tools:
+      - type: mcp
+        server_url: https://gateway.example/mcp/mystery
+      - type: mcp
+        server_url: http://elsewhere.example/mcp/mystery
+    fetched_tools:
+      - name: mystery-run
+        description: null
+        inputSchema: null
+    allowed_servers: []
+    resolved_toolset_ids: []
+    resolved_mcp_servers: []
+    permission_context: null
+    parent_request: null
+calls:
+  - responses_mcp_selection:
+      settings:
+        separator: "-"
+        short_prefix_enabled: false
+        disable_user_agent_tags: false
+        extra_spend_tag_headers: []
+      servers: []
+      database: true
+      toolset_found: [mystery]
+      toolset_errors: {}
+      permissions: {}
+      permission_error: null
+      tools:
+        - type: mcp
+          server_url: https://gateway.example/mcp/mystery
+      fetched_tools:
+        - name: mystery-run
+          description: null
+          inputSchema: null
+      allowed_servers: []
+      resolved_toolset_ids: []
+      resolved_mcp_servers: []
+      permission_context: null
+      parent_request: null
+env: {}
+compare: {ignore: []}
