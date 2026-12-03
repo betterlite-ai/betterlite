@@ -80,7 +80,7 @@ pub struct ServerState {
     pub executor: Arc<ChatExecutor>,
     pub routing: RoutingState,
     pub shared: Arc<Shared>,
-    pub(crate) managed_batch_store: OnceLock<Option<Arc<PostgresStore>>>,
+    pub managed_batch_store: OnceLock<Option<Arc<PostgresStore>>>,
     pub adaptive_persistence: adaptive_persistence::Slot,
     pub anthropic_runtime: anthropic_runtime::Slot,
     pub auth_admission: auth_admission::Slot,

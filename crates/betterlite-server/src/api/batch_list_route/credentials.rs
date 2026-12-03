@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::response::IntoResponse as _;
-use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
 use betterlite_auth::auth_request_models::RequestedModels;
@@ -12,7 +11,7 @@ use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, Deploym
 use betterlite_core::api::file_credentials::routing::{
     AuthorizedCredentialsError, GrantRequest, ModelGrant,
 };
-use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_core::api::model_credentials::{CredentialLookupError, CredentialSource};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -187,17 +186,15 @@ pub(super) fn failure_response(
             }
             .into_response()
         }
-        AuthorizedCredentialsError::Credentials(
-            betterlite_core::api::model_credentials::CredentialLookupError::RouterMissing,
-        ) => response::no_router_failure(),
-        AuthorizedCredentialsError::Credentials(
-            betterlite_core::api::model_credentials::CredentialLookupError::ModelNotFound(_),
-        ) => response::model_failure(model, ModelFailure::NotFound),
-        AuthorizedCredentialsError::Credentials(
-            betterlite_core::api::model_credentials::CredentialLookupError::Source {
-                source, ..
-            },
-        ) => match source {},
+        AuthorizedCredentialsError::Credentials(CredentialLookupError::RouterMissing) => {
+            response::no_router_failure()
+        }
+        AuthorizedCredentialsError::Credentials(CredentialLookupError::ModelNotFound(_)) => {
+            response::model_failure(model, ModelFailure::NotFound)
+        }
+        AuthorizedCredentialsError::Credentials(CredentialLookupError::Source {
+            source, ..
+        }) => match source {},
     }
 }
 

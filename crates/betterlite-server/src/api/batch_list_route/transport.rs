@@ -12,10 +12,10 @@ use betterlite_core::api::batch_provider_list::{
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
+use betterlite_openai::batches::BatchesApi;
 use betterlite_openai::batches::error::{BatchesError, SdkError};
 use betterlite_openai::batches::http::HttpConstructor;
 use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
-use betterlite_openai::batches::{BatchOperation, BatchesApi};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
 use secrecy::SecretString;

@@ -89,6 +89,30 @@ async fn managed_batch_database() -> (PostgresFixture, Pool) {
     (fixture, pool)
 }
 
+async fn batch_list_upstream(
+    request: Request<Body>,
+    requests: Arc<AtomicUsize>,
+) -> axum::response::Response {
+    requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let authorization = request
+        .headers()
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let failed_deployment = authorization.ends_with("sk-batch-one");
+    let page = if failed_deployment {
+        r#"{"object":"list","data":[{"id":"batch_abc","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000000}],"first_id":"batch_abc","last_id":"batch_abc","has_more":false}"#
+    } else {
+        r#"{"object":"list","data":[{"id":"batch_xyz","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000001}],"first_id":"batch_xyz","last_id":"batch_xyz","has_more":true}"#
+    };
+    let status = if failed_deployment {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else {
+        StatusCode::OK
+    };
+    (status, [(CONTENT_TYPE, "application/json")], page).into_response()
+}
+
 #[derive(serde::Deserialize)]
 struct PageResponse {
     data: Vec<BatchObject>,
@@ -495,27 +519,7 @@ async fn target_model_names_merge_all_deployments_without_encoding_ids() {
     let upstream = Router::new().route(
         "/v1/batches",
         any(move |request: Request<Body>| {
-            let requests = Arc::clone(&upstream_requests);
-            async move {
-                requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let authorization = request
-                    .headers()
-                    .get("authorization")
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or_default();
-                let failed_deployment = authorization.ends_with("sk-batch-one");
-                let page = if failed_deployment {
-                    r#"{"object":"list","data":[{"id":"batch_abc","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000000}],"first_id":"batch_abc","last_id":"batch_abc","has_more":false}"#
-                } else {
-                    r#"{"object":"list","data":[{"id":"batch_xyz","object":"batch","status":"completed","endpoint":"/v1/chat/completions","input_file_id":"file_in","completion_window":"24h","created_at":1700000001}],"first_id":"batch_xyz","last_id":"batch_xyz","has_more":true}"#
-                };
-                let status = if failed_deployment {
-                    StatusCode::INTERNAL_SERVER_ERROR
-                } else {
-                    StatusCode::OK
-                };
-                (status, [(CONTENT_TYPE, "application/json")], page).into_response()
-            }
+            batch_list_upstream(request, Arc::clone(&upstream_requests))
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, upstream).await });
