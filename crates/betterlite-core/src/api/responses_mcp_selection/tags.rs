@@ -10,13 +10,15 @@ use secrecy::ExposeSecret as _;
 use super::records::{ParentRequest, ProxyServerRequest, SelectionSettings};
 
 // LiteLLM reads litellm_params.metadata when litellm_params is present and the top-level kwargs otherwise
-pub(super) const fn metadata_view(
+pub(super) fn metadata_view(
     request: &ParentRequest,
 ) -> (&Option<MetadataMap>, &Option<MetadataMap>) {
-    match &request.litellm_params {
-        Some(params) => (&params.metadata, &params.litellm_metadata),
-        None => (&request.metadata, &request.litellm_metadata),
-    }
+    request
+        .litellm_params
+        .as_ref()
+        .map_or((&request.metadata, &request.litellm_metadata), |params| {
+            (&params.metadata, &params.litellm_metadata)
+        })
 }
 
 // the tag helpers clone these maps, so the caller caps their encoded size before calling here
