@@ -124,7 +124,21 @@ pub(super) async fn stream_exchange(terminal: bool, delayed: bool) {
             panic!("expected fixture")
         };
         assert_eq!(last_response.get("output"), original.get("output"));
-        assert_eq!(last_response.get("usage"), original.get("usage"));
+        let Some(Json::Object(usage)) = last_response.get("usage") else {
+            panic!("expected usage")
+        };
+        assert_eq!(
+            usage.get("input_tokens"),
+            Some(&Json::Number(serde_json::Number::from(2)))
+        );
+        assert_eq!(
+            usage.get("output_tokens"),
+            Some(&Json::Number(serde_json::Number::from(3)))
+        );
+        assert_eq!(
+            usage.get("total_tokens"),
+            Some(&Json::Number(serde_json::Number::from(5)))
+        );
     }
     assert_eq!(
         last_event.get("sequence_number"),

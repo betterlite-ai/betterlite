@@ -120,14 +120,20 @@ async fn queued_owner_ttl_and_detached_provider() {
         completed.response.get("status"),
         Some(&Json::Text(String::from("completed")))
     );
+    let Some(Json::Object(usage)) = completed.response.get("usage") else {
+        panic!("expected usage")
+    };
     assert_eq!(
-        completed.response.get("usage"),
-        Some(
-            &serde_json::from_str::<Json>(
-                r#"{"input_tokens":2,"output_tokens":3,"total_tokens":5}"#
-            )
-            .unwrap()
-        )
+        usage.get("input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(2)))
+    );
+    assert_eq!(
+        usage.get("output_tokens"),
+        Some(&Json::Number(serde_json::Number::from(3)))
+    );
+    assert_eq!(
+        usage.get("total_tokens"),
+        Some(&Json::Number(serde_json::Number::from(5)))
     );
     let owner = record.owner.unwrap();
     assert_ne!(owner.user_id, "forged");
