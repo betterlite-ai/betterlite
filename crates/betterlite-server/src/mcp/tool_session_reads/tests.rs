@@ -3,15 +3,16 @@ use super::{session_permission, tool_fault};
 use betterlite_mcp::auth::object_permission_hydration::error::EntitlementError;
 use betterlite_mcp::tool_access::ToolReadError;
 use betterlite_mcp::ui_session::SessionReadError;
+use std::io::Error;
 
 #[test]
 fn read_errors_keep_their_kind() {
-    let error = std::io::Error::other("read failed");
+    let error = Error::other("read failed");
     assert!(
         matches!(tool_fault(EntitlementError::Read { source: error }), ToolReadError::Failed(message) if message == "read failed")
     );
     assert!(
-        matches!(session_permission(Err(std::io::Error::other("session failed"))).unwrap_err(), SessionReadError::Failed(message) if message == "session failed")
+        matches!(session_permission(Err(Error::other("session failed"))).unwrap_err(), SessionReadError::Failed(message) if message == "session failed")
     );
 }
 mod reads;

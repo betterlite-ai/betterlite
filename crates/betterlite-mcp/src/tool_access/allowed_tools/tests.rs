@@ -149,6 +149,7 @@ async fn direct_and_toolset_grants_union() {
             .calls
             .contains(&"scope:[\"key-set\"]:true".to_owned())
     );
+    drop(registry);
     assert!(
         handler
             .tools

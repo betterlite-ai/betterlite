@@ -64,11 +64,10 @@ impl ContextServers for Lister {
 #[tokio::test]
 async fn context_walk_stops_and_propagates() {
     let dashboard = session();
-    {
-        let mut state = dashboard.teams.0.lock().unwrap();
-        state.database = true;
-        state.roster = vec!["server".to_owned(), "fault".to_owned()]
-    };
+    let mut state = dashboard.teams.0.lock().unwrap();
+    state.database = true;
+    state.roster = vec!["server".to_owned(), "fault".to_owned()];
+    drop(state);
     let caller = auth(r#"{"user_id":"human","team_id":"litellm-dashboard"}"#);
     assert!(
         dashboard
