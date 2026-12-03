@@ -18,7 +18,7 @@ use crate::mcp::submission_review::ManagementTracing;
 pub(crate) struct FixtureTracing {
     spans: RecordingSpanTransport,
     parent: LiveSpan,
-    parent_enabled: AtomicBool,
+    pub(super) parent_enabled: AtomicBool,
 }
 
 impl FixtureTracing {
@@ -43,12 +43,8 @@ impl FixtureTracing {
         parent_otel_span: Option<&LiveSpan>,
     ) {
         let recorded = match hook {
-            SpanHook::Success => {
-                ManagementSpanTransport::success_hook(&self.spans, payload, parent_otel_span).await
-            }
-            SpanHook::Failure => {
-                ManagementSpanTransport::failure_hook(&self.spans, payload, parent_otel_span).await
-            }
+            Success => self.spans.success_hook(payload, parent_otel_span).await,
+            Failure => self.spans.failure_hook(payload, parent_otel_span).await,
         };
         recorded.expect("the recording transport accepts every hook");
     }
