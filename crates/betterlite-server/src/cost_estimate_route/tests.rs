@@ -296,7 +296,7 @@ async fn answers_invalid_json_at_the_route() {
 #[tokio::test]
 async fn requires_the_master_key() {
     let (status, _) = post(application(&config(AUTH)), "{}", None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
