@@ -34,6 +34,9 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp/oauth_routes/authorize_route/tests.rs"
+    - "crates/betterlite-server/src/mcp/dcr_flows/tests/testing.rs"
+    - "crates/betterlite-server/src/mcp/dcr_flows.rs"
     - "crates/betterlite-server/src/mcp/oauth_routes/ports.rs"
     - "crates/betterlite-server/src/mcp/dcr_flows/mint.rs"
     - crates/betterlite-server/src/mcp/auth_flows.rs
