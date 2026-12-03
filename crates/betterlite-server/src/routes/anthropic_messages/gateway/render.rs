@@ -8,7 +8,6 @@ use crate::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
 use crate::stream_chunks::StreamItem;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_context_clear::error::ContextManagementError;
 use betterlite_core::api::messages_native_execute::entry::{
     MessagesEntryResult, MessagesExecuteStream,
@@ -81,18 +80,14 @@ pub(super) fn entry(
             body: body_object(&value)?,
             hidden: JsonMap::new(),
         }),
-        MessagesEntryResult::Stream(stream) => {
-            let mut hidden = JsonMap::new();
-            hidden.insert("response_cost".to_owned(), JsonValue::from(0_i64));
-            Ok(MessagesOutcome::Stream {
-                source: SharedSource {
-                    items: item_stream(stream, errors),
-                    snapshot: None,
-                    buffered: None,
-                },
-                hidden,
-            })
-        }
+        MessagesEntryResult::Stream(stream) => Ok(MessagesOutcome::Stream {
+            source: SharedSource {
+                items: item_stream(stream, errors),
+                snapshot: None,
+                buffered: None,
+            },
+            hidden: JsonMap::new(),
+        }),
         MessagesEntryResult::None => Err(plain(
             "the anthropic messages call answered with no response".to_owned(),
         )),
