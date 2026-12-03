@@ -1,0 +1,21 @@
+task: B6591
+deviations:
+  - what: Stores, grant resolution and the shared cache are injected ports; cached JSON has typed submitted-ID and permission-map variants.
+    why: Avoids module globals and untyped JSON while preserving the cache keys and serialized shapes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3384
+  - what: Server IDs have deterministic group and registry order instead of Python set iteration order.
+    why: No caller can rely on arbitrary set ordering.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3586
+  - what: The allow-all scope setting is resolved at configuration load.
+    why: Configuration is immutable after load.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3495
+  - what: An admitted subject's explicit user permission row does not suppress its own submissions in the union.
+    why: B6591 requires the admitted-subject exception consistently with operator_open_server_ids; the pinned union precomputes an empty list instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3528
+  - what: Non-fresh toolset cache-read failures warn and return an empty permission map.
+    why: B6591 places cache reads inside the resolution guard; the pinned implementation leaves this read outside it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3633
+  - what: The session resource ceiling also filters the managed-policy branch.
+    why: A scoped bearer must never gain access outside its resource, including when a managed policy is present.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3491
+kept_bugs: []

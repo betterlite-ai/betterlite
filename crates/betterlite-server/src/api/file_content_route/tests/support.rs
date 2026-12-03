@@ -47,6 +47,7 @@ use super::super::ports::{
     StreamedReply,
 };
 use super::super::state::FileContentState;
+use crate::api::file_read_route::routes;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
@@ -415,8 +416,7 @@ pub(crate) fn request(
 }
 
 pub(crate) async fn send(fixture: &Fixture, request: Request<Body>) -> Response {
-    Arc::clone(&fixture.state)
-        .router()
+    routes(None, Arc::clone(&fixture.state))
         .oneshot(request)
         .await
         .unwrap()

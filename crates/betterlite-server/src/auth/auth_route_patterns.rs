@@ -17,6 +17,7 @@ use super::auth_identity::StageFailure;
 use super::failures::stage_failure_response;
 use super::route_match::{RouteMatchError, decoded_route_path};
 use crate::api::anthropic_messages_routes::handler::{GATEWAY_PATH, MESSAGES_PATH};
+use crate::api::batch_list_route::{BATCHES_PATH, V1_BATCHES_PATH};
 use crate::api::claude_gateway_settings::{
     LOGS_PATH, MANAGED_SETTINGS_PATH, METRICS_PATH, TRACES_PATH,
 };
@@ -87,11 +88,20 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
         || path == GATEWAY_COUNT_TOKENS_PATH
         || path == MESSAGES_PATH
         || path == GATEWAY_PATH
+        || path == BATCHES_PATH
+        || path == V1_BATCHES_PATH
+        || is_provider_batch_list_path(path)
     {
         dependency_failure_response
     } else {
         stage_failure_response
     }
+}
+
+fn is_provider_batch_list_path(path: &str) -> bool {
+    path.strip_suffix("/v1/batches")
+        .and_then(|provider| provider.strip_prefix('/'))
+        .is_some_and(|provider| !provider.is_empty() && !provider.contains('/'))
 }
 
 // the enable guard reads the resolved policy the outer Extension layer carries, before any stage authenticates
@@ -106,12 +116,15 @@ fn gateway_disabled(request: &Request) -> bool {
         })
 }
 
-// The route declares LiteLLM's user_api_key_auth dependency itself, so a missing key gets that dependency's 401 envelope there
+// Dependency auth returns a 401 for a missing credential.
 fn dependency_failure_response(failure: &StageFailure) -> Response {
     if matches!(
         failure,
         StageFailure::Authentication(authentication)
-            if matches!(**authentication, AuthenticationFailure::Missing)
+            if matches!(
+                **authentication,
+                AuthenticationFailure::Missing
+            )
     ) {
         return unauthenticated();
     }
