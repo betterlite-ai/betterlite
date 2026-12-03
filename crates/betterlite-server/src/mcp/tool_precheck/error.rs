@@ -9,11 +9,9 @@ use crate::mcp::tool_precheck::records::RecordError;
 use crate::mcp::transport_checks::McpHttpError;
 
 #[derive(Debug, Error)]
-pub enum PreCheckError {
+pub enum CheckError {
     #[error("the MCP tool call was denied")]
     Denied(McpHttpError),
-    #[error("the key and team tool permission could not be read: {0}")]
-    Access(#[from] KeyTeamAccessError),
     #[error(transparent)]
     Hooks(#[from] ProxyHookError),
     #[error("the MCP guardrail request could not be built")]
@@ -28,13 +26,12 @@ pub enum PreCheckError {
     Record(#[from] RecordError),
 }
 
-impl PreCheckError {
+impl CheckError {
     #[must_use]
     pub fn denial(&self) -> Option<&McpHttpError> {
         match self {
             Self::Denied(error) => Some(error),
-            Self::Access(_)
-            | Self::Hooks(_)
+            Self::Hooks(_)
             | Self::Payload(_)
             | Self::Data(_)
             | Self::HookData(_)
@@ -44,9 +41,22 @@ impl PreCheckError {
     }
 }
 
+// the key and team permission failure keeps its concrete type, so a caller can match what the access read returned
 #[derive(Debug, Error)]
-#[error("the key and team tool permission could not be read")]
-pub struct KeyTeamAccessError {
-    #[source]
-    pub source: Box<dyn StdError + Send + Sync>,
+pub enum PreCheckError<Access: StdError + Send + Sync + 'static> {
+    #[error(transparent)]
+    Check(#[from] CheckError),
+    // Access can be CheckError, so this variant has no From impl and its call site names it
+    #[error("the key and team tool permission could not be read")]
+    Access(#[source] Access),
+}
+
+impl<Access: StdError + Send + Sync + 'static> PreCheckError<Access> {
+    #[must_use]
+    pub fn denial(&self) -> Option<&McpHttpError> {
+        match self {
+            Self::Check(error) => error.denial(),
+            Self::Access(_) => None,
+        }
+    }
 }

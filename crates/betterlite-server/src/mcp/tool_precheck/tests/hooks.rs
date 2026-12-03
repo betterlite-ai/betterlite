@@ -37,6 +37,12 @@ fn pre_call_kwargs_carry_python_fields() {
     assert_eq!(kwargs.user_api_key_team_id.as_deref(), Some("t1"));
     let record = serde_json::to_value(kwargs.user_api_key_auth.as_ref()).unwrap();
     assert_eq!(record["user_id"], "u1");
+    let auth_record = serde_json::to_value(&auth).unwrap();
+    assert_eq!(
+        kwargs.user_api_key_hash.as_deref(),
+        auth_record["api_key"].as_str()
+    );
+    assert_ne!(kwargs.user_api_key_hash.as_deref(), Some("sk-test"));
     assert_eq!(
         kwargs.headers.get("x-trace").map(String::as_str),
         Some("t1")
@@ -216,6 +222,32 @@ async fn hook_omits_empty_extra_headers() {
 }
 
 #[tokio::test]
+async fn hook_result_debug_redacts_credential_headers() {
+    let server = mcp_server(json!({}));
+    let arguments = tool_arguments(json!({}));
+    let hooks = FakeHooks {
+        seen: Mutex::new(None),
+        key_present: Mutex::new(None),
+        arguments: None,
+        headers: Some(BTreeMap::from([
+            ("Authorization".to_owned(), "Bearer live-token".to_owned()),
+            ("x-injected".to_owned(), "1".to_owned()),
+        ])),
+        raw: None,
+        records: None,
+        failure: None,
+        during_calls: Mutex::new(0_usize),
+    };
+    let result = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
+        .await
+        .unwrap();
+    let debug = format!("{result:?}");
+    assert!(!debug.contains("live-token"));
+    assert!(debug.contains(r#""Authorization": "***REDACTED***""#));
+    assert!(debug.contains(r#""x-injected": "1""#));
+}
+
+#[tokio::test]
 async fn hook_data_carries_the_synthetic_request() {
     let server = mcp_server(json!({"alias": "srv-alias"}));
     let arguments = tool_arguments(json!({"city": "paris"}));
@@ -256,7 +288,10 @@ async fn malformed_hook_arguments_are_rejected() {
     let error = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap_err();
-    assert!(matches!(&error, PreCheckError::HookData(_)));
+    assert!(matches!(
+        &error,
+        PreCheckError::Check(CheckError::HookData(_))
+    ));
 }
 
 #[tokio::test]
@@ -282,7 +317,7 @@ async fn guardrail_block_propagates() {
     let error = pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
         .await
         .unwrap_err();
-    let PreCheckError::Hooks(raised) = error else {
+    let PreCheckError::Check(CheckError::Hooks(raised)) = error else {
         panic!("the block propagates as a hook error");
     };
     assert_eq!(raised, failure);
@@ -343,10 +378,12 @@ async fn guardrail_block_records_evals() {
         }),
         during_calls: Mutex::new(0_usize),
     };
-    let logging = GuardrailLogWriter::new(GuardrailLogTarget {
-        litellm_params: Some(BTreeMap::new()),
-        model_call_params: None,
-    });
+    let logging = GuardrailLogWriter {
+        target: Mutex::new(GuardrailLogTarget {
+            litellm_params: Some(BTreeMap::new()),
+            model_call_params: None,
+        }),
+    };
     pre_call_check(check(
         &server,
         "weather",
@@ -423,7 +460,10 @@ async fn logger_read_failure_is_reported() {
     ))
     .await
     .unwrap_err();
-    assert!(matches!(&error, PreCheckError::Record(_)));
+    assert!(matches!(
+        &error,
+        PreCheckError::Check(CheckError::Record(_))
+    ));
 }
 
 #[tokio::test]

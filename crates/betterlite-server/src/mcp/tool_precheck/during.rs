@@ -8,7 +8,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp::hook_payloads::to_llm::AuthGuardrails;
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::tool_precheck::data::synthetic_data;
-use crate::mcp::tool_precheck::error::PreCheckError;
+use crate::mcp::tool_precheck::error::CheckError;
 use crate::mcp::tool_precheck::hooks::McpGuardrailHooks;
 use crate::mcp::tool_precheck::kwargs::{DuringHookInputs, during_kwargs};
 use crate::mcp::tool_precheck::records::{RequestLogger, record_guardrail_evals};
@@ -27,7 +27,7 @@ pub struct DuringHookCall<'call> {
 pub fn spawn_during_hook_task(
     call: DuringHookCall<'_>,
     tasks: &TaskTracker,
-) -> Result<JoinHandle<Result<(), ProxyHookError>>, PreCheckError> {
+) -> Result<JoinHandle<Result<(), ProxyHookError>>, CheckError> {
     let DuringHookCall {
         name,
         arguments,

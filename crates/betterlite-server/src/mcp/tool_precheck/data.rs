@@ -9,7 +9,7 @@ use crate::mcp::hook_payloads::to_llm::{
     AuthGuardrails, McpGuardrailRequest, ToolCallMessage, mcp_to_llm_request,
 };
 use crate::mcp::hook_payloads::{McpHookKwargs, McpToolCall, ToolArguments};
-use crate::mcp::tool_precheck::error::PreCheckError;
+use crate::mcp::tool_precheck::error::CheckError;
 use crate::mcp::tool_precheck::records::RequestLogger;
 
 const LOGGING_OBJECT: &str = "litellm_logging_obj";
@@ -39,7 +39,7 @@ pub fn synthetic_data(
     kwargs: &McpHookKwargs,
     guardrails: &AuthGuardrails<'_>,
     logging: Option<&dyn RequestLogger>,
-) -> Result<JsonMap, PreCheckError> {
+) -> Result<JsonMap, CheckError> {
     let call = McpToolCall {
         tool_name: kwargs.name.as_str(),
         arguments: &kwargs.arguments,
@@ -54,7 +54,7 @@ pub fn synthetic_data(
     Ok(data)
 }
 
-fn request_map(request: &McpGuardrailRequest) -> Result<JsonMap, PreCheckError> {
+fn request_map(request: &McpGuardrailRequest) -> Result<JsonMap, CheckError> {
     let view = LlmData {
         messages: request.messages.as_slice(),
         model: request.model.as_str(),
@@ -74,6 +74,6 @@ fn request_map(request: &McpGuardrailRequest) -> Result<JsonMap, PreCheckError> 
             .map(|token| token.expose_secret().as_str()),
         metadata: &request.metadata,
     };
-    let value = serde_json::to_value(view).map_err(PreCheckError::Data)?;
-    serde_json::from_value(value).map_err(PreCheckError::Data)
+    let value = serde_json::to_value(view).map_err(CheckError::Data)?;
+    serde_json::from_value(value).map_err(CheckError::Data)
 }

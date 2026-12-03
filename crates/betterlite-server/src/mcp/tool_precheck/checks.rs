@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -10,24 +11,28 @@ use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, iter_known_server_pre
 use serde_json::json;
 
 use crate::mcp::hook_payloads::ToolArguments;
-use crate::mcp::tool_precheck::error::{KeyTeamAccessError, PreCheckError};
+use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::transport_checks::McpHttpError;
 
 const DENIED_STATUS: u16 = 403;
 
 // the server's configured tool lists: the allowlist or banned list, then the pinned catalog
-pub fn check_tool_allowed(name: &str, server: &MCPServer) -> Result<(), PreCheckError> {
+pub fn check_tool_allowed(
+    name: &str,
+    server: &MCPServer,
+    policy: &PrefixPolicy,
+) -> Result<(), CheckError> {
     let allowed = server.fields.allowed_tools.as_deref();
     let listed = if server_applies_tool_allowlist(server.fields.mcp_info.as_ref(), allowed) {
         let configured = allowed.unwrap_or_default();
-        matches_any(name, server, configured.iter().map(String::as_str))
+        matches_any(name, server, policy, configured.iter().map(String::as_str))
     } else {
         let banned = server
             .fields
             .disallowed_tools
             .as_deref()
             .unwrap_or_default();
-        !matches_any(name, server, banned.iter().map(String::as_str))
+        !matches_any(name, server, policy, banned.iter().map(String::as_str))
     };
     if !listed {
         return Err(denial(format!(
@@ -38,7 +43,7 @@ pub fn check_tool_allowed(name: &str, server: &MCPServer) -> Result<(), PreCheck
     let Some(pinned) = server.fields.pinned_tools.as_ref() else {
         return Ok(());
     };
-    if !pinned.is_empty() && !matches_any(name, server, pinned.keys().map(String::as_str)) {
+    if !pinned.is_empty() && !matches_any(name, server, policy, pinned.keys().map(String::as_str)) {
         return Err(denial(format!(
             "Tool {name} is not in the pinned tool list for server {}. Contact proxy admin to re-pin this server.",
             server.fields.name
@@ -51,11 +56,12 @@ pub fn check_allowed_params(
     name: &str,
     arguments: &ToolArguments,
     server: &MCPServer,
-) -> Result<(), PreCheckError> {
+    policy: &PrefixPolicy,
+) -> Result<(), CheckError> {
     let Some(allowed_params) = server.fields.allowed_params.as_ref() else {
         return Ok(());
     };
-    let Some(matched) = matched_allowed_params(name, server, allowed_params) else {
+    let Some(matched) = matched_allowed_params(name, server, policy, allowed_params) else {
         return Ok(());
     };
     let Some(permitted) = allowed_params.get(matched) else {
@@ -76,31 +82,38 @@ pub fn check_allowed_params(
     )))
 }
 
-pub async fn check_key_team_tool(
-    access: &dyn KeyTeamToolAccess,
+pub async fn check_key_team_tool<Access>(
+    access: &dyn KeyTeamToolAccess<Error = Access>,
     name: &str,
     server: &MCPServer,
     auth: &UserAPIKeyAuth,
-) -> Result<(), PreCheckError> {
-    if access
+) -> Result<(), PreCheckError<Access>>
+where
+    Access: StdError + Send + Sync + 'static,
+{
+    let permitted = match access
         .is_tool_allowed_for_server(name, server.fields.server_id.as_str(), auth)
-        .await?
+        .await
     {
+        Ok(permitted) => permitted,
+        Err(error) => return Err(PreCheckError::Access(error)),
+    };
+    if permitted {
         return Ok(());
     }
-    Err(denial(format!(
+    Err(PreCheckError::Check(denial(format!(
         "Tool '{name}' is not allowed for your key/team on server '{}'. Contact proxy admin for access.",
         server.fields.name
-    )))
+    ))))
 }
 
 fn matched_allowed_params<'map>(
     name: &str,
     server: &MCPServer,
+    policy: &PrefixPolicy,
     allowed_params: &'map BTreeMap<String, Vec<String>>,
 ) -> Option<&'map str> {
-    let policy = PrefixPolicy::default();
-    let prefixes = iter_known_server_prefixes(server, &policy);
+    let prefixes = iter_known_server_prefixes(server, policy);
     match_known_tool_name(
         name,
         is_openapi(server),
@@ -110,12 +123,16 @@ fn matched_allowed_params<'map>(
     )
 }
 
-fn matches_any<'name, Names>(name: &str, server: &MCPServer, configured: Names) -> bool
+fn matches_any<'name, Names>(
+    name: &str,
+    server: &MCPServer,
+    policy: &PrefixPolicy,
+    configured: Names,
+) -> bool
 where
     Names: IntoIterator<Item = &'name str>,
 {
-    let policy = PrefixPolicy::default();
-    let prefixes = iter_known_server_prefixes(server, &policy);
+    let prefixes = iter_known_server_prefixes(server, policy);
     match_known_tool_name(
         name,
         is_openapi(server),
@@ -135,8 +152,8 @@ fn is_openapi(server: &MCPServer) -> bool {
         .is_some_and(|path| !path.is_empty())
 }
 
-fn denial(message: String) -> PreCheckError {
-    PreCheckError::Denied(McpHttpError {
+fn denial(message: String) -> CheckError {
+    CheckError::Denied(McpHttpError {
         status: DENIED_STATUS,
         detail: json!({"error": message}),
         headers: Vec::new(),
@@ -145,10 +162,11 @@ fn denial(message: String) -> PreCheckError {
 
 #[async_trait]
 pub trait KeyTeamToolAccess: Send + Sync {
+    type Error: StdError + Send + Sync + 'static;
     async fn is_tool_allowed_for_server(
         &self,
         tool_name: &str,
         server_id: &str,
         auth: &UserAPIKeyAuth,
-    ) -> Result<bool, KeyTeamAccessError>;
+    ) -> Result<bool, Self::Error>;
 }

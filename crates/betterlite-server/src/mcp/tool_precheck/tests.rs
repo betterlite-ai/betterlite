@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::fs::read_to_string;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,6 +14,7 @@ use betterlite_core::routes::CallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::registry::PolicyRegistry;
 use indexmap::IndexMap;
@@ -27,7 +29,7 @@ use crate::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use crate::mcp::hook_payloads::{GuardrailContext, ToolArguments};
 use crate::mcp::tool_precheck::checks::KeyTeamToolAccess;
 use crate::mcp::tool_precheck::during::{DuringHookCall, spawn_during_hook_task};
-use crate::mcp::tool_precheck::error::{KeyTeamAccessError, PreCheckError};
+use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::tool_precheck::hooks::{
     AuthGuardrailsInputs, McpGuardrailHooks, ProxyLoggingHooks,
 };
@@ -40,7 +42,7 @@ use crate::proxy_logging::testing;
 
 mod hooks;
 
-static ALLOW_ALL: AllowAll = AllowAll;
+static ALLOW_ALL: FakeAccess = FakeAccess { answer: Ok(true) };
 static EMPTY_HEADERS: BTreeMap<String, String> = BTreeMap::new();
 static EMPTY_NAMES: [String; 0] = [];
 static HEADER_CONTEXT: HeaderSanitizeContext<'static> = HeaderSanitizeContext {
@@ -50,37 +52,23 @@ static HEADER_CONTEXT: HeaderSanitizeContext<'static> = HeaderSanitizeContext {
     client_side_auth_header_name: "authorization",
 };
 
-struct AllowAll;
-
-#[async_trait]
-impl KeyTeamToolAccess for AllowAll {
-    async fn is_tool_allowed_for_server(
-        &self,
-        _tool_name: &str,
-        _server_id: &str,
-        _auth: &UserAPIKeyAuth,
-    ) -> Result<bool, KeyTeamAccessError> {
-        Ok(true)
-    }
-}
-
 struct FakeAccess {
     answer: Result<bool, &'static str>,
 }
 
 #[async_trait]
 impl KeyTeamToolAccess for FakeAccess {
+    type Error = std::io::Error;
+
     async fn is_tool_allowed_for_server(
         &self,
         _tool_name: &str,
         _server_id: &str,
         _auth: &UserAPIKeyAuth,
-    ) -> Result<bool, KeyTeamAccessError> {
+    ) -> Result<bool, Self::Error> {
         match &self.answer {
             Ok(permitted) => Ok(*permitted),
-            Err(message) => Err(KeyTeamAccessError {
-                source: Box::new(std::io::Error::other(*message)),
-            }),
+            Err(message) => Err(std::io::Error::other(*message)),
         }
     }
 }
@@ -230,7 +218,7 @@ fn check<'call>(
     arguments: &'call ToolArguments,
     hooks: Option<&'call dyn McpGuardrailHooks>,
     logging: Option<&'call dyn RequestLogger>,
-) -> PreCallCheck<'call> {
+) -> PreCallCheck<'call, std::io::Error> {
     PreCallCheck {
         name,
         arguments,
@@ -239,6 +227,7 @@ fn check<'call>(
         hooks,
         access: &ALLOW_ALL,
         server,
+        prefix_policy: PrefixPolicy::default(),
         raw_headers: &EMPTY_HEADERS,
         header_context: &HEADER_CONTEXT,
         logging,
@@ -246,7 +235,10 @@ fn check<'call>(
     }
 }
 
-fn assert_denied(error: &PreCheckError, expected: &str) {
+fn assert_denied<Access>(error: &PreCheckError<Access>, expected: &str)
+where
+    Access: StdError + Send + Sync + 'static,
+{
     match error.denial() {
         Some(denial) => {
             assert_eq!(denial.status, 403_u16);
@@ -454,6 +446,38 @@ async fn non_openapi_tool_names_match_verbatim() {
     assert_denied(
         &error,
         "Tool get_weather is not allowed for server srv. Contact proxy admin to allow this tool.",
+    );
+}
+
+#[tokio::test]
+async fn configured_separator_matches_a_prefixed_disallowed_entry() {
+    let server = mcp_server(json!({"alias": "srv", "disallowed_tools": ["srv__danger"]}));
+    let arguments = tool_arguments(json!({}));
+    let mut input = check(&server, "danger", &arguments, None, None);
+    input.prefix_policy = PrefixPolicy {
+        separator: "__".to_owned(),
+        short_prefix_enabled: false,
+    };
+    let error = pre_call_check(input).await.unwrap_err();
+    assert_denied(
+        &error,
+        "Tool danger is not allowed for server srv. Contact proxy admin to allow this tool.",
+    );
+}
+
+#[tokio::test]
+async fn configured_separator_matches_a_prefixed_param_restriction() {
+    let server = mcp_server(json!({"alias": "srv", "allowed_params": {"srv__weather": ["city"]}}));
+    let arguments = tool_arguments(json!({"city": "paris", "unit": "c"}));
+    let mut input = check(&server, "weather", &arguments, None, None);
+    input.prefix_policy = PrefixPolicy {
+        separator: "__".to_owned(),
+        short_prefix_enabled: false,
+    };
+    let error = pre_call_check(input).await.unwrap_err();
+    assert_denied(
+        &error,
+        "Parameters ['unit'] are not allowed for tool weather. Allowed parameters: ['city']. Contact proxy admin to allow these parameters.",
     );
 }
 

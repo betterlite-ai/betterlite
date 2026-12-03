@@ -23,17 +23,10 @@ pub enum RecordError {
 }
 
 pub struct GuardrailLogWriter {
-    target: Mutex<GuardrailLogTarget>,
+    pub target: Mutex<GuardrailLogTarget>,
 }
 
 impl GuardrailLogWriter {
-    #[must_use]
-    pub fn new(target: GuardrailLogTarget) -> Self {
-        Self {
-            target: Mutex::new(target),
-        }
-    }
-
     #[must_use]
     pub fn snapshot(&self) -> GuardrailLogTarget {
         self.target
