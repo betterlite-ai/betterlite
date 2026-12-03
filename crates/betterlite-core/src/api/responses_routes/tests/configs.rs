@@ -5,15 +5,20 @@ use std::collections::BTreeMap;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_context::non_default_params::Params;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_prompts::arguments::json::Json;
 use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::super::configs::ResponsesConfigs;
 use crate::api::responses_create::deps::{ConfigRequest, CreateCapabilities, CreateConfigFactory};
-use crate::api::responses_create_http::config::CreateConfig;
-use crate::api::responses_parameters::provider::ResponsesParamProvider;
-use crate::api::responses_provider_selection::provider_config::ConfigLookup;
+use crate::api::responses_create_http::config::{
+    CreateConfig as _, CreateParams, CreateSignRequest, Headers,
+};
+use crate::api::responses_parameters::provider::ResponsesParamProvider as _;
+use crate::api::responses_provider_selection::provider_config::ConfigLookup as _;
+use rstest::rstest;
+use secrecy::SecretString;
 
 struct FakeEnvironment(BTreeMap<String, String>);
 
@@ -153,4 +158,93 @@ fn normalization_calls_the_supplied_provider_port() {
         normalized.get("input"),
         Some(&Json::Text(String::from("after")))
     );
+}
+
+#[rstest]
+#[case::absent(None, "Bearer None")]
+#[case::empty(Some(""), "Bearer None")]
+#[case::environment(Some("sk-env"), "Bearer sk-env")]
+fn openai_environment_key_and_explicit_precedence(
+    #[case] key: Option<&str>,
+    #[case] expected: &str,
+) {
+    let pairs: Vec<_> = key
+        .into_iter()
+        .map(|value| ("OPENAI_API_KEY", value))
+        .collect();
+    let env = environment(&pairs);
+    let factory = ResponsesConfigs {
+        environment: &env,
+        normalize: Ok,
+    };
+    let provider = factory.create_config(&request("openai")).unwrap();
+    let mut params = CreateParams::default();
+    let headers = provider
+        .validate_environment(Headers::new(), "gpt-4o", &params)
+        .unwrap();
+    assert_eq!(headers.get("Authorization").unwrap(), expected);
+    params.api_key = Some(SecretString::from("sk-explicit"));
+    let explicit = provider
+        .validate_environment(Headers::new(), "gpt-4o", &params)
+        .unwrap();
+    assert_eq!(explicit.get("Authorization").unwrap(), "Bearer sk-explicit");
+}
+
+#[rstest]
+#[case::absent(&[], "https://api.openai.com/v1/responses")]
+#[case::empty(&[("OPENAI_BASE_URL", ""), ("OPENAI_API_BASE", "")], "https://api.openai.com/v1/responses")]
+#[case::base_url(&[("OPENAI_BASE_URL", "https://base.test/v1")], "https://base.test/v1/responses")]
+#[case::api_base(&[("OPENAI_API_BASE", "https://api.test/v1")], "https://api.test/v1/responses")]
+#[case::both(&[("OPENAI_BASE_URL", "https://base.test/v1"), ("OPENAI_API_BASE", "https://api.test/v1")], "https://base.test/v1/responses")]
+fn openai_base_environment_and_explicit_precedence(
+    #[case] pairs: &[(&str, &str)],
+    #[case] expected: &str,
+) {
+    let env = environment(pairs);
+    let factory = ResponsesConfigs {
+        environment: &env,
+        normalize: Ok,
+    };
+    let provider = factory.create_config(&request("openai")).unwrap();
+    let mut params = CreateParams::default();
+    assert_eq!(provider.complete_url(&params).unwrap(), expected);
+    params.api_base = Some(String::from("https://explicit.test/v1/"));
+    assert_eq!(
+        provider.complete_url(&params).unwrap(),
+        "https://explicit.test/v1/responses"
+    );
+}
+
+#[test]
+fn signing_and_provider_errors_preserve_transport_fields() {
+    let env = environment(&[]);
+    let factory = ResponsesConfigs {
+        environment: &env,
+        normalize: Ok,
+    };
+    let provider = factory.create_config(&request("openai")).unwrap();
+    let headers = Headers::from([(String::from("x-test"), String::from("preserved"))]);
+    let signed = provider
+        .sign_request(&CreateSignRequest {
+            headers: &headers,
+            optional_params: &IndexMap::new(),
+            request_data: &IndexMap::new(),
+            api_base: "https://example.test/v1",
+            api_key: None,
+            model: "gpt-4o",
+            stream: false,
+            fake_stream: None,
+        })
+        .unwrap();
+    assert_eq!(signed.headers, headers);
+    assert_eq!(signed.body, None);
+    let error_headers = BTreeMap::from([(
+        String::from("retry-after"),
+        DecisionJson::Text(String::from("3")),
+    )]);
+    let error = provider.error_class("provider refused", 429, error_headers.clone());
+    assert_eq!(error.status_code, 429);
+    assert_eq!(error.message, "provider refused");
+    assert_eq!(error.headers, error_headers);
+    assert!(!error.status_code_is_synthesized);
 }
