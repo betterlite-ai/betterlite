@@ -31,8 +31,11 @@ use betterlite_core::api::messages_native_execute::entry::{
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_reasoning_route::AutoSummary;
 use betterlite_core::api::summary_execution::completion::{ExecutorCompletion, SummaryCompletion};
+use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::FailureContext;
 
 mod failure;
@@ -42,6 +45,16 @@ pub(super) async fn chat_entry(
     call: MessagesForwardCall,
 ) -> Result<MessagesEntryResult, MessagesCallError> {
     let (shared_chat, polyfill) = ports(parts)?;
+    execute_chat_bridge(parts, host, call, shared_chat, polyfill).await
+}
+
+async fn execute_chat_bridge(
+    parts: &GatewayParts,
+    host: &GatewayHost,
+    call: MessagesForwardCall,
+    shared_chat: &GatewayChatCompletion,
+    polyfill: &GatewayPolyfill,
+) -> Result<MessagesEntryResult, MessagesCallError> {
     let chat = GatewayChatCompletion {
         calls: Arc::clone(&shared_chat.calls),
         context: Some(ChatCallContext {
@@ -74,15 +87,18 @@ pub(super) async fn chat_entry(
     let mut keys = ModelCostKeys::default();
     let resolution = host::resolution(&host.anthropic);
     let mut environment = host::capabilities(&host.anthropic, &mut keys, &resolution);
-    let outcome = messages_handler(
-        &mut message_call,
-        &deps,
-        &ANTHROPIC_ADAPTER,
-        &mut environment,
-        UuidV4,
-    )
-    .await
-    .map_err(|error| chat_failure(&context, error))?;
+    dispatch_chat(&mut message_call, &deps, &mut environment, &context).await
+}
+
+async fn dispatch_chat(
+    message_call: &mut MessagesChatCall<'_>,
+    deps: &MessagesChatDeps<'_, GatewayChatCompletion, GatewayPolyfill>,
+    environment: &mut CapabilityEnvironment<'_, NoDynamicMetadata, NoHfConfig>,
+    context: &FailureContext<'_>,
+) -> Result<MessagesEntryResult, MessagesCallError> {
+    let outcome = messages_handler(message_call, deps, &ANTHROPIC_ADAPTER, environment, UuidV4)
+        .await
+        .map_err(|error| chat_failure(context, error))?;
     outcome_entry(outcome)
 }
 
