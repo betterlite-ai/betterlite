@@ -11,6 +11,7 @@ use betterlite_openai::groq_chat::reply::transform_response as groq;
 use betterlite_openai::perplexity_chat::with_perplexity_fields;
 use betterlite_prompts::arguments::json::{Json, Object};
 use indexmap::IndexMap;
+use serde_json::Value;
 
 use crate::operation::{ChatCompletion, OperationError, OperationResult, success};
 
@@ -64,10 +65,7 @@ pub(super) fn decode(
         HostedPlatform::Groq => groq_reply(&checked)?,
         // under the experimental handler PerplexityChatConfig.transform_response runs before the read
         HostedPlatform::Perplexity if sent.experimental_handler => {
-            let base = compatible(&checked.body)?;
-            let value = serde_json::to_value(&base)
-                .map(|value| with_perplexity_fields(value, &checked.body))
-                .map_err(|source| OperationError::Encode { source })?;
+            let value = experimental_reply(&raw, &checked.body)?;
             usage_source =
                 serde_json::from_value(value.clone()).map_err(|source| OperationError::Decode {
                     operation: "chat",
@@ -102,6 +100,39 @@ fn compatible(body: &[u8]) -> Result<ChatResponse, OperationError> {
                 }
             }
         })
+}
+
+// PerplexityChatConfig.transform_response: the compatible read, every usage key Usage keeps, then the handler's fields.
+fn experimental_reply(raw: &Json, body: &[u8]) -> Result<Value, OperationError> {
+    let mut reply = serde_json::to_value(compatible(body)?)
+        .map_err(|source| OperationError::Encode { source })?;
+    keep_raw_usage(&mut reply, raw)?;
+    Ok(with_perplexity_fields(reply, body))
+}
+
+// Usage(**usage) keeps every key its named parameters do not consume, so the transformed reply carries them too.
+fn keep_raw_usage(reply: &mut Value, raw: &Json) -> Result<(), OperationError> {
+    let Some(Json::Object(raw_reply)) = raw.as_object() else {
+        return Ok(());
+    };
+    let Some(Json::Object(raw_usage)) = raw_reply.get("usage") else {
+        return Ok(());
+    };
+    let Some(Value::Object(usage)) = reply
+        .as_object_mut()
+        .and_then(|fields| fields.get_mut("usage"))
+    else {
+        return Ok(());
+    };
+    let Value::Object(mut kept) =
+        serde_json::to_value(raw_usage).map_err(|source| OperationError::Encode { source })?
+    else {
+        return Ok(());
+    };
+    // the compatible read has already normalized the reply's counts, so they win over the raw ones
+    kept.append(usage);
+    *usage = kept;
+    Ok(())
 }
 
 fn fireworks_reply(

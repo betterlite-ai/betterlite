@@ -661,6 +661,43 @@ fn experimental_perplexity_annotations() {
     );
 }
 
+// Usage(**usage) keeps every key the named parameters do not consume, so the experimental usage carries the search fields.
+#[test]
+fn experimental_perplexity_usage_keeps_search_fields() {
+    let provider = Provider::HostedPlatform(HostedPlatform::Perplexity);
+    let prepared = provider
+        .prepare(
+            &chat("sonar", false, ""),
+            &experimental_deployment("sonar"),
+            &catalog(),
+        )
+        .unwrap();
+    let response = UpstreamResponse {
+        status: 200,
+        headers: http::HeaderMap::new(),
+        body: br#"{"id":"x","object":"chat.completion","created":1,"model":"sonar","choices":[{"index":0,"message":{"role":"assistant","content":"See [1]."},"finish_reason":"stop"}],"citations":["https://source.example"],"usage":{"prompt_tokens":null,"completion_tokens":4,"total_tokens":7,"num_search_queries":1,"search_context_size":"low"}}"#.to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("Perplexity chat reply")
+    };
+    assert_eq!(reply.usage.prompt_tokens, 0_u64);
+    assert_eq!(
+        reply.usage.passthrough.get("num_search_queries"),
+        Some(&serde_json::json!(1_u64))
+    );
+    assert_eq!(
+        reply.usage.passthrough.get("search_context_size"),
+        Some(&serde_json::json!("low"))
+    );
+    assert_eq!(
+        reply.usage.passthrough.get("citation_tokens"),
+        Some(&serde_json::json!(5_u64))
+    );
+}
+
 #[rstest]
 #[case::fireworks_ai(
     HostedPlatform::FireworksAi,
