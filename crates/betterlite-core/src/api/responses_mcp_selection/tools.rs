@@ -56,14 +56,6 @@ pub fn proxy_path_mcp_name(tool: &McpToolConfig) -> Option<&str> {
     Some(name)
 }
 
-fn proxy_route_name<'tool>(
-    tool: &'tool McpToolConfig,
-    served: &BTreeSet<String>,
-) -> Option<&'tool str> {
-    let name = proxy_path_mcp_name(tool)?;
-    served.contains(name).then_some(name)
-}
-
 #[must_use]
 pub fn proxy_path_names(tools: &[McpToolConfig]) -> BTreeSet<String> {
     tools
@@ -95,12 +87,12 @@ pub fn parse_mcp_tools(tools: &[McpToolConfig]) -> SplitMcpTools {
 pub fn split_mcp_tools(tools: &[McpToolConfig], served: &BTreeSet<String>) -> SplitMcpTools {
     let rewritten: Vec<McpToolConfig> = tools
         .iter()
-        .map(|tool| match proxy_route_name(tool, served) {
-            Some(name) => McpToolConfig {
+        .map(|tool| match proxy_path_mcp_name(tool) {
+            Some(name) if served.contains(name) => McpToolConfig {
                 server_url: Some(format!("{LITELLM_PROXY_PREFIX}{name}")),
                 ..tool.clone()
             },
-            None => tool.clone(),
+            Some(_) | None => tool.clone(),
         })
         .collect();
     parse_mcp_tools(&rewritten)
@@ -110,7 +102,7 @@ fn routes_through_gateway_for(tool: &McpToolConfig, served: &BTreeSet<String>) -
     if names_gateway_explicitly(tool) {
         return true;
     }
-    proxy_route_name(tool, served).is_some()
+    proxy_path_mcp_name(tool).is_some_and(|name| served.contains(name))
 }
 
 #[must_use]

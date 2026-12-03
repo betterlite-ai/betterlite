@@ -147,7 +147,7 @@ class Served:
         return await handler._toolset_exists(name)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L100-L112
 
     async def compute(self, names: Collection[str]) -> frozenset[str]:
-        self._value = await handler._gateway_served_names(sorted(names), self, self.toolset_exists)  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L115-L121
+        self._value = await handler._gateway_served_names(sorted(names), self, self.toolset_exists)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L115-L121
         return self._value
 
     async def cached(self, _names: Collection[str]) -> frozenset[str]:
@@ -181,7 +181,7 @@ def build_auth(context: ContextInput) -> UserAPIKeyAuth:
 
 
 def table_view(table: dict[str, JsonValue]) -> JsonValue:
-    lists = LISTS.validate_python(table)
+    lists: PermissionLists = LISTS.validate_python(table)
     servers = lists["mcp_servers"]
     table["mcp_servers"] = JSON.validate_python(None if servers is None else sorted(servers))
     permissions = lists["mcp_tool_permissions"]
@@ -211,7 +211,7 @@ async def compute(input_value: SelectionInput, recorder: Recorder) -> JsonValue:
     tools = input_value["tools"]
     served = Served(database=input_value["database"])
     served_names: frozenset[str] = await handler._served_mcp_path_names(tools, served.compute)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L124-L128
-    split = cast(tuple[list[dict[str, JsonValue]], list[dict[str, JsonValue]]], await Proxy._split_mcp_tools(tools, served_names=served.cached))  # type: ignore[misc]  # noqa: E501, SLF001  # pyright: ignore[reportAny, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L166-L179
+    split = cast(tuple[list[dict[str, JsonValue]], list[dict[str, JsonValue]]], await Proxy._split_mcp_tools(tools, served_names=served.cached))  # noqa: E501, SLF001  # pyright: ignore[reportAny, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L166-L179
     gateway, other = split
     routes = list(await Proxy.routes_through_gateway(tools, served_names=served.cached))
     context = input_value["permission_context"]
