@@ -27,8 +27,17 @@ description: >-
   The 337 nonblank/non-comment lines including the two moved methods need 285 implementation,
   185 tests, 220 cases and 40 wiring lines, 730 total. Existing body/ID/transport decoders are reused.
   B1100 registers routes/file_content.rs as a stub, so fill only crates/betterlite-server/src/routes/file_content.rs and leave routes.rs and state.rs as they are.
+  Configured access groups reach the catalog: model_list.N.model_info.access_groups (a list of strings) loads into betterlite-config ModelInfo.access_groups (raw.rs, types.rs, loader/deployment.rs), and RouterParts projects it into the deployment row model_info (betterlite-router-ports proxy_router/parts.rs), so Router.get_model_access_groups answers it in production. The five ModelInfo struct literals elsewhere add the empty field. One route test builds the catalog from a model_list config with an access group and checks the encoded-model request against it.
 scope:
   paths:
+  - "crates/betterlite-python/src/completion/deployments/tests.rs"
+  - "crates/betterlite-core/src/api/model_credentials.rs"
+  - "crates/betterlite-core/src/api/file_credentials/team.rs"
+  - "crates/betterlite-server/src/state/**"
+  - "crates/betterlite-server/src/auth.rs"
+  - "crates/betterlite-server/src/auth/entity_model_access/tests.rs"
+  - "crates/betterlite-server/src/auth/entity_model_access.rs"
+  - "crates/betterlite-server/src/auth/**"
   - crates/betterlite-server/src/routes/file_content.rs
   - crates/betterlite-server/src/routes/file_content/**
   - crates/betterlite-server/src/api/file_content_route.rs
@@ -36,6 +45,16 @@ scope:
   - crates/betterlite-core/src/api/file_content_route.rs
   - crates/betterlite-core/src/api/file_content_route/**
   - tools/oracle/cases/api/file-content-route/**
+  - crates/betterlite-config/src/raw.rs
+  - crates/betterlite-config/src/types.rs
+  - crates/betterlite-config/src/loader/deployment.rs
+  - crates/betterlite-config/src/tests.rs
+  - crates/betterlite-router-ports/src/proxy_router/parts.rs
+  - crates/betterlite-router-ports/src/proxy_router/tests.rs
+  - crates/betterlite-server/src/auto_router_read_api/tests.rs
+  - crates/betterlite-python/src/moderation/session.rs
+  - crates/betterlite-python/src/completion/deployments.rs
+  - crates/betterlite-python/src/embeddings/session.rs
   - tools/oracle/fixtures/http-scenarios/file-content-route/**
   - tools/oracle/helpers/b1033.py
   - tools/oracle/helpers/b1033/**
@@ -139,5 +158,5 @@ pitfalls:
 - A proxy admin can delete a raw cloud id but cannot use this route to download it.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0

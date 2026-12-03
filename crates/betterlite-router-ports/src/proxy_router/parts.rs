@@ -99,6 +99,12 @@ fn model_info_entry(info: &ModelInfo) -> JsonObject {
     if let Some(id) = &info.id {
         object.insert("id".to_owned(), Json::Text(id.clone()));
     }
+    if !info.access_groups.is_empty() {
+        object.insert(
+            "access_groups".to_owned(),
+            Json::List(info.access_groups.iter().cloned().map(Json::Text).collect()),
+        );
+    }
     object
 }
 

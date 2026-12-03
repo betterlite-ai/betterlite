@@ -154,6 +154,7 @@ fn declared(inputs: &DeploymentInputs<'_>) -> ModelDeployment {
         // the dispatch looks a deployment up by its model id, which LiteLLM's model_info.id pins
         model_info: ModelInfo {
             id: Some(inputs.resolved.model.clone()),
+            access_groups: Vec::new(),
         },
     }
 }

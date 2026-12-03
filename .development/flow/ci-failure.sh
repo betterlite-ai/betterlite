@@ -80,9 +80,15 @@ fi
 clippy=$(find "${logs}" -name clippy.log -exec awk '/^(error|warning)/ {message = $0; next} message && /^ +--> / {split($2, place, ":"); key = place[1] ": " message; if (!(key in first)) {first[key] = $2; order[++n] = key}; count[key]++; message = ""} END {for (i = 1; i <= n; i++) {key = order[i]; print count[key] " x " first[key] ": " substr(key, index(key, ": ") + 2)}}' {} + 2> /dev/null)
 clippy=$(sort -rn <<< "${clippy}")
 clippy=$(head -n 60 <<< "${clippy}")
+# the gate keeps three hint lines per check, so the note had an oracle case's pointer but not what each side answered there (B938 rounds 5 and 6 guessed at /steps/0/model, 12-03)
+answers=$(find "${logs}" -name '*oracle*.log' -exec awk '/^FAIL / || /^     (litellm|betterlite): / {print}' {} + 2> /dev/null)
+grep -q -E '^     (litellm|betterlite): ' <<< "${answers}" || answers=""
+answers=$(head -n 60 <<< "${answers}")
 printf '%s\n' "${lines}${clippy:+
 Every clippy error of this run, as count x first place: lint, one line per file and lint (the FAIL lines above show only the first few), so fix them all in this round:
-${clippy}}${baseline:+
+${clippy}}${answers:+
+What each side answered where an oracle case differs, from the oracle log (litellm is the reference, so betterlite has to answer the same):
+${answers}}${baseline:+
 Mutants never ran: the unmutated baseline runs every workspace test, including ones your task commands never name, and it stops at the first failure, so check the tests next to this one too:
 ${baseline}}${missed:+
 Mutants CI missed:
