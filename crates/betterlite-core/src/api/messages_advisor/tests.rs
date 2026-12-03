@@ -23,7 +23,7 @@ use self::support::{
     json_value, object, question_input, raise_class, regular_tool, response, settings, text_block,
     tool_loop_answers, tool_use, tool_use_named,
 };
-use super::credentials::AdvisorUrlValidation as _;
+use super::credentials::{AdvisorCredentials, AdvisorUrlValidation as _};
 use super::settings::AdvisorSettings;
 use super::sub_call::{AdvisorSubCall, install, status_class, wired_port};
 use super::tool::ADVISOR_TOOL_DESCRIPTION;
@@ -936,6 +936,25 @@ fn loads_settings(
             );
         }
     }
+}
+
+#[test]
+fn supplied_reads_the_key_and_base_text() {
+    let empty = AdvisorCredentials {
+        api_key: Some(SecretString::from("")),
+        api_base: Some(String::new()),
+    };
+    assert!(!empty.supplied());
+    let key_only = AdvisorCredentials {
+        api_key: Some(SecretString::from("deploy-key")),
+        api_base: Some(String::new()),
+    };
+    assert!(key_only.supplied());
+    let base_only = AdvisorCredentials {
+        api_key: Some(SecretString::from("")),
+        api_base: Some("https://advisor.example".to_owned()),
+    };
+    assert!(base_only.supplied());
 }
 
 #[test]
