@@ -1,0 +1,141 @@
+use crate::api::responses_read_routes::{
+    error::{failure_response, internal},
+    processor::ProviderFailure,
+};
+use async_trait::async_trait;
+use axum::{
+    Json,
+    body::Body,
+    response::{IntoResponse as _, Response},
+};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_guardrails::guardrail_base::failure::ModifyResponseFailure;
+use betterlite_openai::openai_base_config::Object;
+use betterlite_server_guardrails::failure_hook::hook::{FailureHook, FailureHookInput, FailureKey};
+use betterlite_server_guardrails::guardrails::callback_caps::{
+    errors::{ModifiedResponseError, ProxyHookError},
+    traits::ProxyCallback,
+};
+use betterlite_server_guardrails::guardrails::responses_translation::block_events::{
+    BlockStamp, build_block_sse_chunks, build_blocked_response,
+};
+use std::sync::Arc;
+use uuid::Uuid;
+
+// The standalone pre-call step has no installed guardrail callbacks. B8804 installs this port beside it.
+#[async_trait]
+pub(crate) trait CreateGuardrail: Send + Sync {
+    async fn check(&self, data: &Object) -> Result<(), Box<ModifyResponseFailure>>;
+}
+
+pub(crate) struct FailureReporter {
+    pub(crate) hook: Arc<FailureHook>,
+    pub(crate) callbacks: Vec<Arc<dyn ProxyCallback>>,
+}
+
+#[async_trait]
+pub(crate) trait FailureDispatch: Send + Sync {
+    async fn report(
+        &self,
+        error: &ModifyResponseFailure,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<(), ProviderFailure>;
+}
+
+#[async_trait]
+impl FailureDispatch for FailureReporter {
+    async fn report(
+        &self,
+        error: &ModifyResponseFailure,
+        auth: &UserAPIKeyAuth,
+    ) -> Result<(), ProviderFailure> {
+        let mut data = transcode(&error.request_data)
+            .map_err(|error| ProviderFailure::status(500, error.to_string()))?;
+        let original_response = error
+            .original_response
+            .as_ref()
+            .map(transcode)
+            .transpose()
+            .map_err(|error| ProviderFailure::status(500, error.to_string()))?;
+        let raised = ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+            message: error.message.clone(),
+            model: error.model.clone(),
+            guardrail_name: error.guardrail_name.clone(),
+            detection_info: transcode(&error.detection_info)
+                .map_err(|error| ProviderFailure::status(500, error.to_string()))?,
+            original_response,
+        }));
+        let replacement = self
+            .hook
+            .post_call_failure_hook(FailureHookInput {
+                request_data: &mut data,
+                error: &raised,
+                auth,
+                key: FailureKey {
+                    request_route: Some(String::from("/v1/responses")),
+                    team_id: None,
+                    logged_key_metadata: Object::new(),
+                },
+                error_type: None,
+                route: Some("/v1/responses"),
+                traceback: None,
+                logging: None,
+                callbacks: &self.callbacks,
+            })
+            .await;
+        match replacement {
+            Some(failure) => Err(ProviderFailure::status(failure.status, failure.detail)),
+            None => Ok(()),
+        }
+    }
+}
+
+pub(super) async fn answer(
+    error: &ModifyResponseFailure,
+    stream: bool,
+    auth: &UserAPIKeyAuth,
+    reporter: Option<&dyn FailureDispatch>,
+) -> Response {
+    if let Some(reporter) = reporter
+        && let Err(failure) = reporter.report(error, auth).await
+    {
+        return failure_response(&failure, None);
+    }
+    let original = match error.original_response.as_ref().map(transcode).transpose() {
+        Ok(original) => original,
+        Err(error) => return internal(&error.to_string()),
+    };
+    let stamp = BlockStamp {
+        response_id: format!("resp_{}", Uuid::new_v4()),
+        message_id: format!("msg_{}", Uuid::new_v4()),
+        created_at: chrono::Utc::now().timestamp(),
+    };
+    if !stream {
+        return Json(build_blocked_response(
+            &error.message,
+            &error.model,
+            original.as_ref(),
+            &stamp,
+        ))
+        .into_response();
+    }
+    match build_block_sse_chunks(
+        &error.message,
+        &error.model,
+        original.as_ref(),
+        false,
+        None,
+        &stamp,
+    ) {
+        Ok(mut frames) => {
+            frames.push(b"data: [DONE]\n\n".to_vec());
+            (
+                [("content-type", "text/event-stream")],
+                Body::from(frames.concat()),
+            )
+                .into_response()
+        }
+        Err(error) => internal(&error.to_string()),
+    }
+}

@@ -1,0 +1,132 @@
+use super::RESPONSE;
+use crate::routes::{router, tests::state_for};
+use async_trait::async_trait;
+use axum::{
+    Extension, Router,
+    body::{Body, to_bytes},
+    http::Request,
+};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::responses_poll_state::{
+    cache::{PollingCache, PollingCacheError},
+    record::PollRecord,
+    store::ResponsePollingStore,
+};
+use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_models::decisions::Json;
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+
+#[derive(Default)]
+struct Cache {
+    writes: Mutex<Vec<(String, String, i64)>>,
+}
+#[async_trait]
+impl PollingCache for Cache {
+    async fn read(&self, key: &str) -> Result<Option<Vec<u8>>, PollingCacheError> {
+        Ok(self
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(written, _, _)| written == key)
+            .map(|(_, value, _)| value.as_bytes().to_vec()))
+    }
+    async fn write(&self, key: &str, value: &str, ttl: i64) -> Result<(), PollingCacheError> {
+        self.writes
+            .lock()
+            .unwrap()
+            .push((key.to_owned(), value.to_owned(), ttl));
+        Ok(())
+    }
+    async fn delete(&self, key: &str) -> Result<i64, PollingCacheError> {
+        self.writes
+            .lock()
+            .unwrap()
+            .retain(|(written, _, _)| written != key);
+        Ok(1)
+    }
+}
+
+#[tokio::test]
+async fn queued_owner_ttl_and_detached_provider() {
+    let stream = format!(
+        "data: {{\"type\":\"response.completed\",\"response\":{RESPONSE}}}\n\ndata: [DONE]\n\n"
+    );
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        Duration::from_millis(20),
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n      ttl: 17\n", upstream.address
+    )).unwrap();
+    let mut state = state_for(&config);
+    let cache = Arc::new(Cache::default());
+    Arc::get_mut(&mut state).unwrap().responses_polling = Arc::new(ResponsePollingStore {
+        cache: Some(cache.clone()),
+        ttl: config.sections.responses_poll_state.ttl,
+        limits: ApiLimits::default(),
+    });
+    let tasks = TaskTracker::new();
+    let app = router(
+        state,
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    )
+    .layer(Extension(tasks.clone()));
+    let response = app.oneshot(Request::post("/v1/responses").header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json").body(Body::from(r#"{"model":"gpt-4o","input":"hello","background":true,"metadata":{"trace":"a","owner":"forged"}}"#)).unwrap()).await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
+    let Json::Object(queued) = serde_json::from_slice::<Json>(&bytes).unwrap() else {
+        panic!("expected queued response")
+    };
+    assert_eq!(
+        queued.get("status"),
+        Some(&Json::Text(String::from("queued")))
+    );
+    assert_eq!(queued.get("output"), Some(&Json::List(Vec::new())));
+    assert_eq!(queued.get("usage"), Some(&Json::Null));
+    let Some(Json::Text(id)) = queued.get("id") else {
+        panic!("expected polling id")
+    };
+    uuid::Uuid::parse_str(id.strip_prefix("litellm_poll_").unwrap()).unwrap();
+    tasks.close();
+    tokio::time::timeout(Duration::from_secs(5), tasks.wait())
+        .await
+        .unwrap();
+    let writes = cache.writes.lock().unwrap();
+    assert!(writes.iter().all(|(_, _, ttl)| *ttl == 17));
+    let (key, initial, _) = writes.first().unwrap();
+    assert_eq!(key, &format!("litellm:polling:response:{id}"));
+    let record: PollRecord = serde_json::from_str(initial).unwrap();
+    assert_eq!(record.response, queued);
+    let owner = record.owner.unwrap();
+    assert_ne!(owner.user_id, "forged");
+    assert_ne!(owner.team_id, "forged");
+    assert_ne!(owner.key_fingerprint, "forged");
+    let Some(Json::Object(metadata)) = queued.get("metadata") else {
+        panic!("metadata lost")
+    };
+    assert_eq!(metadata.get("trace"), Some(&Json::Text(String::from("a"))));
+    assert_eq!(
+        metadata.get("owner"),
+        Some(&Json::Text(String::from("forged")))
+    );
+    drop(writes);
+    let captured = upstream.finish().unwrap();
+    assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
+    let Json::Object(fields) = serde_json::from_str::<Json>(&captured.body).unwrap() else {
+        panic!("expected request")
+    };
+    assert_eq!(fields.get("stream"), Some(&Json::Bool(true)));
+    assert!(!fields.contains_key("background"));
+}

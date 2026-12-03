@@ -5,10 +5,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_core::api::responses_agentic_execution::http::ResponsesHttpExecutor;
 use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
-use betterlite_core::api::responses_create::bridge::{BridgeCall, ChatBridge, Created};
+use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::ResponsesCreateDeps;
-use betterlite_core::api::responses_create::error::BridgeError;
 use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
@@ -30,6 +29,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
+use betterlite_openai::chat::deployment::ChatDeployment;
 use http::{HeaderMap, HeaderValue};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -38,6 +38,7 @@ use crate::state::ServerState;
 
 pub(super) struct Provider {
     pub(super) server: Arc<ServerState>,
+    pub(super) deployment: ChatDeployment,
 }
 
 impl ClientSource for Provider {
@@ -90,19 +91,6 @@ impl DeploymentHookDispatcher for Provider {
     }
 }
 
-#[async_trait]
-impl ChatBridge<()> for Provider {
-    async fn respond(
-        &self,
-        _call: &BridgeCall<'_>,
-        _context: (),
-    ) -> Result<Created<()>, BridgeError> {
-        Err(BridgeError {
-            message: String::from("chat bridge composition is unavailable"),
-        })
-    }
-}
-
 impl Provider {
     pub(super) async fn invoke(
         &self,
@@ -124,14 +112,7 @@ impl Provider {
             provider: ProviderId::Openai,
             headers,
             model_info: None,
-            deadline: self
-                .server
-                .executor
-                .deployments
-                .first()
-                .map_or(std::time::Duration::from_secs(600), |deployment| {
-                    deployment.timeout
-                }),
+            deadline: self.deployment.timeout,
         };
         let deps = ResponsesCreateDeps {
             resolver: self,

@@ -4,8 +4,6 @@ use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
-use betterlite_core::api::responses_poll_state::DEFAULT_TTL;
-use betterlite_core::api::responses_poll_state::store::ResponsePollingStore;
 use betterlite_core::api::responses_read_routes::polling::PollingRouteStore;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
@@ -37,11 +35,7 @@ impl ResponsesReadState {
             user_model: None,
             model_defaults: ModelDefaults::default(),
         };
-        let polling: Arc<dyn PollingRouteStore> = Arc::new(ResponsePollingStore {
-            cache: None,
-            ttl: DEFAULT_TTL,
-            limits: ApiLimits::default(),
-        });
+        let polling: Arc<dyn PollingRouteStore> = state.responses_polling.clone();
         let policy: Arc<dyn ResponsesIdPolicy> = Arc::new(IdSecurity {
             settings: config.sections.responses_id_security.clone(),
             cipher: stored_cipher(config.general_settings.cipher.clone()),

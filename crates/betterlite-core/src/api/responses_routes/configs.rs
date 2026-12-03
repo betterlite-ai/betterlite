@@ -3,7 +3,6 @@ use betterlite_context::non_default_params::Params;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::hosted_vllm_media::responses::{
     get_complete_url as hosted_vllm_complete_url, validate_environment as hosted_vllm_environment,
@@ -14,6 +13,7 @@ use betterlite_openai::response_events::{
 };
 use betterlite_openai::response_input::transform_responses_request;
 use betterlite_prompts::arguments::json::Object;
+use betterlite_provider::api::responses_provider_contract::records::normalize_responses_request;
 use secrecy::SecretString;
 
 use crate::api::responses_compact_http::error::ConfigFailure;
@@ -148,13 +148,9 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
 
     // BaseResponsesAPIConfig.normalize_responses_api_request_dict removes a custom_tool_call namespace
     fn normalize_request(&self, data: Object) -> Result<Object, ConfigFailure> {
-        let Some(Json::List(items)) = data.get("input") else {
-            return Ok(data);
-        };
-        let stripped: Vec<Json> = items.iter().map(without_namespace).collect();
-        let mut normalized = data;
-        normalized.insert(String::from("input"), Json::List(stripped));
-        Ok(normalized)
+        Ok(normalize_responses_request(&data.into_iter().collect())
+            .into_iter()
+            .collect())
     }
 
     // BaseResponsesAPIConfig.sign_request is a no-op that returns the headers and no signed body
@@ -182,18 +178,6 @@ impl CreateConfig for ResponsesProviderConfig<'_> {
             status_code_is_synthesized: false,
         }
     }
-}
-
-fn without_namespace(item: &Json) -> Json {
-    let Json::Object(fields) = item else {
-        return item.clone();
-    };
-    if !matches!(fields.get("type"), Some(Json::Text(kind)) if kind == "custom_tool_call") {
-        return item.clone();
-    }
-    let mut stripped = fields.clone();
-    stripped.shift_remove("namespace");
-    Json::Object(stripped)
 }
 
 impl ResponsesParamProvider for ResponsesProviderConfig<'_> {

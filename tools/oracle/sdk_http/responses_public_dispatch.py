@@ -25,9 +25,7 @@ class PublicCall(BaseModel):
 
 async def async_response(run: PublicRun, api_base: str) -> ResponsesAPIResponse:
     response = await litellm.aresponses(run.input, run.model, api_base=api_base)
-    if not isinstance(response, ResponsesAPIResponse):
-        raise ValueError("a nonstream public call returned a stream")
-    return response
+    return TypeAdapter(ResponsesAPIResponse).validate_python(response)
 
 
 def run_response(run: PublicRun, api_base: str) -> JsonValue:
@@ -35,9 +33,7 @@ def run_response(run: PublicRun, api_base: str) -> JsonValue:
         response = asyncio.run(async_response(run, api_base))
     else:
         result = litellm.responses(run.input, run.model, api_base=api_base)
-        if not isinstance(result, ResponsesAPIResponse):
-            raise ValueError("a nonstream public call returned a stream or coroutine")
-        response = result
+        response = TypeAdapter(ResponsesAPIResponse).validate_python(result)
     return {"result": JSON.validate_json(response.model_dump_json()), "failure": None}
 
 

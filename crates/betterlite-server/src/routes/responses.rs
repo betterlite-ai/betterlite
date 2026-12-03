@@ -14,6 +14,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let services = Arc::new(CreateState {
         server: Arc::clone(state),
         read: ResponsesReadState::from_server(state),
+        guardrail: None,
+        failure: None,
         generator: SseDataGenerator {
             hooks: Arc::new(PassThroughHooks),
             error_state: Arc::new(StreamState),

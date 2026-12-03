@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::stream;
+use super::{blocked, polling, stream};
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::SseDataGenerator;
 use axum::Json;
@@ -12,6 +12,7 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
+use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_error::envelope::WireField;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
@@ -19,6 +20,7 @@ use betterlite_logging::logging_pre_post::env::{
 };
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::decisions::Json as DecisionJson;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
 
@@ -45,6 +47,8 @@ pub(crate) struct CreateState {
     pub(crate) server: Arc<ServerState>,
     pub(crate) read: ResponsesReadState,
     pub(crate) generator: SseDataGenerator<()>,
+    pub(crate) guardrail: Option<Arc<dyn blocked::CreateGuardrail>>,
+    pub(crate) failure: Option<Arc<dyn blocked::FailureDispatch>>,
 }
 
 pub(crate) async fn create(
@@ -77,6 +81,7 @@ pub(crate) async fn create(
         Ok(RequestJson::NonObject(_kind)) => return internal("expected an object"),
         Err(response) => return *response,
     };
+    let poll = polling::selected(&state, &data);
     let input = PreCallInput {
         data,
         request: &parts,
@@ -87,37 +92,61 @@ pub(crate) async fn create(
         skip_guardrails: false,
     };
     match state.read.pre_call.pre_call(input).await {
-        Ok(prepared) => execute(&state, prepared, context).await,
+        Ok(prepared) => {
+            if let Some(response) = validate(&state, &prepared) {
+                return response;
+            }
+            if poll {
+                return polling::admit(Arc::clone(&state), prepared, context, &parts).await;
+            }
+            if let Some(guardrail) = &state.guardrail
+                && let Err(error) = guardrail.check(&prepared.data).await
+            {
+                let stream = prepared
+                    .data
+                    .get("stream")
+                    .and_then(|value| value.as_bool())
+                    == Some(true);
+                return blocked::answer(&error, stream, &auth, state.failure.as_deref()).await;
+            }
+            execute(&state, prepared, context).await
+        }
         Err(error) => pre_call_failure(error),
     }
 }
 
-async fn execute(
-    state: &CreateState,
-    mut prepared: PreCallOutput,
-    context: Option<AuthContext>,
-) -> Response {
-    let call_id = prepared.logging.litellm_call_id.clone();
+fn validate(state: &CreateState, prepared: &PreCallOutput) -> Option<Response> {
+    let call_id = prepared.logging.litellm_call_id.as_str();
     if let Err(error) = required_param_missing("aresponses", &prepared.data) {
         let mut failure = ProviderFailure::status(400, error.to_string());
         failure.param = WireField::Text(String::from("input"));
-        return failure_response(&failure, Some(&call_id));
+        return Some(failure_response(&failure, Some(call_id)));
     }
     if let Err(error) = mock_params_disallowed(
         &prepared.data,
         state.server.config.sections.mock_testing_params.allowed,
     ) {
-        return failure_response(
+        return Some(failure_response(
             &ProviderFailure::status(400, error.to_string()),
-            Some(&call_id),
-        );
+            Some(call_id),
+        ));
     }
-    let call = match prepare_call(state, &mut prepared.data, context.as_ref()) {
+    None
+}
+
+pub(super) async fn execute(
+    state: &CreateState,
+    mut prepared: PreCallOutput,
+    context: Option<AuthContext>,
+) -> Response {
+    let call_id = prepared.logging.litellm_call_id.clone();
+    let (call, deployment) = match prepare_call(state, &mut prepared.data, context.as_ref()) {
         Ok(call) => call,
         Err(response) => return *response,
     };
     let provider = Provider {
         server: Arc::clone(&state.server),
+        deployment,
     };
     let env = PrePostEnv {
         debug: DebugSettings::default(),
@@ -165,7 +194,7 @@ fn prepare_call(
     state: &CreateState,
     data: &mut Object,
     context: Option<&AuthContext>,
-) -> Result<ResponsesCreateCall, Box<Response>> {
+) -> Result<(ResponsesCreateCall, ChatDeployment), Box<Response>> {
     if let Some(context) = context {
         let mut fields: IndexMap<String, DecisionJson> =
             transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
@@ -182,9 +211,12 @@ fn prepare_call(
             })?;
         *data = transcode(&fields).map_err(|error| Box::new(internal(&error.to_string())))?;
     }
-    let mut call: ResponsesCreateCall = transcode(data).map_err(|error| {
+    let fields = transcode(data).map_err(|error| Box::new(internal(&error.to_string())))?;
+    let projection = public_request(PublicSignature::Async, &[], &fields)
+        .map_err(|error| Box::new(internal(&format!("{error:?}"))))?;
+    let mut call = projection.create_call().map_err(|error| {
         Box::new(failure_response(
-            &ProviderFailure::status(400, error.to_string()),
+            &ProviderFailure::status(400, format!("{error:?}")),
             None,
         ))
     })?;
@@ -198,7 +230,7 @@ fn prepare_call(
     call.api_base = Some(deployment.api_base.clone());
     call.api_key = deployment.api_key.clone();
     call.timeout = Some(deployment.timeout_seconds);
-    Ok(call)
+    Ok((call, deployment.clone()))
 }
 
 async fn answer(
@@ -229,15 +261,25 @@ async fn answer(
             Json(stamped.response).into_response()
         }
         Created::Raw(raw) => Json(raw).into_response(),
-        Created::Live(live) => match stream::answer(*live, &state.generator).await {
-            ProducedResponse::Plain(response) => response,
-            ProducedResponse::Streaming(streamed) => (
-                streamed.status,
-                streamed.headers,
-                Body::from_stream(streamed.body),
-            )
-                .into_response(),
+        Created::Live(live) => {
+            stream_response(stream::answer(*live, state, context.cloned()).await)
+        }
+        Created::Synthetic(value) => match stream::synthetic(*value) {
+            Ok(live) => stream_response(stream::answer(live, state, context.cloned()).await),
+            Err(error) => internal(&error.to_string()),
         },
-        Created::Synthetic(_) | Created::Chat(_) => internal("stream composition is unavailable"),
+        Created::Chat(_) => internal("unexpected unadapted chat response"),
+    }
+}
+
+fn stream_response(produced: ProducedResponse) -> Response {
+    match produced {
+        ProducedResponse::Plain(response) => response,
+        ProducedResponse::Streaming(streamed) => (
+            streamed.status,
+            streamed.headers,
+            Body::from_stream(streamed.body),
+        )
+            .into_response(),
     }
 }

@@ -1,0 +1,131 @@
+{
+  "name": "create-auth-and-required-input",
+  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\n",
+  "env": {},
+  "upstream": [],
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": {
+          "content-type": "application/json",
+          "x-litellm-call-id": "call-a"
+        },
+        "body": {
+          "model": "openai/gpt-4o",
+          "input": "hello"
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "upstream_headers": [
+          "authorization",
+          "content-type"
+        ],
+        "ignore": []
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": {
+          "content-type": "application/json",
+          "x-litellm-call-id": "call-a",
+          "authorization": "sk-test-master"
+        },
+        "body": {
+          "model": "openai/gpt-4o",
+          "input": "hello"
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "upstream_headers": [
+          "authorization",
+          "content-type"
+        ],
+        "ignore": []
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": {
+          "content-type": "application/json",
+          "x-litellm-call-id": "call-a",
+          "authorization": "Bearer sk-test-master"
+        },
+        "body": {
+          "model": "openai/gpt-4o"
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "upstream_headers": [
+          "authorization",
+          "content-type"
+        ],
+        "ignore": []
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": {
+          "content-type": "application/json",
+          "x-litellm-call-id": "call-a",
+          "authorization": "Bearer sk-test-master"
+        },
+        "body": {
+          "model": "openai/gpt-4o",
+          "input": null
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "upstream_headers": [
+          "authorization",
+          "content-type"
+        ],
+        "ignore": []
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": {
+          "content-type": "application/json",
+          "x-litellm-call-id": "call-a",
+          "authorization": "Bearer sk-test-master"
+        },
+        "body": {
+          "model": "openai/gpt-4o",
+          "background": true
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "upstream_headers": [
+          "authorization",
+          "content-type"
+        ],
+        "ignore": []
+      }
+    }
+  ]
+}
