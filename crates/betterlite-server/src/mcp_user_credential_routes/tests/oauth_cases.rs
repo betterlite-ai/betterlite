@@ -3,7 +3,7 @@ use serde::Deserialize;
 
 use super::support::{
     ADMIN, AUDIT_BINDING, ENFORCED_BINDING, Harness, MEMBER, NO_USER, PLAIN_SERVER, call, context,
-    delete, oauth_uri, secret_text,
+    delete, oauth_uri, post, secret_text,
 };
 
 const MISSING_USER: &str = "User ID not found in token";

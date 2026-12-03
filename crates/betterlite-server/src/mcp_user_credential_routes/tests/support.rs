@@ -696,9 +696,9 @@ impl Harness {
     }
 
     pub(crate) fn router(&self) -> Router {
-        let store: Arc<dyn UserCredentialStore> = Arc::clone(&self.store);
-        let byok: Arc<dyn ByokCredentialInvalidation> = Arc::clone(&self.byok);
-        let tokens: Arc<dyn OAuthTokenCache> = Arc::clone(&self.tokens);
+        let store: Arc<dyn UserCredentialStore> = Arc::<FakeStore>::clone(&self.store);
+        let byok: Arc<dyn ByokCredentialInvalidation> = Arc::<FakeByok>::clone(&self.byok);
+        let tokens: Arc<dyn OAuthTokenCache> = Arc::<FakeTokens>::clone(&self.tokens);
         let servers: Arc<dyn ServerBatchRead> = Arc::new(FakeServers {
             journal: self.journal.clone(),
             rows: self
