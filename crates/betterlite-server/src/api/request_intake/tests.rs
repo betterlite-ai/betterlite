@@ -515,7 +515,7 @@ fn assert_snapshot_body_and_metadata(result: &RequestIntakeResult) {
         Some("body")
     );
     assert!(!json_text(body_snapshot).contains("user_api_key_forged"));
-    let slot = slot_of(&result);
+    let slot = slot_of(result);
     assert_eq!(
         text(object_field(slot, "requester_metadata"), "tenant"),
         Some("body")
