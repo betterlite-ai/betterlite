@@ -44,4 +44,5 @@ class ResponsesPublicDispatchRequest(BaseModel):
 
     def serialize(self, api_base: str) -> str:
         runs = [run_response(run, api_base) for run in self.responses_public_dispatch.runs]
-        return json.dumps({"responses_public_dispatch": {"value": {"runs": runs}}})
+        outcome: JsonValue = {"responses_public_dispatch": {"value": {"runs": runs}}}
+        return json.dumps(outcome)
