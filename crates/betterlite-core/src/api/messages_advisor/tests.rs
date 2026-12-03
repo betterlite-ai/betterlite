@@ -692,6 +692,68 @@ async fn advisor_context_injection(
 }
 
 #[tokio::test]
+async fn unmodeled_block_and_input_fields_survive_the_turn() {
+    let cited = object(vec![
+        ("type", Json::Text("text".to_owned())),
+        ("text", Json::Text("Let me ask.".to_owned())),
+        ("citations", json_value(r#"[{"start":0}]"#)),
+    ]);
+    let asked = tool_use("tu-1", Some(json_value(r#"{"question":"How?","depth":2}"#)));
+    let first = response(vec![cited.clone(), asked.clone()]);
+    let last = response(vec![text_block("Done.")]);
+    let executor = vec![Answer::Response(first), Answer::Response(last)];
+    let advisor = vec![Answer::Response(response(vec![text_block("Do X.")]))];
+    let fixture = Fixture::new(Some(vec![advisor_tool("advisor-1", None)]));
+    let harness = Arc::new(Harness::with_answers(executor, advisor));
+    let advisor_handler = handler(&harness, settings(false));
+
+    advisor_handler
+        .handle(&fixture.interceptor_request())
+        .await
+        .unwrap();
+
+    let calls = harness.calls();
+    let context = field(&calls[1].messages[1], "content").expect("the advisor context turn");
+    assert_eq!(context, &Json::List(vec![cited.clone()]));
+    let question = field(&calls[1].messages[2], "content").expect("the question turn");
+    assert_eq!(question, &Json::Text("How?".to_owned()));
+    let injected = field(&calls[2].messages[1], "content").expect("the injected assistant turn");
+    assert_eq!(injected, &Json::List(vec![cited, asked]));
+}
+
+#[rstest]
+#[case::input_not_an_object(r#""not a map""#, "input", "an object")]
+#[case::question_not_a_string(r#"{"question":5}"#, "input.question", "a string")]
+#[tokio::test]
+async fn a_wrong_typed_advisor_input_names_the_field(
+    #[case] raw: &'static str,
+    #[case] named: &'static str,
+    #[case] expected: &'static str,
+) {
+    let first = response(vec![tool_use("tu-1", Some(json_value(raw)))]);
+    let fixture = Fixture::new(Some(vec![advisor_tool("advisor-1", None)]));
+    let harness = Arc::new(Harness::with_answers(
+        vec![Answer::Response(first)],
+        Vec::new(),
+    ));
+    let advisor_handler = handler(&harness, settings(false));
+
+    let Err(error) = advisor_handler.handle(&fixture.interceptor_request()).await else {
+        panic!("an advisor tool_use with a wrong-typed input must be refused")
+    };
+    match error {
+        MessagesExecuteError::FieldType {
+            field: named_field,
+            expected: named_expected,
+        } => {
+            assert_eq!(named_field, named);
+            assert_eq!(named_expected, expected);
+        }
+        other => panic!("a wrong-typed advisor input raises a field error, not {other}"),
+    }
+}
+
+#[tokio::test]
 async fn handle_wraps_the_final_response_as_a_fake_stream() {
     let mut fixture = Fixture::new(Some(vec![advisor_tool("advisor-1", None)]));
     fixture.stream = true;
