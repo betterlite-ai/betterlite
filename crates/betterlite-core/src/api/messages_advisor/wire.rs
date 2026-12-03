@@ -15,7 +15,6 @@ pub(crate) fn text<'json>(fields: &'json IndexMap<String, Json>, key: &str) -> O
     }
 }
 
-// tool.get(name) for a string key, with an absent or null one reading as None.
 pub(crate) fn text_field(
     fields: &IndexMap<String, Json>,
     name: &'static str,
@@ -47,7 +46,6 @@ pub(crate) fn is_advisor_tool(value: &Json) -> bool {
     )
 }
 
-// The caller's extras without the call id the loop consumes.
 pub(crate) fn forwarded(kwargs: &IndexMap<String, Json>) -> IndexMap<String, Json> {
     let mut forwarded = kwargs.clone();
     let _removed = forwarded.shift_remove("litellm_call_id");

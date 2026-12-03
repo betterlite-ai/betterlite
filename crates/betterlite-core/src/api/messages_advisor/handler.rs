@@ -30,7 +30,6 @@ pub struct AdvisorOrchestrationHandler {
     url_validation: Arc<dyn AdvisorUrlValidation>,
 }
 
-// Everything the loop reads after the tool, credentials and request id are settled.
 struct Prepared {
     advisor_model: String,
     max_uses: i64,
@@ -44,14 +43,12 @@ struct Prepared {
     routed: bool,
 }
 
-// Which side of the loop a sub-call serves.
 #[derive(Clone, Copy)]
 enum AdvisorSide {
     Executor,
     Advisor,
 }
 
-// The arguments that differ between the executor and advisor turns of one sub-call.
 struct SideCall<'call> {
     model: &'call str,
     tools: Option<&'call [Json]>,
@@ -261,7 +258,6 @@ fn final_result(stream: bool, response: Json) -> MessagesAdvisorResult {
     }
 }
 
-// handle() called but no advisor_20260301 tool found in tools list
 fn no_advisor_tool() -> MessagesExecuteError {
     raised(
         "ValueError",

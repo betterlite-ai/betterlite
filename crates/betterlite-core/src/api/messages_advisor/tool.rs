@@ -15,7 +15,6 @@ pub const ADVISOR_TOOL_DESCRIPTION: &str = concat!(
 const MODEL_MISSING: &str =
     "advisor tool definition must include a 'model' field specifying the advisor model";
 
-// The first advisor_20260301 entry of the tool list, as the fields handle reads from it.
 pub struct AdvisorTool<'json> {
     pub(super) fields: &'json IndexMap<String, Json>,
 }

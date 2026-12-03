@@ -17,7 +17,6 @@ mod tests;
 pub mod tool;
 mod wire;
 
-// The named arguments anthropic_messages forwards to the interceptor, plus the caller's extras.
 pub struct MessagesAdvisorInput<'request> {
     pub model: &'request str,
     pub messages: &'request [Json],
@@ -64,7 +63,6 @@ impl<'borrow, 'request: 'borrow> From<&'borrow InterceptorRequest<'request>>
     }
 }
 
-// handle's answer: the final response, or that same response as the caller's fake SSE stream.
 pub enum MessagesAdvisorResult {
     Response(Json),
     Stream(Json),

@@ -1,7 +1,6 @@
 use betterlite_config::tls::VerifySetting;
 use betterlite_config::types::Config;
 
-// The resolved settings the advisor reads; every value comes from the production config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdvisorSettings {
     pub allow_client_side_credentials: bool,

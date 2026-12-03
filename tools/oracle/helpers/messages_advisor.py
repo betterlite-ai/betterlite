@@ -62,17 +62,8 @@ class Messages(ModuleType):
     calls: list[JsonValue]
 
     async def anthropic_messages(self, **kwargs: JsonValue) -> dict[str, JsonValue]:
-        view: dict[str, JsonValue] = {}
-        extras: dict[str, JsonValue] = {}
-        for key, value in kwargs.items():
-            if key in NAMED:
-                view[key] = value
-            else:
-                extras[key] = value
-        for key in NAMED:
-            if key not in view:
-                view[key] = None
-        view["kwargs"] = extras
+        view: dict[str, JsonValue] = {key: kwargs.get(key) for key in NAMED}
+        view["kwargs"] = {key: value for key, value in kwargs.items() if key not in NAMED}
         tools = view["tools"]
         role = "advisor" if tools is None else "executor"
         view["role"] = role

@@ -10,7 +10,6 @@ use super::wire::{object, text};
 
 const DEFAULT_QUESTION: &str = "Please provide guidance on the current task.";
 
-// The first tool_use block named advisor, with the fields the advisor turn reads.
 pub struct AdvisorToolUse {
     pub id: Json,
     pub question: String,
@@ -185,7 +184,6 @@ fn injected_content(response: &Json) -> Json {
     }
 }
 
-// The response's text blocks, as the field map each one carries.
 fn text_block_fields(response: &Json) -> impl Iterator<Item = &IndexMap<String, Json>> {
     let content = object(response)
         .and_then(|fields| fields.get("content"))
