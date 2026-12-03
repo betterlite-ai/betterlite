@@ -131,8 +131,7 @@ impl<K> Default for Slot<K> {
 }
 
 impl<K: Send + Sync + 'static> Slot<K> {
-    // A second caller, cancelled or not, joins the first: at most one KDF per slot at a time, and
-    // `cache` keeps the collected outcome for the next caller
+    // A second caller joins the first run; `cache` keeps its outcome for the next caller
     pub(crate) async fn derived<D>(
         &self,
         master_key: &SecretString,
