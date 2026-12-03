@@ -99,30 +99,34 @@ async fn oauth2_challenge<P: ChallengePorts>(
     input: &PreemptiveInput<'_>,
     server: &MCPServer,
 ) -> Result<Option<Challenge>, McpHttpError> {
-    if effective_oauth2_flow(server) == Some(OAuth2Flow::ClientCredentials) {
-        return Ok(None);
-    }
-    let needs_auth = if server.fields.delegate_auth_to_upstream {
-        input.oauth2_headers.is_none()
-    } else {
-        !ports.has_user_oauth_token(server, input.scope.auth).await?
-    };
-    if !needs_auth {
-        return Ok(None);
-    }
-    let challenge = if server.fields.delegate_auth_to_upstream
-        || input
-            .scope
-            .auth
-            .is_some_and(|auth| key_identity(auth).mcp_admitted_user_subject)
-    {
-        Challenge::Resource {
-            invalid_token: false,
+    match (
+        effective_oauth2_flow(server),
+        server.fields.delegate_auth_to_upstream,
+    ) {
+        (Some(OAuth2Flow::ClientCredentials), _) => Ok(None),
+        (Some(OAuth2Flow::AuthorizationCode) | None, true) => Ok(input
+            .oauth2_headers
+            .is_none()
+            .then_some(Challenge::Resource {
+                invalid_token: false,
+            })),
+        (Some(OAuth2Flow::AuthorizationCode) | None, false) => {
+            if ports.has_user_oauth_token(server, input.scope.auth).await? {
+                return Ok(None);
+            }
+            let admitted = input
+                .scope
+                .auth
+                .is_some_and(|auth| key_identity(auth).mcp_admitted_user_subject);
+            Ok(Some(if admitted {
+                Challenge::Resource {
+                    invalid_token: false,
+                }
+            } else {
+                Challenge::AuthorizationServer
+            }))
         }
-    } else {
-        Challenge::AuthorizationServer
-    };
-    Ok(Some(challenge))
+    }
 }
 
 async fn exchange_preflight<P: ChallengePorts>(
