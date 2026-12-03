@@ -30,10 +30,18 @@ async fn key_and_team_scope(
         .unwrap()
         .grants
         .insert("team".to_owned(), strings(team));
-    let permission =
-        key.map(|servers| serde_json::json!({"object_permission_id":"key","mcp_servers":servers}));
-    let key_auth =
-        auth(&serde_json::json!({"team_id":"team","object_permission":permission}).to_string());
+    let permission = key.map_or_else(
+        || "null".to_owned(),
+        |servers| {
+            format!(
+                r#"{{"object_permission_id":"key","mcp_servers":{}}}"#,
+                serde_json::to_string(servers).unwrap()
+            )
+        },
+    );
+    let key_auth = auth(&format!(
+        r#"{{"team_id":"team","object_permission":{permission}}}"#
+    ));
     assert_eq!(
         resolver
             .server_access(Some(&key_auth), keyless)
@@ -52,8 +60,8 @@ async fn groups_are_additive_and_results_are_distinct() {
     {
         let mut state = resolver.reads.0.lock().unwrap();
         state.grants.insert("team".to_owned(), strings(&["b"]));
-        state.extras = strings(&["extra", "extra", "b"]);
-    }
+        state.extras = strings(&["extra", "extra", "b"])
+    };
     let key = auth(
         r#"{"team_id":"team","access_group_ids":["g"],"object_permission":{"object_permission_id":"key","mcp_servers":["b","b"]}}"#,
     );
@@ -115,8 +123,8 @@ async fn ceilings_run_in_order_and_only_narrow() {
         state
             .ceilings
             .insert("user".to_owned(), strings(&["a", "b"]));
-        state.ceilings.insert("org".to_owned(), strings(&["b"]));
-    }
+        state.ceilings.insert("org".to_owned(), strings(&["b"]))
+    };
     let key = auth(
         r#"{"end_user_id":"end","agent_id":"agent","org_id":"org","object_permission":{"object_permission_id":"key","mcp_servers":["a","b","c","d","e"]}}"#,
     );
@@ -139,8 +147,8 @@ async fn empty_agent_allows_org_substitution(#[case] toolset: bool, #[case] expe
     {
         let mut state = resolver.reads.0.lock().unwrap();
         state.declared_toolsets = toolset;
-        state.ceilings.insert("org".to_owned(), strings(&["org"]));
-    }
+        state.ceilings.insert("org".to_owned(), strings(&["org"]))
+    };
     let key = auth(r#"{"agent_id":"agent","org_id":"org"}"#);
     let result = resolver.server_access(Some(&key), false).await.unwrap();
     assert_eq!(result.server_ids, strings(expected));

@@ -98,11 +98,11 @@ impl ObjectPermissionStore for Store {
 }
 #[async_trait]
 impl TeamStore for Store {
-    async fn find_team(&self, id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
+    async fn find_team(&self, team_id: &str, use_writer: bool) -> StoreAnswer<Option<JsonData>> {
         self.calls
             .lock()
             .unwrap()
-            .push(format!("team:{id}:{writer}"));
+            .push(format!("team:{team_id}:{use_writer}"));
         Ok(self.row.lock().unwrap().clone())
     }
     async fn find_by_alias(&self, _alias: &str) -> StoreAnswer<Vec<JsonData>> {

@@ -7,6 +7,7 @@ use betterlite_mcp::auth::object_permission_hydration::reads::{
 use betterlite_mcp::server_grants::ToolGrants;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::ready;
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -21,53 +22,72 @@ impl ObjectPermissionReads for Reads {
     fn management_ttl(&self) -> f64 {
         60.0_f64
     }
-    async fn cached_link(&self, _key: &str) -> Result<CachedLink, Infallible> {
-        Ok(CachedLink::NoUsableLink)
+    fn cached_link(
+        &self,
+        _key: &str,
+    ) -> impl Future<Output = Result<CachedLink, Infallible>> + Send {
+        ready(Ok(CachedLink::NoUsableLink))
     }
-    async fn store_link(&self, _key: &str, _value: &str, _ttl: f64) -> Result<(), Infallible> {
-        Ok(())
+    fn store_link(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl: f64,
+    ) -> impl Future<Output = Result<(), Infallible>> + Send {
+        ready(Ok(()))
     }
-    async fn permission(
+    fn permission(
         &self,
         _id: &str,
         _fresh: bool,
-    ) -> Result<Option<ObjectPermission>, Infallible> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<ObjectPermission>, Infallible>> + Send {
+        ready(Ok(None))
     }
-    async fn team_permission(
+    fn team_permission(
         &self,
-        id: &str,
+        team_id: &str,
         _fresh: bool,
-    ) -> Result<Option<ObjectPermission>, Infallible> {
-        self.calls.lock().unwrap().push(format!("permission:{id}"));
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<ObjectPermission>, Infallible>> + Send {
+        ready({
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("permission:{team_id}"));
+            Ok(None)
+        })
     }
 
-    async fn org_object_permission_link(&self, _id: &str) -> Result<OrgPermissionLink, Infallible> {
-        Ok(OrgPermissionLink::NoPermission)
-    }
-    async fn end_user_entitlement(
+    fn org_object_permission_link(
         &self,
         _id: &str,
-    ) -> Result<Option<EndUserEntitlement>, Infallible> {
-        Ok(None)
+    ) -> impl Future<Output = Result<OrgPermissionLink, Infallible>> + Send {
+        ready(Ok(OrgPermissionLink::NoPermission))
     }
-    async fn user_object_permission_link(
+    fn end_user_entitlement(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<EndUserEntitlement>, Infallible>> + Send {
+        ready(Ok(None))
+    }
+    fn user_object_permission_link(
         &self,
         _id: &str,
         _fresh: bool,
-    ) -> Result<Option<String>, Infallible> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<String>, Infallible>> + Send {
+        ready(Ok(None))
     }
-    async fn agent_object_permission_link(&self, _id: &str) -> Result<Option<String>, Infallible> {
-        Ok(None)
+    fn agent_object_permission_link(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<String>, Infallible>> + Send {
+        ready(Ok(None))
     }
-    async fn resolve_toolset_grants(
+    fn resolve_toolset_grants(
         &self,
         _ids: &[String],
         _fresh: bool,
-    ) -> Result<ToolGrants, Infallible> {
-        Ok(BTreeMap::new())
+    ) -> impl Future<Output = Result<ToolGrants, Infallible>> + Send {
+        ready(Ok(BTreeMap::new()))
     }
 }
 
@@ -75,26 +95,26 @@ impl AccessGroupReads for Reads {
     fn has_database(&self) -> bool {
         true
     }
-    async fn agent_access_group_ids(&self, _id: &str) -> Vec<String> {
-        Vec::new()
+    fn agent_access_group_ids(&self, _id: &str) -> impl Future<Output = Vec<String>> + Send {
+        ready(Vec::new())
     }
-    async fn access_group(
+    fn access_group(
         &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<AccessGroupTable, TeamLookupError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("group:{id}:{fresh}"));
-        if id == "missing" {
-            return Err(TeamLookupError::NoDatabase);
-        }
-        Ok(
-            serde_json::from_str(
+        access_group_id: &str,
+        check_db_only: bool,
+    ) -> impl Future<Output = Result<AccessGroupTable, TeamLookupError>> + Send {
+        ready({
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("group:{access_group_id}:{check_db_only}"));
+            if access_group_id == "missing" {
+                return ready(Err(TeamLookupError::NoDatabase));
+            }
+            Ok(serde_json::from_str(
                 r#"{"access_group_id":"group","access_mcp_server_ids":["b","a"]}"#,
             )
-            .unwrap(),
-        )
+            .unwrap())
+        })
     }
 }

@@ -8,6 +8,7 @@ use crate::server_grants::{GrantReads, RegistryGrantReads, TeamRecord, ToolGrant
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::ready;
 
 fn team_grant(state: &State, id: &str) -> TeamRecord {
     let object_permission = match state.fault.as_deref() {
@@ -32,62 +33,84 @@ impl ObjectPermissionReads for Reads {
     fn management_ttl(&self) -> f64 {
         60.0_f64
     }
-    async fn cached_link(&self, _key: &str) -> Result<CachedLink, Infallible> {
-        Ok(CachedLink::NoUsableLink)
+    fn cached_link(
+        &self,
+        _key: &str,
+    ) -> impl Future<Output = Result<CachedLink, Infallible>> + Send {
+        ready(Ok(CachedLink::NoUsableLink))
     }
-    async fn store_link(&self, _key: &str, _value: &str, _ttl: f64) -> Result<(), Infallible> {
-        Ok(())
+    fn store_link(
+        &self,
+        _key: &str,
+        _value: &str,
+        _ttl: f64,
+    ) -> impl Future<Output = Result<(), Infallible>> + Send {
+        ready(Ok(()))
     }
-    async fn permission(
+    fn permission(
         &self,
         _id: &str,
         _fresh: bool,
-    ) -> Result<Option<ObjectPermission>, Infallible> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<ObjectPermission>, Infallible>> + Send {
+        ready(Ok(None))
     }
-    async fn team_permission(
+    fn team_permission(
         &self,
-        id: &str,
+        team_id: &str,
         _fresh: bool,
-    ) -> Result<Option<ObjectPermission>, Infallible> {
-        Ok(team_grant(&self.0.lock().unwrap(), id).object_permission)
+    ) -> impl Future<Output = Result<Option<ObjectPermission>, Infallible>> + Send {
+        ready(Ok(
+            team_grant(&self.0.lock().unwrap(), team_id).object_permission
+        ))
     }
-    async fn org_object_permission_link(&self, _id: &str) -> Result<OrgPermissionLink, Infallible> {
-        Ok(OrgPermissionLink::NoPermission)
-    }
-    async fn end_user_entitlement(
+    fn org_object_permission_link(
         &self,
         _id: &str,
-    ) -> Result<Option<EndUserEntitlement>, Infallible> {
-        Ok(None)
+    ) -> impl Future<Output = Result<OrgPermissionLink, Infallible>> + Send {
+        ready(Ok(OrgPermissionLink::NoPermission))
     }
-    async fn user_object_permission_link(
+    fn end_user_entitlement(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<EndUserEntitlement>, Infallible>> + Send {
+        ready(Ok(None))
+    }
+    fn user_object_permission_link(
         &self,
         _id: &str,
         _fresh: bool,
-    ) -> Result<Option<String>, Infallible> {
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<String>, Infallible>> + Send {
+        ready(Ok(None))
     }
-    async fn agent_object_permission_link(&self, _id: &str) -> Result<Option<String>, Infallible> {
-        Ok(None)
+    fn agent_object_permission_link(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<String>, Infallible>> + Send {
+        ready(Ok(None))
     }
-    async fn resolve_toolset_grants(
+    fn resolve_toolset_grants(
         &self,
         _ids: &[String],
         _fresh: bool,
-    ) -> Result<ToolGrants, Infallible> {
-        Ok(BTreeMap::new())
+    ) -> impl Future<Output = Result<ToolGrants, Infallible>> + Send {
+        ready(Ok(BTreeMap::new()))
     }
 }
 impl RegistryGrantReads for Reads {
-    async fn expand_permission_list(&self, names: &[String]) -> Vec<String> {
-        names.to_vec()
+    fn expand_permission_list(
+        &self,
+        identifiers: &[String],
+    ) -> impl Future<Output = Vec<String>> + Send {
+        ready(identifiers.to_vec())
     }
-    async fn expand_tool_permissions(&self, tools: Option<&ToolGrants>) -> ToolGrants {
-        tools.cloned().unwrap_or_default()
+    fn expand_tool_permissions(
+        &self,
+        tool_permissions: Option<&ToolGrants>,
+    ) -> impl Future<Output = ToolGrants> + Send {
+        ready(tool_permissions.cloned().unwrap_or_default())
     }
-    async fn registry_server_ids(&self) -> Vec<String> {
-        Vec::new()
+    fn registry_server_ids(&self) -> impl Future<Output = Vec<String>> + Send {
+        ready(Vec::new())
     }
 }
 impl GrantReads for Reads {
@@ -99,38 +122,46 @@ impl GrantReads for Reads {
     fn registry(&self) -> &Self {
         self
     }
-    async fn team(&self, id: &str, fresh: bool) -> Result<Option<TeamRecord>, GrantReadError> {
-        Ok(Some(team_grant(
-            &self.record(format!("grant:{id}:{fresh}")),
-            id,
-        )))
-    }
-    async fn user_team_ids(
+    fn team(
         &self,
-        id: &str,
-        fresh: bool,
-    ) -> Result<Option<Vec<String>>, GrantReadError> {
-        let state = self.record(format!("roster:{id}:{fresh}"));
-        if state.fault.as_deref() == Some("roster") {
-            return Err(GrantReadError::User(UserLookupError::NoDatabase));
-        }
-        Ok(Some(state.roster.clone()))
+        team_id: &str,
+        requires_fresh_policy: bool,
+    ) -> impl Future<Output = Result<Option<TeamRecord>, GrantReadError>> + Send {
+        ready(Ok(Some(team_grant(
+            &self.record(format!("grant:{team_id}:{requires_fresh_policy}")),
+            team_id,
+        ))))
     }
-    async fn access_group_server_ids(
+    fn user_team_ids(
         &self,
-        ids: &[String],
+        user_id: &str,
+        requires_fresh_policy: bool,
+    ) -> impl Future<Output = Result<Option<Vec<String>>, GrantReadError>> + Send {
+        ready({
+            let state = self.record(format!("roster:{user_id}:{requires_fresh_policy}"));
+            if state.fault.as_deref() == Some("roster") {
+                return ready(Err(GrantReadError::User(UserLookupError::NoDatabase)));
+            }
+            Ok(Some(state.roster.clone()))
+        })
+    }
+    fn access_group_server_ids(
+        &self,
+        access_group_ids: &[String],
         _fresh: bool,
-    ) -> Result<Vec<String>, GrantReadError> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(self.0.lock().unwrap().extras.clone())
+    ) -> impl Future<Output = Result<Vec<String>, GrantReadError>> + Send {
+        ready({
+            if access_group_ids.is_empty() {
+                return ready(Ok(Vec::new()));
+            }
+            Ok(self.0.lock().unwrap().extras.clone())
+        })
     }
-    async fn servers_from_access_groups(
+    fn servers_from_access_groups(
         &self,
         _ids: &[String],
         _fresh: bool,
-    ) -> Result<Vec<String>, GrantReadError> {
-        Ok(Vec::new())
+    ) -> impl Future<Output = Result<Vec<String>, GrantReadError>> + Send {
+        ready(Ok(Vec::new()))
     }
 }

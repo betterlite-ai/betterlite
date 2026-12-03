@@ -9,9 +9,10 @@ use betterlite_auth::source_auth::{ManagedPolicy, fixtures::admitted_subject, so
 use rstest::rstest;
 
 fn managed(context: &str, team_id: Option<&str>) -> UserAPIKeyAuth {
-    let fields = serde_json::from_str(
-        &serde_json::json!({"agent_id":"agent","team_id":team_id}).to_string(),
-    )
+    let fields = serde_json::from_str(&format!(
+        r#"{{"agent_id":"agent","team_id":{}}}"#,
+        serde_json::to_string(&team_id).unwrap()
+    ))
     .unwrap();
     let mut key = managed_token(fields, serde_json::from_str(context).unwrap()).unwrap();
     let policy =
@@ -39,8 +40,8 @@ async fn autonomous_intersects_every_ceiling_and_caller(#[case] context: &str) {
             .insert("agent".to_owned(), strings(&["z", "b", "a", "c", "a"]));
         state.managed_ceilings = vec![strings(&["alias:c", "a", "b"]), strings(&["a", "b"])];
         state.caller = Some(auth("{}"));
-        state.grants.insert("caller".to_owned(), strings(&["b"]));
-    }
+        state.grants.insert("caller".to_owned(), strings(&["b"]))
+    };
     let key = managed(context, None);
     assert_eq!(
         source_identity(&key).has_managed_agent_policy,
@@ -89,8 +90,8 @@ async fn delegated_intersects_human_and_only_agent_team(
             .insert("team".to_owned(), strings(&["team-server"]));
         state
             .grants
-            .insert("other".to_owned(), strings(&["other-server"]));
-    }
+            .insert("other".to_owned(), strings(&["other-server"]))
+    };
     let key = managed(
         r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#,
         team_id,
@@ -155,8 +156,8 @@ async fn every_fault_becomes_policy_unavailable(#[case] fault: &str) {
     {
         let mut state = resolver.reads.0.lock().unwrap();
         state.fault = Some(fault.to_owned());
-        state.managed_ceilings = vec![strings(&["a"])];
-    }
+        state.managed_ceilings = vec![strings(&["a"])]
+    };
     let key = managed(
         r#"{"agent_id":"agent","mode":"delegated","user_id":"human"}"#,
         None,

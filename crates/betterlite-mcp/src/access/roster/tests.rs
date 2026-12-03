@@ -40,9 +40,12 @@ async fn only_live_members_in_budget_count(
             state.teams.insert("team".to_owned(), row);
         }
         state.fault = fault.map(str::to_owned);
-        state.budget.insert("team".to_owned(), budget);
-    }
-    let key = auth(&serde_json::json!({"user_id":user}).to_string());
+        state.budget.insert("team".to_owned(), budget)
+    };
+    let key = auth(&format!(
+        r#"{{"user_id":{}}}"#,
+        serde_json::to_string(&user).unwrap()
+    ));
     assert_eq!(resolver.roster_team("team", &key).await.is_some(), expected);
 }
 

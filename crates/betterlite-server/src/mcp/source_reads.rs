@@ -24,6 +24,7 @@ use betterlite_mcp::auth::object_permission_hydration::grants::key_or_team_decla
 use betterlite_mcp::auth::object_permission_hydration::reads::ObjectPermissionReads;
 use betterlite_mcp::auth::object_permission_hydration::record::McpAuth;
 use std::collections::BTreeMap;
+use std::future::ready;
 mod tests;
 
 pub struct LiveAccessReads<'deps, Permissions, Groups> {
@@ -99,14 +100,15 @@ impl<Permissions: ObjectPermissionReads, Groups: AccessGroupReads + Send> Access
             .await,
         ))
     }
-    async fn key_declares_mcp_scope(
+    fn key_declares_mcp_scope(
         &self,
         auth: Option<&UserAPIKeyAuth>,
-    ) -> Result<bool, AccessReadError> {
-        let record = permission_record(auth)?;
-        Ok(record
-            .and_then(|key| key.object_permission)
-            .is_some_and(|permission| permission.mcp_servers.0.is_some()))
+    ) -> impl Future<Output = Result<bool, AccessReadError>> + Send {
+        ready(permission_record(auth).map(|record| {
+            record
+                .and_then(|key| key.object_permission)
+                .is_some_and(|permission| permission.mcp_servers.0.is_some())
+        }))
     }
     async fn key_or_team_declares_toolsets(
         &self,
