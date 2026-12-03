@@ -115,3 +115,25 @@ fn fixture_constructs_a_trusted_subject_without_a_setter() {
     assert!(source_identity(&source).requires_fresh_policy);
     assert_eq!(source_identity(&source).mcp_toolset_id, Some("tools"));
 }
+
+#[test]
+fn reads_session_and_virtual_key() {
+    use crate::admitted_user::with_session_resource_server_id;
+    use crate::master_key_admin::master_key_admin_auth;
+    use betterlite_models::key_digest::hashing::hash_token;
+    use secrecy::SecretString;
+    let plain = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    assert!(!source_identity(&plain).via_virtual_key);
+    assert_eq!(source_identity(&plain).mcp_session_resource_server_id, None);
+    let secret = SecretString::from("test-master");
+    let admin = master_key_admin_auth(&hash_token("test-master"), Some(&secret), "test-admin")
+        .unwrap()
+        .unwrap();
+    let scoped = with_session_resource_server_id(admin, Some("test-resource".to_owned()));
+    let identity = source_identity(&scoped);
+    assert!(identity.via_virtual_key);
+    assert_eq!(
+        identity.mcp_session_resource_server_id,
+        Some("test-resource")
+    );
+}
