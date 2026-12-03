@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 
 use self::support::{Fixture, SERVER_ONE, admin, call, get_anonymous, get_for};

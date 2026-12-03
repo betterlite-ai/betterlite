@@ -18,7 +18,6 @@ use crate::mcp::management_server_access::{
 };
 use crate::model_query::read_query;
 
-#[cfg(test)]
 mod tests;
 
 #[derive(Serialize, Deserialize)]

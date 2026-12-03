@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use axum::http::StatusCode;
 
 use super::super::tests::support::{Fixture, admin, call, get_for, user};

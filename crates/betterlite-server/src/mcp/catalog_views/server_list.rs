@@ -30,7 +30,6 @@ use crate::mcp::management_visibility::{
 };
 use crate::model_query::read_query;
 
-#[cfg(test)]
 mod tests;
 
 const RESTRICTED_TEAM_DETAIL: &str =

@@ -38,7 +38,6 @@ mod registry_feed;
 mod server_detail;
 mod server_list;
 mod small_reads;
-#[cfg(test)]
 mod tests;
 
 pub struct CatalogViews<Access, Sources>

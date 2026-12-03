@@ -36,7 +36,6 @@ use crate::mcp::management_visibility::{
 use crate::mcp_user_env_routes::error::DATABASE_NOT_CONNECTED;
 use crate::model_query::read_query;
 
-#[cfg(test)]
 mod tests;
 
 // LiteLLM's except branch stamps a naive process-local time; pydantic writes six fractional digits

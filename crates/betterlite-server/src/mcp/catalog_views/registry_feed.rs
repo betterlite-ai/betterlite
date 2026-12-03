@@ -13,7 +13,6 @@ use super::refusal::HttpRefusal;
 use super::{CatalogError, CatalogRouteError, CatalogViews, request_facts};
 use crate::mcp::management_server_access::AccessibleServerSources;
 
-#[cfg(test)]
 mod tests;
 
 const DEFAULT_VERSION: &str = "1.0.0";

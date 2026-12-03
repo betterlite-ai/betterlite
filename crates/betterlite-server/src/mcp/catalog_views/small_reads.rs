@@ -12,7 +12,6 @@ use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::management_server_access::AccessibleServerSources;
 
-#[cfg(test)]
 mod tests;
 
 #[derive(Serialize, Deserialize)]

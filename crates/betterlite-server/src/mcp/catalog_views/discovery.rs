@@ -12,7 +12,6 @@ use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::management_server_access::AccessibleServerSources;
 use crate::mcp::openapi_registry::{OPENAPI_REGISTRY_JSON, OpenApiRegistry, openapi_registry};
 
-#[cfg(test)]
 mod tests;
 
 const DISCOVERY_CATALOG_JSON: &str = include_str!("../../../data/mcp_registry.json");
