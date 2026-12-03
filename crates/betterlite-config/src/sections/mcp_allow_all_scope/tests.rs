@@ -18,12 +18,7 @@ use std::collections::BTreeMap;
     false
 )]
 fn loads_scope(#[case] text: &str, #[case] expected: bool) {
-    let loaded = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(text)
-    .unwrap();
-    assert_eq!(loaded.sections.mcp_allow_all_scope.respects_scope, expected);
+    check_scope(text, BTreeMap::new(), expected);
 }
 
 #[rstest]
@@ -36,10 +31,11 @@ fn environment_scope(#[case] value: Option<&str>, #[case] expected: bool) {
         .map(|text| ("TEST_SCOPE".to_owned(), text.to_owned()))
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-    let loaded = ConfigLoader { lookup }
-        .load("general_settings: {mcp_allow_all_keys_respects_mcp_scope: os.environ/TEST_SCOPE}")
-        .unwrap();
-    assert_eq!(loaded.sections.mcp_allow_all_scope.respects_scope, expected);
+    check_scope(
+        "general_settings: {mcp_allow_all_keys_respects_mcp_scope: os.environ/TEST_SCOPE}",
+        lookup,
+        expected,
+    );
 }
 
 #[rstest]
@@ -72,4 +68,9 @@ fn invalid_environment_bool() {
         failure.to_string(),
         "environment variable TEST_SCOPE must be a bool"
     );
+}
+
+fn check_scope(text: &str, lookup: BTreeMap<String, String>, expected: bool) {
+    let loaded = ConfigLoader { lookup }.load(text).unwrap();
+    assert_eq!(loaded.sections.mcp_allow_all_scope.respects_scope, expected);
 }

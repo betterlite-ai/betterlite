@@ -3,7 +3,7 @@ use betterlite_config::sections::mcp_toolset_storage::{
     MCPToolset, MCPToolsetStorageError, list_mcp_toolsets,
 };
 // ast-grep-ignore: no-long-names - B4711 names this public store entry point
-use betterlite_db::mcp::table_access::get_active_submitted_mcp_server_ids_for_user;
+use betterlite_db::mcp::table_access::get_active_submitted_mcp_server_ids_for_user as submitted_ids;
 use betterlite_db::mcp::table_access::types::{McpServerAccess, McpTableError};
 use betterlite_mcp::allowed_union::{ToolRef, ToolsetRow, UnionError, UnionReads};
 mod tests;
@@ -22,7 +22,7 @@ impl<Servers: McpServerAccess, Tools: ToolsetTable> UnionReads
         let Some(store) = self.submitted else {
             return Ok(Vec::new());
         };
-        map_submitted(get_active_submitted_mcp_server_ids_for_user(store, user_id).await)
+        map_submitted(submitted_ids(store, user_id).await)
     }
     async fn toolsets(
         &self,
