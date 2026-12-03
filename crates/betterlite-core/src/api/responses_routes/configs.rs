@@ -254,14 +254,7 @@ impl CreateCapabilities for ResponsesProviderConfig<'_> {
 
 // The factory the route hands B1078: OpenAI and hosted_vllm are the two bindings this task owns
 pub struct ResponsesConfigs<'env> {
-    environment: &'env dyn EnvironmentLookup,
-}
-
-impl<'env> ResponsesConfigs<'env> {
-    #[must_use]
-    pub const fn new(environment: &'env dyn EnvironmentLookup) -> Self {
-        Self { environment }
-    }
+    pub environment: &'env dyn EnvironmentLookup,
 }
 
 impl<'env> CreateConfigFactory for ResponsesConfigs<'env> {

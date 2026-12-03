@@ -46,10 +46,6 @@ impl PublicSignature {
             Self::Async => ASYNC_PARAMETERS.split(' '),
         }
     }
-
-    fn has(self, name: &str) -> bool {
-        self.parameters().any(|known| known == name)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,31 +131,19 @@ impl PublicDispatch {
 
     pub fn call(&self, args: &[JsonValue], keyword: &BTreeMap<String, JsonValue>) -> PublicChoice {
         match public_request(self.signature, args, keyword) {
-            Ok(projection) if self.bypass_internal_async && internal_async(&projection.kwargs) => {
+            Ok(projection)
+                if self.bypass_internal_async
+                    && matches!(
+                        projection.kwargs.get(ARESPONSES),
+                        Some(JsonValue::Bool(true))
+                    ) =>
+            {
                 PublicChoice::Python
             }
             Ok(projection) => PublicChoice::Native(projection),
             Err(_decline) => PublicChoice::Python,
         }
     }
-}
-
-// litellm.responses: the Python fallback runs when the binding, the model or the bypass declines the native path
-pub fn responses(
-    dispatch: &PublicDispatch,
-    args: &[JsonValue],
-    keyword: &BTreeMap<String, JsonValue>,
-) -> PublicChoice {
-    dispatch.call(args, keyword)
-}
-
-// litellm.aresponses: the async launcher never bypasses the accelerator
-pub fn aresponses(
-    dispatch: &PublicDispatch,
-    args: &[JsonValue],
-    keyword: &BTreeMap<String, JsonValue>,
-) -> PublicChoice {
-    dispatch.call(args, keyword)
 }
 
 #[must_use]
@@ -213,7 +197,7 @@ fn bind(
         fields.insert(name.to_owned(), value.clone());
     }
     for (name, value) in keyword {
-        if signature.has(name) {
+        if signature.parameters().any(|known| known == name.as_str()) {
             if fields.contains_key(name) {
                 return Err(PublicDecline::Binding);
             }
@@ -235,13 +219,9 @@ fn bind(
 fn extras(signature: PublicSignature, keyword: &BTreeMap<String, JsonValue>) -> ParameterMap {
     keyword
         .iter()
-        .filter(|(name, _value)| !signature.has(name))
+        .filter(|(name, _value)| !signature.parameters().any(|known| known == name.as_str()))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
-}
-
-fn internal_async(kwargs: &ParameterMap) -> bool {
-    matches!(kwargs.get(ARESPONSES), Some(JsonValue::Bool(true)))
 }
 
 fn optional_text(value: Option<&JsonValue>) -> Option<String> {

@@ -4,8 +4,8 @@ use betterlite_models::controls::json_value::JsonValue;
 use indexmap::IndexMap;
 
 use super::super::public_dispatch::{
-    PublicChoice, PublicDecline, PublicDispatch, PublicProjection, PublicSignature, aresponses,
-    public_context, public_request, responses,
+    PublicChoice, PublicDecline, PublicDispatch, PublicProjection, PublicSignature, public_context,
+    public_request,
 };
 
 fn text(value: &str) -> JsonValue {
@@ -69,12 +69,8 @@ fn missing_required_parameters_decline() {
         public_request(PublicSignature::Sync, &[], &missing_model).unwrap_err(),
         PublicDecline::Binding
     );
-    let mut too_many = Vec::new();
-    for _index in 0..30 {
-        too_many.push(text("x"));
-    }
     assert_eq!(
-        public_request(PublicSignature::Sync, &too_many, &BTreeMap::new()).unwrap_err(),
+        public_request(PublicSignature::Sync, &[text("x"); 30], &BTreeMap::new()).unwrap_err(),
         PublicDecline::Binding
     );
     let duplicate = keyword_map(vec![("input", text("again")), ("model", text("gpt-4o"))]);
@@ -201,23 +197,17 @@ fn sync_bypass_requires_exact_true() {
         ("aresponses", JsonValue::Bool(true)),
     ]);
     let sync = PublicDispatch::sync();
-    assert!(matches!(
-        responses(&sync, &[], &keyword),
-        PublicChoice::Python
-    ));
+    assert!(matches!(sync.call(&[], &keyword), PublicChoice::Python));
     keyword.insert(String::from("aresponses"), number(1));
-    assert!(matches!(
-        responses(&sync, &[], &keyword),
-        PublicChoice::Native(_)
-    ));
+    assert!(matches!(sync.call(&[], &keyword), PublicChoice::Native(_)));
     keyword.insert(String::from("aresponses"), JsonValue::Bool(true));
     let asynchronous = PublicDispatch::asynchronous();
     assert!(matches!(
-        aresponses(&asynchronous, &[], &keyword),
+        asynchronous.call(&[], &keyword),
         PublicChoice::Native(_)
     ));
     assert!(matches!(
-        responses(&sync, &[], &BTreeMap::new()),
+        sync.call(&[], &BTreeMap::new()),
         PublicChoice::Python
     ));
 }
