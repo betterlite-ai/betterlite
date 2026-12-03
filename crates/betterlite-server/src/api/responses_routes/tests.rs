@@ -76,6 +76,19 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
         response.headers().get("x-litellm-call-id").unwrap(),
         "call-a"
     );
+    assert_eq!(
+        response.headers().get("x-litellm-version").unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        response
+            .headers()
+            .get("x-litellm-model-api-base")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("/v1/")
+    );
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     let body: Json = serde_json::from_slice(&bytes).unwrap();
     let expected: Json = serde_json::from_str(RESPONSE).unwrap();
@@ -219,10 +232,11 @@ async fn native_background_without_managed_hook(#[case] status: &str, #[case] ex
 }
 
 #[rstest]
-#[case::failed(false)]
-#[case::terminal_suppresses_failure(true)]
+#[case::failed(false, false)]
+#[case::terminal_suppresses_failure(true, false)]
+#[case::keepalive_before_provider(false, true)]
 #[tokio::test]
-async fn create_stream_failure_and_security(#[case] terminal: bool) {
+async fn create_stream_failure_and_security(#[case] terminal: bool, #[case] delayed: bool) {
     let created =
         format!(r#"{{"type":"response.created","sequence_number":0,"response":{RESPONSE}}}"#);
     let last = if terminal {
@@ -233,11 +247,15 @@ async fn create_stream_failure_and_security(#[case] terminal: bool) {
     let stream = format!("data: {created}\n\ndata: {last}\n\n");
     let upstream = serve(
         reply("200 OK", &[("content-type", "text/event-stream")], &stream),
-        Duration::ZERO,
+        if delayed {
+            Duration::from_millis(100)
+        } else {
+            Duration::ZERO
+        },
     )
     .unwrap();
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
-        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 0.01\n", upstream.address
     )).unwrap();
     let app = router(
         state_for(&config),
@@ -269,6 +287,9 @@ async fn create_stream_failure_and_security(#[case] terminal: bool) {
     );
     let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
+    if delayed {
+        assert!(text.starts_with(": ping\n\n"));
+    }
     let events: Vec<Json> = text
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))

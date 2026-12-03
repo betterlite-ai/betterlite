@@ -1,4 +1,5 @@
-use super::handler::{CreateState, execute};
+use super::handler::CreateState;
+use super::processing::respond;
 use crate::api::responses_read_routes::error::internal;
 use crate::auth::auth_identity::AuthContext;
 use crate::pre_call_step::PreCallOutput;
@@ -242,8 +243,8 @@ impl PollRequestProcessor for BackgroundProcessor {
         let data = transcode(call.data).map_err(|error| PollProcessorError {
             message: error.to_string(),
         })?;
-        let response = execute(
-            &self.state,
+        let response = respond(
+            Arc::clone(&self.state),
             PreCallOutput { data, logging },
             self.context.clone(),
         )

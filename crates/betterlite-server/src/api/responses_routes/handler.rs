@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
-use super::{blocked, dispatch, polling, processing, stream};
+use super::answer::answer;
+use super::{blocked, dispatch, polling, processing};
+use crate::custom_headers::custom_headers;
 use crate::first_byte_sse::ProducedResponse;
 use crate::sse_data_generator::types::SseDataGenerator;
-use axum::Json;
-use axum::body::Body;
 use axum::extract::{Extension, Request, State};
-use axum::http::HeaderValue;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
@@ -102,7 +101,7 @@ pub(crate) async fn create(
                     == Some(true);
                 return blocked::answer(&error, stream, &auth, state.failure.as_deref()).await;
             }
-            execute(&state, prepared, context).await
+            processing::respond(Arc::clone(&state), prepared, context).await
         }
         Err(error) => processing::admission_failure(error),
     }
@@ -131,24 +130,46 @@ pub(super) async fn execute(
     state: &CreateState,
     mut prepared: PreCallOutput,
     context: Option<AuthContext>,
-) -> Response {
+) -> ProducedResponse {
+    let mut headers = match processing::headers(state, &prepared, context.as_ref()) {
+        Ok(headers) => headers,
+        Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+    };
     let call_id = prepared.logging.litellm_call_id.clone();
     let (call, deployment) = match prepare_call(state, &mut prepared.data, context.as_ref()) {
         Ok(call) => call,
-        Err(response) => return *response,
+        Err(mut response) => {
+            response
+                .headers_mut()
+                .extend(custom_headers(&headers, state.read.detailed_timing));
+            return ProducedResponse::Plain(*response);
+        }
     };
+    headers.api_base = Some(deployment.api_base.clone());
+    headers.model_id = Some(deployment.model_id.clone());
+    headers.timeout = Some(deployment.timeout_seconds);
     let provider = Provider {
         server: Arc::clone(&state.server),
         deployment,
     };
     let background = call.background == Some(true);
     let mut response = match dispatch::execute(provider, call, prepared.logging).await {
-        Ok(created) => answer(state, created, context.as_ref(), background).await,
-        Err(error) => dispatch_failure(error, &call_id),
+        Ok(created) => {
+            if let ResponsesAnswer::Responses(stamped) = &created {
+                headers.hidden_params = match transcode(&stamped.hidden) {
+                    Ok(hidden) => hidden,
+                    Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+                };
+            }
+            answer(state, created, context.as_ref(), background).await
+        }
+        Err(error) => ProducedResponse::Plain(dispatch_failure(error, &call_id)),
     };
-    if let Ok(value) = HeaderValue::from_str(&call_id) {
-        response.headers_mut().insert("x-litellm-call-id", value);
-    }
+    let target = match &mut response {
+        ProducedResponse::Plain(plain) => plain.headers_mut(),
+        ProducedResponse::Streaming(streamed) => &mut streamed.headers,
+    };
+    target.extend(custom_headers(&headers, state.read.detailed_timing));
     response
 }
 
@@ -193,50 +214,6 @@ fn prepare_call(
     call.api_key = deployment.api_key.clone();
     call.timeout = Some(deployment.timeout_seconds);
     Ok((call, deployment.clone()))
-}
-
-async fn answer(
-    state: &CreateState,
-    created: ResponsesAnswer,
-    context: Option<&AuthContext>,
-    background: bool,
-) -> Response {
-    match created {
-        ResponsesAnswer::Responses(mut stamped) => {
-            let response = &mut stamped.response;
-            if background && matches!(response.status.as_deref(), Some("queued" | "in_progress")) {
-                let missing = format!("No module named '{}{}'", "litellm_", "enterprise");
-                return failure_response(&ProviderFailure::status(500, missing), None);
-            }
-            if let Some(context) = context
-                && let Err(error) = state.read.policy.encrypt(response, &context.principal)
-            {
-                return denial_response(error.to_string(), error.status_code(), None);
-            }
-            Json(response).into_response()
-        }
-        ResponsesAnswer::Chat(_) => internal("unexpected unadapted chat response"),
-        ResponsesAnswer::Raw(raw) => Json(raw).into_response(),
-        ResponsesAnswer::Live(live) => {
-            stream_response(stream::answer(*live, state, context.cloned()).await)
-        }
-        ResponsesAnswer::Synthetic(value) => match stream::synthetic(*value) {
-            Ok(live) => stream_response(stream::answer(live, state, context.cloned()).await),
-            Err(error) => internal(&error.to_string()),
-        },
-    }
-}
-
-fn stream_response(produced: ProducedResponse) -> Response {
-    match produced {
-        ProducedResponse::Plain(response) => response,
-        ProducedResponse::Streaming(streamed) => (
-            streamed.status,
-            streamed.headers,
-            Body::from_stream(streamed.body),
-        )
-            .into_response(),
-    }
 }
 
 fn dispatch_failure(error: DispatchError, call_id: &str) -> Response {

@@ -1,9 +1,21 @@
 use std::sync::Arc;
 
+use super::handler::{CreateState, execute};
+use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
+use crate::auth::auth_identity::AuthContext;
+use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
+use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
+use crate::keepalive_interval::{PingSetting, ttft_interval_for};
+use crate::management_effects::wrapper::default_management_auth;
+use crate::sse_error_frames::SseFailure;
 use async_trait::async_trait;
+use axum::http::HeaderValue;
 use axum::response::Response;
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::error::ResponseRewriteError;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_openai::openai_base_config::Object;
 
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::responses_read_routes::error::{failure_response, pre_call_failure};
@@ -47,4 +59,79 @@ pub(super) fn admission_failure(error: PreCallError) -> Response {
         return failure_response(&ProviderFailure::status(*status, message), None);
     }
     pre_call_failure(error)
+}
+
+pub(super) async fn respond(
+    state: Arc<CreateState>,
+    prepared: PreCallOutput,
+    context: Option<AuthContext>,
+) -> Response {
+    let interval = ttft_interval_for(
+        None,
+        &JsonValue::Object(prepared.data.clone()),
+        state.generator.global_keepalive.as_ref(),
+    )
+    .map(|duration| PingSetting::Seconds(duration.as_secs_f64()));
+    let call_id = prepared.logging.litellm_call_id.clone();
+    let produced =
+        async move { Ok::<ProducedResponse, SseFailure>(execute(&state, prepared, context).await) };
+    let mut response =
+        match open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => sse_wrap_failure(&error),
+        };
+    if let Ok(value) = HeaderValue::from_str(&call_id) {
+        response.headers_mut().insert("x-litellm-call-id", value);
+    }
+    response
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HeaderError {
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+    #[error(transparent)]
+    Key(#[from] CustomHeadersError),
+    #[error(transparent)]
+    Logging(#[from] ResponseRewriteError),
+}
+
+pub(super) fn headers(
+    state: &CreateState,
+    prepared: &PreCallOutput,
+    context: Option<&AuthContext>,
+) -> Result<CustomHeadersInput, HeaderError> {
+    let auth =
+        default_management_auth(context.and_then(|caller| caller.principal.source_key.0.as_ref()))?;
+    let key = KeyHeaderView::from_key(&auth)?;
+    let model_region = key.allowed_model_region.clone();
+    Ok(CustomHeadersInput {
+        key,
+        call_id: Some(prepared.logging.litellm_call_id.clone()),
+        model_id: None,
+        cache_key: None,
+        api_base: None,
+        version: Some(state.read.version.clone()),
+        model_region,
+        response_cost: None,
+        hidden_params: Object::new(),
+        fastest_batch: None,
+        request_data: prepared.data.clone(),
+        timeout: None,
+        logging: Some(LoggingHeaderView {
+            cost_breakdown: prepared
+                .logging
+                .cost_breakdown
+                .as_ref()
+                .map(transcode)
+                .transpose()?,
+            call_type: prepared.logging.call_type.clone(),
+            litellm_params: Some(transcode(&prepared.logging.litellm_params)?),
+            response_timing_metrics: Some(transcode(&prepared.logging.response_timing_metrics)?),
+        }),
+        read_timing_from_logging: true,
+        extra: Vec::new(),
+    })
 }
