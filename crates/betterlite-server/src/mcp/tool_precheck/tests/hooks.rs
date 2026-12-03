@@ -1,6 +1,16 @@
 use rstest::rstest;
 
+use super::json;
 use super::*;
+
+fn guardrail_raised(guardrail_name: Option<&str>) -> ProxyHookError {
+    ProxyHookError::GuardrailRaised {
+        message: "boom".to_owned(),
+        guardrail_name: guardrail_name.map(str::to_owned),
+        status: 400_u16,
+        blocked_content: true,
+    }
+}
 
 #[test]
 fn pre_call_kwargs_carry_python_fields() {
@@ -37,6 +47,27 @@ fn pre_call_kwargs_carry_python_fields() {
     assert_eq!(kwargs.user_api_key_team_id.as_deref(), Some("t1"));
     let record = serde_json::to_value(kwargs.user_api_key_auth.as_ref()).unwrap();
     assert_eq!(record["user_id"], "u1");
+}
+
+#[test]
+fn pre_call_kwargs_carry_the_auth_record_headers_and_token() {
+    let server = mcp_server(json!({}));
+    let arguments = tool_arguments(json!({"city": "paris"}));
+    let auth = test_auth();
+    let mut headers = BTreeMap::new();
+    headers.insert("Authorization".to_owned(), "Bearer tok".to_owned());
+    headers.insert("X-Trace".to_owned(), "t1".to_owned());
+    let inputs = PreCallHookInputs {
+        name: "weather",
+        arguments: &arguments,
+        server_name: "srv",
+        auth: Some(&auth),
+        server: &server,
+        raw_headers: &headers,
+        header_context: &HEADER_CONTEXT,
+        guardrail_context: None,
+    };
+    let kwargs = pre_call_kwargs(&inputs).unwrap();
     let auth_record = serde_json::to_value(&auth).unwrap();
     assert_eq!(
         kwargs.user_api_key_hash.as_deref(),
@@ -51,8 +82,8 @@ fn pre_call_kwargs_carry_python_fields() {
     let token = kwargs
         .incoming_bearer_token
         .as_ref()
-        .map(|token| token.expose_secret().clone());
-    assert_eq!(token.as_deref(), Some("tok"));
+        .map(SecretString::expose_secret);
+    assert_eq!(token, Some("tok"));
 }
 
 #[test]
@@ -130,8 +161,8 @@ fn bearer_token_parsing(#[case] header: Option<&str>, #[case] expected: Option<&
     let token = kwargs
         .incoming_bearer_token
         .as_ref()
-        .map(|token| token.expose_secret().clone());
-    assert_eq!(token.as_deref(), expected);
+        .map(SecretString::expose_secret);
+    assert_eq!(token, expected);
 }
 
 #[tokio::test]
@@ -329,12 +360,7 @@ async fn malformed_hook_arguments_are_rejected() {
 async fn guardrail_block_propagates() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let failure = ProxyHookError::GuardrailRaised {
-        message: "boom".to_owned(),
-        guardrail_name: Some("g".to_owned()),
-        status: 400_u16,
-        blocked_content: true,
-    };
+    let failure = guardrail_raised(Some("g"));
     let hooks = FakeHooks {
         seen: Mutex::new(None),
         key_present: Mutex::new(None),
@@ -372,12 +398,7 @@ async fn guardrail_block_logs_the_block() {
         headers: None,
         raw: None,
         records: None,
-        failure: Some(ProxyHookError::GuardrailRaised {
-            message: "boom".to_owned(),
-            guardrail_name: Some("g".to_owned()),
-            status: 400_u16,
-            blocked_content: true,
-        }),
+        failure: Some(guardrail_raised(Some("g"))),
         during_calls: Mutex::new(0_usize),
     };
     pre_call_check(check(&server, "weather", &arguments, Some(&hooks), None))
@@ -392,23 +413,10 @@ async fn guardrail_block_logs_the_block() {
 async fn guardrail_block_records_evals() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let hooks = FakeHooks {
-        seen: Mutex::new(None),
-        key_present: Mutex::new(None),
-        arguments: None,
-        headers: None,
-        raw: None,
-        records: Some(json!({
-            "standard_logging_guardrail_information": [{"guardrail_name": "blocked"}],
-        })),
-        failure: Some(ProxyHookError::GuardrailRaised {
-            message: "boom".to_owned(),
-            guardrail_name: None,
-            status: 400_u16,
-            blocked_content: true,
-        }),
-        during_calls: Mutex::new(0_usize),
-    };
+    let hooks = FakeHooks::recording(
+        json!({"standard_logging_guardrail_information": [{"guardrail_name": "blocked"}]}),
+        Some(guardrail_raised(None)),
+    );
     let logging = GuardrailLogWriter {
         target: Mutex::new(GuardrailLogTarget {
             litellm_params: Some(BTreeMap::new()),
@@ -506,51 +514,46 @@ async fn hook_receives_the_caller_auth() {
     let mut input = check(&server, "weather", &arguments, Some(&hooks), None);
     input.auth = Some(&auth);
     pre_call_check(input).await.unwrap();
-    let present = hooks
+    let present = *hooks
         .key_present
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+        .unwrap_or_else(PoisonError::into_inner);
     assert_eq!(present, Some(true));
+}
+
+async fn run_during_with_logger(
+    arguments: &ToolArguments,
+    auth: &UserAPIKeyAuth,
+) -> (Arc<FakeHooks>, Arc<FakeLogger>) {
+    let tracked: Arc<FakeHooks> = Arc::new(FakeHooks::recording(
+        json!({"standard_logging_guardrail_information": [{"guardrail_name": "during"}]}),
+        None,
+    ));
+    let logging = Arc::new(FakeLogger::default());
+    let shared_hooks: Arc<FakeHooks> = Arc::clone(&tracked);
+    let shared_logging: Arc<FakeLogger> = Arc::clone(&logging);
+    let hook_trait: Arc<dyn McpGuardrailHooks> = shared_hooks;
+    let logger: Arc<dyn RequestLogger> = shared_logging;
+    let tracker = TaskTracker::new();
+    let call = DuringHookCall {
+        name: "weather",
+        arguments,
+        server_name: "srv",
+        auth: Some(auth),
+        hooks: hook_trait,
+        logging: Some(logger),
+        guardrail_context: None,
+    };
+    let handle = spawn_during_hook_task(call, &tracker).unwrap();
+    handle.await.unwrap().unwrap();
+    (tracked, logging)
 }
 
 #[tokio::test]
 async fn during_hook_task_records_to_logger() {
     let arguments = tool_arguments(json!({"city": "paris"}));
     let auth = test_auth();
-    let hooks = FakeHooks {
-        seen: Mutex::new(None),
-        key_present: Mutex::new(None),
-        arguments: None,
-        headers: None,
-        raw: None,
-        records: Some(json!({
-            "standard_logging_guardrail_information": [{"guardrail_name": "during"}],
-        })),
-        failure: None,
-        during_calls: Mutex::new(0_usize),
-    };
-    let hooks = Arc::new(hooks);
-    let logging = Arc::new(FakeLogger::default());
-    let shared_hooks: Arc<FakeHooks> = Arc::clone(&hooks);
-    let shared_logging: Arc<FakeLogger> = Arc::clone(&logging);
-    let hook_trait: Arc<dyn McpGuardrailHooks> = shared_hooks;
-    let logger: Arc<dyn RequestLogger> = shared_logging;
-    let tracker = TaskTracker::new();
-    let handle = spawn_during_hook_task(
-        DuringHookCall {
-            name: "weather",
-            arguments: &arguments,
-            server_name: "srv",
-            auth: Some(&auth),
-            hooks: hook_trait,
-            logging: Some(logger),
-            guardrail_context: None,
-        },
-        &tracker,
-    )
-    .unwrap();
-    handle.await.unwrap().unwrap();
+    let (_, logging) = run_during_with_logger(&arguments, &auth).await;
     let received = logging
         .received
         .lock()
@@ -561,12 +564,16 @@ async fn during_hook_task_records_to_logger() {
         received["metadata"]["standard_logging_guardrail_information"][0]["guardrail_name"],
         "during"
     );
-    let calls = *hooks
-        .during_calls
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+}
+
+#[tokio::test]
+async fn during_hook_task_calls_the_hook_with_the_data() {
+    let arguments = tool_arguments(json!({"city": "paris"}));
+    let auth = test_auth();
+    let (tracked, _) = run_during_with_logger(&arguments, &auth).await;
+    let calls = tracked.during_calls.load(Ordering::Relaxed);
     assert_eq!(calls, 1_usize);
-    let seen = hooks
+    let seen = tracked
         .seen
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
