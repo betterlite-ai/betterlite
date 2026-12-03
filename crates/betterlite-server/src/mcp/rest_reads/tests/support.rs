@@ -40,6 +40,10 @@ impl Fake {
             Ok(value)
         })
     }
+    fn stored_reply(&self, event: String) -> Ready<Result<Option<JsonData>, McpTableError>> {
+        let value = self.stored.lock().unwrap().clone().unwrap_or_else(row);
+        self.store_reply(event, Some(value))
+    }
     pub(super) fn resolver(&self) -> TokenResolver<'_, Self, Self, Self> {
         TokenResolver {
             binding: self,
@@ -63,10 +67,7 @@ impl CredentialRows for Fake {
         user_id: &str,
         server_id: &str,
     ) -> impl Future<Output = Result<Option<JsonData>, McpTableError>> + Send {
-        self.store_reply(
-            format!("get:{user_id}:{server_id}"),
-            Some(self.stored.lock().unwrap().clone().unwrap_or_else(row)),
-        )
+        self.stored_reply(format!("get:{user_id}:{server_id}"))
     }
     fn find_credentials(
         &self,

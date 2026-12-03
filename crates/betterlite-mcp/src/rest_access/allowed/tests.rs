@@ -15,12 +15,49 @@ struct Fake {
     ids: Vec<String>,
 }
 impl Fake {
-    fn respond<T>(&self, action: &str, value: T) -> Ready<Result<T, RestAccessError>> {
+    fn new(ids: &[&str]) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            fault: None,
+            ids: ids.iter().copied().map(str::to_owned).collect(),
+        }
+    }
+
+    fn respond<T, Reply>(
+        &self,
+        action: &str,
+        auth: &UserAPIKeyAuth,
+        reply: Reply,
+    ) -> Ready<Result<T, RestAccessError>>
+    where
+        Reply: FnOnce(&str) -> T,
+    {
+        let encoded = serde_json::to_string(auth).unwrap();
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("{action}:{encoded}"));
         ready(if self.fault == Some(action) {
             Err(RestAccessError::Port(format!("test-{action}")))
         } else {
-            Ok(value)
+            Ok(reply(&encoded))
         })
+    }
+
+    fn effective_contexts(encoded: &str) -> Vec<UserAPIKeyAuth> {
+        assert_eq!(
+            encoded,
+            serde_json::to_string(&fixture_auth("test-caller")).unwrap()
+        );
+        vec![fixture_auth("test-first"), fixture_auth("test-second")]
+    }
+
+    fn server_ids(&self, encoded: &str) -> Vec<String> {
+        if encoded == serde_json::to_string(&fixture_auth("test-first")).unwrap() {
+            vec!["test-extra".to_owned(), "test-unknown".to_owned()]
+        } else {
+            self.ids.clone()
+        }
     }
 }
 impl AccessContexts for Fake {
@@ -28,28 +65,13 @@ impl AccessContexts for Fake {
         &self,
         auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<UserAPIKeyAuth>, RestAccessError>> + Send {
-        assert_eq!(
-            serde_json::to_string(auth).unwrap(),
-            serde_json::to_string(&fixture_auth("test-caller")).unwrap()
-        );
-        self.calls.lock().unwrap().push("contexts".to_owned());
-        self.respond(
-            "contexts",
-            vec![fixture_auth("test-first"), fixture_auth("test-second")],
-        )
+        self.respond("contexts", auth, Self::effective_contexts)
     }
     fn allowed_servers(
         &self,
         context: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Vec<String>, RestAccessError>> + Send {
-        let encoded = serde_json::to_string(context).unwrap();
-        let ids = if encoded == serde_json::to_string(&fixture_auth("test-first")).unwrap() {
-            vec!["test-extra".to_owned(), "test-unknown".to_owned()]
-        } else {
-            self.ids.clone()
-        };
-        self.calls.lock().unwrap().push(encoded);
-        self.respond("allowed", ids)
+        self.respond("allowed", context, |encoded| self.server_ids(encoded))
     }
 }
 
@@ -87,15 +109,7 @@ fn resolves_only_allowed_names(
 #[tokio::test]
 async fn unions_contexts_in_registry_order(#[case] ip: Option<&str>, #[case] expected: Vec<&str>) {
     let records = union_registry();
-    let port = Fake {
-        calls: Mutex::new(Vec::new()),
-        fault: None,
-        ids: vec![
-            "test-id".to_owned(),
-            "test-id".to_owned(),
-            "test-private".to_owned(),
-        ],
-    };
+    let port = Fake::new(&["test-id", "test-id", "test-private"]);
     let result = resolve_allowed_servers_with_ip_filter(
         &records,
         &port,
@@ -117,9 +131,18 @@ async fn unions_contexts_in_registry_order(#[case] ip: Option<&str>, #[case] exp
     assert_eq!(
         *port.calls.lock().unwrap(),
         vec![
-            "contexts".to_owned(),
-            serde_json::to_string(&fixture_auth("test-first")).unwrap(),
-            serde_json::to_string(&fixture_auth("test-second")).unwrap()
+            format!(
+                "contexts:{}",
+                serde_json::to_string(&fixture_auth("test-caller")).unwrap()
+            ),
+            format!(
+                "allowed:{}",
+                serde_json::to_string(&fixture_auth("test-first")).unwrap()
+            ),
+            format!(
+                "allowed:{}",
+                serde_json::to_string(&fixture_auth("test-second")).unwrap()
+            )
         ]
     );
 }
@@ -130,11 +153,7 @@ async fn unions_contexts_in_registry_order(#[case] ip: Option<&str>, #[case] exp
 #[tokio::test]
 async fn canonicalizes_success(#[case] requested: &str) {
     let records = registry(vec![server()]);
-    let port = Fake {
-        calls: Mutex::new(Vec::new()),
-        fault: None,
-        ids: vec!["test-id".to_owned()],
-    };
+    let port = Fake::new(&["test-id"]);
     let result = resolve_allowed_servers_with_ip_filter(
         &records,
         &port,
@@ -164,11 +183,7 @@ async fn exact_refusals(
     let mut record = server();
     record.fields.available_on_public_internet = false;
     let records = registry(vec![record]);
-    let port = Fake {
-        calls: Mutex::new(Vec::new()),
-        fault: None,
-        ids: Vec::new(),
-    };
+    let port = Fake::new(&[]);
     let message = match code {
         "ip_filtering" => format!(
             "MCP server '{requested}' is not accessible from your IP address (203.0.113.1). This server is restricted to internal networks only. To make it externally accessible, set 'available_on_public_internet: true' in the server configuration."
@@ -203,9 +218,8 @@ async fn exact_refusals(
 async fn propagates_port_errors(#[case] fault: &'static str) {
     let records = registry(vec![server()]);
     let port = Fake {
-        calls: Mutex::new(Vec::new()),
         fault: Some(fault),
-        ids: Vec::new(),
+        ..Fake::new(&[])
     };
     assert_eq!(
         resolve_allowed_servers_with_ip_filter(
