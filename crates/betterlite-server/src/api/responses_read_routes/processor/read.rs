@@ -141,54 +141,32 @@ fn input_items_call(data: &JsonMap, deployment: &ChatDeployment) -> ResponsesInp
 }
 
 fn include_value(data: &JsonMap) -> Option<Vec<String>> {
-    match data.get("include") {
-        Some(JsonValue::Array(items)) => Some(
-            items
-                .iter()
-                .filter_map(|item| match item {
-                    JsonValue::String(text) => Some(text.clone()),
-                    JsonValue::Null
-                    | JsonValue::Bool(_)
-                    | JsonValue::Number(_)
-                    | JsonValue::Array(_)
-                    | JsonValue::Object(_) => None,
-                })
-                .collect(),
-        ),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::String(_)
-            | JsonValue::Object(_),
-        )
-        | None => None,
-    }
+    let Some(JsonValue::Array(items)) = data.get("include") else {
+        return None;
+    };
+    Some(
+        items
+            .iter()
+            .filter_map(|item| super::string_value(item).map(str::to_owned))
+            .collect(),
+    )
 }
 
 fn limit_value(data: &JsonMap) -> Option<i64> {
-    match data.get("limit") {
-        Some(JsonValue::Number(number)) => number.as_i64(),
-        Some(JsonValue::Null)
-        | Some(
-            JsonValue::String(_) | JsonValue::Bool(_) | JsonValue::Array(_) | JsonValue::Object(_),
-        )
-        | None => None,
-    }
+    let Some(JsonValue::Number(number)) = data.get("limit") else {
+        return None;
+    };
+    number.as_i64()
 }
 
 fn order_value(data: &JsonMap) -> Option<InputItemsOrder> {
-    match data.get("order") {
-        Some(JsonValue::String(text)) => match text.as_str() {
-            "asc" => Some(InputItemsOrder::Asc),
-            "desc" => Some(InputItemsOrder::Desc),
-            _other => None,
-        },
-        Some(JsonValue::Null)
-        | Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
-        )
-        | None => None,
+    let Some(text) = data.get("order").and_then(super::string_value) else {
+        return None;
+    };
+    match text {
+        "asc" => Some(InputItemsOrder::Asc),
+        "desc" => Some(InputItemsOrder::Desc),
+        _other => None,
     }
 }
 

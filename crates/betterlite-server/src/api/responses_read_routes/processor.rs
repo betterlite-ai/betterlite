@@ -228,16 +228,19 @@ impl ResponsesProcessor for ServerProcessor {
 }
 
 pub(super) fn text(data: &JsonMap, name: &str) -> Option<String> {
-    match data.get(name) {
-        Some(JsonValue::String(text)) => Some(text.clone()),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        )
-        | None => None,
+    let value = data.get(name);
+    let text = value.and_then(string_value);
+    text.map(str::to_owned)
+}
+
+fn string_value(value: &JsonValue) -> Option<&str> {
+    match value {
+        JsonValue::String(text) => Some(text),
+        JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::Array(_)
+        | JsonValue::Object(_) => None,
     }
 }
 
@@ -248,13 +251,8 @@ pub(super) fn extra_headers(data: &JsonMap) -> Option<BTreeMap<String, String>> 
     Some(
         headers
             .iter()
-            .filter_map(|(name, value)| match value {
-                JsonValue::String(text) => Some((name.clone(), text.clone())),
-                JsonValue::Null
-                | JsonValue::Bool(_)
-                | JsonValue::Number(_)
-                | JsonValue::Array(_)
-                | JsonValue::Object(_) => None,
+            .filter_map(|(name, value)| {
+                string_value(value).map(|text| (name.clone(), text.to_owned()))
             })
             .collect(),
     )

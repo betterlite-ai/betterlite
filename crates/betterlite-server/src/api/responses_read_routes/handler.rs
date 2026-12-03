@@ -126,7 +126,7 @@ fn polling_result(
     response_id: &str,
     result: Result<PollingRouteResult, PollingRouteError>,
 ) -> Response {
-    match result {
+    match (operation, result) {
         (ProviderOperation::Get, Ok(PollingRouteResult::State(record)))
         | (ProviderOperation::Cancel, Ok(PollingRouteResult::Cancelled(Some(record)))) => {
             Json(record).into_response()
