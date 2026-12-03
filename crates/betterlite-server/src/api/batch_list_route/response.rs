@@ -43,16 +43,17 @@ pub(super) fn validation_failure(
     kind: &str,
     message: &str,
 ) -> Response {
-    let mut response = Json(DetailErrors {
-        detail: vec![ValidationIssue {
-            loc: vec![location.to_owned(), parameter.to_owned()],
-            msg: message.to_owned(),
-            kind: kind.to_owned(),
-        }],
-    })
-    .into_response();
-    *response.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
-    response
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(DetailErrors {
+            detail: vec![ValidationIssue {
+                loc: vec![location.to_owned(), parameter.to_owned()],
+                msg: message.to_owned(),
+                kind: kind.to_owned(),
+            }],
+        }),
+    )
+        .into_response()
 }
 pub(super) fn no_router_failure() -> Response {
     proxy_failure(
@@ -106,7 +107,6 @@ pub(super) fn status_from_code(code: &str) -> StatusCode {
         .and_then(|value| StatusCode::from_u16(value).ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
-
 #[derive(Serialize)]
 pub(super) struct ProxyErrorEnvelope {
     pub(super) error: ProxyErrorBody,
