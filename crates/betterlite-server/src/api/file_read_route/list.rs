@@ -118,7 +118,7 @@ where
     }
 
     async fn model_route(
-        &self,
+        &mut self,
         query: &Query,
     ) -> Result<(Option<String>, Option<JsonObject>), Failure> {
         let hints = request::model_hints(query, &self.parts.headers);
@@ -143,7 +143,7 @@ where
     }
 
     async fn target_credentials(
-        &self,
+        &mut self,
         provider_path: Option<&str>,
         query: &Query,
     ) -> Result<CredentialInput, Failure> {
@@ -159,7 +159,7 @@ where
         }
     }
 
-    async fn credentials_for_target(&self, target: &str) -> Result<CredentialInput, Failure> {
+    async fn credentials_for_target(&mut self, target: &str) -> Result<CredentialInput, Failure> {
         if self.state.catalog.is_none() {
             return Err(Failure::Refused(errors::http(
                 500,

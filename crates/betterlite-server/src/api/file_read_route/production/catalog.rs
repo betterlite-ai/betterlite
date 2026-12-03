@@ -158,12 +158,10 @@ impl ModelGrant<ConfigCatalog> for ConfigGrants {
         .await
         .map_err(|error| match error {
             EntityModelAccessError::Denied(denial) => denial.as_proxy_exception().clone(),
-            other @ EntityModelAccessError::RecurseDepth { .. }
-            | other @ EntityModelAccessError::Member(_)
-            | other @ EntityModelAccessError::Project(_)
-            | other @ EntityModelAccessError::TeamRow(_) => {
-                other_message_exception(&other.to_string())
-            }
+            other @ (EntityModelAccessError::RecurseDepth { .. }
+            | EntityModelAccessError::Member(_)
+            | EntityModelAccessError::Project(_)
+            | EntityModelAccessError::TeamRow(_)) => other_message_exception(&other.to_string()),
         })
     }
 }

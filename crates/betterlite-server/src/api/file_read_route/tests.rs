@@ -55,10 +55,7 @@ async fn verify_file_aliases() {
     assert_eq!(sdk.answers().len(), 4);
 }
 
-async fn assert_file_alias(
-    state: &Arc<super::ports::FileReadState<support::Catalog, Grants>>,
-    uri: &str,
-) {
+async fn assert_file_alias(state: &Arc<FileReadState<support::Catalog, Grants>>, uri: &str) {
     let reply = call(state, Some(&caller()), uri).await;
     assert_eq!(reply.status, StatusCode::OK, "{uri}");
     assert_eq!(text(&reply.body, "/id"), "f");
@@ -86,10 +83,7 @@ async fn verify_list_aliases() {
     );
 }
 
-async fn assert_list_alias(
-    state: &Arc<super::ports::FileReadState<support::Catalog, Grants>>,
-    uri: &str,
-) {
+async fn assert_list_alias(state: &Arc<FileReadState<support::Catalog, Grants>>, uri: &str) {
     let reply = call(state, Some(&caller()), uri).await;
     assert_eq!(reply.status, StatusCode::OK, "{uri}");
     assert_eq!(text(&reply.body, "/object"), "list");
