@@ -36,7 +36,7 @@ fn project(
 
 #[test]
 fn binds_positional_and_keyword_fields() {
-    let args = vec![text("hello")];
+    let args = [text("hello")];
     let keyword = keyword_map(vec![
         ("model", text("gpt-4o")),
         ("store", JsonValue::Bool(true)),
