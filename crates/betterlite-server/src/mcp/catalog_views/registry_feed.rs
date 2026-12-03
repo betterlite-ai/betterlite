@@ -125,8 +125,8 @@ where
     for (_server_id, server) in records {
         let Some(entry) = server_entry(server, &facts.base_url) else {
             tracing::debug!(
-                server_id = %server.fields.server_id,
-                "Skipping MCP server in registry: MCP server prefix is missing"
+                "Skipping MCP server {} in registry: MCP server prefix is missing",
+                server.fields.server_id
             );
             continue;
         };
