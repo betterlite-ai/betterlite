@@ -12,14 +12,12 @@ use chrono::Utc;
 use rust_decimal::Decimal;
 
 pub(super) struct GatewayStreamCosts {
-    by_deployment: BTreeMap<String, Decimal>,
     by_model: BTreeMap<String, Decimal>,
 }
 
 impl GatewayStreamCosts {
     pub(super) fn new(state: &ServerState) -> Self {
         let mut costs = Self {
-            by_deployment: BTreeMap::new(),
             by_model: BTreeMap::new(),
         };
         let Ok(service) = &state.cost_service.service else {
@@ -35,19 +33,13 @@ impl GatewayStreamCosts {
             else {
                 continue;
             };
-            costs
-                .by_deployment
-                .insert(deployment.model_id.clone(), cost);
             costs.by_model.insert(deployment.model_group.clone(), cost);
         }
         costs
     }
 
-    pub(super) fn for_call(&self, deployment_id: Option<&str>, model: &str) -> Option<Decimal> {
-        deployment_id
-            .and_then(|id| self.by_deployment.get(id))
-            .or_else(|| self.by_model.get(model))
-            .copied()
+    pub(super) fn for_call(&self, model: &str) -> Option<Decimal> {
+        self.by_model.get(model).copied()
     }
 }
 
