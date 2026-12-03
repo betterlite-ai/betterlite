@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use betterlite_postgres_fixture::fixtures::http_scenarios::{SetupJournalEntry, SetupList};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
 use support::{
@@ -28,7 +28,7 @@ use super::compare::compare_transcripts;
 use super::decode_http_scenario;
 use super::model::{Limits, Step, StepCompare};
 use crate::case::{Case, LoadedCase, Request, decode_case, load_http_scenario_cases, parse_case};
-use crate::http_scenarios::run::StepCapture;
+use crate::http_scenarios::run::{StepCapture, failure_lines};
 use betterlite_oracle_runner::case::Ignore;
 use betterlite_oracle_runner::mock::ProviderRequest;
 
@@ -609,6 +609,38 @@ fn provider_documents(change: &str) -> Comparison {
 #[case::ignored_error(ChangeKind::IgnoredError, None)]
 fn changed_state_detected(#[case] kind: ChangeKind, #[case] pointer: Option<&str>) {
     assert_eq!(changed_pointer(kind).as_deref(), pointer);
+}
+
+#[rstest::rstest]
+#[case::status(ChangeKind::Status, "", ["     litellm: 200, body null", "     betterlite: 201, body null"])]
+#[case::error_type(
+    ChangeKind::ErrorType,
+    "first",
+    ["     litellm: \"[REDACTED]\"", "     betterlite: \"second\""]
+)]
+#[case::header_value(
+    ChangeKind::HeaderValue,
+    "",
+    ["     litellm: \"first\", body null", "     betterlite: absent, body null"]
+)]
+fn failure_lines_show_each_side(
+    #[case] kind: ChangeKind,
+    #[case] secret: &str,
+    #[case] sides: [&str; 2],
+) {
+    let comparison = change_documents(kind);
+    let difference =
+        compare_transcripts(&comparison.first, &comparison.second, &comparison.steps).unwrap_err();
+    let lines = failure_lines(
+        "scenario-values",
+        &difference,
+        &[SecretString::from(secret)],
+    );
+    assert_eq!(
+        lines[0],
+        format!("FAIL scenario-values: {}", difference.pointer)
+    );
+    assert_eq!(lines[1..], sides);
 }
 
 #[test]
