@@ -137,7 +137,7 @@ fn rewrite_changes_only_the_object_permission_and_the_toolset_id() {
         r#"{"user_id":"test-user","team_id":"test-team","object_permission":{"object_permission_id":"test-row","mcp_servers":["test-old-server"]}}"#,
     );
     let scoped = scope_to_toolset(&auth, "test-toolset", &BTreeMap::new());
-    let mut otherwise_unchanged = auth.clone();
+    let mut otherwise_unchanged = auth;
     otherwise_unchanged.view.token.object_permission = scoped.view.token.object_permission.clone();
     assert_eq!(
         serde_json::to_string(&scoped).unwrap(),
@@ -160,6 +160,15 @@ fn rewrite_without_a_row_builds_the_toolset_scope_row() {
     );
     assert_eq!(row.mcp_tool_permissions, Some(tool_permissions));
     assert_eq!(row.mcp_toolsets, None);
+    assert_eq!(scoped.extra.mcp_toolset_id.as_deref(), Some("test-toolset"));
+    assert_eq!(scoped.view.token.object_permission_id, None);
+}
+
+#[test]
+fn rewrite_without_a_row_leaves_every_other_list_unset() {
+    let auth = auth(r#"{"user_id":"test-user"}"#);
+    let scoped = scope_to_toolset(&auth, "test-toolset", &BTreeMap::new());
+    let row = scoped.view.token.object_permission.as_ref().unwrap();
     assert_eq!(row.mcp_access_groups, PermissionList(None));
     assert_eq!(row.vector_stores, PermissionList(None));
     assert_eq!(row.agents, PermissionList(None));
@@ -169,8 +178,6 @@ fn rewrite_without_a_row_builds_the_toolset_scope_row() {
     assert_eq!(row.search_tools, PermissionList(None));
     assert_eq!(row.mcp_tool_search_enabled, None);
     assert_eq!(row.skills, None);
-    assert_eq!(scoped.extra.mcp_toolset_id.as_deref(), Some("test-toolset"));
-    assert_eq!(scoped.view.token.object_permission_id, None);
 }
 
 #[test]

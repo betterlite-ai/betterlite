@@ -91,15 +91,16 @@ where
             return Err(forbidden(toolset_id));
         }
         if view.admitted_subject.0 {
-            if let Some(resource_server_id) = view.session_resource_server_id {
-                let listed = self
+            let listed = match view.session_resource_server_id {
+                Some(resource_server_id) => self
                     .permissions
                     .toolset_permissions(&[toolset_id.to_owned()], view.requires_fresh_policy.0)
                     .await?
-                    .contains_key(resource_server_id);
-                if !listed {
-                    return Err(forbidden(toolset_id));
-                }
+                    .contains_key(resource_server_id),
+                None => true,
+            };
+            if !listed {
+                return Err(forbidden(toolset_id));
             }
             return Ok(pin_toolset(&acting, toolset_id));
         }
