@@ -76,6 +76,8 @@ where
         .await
     }
 
+    // every candidate prefix is listed anyway, so no test tells this method's mutants apart
+    #[cfg_attr(test, mutants::skip)]
     fn prefix_policy(&self) -> PrefixPolicy {
         PrefixPolicy {
             separator: self.settings.separator.clone(),

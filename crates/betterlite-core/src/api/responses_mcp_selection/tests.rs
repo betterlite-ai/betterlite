@@ -500,6 +500,26 @@ async fn cached_toolset_is_served() {
     assert!(result.diagnostics.is_empty());
 }
 
+#[tokio::test]
+async fn no_gateway_tool_keeps_the_gateway_off() {
+    let service = selection(
+        FakeRegistry::new(Vec::new()),
+        FakeCatalog::new(false),
+        FakePermissions::allowing(BTreeMap::new()),
+    );
+    let input = ResponsesMcpSelectionInput {
+        tools: vec![mcp_tool("https://elsewhere.example/mcp"), function_tool()],
+        ..ResponsesMcpSelectionInput::default()
+    };
+    let result = service.select(&input).await;
+    assert!(!result.should_use_gateway);
+    assert_eq!(reads(&service.registry), 0);
+    assert!(result.served.is_empty());
+    assert!(result.split.gateway_tools.is_empty());
+    assert_eq!(result.split.other_tools.len(), 2);
+    assert!(result.diagnostics.is_empty());
+}
+
 fn resolved_permissions() -> BTreeMap<String, Vec<String>> {
     BTreeMap::from([
         ("s1".to_owned(), strings(&["a", "c"])),
