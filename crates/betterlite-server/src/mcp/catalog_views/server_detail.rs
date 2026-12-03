@@ -140,7 +140,7 @@ where
     .map_err(CatalogRouteError::<Access, Sources, ToolsFailure>::from)
 }
 
-async fn checked_row(
+async fn checked_row<HealthFailure>(
     health: &dyn CatalogHealth<Error = HealthFailure>,
     clock: &dyn CatalogClock,
     server_id: &str,
