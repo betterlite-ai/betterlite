@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, Request, State};
-use axum::handler::Handler;
+use axum::handler::Handler as _;
 use axum::response::Response;
 use axum::routing::get;
 use betterlite_auth::auth_identity::records::Principal;
