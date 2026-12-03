@@ -1,0 +1,1 @@
+{"kind": "helper", "name": "mcp-tool-grants-server-allowed-name-in-list", "call": {"b4672": {"function": "server", "name": "s", "allowed": ["s"]}}, "env": {}, "compare": {"ignore": []}}

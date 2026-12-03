@@ -78,6 +78,8 @@ description: >-
   B1100 registers routes/batch_list.rs as a stub, so fill only crates/betterlite-server/src/routes/batch_list.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+  - "crates/betterlite-server/src/state.rs"
+  - "crates/betterlite-server/src/auth/auth_route_patterns.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/batch_list_route.rs
   - crates/betterlite-server/src/api/batch_list_route/**
