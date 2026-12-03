@@ -235,80 +235,72 @@ enum ParentField {
     Headers,
 }
 
-fn capped_parent(field: ParentField) -> (ResponsesMcpSelectionInput, usize) {
-    let mut input = ResponsesMcpSelectionInput::default();
-    let size = match field {
-        ParentField::Metadata => capped_metadata(&mut input),
-        ParentField::LitellmMetadata => capped_litellm_metadata(&mut input),
-        ParentField::ParamsMetadata => capped_params_metadata(&mut input),
-        ParentField::Headers => capped_headers(&mut input),
-    };
-    (input, size)
+const HEADER_REQUEST: &str = r#"{"proxy_server_request":{"headers":{"user-agent":"sdk/1.2"}}}"#;
+
+fn payment_metadata() -> MetadataMap {
+    [("team".to_owned(), Json::Text("payments".to_owned()))]
+        .into_iter()
+        .collect()
 }
 
-fn capped_metadata(input: &mut ResponsesMcpSelectionInput) -> usize {
-    let metadata: MetadataMap = [("team".to_owned(), Json::Text("payments".to_owned()))]
-        .into_iter()
-        .collect();
-    let size = serde_json::to_vec(&metadata).unwrap().len();
-    input.parent_request = Some(ParentRequest {
-        litellm_params: None,
+fn parent_request(
+    metadata: Option<MetadataMap>,
+    litellm_metadata: Option<MetadataMap>,
+    params: Option<ParentParams>,
+) -> ParentRequest {
+    ParentRequest {
+        litellm_params: params,
+        metadata,
+        litellm_metadata,
+        proxy_server_request: None,
+    }
+}
+
+fn params_metadata(metadata: MetadataMap) -> ParentParams {
+    ParentParams {
         metadata: Some(metadata),
         litellm_metadata: None,
         proxy_server_request: None,
-    });
-    size
+    }
 }
 
-fn capped_litellm_metadata(input: &mut ResponsesMcpSelectionInput) -> usize {
-    let litellm_metadata: MetadataMap = [("team".to_owned(), Json::Text("payments".to_owned()))]
-        .into_iter()
-        .collect();
-    let size = serde_json::to_vec(&litellm_metadata).unwrap().len();
-    input.parent_request = Some(ParentRequest {
-        litellm_params: None,
-        metadata: None,
-        litellm_metadata: Some(litellm_metadata),
-        proxy_server_request: None,
-    });
-    size
+fn header_size(request: &ParentRequest) -> usize {
+    let headers = request
+        .proxy_server_request
+        .as_ref()
+        .unwrap()
+        .headers
+        .as_ref()
+        .unwrap();
+    serde_json::to_vec(headers).unwrap().len()
 }
 
-fn capped_params_metadata(input: &mut ResponsesMcpSelectionInput) -> usize {
-    let metadata: MetadataMap = [("team".to_owned(), Json::Text("payments".to_owned()))]
-        .into_iter()
-        .collect();
-    let size = serde_json::to_vec(&metadata).unwrap().len();
-    input.parent_request = Some(ParentRequest {
-        litellm_params: Some(ParentParams {
-            metadata: Some(metadata),
-            litellm_metadata: None,
-            proxy_server_request: None,
-        }),
-        metadata: None,
-        litellm_metadata: None,
-        proxy_server_request: None,
-    });
-    size
-}
-
-fn capped_headers(input: &mut ResponsesMcpSelectionInput) -> usize {
-    let request: ParentRequest =
-        serde_json::from_str(r#"{"proxy_server_request":{"headers":{"user-agent":"sdk/1.2"}}}"#)
-            .unwrap();
-    let size = serde_json::to_vec(
-        request
-            .proxy_server_request
-            .as_ref()
-            .unwrap()
-            .headers
-            .as_ref()
-            .unwrap(),
-    )
-    .unwrap()
-    .len();
-    input.parent_request = Some(request);
-    size
+fn capped_parent(field: ParentField) -> (ResponsesMcpSelectionInput, usize) {
+    let metadata = payment_metadata();
+    let metadata_size = serde_json::to_vec(&metadata).unwrap().len();
+    let (request, size) = match field {
+        ParentField::Metadata => (parent_request(Some(metadata), None, None), metadata_size),
+        ParentField::LitellmMetadata => (parent_request(None, Some(metadata), None), metadata_size),
+        ParentField::ParamsMetadata => (
+            parent_request(None, None, Some(params_metadata(metadata))),
+            metadata_size,
+        ),
+        ParentField::Headers => {
+            let request: ParentRequest = serde_json::from_str(HEADER_REQUEST).unwrap();
+            let size = header_size(&request);
+            (request, size)
+        }
+    };
+    let input = ResponsesMcpSelectionInput {
+        tools: Vec::new(),
+        fetched_tools: Vec::new(),
+        allowed_servers: Vec::new(),
+        resolved_toolset_ids: Vec::new(),
+        resolved_mcp_servers: Vec::new(),
+        permission_context: None,
+        parent_request: Some(request),
+    };
+    (input, size)
 }
 
 #[rstest]
@@ -343,26 +335,29 @@ enum NameField {
     McpServers,
 }
 
-fn capped_name(field: NameField) -> (ResponsesMcpSelectionInput, usize) {
-    let name = "s".repeat(64);
-    let size = serde_json::to_vec(&name).unwrap().len();
-    let mut input = ResponsesMcpSelectionInput::default();
-    match field {
-        NameField::AllowedServers => input.allowed_servers = vec![name],
-        NameField::ToolsetIds => input.resolved_toolset_ids = vec![name],
-        NameField::McpServers => input.resolved_mcp_servers = vec![name],
-    }
-    (input, size)
-}
-
 #[rstest]
 #[case::allowed_servers(NameField::AllowedServers)]
 #[case::toolset_ids(NameField::ToolsetIds)]
 #[case::mcp_servers(NameField::McpServers)]
 #[tokio::test]
 async fn oversized_name_lists_are_rejected(#[case] field: NameField) {
-    let (input, size) = capped_name(field);
+    let name = "s".repeat(64);
+    let size = serde_json::to_vec(&name).unwrap().len();
     let cap = size.saturating_sub(1);
+    let (allowed_servers, toolset_ids, mcp_servers) = match field {
+        NameField::AllowedServers => (vec![name], Vec::new(), Vec::new()),
+        NameField::ToolsetIds => (Vec::new(), vec![name], Vec::new()),
+        NameField::McpServers => (Vec::new(), Vec::new(), vec![name]),
+    };
+    let input = ResponsesMcpSelectionInput {
+        tools: Vec::new(),
+        fetched_tools: Vec::new(),
+        allowed_servers,
+        resolved_toolset_ids: toolset_ids,
+        resolved_mcp_servers: mcp_servers,
+        permission_context: None,
+        parent_request: None,
+    };
     let service = capped_selection(ApiLimits {
         max_json_bytes: cap,
         max_event_bytes: 1024,
