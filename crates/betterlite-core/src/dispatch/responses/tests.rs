@@ -1,11 +1,12 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
-use serde_json::json;
+use betterlite_models::controls::json_value::JsonValue;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
@@ -58,7 +59,17 @@ fn raw() -> Box<RawValue> {
 }
 
 fn create_call() -> ResponsesCreateCall {
-    transcode(&json!({"model": "openai/gpt-4o", "input": "hello"})).unwrap()
+    let fields = BTreeMap::from([
+        (
+            String::from("model"),
+            JsonValue::Text(String::from("openai/gpt-4o")),
+        ),
+        (
+            String::from("input"),
+            JsonValue::Text(String::from("hello")),
+        ),
+    ]);
+    transcode(&fields).unwrap()
 }
 
 async fn execute(calls: Arc<dyn ResponsesCall>) -> Result<CallResult, DispatchError> {
@@ -70,7 +81,7 @@ async fn execute(calls: Arc<dyn ResponsesCall>) -> Result<CallResult, DispatchEr
     let request = ResponsesRequest {
         call_id: String::from("call-1"),
         dispatch: Arc::clone(&dispatch),
-        call: create_call(),
+        call: Box::new(create_call()),
         calls,
     };
     let context = CallContext::start(CallInputs {

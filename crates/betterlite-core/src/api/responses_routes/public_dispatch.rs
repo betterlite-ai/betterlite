@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::str::Split;
 
 use betterlite_models::controls::json_value::JsonValue;
 use secrecy::SecretString;
@@ -29,7 +30,7 @@ pub enum PublicSignature {
 }
 
 impl PublicSignature {
-    fn parameters(self) -> std::str::Split<'static, char> {
+    fn parameters(self) -> Split<'static, char> {
         match self {
             Self::Sync => SYNC_PARAMETERS.split(' '),
             Self::Async => ASYNC_PARAMETERS.split(' '),
@@ -87,16 +88,16 @@ impl PublicProjection {
         );
         let mut call: ResponsesCreateCall =
             transcode(&fields).map_err(|_error| PublicDecline::Request)?;
-        call.api_key = self.connection.api_key.clone();
-        call.api_base = self.connection.api_base.clone();
-        call.kwargs = self.kwargs.clone();
+        call.api_key.clone_from(&self.connection.api_key);
+        call.api_base.clone_from(&self.connection.api_base);
+        call.kwargs.clone_from(&self.kwargs);
         Ok(call)
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum PublicChoice {
-    Native(PublicProjection),
+    Native(Box<PublicProjection>),
     Python,
 }
 
@@ -124,6 +125,7 @@ impl PublicDispatch {
         }
     }
 
+    #[must_use]
     pub fn call(&self, args: &[JsonValue], keyword: &BTreeMap<String, JsonValue>) -> PublicChoice {
         match public_request(self.signature, args, keyword) {
             Ok(projection)
@@ -135,7 +137,7 @@ impl PublicDispatch {
             {
                 PublicChoice::Python
             }
-            Ok(projection) => PublicChoice::Native(projection),
+            Ok(projection) => PublicChoice::Native(Box::new(projection)),
             Err(_decline) => PublicChoice::Python,
         }
     }
@@ -226,7 +228,7 @@ fn optional_text(value: Option<&JsonValue>) -> Option<String> {
     Some(text.clone())
 }
 
-fn optional_bool(value: Option<&JsonValue>) -> Option<bool> {
+const fn optional_bool(value: Option<&JsonValue>) -> Option<bool> {
     let Some(JsonValue::Bool(flag)) = value else {
         return None;
     };

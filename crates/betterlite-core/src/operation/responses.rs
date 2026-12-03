@@ -10,7 +10,7 @@ use crate::dispatch::Dispatch;
 pub struct ResponsesRequest {
     pub call_id: String,
     pub dispatch: Arc<Dispatch>,
-    pub call: ResponsesCreateCall,
+    pub call: Box<ResponsesCreateCall>,
     pub calls: Arc<dyn ResponsesCall>,
 }
 

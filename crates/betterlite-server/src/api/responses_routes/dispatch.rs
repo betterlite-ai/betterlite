@@ -37,7 +37,7 @@ pub(super) async fn execute(
     let request = ResponsesRequest {
         call_id: logging.litellm_call_id.clone(),
         dispatch,
-        call,
+        call: Box::new(call),
         calls: Arc::new(Pipeline {
             provider,
             logging: Mutex::new(Some(logging)),

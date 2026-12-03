@@ -11,7 +11,9 @@ use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::super::configs::ResponsesConfigs;
-use crate::api::responses_create::deps::{ConfigRequest, CreateCapabilities, CreateConfigFactory};
+use crate::api::responses_create::deps::{
+    ConfigRequest, CreateCapabilities as _, CreateConfigFactory as _,
+};
 use crate::api::responses_create_http::config::{
     CreateConfig as _, CreateParams, CreateSignRequest, Headers,
 };
@@ -107,21 +109,21 @@ fn the_token_minimum_clamps_small_requests() {
     let mut params = Params::new();
     params.insert(
         String::from("max_output_tokens"),
-        JsonValue::Number(Number::from(15)),
+        JsonValue::Number(Number::from(15_i32)),
     );
     let clamped = provider.map_params(&params, "test-model", false).unwrap();
     assert_eq!(
         clamped.get("max_output_tokens"),
-        Some(&JsonValue::Number(Number::from(16)))
+        Some(&JsonValue::Number(Number::from(16_i32)))
     );
     params.insert(
         String::from("max_output_tokens"),
-        JsonValue::Number(Number::from(17)),
+        JsonValue::Number(Number::from(17_i32)),
     );
     let kept = provider.map_params(&params, "test-model", false).unwrap();
     assert_eq!(
         kept.get("max_output_tokens"),
-        Some(&JsonValue::Number(Number::from(17)))
+        Some(&JsonValue::Number(Number::from(17_i32)))
     );
 }
 
@@ -182,12 +184,12 @@ fn openai_environment_key_and_explicit_precedence(
     let headers = provider
         .validate_environment(Headers::new(), "gpt-4o", &params)
         .unwrap();
-    assert_eq!(headers.get("Authorization").unwrap(), expected);
+    assert_eq!(&headers["Authorization"], expected);
     params.api_key = Some(SecretString::from("sk-explicit"));
     let explicit = provider
         .validate_environment(Headers::new(), "gpt-4o", &params)
         .unwrap();
-    assert_eq!(explicit.get("Authorization").unwrap(), "Bearer sk-explicit");
+    assert_eq!(&explicit["Authorization"], "Bearer sk-explicit");
 }
 
 #[rstest]
