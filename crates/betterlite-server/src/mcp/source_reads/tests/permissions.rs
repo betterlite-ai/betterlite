@@ -112,7 +112,7 @@ impl AccessGroupReads for Reads {
                 return ready(Err(TeamLookupError::NoDatabase));
             }
             Ok(serde_json::from_str(
-                r#"{"access_group_id":"group","access_mcp_server_ids":["b","a"]}"#,
+                r#"{"access_group_id":"group","access_group_name":"Group","access_mcp_server_ids":["b","a"]}"#,
             )
             .unwrap())
         })
