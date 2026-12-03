@@ -67,10 +67,10 @@ impl ManagementTracing for FixtureTracing {
     }
 
     async fn emit_success(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
-        self.emit(Success, payload, parent_otel_span).await
+        self.emit(Success, payload, parent_otel_span).await;
     }
 
     async fn emit_failure(&self, payload: &ManagementPayload, parent_otel_span: Option<&LiveSpan>) {
-        self.emit(Failure, payload, parent_otel_span).await
+        self.emit(Failure, payload, parent_otel_span).await;
     }
 }

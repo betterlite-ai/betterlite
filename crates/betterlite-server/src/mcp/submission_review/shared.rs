@@ -28,21 +28,46 @@ use super::{ManagementTracing, ReviewError, SubmissionReview};
 // B110's hooks behind this module's port, so the wrapper sees one sized transport type
 struct SpanTransport(Arc<dyn ManagementTracing>);
 
-// the port's hooks are infallible, but the shared span transport still answers with a Result
-type HookResult = Result<(), Infallible>;
+// which port hook the adapter forwards to; ManagementSpanTransport splits them into two methods
+#[derive(Clone, Copy)]
+enum Hook {
+    Success,
+    Failure,
+}
+
+impl SpanTransport {
+    async fn emit(
+        &self,
+        hook: Hook,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Infallible> {
+        match hook {
+            Hook::Success => self.0.emit_success(payload, parent_otel_span).await,
+            Hook::Failure => self.0.emit_failure(payload, parent_otel_span).await,
+        }
+        Ok(())
+    }
+}
 
 #[async_trait]
 impl ManagementSpanTransport for SpanTransport {
     type Error = Infallible;
 
-    async fn success_hook(&self, body: &ManagementPayload, span: Option<&LiveSpan>) -> HookResult {
-        self.0.emit_success(body, span).await;
-        Ok(())
+    async fn success_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Self::Error> {
+        self.emit(Hook::Success, payload, parent_otel_span).await
     }
 
-    async fn failure_hook(&self, body: &ManagementPayload, span: Option<&LiveSpan>) -> HookResult {
-        self.0.emit_failure(body, span).await;
-        Ok(())
+    async fn failure_hook(
+        &self,
+        payload: &ManagementPayload,
+        parent_otel_span: Option<&LiveSpan>,
+    ) -> Result<(), Self::Error> {
+        self.emit(Hook::Failure, payload, parent_otel_span).await
     }
 }
 
