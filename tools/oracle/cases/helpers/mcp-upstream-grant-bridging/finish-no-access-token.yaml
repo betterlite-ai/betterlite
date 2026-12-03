@@ -1,0 +1,15 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-grant-bridging-finish-no-access-token",
+  "call": {
+    "b4666": {
+      "function": "finish",
+      "response": {},
+      "now": "2026-06-01T00:00:00+00:00"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}
