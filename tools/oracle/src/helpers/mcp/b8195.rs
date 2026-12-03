@@ -10,7 +10,7 @@ use betterlite_server::mcp::ops_scoping::denial::denied_access;
 use betterlite_server::mcp::ops_scoping::filter_servers;
 use betterlite_server::mcp::ops_scoping::resolution::reachable_servers;
 use betterlite_server::mcp::ops_scoping::tools::{apply_display_names, filter_tools};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::future::ready;
 use tokio::runtime::Builder;
@@ -32,20 +32,27 @@ enum Call {
         server: Box<MCPServer>,
         tools: Vec<String>,
     },
-    Scope {
-        servers: Vec<MCPServer>,
-        allowed_ids: Vec<String>,
-        requested: Option<Vec<String>>,
-        client_ip: Option<String>,
-    },
+    Scope(ScopeInput),
     Denial {
-        servers: Vec<MCPServer>,
-        allowed_ids: Vec<String>,
-        requested: Vec<String>,
-        client_ip: Option<String>,
+        #[serde(flatten)]
+        scope: ScopeInput,
         agent_id: Option<String>,
     },
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopeInput {
+    servers: Vec<MCPServer>,
+    allowed_ids: Vec<String>,
+    requested: Option<Vec<String>>,
+    client_ip: Option<String>,
+}
+#[derive(Serialize)]
+struct ScopeAnswer<'servers> {
+    allowed: Vec<&'servers str>,
+    statuses: Vec<u16>,
+}
+
 impl Helper for Op {
     type Input = Input;
     fn run(input: &Self::Input) -> HelperResult {
@@ -64,61 +71,23 @@ async fn answer(call: &Call) -> HelperResult {
     match call {
         Call::Filter { server, tools } => tools_answer(server, tools, true),
         Call::Display { server, tools } => tools_answer(server, tools, false),
-        Call::Scope {
-            servers,
-            allowed_ids,
-            requested,
-            client_ip,
-        } => {
-            scope_answer(
-                servers,
-                allowed_ids,
-                requested.as_deref(),
-                client_ip.as_deref(),
-            )
-            .await
+        Call::Scope(scope) => {
+            let records = scoped(scope).await;
+            serde_json::to_value(scope_answer(&scope.servers, &records)).or_value_error()
         }
-        Call::Denial {
-            servers,
-            allowed_ids,
-            requested,
-            client_ip,
-            agent_id,
-        } => {
-            denial_answer(
-                servers,
-                allowed_ids,
-                requested,
-                client_ip.as_deref(),
+        Call::Denial { scope, agent_id } => {
+            let records = scoped(scope).await;
+            let denial = denied_access(
+                scope.requested.as_deref().unwrap_or_default(),
                 agent_id.as_deref(),
+                ready(Ok(records)),
+                &PrefixPolicy::default(),
             )
-            .await
+            .await;
+            Ok(json!({"status": denial.status().as_u16()}))
         }
     }
 }
-async fn denial_answer(
-    servers: &[MCPServer],
-    ids: &[String],
-    requested: &[String],
-    client_ip: Option<&str>,
-    agent_id: Option<&str>,
-) -> HelperResult {
-    let selected = scoped(servers, ids, Some(requested), client_ip).await;
-    let records = servers
-        .iter()
-        .filter(|server| selected.contains(&server.fields.server_id))
-        .cloned()
-        .collect();
-    let denial = denied_access(
-        requested,
-        agent_id,
-        ready(Ok(records)),
-        &PrefixPolicy::default(),
-    )
-    .await;
-    Ok(json!({"status": denial.status().as_u16()}))
-}
-
 fn tools_answer(server: &MCPServer, tools: &[String], filter: bool) -> HelperResult {
     let mut records: Vec<MCPTool> = tools
         .iter()
@@ -132,54 +101,43 @@ fn tools_answer(server: &MCPServer, tools: &[String], filter: bool) -> HelperRes
     }
     Ok(json!({"tools": records.iter().map(|tool| &tool.name).collect::<Vec<_>>()}))
 }
-async fn scope_answer(
-    servers: &[MCPServer],
-    ids: &[String],
-    requested: Option<&[String]>,
-    client_ip: Option<&str>,
-) -> HelperResult {
-    let selected = scoped(servers, ids, requested, client_ip).await;
-    let allowed: Vec<_> = servers
-        .iter()
-        .filter(|server| selected.contains(&server.fields.server_id))
-        .map(|server| &server.fields.server_id)
-        .collect();
-    let statuses: Vec<_> = servers
-        .iter()
-        .map(|server| {
-            if selected.contains(&server.fields.server_id) {
-                200_u16
-            } else {
-                403_u16
-            }
-        })
-        .collect();
-    Ok(json!({"allowed": allowed, "statuses": statuses}))
+fn scope_answer<'servers>(
+    servers: &'servers [MCPServer],
+    selected: &[MCPServer],
+) -> ScopeAnswer<'servers> {
+    let mut allowed = Vec::new();
+    let mut statuses = Vec::new();
+    for server in servers {
+        if selected
+            .iter()
+            .any(|record| record.fields.server_id == server.fields.server_id)
+        {
+            allowed.push(server.fields.server_id.as_str());
+            statuses.push(200_u16);
+        } else {
+            statuses.push(403_u16);
+        }
+    }
+    ScopeAnswer { allowed, statuses }
 }
-async fn scoped(
-    servers: &[MCPServer],
-    ids: &[String],
-    requested: Option<&[String]>,
-    client_ip: Option<&str>,
-) -> Vec<String> {
+async fn scoped(input: &ScopeInput) -> Vec<MCPServer> {
     let registry = ServerRegistry::new(
         RegistrySettings {
             public_mcp_servers: Vec::new(),
             public_hub_strict: false,
             internal_ip_ranges: None,
         },
-        servers.to_vec(),
+        input.servers.clone(),
         Vec::new(),
     );
-    let reachable = reachable_servers(&registry, ids, client_ip);
-    let selected = filter_servers(requested, reachable, &PrefixPolicy::default(), |group| {
-        ready(Ok::<_, std::io::Error>(group_ids(&registry, &[group])))
-    })
-    .await;
-    selected
-        .into_iter()
-        .map(|server| server.fields.server_id)
-        .collect()
+    let reachable = reachable_servers(&registry, &input.allowed_ids, input.client_ip.as_deref());
+    filter_servers(
+        input.requested.as_deref(),
+        reachable,
+        &PrefixPolicy::default(),
+        |group| ready(Ok::<_, std::io::Error>(group_ids(&registry, &[group]))),
+    )
+    .await
 }
 
 mod tests;

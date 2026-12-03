@@ -1,11 +1,11 @@
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Final, Literal, NotRequired, TypedDict
 
-from fastapi import HTTPException
-from litellm.proxy._experimental.mcp_server import mcp_server_manager, operations
-from litellm.proxy._experimental.mcp_server.mcp_server_manager import MCPServerManager
+from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
+    global_mcp_server_manager,
+)
 from litellm.proxy._experimental.mcp_server.operations import (
     apply_display_name_overrides,
     filter_tools_by_allowed_tools,
@@ -14,8 +14,9 @@ from litellm.proxy._experimental.mcp_server.operations import (
 )
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
-from mcp.types import GetPromptResult, Tool
+from mcp.types import Tool
 from pydantic import JsonValue, TypeAdapter
+from starlette.exceptions import HTTPException
 from typing_extensions import override
 
 
@@ -69,37 +70,33 @@ SERVER: Final[TypeAdapter[MCPServer]] = TypeAdapter(MCPServer)
 TOOL: Final[TypeAdapter[Tool]] = TypeAdapter(Tool)
 
 
-class FixtureManager(MCPServerManager):
+class ProbeReachedError(Exception):
+    pass
+
+
+class ProbeHeaders(dict[str, str]):
     @override
-    async def get_prompt_from_server(
-        self,
-        server: MCPServer,
-        user_api_key_auth: UserAPIKeyAuth | None,
-        prompt_name: str,
-        arguments: dict[str, str] | None = None,
-        mcp_auth_header: str | dict[str, str] | None = None,
-        extra_headers: dict[str, str] | None = None,
-        raw_headers: dict[str, str] | None = None,
-        client_ip: str | None = None,
-    ) -> GetPromptResult:
-        return GetPromptResult(messages=[])
+    def __len__(self) -> int:
+        # Stop header preparation after server selection, before it can connect upstream.
+        raise ProbeReachedError
 
 
 @contextmanager
-def installed(servers: list[MCPServer], allowed_ids: list[str]) -> Iterator[None]:
-    manager = FixtureManager()
+def installed(servers: list[MCPServer], allowed_ids: list[str]) -> Generator[None, None, None]:
     for server in servers:
         server.allow_all_keys = server.server_id in allowed_ids
-    manager.config_mcp_servers = {server.server_id: server for server in servers}
-    previous_ops = operations.global_mcp_server_manager
-    previous_registry = mcp_server_manager.global_mcp_server_manager
-    operations.global_mcp_server_manager = manager
-    mcp_server_manager.global_mcp_server_manager = manager
+        server.extra_headers = ["x-oracle-probe"]
+    previous_config = global_mcp_server_manager.config_mcp_servers
+    previous_registry = global_mcp_server_manager.registry
+    global_mcp_server_manager.config_mcp_servers = {
+        server.server_id: server for server in servers
+    }
+    global_mcp_server_manager.registry = {}
     try:
         yield
     finally:
-        operations.global_mcp_server_manager = previous_ops
-        mcp_server_manager.global_mcp_server_manager = previous_registry
+        global_mcp_server_manager.config_mcp_servers = previous_config
+        global_mcp_server_manager.registry = previous_registry
 
 
 async def scope_answer(call: ScopeCall) -> JsonValue:
@@ -113,10 +110,11 @@ async def scope_answer(call: ScopeCall) -> JsonValue:
                     name=f"{server.name}-probe",
                     mcp_servers=call["requested"],
                     client_ip=call["client_ip"],
+                    raw_headers=ProbeHeaders(),
                 )
             except HTTPException as error:
                 statuses.append(error.status_code)
-            else:
+            except ProbeReachedError:
                 allowed.append(server.server_id)
                 statuses.append(200)
     return {"allowed": allowed, "statuses": statuses}
@@ -142,7 +140,7 @@ def answer(call: Call) -> JsonValue:
         case "filter" | "display":
             server = SERVER.validate_python(call["server"])
             tools = [
-                TOOL.validate_python({"name": name, "inputSchema": {}})
+                TOOL.validate_python({"name": name, "inputSchema": dict[str, JsonValue]()})
                 for name in call["tools"]
             ]
             result = (
