@@ -5,16 +5,28 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_core::api::chat_response_stream::source::AsyncChunkStream;
+use betterlite_core::api::messages_stream_split::errors::StreamFailure;
 use betterlite_core::api::response_chat_dispatch::port::BridgeStream;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
+};
+use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::codestral_records::reply::CodestralReply;
+use betterlite_openai::compatible_line_stream::Mode;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::endpoint_target::partner::Partner;
 use betterlite_vertex::gemma_call::error::FailureStatus;
@@ -32,6 +44,7 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::access_token_source::configured_credentials;
 use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::vertex_interactions::mint::{MintAccessToken, MintFuture};
+use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::SecretString;
 use serde_json::Value;
@@ -375,29 +388,20 @@ impl VertexPartnerHandlers for ProductionHandlers {
     }
 
     async fn openai_like(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
-        post_chat(
-            &self.client,
-            call.url.as_str(),
-            &call.model,
-            &call.messages,
-            &call.optional_params,
-            &call.access_token,
-            &call.headers,
-            call.timeout,
-        )
-        .await
+        llama3_response(&self.client, call).await
     }
 
     async fn compatible(&self, call: &HandlerCall) -> Result<VertexPartnerResult, VertexAiError> {
-        post_chat(
+        compatible_chat(
             &self.client,
-            call.url.as_str(),
-            &call.model,
             &call.messages,
             &call.optional_params,
+            &call.model,
+            &call.url,
             &call.access_token,
             &call.headers,
             call.timeout,
+            true,
         )
         .await
     }
@@ -438,7 +442,28 @@ impl VertexPartnerHandlers for ProductionHandlers {
         &self,
         call: &EndpointCall,
     ) -> Result<VertexPartnerResult, VertexAiError> {
-        post_model_garden(&self.client, call).await
+        let target = betterlite_vertex::model_garden::model_garden_target(
+            &betterlite_vertex::model_garden::ModelGardenTargetInput {
+                model: &call.model,
+                api_base: call.api_base.as_deref(),
+                vertex_location: call.vertex_location.as_deref(),
+                vertex_project: call.vertex_project.as_deref(),
+                resolved_project: &call.access_token.project,
+            },
+        )
+        .map_err(internal_error)?;
+        compatible_chat(
+            &self.client,
+            &call.messages,
+            &call.optional_params,
+            &target.model,
+            &target.api_base,
+            &call.access_token.token,
+            &call.headers,
+            call.timeout,
+            false,
+        )
+        .await
     }
 
     async fn count_tokens(
@@ -593,39 +618,141 @@ async fn post_chat(
     send_json(client, url, Value::Object(body), token, headers, timeout).await
 }
 
-async fn post_model_garden(
+async fn compatible_chat(
     client: &ProxiedClient,
-    call: &EndpointCall,
+    messages: &[ChatMessage],
+    options: &Object,
+    model: &str,
+    api_base: &str,
+    token: &SecretString,
+    headers: &BTreeMap<String, String>,
+    timeout: Option<Duration>,
+    custom_endpoint: bool,
 ) -> Result<VertexPartnerResult, VertexAiError> {
-    let target = betterlite_vertex::model_garden::model_garden_target(
-        &betterlite_vertex::model_garden::ModelGardenTargetInput {
-            model: &call.model,
-            api_base: call.api_base.as_deref(),
-            vertex_location: call.vertex_location.as_deref(),
-            vertex_project: call.vertex_project.as_deref(),
-            resolved_project: &call.access_token.project,
+    let optional_params =
+        serde_json::from_value(Value::Object(options.clone())).map_err(internal_error)?;
+    let identifier = serde_json::to_value(messages).map_err(internal_error)?;
+    let messages = serde_json::from_value(identifier).map_err(internal_error)?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(internal_error)?;
+    let init = serde_json::from_value::<LoggingInit>(serde_json::json!({
+        "model": model,
+        "call_type": "completion",
+        "start_time": "2026-01-01T00:00:00+00:00",
+        "litellm_call_id": "vertex-partner",
+        "function_id": "vertex-partner",
+        "litellm_trace_id": "vertex-partner"
+    }))
+    .map_err(internal_error)?;
+    let mut correlation = CorrelationContext::default();
+    let mut logging = LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut correlation,
+            settings: CorrelationSettings::default(),
         },
+        &redactor,
+        || String::from("vertex-partner"),
+        Duration::default,
     )
     .map_err(internal_error)?;
-    let messages = serde_json::to_value(&call.messages).map_err(internal_error)?;
-    let mut body = Object::from_iter([
-        (String::from("model"), Value::String(target.model)),
-        (String::from("messages"), messages),
-    ]);
-    body.extend(
-        call.optional_params
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone())),
-    );
-    send_json(
-        client,
-        &target.api_base,
-        Value::Object(body),
-        &call.access_token.token,
-        &call.headers,
-        call.timeout,
-    )
-    .await
+    let sink = DiscardLog;
+    let env = PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &redactor,
+        log: &sink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:05+00:00")
+            .map_err(internal_error)?,
+    };
+    let execution = crate::compatible_chat_call::execution::CompatibleChatExecution {
+        model,
+        messages: &messages,
+        custom_llm_provider: PROVIDER,
+        api_base: Some(api_base),
+        api_key: Some(token),
+        headers: Some(headers),
+        optional_params: &optional_params,
+        custom_endpoint,
+        timeout,
+        mode: Mode::Async,
+        fake_stream: false,
+        transform_messages: None,
+        streaming_decoder: None,
+        identifier: Uuid::new_v4,
+        clock: betterlite_openai::compatible_wire::system_clock,
+    };
+    match execution
+        .execute(client, &mut logging, &env)
+        .await
+        .map_err(internal_error)?
+    {
+        crate::compatible_chat_call::send::CompatibleChatOutcome::Reply(reply) => {
+            Ok(VertexPartnerResult::Chat(Box::new(reply.response)))
+        }
+        crate::compatible_chat_call::send::CompatibleChatOutcome::Stream(stream) => {
+            Ok(VertexPartnerResult::Stream(BridgeStream::Wire(Box::new(
+                CompatibleStreamBridge(*stream),
+            ))))
+        }
+    }
+}
+
+struct DiscardLog;
+
+impl LogSink for DiscardLog {
+    fn emit(&self, _record: LogRecord) {}
+}
+
+struct CompatibleStreamBridge(crate::compatible_chat_call::stream::CompatibleChatStream);
+
+#[async_trait::async_trait]
+impl AsyncChunkStream for CompatibleStreamBridge {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, StreamFailure> {
+        match &mut self.0 {
+            crate::compatible_chat_call::stream::CompatibleChatStream::Lines(stream) => {
+                match stream.next().await {
+                    None => Ok(None),
+                    Some(Err(error)) => Err(stream_failure(error)),
+                    Some(Ok(chunk)) => stream_json(chunk).map(Some),
+                }
+            }
+            crate::compatible_chat_call::stream::CompatibleChatStream::Fake(stream) => {
+                match stream.next().await {
+                    None => Ok(None),
+                    Some(Err(error)) => Err(stream_failure(error)),
+                    Some(Ok(chunk)) => stream_json(chunk).map(Some),
+                }
+            }
+            crate::compatible_chat_call::stream::CompatibleChatStream::Decoder(stream) => {
+                match stream.next().await {
+                    None => Ok(None),
+                    Some(Err(error)) => Err(stream_failure(error)),
+                    Some(Ok(chunk)) => stream_json(chunk).map(Some),
+                }
+            }
+        }
+    }
+}
+
+fn stream_json<Chunk>(chunk: Chunk) -> Result<Json, StreamFailure>
+where
+    Chunk: serde::Serialize,
+{
+    let value = serde_json::to_value(chunk).map_err(stream_failure)?;
+    serde_json::from_value(value).map_err(stream_failure)
+}
+
+fn stream_failure(error: impl fmt::Display) -> StreamFailure {
+    StreamFailure::Unclassified {
+        text: error.to_string(),
+    }
 }
 
 async fn send_json(
@@ -636,6 +763,36 @@ async fn send_json(
     headers: &BTreeMap<String, String>,
     timeout: Option<Duration>,
 ) -> Result<VertexPartnerResult, VertexAiError> {
+    let response = send_raw(client, url, body, token, headers, timeout).await?;
+    if !(200..300).contains(&response.status) {
+        let headers = response
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|value| (name.to_string(), value.to_owned()))
+            })
+            .collect();
+        return Err(VertexAiError {
+            status_code: response.status,
+            message: String::from_utf8_lossy(&response.body).into_owned(),
+            headers: Some(headers),
+        });
+    }
+    let response = serde_json::from_slice(&response.body).map_err(internal_error)?;
+    Ok(VertexPartnerResult::Chat(Box::new(response)))
+}
+
+async fn send_raw(
+    client: &ProxiedClient,
+    url: &str,
+    body: Value,
+    token: &SecretString,
+    headers: &BTreeMap<String, String>,
+    timeout: Option<Duration>,
+) -> Result<betterlite_http::proxy::UpstreamResponse, VertexAiError> {
     let url = url::Url::parse(url).map_err(internal_error)?;
     let body = serde_json::to_vec(&body).map_err(internal_error)?;
     let mut header_map = HeaderMap::new();
@@ -667,25 +824,106 @@ async fn send_json(
         .buffered(client.limits.body_bytes)
         .await
         .map_err(internal_error)?;
-    if !(200..300).contains(&response.status) {
-        let headers = response
-            .headers
+    Ok(response)
+}
+
+async fn llama3_response(
+    client: &ProxiedClient,
+    call: &HandlerCall,
+) -> Result<VertexPartnerResult, VertexAiError> {
+    let messages_value = serde_json::to_value(&call.messages).map_err(internal_error)?;
+    let mut body = Object::from_iter([
+        (String::from("model"), Value::String(call.model.clone())),
+        (String::from("messages"), messages_value.clone()),
+    ]);
+    body.extend(
+        call.optional_params
             .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|value| (name.to_string(), value.to_owned()))
-            })
-            .collect();
-        return Err(VertexAiError {
-            status_code: response.status,
-            message: String::from_utf8_lossy(&response.body).into_owned(),
-            headers: Some(headers),
-        });
-    }
-    let response = serde_json::from_slice(&response.body).map_err(internal_error)?;
-    Ok(VertexPartnerResult::Chat(Box::new(response)))
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    let response = send_raw(
+        client,
+        &call.url,
+        Value::Object(body.clone()),
+        &call.access_token,
+        &call.headers,
+        call.timeout,
+    )
+    .await?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(internal_error)?;
+    let init = serde_json::from_value::<LoggingInit>(serde_json::json!({
+        "model": call.model,
+        "call_type": "completion",
+        "start_time": "2026-01-01T00:00:00+00:00",
+        "litellm_call_id": "vertex-partner",
+        "function_id": "vertex-partner",
+        "litellm_trace_id": "vertex-partner"
+    }))
+    .map_err(internal_error)?;
+    let mut correlation = CorrelationContext::default();
+    let mut logging = LoggingState::new(
+        init,
+        CorrelationSetup {
+            context: &mut correlation,
+            settings: CorrelationSettings::default(),
+        },
+        &redactor,
+        || String::from("vertex-partner"),
+        Duration::default,
+    )
+    .map_err(internal_error)?;
+    let sink = DiscardLog;
+    let env = PrePostEnv {
+        debug: DebugSettings::default(),
+        globals: GlobalFlags::default(),
+        decision: Decision {
+            content: false,
+            key_info: false,
+        },
+        redactor: &redactor,
+        log: &sink,
+        input_callbacks: &[],
+        sentry: None,
+        logger_fn: None,
+        now: chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:05+00:00")
+            .map_err(internal_error)?,
+    };
+    let messages: Vec<Json> = serde_json::from_value(messages_value).map_err(internal_error)?;
+    let request_data: indexmap::IndexMap<String, Json> =
+        serde_json::from_value(Value::Object(body)).map_err(internal_error)?;
+    let optional_params: indexmap::IndexMap<String, Json> =
+        serde_json::from_value(Value::Object(call.optional_params.clone()))
+            .map_err(internal_error)?;
+    let litellm_params = indexmap::IndexMap::new();
+    let reply = betterlite_vertex::partner_response_config::llama::llama3_transform_response::<
+        std::convert::Infallible,
+    >(
+        betterlite_vertex::partner_response_config::PartnerResponseInput {
+            model: &call.model,
+            starting_id: "vertex-partner",
+            status: response.status,
+            headers: &response.headers,
+            body: &response.body,
+            messages: &messages,
+            request_data: &request_data,
+            optional_params: &optional_params,
+            litellm_params: &litellm_params,
+            json_mode: None,
+            now: betterlite_openai::compatible_wire::system_clock(),
+            identifier: Uuid::new_v4,
+            disable_add_prefix_to_prompt: false,
+            state: &mut logging,
+            env: &env,
+        },
+    )
+    .map_err(|error| VertexAiError {
+        status_code: error.status_code().unwrap_or(500),
+        message: error.to_string(),
+        headers: None,
+    })?;
+    let reply = serde_json::from_value(serde_json::to_value(reply).map_err(internal_error)?)
+        .map_err(internal_error)?;
+    Ok(VertexPartnerResult::Chat(Box::new(reply)))
 }
 
 fn internal_error(error: impl fmt::Display) -> VertexAiError {
