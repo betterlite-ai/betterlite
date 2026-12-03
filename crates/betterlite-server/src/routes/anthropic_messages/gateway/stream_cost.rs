@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use crate::state::ServerState;
 use crate::stream_usage_cost::StreamCostCalculator;
+use betterlite_core::cost::completion::lookup::CatalogLookup;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_models::cost_usage::CostUsage;
-use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::token_cost::GenericCostRequest;
 use betterlite_models::token_cost::generic_cost_per_token;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
@@ -53,7 +53,7 @@ impl GatewayStreamCosts {
 }
 
 struct CatalogStreamCostCalculator<'lookup> {
-    lookup: &'lookup dyn PriceLookup,
+    lookup: &'lookup CatalogLookup,
     database: &'lookup jiff::tz::TimeZoneDatabase,
     moment: DateTime<Utc>,
 }
