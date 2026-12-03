@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::messages_native_execute::error::MessagesExecuteError;
 use super::super::messages_native_transform::{error::TransformError, json::from_contract};
-use super::wire::{Wire, convert};
+use super::wire::{Wire, convert, owned};
 
 const DEFAULT_QUESTION: &str = "Please provide guidance on the current task.";
 
@@ -55,7 +55,7 @@ struct ContentBlock {
 // The input of an advisor tool_use block, read for the question it carries.
 #[derive(Deserialize)]
 struct QuestionInput {
-    question: Option<Json>,
+    question: Option<Wire<String>>,
 }
 
 // One message the loop appends, with the content shape its role carries.
@@ -144,16 +144,9 @@ fn advisor_question(input: Option<&Json>) -> Result<String, MessagesExecuteError
             expected: "an object",
         });
     };
-    match convert::<Json, QuestionInput>(value)?.question {
-        None => Ok(DEFAULT_QUESTION.to_owned()),
-        Some(Json::Text(question)) => Ok(question),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(MessagesExecuteError::FieldType {
-                field: "input.question",
-                expected: "a string",
-            })
-        }
-    }
+    let record: QuestionInput = convert::<Json, QuestionInput>(value)?;
+    let asked = owned(record.question.as_ref(), "input.question", "a string")?;
+    Ok(asked.unwrap_or_else(|| DEFAULT_QUESTION.to_owned()))
 }
 
 // The response's text blocks, each as the record the loop reads.
