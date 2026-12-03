@@ -465,19 +465,32 @@ async fn assert_provider_ignores_list_parameters() {
     let listing_state = Setup::new(Arc::clone(&listing_sdk))
         .with_pre_call(Arc::clone(&pre_call))
         .state();
-    assert_list_page(&listing_state, "/files").await;
-    assert_list_page(&listing_state, "/files?limit=1").await;
-    assert_list_page(&listing_state, "/files?limit=10000&after=f").await;
+    for uri in ["/files", "/files?limit=1", "/files?limit=10000&after=f"] {
+        let body = response_body_with_text(
+            &listing_state,
+            uri,
+            StatusCode::OK,
+            &[("/data/1/id", "g"), ("/first_id", "f"), ("/last_id", "g")],
+        )
+        .await;
+        assert_eq!(
+            body.pointer("/has_more").and_then(JsonValue::as_bool),
+            Some(false)
+        );
+    }
     assert_list_options_are_omitted(&listing_sdk);
 }
 
-async fn assert_list_page(state: &Arc<FileReadState<support::Catalog, Grants>>, uri: &str) {
+async fn response_body_with_text(
+    state: &Arc<FileReadState<support::Catalog, Grants>>,
+    uri: &str,
+    status: StatusCode,
+    fields: &[(&str, &str)],
+) -> JsonValue {
     let reply = call(state, Some(&caller()), uri).await;
-    assert_eq!(reply.status, StatusCode::OK, "{uri}");
-    assert_text_fields(
-        &reply.body,
-        &[("/data/1/id", "g"), ("/first_id", "f"), ("/last_id", "g")],
-    );
+    assert_eq!(reply.status, status, "{uri}");
+    assert_text_fields(&reply.body, fields);
+    reply.body
 }
 
 fn assert_list_options_are_omitted(sdk: &Sdk) {
@@ -494,24 +507,32 @@ async fn assert_invalid_list_limits() {
     let limit_state = Setup::new(Arc::new(Sdk::default()))
         .with_pre_call(Arc::clone(&limit_pre_call))
         .state();
-    assert_out_of_range_limits(&limit_state).await;
-    assert_unparsable_limit(&limit_state).await;
-    assert!(limit_pre_call.calls().is_empty());
-}
-
-async fn assert_out_of_range_limits(state: &Arc<FileReadState<support::Catalog, Grants>>) {
     assert_out_of_range_limit(
-        state,
+        &limit_state,
         "0",
         "Invalid 'limit': integer below minimum value. Expected a value >= 1, but got 0 instead.",
     )
     .await;
     assert_out_of_range_limit(
-        state,
+        &limit_state,
         "10001",
         "Invalid 'limit': integer above maximum value. Expected a value <= 10000, but got 10001 instead.",
     )
     .await;
+    let unparsable = response_body_with_text(
+        &limit_state,
+        "/files?limit=abc",
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &[
+            ("/detail/0/loc/0", "query"),
+            ("/detail/0/loc/1", "limit"),
+            ("/detail/0/type", "int_parsing"),
+            ("/detail/0/input", "abc"),
+        ],
+    )
+    .await;
+    assert!(unparsable.pointer("/error").is_none());
+    assert!(limit_pre_call.calls().is_empty());
 }
 
 async fn assert_out_of_range_limit(
@@ -528,21 +549,6 @@ async fn assert_out_of_range_limit(
         "400",
     );
     assert_eq!(text(&reply.body, "/error/message"), message);
-}
-
-async fn assert_unparsable_limit(state: &Arc<FileReadState<support::Catalog, Grants>>) {
-    let reply = call(state, Some(&caller()), "/files?limit=abc").await;
-    assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_text_fields(
-        &reply.body,
-        &[
-            ("/detail/0/loc/0", "query"),
-            ("/detail/0/loc/1", "limit"),
-            ("/detail/0/type", "int_parsing"),
-            ("/detail/0/input", "abc"),
-        ],
-    );
-    assert!(reply.body.pointer("/error").is_none());
 }
 
 async fn assert_managed_list_is_allowed() {
