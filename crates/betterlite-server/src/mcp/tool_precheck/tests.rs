@@ -619,8 +619,10 @@ fn bearer_token_parsing(#[case] header: Option<&str>, #[case] expected: Option<&
 async fn hook_reports_changed_arguments() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let mut hooks = FakeHooks::default();
-    hooks.arguments = Some(tool_arguments(json!({"city": "lyon"})));
+    let hooks = FakeHooks {
+        arguments: Some(tool_arguments(json!({"city": "lyon"}))),
+        ..FakeHooks::default()
+    };
     let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
         .await
         .unwrap();
@@ -635,8 +637,10 @@ async fn hook_reports_changed_arguments() {
 async fn hook_omits_unchanged_arguments() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let mut hooks = FakeHooks::default();
-    hooks.arguments = Some(tool_arguments(json!({"city": "paris"})));
+    let hooks = FakeHooks {
+        arguments: Some(tool_arguments(json!({"city": "paris"}))),
+        ..FakeHooks::default()
+    };
     let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
         .await
         .unwrap();
@@ -647,8 +651,10 @@ async fn hook_omits_unchanged_arguments() {
 async fn hook_reports_extra_headers() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({}));
-    let mut hooks = FakeHooks::default();
-    hooks.headers = Some(BTreeMap::from([("x-injected".to_owned(), "1".to_owned())]));
+    let hooks = FakeHooks {
+        headers: Some(BTreeMap::from([("x-injected".to_owned(), "1".to_owned())])),
+        ..FakeHooks::default()
+    };
     let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
         .await
         .unwrap();
@@ -662,8 +668,10 @@ async fn hook_reports_extra_headers() {
 async fn hook_omits_empty_extra_headers() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({}));
-    let mut hooks = FakeHooks::default();
-    hooks.headers = Some(BTreeMap::new());
+    let hooks = FakeHooks {
+        headers: Some(BTreeMap::new()),
+        ..FakeHooks::default()
+    };
     let result = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
         .await
         .unwrap();
@@ -698,8 +706,10 @@ async fn hook_data_carries_the_synthetic_request() {
 async fn malformed_hook_arguments_are_rejected() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let mut hooks = FakeHooks::default();
-    hooks.raw = Some(("modified_arguments", json!("not-an-object")));
+    let hooks = FakeHooks {
+        raw: Some(("modified_arguments", json!("not-an-object"))),
+        ..FakeHooks::default()
+    };
     let error = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
         .await
         .unwrap_err();
@@ -716,8 +726,10 @@ async fn guardrail_block_propagates() {
         status: 400_u16,
         blocked_content: true,
     };
-    let mut hooks = FakeHooks::default();
-    hooks.failure = Some(failure.clone());
+    let hooks = FakeHooks {
+        failure: Some(failure.clone()),
+        ..FakeHooks::default()
+    };
     let error = pre_call_check(hook_check(&server, "weather", &arguments, &hooks))
         .await
         .unwrap_err();
@@ -731,16 +743,18 @@ async fn guardrail_block_propagates() {
 async fn guardrail_block_records_evals() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let mut hooks = FakeHooks::default();
-    hooks.records = Some(json!({
-        "standard_logging_guardrail_information": [{"guardrail_name": "blocked"}],
-    }));
-    hooks.failure = Some(ProxyHookError::GuardrailRaised {
-        message: "boom".to_owned(),
-        guardrail_name: None,
-        status: 400_u16,
-        blocked_content: true,
-    });
+    let hooks = FakeHooks {
+        records: Some(json!({
+            "standard_logging_guardrail_information": [{"guardrail_name": "blocked"}],
+        })),
+        failure: Some(ProxyHookError::GuardrailRaised {
+            message: "boom".to_owned(),
+            guardrail_name: None,
+            status: 400_u16,
+            blocked_content: true,
+        }),
+        ..FakeHooks::default()
+    };
     let logging = GuardrailLogWriter::new(GuardrailLogTarget {
         litellm_params: Some(BTreeMap::new()),
         model_call_params: None,
@@ -769,8 +783,10 @@ async fn record_failure_warns() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({}));
     let hooks = FakeHooks::default();
-    let mut logging = FakeLogger::default();
-    logging.fail_sync = true;
+    let logging = FakeLogger {
+        fail_sync: true,
+        ..FakeLogger::default()
+    };
     pre_call_check(logging_check(
         &server, "weather", &arguments, &hooks, &logging,
     ))
@@ -786,8 +802,10 @@ async fn logger_read_failure_is_reported() {
     let server = mcp_server(json!({}));
     let arguments = tool_arguments(json!({}));
     let hooks = FakeHooks::default();
-    let mut logging = FakeLogger::default();
-    logging.fail_data = true;
+    let logging = FakeLogger {
+        fail_data: true,
+        ..FakeLogger::default()
+    };
     let error = pre_call_check(logging_check(
         &server, "weather", &arguments, &hooks, &logging,
     ))
@@ -816,10 +834,12 @@ async fn hook_receives_the_caller_auth() {
 #[tokio::test]
 async fn during_hook_task_records_to_logger() {
     let arguments = tool_arguments(json!({"city": "paris"}));
-    let mut hooks = FakeHooks::default();
-    hooks.records = Some(json!({
-        "standard_logging_guardrail_information": [{"guardrail_name": "during"}],
-    }));
+    let hooks = FakeHooks {
+        records: Some(json!({
+            "standard_logging_guardrail_information": [{"guardrail_name": "during"}],
+        })),
+        ..FakeHooks::default()
+    };
     let hooks = Arc::new(hooks);
     let logging = Arc::new(FakeLogger::default());
     let hook_trait: Arc<dyn McpGuardrailHooks> = Arc::clone(&hooks);
