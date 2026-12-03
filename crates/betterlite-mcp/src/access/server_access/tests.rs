@@ -5,13 +5,13 @@ use rstest::rstest;
 
 #[rstest]
 #[case::unscoped(None, &[], (false, false), &[], AccessScope::Unscoped)]
-#[case::explicit_empty(Some(&[]), &[], (false, false), &[], AccessScope::Scoped)]
-#[case::key(Some(&["a"]), &[], (false, false), &["a"], AccessScope::Scoped)]
+#[case::explicit_empty(Some([].as_slice()), &[], (false, false), &[], AccessScope::Scoped)]
+#[case::key(Some(["a"].as_slice()), &[], (false, false), &["a"], AccessScope::Scoped)]
 #[case::inherit(None, &["a"], (false, false), &["a"], AccessScope::Scoped)]
-#[case::intersect(Some(&["a","b"]), &["b","c"], (false, false), &["b"], AccessScope::Scoped)]
+#[case::intersect(Some(["a","b"].as_slice()), &["b","c"], (false, false), &["b"], AccessScope::Scoped)]
 #[case::require(None, &["a"], (true, false), &[], AccessScope::Scoped)]
 #[case::source(None, &["a"], (true, true), &["a"], AccessScope::Scoped)]
-#[case::opt_out(Some(&["no-mcp-servers","a"]), &["b"], (false, false), &[], AccessScope::Scoped)]
+#[case::opt_out(Some(["no-mcp-servers","a"].as_slice()), &["b"], (false, false), &[], AccessScope::Scoped)]
 #[tokio::test]
 async fn key_and_team_scope(
     #[case] key: Option<&[&str]>,
@@ -148,7 +148,7 @@ async fn empty_agent_allows_org_substitution(#[case] toolset: bool, #[case] expe
 }
 
 #[rstest]
-#[case::undeclared(r#"{}"#, AccessScope::Unresolved)]
+#[case::undeclared("{}", AccessScope::Unresolved)]
 #[case::declared(
     r#"{"object_permission":{"object_permission_id":"key","mcp_servers":[]}}"#,
     AccessScope::Scoped

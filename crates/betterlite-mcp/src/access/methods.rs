@@ -33,27 +33,29 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         auth: Option<&UserAPIKeyAuth>,
         keyless_source: bool,
     ) -> Result<ServerAccess, AccessError> {
-        if let Some(caller) = auth {
-            if source_identity(caller).has_managed_agent_policy == ManagedPolicy::Present {
-                return Ok(ServerAccess {
-                    server_ids: self.managed_agent_servers(caller).await?,
-                    scope: AccessScope::Scoped,
-                });
-            }
-            if key_identity(caller).mcp_admitted_user_subject {
-                return Ok(
-                    match Box::pin(self.resolve_admitted_subject_servers(caller, None)).await {
-                        Ok(server_ids) => ServerAccess {
-                            server_ids,
-                            scope: AccessScope::Unscoped,
-                        },
-                        Err(error) => {
-                            warn!("Failed to get allowed MCP servers: {error}");
-                            server_access::denied(&self.reads, auth).await
-                        }
+        if let Some(caller) = auth
+            && source_identity(caller).has_managed_agent_policy == ManagedPolicy::Present
+        {
+            return Ok(ServerAccess {
+                server_ids: self.managed_agent_servers(caller).await?,
+                scope: AccessScope::Scoped,
+            });
+        }
+        if let Some(caller) = auth
+            && key_identity(caller).mcp_admitted_user_subject
+        {
+            return Ok(
+                match Box::pin(self.resolve_admitted_subject_servers(caller, None)).await {
+                    Ok(server_ids) => ServerAccess {
+                        server_ids,
+                        scope: AccessScope::Unscoped,
                     },
-                );
-            }
+                    Err(error) => {
+                        warn!("Failed to get allowed MCP servers: {error}");
+                        server_access::denied(&self.reads, auth).await
+                    }
+                },
+            );
         }
         Ok(server_access::guarded(self, auth, keyless_source).await)
     }
@@ -208,12 +210,11 @@ impl<R: AccessReads, V: RegistryReads, G: GrantReads, C: CeilingReads, H: Delega
         source_grants: Option<&[SourceGrant]>,
     ) -> Result<Option<UserAPIKeyAuth>, AccessError> {
         let computed;
-        let grants = match source_grants.filter(|grants| !grants.is_empty()) {
-            Some(given) => given,
-            None => {
-                computed = self.admitted_source_grants(auth, None).await?;
-                &computed
-            }
+        let grants = if let Some(given) = source_grants.filter(|grants| !grants.is_empty()) {
+            given
+        } else {
+            computed = self.admitted_source_grants(auth, None).await?;
+            &computed
         };
         Ok(attributing_source(grants, server_id).map(|grant| grant.source.clone()))
     }

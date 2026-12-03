@@ -1,3 +1,4 @@
+use super::attribution::attributing_source;
 use super::{AccessError, AccessReads, McpAccess, RegistryReads, TeamRpmLimits};
 use crate::ceilings::reads::CeilingReads;
 use crate::server_grants::GrantReads;
@@ -5,6 +6,7 @@ use betterlite_auth::admitted_user::DelegatedHuman;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::source_auth::source_identity;
 use std::collections::BTreeMap;
+use std::slice::from_ref;
 mod tests;
 
 pub(super) async fn resolve<R, V, G, C, H>(
@@ -29,23 +31,17 @@ where
         };
         let mut applicable = BTreeMap::new();
         for (name, rpm) in team.metadata_mcp_rpm_limit.unwrap_or_default() {
-            for server_id in access
-                .registry
-                .expand_permission_list(std::slice::from_ref(&name))?
-            {
-                if !grant.servers.contains(&server_id) {
-                    continue;
-                }
-                let attributed = access
-                    .attributing_source_for_server(auth, &server_id, Some(&grants))
-                    .await?;
-                if attributed
-                    .as_ref()
-                    .is_some_and(|source| source_identity(source).team_id == Some(team_id))
-                {
-                    applicable.insert(name, rpm);
-                    break;
-                }
+            let servers = access.registry.expand_permission_list(from_ref(&name))?;
+            let applies = servers
+                .iter()
+                .filter(|id| grant.servers.contains(*id))
+                .any(|id| {
+                    attributing_source(&grants, id)
+                        .and_then(|source| source_identity(&source.source).team_id)
+                        == Some(team_id)
+                });
+            if applies {
+                applicable.insert(name, rpm);
             }
         }
         if !applicable.is_empty() {

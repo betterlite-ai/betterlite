@@ -77,7 +77,7 @@ where
             match &error {
                 StepError::Grant(ServerGrantsError::Unloadable(_))
                 | StepError::Ceiling(CeilingsError::Unloadable(_)) => {
-                    warn!("Denying MCP access, entitlement unreadable: {error}")
+                    warn!("Denying MCP access, entitlement unreadable: {error}");
                 }
                 StepError::Access(_)
                 | StepError::Read(_)
