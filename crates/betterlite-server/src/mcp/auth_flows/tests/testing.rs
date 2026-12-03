@@ -33,9 +33,7 @@ use crate::mcp::dcr_flows::{
     CredentialSource, FaultRenderer, StoreFailure, TokenFaultOutcome, TransportFailure,
     UpstreamReply,
 };
-use crate::mcp::oauth_routes::ports::{
-    AuthorizeArgs, FlowBody, FlowError, FlowReply, RequestParts, TokenArgs,
-};
+use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply, RequestParts, TokenArgs};
 
 pub(crate) const CLIENT_REDIRECT: &str = "https://proxy.example.test/client/cb";
 pub(crate) const TOKEN_URL: &str = "https://idp.example.test/token";
@@ -166,24 +164,6 @@ pub(crate) fn ephemeral() -> EphemeralDcrClient {
     }
 }
 
-pub(crate) fn authorize_args<'flow>(
-    request: &'flow RequestParts,
-    server: &'flow MCPServer,
-) -> AuthorizeArgs<'flow> {
-    AuthorizeArgs {
-        request,
-        server,
-        client_id: "client-1",
-        redirect_uri: CLIENT_REDIRECT,
-        state: "client-state",
-        code_challenge: Some("challenge"),
-        code_challenge_method: Some("S256"),
-        response_type: None,
-        scope: None,
-        ephemeral_dcr_client: None,
-    }
-}
-
 pub(crate) fn token_args<'flow>(
     request: &'flow RequestParts,
     server: &'flow MCPServer,
@@ -268,7 +248,8 @@ impl UserAccess for FakeUsers {
         _request: &RequestParts,
         server_id: &str,
     ) -> impl Future<Output = Option<String>> + Send {
-        self.calls.push(format!("credential_user {server_id}"));
+        let entry = format!("credential_user {server_id}");
+        self.calls.push(entry);
         ready(self.credential_user.clone())
     }
 
@@ -305,10 +286,10 @@ impl UserAccess for FakeUsers {
         server_id: &str,
     ) -> impl Future<Output = Result<bool, FlowError>> + Send {
         self.calls.push(format!("reach {user_id} {server_id}"));
-        match &self.reach_error {
-            Some(error) => ready(Err(error.clone())),
-            None => ready(Ok(self.reachable)),
+        if let Some(error) = &self.reach_error {
+            return ready(Err(error.clone()));
         }
+        ready(Ok(self.reachable))
     }
 }
 
@@ -385,11 +366,14 @@ impl BridgeMint for FakeBridge {
     ) -> impl Future<Output = Result<BridgeMintReady, OauthError>> + Send {
         self.calls
             .push(format!("prepare_mint {}", server.fields.server_id));
-        if let Some(error) = &self.mint_error {
-            return ready(Err(error.clone()));
+        match &self.mint_error {
+            Some(error) => ready(Err(error.clone())),
+            None => {
+                let subject =
+                    identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
+                ready(Ok(mint_ready(server, subject)))
+            }
         }
-        let subject = identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
-        ready(Ok(mint_ready(server, subject)))
     }
 
     fn prepare_refresh(
@@ -459,8 +443,10 @@ pub(crate) struct FakeBinding {
 impl FakeBinding {
     pub(crate) fn denying(denial: BindingDenied) -> Self {
         Self {
+            proof: None,
             denial: Some(denial),
-            ..Self::default()
+            calls: Calls::default(),
+            seen: Arc::default(),
         }
     }
 
@@ -592,18 +578,21 @@ pub(crate) struct FakeTokens {
 }
 
 impl FakeTokens {
-    pub(crate) fn store_failing(error: StoreFailure) -> Self {
+    fn failing(store_error: Option<StoreFailure>, warm_error: Option<StoreFailure>) -> Self {
         Self {
-            store_error: Some(error),
-            ..Self::default()
+            store_error,
+            warm_error,
+            stores: Arc::default(),
+            warms: Arc::default(),
         }
     }
 
+    pub(crate) fn store_failing(error: StoreFailure) -> Self {
+        Self::failing(Some(error), None)
+    }
+
     pub(crate) fn warm_failing(error: StoreFailure) -> Self {
-        Self {
-            warm_error: Some(error),
-            ..Self::default()
-        }
+        Self::failing(None, Some(error))
     }
 
     pub(crate) fn recorded_stores(&self) -> Vec<StoredCall> {
@@ -629,16 +618,20 @@ impl UserTokenStore for FakeTokens {
         token_response: &Json,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let call = StoredCall {
+            server: server.fields.server_id.clone(),
+            user_id: user_id.to_owned(),
+            token_response: token_response.clone(),
+            proof: identity_binding_proof.map(str::to_owned),
+        };
         self.stores
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(StoredCall {
-                server: server.fields.server_id.clone(),
-                user_id: user_id.to_owned(),
-                token_response: token_response.clone(),
-                proof: identity_binding_proof.map(str::to_owned),
-            });
-        ready(self.store_error.clone().map_or(Ok(()), Err))
+            .push(call);
+        match &self.store_error {
+            Some(error) => ready(Err(error.clone())),
+            None => ready(Ok(())),
+        }
     }
 
     fn warm_cache(
@@ -659,7 +652,10 @@ impl UserTokenStore for FakeTokens {
                 expires_in,
                 proof: identity_binding_proof.map(str::to_owned),
             });
-        ready(self.warm_error.clone().map_or(Ok(()), Err))
+        if let Some(error) = &self.warm_error {
+            return ready(Err(error.clone()));
+        }
+        ready(Ok(()))
     }
 }
 

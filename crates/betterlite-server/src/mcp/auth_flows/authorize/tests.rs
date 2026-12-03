@@ -7,15 +7,32 @@ use betterlite_models::decisions::Json;
 
 use super::params::{base_url_without_query, merged_url};
 use crate::mcp::auth_flows::tests::testing::{
-    AUTHORIZATION_URL, CLIENT_REDIRECT, World, authorize_args, bridge_callback_server, enforced,
-    ephemeral, field, flow_server, header_value, location, relay_server, sealed_state_json,
-    stored_client_server,
+    AUTHORIZATION_URL, CLIENT_REDIRECT, World, bridge_callback_server, enforced, ephemeral, field,
+    flow_server, header_value, location, relay_server, sealed_state_json, stored_client_server,
 };
 use crate::mcp::dcr_flows::shared::endpoint_not_configured_detail;
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, SERVER, request};
-use crate::mcp::oauth_routes::ports::{FlowError, FlowReply, RequestParts};
+use crate::mcp::oauth_routes::ports::{AuthorizeArgs, FlowError, FlowReply, RequestParts};
 
 const PKCE_REQUIRED: &str = "This server requires PKCE: send code_challenge with code_challenge_method=S256 on the authorization request";
+
+fn authorize_args<'flow>(
+    request: &'flow RequestParts,
+    server: &'flow MCPServer,
+) -> AuthorizeArgs<'flow> {
+    AuthorizeArgs {
+        request,
+        server,
+        client_id: "client-1",
+        redirect_uri: CLIENT_REDIRECT,
+        state: "client-state",
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+        response_type: None,
+        scope: None,
+        ephemeral_dcr_client: None,
+    }
+}
 
 async fn callback_reply(world: &World, server: &MCPServer, request: &RequestParts) -> FlowReply {
     let flows = world.flows();

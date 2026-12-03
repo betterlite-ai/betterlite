@@ -57,13 +57,18 @@ where
             &request_base_url,
             args.redirect_uri,
         )?;
-        let litellm_user_id = match self
-            .authorize_subject_for(&server, &args, enforce_binding)
-            .await?
-        {
-            Some(Subject::User(user_id)) => Some(user_id),
-            Some(Subject::Redirect(reply)) => return Ok(reply),
-            None => None,
+        let subject_checked =
+            enforce_binding || (server.is_dcr_bridge() && server.is_oauth_delegate());
+        let litellm_user_id = if subject_checked {
+            match self
+                .authorize_subject(&server, &args, enforce_binding)
+                .await?
+            {
+                Subject::User(user_id) => Some(user_id),
+                Subject::Redirect(reply) => return Ok(reply),
+            }
+        } else {
+            None
         };
         self.callback_reply(
             &server,
@@ -71,20 +76,6 @@ where
             litellm_user_id.as_deref(),
             &request_base_url,
         )
-    }
-
-    async fn authorize_subject_for(
-        &self,
-        server: &MCPServer,
-        args: &AuthorizeArgs<'_>,
-        enforce_binding: bool,
-    ) -> Result<Option<Subject>, FlowError> {
-        if !(enforce_binding || (server.is_dcr_bridge() && server.is_oauth_delegate())) {
-            return Ok(None);
-        }
-        self.authorize_subject(server, args, enforce_binding)
-            .await
-            .map(Some)
     }
 
     async fn authorize_subject(
