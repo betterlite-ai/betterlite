@@ -67,41 +67,45 @@ use betterlite_db::mcp::table_access::{
     filter::FindServers, rows::ServerUpdate, types::McpServerAccess,
 };
 use rstest::rstest;
+use std::future::{Future, ready};
 use std::sync::{Mutex, PoisonError};
 struct Store {
     calls: Mutex<Vec<String>>,
 }
 impl McpServerAccess for Store {
-    async fn find_servers(&self, request: &FindServers) -> Result<Vec<JsonData>, McpTableError> {
+    fn find_servers(
+        &self,
+        request: &FindServers,
+    ) -> impl Future<Output = Result<Vec<JsonData>, McpTableError>> + Send {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("submitted:{:?}", request.filter));
-        serde_json::from_str(r#"[{"server_id":"test-server"}]"#).map_err(McpTableError::Json)
+        ready(serde_json::from_str(r#"[{"server_id":"test-server"}]"#).map_err(McpTableError::Json))
     }
-    async fn update_server(
+    fn update_server(
         &self,
         _request: &ServerUpdate,
-    ) -> Result<Option<JsonData>, McpTableError> {
-        Err(McpTableError::ServerNotFound {
+    ) -> impl Future<Output = Result<Option<JsonData>, McpTableError>> + Send {
+        ready(Err(McpTableError::ServerNotFound {
             server_id: "test-update".to_owned(),
-        })
+        }))
     }
 }
 impl ToolsetTable for Store {
-    async fn find_many(
+    fn find_many(
         &self,
         filter: ToolsetFilter,
         use_writer: bool,
-    ) -> Result<Vec<StoredRow>, MCPToolsetStorageError> {
+    ) -> impl Future<Output = Result<Vec<StoredRow>, MCPToolsetStorageError>> + Send {
         let ToolsetFilter::Ids(ids) = filter else {
-            return Err(MCPToolsetStorageError::Table(TableError::MissingRow));
+            return ready(Err(MCPToolsetStorageError::Table(TableError::MissingRow)));
         };
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(format!("{}:{use_writer}", ids.join(",")));
-        Ok(vec![StoredRow {
+        ready(Ok(vec![StoredRow {
             toolset_id: "test-set".to_owned(),
             toolset_name: "test-set".to_owned(),
             description: None,
@@ -110,29 +114,38 @@ impl ToolsetTable for Store {
             created_by: None,
             updated_at: None,
             updated_by: None,
-        }])
+        }]))
     }
-    async fn create(&self, _row: StoredRow) -> Result<StoredRow, MCPToolsetStorageError> {
-        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
+    fn create(
+        &self,
+        _row: StoredRow,
+    ) -> impl Future<Output = Result<StoredRow, MCPToolsetStorageError>> + Send {
+        ready(Err(MCPToolsetStorageError::Table(TableError::MissingRow)))
     }
-    async fn find_unique(&self, _id: &str) -> Result<Option<StoredRow>, MCPToolsetStorageError> {
-        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
+    fn find_unique(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<StoredRow>, MCPToolsetStorageError>> + Send {
+        ready(Err(MCPToolsetStorageError::Table(TableError::MissingRow)))
     }
-    async fn find_first_by_name(
+    fn find_first_by_name(
         &self,
         _name: &str,
-    ) -> Result<Option<StoredRow>, MCPToolsetStorageError> {
-        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
+    ) -> impl Future<Output = Result<Option<StoredRow>, MCPToolsetStorageError>> + Send {
+        ready(Err(MCPToolsetStorageError::Table(TableError::MissingRow)))
     }
-    async fn update(
+    fn update(
         &self,
         _id: &str,
         _update: ToolsetUpdate,
-    ) -> Result<Option<StoredRow>, MCPToolsetStorageError> {
-        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
+    ) -> impl Future<Output = Result<Option<StoredRow>, MCPToolsetStorageError>> + Send {
+        ready(Err(MCPToolsetStorageError::Table(TableError::MissingRow)))
     }
-    async fn delete(&self, _id: &str) -> Result<Option<StoredRow>, MCPToolsetStorageError> {
-        Err(MCPToolsetStorageError::Table(TableError::MissingRow))
+    fn delete(
+        &self,
+        _id: &str,
+    ) -> impl Future<Output = Result<Option<StoredRow>, MCPToolsetStorageError>> + Send {
+        ready(Err(MCPToolsetStorageError::Table(TableError::MissingRow)))
     }
 }
 #[rstest]
