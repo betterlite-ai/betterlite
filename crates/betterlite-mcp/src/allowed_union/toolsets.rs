@@ -53,14 +53,9 @@ where
             None => {}
         }
     }
+    let rows = union.reads.toolsets(ids, requires_fresh_policy).await?;
     let mut permissions: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for tool in union
-        .reads
-        .toolsets(ids, requires_fresh_policy)
-        .await?
-        .into_iter()
-        .flat_map(|row| row.tools)
-    {
+    for tool in rows.into_iter().flat_map(|row| row.tools) {
         let names = permissions.entry(tool.server_id).or_default();
         if !names.contains(&tool.tool_name) {
             names.push(tool.tool_name);
