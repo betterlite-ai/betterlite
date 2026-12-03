@@ -162,6 +162,38 @@ async fn an_oversized_fetched_tool_is_rejected() {
 }
 
 #[tokio::test]
+async fn a_cumulative_payload_over_the_cap_is_rejected() {
+    let config = mcp_tool("https://gw.example.com/mcp/weather");
+    let tool = fetched("weather");
+    let first = serde_json::to_vec(&config).unwrap().len();
+    let total = first.saturating_add(serde_json::to_vec(&tool).unwrap().len());
+    let cap = total.saturating_sub(1);
+    let service = capped_selection(ApiLimits {
+        max_json_bytes: cap,
+        max_event_bytes: 1024,
+        max_items: 1024,
+    });
+    let input = ResponsesMcpSelectionInput {
+        tools: vec![config],
+        fetched_tools: vec![tool],
+        allowed_servers: Vec::new(),
+        resolved_toolset_ids: Vec::new(),
+        resolved_mcp_servers: Vec::new(),
+        permission_context: None,
+        parent_request: None,
+    };
+    let error = service.select(&input).await.unwrap_err();
+    assert!(matches!(
+        error,
+        ResponsesMcpSelectionError::Limit(ApiLimitError::JsonTooLarge {
+            observed,
+            limit: reported
+        }) if observed == total && reported == cap
+    ));
+    assert_eq!(reads(&service.registry), 0);
+}
+
+#[tokio::test]
 async fn a_payload_at_the_cap_is_accepted() {
     let tool = mcp_tool("litellm_proxy");
     let size = serde_json::to_vec(&tool).unwrap().len();
