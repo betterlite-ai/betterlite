@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use futures_util::FutureExt as _;
+use rstest::rstest;
 
 use super::*;
 
@@ -102,8 +103,12 @@ async fn billed_terminal_waits_for_the_estimate() {
     assert_eq!(integer(at(object_usage, &["total_tokens"])), 7);
 }
 
+#[rstest]
+#[case::created("response.created")]
+#[case::in_progress("response.in_progress")]
+#[case::completed("response.completed")]
 #[tokio::test]
-async fn synthetic_events_wait_for_the_calculator() {
+async fn synthetic_events_wait_for_the_calculator(#[case] event_kind: &str) {
     let calculator = FixedCost::returning(Decimal::new(25, 2));
     let output = format!("[{}]", message_with_text("msg_a", "hi"));
     let mut transformed = response_with(
@@ -120,18 +125,12 @@ async fn synthetic_events_wait_for_the_calculator() {
         .await
         .unwrap();
     let events = events_json(&built);
-    for event_kind in [
-        "response.created",
-        "response.in_progress",
-        "response.completed",
-    ] {
-        assert_eq!(
-            number_text(at(
-                event_of(&events, event_kind),
-                &["response", "usage", "cost"]
-            )),
-            "0.25",
-            "{event_kind} carries the stamped cost"
-        );
-    }
+    assert_eq!(
+        number_text(at(
+            event_of(&events, event_kind),
+            &["response", "usage", "cost"]
+        )),
+        "0.25",
+        "{event_kind} carries the stamped cost"
+    );
 }
