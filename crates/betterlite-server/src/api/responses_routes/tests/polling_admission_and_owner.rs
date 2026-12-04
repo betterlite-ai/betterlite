@@ -26,7 +26,9 @@ use betterlite_http_fixture::{
 };
 use betterlite_models::decisions::Json;
 use std::collections::BTreeMap;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
@@ -64,20 +66,37 @@ impl PollingCache for Cache {
     }
 }
 
-#[tokio::test]
-async fn queued_owner_ttl_and_detached_provider() {
+// A worker that never yields starves a runtime it shares with the test, so the run gets its own.
+#[test]
+fn queued_owner_ttl_and_detached_provider() {
     let (app, upstream, cache, tasks) = polling_fixture();
     let (request, fingerprint) = owner_request();
-    let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status().as_u16(), 200);
-    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let Json::Object(queued) = serde_json::from_slice::<Json>(&bytes).unwrap() else {
-        panic!("expected queued response")
-    };
-    let id = assert_queued_response(&queued);
-    tasks.close();
-    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
-    assert_poll_records(&cache, &queued, id, &fingerprint);
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let _runner = thread::Builder::new()
+        .name("polling-run".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let response = app.oneshot(request).await.unwrap();
+                assert_eq!(response.status().as_u16(), 200);
+                let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+                let Json::Object(queued) = serde_json::from_slice::<Json>(&bytes).unwrap() else {
+                    panic!("expected queued response")
+                };
+                let id = assert_queued_response(&queued).to_owned();
+                tasks.close();
+                timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+                sender.send((queued, id)).unwrap();
+            });
+        })
+        .unwrap();
+    let (queued, id) = receiver
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the background worker never finished the response");
+    assert_poll_records(&cache, &queued, &id, &fingerprint);
     let captured = upstream.finish().unwrap();
     assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
     let Json::Object(fields) = serde_json::from_str::<Json>(&captured.body).unwrap() else {

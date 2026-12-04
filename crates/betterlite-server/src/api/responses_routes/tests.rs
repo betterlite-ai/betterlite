@@ -370,8 +370,8 @@ fn assert_enterprise_failure(bytes: &[u8]) {
 // A terminal event without usage: LiteLLM estimates from the request input and the streamed text.
 const BARE_RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto"}"#;
 
-// The carried write-back keeps the provider's null detail; exclude_none drops it, as LiteLLM does.
-const CARRIED_RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"input_tokens_details":null,"output_tokens":3,"total_tokens":5}}"#;
+// A carried usage keeps the provider's detail object, and exclude_none drops only its null entry.
+const CARRIED_RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"input_tokens_details":{"cached_tokens":null},"output_tokens":3,"total_tokens":5}}"#;
 
 const TEXT_DELTA: &str = r#"{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_a","output_index":0,"content_index":0,"delta":"hello"}"#;
 const ARGS_DELTA: &str = r#"{"type":"response.function_call_arguments.delta","sequence_number":1,"item_id":"fc_a","output_index":1,"delta":"hello"}"#;
@@ -528,12 +528,15 @@ fn assert_cost(usage: &IndexMap<String, Json>, cost: &str) {
 
 fn assert_carried_usage(events: &[Json]) {
     let usage = terminal_usage(events);
-    assert_eq!(usage.len(), 4);
+    assert_eq!(usage.len(), 5);
+    let Some(Json::Object(details)) = usage.get("input_tokens_details") else {
+        panic!("expected the provider's token details")
+    };
+    assert!(details.is_empty());
     assert_eq!(
         usage.get("input_tokens"),
         Some(&Json::Number(serde_json::Number::from(2_i64)))
     );
-    assert!(!usage.contains_key("input_tokens_details"));
     assert_eq!(
         usage.get("output_tokens"),
         Some(&Json::Number(serde_json::Number::from(3_i64)))
