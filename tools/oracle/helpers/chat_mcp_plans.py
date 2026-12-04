@@ -2,15 +2,17 @@ import asyncio
 import logging
 import os
 import sys
-from typing import Final
+from typing import Final, Literal
 
 import litellm
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import global_mcp_server_manager
 from litellm.responses.mcp.chat_completions_handler import acompletion_with_mcp  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L85-L90
+from litellm.responses.mcp.litellm_proxy_mcp_handler import LiteLLM_Proxy_MCP_Handler
 from litellm.types.utils import ModelResponse
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict
 
+from b10122 import answer as approval_answer
 from responses_mcp_discovery import (
     HEADER_ENV,
     PROXY_MODULE,
@@ -53,7 +55,12 @@ class ReplyView(TypedDict):
     choices: list[ChoiceView]
 
 
-class Answer(TypedDict):
+class Decision(TypedDict):
+    mode: Literal["direct", "metadata", "execute"]
+    follow_up: bool
+
+
+class Answer(Decision):
     initial: dict[str, JsonValue]
     forwarded: dict[str, JsonValue]
     provider_fields: list[dict[str, JsonValue] | None]
@@ -63,6 +70,7 @@ class Answer(TypedDict):
 
 JSON: Final = TypeAdapter(JsonValue)
 REPLY: Final = TypeAdapter(ReplyView)
+FLAG: Final = TypeAdapter(bool)
 
 
 class Completion:
@@ -89,6 +97,19 @@ class Completion:
         return self.response
 
 
+async def decision(tools: list[dict[str, JsonValue]] | None) -> Decision:
+    items: list[dict[str, JsonValue]] = [] if tools is None else tools
+    routes = await LiteLLM_Proxy_MCP_Handler.routes_through_gateway(items)
+    gateway = [tool for tool, routed in zip(items, routes, strict=True) if routed]
+    automatic = FLAG.validate_python(
+        approval_answer({"function": "should_auto_execute_tools", "references": gateway}),
+    )
+    return {
+        "mode": "execute" if automatic else ("metadata" if gateway else "direct"),
+        "follow_up": automatic,
+    }
+
+
 async def compute(
     input_value: Input,
     completion: Completion,
@@ -110,7 +131,10 @@ async def compute(
     reply = REPLY.validate_json(completion.response.model_dump_json())
     arguments = dict(completion.arguments)
     forwarded = {key: arguments.pop(key) for key in plan["request"] if key in arguments}
+    branch = await decision(plan["tools"])
     answer: Answer = {
+        "mode": branch["mode"],
+        "follow_up": branch["follow_up"],
         "initial": arguments,
         "forwarded": forwarded,
         "provider_fields": [

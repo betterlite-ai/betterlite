@@ -44,7 +44,7 @@ fn chat_mcp_metadata(#[case] populated: bool) {
 
 #[tokio::test]
 async fn mixed_native_and_mcp_tools() {
-    let request = serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"native"}},{"type":"mcp","server_url":"litellm_proxy","require_approval":"always"}],"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
+    let request = serde_json::from_str(r#"{"model":"test","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function","function":{"name":"native"}},{"type":"mcp","server_url":"litellm_proxy","require_approval":"never"},{"type":"mcp","server_url":"litellm_proxy","require_approval":"always"}],"request":{"litellm_trace_id":"trace","litellm_call_id":"call","metadata":{"tags":["tag"]}}}"#).unwrap();
     let fetched: McpTool = serde_json::from_str(r#"{"name":"remote","inputSchema":{}}"#).unwrap();
     let result = prepare(request, vec![fetched]).await;
     assert_eq!(result.mode, CallMode::Metadata);
@@ -74,6 +74,7 @@ async fn nonstream_initial_plan(#[case] approval: &str, #[case] expected: CallMo
         .insert("acompletion".to_owned(), Json::Bool(true));
     let result = prepare(request, Vec::new()).await;
     assert_eq!(result.mode, expected);
+    assert_eq!(result.follow_up.is_some(), expected == CallMode::Execute);
     assert!(!result.initial.stream);
     assert_eq!(result.initial.tools, None);
     assert!(!result.initial.parameters.contains_key("acompletion"));
@@ -124,17 +125,22 @@ async fn direct_preserves_arguments(#[case] tools: &str) {
     );
 }
 
+enum MetadataField {
+    Tools,
+    Calls,
+    Results,
+}
+
 #[rstest]
-#[case::tools(0)]
-#[case::calls(1)]
-#[case::results(2)]
-fn metadata_updates_only_supplied_fields(#[case] selected: usize) {
+#[case::tools(MetadataField::Tools)]
+#[case::calls(MetadataField::Calls)]
+#[case::results(MetadataField::Results)]
+fn metadata_updates_only_supplied_fields(#[case] selected: MetadataField) {
     let mut metadata = McpMetadata::default();
     match selected {
-        0 => metadata.mcp_list_tools = Some(Vec::new()),
-        1 => metadata.mcp_tool_calls = Some(Vec::new()),
-        2 => metadata.mcp_call_results = Some(Vec::new()),
-        _ => unreachable!(),
+        MetadataField::Tools => metadata.mcp_list_tools = Some(Vec::new()),
+        MetadataField::Calls => metadata.mcp_tool_calls = Some(Vec::new()),
+        MetadataField::Results => metadata.mcp_call_results = Some(Vec::new()),
     }
     let mut messages = vec![Some(ProviderFields::default()), None];
     add_metadata(MetadataTarget::Messages(&mut messages), &metadata);
@@ -262,7 +268,9 @@ async fn preparation_deadline(#[case] seconds: Option<u64>, #[case] waited: u64)
             JsonBoundary { known_bytes: 4096 },
         )
         .await;
-    assert!(matches!(result, Err(ChatMcpPlanError::Timeout)));
+    assert!(
+        matches!(result, Err(ChatMcpPlanError::Timeout { source }) if source.is_some() == (waited != 0))
+    );
     assert_eq!(start.elapsed(), Duration::from_secs(waited));
 }
 
@@ -336,7 +344,9 @@ async fn null_defaults_and_past_deadline() {
             JsonBoundary { known_bytes: 4096 },
         )
         .await;
-    assert!(matches!(result, Err(ChatMcpPlanError::Timeout)));
+    assert!(
+        matches!(result, Err(ChatMcpPlanError::Expired(source)) if source.duration() == Duration::from_secs(1))
+    );
 }
 
 #[rstest]

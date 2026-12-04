@@ -8,7 +8,7 @@ use betterlite_core::api::chat_mcp_plans::metadata::{
     McpMetadata, MetadataTarget, ProviderFields, add_metadata,
 };
 use betterlite_core::api::chat_mcp_plans::records::{
-    ChatMcpPlansInput, InitialAction, InitialCall, InitialReply,
+    CallMode, ChatMcpPlansInput, InitialAction, InitialCall, InitialReply,
 };
 use betterlite_core::api::responses_mcp_discovery::records::{DiscoverySettings, MetadataBucket};
 use betterlite_core::api::responses_mcp_discovery::service::ResponsesMcpDiscovery;
@@ -50,6 +50,8 @@ struct Forwarded<'input> {
 
 #[derive(Serialize)]
 struct Answer<'input> {
+    mode: CallMode,
+    follow_up: bool,
     initial: &'input InitialCall,
     forwarded: Forwarded<'input>,
     provider_fields: Vec<Option<ProviderFields>>,
@@ -128,6 +130,8 @@ fn execute(
         .into_inner()
         .or_value_error()?;
     let answer = Answer {
+        mode: result.mode,
+        follow_up: result.follow_up.is_some(),
         initial: &result.initial,
         forwarded: Forwarded {
             metadata: &result.request.metadata,

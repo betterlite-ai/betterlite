@@ -1,5 +1,5 @@
 use std::error::Error as StdError;
-use std::time::Duration;
+use std::time::{Duration, SystemTimeError};
 
 use betterlite_context::call_context::{CallContext, CallState};
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::Json as ToolJson;
 use indexmap::IndexMap;
 use thiserror::Error;
+use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
 use crate::api::api_boundaries::{ApiBoundariesInput, ApiLimitError, ItemsBoundary, JsonBoundary};
@@ -38,13 +39,21 @@ pub struct ChatMcpPlans<Listing, Permissions, Registry, Catalog> {
 }
 
 #[derive(Debug, Error)]
-pub enum ChatMcpPlanError<PortFailure: StdError + Send + Sync + 'static> {
+pub enum ChatMcpPlanError<PortFailure>
+where
+    PortFailure: StdError + Send + Sync + 'static,
+{
     #[error(transparent)]
     Limit(#[from] ApiLimitError),
     #[error(transparent)]
     Discovery(#[from] ResponsesMcpDiscoveryError<PortFailure>),
     #[error("MCP preparation exceeded the request deadline")]
-    Timeout,
+    Timeout {
+        #[source]
+        source: Option<Elapsed>,
+    },
+    #[error("MCP request deadline has expired")]
+    Expired(#[from] SystemTimeError),
 }
 
 impl<Listing, Permissions, Registry, Catalog> ChatMcpPlans<Listing, Permissions, Registry, Catalog>
@@ -59,7 +68,11 @@ where
         input: &ChatMcpPlansInput<Listing::Auth>,
         context: &CallContext<'_, Metadata, Client>,
         boundary: JsonBoundary,
-    ) -> Result<ChatMcpPlansResult<Listing::Auth>, ChatMcpPlanError<Listing::Error>> {
+    ) -> Result<ChatMcpPlansResult<Listing::Auth>, ChatMcpPlanError<Listing::Error>>
+    where
+        Metadata: Sync,
+        Client: Sync,
+    {
         self.discovery
             .limits
             .check(ApiBoundariesInput::Json(boundary))?;
@@ -77,17 +90,18 @@ where
         let state = *context.view().state;
         let wait = match state.deadline {
             Some(deadline) => deadline
-                .duration_since(state.billing_time)
-                .map_err(|_| ChatMcpPlanError::Timeout)?
+                .duration_since(state.billing_time)?
                 .min(self.timeout),
             None => self.timeout,
         };
         if wait.is_zero() {
-            return Err(ChatMcpPlanError::Timeout);
+            return Err(ChatMcpPlanError::Timeout { source: None });
         }
         timeout(wait, self.prepare_tools(input, state))
             .await
-            .map_err(|_| ChatMcpPlanError::Timeout)?
+            .map_err(|source| ChatMcpPlanError::Timeout {
+                source: Some(source),
+            })?
     }
 
     async fn prepare_tools(
@@ -142,10 +156,10 @@ where
     }
 }
 
-fn direct<Auth: Clone>(
-    input: &ChatMcpPlansInput<Auth>,
-    state: CallState,
-) -> ChatMcpPlansResult<Auth> {
+fn direct<Auth>(input: &ChatMcpPlansInput<Auth>, state: CallState) -> ChatMcpPlansResult<Auth>
+where
+    Auth: Clone,
+{
     ChatMcpPlansResult {
         initial: InitialCall {
             model: input.model.clone(),

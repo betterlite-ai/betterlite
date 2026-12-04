@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::mcp_toolset_storage::MCPToolset;
@@ -66,14 +66,10 @@ pub(super) struct Listing {
     pub calls: Mutex<Vec<ListingCall>>,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("the listing recorder lock is poisoned")]
-pub(super) struct LockError;
-
 #[async_trait]
 impl McpToolListing for Listing {
     type Auth = Auth;
-    type Error = LockError;
+    type Error = Infallible;
     fn has_database(&self) -> bool {
         false
     }
@@ -107,7 +103,10 @@ impl McpToolListing for Listing {
             log_list_tools_to_spendlogs: request.log_list_tools_to_spendlogs,
             list_tools_log_source: request.list_tools_log_source.to_owned(),
         };
-        self.calls.lock().map_err(|_| LockError)?.push(call);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call);
         Ok(self.tools.clone())
     }
     async fn allowed_servers(

@@ -7,6 +7,7 @@ call:
       messages: [{role: user, content: hello}]
       tools:
         - {type: function, function: {name: native, parameters: {type: object}}}
+        - {type: mcp, server_url: litellm_proxy, require_approval: never, allowed_tools: [lookup]}
         - {type: mcp, server_url: litellm_proxy, require_approval: always, allowed_tools: [lookup]}
         - {type: mcp, server_url: 'https://external.test/mcp', require_approval: never}
       stream: false
