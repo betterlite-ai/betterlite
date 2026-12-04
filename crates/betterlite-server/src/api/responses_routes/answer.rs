@@ -41,27 +41,11 @@ pub(super) async fn answer(
             raw_answer(raw, hidden, request.request_data, request.client_model)
         }
         ResponsesResult::Live(live) => {
-            return stream::answer(
-                *live,
-                state,
-                request.context.cloned(),
-                request.request_data,
-                request.client_model,
-                request.counter.cloned(),
-            )
-            .await;
+            return stream::answer(*live, state, request).await;
         }
         ResponsesResult::Synthetic(value) => match stream::synthetic(*value) {
             Ok(live) => {
-                return stream::answer(
-                    live,
-                    state,
-                    request.context.cloned(),
-                    request.request_data,
-                    request.client_model,
-                    request.counter.cloned(),
-                )
-                .await;
+                return stream::answer(live, state, request).await;
             }
             Err(error) => internal(&error.to_string()),
         },

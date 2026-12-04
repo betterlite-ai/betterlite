@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use super::answer::AnswerRequest;
 use super::handler::CreateState;
 use crate::auth::auth_identity::AuthContext;
 use crate::cache_settings_read::route::stored_cipher;
@@ -29,7 +30,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::{
     GenericEvent, ResponsesAPIStreamingResponse,
 };
-use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::response_events::event_decode::{
     DecodedStreamResponse, EventClass, KnownClass, ResponseEventDecodeError, decode_response_event,
 };
@@ -106,18 +106,21 @@ impl StreamErrorState for FailureState {
 pub(super) async fn answer(
     live: CreateLive,
     state: &CreateState,
-    context: Option<AuthContext>,
-    data: &Object,
-    client_model: Option<&str>,
-    counter: Option<Arc<Counter>>,
+    request: &AnswerRequest<'_>,
 ) -> ProducedResponse {
-    let items = events(live, Arc::clone(&state.server), context, counter);
-    let mut request_data: BTreeMap<String, JsonValue> = data
+    let items = events(
+        live,
+        Arc::clone(&state.server),
+        request.context.cloned(),
+        request.counter.cloned(),
+    );
+    let mut request_data: BTreeMap<String, JsonValue> = request
+        .request_data
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     // the streaming iterator's model restamp reads the pre-alias client model from here
-    if let Some(model) = client_model.filter(|model| !model.is_empty()) {
+    if let Some(model) = request.client_model.filter(|model| !model.is_empty()) {
         request_data.insert(
             CLIENT_MODEL_KEY.to_owned(),
             JsonValue::String(model.to_owned()),

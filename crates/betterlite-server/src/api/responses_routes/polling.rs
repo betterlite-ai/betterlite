@@ -78,11 +78,11 @@ pub(super) async fn admit(
     context: Option<AuthContext>,
     parts: &Parts,
     client_model: Option<String>,
-    counter: Option<Arc<Counter>>,
 ) -> Response {
     let Some(tasks) = parts.extensions.get::<TaskTracker>().cloned() else {
         return internal("background task tracker unavailable");
     };
+    let counter = parts.extensions.get::<Arc<Counter>>().cloned();
     let Ok(data) = transcode(&prepared.data) else {
         return internal("invalid polling data");
     };
