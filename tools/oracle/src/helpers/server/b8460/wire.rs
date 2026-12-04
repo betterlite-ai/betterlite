@@ -1,4 +1,3 @@
-use super::Selected;
 use super::probes::Materialized;
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::credentials::AuthValue;
@@ -10,6 +9,7 @@ use std::collections::BTreeMap;
 
 type Flag = bool;
 pub(super) type PlainHeaders = BTreeMap<String, String>;
+pub(super) type Openapi = (Option<String>, Option<PlainHeaders>, Option<Credential>);
 #[derive(Deserialize)]
 pub(crate) struct Input {
     pub(super) server: MCPServer,
@@ -49,10 +49,12 @@ pub(super) struct Output {
     pub(super) admission: Flag,
     pub(super) explicit: Flag,
     pub(super) raw: Option<String>,
+    pub(super) formatted: Option<String>,
     #[serde(flatten)]
     pub(super) forwarding: Forwarding,
     #[serde(flatten)]
     pub(super) tokens: Tokens,
+    pub(super) retry: Flag,
     pub(super) consumes: Flag,
     pub(super) fanout: Flag,
     pub(super) stdio: Option<PlainHeaders>,
@@ -82,11 +84,10 @@ pub(super) fn wire_credential(value: Option<&AuthValue>) -> Option<Credential> {
 
 #[derive(Serialize)]
 pub(super) struct Forwarding {
-    pub(super) formatted: Option<String>,
     pub(super) client: Option<PlainHeaders>,
     pub(super) popped: (Option<String>, Option<PlainHeaders>),
-    pub(super) openapi: (Option<String>, Option<PlainHeaders>, Option<Credential>),
-    pub(super) selected: Selected,
+    pub(super) openapi: Openapi,
+    pub(super) selected: (Openapi, Option<String>),
 }
 
 #[derive(Serialize)]
@@ -94,5 +95,4 @@ pub(super) struct Tokens {
     pub(super) bearer: Option<String>,
     pub(super) subject: Option<String>,
     pub(super) obo: Option<String>,
-    pub(super) retry: Flag,
 }

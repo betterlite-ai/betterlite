@@ -74,11 +74,7 @@ fn admission(
 #[case::migrated(r#""auth_type":"oauth2""#, Some("gateway"), true)]
 #[case::delegated(r#""auth_type":"oauth_delegate""#, None, true)]
 #[case::delegated_separate(r#""auth_type":"oauth_delegate""#, Some("gateway"), false)]
-#[case::legacy_delegate(
-    r#""auth_type":"oauth2","delegate_auth_to_upstream":true""#,
-    None,
-    true
-)]
+#[case::legacy_delegate(r#""auth_type":"oauth2","delegate_auth_to_upstream":true"#, None, true)]
 #[case::passthrough(
     r#""oauth_passthrough":true,"extra_headers":["Authorization"]"#,
     None,
@@ -140,7 +136,7 @@ mod lifecycle;
 #[case::ordinary(r#""auth_type":"api_key""#, false)]
 #[case::true_passthrough(r#""auth_type":"true_passthrough""#, true)]
 #[case::delegate(r#""auth_type":"oauth_delegate""#, true)]
-#[case::legacy_delegate(r#""auth_type":"oauth2","delegate_auth_to_upstream":true""#, true)]
+#[case::legacy_delegate(r#""auth_type":"oauth2","delegate_auth_to_upstream":true"#, true)]
 #[case::oauth_unset(r#""auth_type":"oauth2""#, false)]
 #[case::m2m(
     r#""auth_type":"oauth2","delegate_auth_to_upstream":true,"oauth2_flow":"client_credentials""#,

@@ -1,6 +1,9 @@
-from typing import TypedDict
+from typing import Final, TypedDict
 
-from pydantic import JsonValue
+from litellm.types.mcp_server.mcp_server_manager import MCPServer
+from pydantic import JsonValue, TypeAdapter
+
+SERVER: Final[TypeAdapter[MCPServer]] = TypeAdapter(MCPServer)
 
 
 class Principal(TypedDict):

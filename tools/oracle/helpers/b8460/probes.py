@@ -4,9 +4,14 @@ from collections.abc import Generator
 import httpx2
 from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
     _extract_upstream_auth_failure as challenge,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L1457
+)
+from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
     _materialize_auth_headers as materialize,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L1357
+)
+from litellm.proxy._experimental.mcp_server.mcp_server_manager import (
     _upstream_failure_suffix as suffix,  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L1470
 )
+from typing_extensions import override
 
 from b8460.wire import Materialized
 
@@ -16,7 +21,10 @@ class HeaderAuth(httpx2.Auth):
         self.header_name = value["name"]
         self.value = value["value"]
 
-    def auth_flow(self, request: httpx2.Request) -> Generator[httpx2.Request, httpx2.Response, None]:
+    @override
+    def auth_flow(
+        self, request: httpx2.Request
+    ) -> Generator[httpx2.Request, httpx2.Response, None]:
         if self.header_name is not None and self.value is not None and self.header_name:
             request.headers[self.header_name] = self.value
         yield request

@@ -55,7 +55,7 @@ fn jag_fails_closed() {
     assert_eq!(error, CredError::Misconfigured("oauth2_id_jag requires token_exchange_endpoint, id_jag_resource_token_endpoint, client_id, and a client_secret or client_private_key; refusing to fall back to a static credential.".to_owned()));
     assert!(
         spec_fail_closed(&server(
-            r#""auth_type":"oauth2","delegate_auth_to_upstream":true""#
+            r#""auth_type":"oauth2","delegate_auth_to_upstream":true"#
         ))
         .unwrap()
         .is_none()
