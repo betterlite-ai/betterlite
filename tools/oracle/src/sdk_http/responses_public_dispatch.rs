@@ -42,37 +42,7 @@ impl CallKind for Call {
         let mut runs = Vec::new();
         for run in &self.runs {
             let request = projected(run)?;
-            match run.mode {
-                EntryPoint::Sync => {
-                    let outcome = SyncCall {
-                        runs: vec![request],
-                    }
-                    .send(api_base, env)
-                    .await?;
-                    let SdkResult::ResponsesCreate { value } = outcome else {
-                        return Err(SdkHttpError::Invalid(String::from(
-                            "unexpected sync result",
-                        )));
-                    };
-                    runs.extend(value.runs);
-                }
-                EntryPoint::Async => {
-                    let outcome = AsyncCall {
-                        runs: vec![request],
-                    }
-                    .send(api_base, env)
-                    .await?;
-                    let SdkResult::ResponsesAsyncCreate { value } = outcome else {
-                        return Err(SdkHttpError::Invalid(String::from(
-                            "unexpected async result",
-                        )));
-                    };
-                    runs.extend(value.runs.into_iter().map(|result| RunOutcome {
-                        result: result.result,
-                        failure: result.failure,
-                    }));
-                }
-            }
+            runs.extend(collect_runs(run.mode, request, api_base, env).await?);
         }
         Ok(SdkResult::ResponsesPublicDispatch {
             value: Box::new(Outcome { runs }),
@@ -92,4 +62,43 @@ fn projected(run: &PublicRun) -> Result<Json, SdkHttpError> {
     let projection = public_request(signature, &args, &BTreeMap::new())
         .map_err(|error| SdkHttpError::Invalid(format!("projection declined: {error:?}")))?;
     transcode(&projection.parameters).map_err(|error| SdkHttpError::Invalid(error.to_string()))
+}
+
+async fn collect_runs(
+    mode: EntryPoint,
+    request: Json,
+    api_base: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<Vec<RunOutcome>, SdkHttpError> {
+    if let EntryPoint::Sync = mode {
+        let outcome = SyncCall {
+            runs: vec![request],
+        }
+        .send(api_base, env)
+        .await?;
+        let SdkResult::ResponsesCreate { value } = outcome else {
+            return Err(SdkHttpError::Invalid(String::from(
+                "unexpected sync result",
+            )));
+        };
+        return Ok(value.runs);
+    }
+    let outcome = AsyncCall {
+        runs: vec![request],
+    }
+    .send(api_base, env)
+    .await?;
+    let SdkResult::ResponsesAsyncCreate { value } = outcome else {
+        return Err(SdkHttpError::Invalid(String::from(
+            "unexpected async result",
+        )));
+    };
+    Ok(value
+        .runs
+        .into_iter()
+        .map(|result| RunOutcome {
+            result: result.result,
+            failure: result.failure,
+        })
+        .collect())
 }
