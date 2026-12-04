@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import Mapping
 from typing import Final, NotRequired, TypedDict, TypeVar, cast
 
 import litellm
@@ -101,7 +101,7 @@ class MessagesCall:
         self._replies = list(replies)
         self.calls: list[CallView] = []
 
-    async def __call__(self, **kwargs: object) -> dict[str, JsonValue]:
+    async def __call__(self, **kwargs: JsonValue) -> dict[str, JsonValue]:
         self.calls.append(call_view(kwargs))
         return self._replies.pop(0)
 
@@ -118,7 +118,7 @@ class Listing:
     def __init__(self, tools: list[MCPTool]) -> None:
         self._tools = tools
 
-    async def __call__(self, **_kwargs: object) -> AggregateToolListing:
+    async def __call__(self, **_kwargs: JsonValue) -> AggregateToolListing:
         return AggregateToolListing(tools=self._tools, outcomes={})
 
 
@@ -153,8 +153,8 @@ class Script(MCPServerManager):
         return TOOL_RESULT.validate_python(self.spec["response"])
 
 
-def call_view(kwargs: Mapping[str, object]) -> CallView:
-    padded: dict[str, object] = {
+def call_view(kwargs: Mapping[str, JsonValue]) -> CallView:
+    padded: dict[str, JsonValue] = {
         "model": kwargs.get("model"),
         "max_tokens": kwargs.get("max_tokens"),
         "messages": kwargs["messages"],
@@ -185,11 +185,11 @@ def tools_of(values: list[dict[str, JsonValue]]) -> list[MCPTool]:
 
 
 def diagnostics(recorder: Recorder) -> list[Diagnostic]:
-    found: list[Diagnostic] = []
-    for message in recorder.messages:
-        if message["message"].startswith(CAP_PREFIX):
-            found.append(Diagnostic(level=message["level"], message=message["message"]))
-    return found
+    return [
+        Diagnostic(level=message["level"], message=message["message"])
+        for message in recorder.messages
+        if message["message"].startswith(CAP_PREFIX)
+    ]
 
 
 def exchange_manager(manager: MCPServerManager) -> MCPServerManager:
@@ -215,8 +215,7 @@ async def compute(
             litellm_call_id=ORACLE_CALL_ID,
         ),
     )
-    if isinstance(result, (Iterator, AsyncIterator)):
-        raise TypeError("the oracle never scripts a streaming messages response")
+    # a streamed response is not JSON, so the adapter rejects the iterator a stream would return
     return Output(
         response=JSON.validate_python(result),
         calls=call.calls,

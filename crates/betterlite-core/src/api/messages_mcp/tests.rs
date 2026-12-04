@@ -551,10 +551,7 @@ fn call_context_carries_the_request_facts() {
         },
     };
     let mut input = messages_input(forward(None, false), None);
-    input.principal = PrincipalFacts {
-        key_alias: Some("alias".to_owned()),
-        ..PrincipalFacts::default()
-    };
+    input.principal.key_alias = Some("alias".to_owned());
     input.proxy_logging = true;
     input.key_header_name = Some("x-litellm-key".to_owned());
     input.upstream_header_names = vec!["x-upstream".to_owned()];
