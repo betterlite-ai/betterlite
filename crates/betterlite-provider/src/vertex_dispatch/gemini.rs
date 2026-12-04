@@ -100,25 +100,18 @@ fn call_mode(optional_params: &betterlite_prompts::arguments::json::Object) -> C
     CallMode::Tools
 }
 
-pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
-    match error {
-        GeminiCallError::Request(source) => request_failure(source),
-        GeminiCallError::Http(http) => http_failure(http),
-    }
-}
-
 // a cache request keeps LiteLLM's VertexAIError status, and a body failure answers the caller's own 400
-fn request_failure(source: RequestError) -> VertexChatFailure {
-    match source {
-        RequestError::Cache(error) => VertexChatFailure::Request {
-            status: error.status_code(),
-            message: error.to_string(),
-        },
-        message @ (RequestError::Body(_) | RequestError::Inline(_)) => VertexChatFailure::Request {
-            status: 400,
-            message: message.to_string(),
-        },
-    }
+pub(super) fn failure(error: GeminiCallError) -> VertexChatFailure {
+    let (status, message) = match error {
+        GeminiCallError::Request(RequestError::Cache(error)) => {
+            (error.status_code(), error.to_string())
+        }
+        GeminiCallError::Request(source @ (RequestError::Body(_) | RequestError::Inline(_))) => {
+            (400, source.to_string())
+        }
+        GeminiCallError::Http(http) => return http_failure(http),
+    };
+    VertexChatFailure::Request { status, message }
 }
 
 fn http_failure(http: GeminiHttpError) -> VertexChatFailure {
