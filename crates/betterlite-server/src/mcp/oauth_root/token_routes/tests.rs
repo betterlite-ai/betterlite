@@ -261,6 +261,21 @@ async fn introspect_answers_an_inactive_body_for_a_token_it_cannot_vouch_for() {
 }
 
 #[tokio::test]
+async fn a_token_form_over_the_body_cap_is_refused() {
+    let app = fixture(vec![], no_signer());
+    let body = format!(
+        "grant_type=authorization_code&client_id={}",
+        "a".repeat(1_048_576)
+    );
+    let reply = call(&app.router, form_post(TOKEN_PATH, &body)).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply.body,
+        r#"{"detail":"There was an error parsing the body"}"#
+    );
+}
+
+#[tokio::test]
 async fn a_multipart_body_is_not_read_as_the_token_form() {
     let app = fixture(vec![], no_signer());
     let request = Request::builder()
