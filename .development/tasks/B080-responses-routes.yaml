@@ -32,8 +32,12 @@ description: >-
   wheel task's job, the way B158 binds completion; this task writes no wheel code.
   LiteLLM's rust_bridge accelerator is excluded by litellm.yaml and is not reimplemented.
 
-  All route comparisons boot both proxies with fixed test master key sk-test-master, independent
-  B1139 Redis/Postgres fixtures and a mock provider. Public sync/async dispatch is also exercised
+  All route comparisons boot both proxies with fixed test master key sk-test-master, an independent
+  B1139 Redis fixture and a mock provider, and no database (architect, 12-04): the oracle's LiteLLM
+  cannot boot with database_url, since its venv has no generated Prisma client and no oracle case gives
+  LiteLLM a database, so no case config names {{postgres}} and no case seeds users or keys. Polling
+  entries are seeded through the scenario's setup.polling (litellm:polling:response:<id> in Redis) and
+  read with the master key; owner mismatch and non-admin key behavior stay in responses_routes::tests. Public sync/async dispatch is also exercised
   through SdkHttpCall::ResponsesPublicDispatch, already on main as a placeholder: replace the Call and
   Outcome aliases in tools/oracle/src/sdk_http/responses_public_dispatch.rs (Call implements
   call_kind::CallKind, Outcome is the value of SdkResult::ResponsesPublicDispatch) and fill
@@ -249,6 +253,9 @@ out_of_scope:
 - Enterprise managed-file storage after the import is unreachable in this checkout; its warning-and-skip/storage-error paths are excluded with the enterprise implementation.
 - "Python package re-exports (completion_extras/__init__.py, response_polling/__init__.py) have no Rust counterpart: responses_api_bridge_check, should_use_polling_for_request, ResponsePollingStore and BackgroundStreaming stay public at their own module paths, and nothing re-exports them, since clippy::pub_use is denied workspace-wide and no crate carries an expect for it."
 - Accelerator selection in litellm/rust_bridge is excluded; the Python module binding around the retained public call signature belongs to a later wheel task, as B158 does it for completion.
+- "Keyless and non-bearer requests to the create paths are answered by the shared auth stage, not by this route (architect, 12-04): B052 wires virtual_key_auth into every route, and it answers LiteLLM's 401 auth_error envelope. The route builds no missing-key or malformed-key envelope of its own, the oracle cases send only authenticated requests, and docs/deviations/B080.yaml has no row for it."
+- "Streamed output items carry no oracle ignore pointer for phase or logprobs (architect, 12-04). The oracle compares them: where LiteLLM's stream leaves a field out because the provider did, the create stream leaves it out too, with the id rewrite kept; where LiteLLM writes null, betterlite already matches. Neither case is a deviation row."
+- "The response.completed usage.cost is this route's to stamp (architect, 12-04): B925's stamp branch and B928's usage helpers are on main, and B8801 and B8399 are done. Wire them into the create stream with no usage.cost ignore pointer and no deviation row; if the wiring needs a port or file outside the scope, report blocked naming that exact port and file."
 pitfalls:
 - Polling's admission exceptions do not enter the normal branch's ModifyResponseException success handler.
 - A native queued response imports the missing enterprise module before checking whether a managed-files hook exists.
@@ -256,5 +263,5 @@ pitfalls:
 - Every create alias enables responses_stream_errors on the data generator; omitting it loses response.failed framing.
 review_level: security
 budget:
-  max_changed_lines: 3400
+  max_changed_lines: 4000
   max_new_expects: 0
