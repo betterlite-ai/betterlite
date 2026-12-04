@@ -508,15 +508,28 @@ async fn token_validation_on_a_non_object_body_is_forbidden() {
 }
 
 #[tokio::test]
-async fn token_validation_cannot_read_a_token() {
+async fn token_validation_accepts_a_matching_access_token_rule() {
     let plain = flow_server(r#","token_validation":{"access_token":"up-1"}"#);
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
     world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","audience":"api"}"#);
+    let reply = exchange(&world, args)
+        .await
+        .expect("a matching access token rule succeeds");
+    assert_eq!(reply.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn token_validation_redacts_an_access_token_mismatch() {
+    let plain = flow_server(r#","token_validation":{"access_token":"expected-secret"}"#);
+    let request = request();
+    let args = token_args(&request, &plain);
+    let mut world = World::default();
+    world.form = FakeForm::default().with_body(r#"{"access_token":"upstream-secret"}"#);
     let error = exchange(&world, args)
         .await
-        .expect_err("the access token is not part of the validation view");
+        .expect_err("a mismatching token rule is refused");
     assert_eq!(error.status, StatusCode::FORBIDDEN);
     assert_eq!(
         field(&error.detail, "error"),
@@ -528,8 +541,15 @@ async fn token_validation_cannot_read_a_token() {
     );
     assert_eq!(
         field(&error.detail, "message"),
-        Json::Text("OAuth token rejected: required field 'access_token' is absent".to_owned())
+        Json::Text(
+            "OAuth token rejected: 'access_token' = '[REDACTED]', expected '[REDACTED]'".to_owned()
+        )
     );
+    let Json::Object(detail) = error.detail else {
+        panic!("a token validation failure returns an object detail");
+    };
+    assert!(!format!("{detail:?}").contains("upstream-secret"));
+    assert!(!format!("{detail:?}").contains("expected-secret"));
 }
 
 #[tokio::test]

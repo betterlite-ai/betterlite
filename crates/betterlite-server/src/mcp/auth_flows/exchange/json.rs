@@ -6,7 +6,9 @@ use axum::http::StatusCode;
 use betterlite_db::mcp_stored_contracts::{JsonValue, MAX_STORED_BYTES};
 use betterlite_mcp::bridge_mint::grant::TokenResponse as MintTokenResponse;
 use betterlite_mcp::oauth_identity_binding::BindingDenied;
-use betterlite_mcp::oauth_state::token_rules::TokenValidationFailure;
+use betterlite_mcp::oauth_state::token_rules::{
+    TokenValidationFailure, TokenValidationInput, TokenValidationValue,
+};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -79,22 +81,31 @@ impl UpstreamToken {
         })
     }
 
-    // _validate_token_response's input: provider extensions and modeled non-secret fields, never a token.
-    pub(crate) fn validation_input(&self) -> JsonValue {
-        let Some(fields) = self.fields.as_ref() else {
-            return JsonValue::Null;
-        };
-        let mut view = self.provider_fields.clone();
-        if let Some(TextValue::Text(text)) = &fields.token_type {
-            view.insert("token_type".to_owned(), JsonValue::String(text.clone()));
+    pub(crate) fn validation_input(&self) -> TokenValidationInput<'_> {
+        let fields = self.fields.as_ref();
+        TokenValidationInput {
+            access_token: fields
+                .and_then(|fields| fields.access_token.as_ref().and_then(TokenText::secret)),
+            refresh_token: fields
+                .and_then(|fields| fields.refresh_token.as_ref().and_then(TokenText::secret)),
+            id_token: fields
+                .and_then(|fields| fields.id_token.as_ref().and_then(TokenText::secret)),
+            token_type: fields.and_then(|fields| {
+                fields
+                    .token_type
+                    .as_ref()
+                    .and_then(TextValue::validation_text)
+            }),
+            scope: fields
+                .and_then(|fields| fields.scope.as_ref().and_then(TextValue::validation_text)),
+            expires_in: fields.and_then(|fields| {
+                fields
+                    .expires_in
+                    .as_ref()
+                    .and_then(ExpiresIn::validation_value)
+            }),
+            extensions: &self.provider_fields,
         }
-        if let Some(TextValue::Text(text)) = &fields.scope {
-            view.insert("scope".to_owned(), JsonValue::String(text.clone()));
-        }
-        if let Some(value) = fields.expires_in.as_ref().and_then(expires_in_value) {
-            view.insert("expires_in".to_owned(), value);
-        }
-        JsonValue::Object(view)
     }
 }
 
@@ -138,15 +149,6 @@ impl<'de> Visitor<'de> for ProviderFieldsVisitor {
     }
 }
 
-fn expires_in_value(value: &ExpiresIn) -> Option<JsonValue> {
-    match value {
-        ExpiresIn::Flag(flag) => Some(JsonValue::Bool(*flag)),
-        ExpiresIn::Text(text) => Some(JsonValue::String(text.clone())),
-        ExpiresIn::Number(number) => Some(JsonValue::Number(number.clone())),
-        ExpiresIn::Other(_) => None,
-    }
-}
-
 // A bearer or refresh token: a text stays a SecretString, any other JSON type is not a token.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -173,6 +175,13 @@ pub(crate) enum ExpiresIn {
 }
 
 impl TokenText {
+    pub(crate) fn secret(&self) -> Option<&SecretString> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Other(_) => None,
+        }
+    }
+
     pub(crate) fn secret_non_empty(&self) -> Option<&SecretString> {
         match self {
             Self::Text(text) if !text.expose_secret().is_empty() => Some(text),
@@ -182,6 +191,13 @@ impl TokenText {
 }
 
 impl TextValue {
+    pub(crate) fn validation_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Other(_) => None,
+        }
+    }
+
     pub(crate) fn text_non_empty(&self) -> Option<&str> {
         match self {
             Self::Text(text) if !text.is_empty() => Some(text),
@@ -191,6 +207,15 @@ impl TextValue {
 }
 
 impl ExpiresIn {
+    pub(crate) fn validation_value(&self) -> Option<TokenValidationValue<'_>> {
+        match self {
+            Self::Flag(flag) => Some(TokenValidationValue::Bool(*flag)),
+            Self::Text(text) => Some(TokenValidationValue::Text(text)),
+            Self::Number(number) => Some(TokenValidationValue::Number(number)),
+            Self::Other(_) => None,
+        }
+    }
+
     // int(raw_expires): the integer value, a numeric text, or None where Python's int() raises.
     pub(crate) fn seconds(&self) -> Option<i64> {
         match self {

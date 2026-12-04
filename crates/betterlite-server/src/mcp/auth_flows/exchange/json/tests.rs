@@ -32,7 +32,11 @@ fn a_non_object_body_has_no_token_fields() {
     let response = body("[1,2]");
     assert!(response.fields.is_none());
     assert!(response.provider_fields.is_empty());
-    assert_eq!(response.validation_input(), JsonValue::Null);
+    let input = response.validation_input();
+    assert!(input.access_token.is_none());
+    assert!(input.refresh_token.is_none());
+    assert!(input.id_token.is_none());
+    assert!(input.extensions.is_empty());
 }
 
 #[test]
@@ -47,61 +51,65 @@ fn an_object_body_is_a_token_body() {
     assert!(response.fields.is_some());
 }
 
-#[rstest]
-#[case::access("access_token")]
-#[case::refresh("refresh_token")]
-#[case::id("id_token")]
-fn the_validation_input_keeps_the_provider_keys_and_drops_the_tokens(#[case] token_key: &str) {
+#[test]
+fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
     let response =
         body(r#"{"access_token":"secret","refresh_token":"r","id_token":"jwt","audience":"api"}"#);
-    let JsonValue::Object(view) = response.validation_input() else {
-        panic!("an object body has a validation view");
-    };
     assert_eq!(
-        view.get("audience"),
-        Some(&JsonValue::String("api".to_owned()))
+        response
+            .validation_input()
+            .access_token
+            .map(|text| text.expose_secret()),
+        Some("secret")
     );
-    assert!(
-        view.get(token_key).is_none(),
-        "{token_key} must not reach token_validation"
+    assert_eq!(
+        response
+            .validation_input()
+            .refresh_token
+            .map(|text| text.expose_secret()),
+        Some("r")
+    );
+    assert_eq!(
+        response
+            .validation_input()
+            .id_token
+            .map(|text| text.expose_secret()),
+        Some("jwt")
+    );
+    assert_eq!(
+        response.validation_input().extensions.get("audience"),
+        Some(&JsonValue::String("api".to_owned()))
     );
     assert_eq!(
         response.provider_fields.get("audience"),
         Some(&JsonValue::String("api".to_owned()))
     );
-    assert!(response.provider_fields.get("access_token").is_none());
+    assert!(
+        response
+            .validation_input()
+            .extensions
+            .get("access_token")
+            .is_none()
+    );
 }
 
 #[test]
 fn the_validation_input_carries_the_modeled_non_secret_fields() {
     let response = body(r#"{"access_token":"a","token_type":"Bearer","scope":"read"}"#);
-    let JsonValue::Object(view) = response.validation_input() else {
-        panic!("an object body has a validation view");
-    };
-    assert_eq!(
-        view.get("token_type"),
-        Some(&JsonValue::String("Bearer".to_owned()))
-    );
-    assert_eq!(
-        view.get("scope"),
-        Some(&JsonValue::String("read".to_owned()))
-    );
-    assert!(
-        view.get("access_token").is_none(),
-        "the access token stays out of the validation view"
-    );
+    let input = response.validation_input();
+    assert_eq!(input.token_type, Some("Bearer"));
+    assert_eq!(input.scope, Some("read"));
+    assert!(input.access_token.is_some());
+    assert!(input.extensions.is_empty());
 }
 
 #[test]
 fn the_validation_input_carries_expires_in() {
     let response = body(r#"{"access_token":"a","expires_in":300}"#);
-    let JsonValue::Object(view) = response.validation_input() else {
-        panic!("an object body has a validation view");
-    };
-    assert_eq!(
-        view.get("expires_in"),
-        Some(&JsonValue::Number(Number::from(300_i64)))
-    );
+    assert!(matches!(
+        response.validation_input().expires_in,
+        Some(TokenValidationValue::Number(number)) if number.as_i64() == Some(300)
+    ));
 }
 
 #[test]
@@ -118,26 +126,24 @@ fn a_non_object_provider_body_names_the_expected_shape() {
 }
 
 #[test]
-fn a_provider_number_stays_a_json_number_in_the_validation_input() {
+fn a_provider_number_stays_a_json_number_in_extensions() {
     let response = body(r#"{"access_token":"a","ratio":0.5}"#);
-    let JsonValue::Object(view) = response.validation_input() else {
-        panic!("an object body has a validation view");
-    };
     let ratio = Number::from_f64(0.5).expect("0.5 is a JSON number");
-    assert_eq!(view.get("ratio"), Some(&JsonValue::Number(ratio)));
+    assert_eq!(
+        response.validation_input().extensions.get("ratio"),
+        Some(&JsonValue::Number(ratio))
+    );
 }
 
 #[test]
 fn a_modeled_key_never_reaches_the_provider_fields() {
     let response = body(r#"{"access_token":{"token":"secret"},"audience":"api"}"#);
-    let JsonValue::Object(view) = response.validation_input() else {
-        panic!("an object body has a validation view");
-    };
-    assert_eq!(view.len(), 1);
     assert_eq!(
-        view.get("audience"),
+        response.validation_input().extensions.get("audience"),
         Some(&JsonValue::String("api".to_owned()))
     );
+    assert!(response.validation_input().access_token.is_none());
+    assert_eq!(response.validation_input().extensions.len(), 1);
 }
 
 #[test]

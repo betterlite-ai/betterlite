@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
 
-use super::{TokenValidationFailure, validate_token_response};
+use super::{
+    TokenValidationFailure, TokenValidationInput, TokenValidationValue,
+    validate_token_response as validate_typed_token_response,
+};
+use secrecy::SecretString;
 
 fn json(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
@@ -12,6 +16,112 @@ fn json(text: &str) -> JsonValue {
 
 fn rules(text: &str) -> BTreeMap<String, JsonValue> {
     serde_json::from_str(text).unwrap()
+}
+
+struct TokenResponseFixture {
+    access_token: Option<SecretString>,
+    refresh_token: Option<SecretString>,
+    id_token: Option<SecretString>,
+    token_type: Option<String>,
+    scope: Option<String>,
+    expires_in: Option<FixtureValue>,
+    extensions: BTreeMap<String, JsonValue>,
+}
+
+enum FixtureValue {
+    Text(String),
+    Number(serde_json::Number),
+    Bool(bool),
+}
+
+impl TokenResponseFixture {
+    fn from_json(response: &JsonValue) -> Self {
+        let JsonValue::Object(fields) = response else {
+            return Self {
+                access_token: None,
+                refresh_token: None,
+                id_token: None,
+                token_type: None,
+                scope: None,
+                expires_in: None,
+                extensions: BTreeMap::new(),
+            };
+        };
+        let mut extensions = fields.clone();
+        let access_token = take_secret(&mut extensions, "access_token");
+        let refresh_token = take_secret(&mut extensions, "refresh_token");
+        let id_token = take_secret(&mut extensions, "id_token");
+        let token_type = take_text(&mut extensions, "token_type");
+        let scope = take_text(&mut extensions, "scope");
+        let expires_in = match extensions.remove("expires_in") {
+            Some(JsonValue::Bool(flag)) => Some(FixtureValue::Bool(flag)),
+            Some(JsonValue::Number(number)) => Some(FixtureValue::Number(number)),
+            Some(JsonValue::String(text)) => Some(FixtureValue::Text(text)),
+            Some(JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_)) | None => None,
+        };
+        Self {
+            access_token,
+            refresh_token,
+            id_token,
+            token_type,
+            scope,
+            expires_in,
+            extensions,
+        }
+    }
+
+    fn view(&self) -> TokenValidationInput<'_> {
+        TokenValidationInput {
+            access_token: self.access_token.as_ref(),
+            refresh_token: self.refresh_token.as_ref(),
+            id_token: self.id_token.as_ref(),
+            token_type: self.token_type.as_deref(),
+            scope: self.scope.as_deref(),
+            expires_in: self.expires_in.as_ref().map(|value| match value {
+                FixtureValue::Text(text) => TokenValidationValue::Text(text),
+                FixtureValue::Number(number) => TokenValidationValue::Number(number),
+                FixtureValue::Bool(flag) => TokenValidationValue::Bool(*flag),
+            }),
+            extensions: &self.extensions,
+        }
+    }
+}
+
+fn take_secret(fields: &mut BTreeMap<String, JsonValue>, key: &str) -> Option<SecretString> {
+    match fields.remove(key) {
+        Some(JsonValue::String(text)) => Some(SecretString::from(text)),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::Array(_)
+            | JsonValue::Object(_),
+        )
+        | None => None,
+    }
+}
+
+fn take_text(fields: &mut BTreeMap<String, JsonValue>, key: &str) -> Option<String> {
+    match fields.remove(key) {
+        Some(JsonValue::String(text)) => Some(text),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::Array(_)
+            | JsonValue::Object(_),
+        )
+        | None => None,
+    }
+}
+
+fn validate_token_response(
+    response: &JsonValue,
+    token_rules: &BTreeMap<String, JsonValue>,
+    server_id: &str,
+) -> Result<(), TokenValidationFailure> {
+    let response = TokenResponseFixture::from_json(response);
+    validate_typed_token_response(&response.view(), token_rules, server_id)
 }
 
 fn expected_failure(field: &str, message: &str) -> TokenValidationFailure {
@@ -48,6 +158,113 @@ fn matches_a_string_field() {
         validate_token_response(
             &json(r#"{"scope":"read"}"#),
             &rules(r#"{"scope":"read"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_an_access_token_rule() {
+    let response = TokenResponseFixture::from_json(&json(r#"{"access_token":"up-1"}"#));
+    assert_eq!(
+        validate_typed_token_response(
+            &response.view(),
+            &rules(r#"{"access_token":"up-1"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_a_refresh_token_rule() {
+    let response = TokenResponseFixture::from_json(&json(r#"{"refresh_token":"refresh-1"}"#));
+    assert_eq!(
+        validate_typed_token_response(
+            &response.view(),
+            &rules(r#"{"refresh_token":"refresh-1"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_an_id_token_rule() {
+    let response = TokenResponseFixture::from_json(&json(r#"{"id_token":"id-1"}"#));
+    assert_eq!(
+        validate_typed_token_response(&response.view(), &rules(r#"{"id_token":"id-1"}"#), "srv"),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_typed_non_secret_modeled_fields() {
+    let response = TokenResponseFixture::from_json(&json(
+        r#"{"token_type":"Bearer","scope":"read","expires_in":60}"#,
+    ));
+    assert_eq!(
+        validate_typed_token_response(
+            &response.view(),
+            &rules(r#"{"token_type":"Bearer","scope":"read","expires_in":"60"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_boolean_expires_in() {
+    let response = TokenResponseFixture::from_json(&json(r#"{"expires_in":true}"#));
+    assert_eq!(
+        validate_typed_token_response(&response.view(), &rules(r#"{"expires_in":"true"}"#), "srv"),
+        Ok(())
+    );
+}
+
+#[test]
+fn redacts_an_access_token_mismatch() {
+    let response = TokenResponseFixture::from_json(&json(r#"{"access_token":"up-secret"}"#));
+    let failure = validate_typed_token_response(
+        &response.view(),
+        &rules(r#"{"access_token":"expected-secret"}"#),
+        "srv",
+    )
+    .unwrap_err();
+    assert_eq!(
+        failure.message,
+        "OAuth token rejected: 'access_token' = '[REDACTED]', expected '[REDACTED]'"
+    );
+    assert!(!failure.message.contains("up-secret"));
+    assert!(!failure.message.contains("expected-secret"));
+}
+
+#[test]
+fn redacts_an_absent_refresh_token_rule() {
+    let response = TokenResponseFixture::from_json(&json(r#"{"access_token":"up-1"}"#));
+    let failure = validate_typed_token_response(
+        &response.view(),
+        &rules(r#"{"refresh_token":"expected-secret"}"#),
+        "srv",
+    )
+    .unwrap_err();
+    assert_eq!(
+        failure.message,
+        "OAuth token rejected: 'refresh_token' = '[REDACTED]', expected '[REDACTED]'"
+    );
+    assert!(!failure.message.contains("expected-secret"));
+}
+
+#[test]
+fn matches_a_dot_path_in_provider_extensions() {
+    let response = TokenResponseFixture::from_json(&json(
+        r#"{"access_token":"up-1","team":{"enterprise_id":"e1"}}"#,
+    ));
+    assert_eq!(
+        validate_typed_token_response(
+            &response.view(),
+            &rules(r#"{"team.enterprise_id":"e1"}"#),
             "srv"
         ),
         Ok(())
