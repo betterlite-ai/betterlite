@@ -48,11 +48,13 @@ impl TokenResponseFixture {
             };
         };
         let mut extensions = fields.clone();
-        let access_token = take_secret(&mut extensions, "access_token");
-        let refresh_token = take_secret(&mut extensions, "refresh_token");
-        let id_token = take_secret(&mut extensions, "id_token");
-        let token_type = take_text(&mut extensions, "token_type");
-        let scope = take_text(&mut extensions, "scope");
+        let access_token =
+            take_string_field(&mut extensions, "access_token").map(SecretString::from);
+        let refresh_token =
+            take_string_field(&mut extensions, "refresh_token").map(SecretString::from);
+        let id_token = take_string_field(&mut extensions, "id_token").map(SecretString::from);
+        let token_type = take_string_field(&mut extensions, "token_type");
+        let scope = take_string_field(&mut extensions, "scope");
         let expires_in = match extensions.remove("expires_in") {
             Some(JsonValue::Bool(flag)) => Some(FixtureValue::Bool(flag)),
             Some(JsonValue::Number(number)) => Some(FixtureValue::Number(number)),
@@ -87,21 +89,7 @@ impl TokenResponseFixture {
     }
 }
 
-fn take_secret(fields: &mut BTreeMap<String, JsonValue>, key: &str) -> Option<SecretString> {
-    match fields.remove(key) {
-        Some(JsonValue::String(text)) => Some(SecretString::from(text)),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        )
-        | None => None,
-    }
-}
-
-fn take_text(fields: &mut BTreeMap<String, JsonValue>, key: &str) -> Option<String> {
+fn take_string_field(fields: &mut BTreeMap<String, JsonValue>, key: &str) -> Option<String> {
     match fields.remove(key) {
         Some(JsonValue::String(text)) => Some(text),
         Some(

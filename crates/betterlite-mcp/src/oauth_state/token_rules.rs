@@ -42,56 +42,51 @@ pub fn validate_token_response(
     server_id: &str,
 ) -> Result<(), TokenValidationFailure> {
     for (key, expected) in rules {
-        if matches!(key.as_str(), "access_token" | "refresh_token" | "id_token") {
-            validate_secret_rule(token_response, key, expected, server_id)?;
-            continue;
-        }
-        validate_regular_rule(token_response, key, expected, server_id)?;
+        validate_rule(token_response, key, expected, server_id)?;
     }
     Ok(())
 }
 
-fn validate_secret_rule(
-    input: &TokenValidationInput<'_>,
-    key: &str,
-    expected: &JsonValue,
-    server_id: &str,
-) -> Result<(), TokenValidationFailure> {
-    let expected_text = comparison_text(expected);
-    let actual_matches = secret_field(input, key).is_some_and(|actual| {
-        bool::from(
-            actual
-                .expose_secret()
-                .as_bytes()
-                .ct_eq(expected_text.as_bytes()),
-        )
-    });
-    if actual_matches {
-        return Ok(());
-    }
-    let message = format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'");
-    Err(validation_failure(server_id, key, message))
-}
-
-fn validate_regular_rule(
+fn validate_rule(
     input: &TokenValidationInput<'_>,
     key: &str,
     expected: &JsonValue,
     server_id: &str,
 ) -> Result<(), TokenValidationFailure> {
     let Some(actual) = token_field(input, key) else {
+        if matches!(key, "access_token" | "refresh_token" | "id_token") {
+            let message =
+                format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'");
+            return Err(validation_failure(server_id, key, message));
+        }
         let message = format!("OAuth token rejected: required field '{key}' is absent");
         return Err(validation_failure(server_id, key, message));
     };
-    if actual.comparison_text() == comparison_text(expected) {
-        return Ok(());
+    match actual {
+        RuleValue::Secret(secret) => {
+            let expected_text = comparison_text(expected);
+            if bool::from(
+                secret
+                    .expose_secret()
+                    .as_bytes()
+                    .ct_eq(expected_text.as_bytes()),
+            ) {
+                return Ok(());
+            }
+            let message =
+                format!("OAuth token rejected: '{key}' = '[REDACTED]', expected '[REDACTED]'");
+            Err(validation_failure(server_id, key, message))
+        }
+        _ if actual.comparison_text() == comparison_text(expected) => Ok(()),
+        _ => {
+            let message = format!(
+                "OAuth token rejected: '{key}' = '{}', expected '{}'",
+                actual.value_text(),
+                json_value_text(expected)
+            );
+            Err(validation_failure(server_id, key, message))
+        }
     }
-    let message = format!(
-        "OAuth token rejected: '{key}' = '{}', expected '{}'",
-        actual.value_text(),
-        value_text(expected)
-    );
-    Err(validation_failure(server_id, key, message))
 }
 
 fn validation_failure(server_id: &str, key: &str, message: String) -> TokenValidationFailure {
@@ -102,23 +97,14 @@ fn validation_failure(server_id: &str, key: &str, message: String) -> TokenValid
     }
 }
 
-fn secret_field<'response>(
-    input: &TokenValidationInput<'response>,
-    key: &str,
-) -> Option<&'response SecretString> {
-    match key {
-        "access_token" => input.access_token,
-        "refresh_token" => input.refresh_token,
-        "id_token" => input.id_token,
-        _ => None,
-    }
-}
-
 fn token_field<'value>(
     input: &TokenValidationInput<'value>,
     key: &str,
 ) -> Option<RuleValue<'value>> {
     match key {
+        "access_token" => input.access_token.map(RuleValue::Secret),
+        "refresh_token" => input.refresh_token.map(RuleValue::Secret),
+        "id_token" => input.id_token.map(RuleValue::Secret),
         "token_type" => input.token_type.map(RuleValue::Text),
         "scope" => input.scope.map(RuleValue::Text),
         "expires_in" => input.expires_in.map(RuleValue::Typed),
@@ -164,6 +150,7 @@ fn walk_dot_path<'value>(
 }
 
 enum RuleValue<'value> {
+    Secret(&'value SecretString),
     Text(&'value str),
     Typed(TokenValidationValue<'value>),
     Json(&'value JsonValue),
@@ -172,12 +159,13 @@ enum RuleValue<'value> {
 impl RuleValue<'_> {
     fn value_text(&self) -> String {
         match self {
+            Self::Secret(_) => "[REDACTED]".to_owned(),
             Self::Text(text) | Self::Typed(TokenValidationValue::Text(text)) => (*text).to_owned(),
             Self::Typed(TokenValidationValue::Number(number)) => number_text(number),
             Self::Typed(TokenValidationValue::Bool(flag)) => {
                 if *flag { "True" } else { "False" }.to_owned()
             }
-            Self::Json(value) => value_text(value),
+            Self::Json(value) => json_value_text(value),
         }
     }
 
@@ -198,7 +186,7 @@ fn comparison_text(value: &JsonValue) -> String {
 }
 
 // Python's str() of a JSON value: booleans and null in their Python spelling, numbers via the float repr.
-fn value_text(value: &JsonValue) -> String {
+fn json_value_text(value: &JsonValue) -> String {
     match value {
         JsonValue::Null => "None".to_owned(),
         JsonValue::Bool(true) => "True".to_owned(),
