@@ -31,11 +31,10 @@ fn replay_preserves_authorized_mocks(#[case] principal: &str, #[case] allowed: b
             replayed
                 .passthrough
                 .get("mock_tool_calls")
-                .map(json_text)
-                .as_deref(),
-            Some(
+                .map(|value| json(&json_text(value))),
+            Some(json(
                 r#"[{"id":"tool-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]"#
-            )
+            ))
         );
     } else {
         assert!(!replayed.passthrough.contains_key("mock_response"));
