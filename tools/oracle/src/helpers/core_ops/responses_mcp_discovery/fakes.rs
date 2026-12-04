@@ -133,52 +133,10 @@ impl McpToolListing for FakeListing {
         &self,
         request: &AllowedServersRequest<'_, CaseAuth>,
     ) -> Result<Vec<MCPServer>, ScriptError> {
-        let Some(requested) = request.servers else {
-            return Ok(self.allowed.clone());
-        };
-        let mut filtered: Vec<MCPServer> = Vec::new();
-        for name in requested {
-            if let Some(server) = self
-                .allowed
-                .iter()
-                .find(|server| server_answers_to(server, name))
-            {
-                let already_kept = filtered
-                    .iter()
-                    .any(|kept| kept.fields.server_id == server.fields.server_id);
-                if !already_kept {
-                    filtered.push(server.clone());
-                }
-                continue;
-            }
-
-            let group_server_ids: Vec<&str> = self
-                .servers
-                .iter()
-                .filter(|server| {
-                    server
-                        .fields
-                        .access_groups
-                        .as_ref()
-                        .is_some_and(|groups| groups.iter().any(|group| group == name))
-                })
-                .map(|server| server.fields.server_id.as_str())
-                .collect();
-            for server in self
-                .allowed
-                .iter()
-                .filter(|server| group_server_ids.contains(&server.fields.server_id.as_str()))
-            {
-                let already_kept = filtered
-                    .iter()
-                    .any(|kept| kept.fields.server_id == server.fields.server_id);
-                if !already_kept {
-                    filtered.push(server.clone());
-                }
-            }
-        }
-        // an explicit scope that resolves nothing allows nothing, so a name filter cannot widen it
-        Ok(filtered)
+        Ok(request.servers.map_or_else(
+            || self.allowed.clone(),
+            |requested| resolve_requested_servers(requested, &self.servers, &self.allowed),
+        ))
     }
 
     async fn lookup_toolset(
@@ -192,6 +150,49 @@ impl McpToolListing for FakeListing {
             None => Ok(ToolsetLookup::Missing),
         }
     }
+}
+
+fn resolve_requested_servers(
+    requested: &[String],
+    servers: &[MCPServer],
+    allowed: &[MCPServer],
+) -> Vec<MCPServer> {
+    let mut filtered: Vec<MCPServer> = Vec::new();
+    for name in requested {
+        let matches = allowed
+            .iter()
+            .filter(|server| server_answers_to(server, name));
+        let matched: Vec<&MCPServer> = matches.collect();
+        let group_matches = if matched.is_empty() {
+            servers
+                .iter()
+                .filter(|server| {
+                    server
+                        .fields
+                        .access_groups
+                        .as_ref()
+                        .is_some_and(|groups| groups.iter().any(|group| group == name))
+                })
+                .filter_map(|candidate| {
+                    allowed
+                        .iter()
+                        .find(|server| server.fields.server_id == candidate.fields.server_id)
+                })
+                .collect()
+        } else {
+            matched
+        };
+        for server in group_matches {
+            if !filtered
+                .iter()
+                .any(|kept| kept.fields.server_id == server.fields.server_id)
+            {
+                filtered.push(server.clone());
+            }
+        }
+    }
+    // an explicit scope that resolves nothing allows nothing, so a name filter cannot widen it
+    filtered
 }
 
 // LiteLLM's _server_answers_to: a case-insensitive hit on any prefix form the server is known by
