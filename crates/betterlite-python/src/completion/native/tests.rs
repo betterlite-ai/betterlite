@@ -51,6 +51,18 @@ fn a_malformed_session_text_is_an_error_not_a_panic() {
 }
 
 #[test]
+fn native_session_drop_closes_mcp_tracker() {
+    Python::initialize();
+    Python::attach(|_py| {
+        let session = NativeSession::new(r#"{"environment": {}}"#).unwrap();
+        let tracker = session.core.mcp.tracker().clone();
+        assert!(!tracker.is_closed());
+        drop(session);
+        assert!(tracker.is_closed());
+    });
+}
+
+#[test]
 fn count_tokens_counts_the_messages_with_the_local_tokenizer() {
     Python::initialize();
     Python::attach(|py| {
