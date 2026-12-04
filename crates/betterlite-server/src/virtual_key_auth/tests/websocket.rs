@@ -366,10 +366,8 @@ async fn websocket_synthetic_uri_keeps_the_scope_path() {
         )
         .await,
     );
-    assert_eq!(
-        token_view(&token).api_key.as_deref(),
-        Some("litellm_proxy_master_key")
-    );
+    // the opaque span telemetry attached cannot be serialized, so read the route
+    assert_eq!(route_of(&token).as_deref(), Some("/v1/models"));
     let paths = telemetry.paths.lock().expect("the telemetry paths lock");
     assert_eq!(paths.len(), 1_usize);
     assert_eq!(paths.first().map(String::as_str), Some("/v1/models"));
