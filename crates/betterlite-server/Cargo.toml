@@ -129,6 +129,7 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
