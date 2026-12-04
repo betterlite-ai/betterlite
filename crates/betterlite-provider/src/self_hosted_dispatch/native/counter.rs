@@ -17,11 +17,6 @@ pub(super) struct RuntimeCount<'runtime> {
 }
 
 impl RuntimeCount<'_> {
-    async fn counted(&self, text: &str) -> Option<usize> {
-        let input = TextInput::One(text.to_owned());
-        self.count_request(Some(&input), None).await
-    }
-
     async fn count_request(
         &self,
         text: Option<&TextInput>,
@@ -55,7 +50,8 @@ impl ChatCounter for RuntimeCount<'_> {
     }
 
     async fn count_text(&self, text: &str) -> Option<u64> {
-        let count = self.counted(text).await?;
+        let input = TextInput::One(text.to_owned());
+        let count = self.count_request(Some(&input), None).await?;
         u64::try_from(count).ok()
     }
 }
@@ -82,7 +78,8 @@ impl TokenEncoder for RuntimeCount<'_> {
 #[async_trait]
 impl PetalsCounter for RuntimeCount<'_> {
     async fn count_text(&self, text: &str) -> Option<i64> {
-        let count = self.counted(text).await?;
+        let input = TextInput::One(text.to_owned());
+        let count = self.count_request(Some(&input), None).await?;
         i64::try_from(count).ok()
     }
 }
