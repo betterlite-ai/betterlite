@@ -20,8 +20,12 @@ description: >-
   through the whole completion path but not back into the MCP branch. Do the same: the runner receives the calling
   `CallTarget` for each run and makes every model call through it with `_skip_mcp_handler` true in the arguments. B5655's
   `prepare_completion` pops that key before anything else, so the follow-up reaches `Dispatch`. Don't hold the target in the
-  runner: the target holds the runner, and that would be a cycle. If B5656's trait method gives the runner no way to reach the
-  calling target, stop and report a blocker, since this task can't change that trait.
+  runner: the target holds the runner, and that would be a cycle. B5656's trait gives the runner no way to reach the calling
+  target, so this task changes it (architect, 12-04): `McpLoopRunner::run` takes `target: &dyn CallTarget` (from
+  `call_wrapper::target`) next to the call and the acompletion flag, and `NoMcpLoop` ignores it. `CompletionTarget::run` takes
+  the same caller and hands it to the runner. `CompletionTarget::call` passes itself and `AsyncCompletionTarget::call` passes
+  itself, so an acompletion follow-up runs through the async target the way LiteLLM's runs through `litellm.acompletion`.
+  Every `run` call in `completion_call/tests` changes with the signature; nothing else in them does.
 
 
   A streamed MCP reply is B957's stream, and the runner converts it into B5654's `ChatStream` so the native stream
@@ -49,6 +53,9 @@ description: >-
 scope:
   paths:
   - "crates/betterlite-sdk/src/completion_call/ports.rs"
+  - crates/betterlite-sdk/src/completion_call/target.rs
+  - crates/betterlite-sdk/src/completion_call/target_async.rs
+  - crates/betterlite-sdk/src/completion_call/tests/**
   - crates/betterlite-sdk/Cargo.toml
   - crates/betterlite-sdk/src/mcp_loop.rs
   - crates/betterlite-sdk/src/mcp_loop/**
