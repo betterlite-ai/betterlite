@@ -1,0 +1,13 @@
+task: B031
+deviations:
+  - what: >-
+      A buffered Vertex Gemini answer is projected into the chat response type and written again before it
+      leaves provider_call.rs, so a top-level ModelResponse attribute and the choice or message
+      provider_specific_fields it does not model, such as vertex_ai_grounding_metadata, safety_results,
+      citation_metadata and native_finish_reason, do not reach the client.
+    why: >-
+      routes/chat/streaming.rs belongs to B10234 and rejects an OperationResult::VertexAi answer, so the
+      chat route reaches the vertex operation through provider_call.rs, which converts the answer to the
+      ChatCompletion shape that route accepts. The streamed answer keeps the provider's own frames.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/gemini/vertex_and_google_ai_studio_gemini.py#L2099
+kept_bugs: []
