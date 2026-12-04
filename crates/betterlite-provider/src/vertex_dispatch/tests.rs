@@ -12,6 +12,7 @@ use betterlite_config::sections::vertex_credential_sources::credential_source::C
 use betterlite_config::types::ProxyTrust;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
@@ -29,6 +30,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::HeaderMap;
 use http::header::RETRY_AFTER;
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use url::Url;
@@ -37,6 +39,7 @@ use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
+use crate::vertex_dispatch::convert;
 use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
 
 enum Reply {
@@ -421,4 +424,28 @@ async fn a_second_call_through_the_same_deployment_reuses_its_credentials() {
     assert_eq!(counting.refreshed(), 0);
     assert_eq!(first.token.expose_secret(), second.token.expose_secret());
     assert_eq!(first.project, second.project);
+}
+
+// the proxy's _stream_usage_tracking_updates: a chat stream asks the provider for usage, even when the caller turned it off
+#[test]
+fn a_vertex_stream_asks_the_provider_for_usage() {
+    let asked = Json::Object(IndexMap::from([(
+        String::from("include_usage"),
+        Json::Bool(true),
+    )]));
+    let streamed =
+        ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
+            .expect("the streamed request parses");
+    let options = convert::options(&streamed).expect("the streamed options encode");
+    assert_eq!(options.get("stream_options"), Some(&asked));
+    let plain = ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}]}"#)
+        .expect("the plain request parses");
+    let options = convert::options(&plain).expect("the plain options encode");
+    assert_eq!(options.get("stream_options"), None);
+    let denied = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
+    )
+    .expect("the denied request parses");
+    let options = convert::options(&denied).expect("the denied options encode");
+    assert_eq!(options.get("stream_options"), Some(&asked));
 }

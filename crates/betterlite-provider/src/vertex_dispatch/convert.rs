@@ -22,8 +22,22 @@ pub(crate) fn options(request: &ChatRequest) -> Result<Extra, serde_json::Error>
     options.retain(|name, _value| !REMOVED_KEYS.contains(&name.as_str()));
     if request.stream {
         options.insert(String::from("stream"), Json::Bool(true));
+        ask_for_usage(&mut options);
     }
     Ok(options)
+}
+
+// the proxy's _stream_usage_tracking_updates: a chat stream asks the provider for usage, keeping the caller's other options
+fn ask_for_usage(options: &mut Extra) {
+    let mut usage = Extra::new();
+    if let Some(Json::Object(given)) = options.get("stream_options") {
+        usage.clone_from(given);
+    }
+    if matches!(usage.get("include_usage"), Some(Json::Bool(true))) {
+        return;
+    }
+    usage.insert(String::from("include_usage"), Json::Bool(true));
+    options.insert(String::from("stream_options"), Json::Object(usage));
 }
 
 // the deployment litellm_params the handler reads, copied from the ChatDeployment
