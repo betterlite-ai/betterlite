@@ -1,5 +1,5 @@
 use super::compatible::{CompatibleStreamBridge, compatible_chat};
-use super::http::{convert, internal_error, llama3_response};
+use super::http::{convert, llama3_response};
 use super::{
     EndpointCall, HandlerCall, ProductionHandlers, VertexPartnerHandlers, VertexPartnerResult,
     claude, count, gemma, logging,
