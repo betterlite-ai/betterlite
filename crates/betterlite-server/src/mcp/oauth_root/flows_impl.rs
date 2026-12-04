@@ -14,7 +14,6 @@ use betterlite_mcp::oauth_state::sealed::{
 use betterlite_mcp::server_build::Decryptor;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
-use serde_json::value::to_raw_value;
 
 use crate::mcp::auth_flows::{
     AuthFlows, BridgeMint, IdentityBinding, Random, RequestBase, UpstreamForm, UserAccess,
@@ -102,13 +101,29 @@ where
 
     // B7530 reads the stored contract type; the port carries the config's JSON value.
     fn client_supplied_redirect_uris(&self, value: Option<&ConfigJson>) -> Option<Vec<String>> {
-        let raw = to_raw_value(value?).ok()?;
-        let stored = StoredJson::try_from(raw).ok()?;
+        let stored = stored_json(value?);
         redirect_uris::client_supplied_redirect_uris(Some(&stored))
     }
 
     fn request_base_url(&self, request: &RequestParts) -> String {
         self.base_url.request_base_url(request)
+    }
+}
+
+// The config's serde_json value as the stored-contract type, variant by variant and without a size cap.
+fn stored_json(value: &ConfigJson) -> StoredJson {
+    match value {
+        ConfigJson::Null => StoredJson::Null,
+        ConfigJson::Bool(flag) => StoredJson::Bool(*flag),
+        ConfigJson::Number(number) => StoredJson::Number(number.clone()),
+        ConfigJson::String(text) => StoredJson::String(text.clone()),
+        ConfigJson::Array(entries) => StoredJson::Array(entries.iter().map(stored_json).collect()),
+        ConfigJson::Object(fields) => StoredJson::Object(
+            fields
+                .iter()
+                .map(|(name, entry)| (name.clone(), stored_json(entry)))
+                .collect(),
+        ),
     }
 }
 

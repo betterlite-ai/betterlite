@@ -429,6 +429,21 @@ fn client_supplied_redirect_uris_reads_only_a_non_empty_string_array() {
 }
 
 #[test]
+fn client_supplied_redirect_uris_keeps_a_list_over_the_stored_contract_cap() {
+    let flows = test_flows();
+    let long = "a".repeat(600_000);
+    let value = ConfigJson::Array(vec![
+        ConfigJson::String(long.clone()),
+        ConfigJson::String(long),
+    ]);
+    let uris = flows
+        .client_supplied_redirect_uris(Some(&value))
+        .expect("a valid list survives whatever its size");
+    assert_eq!(uris.len(), 2);
+    assert_eq!(uris.first().map(String::len), Some(600_000));
+}
+
+#[test]
 fn the_request_base_url_comes_from_the_configured_base() {
     let flows = test_flows();
     let request = request();
