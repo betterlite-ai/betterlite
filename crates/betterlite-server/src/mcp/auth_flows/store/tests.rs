@@ -59,7 +59,7 @@ fn sealed_grant(user: &str) -> PreparedGrant {
     }
 }
 
-fn secret_text<'secret>(secret: Option<&'secret secrecy::SecretString>) -> Option<&'secret str> {
+fn secret_text(secret: Option<&secrecy::SecretString>) -> Option<&str> {
     secret.map(ExposeSecret::expose_secret)
 }
 

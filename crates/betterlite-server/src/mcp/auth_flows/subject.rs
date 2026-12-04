@@ -44,11 +44,11 @@ where
         let denied = bridge_access_denied_redirect(call.server, call.redirect_uri, call.state)?;
         return Ok(Subject::Redirect(denied));
     }
-    let user_id = match request_user_id.filter(|user_id| !user_id.is_empty()) {
+    let resolved_user = match request_user_id.filter(|candidate_id| !candidate_id.is_empty()) {
         Some(user_id) => Some(user_id),
         None => call.users.session_user_id(call.request).await,
     };
-    let Some(user_id) = user_id else {
+    let Some(user_id) = resolved_user else {
         return Ok(Subject::Redirect(redirect_to_login(
             call.base_url,
             call.request,

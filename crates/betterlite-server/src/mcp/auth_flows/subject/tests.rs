@@ -7,7 +7,7 @@ use betterlite_models::decisions::Json;
 use super::{Subject, SubjectCall, resolve_authorization_user};
 use crate::mcp::auth_flows::RequestBase;
 use crate::mcp::auth_flows::tests::testing::{
-    CLIENT_REDIRECT, FakeRequestBase, FakeUsers, flow_server, location,
+    CLIENT_REDIRECT, FakeRequestBase, FakeUsers, FixtureSetup, flow_server, location,
 };
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, SERVER, request};
 use crate::mcp::oauth_routes::ports::{FlowError, RequestParts};
@@ -55,8 +55,12 @@ async fn no_session_redirects_to_the_login() {
 #[tokio::test]
 async fn the_session_user_is_the_subject() {
     let mut users = FakeUsers::default();
-    users.session = Some("user-1".to_owned());
-    users.reachable = true;
+    users = users.with_setup(|configured| {
+        configured.session = Some("user-1".to_owned());
+    });
+    users = users.with_setup(|configured| {
+        configured.reachable = true;
+    });
     let base = FakeRequestBase::new(PROXY_BASE);
     let server = flow_server("");
     let request = request();
@@ -77,7 +81,9 @@ async fn the_session_user_is_the_subject() {
 #[tokio::test]
 async fn a_denied_gateway_credential_skips_the_session() {
     let mut users = FakeUsers::default();
-    users.uses_gateway = true;
+    users = users.with_setup(|configured| {
+        configured.gateway_credential = Some(());
+    });
     let base = FakeRequestBase::new(PROXY_BASE);
     let server = flow_server("");
     let request = request();
@@ -103,10 +109,18 @@ async fn a_denied_gateway_credential_skips_the_session() {
 #[tokio::test]
 async fn the_gateway_credential_user_is_the_subject() {
     let mut users = FakeUsers::default();
-    users.uses_gateway = true;
-    users.credential_user = Some("user-7".to_owned());
-    users.session = Some("user-9".to_owned());
-    users.reachable = true;
+    users = users.with_setup(|configured| {
+        configured.gateway_credential = Some(());
+    });
+    users = users.with_setup(|configured| {
+        configured.credential_user = Some("user-7".to_owned());
+    });
+    users = users.with_setup(|configured| {
+        configured.session = Some("user-9".to_owned());
+    });
+    users = users.with_setup(|configured| {
+        configured.reachable = true;
+    });
     let base = FakeRequestBase::new(PROXY_BASE);
     let server = flow_server("");
     let request = request();
@@ -132,8 +146,12 @@ async fn the_gateway_credential_user_is_the_subject() {
 #[tokio::test]
 async fn enforce_binding_without_a_credential_mode_uses_the_session() {
     let mut users = FakeUsers::default();
-    users.session = Some("user-2".to_owned());
-    users.reachable = true;
+    users = users.with_setup(|configured| {
+        configured.session = Some("user-2".to_owned());
+    });
+    users = users.with_setup(|configured| {
+        configured.reachable = true;
+    });
     let base = FakeRequestBase::new(PROXY_BASE);
     let server = flow_server("");
     let request = request();
@@ -159,7 +177,9 @@ async fn enforce_binding_without_a_credential_mode_uses_the_session() {
 #[tokio::test]
 async fn an_unreachable_user_is_access_denied_without_state() {
     let mut users = FakeUsers::default();
-    users.session = Some("user-1".to_owned());
+    users = users.with_setup(|configured| {
+        configured.session = Some("user-1".to_owned());
+    });
     let base = FakeRequestBase::new(PROXY_BASE);
     let server = flow_server("");
     let request = request();
@@ -178,7 +198,9 @@ async fn an_unreachable_user_is_access_denied_without_state() {
 #[tokio::test]
 async fn access_denied_names_the_alias() {
     let mut users = FakeUsers::default();
-    users.session = Some("user-1".to_owned());
+    users = users.with_setup(|configured| {
+        configured.session = Some("user-1".to_owned());
+    });
     let base = FakeRequestBase::new(PROXY_BASE);
     let mut server = flow_server("");
     server.fields.alias = Some("Friendly".to_owned());
@@ -197,7 +219,9 @@ async fn access_denied_names_the_alias() {
 #[tokio::test]
 async fn access_denied_names_the_server_name_without_an_alias() {
     let mut users = FakeUsers::default();
-    users.session = Some("user-1".to_owned());
+    users = users.with_setup(|configured| {
+        configured.session = Some("user-1".to_owned());
+    });
     let base = FakeRequestBase::new(PROXY_BASE);
     let mut server = flow_server("");
     server.fields.server_name = Some("Tool Name".to_owned());
@@ -215,10 +239,14 @@ async fn access_denied_names_the_server_name_without_an_alias() {
 #[tokio::test]
 async fn a_reachability_error_is_returned() {
     let mut users = FakeUsers::default();
-    users.session = Some("user-1".to_owned());
-    users.reach_error = Some(FlowError {
-        status: StatusCode::SERVICE_UNAVAILABLE,
-        detail: Json::Text("the user store is down".to_owned()),
+    users = users.with_setup(|configured| {
+        configured.session = Some("user-1".to_owned());
+    });
+    users = users.with_setup(|configured| {
+        configured.reach_error = Some(FlowError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            detail: Json::Text("the user store is down".to_owned()),
+        });
     });
     let base = FakeRequestBase::new(PROXY_BASE);
     let server = flow_server("");
@@ -261,10 +289,18 @@ async fn the_login_redirect_keeps_the_request_query() {
 #[tokio::test]
 async fn an_empty_credential_user_falls_back_to_the_session() {
     let mut users = FakeUsers::default();
-    users.uses_gateway = true;
-    users.credential_user = Some(String::new());
-    users.session = Some("user-1".to_owned());
-    users.reachable = true;
+    users = users.with_setup(|configured| {
+        configured.gateway_credential = Some(());
+    });
+    users = users.with_setup(|configured| {
+        configured.credential_user = Some(String::new());
+    });
+    users = users.with_setup(|configured| {
+        configured.session = Some("user-1".to_owned());
+    });
+    users = users.with_setup(|configured| {
+        configured.reachable = true;
+    });
     let base = FakeRequestBase::new(PROXY_BASE);
     let server = flow_server("");
     let request = request();

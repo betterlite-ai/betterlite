@@ -1,4 +1,5 @@
 use axum::http::StatusCode;
+use betterlite_mcp::bridge_mint::finish::BridgeMintReady;
 use betterlite_mcp::oauth_state::SealCipher;
 use betterlite_mcp::oauth_state::sealed::{BridgeAuthorizationCode, open_bridge_code};
 use betterlite_mcp::server_record::MCPServer;
@@ -9,7 +10,7 @@ use secrecy::SecretString;
 use super::authorize::enforce_mode;
 use super::{AuthFlows, BridgeMint, GrantContext, GrantPrep, PreparedGrant, oauth_error_reply};
 use crate::mcp::dcr_flows::shared::bridge_relays_registration;
-use crate::mcp::oauth_routes::ports::FlowError;
+use crate::mcp::oauth_routes::ports::{FlowError, FlowReply};
 
 // The client's code with the sealed durable grant it opened to, when it is a gateway bridge code.
 struct OpenedCode {
@@ -20,7 +21,14 @@ struct OpenedCode {
 impl<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
     AuthFlows<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
 where
+    Join: Sync,
+    Users: Sync,
     Bridge: BridgeMint,
+    Binding: Sync,
+    Form: Sync,
+    Faults: Sync,
+    Tokens: Sync,
+    Entropy: Sync,
 {
     // The authorization_code arm (L1152-L1205), whose mint is prepared before the single-use code is spent.
     pub(crate) async fn prepare_code_grant(
@@ -40,21 +48,14 @@ where
         let redirect_uri = upstream_redirect_uri(context)?;
         let token_data = code_token_data(context, opened.code, &redirect_uri);
         let is_bridge = context.server.is_oauth_delegate() && context.server.is_dcr_bridge();
-        let mut mint_ready = None;
-        if is_bridge {
-            match self
-                .bridge
-                .prepare_mint(
-                    context.args.request,
-                    context.server,
-                    opened.identity.as_ref(),
-                )
-                .await
-            {
-                Ok(ready) => mint_ready = Some(ready),
-                Err(error) => return Ok(GrantPrep::Reply(oauth_error_reply(&error))),
+        let mint_ready = if is_bridge {
+            match prepare_bridge_mint(&self.bridge, context, opened.identity.as_ref()).await {
+                Ok(ready) => ready,
+                Err(reply) => return Ok(GrantPrep::Reply(reply)),
             }
-        }
+        } else {
+            None
+        };
         Ok(GrantPrep::Ready(PreparedGrant {
             token_data,
             refresh_ownership: None,
@@ -64,6 +65,18 @@ where
             is_bridge,
         }))
     }
+}
+
+async fn prepare_bridge_mint<Bridge: BridgeMint>(
+    bridge: &Bridge,
+    context: &GrantContext<'_>,
+    identity: Option<&BridgeAuthorizationCode>,
+) -> Result<Option<BridgeMintReady>, FlowReply> {
+    bridge
+        .prepare_mint(context.args.request, context.server, identity)
+        .await
+        .map(Some)
+        .map_err(|error| oauth_error_reply(&error))
 }
 
 // A raw upstream code opens to nothing and is used as is; a sealed code must belong to this server.
@@ -97,7 +110,7 @@ fn verify_binding_request(
     context: &GrantContext<'_>,
     identity: Option<&BridgeAuthorizationCode>,
 ) -> Result<(), FlowError> {
-    let Some(identity) = identity else {
+    let Some(sealed_identity) = identity else {
         return Err(FlowError {
             status: StatusCode::FORBIDDEN,
             detail: Json::Object(IndexMap::from([(
@@ -106,11 +119,11 @@ fn verify_binding_request(
             )])),
         });
     };
-    let nonce = identity
+    if sealed_identity
         .oauth_nonce
         .as_deref()
-        .filter(|nonce| !nonce.is_empty());
-    if nonce.is_none() {
+        .is_none_or(str::is_empty)
+    {
         return Err(FlowError {
             status: StatusCode::FORBIDDEN,
             detail: Json::Object(IndexMap::from([(
@@ -121,7 +134,7 @@ fn verify_binding_request(
     }
     if context
         .request_user_id
-        .is_some_and(|user_id| user_id != identity.litellm_user_id.as_str())
+        .is_some_and(|user_id| user_id != sealed_identity.litellm_user_id.as_str())
     {
         return Err(FlowError {
             status: StatusCode::FORBIDDEN,
@@ -131,12 +144,7 @@ fn verify_binding_request(
             )])),
         });
     }
-    if context
-        .args
-        .code_verifier
-        .filter(|value| !value.is_empty())
-        .is_none()
-    {
+    if context.args.code_verifier.is_none_or(str::is_empty) {
         return Err(FlowError {
             status: StatusCode::FORBIDDEN,
             detail: Json::Object(IndexMap::from([(

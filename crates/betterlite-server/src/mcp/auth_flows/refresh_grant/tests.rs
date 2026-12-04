@@ -8,9 +8,10 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 
+use super::prepare_refresh_grant;
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBridge, World, bridge_callback_server, delegate_server, empty_client_auth, exposed, field,
-    flow_server, header_value, json_body, oauth_error, token_args,
+    FakeBridge, FixtureSetup, World, bridge_callback_server, delegate_server, empty_client_auth,
+    exposed, field, flow_server, header_value, json_body, oauth_error, token_args,
 };
 use crate::mcp::auth_flows::{GrantContext, GrantPrep};
 use crate::mcp::dcr_flows::tests::testing::{PROXY_BASE, request};
@@ -45,9 +46,7 @@ async fn a_plain_refresh_presents_the_client_token() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
-    let flows = world.flows();
-    let prepared = flows
-        .prepare_refresh_grant(&context)
+    let prepared = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("a plain refresh prepares");
     let GrantPrep::Ready(grant) = prepared else {
@@ -79,8 +78,7 @@ async fn a_missing_refresh_token_is_a_bad_request() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
-    let flows = world.flows();
-    let Err(error) = flows.prepare_refresh_grant(&context).await else {
+    let Err(error) = prepare_refresh_grant(&world.bridge, &context).await else {
         panic!("a refresh without its token is refused");
     };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
@@ -99,8 +97,7 @@ async fn an_empty_refresh_token_is_a_bad_request() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
-    let flows = world.flows();
-    let Err(error) = flows.prepare_refresh_grant(&context).await else {
+    let Err(error) = prepare_refresh_grant(&world.bridge, &context).await else {
         panic!("an empty refresh token is no token");
     };
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
@@ -120,9 +117,7 @@ async fn the_caller_scope_joins_the_form() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
-    let flows = world.flows();
-    let GrantPrep::Ready(grant) = flows
-        .prepare_refresh_grant(&context)
+    let GrantPrep::Ready(grant) = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("a scoped refresh prepares")
     else {
@@ -145,9 +140,7 @@ async fn an_empty_caller_scope_is_not_sent() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
-    let flows = world.flows();
-    let GrantPrep::Ready(grant) = flows
-        .prepare_refresh_grant(&context)
+    let GrantPrep::Ready(grant) = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("an unscoped refresh prepares")
     else {
@@ -166,9 +159,7 @@ async fn a_bridge_refresh_opens_the_envelope() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
-    let flows = world.flows();
-    let GrantPrep::Ready(grant) = flows
-        .prepare_refresh_grant(&context)
+    let GrantPrep::Ready(grant) = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("a bridge refresh prepares")
     else {
@@ -203,14 +194,14 @@ async fn a_bridge_refresh_refusal_answers_the_client() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let mut world = World::default();
-    world.bridge = FakeBridge::default().refresh_failing(oauth_error(
-        400,
-        OauthErrorCode::InvalidGrant,
-        "the envelope is stale",
-    ));
-    let flows = world.flows();
-    let prepared = flows
-        .prepare_refresh_grant(&context)
+    world = world.with_setup(|configured| {
+        configured.bridge = FakeBridge::default().refresh_failing(oauth_error(
+            400,
+            OauthErrorCode::InvalidGrant,
+            "the envelope is stale",
+        ));
+    });
+    let prepared = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("the refusal is the reply");
     let GrantPrep::Reply(reply) = prepared else {
@@ -241,10 +232,10 @@ async fn the_upstream_scope_is_sent_when_the_caller_gives_none() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let mut world = World::default();
-    world.bridge = FakeBridge::default().with_upstream_scope("read write");
-    let flows = world.flows();
-    let GrantPrep::Ready(grant) = flows
-        .prepare_refresh_grant(&context)
+    world = world.with_setup(|configured| {
+        configured.bridge = FakeBridge::default().with_upstream_scope("read write");
+    });
+    let GrantPrep::Ready(grant) = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("a bridge refresh prepares")
     else {
@@ -267,10 +258,10 @@ async fn the_caller_scope_wins_over_the_upstream_scope() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let mut world = World::default();
-    world.bridge = FakeBridge::default().with_upstream_scope("read");
-    let flows = world.flows();
-    let GrantPrep::Ready(grant) = flows
-        .prepare_refresh_grant(&context)
+    world = world.with_setup(|configured| {
+        configured.bridge = FakeBridge::default().with_upstream_scope("read");
+    });
+    let GrantPrep::Ready(grant) = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("a bridge refresh prepares")
     else {
@@ -292,9 +283,7 @@ async fn a_delegate_that_is_not_a_bridge_presents_the_client_token() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let world = World::default();
-    let flows = world.flows();
-    let GrantPrep::Ready(grant) = flows
-        .prepare_refresh_grant(&context)
+    let GrantPrep::Ready(grant) = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("a delegate without a bridge prepares")
     else {
@@ -325,10 +314,10 @@ async fn an_empty_upstream_scope_is_not_sent() {
     let token_request = empty_client_auth();
     let context = refresh_context(&server, &args, &token_request);
     let mut world = World::default();
-    world.bridge = FakeBridge::default().with_upstream_scope("");
-    let flows = world.flows();
-    let GrantPrep::Ready(grant) = flows
-        .prepare_refresh_grant(&context)
+    world = world.with_setup(|configured| {
+        configured.bridge = FakeBridge::default().with_upstream_scope("");
+    });
+    let GrantPrep::Ready(grant) = prepare_refresh_grant(&world.bridge, &context)
         .await
         .expect("a bridge refresh prepares")
     else {

@@ -46,7 +46,7 @@ pub(super) fn validation_rejection(failure: TokenValidationFailure) -> FlowError
 }
 
 // B10066's five-key detail: the identity-binding refusal reaches the client with nothing stored.
-pub(super) fn binding_rejection(denied: BindingDenied) -> FlowError {
+pub(super) fn binding_rejection(denied: &BindingDenied) -> FlowError {
     let denial = denied.detail();
     let mut detail = IndexMap::new();
     detail.insert(

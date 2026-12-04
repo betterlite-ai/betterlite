@@ -57,13 +57,7 @@ pub(crate) async fn store_user_token<Tokens>(
         user_id, server.fields.server_id
     );
     if let Err(failure) = tokens
-        .warm_cache(
-            server,
-            user_id,
-            token.access_token,
-            token.expires_in,
-            identity_binding_proof,
-        )
+        .warm_cache(server, user_id, &token, identity_binding_proof)
         .await
     {
         warn!(
@@ -76,8 +70,14 @@ pub(crate) async fn store_user_token<Tokens>(
 impl<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
     AuthFlows<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
 where
+    Join: Sync,
     Users: UserAccess,
+    Bridge: Sync,
+    Binding: Sync,
+    Form: Sync,
+    Faults: Sync,
     Tokens: UserTokenStore,
+    Entropy: Sync,
 {
     // L1268-L1304: a sealed identity decides storage rights by its user, a presented one by the request.
     pub(super) async fn store_per_user_token(

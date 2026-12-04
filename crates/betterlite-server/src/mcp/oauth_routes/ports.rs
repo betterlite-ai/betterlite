@@ -13,10 +13,12 @@ use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 use secrecy::{ExposeSecret, SecretString};
-use serde::Serialize;
+use serde::ser::SerializeMap as _;
+use serde::{Serialize, Serializer};
 use serde_json::Number;
 use thiserror::Error;
 
+use crate::mcp::dcr_flows::mint::EphemeralDcrClient as DcrClient;
 use crate::mcp::oauth_sessions::SessionError;
 use crate::mcp::oauth_sessions::store::SessionStore;
 
@@ -29,7 +31,7 @@ pub struct RequestParts {
 }
 
 // A DCR client minted for one authorize round trip; B7531 owns the shape, including its secret.
-pub type EphemeralDcrClient = crate::mcp::dcr_flows::mint::EphemeralDcrClient;
+pub type EphemeralDcrClient = DcrClient;
 
 #[derive(Clone, Debug)]
 pub struct SealedCode {
@@ -96,18 +98,17 @@ pub enum FlowBody {
 
 // A JSON body or a token reply can carry bearer tokens, so Debug shows the shape and never a value.
 impl fmt::Debug for FlowBody {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Json(_body) => formatter.write_str("Json(<redacted>)"),
-            Self::Token(_body) => formatter.write_str("Token(<redacted>)"),
-            Self::Redirect => formatter.write_str("Redirect"),
+            Self::Json(_body) => f.write_str("Json(<redacted>)"),
+            Self::Token(_body) => f.write_str("Token(<redacted>)"),
+            Self::Redirect => f.write_str("Redirect"),
         }
     }
 }
 
 // The RFC 6749 section 5.1 reply; the two bearer values leave SecretString only in TokenReplyWire.
-#[derive(Clone, Debug, Serialize)]
-#[serde(into = "TokenReplyWire")]
+#[derive(Clone, Debug)]
 pub struct TokenReplyBody {
     pub(crate) access_token: SecretString,
     pub(crate) token_type: String,
@@ -126,31 +127,24 @@ pub(crate) enum ReplyExpiresIn {
 }
 
 // The wire form serde writes; it derives no Debug so a token cannot reach a log line through it.
-#[derive(Serialize)]
-struct TokenReplyWire {
-    access_token: String,
-    token_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    expires_in: Option<ReplyExpiresIn>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    refresh_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    scope: Option<String>,
-}
-
-impl From<TokenReplyBody> for TokenReplyWire {
-    fn from(body: TokenReplyBody) -> Self {
-        Self {
-            access_token: body.access_token.expose_secret().to_owned(),
-            token_type: body.token_type,
-            expires_in: body.expires_in,
-            refresh_token: body
-                .refresh_token
-                .as_ref()
-                .map(ExposeSecret::expose_secret)
-                .map(str::to_owned),
-            scope: body.scope,
+impl Serialize for TokenReplyBody {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut fields = serializer.serialize_map(None)?;
+        fields.serialize_entry("access_token", self.access_token.expose_secret())?;
+        fields.serialize_entry("token_type", &self.token_type)?;
+        if let Some(expires_in) = &self.expires_in {
+            fields.serialize_entry("expires_in", expires_in)?;
         }
+        if let Some(refresh_token) = &self.refresh_token {
+            fields.serialize_entry("refresh_token", refresh_token.expose_secret())?;
+        }
+        if let Some(scope) = &self.scope {
+            fields.serialize_entry("scope", scope)?;
+        }
+        fields.end()
     }
 }
 
@@ -163,9 +157,8 @@ pub struct FlowReply {
 
 // A Location or Set-Cookie header can carry a grant, so Debug names the headers and omits their values.
 impl fmt::Debug for FlowReply {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FlowReply")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FlowReply")
             .field("status", &self.status)
             .field("header_names", &self.headers.keys().collect::<Vec<_>>())
             .field("body", &self.body)

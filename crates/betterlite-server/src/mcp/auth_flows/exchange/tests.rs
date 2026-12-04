@@ -7,8 +7,9 @@ use betterlite_mcp::oauth_state::sealed::seal_bridge_code;
 use betterlite_models::decisions::Json;
 
 use crate::mcp::auth_flows::tests::testing::{
-    FakeBinding, FakeBridge, FakeForm, FakeTokens, World, bridge_callback_server, enforced, field,
-    flow_server, header_value, json_body, oauth_error, stored_client_server, token_args,
+    FakeBinding, FakeBridge, FakeForm, FakeTokens, FixtureSetup, World, bridge_callback_server,
+    enforced, field, flow_server, header_value, json_body, oauth_error, stored_client_server,
+    token_args,
 };
 use crate::mcp::dcr_flows::shared::endpoint_not_configured_detail;
 use crate::mcp::dcr_flows::tests::testing::{
@@ -37,9 +38,9 @@ async fn a_code_exchange_returns_the_upstream_token() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(
+    world = world.with_setup(|configured| { configured.form = FakeForm::default().with_body(
         r#"{"access_token":"up-1","token_type":"Bearer","expires_in":3600,"refresh_token":"r-1","scope":"read write","extra":"dropped"}"#,
-    );
+    ); });
     let reply = exchange(&world, args)
         .await
         .expect("the upstream token is relayed");
@@ -63,8 +64,11 @@ async fn the_reply_debug_hides_the_token_values() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default()
-        .with_body(r#"{"access_token":"up-access-secret","refresh_token":"up-refresh-secret"}"#);
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(
+            r#"{"access_token":"up-access-secret","refresh_token":"up-refresh-secret"}"#,
+        );
+    });
     let reply = exchange(&world, args).await.expect("the token is relayed");
     let rendered = format!("{reply:?}");
     assert!(rendered.contains("Token(<redacted>)"));
@@ -78,7 +82,10 @@ async fn the_minted_reply_debug_hides_the_envelope_values() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","refresh_token":"up-r"}"#);
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","refresh_token":"up-r"}"#);
+    });
     let mut args = token_args(&request, &bridge);
     args.code = Some(&sealed);
     let reply = exchange(&world, args)
@@ -96,7 +103,10 @@ async fn a_non_text_token_type_is_answered_as_bearer() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","token_type":42}"#);
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","token_type":42}"#);
+    });
     let reply = exchange(&world, args).await.expect("the token is relayed");
     assert_eq!(
         field(&json_body(&reply), "token_type"),
@@ -141,7 +151,9 @@ async fn a_token_without_token_type_gets_bearer() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let reply = exchange(&world, args).await.expect("the token is relayed");
     let body = json_body(&reply);
     assert_eq!(field(&body, "token_type"), Json::Text("Bearer".to_owned()));
@@ -156,7 +168,10 @@ async fn a_null_expires_in_is_omitted() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":null}"#);
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":null}"#);
+    });
     let reply = exchange(&world, args).await.expect("the token is relayed");
     let body = json_body(&reply);
     assert_eq!(field(&body, "expires_in"), Json::Null);
@@ -172,7 +187,9 @@ async fn a_body_without_an_access_token_is_a_protocol_fault() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"token_type":"Bearer"}"#);
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"token_type":"Bearer"}"#);
+    });
     let reply = exchange(&world, args)
         .await
         .expect("the fault is the reply");
@@ -189,7 +206,9 @@ async fn a_non_json_body_is_a_protocol_fault() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body("not json");
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body("not json");
+    });
     let reply = exchange(&world, args)
         .await
         .expect("the fault is the reply");
@@ -210,8 +229,13 @@ async fn an_upstream_rejection_is_rendered() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.faults = FakeFaults::default().token_rejecting(401, Json::Text("no".to_owned()));
-    world.form = FakeForm::default().with_reply(upstream(401, r#"{"error":"invalid_client"}"#));
+    world = world.with_setup(|configured| {
+        configured.faults = FakeFaults::default().token_rejecting(401, Json::Text("no".to_owned()));
+    });
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_reply(upstream(401, r#"{"error":"invalid_client"}"#));
+    });
     let reply = exchange(&world, args)
         .await
         .expect("the refusal is the reply");
@@ -229,7 +253,9 @@ async fn a_transport_failure_is_a_bad_gateway() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_failure(transport_failure("connection reset"));
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_failure(transport_failure("connection reset"));
+    });
     let error = exchange(&world, args)
         .await
         .expect_err("a dead upstream is a 502");
@@ -337,10 +363,15 @@ async fn the_bridge_refresh_invalid_grant_is_remapped() {
     args.grant_type = "refresh_token";
     args.refresh_token = Some("sealed-envelope");
     let mut world = World::default();
-    world.faults = FakeFaults::default()
-        .token_rejecting(400, Json::Text("upstream text".to_owned()))
-        .with_invalid_grant();
-    world.form = FakeForm::default().with_reply(upstream(400, r#"{"error":"invalid_grant"}"#));
+    world = world.with_setup(|configured| {
+        configured.faults = FakeFaults::default()
+            .token_rejecting(400, Json::Text("upstream text".to_owned()))
+            .with_invalid_grant();
+    });
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_reply(upstream(400, r#"{"error":"invalid_grant"}"#));
+    });
     let reply = exchange(&world, args).await.expect("the remap is a reply");
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     let body = json_body(&reply);
@@ -365,10 +396,14 @@ async fn a_plain_refresh_keeps_the_upstream_rejection() {
     args.grant_type = "refresh_token";
     args.refresh_token = Some("rt-1");
     let mut world = World::default();
-    world.faults = FakeFaults::default()
-        .token_rejecting(401, Json::Text("raw upstream".to_owned()))
-        .with_invalid_grant();
-    world.form = FakeForm::default().with_reply(upstream(401, "{}"));
+    world = world.with_setup(|configured| {
+        configured.faults = FakeFaults::default()
+            .token_rejecting(401, Json::Text("raw upstream".to_owned()))
+            .with_invalid_grant();
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_reply(upstream(401, "{}"));
+    });
     let reply = exchange(&world, args)
         .await
         .expect("the refusal is the reply");
@@ -385,8 +420,13 @@ async fn enforce_binding_checks_the_refresh_ownership_before_the_upstream() {
     args.grant_type = "refresh_token";
     args.refresh_token = Some("rt-1");
     let mut world = World::default();
-    world.users.extracted = Some("user-1".to_owned());
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","id_token":"up-id"}"#);
+    world = world.with_setup(|configured| {
+        configured.users.extracted = Some("user-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","id_token":"up-id"}"#);
+    });
     let reply = exchange(&world, args)
         .await
         .expect("the refresh is relayed");
@@ -407,10 +447,12 @@ async fn a_binding_denial_returns_the_five_key_detail() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.binding = FakeBinding::denying(BindingDenied {
-        code: RejectionCode::PrincipalMismatch,
-        description: "the token belongs to someone else".to_owned(),
-        server_id: SERVER.to_owned(),
+    world = world.with_setup(|configured| {
+        configured.binding = FakeBinding::denying(BindingDenied {
+            code: RejectionCode::PrincipalMismatch,
+            description: "the token belongs to someone else".to_owned(),
+            server_id: SERVER.to_owned(),
+        });
     });
     let error = exchange(&world, args)
         .await
@@ -441,7 +483,10 @@ async fn token_validation_rejects_a_mismatch() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","audience":"other"}"#);
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","audience":"other"}"#);
+    });
     let error = exchange(&world, args)
         .await
         .expect_err("the audience mismatch is refused");
@@ -466,7 +511,10 @@ async fn token_validation_accepts_a_match() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","audience":"api"}"#);
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","audience":"api"}"#);
+    });
     let reply = exchange(&world, args)
         .await
         .expect("the token passes the rules");
@@ -479,7 +527,9 @@ async fn empty_token_validation_rules_are_skipped() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let reply = exchange(&world, args)
         .await
         .expect("an empty rule set checks nothing");
@@ -492,7 +542,9 @@ async fn token_validation_on_a_non_object_body_is_forbidden() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"["up-1"]"#);
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"["up-1"]"#);
+    });
     let error = exchange(&world, args)
         .await
         .expect_err("a list body has no audience");
@@ -513,7 +565,10 @@ async fn token_validation_accepts_a_matching_access_token_rule() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","audience":"api"}"#);
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","audience":"api"}"#);
+    });
     let reply = exchange(&world, args)
         .await
         .expect("a matching access token rule succeeds");
@@ -526,7 +581,9 @@ async fn token_validation_redacts_an_access_token_mismatch() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"upstream-secret"}"#);
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"upstream-secret"}"#);
+    });
     let error = exchange(&world, args)
         .await
         .expect_err("a mismatching token rule is refused");
@@ -558,10 +615,14 @@ async fn a_sealed_identity_stores_the_token_for_its_user() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.users.can_store = true;
-    world.form = FakeForm::default().with_body(
+    world = world.with_setup(|configured| {
+        configured.users.can_store = true;
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(
         r#"{"access_token":"up-1","expires_in":3600,"refresh_token":"r-1","scope":"read write"}"#,
     );
+    });
     let mut args = token_args(&request, &plain);
     args.code = Some(&sealed);
     exchange(&world, args)
@@ -596,7 +657,9 @@ async fn a_denied_storage_is_not_fatal() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let mut args = token_args(&request, &plain);
     args.code = Some(&sealed);
     let reply = exchange(&world, args)
@@ -619,9 +682,15 @@ async fn a_storage_failure_is_not_fatal() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.users.can_store = true;
-    world.tokens = FakeTokens::store_failing(store_failure("db down"));
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.users.can_store = true;
+    });
+    world = world.with_setup(|configured| {
+        configured.tokens = FakeTokens::store_failing(store_failure("db down"));
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let mut args = token_args(&request, &plain);
     args.code = Some(&sealed);
     let reply = exchange(&world, args)
@@ -638,9 +707,15 @@ async fn a_warm_failure_is_not_fatal() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.users.can_store = true;
-    world.tokens = FakeTokens::warm_failing(store_failure("cache down"));
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.users.can_store = true;
+    });
+    world = world.with_setup(|configured| {
+        configured.tokens = FakeTokens::warm_failing(store_failure("cache down"));
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let mut args = token_args(&request, &plain);
     args.code = Some(&sealed);
     let reply = exchange(&world, args)
@@ -656,9 +731,15 @@ async fn a_matching_credential_owner_stores_the_token() {
     let plain = flow_server("");
     let request = request();
     let mut world = World::default();
-    world.users.extracted = Some("user-1".to_owned());
-    world.users.credential_user = Some("user-1".to_owned());
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.users.extracted = Some("user-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.users.credential_user = Some("user-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let args = token_args(&request, &plain);
     exchange(&world, args)
         .await
@@ -677,9 +758,15 @@ async fn a_mismatched_credential_owner_does_not_store() {
     let plain = flow_server("");
     let request = request();
     let mut world = World::default();
-    world.users.extracted = Some("user-1".to_owned());
-    world.users.credential_user = Some("user-2".to_owned());
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.users.extracted = Some("user-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.users.credential_user = Some("user-2".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let args = token_args(&request, &plain);
     exchange(&world, args)
         .await
@@ -693,8 +780,10 @@ async fn the_bridge_code_returns_the_minted_envelope() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.form = FakeForm::default()
-        .with_body(r#"{"access_token":"up-1","expires_in":3600,"refresh_token":"up-r"}"#);
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default()
+            .with_body(r#"{"access_token":"up-1","expires_in":3600,"refresh_token":"up-r"}"#);
+    });
     let mut args = token_args(&request, &bridge);
     args.code = Some(&sealed);
     let reply = exchange(&world, args)
@@ -724,7 +813,10 @@ async fn the_bridge_identity_scopes_the_binding_and_nonce() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","id_token":"up-id"}"#);
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","id_token":"up-id"}"#);
+    });
     let mut args = token_args(&request, &bridge);
     args.code = Some(&sealed);
     exchange(&world, args)
@@ -744,12 +836,16 @@ async fn the_bridge_finish_error_answers_the_client() {
     let request = request();
     let mut world = World::default();
     let sealed = sealed_code(&world, "user-1");
-    world.bridge = FakeBridge::default().finish_failing(oauth_error(
-        400,
-        OauthErrorCode::InvalidRequest,
-        "cannot mint",
-    ));
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.bridge = FakeBridge::default().finish_failing(oauth_error(
+            400,
+            OauthErrorCode::InvalidRequest,
+            "cannot mint",
+        ));
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let mut args = token_args(&request, &bridge);
     args.code = Some(&sealed);
     let reply = exchange(&world, args)
@@ -779,8 +875,13 @@ async fn the_refresh_scope_is_added_to_the_minted_body() {
     args.grant_type = "refresh_token";
     args.refresh_token = Some("sealed-envelope");
     let mut world = World::default();
-    world.bridge = FakeBridge::default().with_upstream_scope("read");
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
+    world = world.with_setup(|configured| {
+        configured.bridge = FakeBridge::default().with_upstream_scope("read");
+    });
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
+    });
     exchange(&world, args)
         .await
         .expect("the envelope is minted");
@@ -801,8 +902,13 @@ async fn the_upstream_scope_is_kept_when_present() {
     args.grant_type = "refresh_token";
     args.refresh_token = Some("sealed-envelope");
     let mut world = World::default();
-    world.bridge = FakeBridge::default().with_upstream_scope("read");
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","scope":"openid"}"#);
+    world = world.with_setup(|configured| {
+        configured.bridge = FakeBridge::default().with_upstream_scope("read");
+    });
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","scope":"openid"}"#);
+    });
     exchange(&world, args)
         .await
         .expect("the envelope is minted");
@@ -818,8 +924,12 @@ async fn a_non_text_scope_does_not_take_the_refresh_scope() {
     args.grant_type = "refresh_token";
     args.refresh_token = Some("sealed-envelope");
     let mut world = World::default();
-    world.bridge = FakeBridge::default().with_upstream_scope("read");
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","scope":0}"#);
+    world = world.with_setup(|configured| {
+        configured.bridge = FakeBridge::default().with_upstream_scope("read");
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1","scope":0}"#);
+    });
     exchange(&world, args)
         .await
         .expect("the envelope is minted");
@@ -836,31 +946,42 @@ async fn a_non_text_scope_does_not_take_the_refresh_scope() {
 async fn expires_in_keeps_the_json_type_the_upstream_sent() {
     let plain = flow_server("");
     let request = request();
-    let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":"60"}"#);
-    let text = exchange(&world, token_args(&request, &plain))
+    let mut text_world = World::default();
+    text_world = text_world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":"60"}"#);
+    });
+    let text = exchange(&text_world, token_args(&request, &plain))
         .await
         .expect("the token is relayed");
     assert_eq!(
         field(&json_body(&text), "expires_in"),
         Json::Text("60".to_owned())
     );
-    let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":true}"#);
-    let flag = exchange(&world, token_args(&request, &plain))
+    let mut flag_world = World::default();
+    flag_world = flag_world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":true}"#);
+    });
+    let flag = exchange(&flag_world, token_args(&request, &plain))
         .await
         .expect("the token is relayed");
     assert_eq!(field(&json_body(&flag), "expires_in"), Json::Bool(true));
-    let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
-    let number = exchange(&world, token_args(&request, &plain))
+    let mut number_world = World::default();
+    number_world = number_world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":3600}"#);
+    });
+    let number = exchange(&number_world, token_args(&request, &plain))
         .await
         .expect("the token is relayed");
     assert_eq!(field(&json_body(&number), "expires_in"), json("3600"));
-    let mut world = World::default();
-    world.form =
-        FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":{"seconds":5}}"#);
-    let object = exchange(&world, token_args(&request, &plain))
+    let mut object_world = World::default();
+    object_world = object_world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","expires_in":{"seconds":5}}"#);
+    });
+    let object = exchange(&object_world, token_args(&request, &plain))
         .await
         .expect("the token is relayed");
     assert_eq!(field(&json_body(&object), "expires_in"), Json::Null);
@@ -872,7 +993,9 @@ async fn a_non_object_token_response_skips_binding_and_storage() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body("[1,2]");
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body("[1,2]");
+    });
     let reply = exchange(&world, args)
         .await
         .expect("the fault is the reply");
@@ -886,10 +1009,18 @@ async fn the_binding_proof_reaches_the_stored_row() {
     let plain = flow_server("");
     let request = request();
     let mut world = World::default();
-    world.users.extracted = Some("user-1".to_owned());
-    world.users.credential_user = Some("user-1".to_owned());
-    world.binding.proof = Some("proof-1".to_owned());
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    world = world.with_setup(|configured| {
+        configured.users.extracted = Some("user-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.users.credential_user = Some("user-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.binding.proof = Some("proof-1".to_owned());
+    });
+    world = world.with_setup(|configured| {
+        configured.form = FakeForm::default().with_body(r#"{"access_token":"up-1"}"#);
+    });
     let args = token_args(&request, &plain);
     exchange(&world, args)
         .await
@@ -905,7 +1036,10 @@ async fn a_null_token_type_gets_bearer() {
     let request = request();
     let args = token_args(&request, &plain);
     let mut world = World::default();
-    world.form = FakeForm::default().with_body(r#"{"access_token":"up-1","token_type":null}"#);
+    world = world.with_setup(|configured| {
+        configured.form =
+            FakeForm::default().with_body(r#"{"access_token":"up-1","token_type":null}"#);
+    });
     let reply = exchange(&world, args).await.expect("the token is relayed");
     assert_eq!(
         field(&json_body(&reply), "token_type"),

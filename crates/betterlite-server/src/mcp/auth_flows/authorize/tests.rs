@@ -278,7 +278,7 @@ async fn enforce_binding_without_a_user_redirects_to_login() {
 async fn enforce_binding_without_a_credential_grant_is_access_denied() {
     let server = enforced(flow_server(""));
     let mut world = World::default();
-    world.users.uses_gateway = true;
+    world.users.gateway_credential = Some(());
     let flows = world.flows();
     let request = request();
     let args = authorize_args(&request, &server);
@@ -334,7 +334,7 @@ async fn a_reachability_error_is_passed_on() {
 async fn a_gateway_credential_user_wins_over_the_session() {
     let server = enforced(flow_server(""));
     let mut world = World::default();
-    world.users.uses_gateway = true;
+    world.users.gateway_credential = Some(());
     world.users.credential_user = Some("user-7".to_owned());
     world.users.session = Some("user-9".to_owned());
     world.users.reachable = true;

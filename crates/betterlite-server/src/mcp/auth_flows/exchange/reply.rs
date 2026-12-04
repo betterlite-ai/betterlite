@@ -29,10 +29,11 @@ where
         grant: &PreparedGrant,
         body: UpstreamToken,
     ) -> FlowReply {
-        let inject_scope = match body.parsed.fields.as_ref() {
-            Some(fields) => !has_scope(fields.scope.as_ref()),
-            None => false,
-        };
+        let inject_scope = body
+            .parsed
+            .fields
+            .as_ref()
+            .map_or(false, |fields| !has_scope(fields.scope.as_ref()));
         let response = if inject_scope {
             match grant.refresh_scope.as_deref() {
                 Some(scope) => mint_with_scope(body.mint, scope),
@@ -128,7 +129,7 @@ fn mint_with_scope(mut mint: MintTokenResponse, scope: &str) -> MintTokenRespons
     mint
 }
 
-fn has_scope(scope: Option<&TextValue>) -> bool {
+const fn has_scope(scope: Option<&TextValue>) -> bool {
     match scope {
         Some(TextValue::Text(text)) => !text.is_empty(),
         Some(TextValue::Other(_)) => true,

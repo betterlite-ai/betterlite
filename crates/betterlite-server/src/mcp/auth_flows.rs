@@ -130,8 +130,7 @@ pub trait UserTokenStore: Send + Sync {
         &self,
         server: &MCPServer,
         user_id: &str,
-        access_token: &SecretString,
-        expires_in: Option<i64>,
+        token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send;
 }

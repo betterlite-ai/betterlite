@@ -31,8 +31,13 @@ mod params;
 impl<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
     AuthFlows<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
 where
-    Join: DiscoveryJoin,
+    Join: DiscoveryJoin + Sync,
     Users: super::UserAccess,
+    Bridge: Sync,
+    Binding: Sync,
+    Form: Sync,
+    Faults: Sync,
+    Tokens: Sync,
     Entropy: Random,
 {
     // authorize_with_server (L921-L1040): the relay arm first, then the callback redirect with sealed state.
@@ -119,8 +124,12 @@ where
         );
         let upstream_url = authorization_url(server)?;
         let location = merged_url(upstream_url, &params)?;
-        let cookie = set_state_cookie(request_base_url, &relay_state, &encoded_state);
-        redirect_reply(&location, StatusCode::TEMPORARY_REDIRECT, Some(&cookie))
+        let state_cookie = set_state_cookie(request_base_url, &relay_state, &encoded_state);
+        redirect_reply(
+            &location,
+            StatusCode::TEMPORARY_REDIRECT,
+            Some(&state_cookie),
+        )
     }
 }
 
@@ -191,8 +200,8 @@ pub(super) fn redirect_reply(
         detail: Json::Text("the gateway could not read the OAuth redirect URL".to_owned()),
     })?;
     headers.insert(header::LOCATION, value);
-    if let Some(cookie) = cookie {
-        headers.insert(header::SET_COOKIE, state_cookie_header(cookie)?);
+    if let Some(state_cookie) = cookie {
+        headers.insert(header::SET_COOKIE, state_cookie_header(state_cookie)?);
     }
     Ok(FlowReply {
         status,

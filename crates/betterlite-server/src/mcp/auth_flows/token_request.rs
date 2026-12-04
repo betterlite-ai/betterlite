@@ -36,27 +36,33 @@ pub(crate) fn client_auth(
         .as_deref()
         .filter(|client_id| !client_id.is_empty());
     let client_id = stored_client.unwrap_or(args.client_id);
-    let client_secret = match stored_client {
-        Some(_client_id) => server
-            .fields
-            .client_secret
-            .as_ref()
-            .map(|credential| credential.0.0.clone()),
-        None => args.client_secret.cloned(),
-    };
-    let auth_method = match stored_client {
-        Some(_client_id) => server
-            .fields
-            .token_endpoint_auth_method
-            .map(auth_method_text),
-        // ast-grep-ignore: no-long-names - the token argument struct carries LiteLLM's keyword name
-        None => args.client_token_endpoint_auth_method.or_else(|| {
+    let client_secret = stored_client.map_or_else(
+        || args.client_secret.cloned(),
+        |_client_id| {
+            server
+                .fields
+                .client_secret
+                .as_ref()
+                .map(|credential| credential.0.0.clone())
+        },
+    );
+    let auth_method = stored_client.map_or_else(
+        || {
+            // ast-grep-ignore: no-long-names - the token argument struct carries LiteLLM's keyword name
+            args.client_token_endpoint_auth_method.or_else(|| {
+                server
+                    .fields
+                    .token_endpoint_auth_method
+                    .map(auth_method_text)
+            })
+        },
+        |_client_id| {
             server
                 .fields
                 .token_endpoint_auth_method
                 .map(auth_method_text)
-        }),
-    };
+        },
+    );
     build_upstream_token_request(
         &UpstreamServer {
             upstream_resource: server.fields.upstream_resource.as_deref(),

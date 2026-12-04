@@ -9,6 +9,7 @@ use tracing::info;
 
 use self::json::{TokenText, UpstreamToken, binding_rejection, validation_rejection};
 use super::authorize::enforce_mode;
+use super::refresh_grant::prepare_refresh_grant;
 use super::token_request::{client_auth, credential_source};
 use super::{
     AuthFlows, BridgeMint, GrantContext, GrantPrep, IdentityBinding, PreparedGrant, TokenOutcome,
@@ -30,13 +31,14 @@ const INVALID_JSON_BODY: &str = "the upstream token response is not valid JSON";
 impl<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
     AuthFlows<Join, Users, Bridge, Binding, Form, Faults, Tokens, Entropy>
 where
-    Join: DiscoveryJoin,
+    Join: DiscoveryJoin + Sync,
     Users: UserAccess,
     Bridge: BridgeMint,
     Binding: IdentityBinding,
     Form: UpstreamForm,
     Faults: FaultRenderer,
     Tokens: UserTokenStore,
+    Entropy: Sync,
 {
     // exchange_token_with_server (L1050-L1354): the grant is prepared and the mint armed before the code is spent.
     pub async fn exchange_token_with_server(
@@ -81,7 +83,7 @@ where
 
     async fn prepare_grant(&self, context: &GrantContext<'_>) -> Result<GrantPrep, FlowError> {
         if context.args.grant_type == "refresh_token" {
-            self.prepare_refresh_grant(context).await
+            prepare_refresh_grant(&self.bridge, context).await
         } else {
             self.prepare_code_grant(context).await
         }
@@ -107,7 +109,7 @@ where
         self.binding
             .enforce_oauth_identity_binding(&call)
             .await
-            .map_err(binding_rejection)?;
+            .map_err(|denied| binding_rejection(&denied))?;
         Ok(())
     }
 
@@ -170,11 +172,15 @@ where
         grant: &PreparedGrant,
         body: UpstreamToken,
     ) -> Result<FlowReply, FlowError> {
-        let rules = context.server.fields.token_validation.as_ref();
-        if let Some(rules) = rules.filter(|rules| !rules.is_empty()) {
+        let configured_rules = context.server.fields.token_validation.as_ref();
+        if let Some(nonempty_rules) = configured_rules.filter(|configured| !configured.is_empty()) {
             let validation = body.parsed.validation_input();
-            validate_token_response(&validation, rules, &context.server.fields.server_id)
-                .map_err(validation_rejection)?;
+            validate_token_response(
+                &validation,
+                nonempty_rules,
+                &context.server.fields.server_id,
+            )
+            .map_err(validation_rejection)?;
         }
         let proof = match body.parsed.fields.as_ref() {
             Some(fields) => {
@@ -225,7 +231,7 @@ where
         self.binding
             .enforce_oauth_identity_binding(&call)
             .await
-            .map_err(binding_rejection)
+            .map_err(|denied| binding_rejection(&denied))
     }
 }
 

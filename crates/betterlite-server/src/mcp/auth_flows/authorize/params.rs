@@ -28,16 +28,17 @@ pub(super) fn relay_redirect(
         .response_type
         .filter(|value| !value.is_empty())
         .unwrap_or("code");
-    let mut params = Vec::new();
-    params.push(("client_id".to_owned(), args.client_id.to_owned()));
-    params.push(("redirect_uri".to_owned(), args.redirect_uri.to_owned()));
-    params.push(("state".to_owned(), args.state.to_owned()));
-    params.push(("response_type".to_owned(), response_type.to_owned()));
-    params.push(("code_challenge".to_owned(), code_challenge.to_owned()));
-    params.push((
-        "code_challenge_method".to_owned(),
-        code_challenge_method.to_owned(),
-    ));
+    let mut params = vec![
+        ("client_id".to_owned(), args.client_id.to_owned()),
+        ("redirect_uri".to_owned(), args.redirect_uri.to_owned()),
+        ("state".to_owned(), args.state.to_owned()),
+        ("response_type".to_owned(), response_type.to_owned()),
+        ("code_challenge".to_owned(), code_challenge.to_owned()),
+        (
+            "code_challenge_method".to_owned(),
+            code_challenge_method.to_owned(),
+        ),
+    ];
     if let Some(scope) = given_or_server_scope(server, args.scope) {
         params.push(("scope".to_owned(), scope));
     }
@@ -95,8 +96,8 @@ pub(super) fn authorize_params(
 ) -> Vec<(String, String)> {
     let mut params = Vec::new();
     push_client_params(server, args, relay_state, request_base_url, &mut params);
-    if let Some(nonce) = nonce {
-        params.push(("nonce".to_owned(), nonce.to_owned()));
+    if let Some(nonce_value) = nonce {
+        params.push(("nonce".to_owned(), nonce_value.to_owned()));
     }
     if let Some(scope) = authorize_scope(server, args, enforce_mode(server)) {
         params.push(("scope".to_owned(), scope));

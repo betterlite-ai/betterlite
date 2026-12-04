@@ -110,6 +110,16 @@ impl World {
     }
 }
 
+pub(crate) trait FixtureSetup: Default {
+    #[must_use]
+    fn with_setup(mut self, setup: impl FnOnce(&mut Self)) -> Self {
+        setup(&mut self);
+        self
+    }
+}
+
+impl FixtureSetup for World {}
+
 // The synthetic servers the doD names: test-oauth-1 on https://mcp.example.test/sse with an IdP.
 pub(crate) fn flow_server(extra: &str) -> MCPServer {
     oauth_server(&format!(
@@ -140,8 +150,8 @@ pub(crate) fn bridge_callback_server() -> MCPServer {
     delegate_server(r#","dcr_bridge":true"#)
 }
 
-pub(crate) fn enforced(server: MCPServer) -> MCPServer {
-    let mut server = server;
+pub(crate) fn enforced(existing_server: MCPServer) -> MCPServer {
+    let mut server = existing_server;
     server.fields.oauth_identity_binding = Some(MCPOAuthIdentityBinding {
         mode: BindingMode::Enforce,
         issuer: "https://issuer.example.test".to_owned(),
@@ -230,13 +240,15 @@ pub(crate) fn location(reply: &FlowReply) -> String {
 pub(crate) struct FakeUsers {
     pub(crate) session: Option<String>,
     pub(crate) credential_user: Option<String>,
-    pub(crate) uses_gateway: bool,
+    pub(crate) gateway_credential: Option<()>,
     pub(crate) extracted: Option<String>,
     pub(crate) can_store: bool,
     pub(crate) reachable: bool,
     pub(crate) reach_error: Option<FlowError>,
     pub(crate) calls: Calls,
 }
+
+impl FixtureSetup for FakeUsers {}
 
 impl UserAccess for FakeUsers {
     fn session_user_id(
@@ -262,7 +274,7 @@ impl UserAccess for FakeUsers {
         _request: &RequestParts,
     ) -> impl Future<Output = bool> + Send {
         self.calls.push("uses_gateway".to_owned());
-        ready(self.uses_gateway)
+        ready(self.gateway_credential.is_some())
     }
 
     fn extract_user_id(
@@ -290,10 +302,10 @@ impl UserAccess for FakeUsers {
         server_id: &str,
     ) -> impl Future<Output = Result<bool, FlowError>> + Send {
         self.calls.push(format!("reach {user_id} {server_id}"));
-        if let Some(error) = &self.reach_error {
-            return ready(Err(error.clone()));
-        }
-        ready(Ok(self.reachable))
+        self.reach_error.as_ref().map_or_else(
+            || ready(Ok(self.reachable)),
+            |error| ready(Err(error.clone())),
+        )
     }
 }
 
@@ -396,14 +408,14 @@ impl BridgeMint for FakeBridge {
     ) -> impl Future<Output = Result<BridgeMintReady, OauthError>> + Send {
         self.calls
             .push(format!("prepare_mint {}", server.fields.server_id));
-        match &self.mint_error {
-            Some(error) => ready(Err(error.clone())),
-            None => {
+        self.mint_error.as_ref().map_or_else(
+            || {
                 let subject =
                     identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
                 ready(Ok(mint_ready(server, subject)))
-            }
-        }
+            },
+            |error| ready(Err(error.clone())),
+        )
     }
 
     fn prepare_refresh(
@@ -413,18 +425,20 @@ impl BridgeMint for FakeBridge {
     ) -> impl Future<Output = Result<BridgeRefreshReady, OauthError>> + Send {
         self.calls
             .push(format!("prepare_refresh {}", server.fields.server_id));
-        if let Some(error) = &self.refresh_error {
-            return ready(Err(error.clone()));
-        }
-        let upstream = self
-            .upstream_refresh_token
-            .clone()
-            .unwrap_or_else(|| "upstream-refresh".to_owned());
-        ready(Ok(BridgeRefreshReady {
-            ready: mint_ready(server, "sealed-user"),
-            upstream_refresh_token: SecretString::from(upstream),
-            upstream_scope: self.upstream_scope.clone(),
-        }))
+        self.refresh_error.as_ref().map_or_else(
+            || {
+                let upstream = self
+                    .upstream_refresh_token
+                    .clone()
+                    .unwrap_or_else(|| "upstream-refresh".to_owned());
+                ready(Ok(BridgeRefreshReady {
+                    ready: mint_ready(server, "sealed-user"),
+                    upstream_refresh_token: SecretString::from(upstream),
+                    upstream_scope: self.upstream_scope.clone(),
+                }))
+            },
+            |error| ready(Err(error.clone())),
+        )
     }
 
     fn finish_mint(
@@ -442,14 +456,16 @@ impl BridgeMint for FakeBridge {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(finished_mint(token_response));
-        if let Some(error) = &self.finish_error {
-            return Err(error.clone());
-        }
-        Ok(BridgeTokenBody {
-            access_token: SecretString::from("bridge-access"),
-            expires_in: 900,
-            refresh_token: Some(SecretString::from("bridge-refresh")),
-        })
+        self.finish_error.as_ref().map_or_else(
+            || {
+                Ok(BridgeTokenBody {
+                    access_token: SecretString::from("bridge-access"),
+                    expires_in: 900,
+                    refresh_token: Some(SecretString::from("bridge-refresh")),
+                })
+            },
+            |error| Err(error.clone()),
+        )
     }
 }
 
@@ -510,10 +526,10 @@ impl IdentityBinding for FakeBinding {
                     None => Vec::new(),
                 },
             });
-        match &self.denial {
-            Some(denial) => ready(Err(denial.clone())),
-            None => ready(Ok(self.proof.clone())),
-        }
+        self.denial.as_ref().map_or_else(
+            || ready(Ok(self.proof.clone())),
+            |denial| ready(Err(denial.clone())),
+        )
     }
 }
 
@@ -634,38 +650,31 @@ impl UserTokenStore for FakeTokens {
         token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let _server_id = &server.fields.server_id;
         self.stores
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(StoredCall::of(token, user_id, identity_binding_proof));
-        match &self.store_error {
-            Some(error) => ready(Err(error.clone())),
-            None => ready(Ok(())),
-        }
+        self.store_error
+            .as_ref()
+            .map_or_else(|| ready(Ok(())), |error| ready(Err(error.clone())))
     }
 
     fn warm_cache(
         &self,
         server: &MCPServer,
         user_id: &str,
-        access_token: &SecretString,
-        expires_in: Option<i64>,
+        token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        let token = StoredToken {
-            access_token,
-            refresh_token: None,
-            expires_in,
-            scopes: None,
-        };
+        let _server_id = &server.fields.server_id;
         self.warms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(StoredCall::of(&token, user_id, identity_binding_proof));
-        if let Some(error) = &self.warm_error {
-            return ready(Err(error.clone()));
-        }
-        ready(Ok(()))
+            .push(StoredCall::of(token, user_id, identity_binding_proof));
+        self.warm_error
+            .as_ref()
+            .map_or_else(|| ready(Ok(())), |error| ready(Err(error.clone())))
     }
 }
 
@@ -684,7 +693,7 @@ impl FakeEntropy {
 impl Random for FakeEntropy {
     fn url_safe_token(&self, bytes: usize) -> String {
         let mut counter = self.counter.lock().unwrap_or_else(PoisonError::into_inner);
-        *counter += 1;
+        *counter = counter.wrapping_add(1);
         let token = format!("entropy-{}-{bytes}", *counter);
         drop(counter);
         self.entered.push(token.clone());

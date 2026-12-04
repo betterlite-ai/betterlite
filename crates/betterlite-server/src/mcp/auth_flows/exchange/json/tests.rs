@@ -6,7 +6,7 @@ use betterlite_mcp::oauth_identity_binding::{BindingDenied, RejectionCode};
 use betterlite_mcp::oauth_state::token_rules::{TokenValidationFailure, TokenValidationValue};
 use betterlite_models::decisions::Json;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret as Expose;
 use serde_json::Number;
 
 use super::{
@@ -55,46 +55,18 @@ fn an_object_body_is_a_token_body() {
 fn the_validation_input_keeps_typed_tokens_and_provider_keys() {
     let response =
         body(r#"{"access_token":"secret","refresh_token":"r","id_token":"jwt","audience":"api"}"#);
+    let input = response.parsed.validation_input();
     assert_eq!(
-        response
-            .parsed
-            .validation_input()
-            .access_token
-            .map(|text| text.expose_secret()),
+        input.access_token.map(Expose::expose_secret),
         Some("secret")
     );
+    assert_eq!(input.refresh_token.map(Expose::expose_secret), Some("r"));
+    assert_eq!(input.id_token.map(Expose::expose_secret), Some("jwt"));
     assert_eq!(
-        response
-            .parsed
-            .validation_input()
-            .refresh_token
-            .map(|text| text.expose_secret()),
-        Some("r")
-    );
-    assert_eq!(
-        response
-            .parsed
-            .validation_input()
-            .id_token
-            .map(|text| text.expose_secret()),
-        Some("jwt")
-    );
-    assert_eq!(
-        response
-            .parsed
-            .validation_input()
-            .extensions
-            .get("audience"),
+        input.extensions.get("audience"),
         Some(&JsonValue::String("api".to_owned()))
     );
-    assert!(
-        response
-            .parsed
-            .validation_input()
-            .extensions
-            .get("access_token")
-            .is_none()
-    );
+    assert!(!input.extensions.contains_key("access_token"));
 }
 
 #[test]
@@ -155,7 +127,7 @@ fn the_binding_input_carries_the_id_token_as_a_secret() {
 }
 
 #[rstest]
-#[case::absent(r#"{}"#)]
+#[case::absent("{}")]
 #[case::empty(r#"{"id_token":""}"#)]
 #[case::null(r#"{"id_token":null}"#)]
 #[case::wrong_type(r#"{"id_token":42}"#)]
@@ -325,7 +297,7 @@ fn validation_rejection_names_the_field() {
 
 #[test]
 fn binding_rejection_carries_the_five_keys() {
-    let error = binding_rejection(BindingDenied {
+    let error = binding_rejection(&BindingDenied {
         code: RejectionCode::BindingFailed,
         description: "the token proves no identity".to_owned(),
         server_id: "server-1".to_owned(),
