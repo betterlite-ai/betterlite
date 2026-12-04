@@ -8,7 +8,6 @@ use crate::api::responses_mcp_results::McpToolResult;
 
 use super::error::StreamError;
 
-// initial_response -> mcp_discovery -> (continue_initial_response <-> tool_execution) -> finished
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
@@ -19,7 +18,6 @@ pub enum Phase {
     Finished,
 }
 
-// One client-visible frame: a provider event, or a pre-generated MCP discovery record.
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum RoundEvent {
@@ -27,7 +25,6 @@ pub enum RoundEvent {
     Discovery(StreamEvent),
 }
 
-// What B953 hands B954: emit a frame, run the collected round's tools, or end the stream.
 #[derive(Debug)]
 pub enum RoundStep {
     Emit(RoundEvent),
@@ -35,7 +32,6 @@ pub enum RoundStep {
     Finished,
 }
 
-// What B954 returns once the collected round's tools have run.
 pub struct SuppliedToolRound {
     pub results: Vec<McpToolResult>,
     pub pending_mcp_call_items: Vec<ResponseOutputItem>,
@@ -43,7 +39,6 @@ pub struct SuppliedToolRound {
     pub failure: Option<StreamError>,
 }
 
-// _compose_round_chunk's three outcomes.
 pub(crate) enum Composition {
     Emit(Box<ResponsesAPIStreamingResponse>),
     Suppressed,

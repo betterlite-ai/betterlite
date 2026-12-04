@@ -81,7 +81,6 @@ fn drive(
     }
 }
 
-// __anext__'s sequence bookkeeping around every frame the iterator hands out.
 fn record(
     round: &mut ResponsesMcpStreamRound,
     event: &RoundEvent,

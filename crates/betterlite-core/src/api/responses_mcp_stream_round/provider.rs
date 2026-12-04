@@ -9,7 +9,6 @@ use crate::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 
 use super::error::StreamError;
 
-// aresponses as the iterator calls it (_create_initial_response_iterator, L687-L729)
 #[async_trait]
 pub trait InitialProvider: Send + Sync {
     async fn create_initial(&self, params: &ParameterMap) -> Result<InitialAnswer, StreamError>;
@@ -28,7 +27,6 @@ pub enum InitialAnswer {
     Complete(Box<ResponsesApiResponse>),
 }
 
-// A provider's SSE payloads as the round's typed events, [DONE] ending the stream.
 pub struct PayloadEvents {
     pub source: Box<dyn PayloadSource>,
 }

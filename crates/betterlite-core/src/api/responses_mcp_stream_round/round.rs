@@ -131,7 +131,6 @@ impl ResponsesMcpStreamRound {
         })
     }
 
-    // _make_stream_error_event: the pinned error frame and its no-exception fallbacks.
     #[must_use]
     pub fn make_stream_error_event(&self) -> ResponsesAPIStreamingResponse {
         let failure = self.stream_error.as_ref();
@@ -155,7 +154,6 @@ impl ResponsesMcpStreamRound {
         })))
     }
 
-    // The pinned phase machine: every call returns one frame or a transition, never both.
     pub async fn next_step(&mut self) -> Result<RoundStep, RoundError> {
         loop {
             if let Some(step) = self.phase_step().await? {
@@ -164,7 +162,6 @@ impl ResponsesMcpStreamRound {
         }
     }
 
-    // One turn of that machine; a phase change answers None and the caller turns it again.
     async fn phase_step(&mut self) -> Result<Option<RoundStep>, RoundError> {
         match self.phase {
             Phase::InitialResponse => return self.handle_initial_response_phase().await,
@@ -187,7 +184,6 @@ impl ResponsesMcpStreamRound {
         Ok(None)
     }
 
-    // _create_follow_up_iterator's continuation: bank the finished round, then resume the next one.
     pub async fn advance(&mut self, supplied: SuppliedToolRound) -> Result<RoundStep, RoundError> {
         let Some(response) = self.collected_response.clone() else {
             self.phase = Phase::Finished;
@@ -212,7 +208,6 @@ impl ResponsesMcpStreamRound {
         Ok(self.failure_step())
     }
 
-    // Phase 4's tail: a failed follow-up becomes one error frame, never two.
     fn failure_step(&mut self) -> RoundStep {
         if self.stream_error.is_some() && !self.error_event_emitted {
             self.error_event_emitted = true;
@@ -222,7 +217,6 @@ impl ResponsesMcpStreamRound {
     }
 }
 
-// A constructor parameter read as its declared type; absent or null takes the default.
 fn parameter<T>(
     params: &ParameterMap,
     field: &'static str,

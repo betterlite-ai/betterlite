@@ -137,7 +137,6 @@ async fn run_once(
     })
 }
 
-// The create answer as JSON: the round's event list, or the plain response body.
 async fn answered(created: Created<()>, streaming: bool) -> Result<Json, SdkHttpError> {
     if streaming {
         stream_round_json(created).await
@@ -203,7 +202,6 @@ fn created_json(created: Created<()>) -> Result<Json, SdkHttpError> {
     }
 }
 
-// The MCP stream round's initial provider call: the eager send's live source, handed over on the first pull.
 async fn stream_round_json(created: Created<()>) -> Result<Json, SdkHttpError> {
     let Created::Live(live) = created else {
         return Err(SdkHttpError::Invalid(String::from(
@@ -262,7 +260,6 @@ async fn drive_round(round: &mut ResponsesMcpStreamRound) -> Result<Json, SdkHtt
     )])))
 }
 
-// The initial provider call already happened; the round's first pull gets its live source.
 struct Ready(Mutex<Option<ProviderStream>>);
 
 #[async_trait]

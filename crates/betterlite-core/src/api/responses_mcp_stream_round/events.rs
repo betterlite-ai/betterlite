@@ -14,7 +14,6 @@ fn field(event: &ResponsesAPIStreamingResponse, name: &str) -> Result<Option<Jso
     Ok(fields.get(name).cloned())
 }
 
-// getattr(chunk, "type", None) == expected: the declared type only, nothing inferred.
 pub fn has_type(event: &ResponsesAPIStreamingResponse, expected: &str) -> Result<bool, RoundError> {
     Ok(matches!(
         field(event, "type")?,
@@ -22,7 +21,6 @@ pub fn has_type(event: &ResponsesAPIStreamingResponse, expected: &str) -> Result
     ))
 }
 
-// The event's integer output_index, exactly as Python's isinstance(value, int) sees it.
 pub fn output_index(event: &ResponsesAPIStreamingResponse) -> Result<Option<i64>, RoundError> {
     match field(event, "output_index")? {
         Some(Json::Number(number)) => Ok(number.as_i64()),
@@ -33,7 +31,6 @@ pub fn output_index(event: &ResponsesAPIStreamingResponse) -> Result<Option<i64>
     }
 }
 
-// _set_event_field(chunk, "output_index", index + offset): only an integer index moves.
 pub fn shift_output_index(
     event: &mut ResponsesAPIStreamingResponse,
     offset: i64,

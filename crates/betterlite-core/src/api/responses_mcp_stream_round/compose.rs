@@ -13,7 +13,6 @@ use super::events::{has_type, output_index, shift_output_index};
 use super::round::ResponsesMcpStreamRound;
 use super::step::{Composition, Phase};
 
-// The workspace denies multiple_inherent_impl, so round composition lives on this trait.
 pub(crate) trait ComposeOps {
     fn compose_round_chunk(
         &mut self,
@@ -23,7 +22,6 @@ pub(crate) trait ComposeOps {
 }
 
 impl ComposeOps for ResponsesMcpStreamRound {
-    // _compose_round_chunk: fold one event into the single public lifecycle.
     fn compose_round_chunk(
         &mut self,
         mut event: ResponsesAPIStreamingResponse,
@@ -63,7 +61,6 @@ impl ComposeOps for ResponsesMcpStreamRound {
         Ok(Composition::ExecuteTools(response))
     }
 
-    // _absorb_round: bank a finished round, each answered function_call replaced by its mcp_call.
     fn absorb_round(&mut self, response: &ResponsesApiResponse) {
         let width = i64::try_from(response.output.len())
             .unwrap_or(i64::MAX)

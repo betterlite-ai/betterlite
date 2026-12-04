@@ -14,13 +14,11 @@ use super::error::StreamError;
 use super::log::RoundLog;
 use super::provider::InitialProvider;
 
-// base_iterator as the constructor receives it: a decoded stream, or a whole response.
 pub enum BaseIterator {
     Stream(Box<dyn AsyncResponsesEventStream<Error = StreamError>>),
     Complete(Box<ResponsesApiResponse>),
 }
 
-// The constructor's arguments, already decoded by the caller.
 pub struct RoundInput {
     pub base_iterator: Option<BaseIterator>,
     pub mcp_events: Vec<StreamEvent>,
@@ -31,7 +29,6 @@ pub struct RoundInput {
     pub client_side_auth_header_name: String,
 }
 
-// What the round cannot build itself: the provider seam, the logger and the id source.
 pub struct RoundDeps {
     pub provider: Arc<dyn InitialProvider>,
     pub log: Arc<dyn RoundLog>,

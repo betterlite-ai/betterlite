@@ -7,7 +7,6 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 
-// Item identity only: item models differ between the two stacks while type, id and call_id agree.
 fn projected(items: &[ResponseOutputItem]) -> Result<Vec<Value>, Box<HelperError>> {
     items
         .iter()

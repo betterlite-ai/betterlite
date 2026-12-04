@@ -17,7 +17,6 @@ use super::provider::{InitialAnswer, ProviderStream};
 use super::round::ResponsesMcpStreamRound;
 use super::step::{Composition, Phase, RoundEvent, RoundStep};
 
-// The workspace denies multiple_inherent_impl, so the phase helpers live on this trait.
 pub(crate) trait PhaseOps {
     async fn handle_initial_response_phase(&mut self) -> Result<Option<RoundStep>, RoundError>;
     async fn pull_initial_event(
@@ -40,7 +39,6 @@ pub(crate) trait PhaseOps {
 }
 
 impl PhaseOps for ResponsesMcpStreamRound {
-    // _handle_initial_response_phase (L517-L577).
     async fn handle_initial_response_phase(&mut self) -> Result<Option<RoundStep>, RoundError> {
         if self.base_iterator.is_none() {
             self.create_initial_stream().await;
@@ -101,7 +99,6 @@ impl PhaseOps for ResponsesMcpStreamRound {
         }
     }
 
-    // _process_base_iterator_chunk (L655-L685).
     async fn process_base_iterator_chunk(&mut self) -> Result<Option<RoundStep>, RoundError> {
         let Some(mut base) = self.base_iterator.take() else {
             return Ok(Some(self.finish_stream_round()));
@@ -119,13 +116,11 @@ impl PhaseOps for ResponsesMcpStreamRound {
         self.compose_step(event)
     }
 
-    // Phase 1 and phase 3 end: a completed round already moved to tool_execution, so the stream ends here.
     fn finish_stream_round(&mut self) -> RoundStep {
         self.phase = Phase::Finished;
         RoundStep::Finished
     }
 
-    // A whole response as the base: auto-execution collects it; a round without tool calls ends the stream.
     fn start_tool_round(&mut self, response: Box<ResponsesApiResponse>) -> RoundStep {
         if !self.should_auto_execute {
             self.phase = Phase::Finished;
@@ -141,7 +136,6 @@ impl PhaseOps for ResponsesMcpStreamRound {
         RoundStep::ExecuteTools(response)
     }
 
-    // Phase 3: a later response event takes the first cached id and rewrites any other.
     fn repair_response_id(&mut self, event: &mut ResponsesAPIStreamingResponse) {
         let Some(cached) = self.cached_response_id.clone() else {
             let current = nested_response(event).map(|response| response.id.clone());
@@ -179,7 +173,6 @@ impl PhaseOps for ResponsesMcpStreamRound {
         }
     }
 
-    // _create_initial_response_iterator (L687-L729).
     async fn create_initial_stream(&mut self) {
         let mut params = self.original_request_params.clone();
         params.insert(String::from("stream"), JsonValue::Bool(true));
@@ -239,7 +232,6 @@ impl PhaseOps for ResponsesMcpStreamRound {
     }
 }
 
-// len(params["tools"]) as the pinned f-string sees it, and 0 when tools is absent or empty.
 fn tool_count(params: &ParameterMap) -> usize {
     match params.get("tools") {
         Some(JsonValue::Array(items)) => items.len(),

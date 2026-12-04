@@ -3,7 +3,6 @@ use thiserror::Error;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
 use crate::api::responses_parameters::error::ResponsesParametersError;
 
-// One provider-stream failure as the iterator saw it: status_code and text of the exception, both optional
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{message}")]
 pub struct StreamError {

@@ -16,7 +16,6 @@ pub trait RoundLog: Send + Sync {
     fn record(&self, diagnostic: RoundDiagnostic);
 }
 
-// A log that keeps nothing, for callers that only read the round's frames.
 pub struct NoLog;
 
 impl RoundLog for NoLog {
