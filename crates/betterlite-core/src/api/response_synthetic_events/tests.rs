@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::event_types::{Extra, OutputTextDeltaEvent};
 use betterlite_openai::api::responses_event_records::records::{
@@ -25,7 +26,7 @@ use super::billing::{
     BilledTerminal, UsageEstimate, UsageSource, billed_terminal_object, billed_terminal_response,
     usage_as_model,
 };
-use super::builder::build_synthetic_response_events;
+use super::builder::{build_synthetic_response_events, build_unstamped_events};
 use super::chunks::{EventBudget, MAX_SYNTHETIC_BYTES, MAX_SYNTHETIC_EVENTS};
 use super::constants::TOOL_ARGUMENTS_DELTA_EVENTS;
 use super::copies::{LoggedCopy, LoggingEvent, logging_copy};
@@ -214,12 +215,14 @@ fn position(events: &[Json], event_type: &str) -> usize {
         .expect("event present")
 }
 
-fn build(
+async fn build(
     transformed: &mut ResponsesApiResponse,
     calculator: Option<&FixedCost>,
     chunk_size: i64,
 ) -> Vec<Json> {
-    let events = build_synthetic_response_events(transformed, calculator, chunk_size).unwrap();
+    let events = build_synthetic_response_events(transformed, calculator, chunk_size)
+        .await
+        .unwrap();
     events_json(&events)
 }
 
@@ -289,10 +292,12 @@ fn cost_label(target: &CostTarget<'_>) -> String {
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for FixedCost {
     type Error = CostFailure;
 
-    fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
+    async fn response_cost(&self, target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
+        tokio::task::yield_now().await;
         self.calls
             .lock()
             .map_err(|_poison| CostFailure)?
@@ -341,8 +346,10 @@ impl FixedEstimate {
     }
 }
 
+#[async_trait]
 impl UsageEstimate for FixedEstimate {
-    fn estimate(&self) -> Option<ResponseApiUsage> {
+    async fn estimate(&self) -> Option<ResponseApiUsage> {
+        tokio::task::yield_now().await;
         let mut calls = self.calls.lock().unwrap();
         *calls = calls.saturating_add(1);
         drop(calls);
@@ -383,10 +390,12 @@ impl FixedTokenization {
     }
 }
 
+#[async_trait]
 impl UsageTokenization for FixedTokenization {
     type Error = CostFailure;
 
-    fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
+    async fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
+        tokio::task::yield_now().await;
         if self.fails {
             return Err(CostFailure);
         }
@@ -400,7 +409,8 @@ impl UsageTokenization for FixedTokenization {
         Ok(self.messages.clone())
     }
 
-    fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
+    async fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
+        tokio::task::yield_now().await;
         self.counts
             .lock()
             .map_err(|_poison| CostFailure)?
@@ -429,4 +439,5 @@ mod estimate;
 mod items;
 mod lifecycle;
 mod parts;
+mod pending;
 mod stamping;
