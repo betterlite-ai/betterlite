@@ -1,0 +1,12 @@
+task: B950
+deviations:
+  - what: Invalid traceback-limit environment values warn and fall back to 100.
+    why: B950 requires invalid-value fallback; the pinned int conversion aborts module import on these values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1551
+  - what: Tool execution has injected deadlines and argument-byte and call-count limits.
+    why: B950 requires ApiLimits and bounded waits; these bounds prevent unbounded work or a hung callback from hanging the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L718-L735
+  - what: Execution, missing-name and logging-failure diagnostics omit raw arguments and exception text.
+    why: These values may contain credentials; diagnostic levels and continuation behavior are preserved without leaking the values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L729
+kept_bugs: []

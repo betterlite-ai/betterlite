@@ -1,0 +1,6 @@
+kind: helper
+name: denied-tool-call
+call:
+  responses_mcp_execute: {"tool_server_map": {"weather-lookup": "weather"}, "tool_calls": [{"id": "call-1", "name": "weather-lookup", "arguments": "{}"}], "response": {"content": [], "isError": false}, "status": 403}
+env: {}
+compare: {ignore: []}

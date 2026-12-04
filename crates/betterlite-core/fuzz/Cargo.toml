@@ -600,3 +600,10 @@ path = "fuzz_targets/executed_batch_input.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "responses_mcp_execute"
+path = "fuzz_targets/responses_mcp_execute.rs"
+test = false
+doc = false
+bench = false
