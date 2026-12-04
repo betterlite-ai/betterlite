@@ -257,5 +257,4 @@ fn details_map(entries: &[(&str, Option<i64>)]) -> BTreeMap<String, Option<u64>>
     map
 }
 
-#[cfg(test)]
 mod tests;
