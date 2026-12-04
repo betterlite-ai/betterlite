@@ -48,11 +48,10 @@ pub(super) fn select(
     .map_err(|error| {
         MessagesFailure::with_status(400_u16, "BadRequestError", error.to_string()).into_native()
     })?;
-    let params = convert(&resolution.optional_params)?;
     Ok(SelectedRequest {
         model: model.to_owned(),
         messages,
-        params,
+        params: request_params,
         resolution,
     })
 }

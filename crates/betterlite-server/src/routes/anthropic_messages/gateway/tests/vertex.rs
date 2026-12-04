@@ -210,7 +210,7 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     let body = answer_of(
         dispatch
             .dispatch(object(
-                r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}"#,
+                r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"litellm_call_id":"00000000-0000-0000-0000-000000000001","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
             ))
             .await
             .unwrap(),
@@ -218,7 +218,7 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     assert_eq!(text_of(&body), Some("hello"));
     let outcome = dispatch
         .dispatch(object(
-            r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true}"#,
+            r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true,"litellm_call_id":"00000000-0000-0000-0000-000000000002","litellm_metadata":{"sentinel":"private"},"timeout":6000}"#,
         ))
         .await
         .unwrap();
@@ -257,19 +257,18 @@ fn assert_vertex_requests(requests: &[VertexMessagesRequest]) {
             .to_ascii_lowercase()
             .contains("authorization: bearer vertex-access-token")
     );
-    assert!(
-        partner
-            .body
-            .contains("\"anthropic_version\":\"vertex-2023-10-16\"")
-    );
-    assert!(!partner.body.contains("\"model\""));
+    assert_vertex_body(&partner.body, false);
     let streamed = &requests[3];
     assert!(streamed.line.contains("streamRawPredict?alt=sse"));
-    assert!(partner.body.contains(r#""max_tokens":16"#));
-    assert!(partner.body.contains(r#""hello""#));
-    assert!(streamed.body.contains(r#""max_tokens":16"#));
-    assert!(streamed.body.contains(r#""hello""#));
-    assert!(streamed.body.contains(r#""stream":true"#));
+    assert_vertex_body(&streamed.body, true);
+}
+
+fn assert_vertex_body(body: &str, stream: bool) {
+    let mut expected = object(
+        r#"{"anthropic_version":"vertex-2023-10-16","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}"#,
+    );
+    expected.insert(String::from("stream"), Json::Bool(stream));
+    assert_eq!(object(body), expected);
 }
 
 #[test]

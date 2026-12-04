@@ -135,7 +135,13 @@ pub(super) fn captured_body(request: &str) -> Object {
 
 fn verify_body(body: &Object, route: VertexPartnerRoute, model: &str) {
     if route == VertexPartnerRoute::Gemma {
-        assert_eq!(body["@requestFormat"], "chatCompletions");
+        assert_eq!(
+            body["instances"],
+            serde_json::json!([{
+                "@requestFormat": "chatCompletions",
+                "messages": [{"role": "user", "content": "hello"}]
+            }])
+        );
     } else if model.starts_with("claude-") {
         assert_eq!(body["anthropic_version"], "vertex-2023-10-16");
         assert!(!body.contains_key("is_vertex_request"));
