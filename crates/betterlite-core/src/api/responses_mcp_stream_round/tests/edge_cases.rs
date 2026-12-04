@@ -1,5 +1,20 @@
+use super::super::provider::PayloadEvents;
 use super::super::step::{RoundStep, SuppliedToolRound};
 use super::{added, build, created_frame, lifecycle, message, stream, text};
+use crate::api::responses_handler::streams::AsyncResponsesEventStream as _;
+use crate::api::responses_stream_driver::source::PrefetchedSource;
+
+#[tokio::test]
+async fn payload_failure_keeps_its_diagnostic() {
+    let mut events = PayloadEvents {
+        source: Box::new(PrefetchedSource::new(vec![Ok(b"not-json".to_vec())])),
+    };
+    let Some(Err(error)) = events.next_event().await else {
+        panic!("a malformed provider payload reports a stream error");
+    };
+    assert_eq!(error.status_code, None);
+    assert!(!error.message.is_empty());
+}
 
 #[tokio::test]
 async fn advance_without_a_collected_round_ends_quietly() {
