@@ -9,14 +9,18 @@ from pydantic import JsonValue, TypeAdapter
 
 from .inputs import Input, TokenBody
 from .listing import listing, outcome
-from .outputs import OAuthOutput
+from .outputs import ListingOutput, OAuthOutput, OutcomeOutput
 
 
 def run(input_value: Input) -> JsonValue:
     if input_value["operation"] == "list":
-        return TypeAdapter(JsonValue).validate_python(listing(input_value))
+        return TypeAdapter(JsonValue).validate_json(
+            TypeAdapter(ListingOutput).dump_json(listing(input_value))
+        )
     if input_value["operation"] == "outcome":
-        return TypeAdapter(JsonValue).validate_python(outcome(input_value))
+        return TypeAdapter(JsonValue).validate_json(
+            TypeAdapter(OutcomeOutput).dump_json(outcome(input_value))
+        )
     response = httpx.Response(input_value["status"], text=input_value["body"])
     if input_value["operation"] == "token":
         fault = classify_upstream_token_rejection(response, input_value["source"], "oracle")
@@ -32,4 +36,4 @@ def run(input_value: Input) -> JsonValue:
         ],
         "dcr": dcr_fault_detail(fault),
     }
-    return TypeAdapter(JsonValue).validate_python(output)
+    return TypeAdapter(JsonValue).validate_json(TypeAdapter(OAuthOutput).dump_json(output))
