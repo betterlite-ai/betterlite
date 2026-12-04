@@ -213,7 +213,7 @@ async fn collect_frames(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError
     SelfHosted::Petals,
     "/",
     r#"{"outputs":"hi"}"#,
-    ("POST / HTTP/1.1", "max_new_tokens="),
+    ("POST / HTTP/1.1", "temperature=0.25"),
     None
 )]
 #[tokio::test(flavor = "multi_thread")]
@@ -227,6 +227,7 @@ async fn native_chat_requests(
     let (result, wire) = exchange(member, chat(false), path, reply, "application/json").await;
     assert!(wire.starts_with(expected.0), "{wire}");
     assert!(body_of(&wire).contains(expected.1), "{wire}");
+    assert!(body_of(&wire).contains("hi"), "{wire}");
     assert_eq!(
         header_of(&wire, "authorization").as_deref(),
         authorization,
@@ -475,4 +476,43 @@ async fn serve_reply(listener: TcpListener, content_type: &str, reply: &str) -> 
         .expect("the reply");
     socket.shutdown().await.expect("the close");
     request
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counters_count_full_inputs() {
+    use super::counter::RuntimeCount;
+    use crate::ollama_chat::usage::TokenCounter as ChatCounter;
+    use crate::ollama_generate::embed::TokenEncoder;
+    use crate::petals::reply::TokenCounter as PetalsCounter;
+    use crate::triton::embedding::TextTokenCounter;
+    use betterlite_prompts::message_content::Message;
+
+    let runtime = server_runtime(NO_SETTINGS, &[]);
+    let counter = RuntimeCount {
+        counter: runtime.counter.as_ref(),
+        model: "gpt-4o",
+    };
+    let text = "Count every token in this complete sentence about a purple bicycle.";
+    let messages: Vec<Message> = serde_json::from_str(
+        r#"[{"role":"user","content":"Count every token in this complete sentence about a purple bicycle."}]"#,
+    ).unwrap();
+    assert!(
+        ChatCounter::count_messages(&counter, &messages)
+            .await
+            .unwrap()
+            > 1_u64
+    );
+    assert!(ChatCounter::count_text(&counter, text).await.unwrap() > 1_u64);
+    assert!(TokenEncoder::encode(&counter, text).await.unwrap().len() > 1_usize);
+    assert!(PetalsCounter::count_text(&counter, text).await.unwrap() > 1_i64);
+    assert!(TextTokenCounter::count_text(&counter, "gpt-4o", text).unwrap() > 1_usize);
+}
+
+#[test]
+fn native_authorization_is_sensitive() {
+    let supplied = BTreeMap::from([(String::from("Authorization"), String::from("Bearer sk-key"))]);
+    let headers = super::header_map(Some(&supplied)).unwrap();
+    let value = headers.get("authorization").unwrap();
+    assert_eq!(value.to_str().unwrap(), "Bearer sk-key");
+    assert!(value.is_sensitive());
 }

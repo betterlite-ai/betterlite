@@ -247,3 +247,5 @@ enum RendererContent<'request> {
     Parts(&'request [ContentPart]),
     Null,
 }
+
+mod tests;

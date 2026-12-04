@@ -125,3 +125,5 @@ pub(super) fn usage(value: ChatUsage) -> Usage {
         extra: JsonObject::new(),
     }
 }
+
+mod tests;

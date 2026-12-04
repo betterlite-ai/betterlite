@@ -122,3 +122,5 @@ fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> {
     }
     map
 }
+
+mod tests;
