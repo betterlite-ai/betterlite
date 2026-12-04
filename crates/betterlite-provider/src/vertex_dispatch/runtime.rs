@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_core::vertex_completion_dispatch::{
-    Entry, Resolution, Route, SelectionRequest, VertexCompletionDispatchError, select,
+    Entry, Resolution, Route, SelectionRequest, select,
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::verbose_hooks::VerboseHooks;
@@ -25,13 +25,7 @@ use super::{gemini, partner};
 
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
 pub struct CatalogLookup {
-    catalog: Arc<ModelCatalog>,
-}
-
-impl CatalogLookup {
-    pub fn new(catalog: Arc<ModelCatalog>) -> Self {
-        Self { catalog }
-    }
+    pub catalog: Arc<ModelCatalog>,
 }
 
 impl ModelCapabilityLookup for CatalogLookup {
@@ -108,7 +102,7 @@ fn resolve(
     request: &VertexChatRequest,
     settings: &betterlite_config::vertex::VertexDispatchSettings,
 ) -> Result<Resolution, VertexChatFailure> {
-    let options = convert::options(&request.request).map_err(encode)?;
+    let options = convert::options(&request.request)?;
     let litellm_params = convert::litellm_params(request);
     let pinned = convert::pinned(request);
     select(
@@ -124,24 +118,16 @@ fn resolve(
         },
         settings,
     )
-    .map_err(select_failure)
+    // a setting LiteLLM would raise on is the caller's error, answered before any request goes out
+    .map_err(|error| VertexChatFailure::Request {
+        status: 400,
+        message: error.to_string(),
+    })
 }
 
 const fn core_entry(entry: VertexEntry) -> Entry {
     match entry {
         VertexEntry::Normal => Entry::Normal,
         VertexEntry::Beta => Entry::Beta,
-    }
-}
-
-pub(crate) fn encode(source: serde_json::Error) -> VertexChatFailure {
-    VertexChatFailure::Encode { source }
-}
-
-// A setting LiteLLM would raise on is the caller's error, answered before any request goes out
-pub(crate) fn select_failure(error: VertexCompletionDispatchError) -> VertexChatFailure {
-    VertexChatFailure::Request {
-        status: 400,
-        message: error.to_string(),
     }
 }

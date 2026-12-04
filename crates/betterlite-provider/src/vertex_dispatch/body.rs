@@ -11,8 +11,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde_with::skip_serializing_none;
 
-// LiteLLM's ModelResponse dump for a buffered Gemini answer: nulls drop at every level, the four vertex metadata
-// lists stay even when empty, and a choice keeps the provider's own finish reason beside the mapped one.
+// LiteLLM's ModelResponse dump for a buffered Gemini answer: nulls drop, empty metadata lists stay, native finish reason kept.
 #[skip_serializing_none]
 #[derive(Serialize)]
 struct WireResponse<'response> {
@@ -125,9 +124,12 @@ fn choice(found: &Choice) -> WireChoice<'_> {
         index: found.index,
         message: message(&found.message),
         logprobs: found.logprobs.as_ref(),
-        provider_specific_fields: found.native_finish_reason.as_deref().map(|native| WireNative {
-            native_finish_reason: native,
-        }),
+        provider_specific_fields: found
+            .native_finish_reason
+            .as_deref()
+            .map(|native| WireNative {
+                native_finish_reason: native,
+            }),
     }
 }
 
@@ -151,7 +153,10 @@ fn usage(found: &Usage) -> WireUsage {
         completion_tokens: found.completion_tokens,
         prompt_tokens: found.prompt_tokens,
         total_tokens: found.total_tokens,
-        completion_tokens_details: found.completion_tokens_details.as_ref().map(completion_details),
+        completion_tokens_details: found
+            .completion_tokens_details
+            .as_ref()
+            .map(completion_details),
         prompt_tokens_details: found.prompt_tokens_details.as_ref().map(prompt_details),
     }
 }

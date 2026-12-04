@@ -21,7 +21,6 @@ mod frames;
 pub mod gemini;
 pub mod partner;
 pub mod runtime;
-#[cfg(test)]
 mod tests;
 
 pub use runtime::VertexChatRuntime;

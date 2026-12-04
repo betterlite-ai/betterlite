@@ -4,16 +4,17 @@ use betterlite_core::vertex_completion_dispatch::{Resolution, Route};
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest,
 };
+use betterlite_prompts::arguments::json::Object;
 use http::HeaderMap;
 
 use crate::vertex_partner_dispatch::{
     VertexPartnerInput, VertexPartnerResult, VertexPartnerRoute, completion,
 };
 
-use super::convert;
+use super::convert::credential_json;
 use super::frames;
 use super::gemini::provider_failure;
-use super::runtime::{VertexChatRuntime, encode};
+use super::runtime::VertexChatRuntime;
 
 // B032's partner, Gemma and Model Garden operations, given the deployment's resolved project and credentials
 pub(crate) async fn dispatch<Fetch>(
@@ -25,12 +26,11 @@ pub(crate) async fn dispatch<Fetch>(
         route: route(resolution.route)?,
         model: request.model.clone(),
         messages: request.request.messages.clone(),
-        optional_params: convert::object(&resolution.optional_params).map_err(encode)?,
-        litellm_params: convert::object(&resolution.litellm_params).map_err(encode)?,
-        vertex_credentials: resolution
-            .credentials
-            .as_ref()
-            .map(convert::credential_json),
+        optional_params: serde_json::from_value(serde_json::to_value(
+            &resolution.optional_params,
+        )?)?,
+        litellm_params: serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?,
+        vertex_credentials: resolution.credentials.as_ref().map(credential_json),
         vertex_project: resolution.project.clone(),
         vertex_location: resolution.location.clone(),
         api_base: resolution.api_base.clone(),
@@ -39,7 +39,7 @@ pub(crate) async fn dispatch<Fetch>(
     };
     match completion(input, &runtime.catalog, &runtime.partner).await {
         Ok(VertexPartnerResult::Chat(response)) => Ok(VertexChatAnswer::Complete {
-            body: serde_json::to_vec(&response).map_err(encode)?,
+            body: serde_json::to_vec(&response)?,
             headers: HeaderMap::new(),
         }),
         Ok(VertexPartnerResult::Stream(stream)) => Ok(VertexChatAnswer::Stream {

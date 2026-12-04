@@ -80,6 +80,12 @@ pub enum VertexChatFailure {
     },
 }
 
+impl From<serde_json::Error> for VertexChatFailure {
+    fn from(source: serde_json::Error) -> Self {
+        Self::Encode { source }
+    }
+}
+
 // The whole vertex_ai chat composition behind one object, so the executor never names a provider crate.
 pub trait VertexChatDispatch: Send + Sync {
     fn dispatch<'call>(&'call self, call: VertexChatCall<'call>) -> VertexChatFuture<'call>;

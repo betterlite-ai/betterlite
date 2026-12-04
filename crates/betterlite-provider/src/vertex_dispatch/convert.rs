@@ -3,8 +3,6 @@ use betterlite_core::vertex_embedding_dispatch::Pinned;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::vertex::VertexChatRequest;
-use betterlite_prompts::arguments::json::Object;
-use betterlite_prompts::message_content::Message;
 use secrecy::ExposeSecret as _;
 
 // LiteLLM reads these kwargs itself, so they never reach the provider's optional params
@@ -66,17 +64,6 @@ pub(crate) fn pinned(call: &VertexChatRequest) -> Pinned {
             .filter(|base| !base.is_empty())
             .map(str::to_owned),
     }
-}
-
-// The handler's options are the prompt crate's ordered object, one JSON conversion away from the dispatch's map
-pub(crate) fn object(extra: &Extra) -> Result<Object, serde_json::Error> {
-    let text = serde_json::to_string(extra)?;
-    serde_json::from_str(&text)
-}
-
-pub(crate) fn messages(request: &ChatRequest) -> Result<Vec<Message>, serde_json::Error> {
-    let text = serde_json::to_string(&request.messages)?;
-    serde_json::from_str(&text)
 }
 
 // the credential as the document text the partner operations decode again at their boundary

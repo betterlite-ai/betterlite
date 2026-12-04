@@ -4,7 +4,9 @@ use betterlite_core::vertex_completion_dispatch::Resolution;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry,
 };
+use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
+use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
 use betterlite_vertex::gemini_http::error::GeminiHttpError;
@@ -17,10 +19,9 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use super::body;
-use super::convert;
 use super::error::envelope;
 use super::frames;
-use super::runtime::{VertexChatRuntime, encode};
+use super::runtime::VertexChatRuntime;
 
 // B1327's GeminiCall, given the composition's catalog, credentials, cache and counters
 pub(crate) async fn dispatch<Fetch>(
@@ -31,9 +32,12 @@ pub(crate) async fn dispatch<Fetch>(
 where
     Fetch: RemoteMediaFetcher + Sync,
 {
-    let messages = convert::messages(&request.request).map_err(encode)?;
-    let optional_params = convert::object(&resolution.optional_params).map_err(encode)?;
-    let litellm_params = convert::object(&resolution.litellm_params).map_err(encode)?;
+    let messages: Vec<Message> =
+        serde_json::from_value(serde_json::to_value(&request.request.messages)?)?;
+    let optional_params: Object =
+        serde_json::from_value(serde_json::to_value(&resolution.optional_params)?)?;
+    let litellm_params: Object =
+        serde_json::from_value(serde_json::to_value(&resolution.litellm_params)?)?;
     let extra_headers = BTreeMap::new();
     let call = GeminiCall {
         provider: provider(request.entry),
@@ -70,7 +74,7 @@ where
         .map_err(failure)?
     {
         GeminiReply::Complete(response) => Ok(VertexChatAnswer::Complete {
-            body: body::complete(&response).map_err(encode)?,
+            body: body::complete(&response)?,
             headers: HeaderMap::new(),
         }),
         GeminiReply::Stream(stream) => Ok(VertexChatAnswer::Stream {
