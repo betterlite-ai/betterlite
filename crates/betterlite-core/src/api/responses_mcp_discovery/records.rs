@@ -28,9 +28,8 @@ pub struct DiscoverySettings {
 
 // A request's metadata or litellm_metadata bucket, whose one typed key is the principal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(bound(deserialize = "Auth: serde::Deserialize<'de>"))]
 pub struct MetadataBucket<Auth> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub user_api_key_auth: Option<Auth>,
     #[serde(flatten)]
     pub fields: MetadataMap,
@@ -66,15 +65,11 @@ impl SecretFields {
 
 // The kwargs MCPRequestContext.resolve reads, with the auth hoisted out of the metadata buckets.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(bound(deserialize = "Auth: serde::Deserialize<'de>"))]
 pub struct DiscoveryRequest<Auth> {
     #[serde(default)]
     pub secret_fields: Option<SecretFields>,
-    #[serde(default)]
     pub user_api_key_auth: Option<Auth>,
-    #[serde(default)]
     pub metadata: Option<MetadataBucket<Auth>>,
-    #[serde(default)]
     pub litellm_metadata: Option<MetadataBucket<Auth>>,
     #[serde(default)]
     pub litellm_params: Option<ParentParams>,
@@ -135,7 +130,6 @@ where
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(bound(deserialize = "Auth: serde::Deserialize<'de>"))]
 pub struct ResponsesMcpDiscoveryInput<Auth> {
     pub request: DiscoveryRequest<Auth>,
     #[serde(default)]
