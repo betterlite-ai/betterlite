@@ -1,0 +1,114 @@
+kind: http_scenario
+name: chat-vertex-gemini-routes
+config: |-
+  model_list:
+    - model_name: gemini-v1
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: {type: authorized_user, client_id: oracle-client-id, client_secret: oracle-client-secret, refresh_token: oracle-refresh-v1, token_uri: "{{upstream}}/token"}
+    - model_name: gemini-alias
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: {type: authorized_user, client_id: oracle-client-id, client_secret: oracle-client-secret, refresh_token: oracle-refresh-alias, token_uri: "{{upstream}}/token"}
+    - model_name: gemini-engines
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: {type: authorized_user, client_id: oracle-client-id, client_secret: oracle-client-secret, refresh_token: oracle-refresh-engines, token_uri: "{{upstream}}/token"}
+    - model_name: gemini-deployments
+      litellm_params:
+        model: vertex_ai_beta/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: {type: authorized_user, client_id: oracle-client-id, client_secret: oracle-client-secret, refresh_token: oracle-refresh-deployments, token_uri: "{{upstream}}/token"}
+env: {}
+steps:
+  - name: v1-chat-completions
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-gemini-v1}
+      body:
+        model: gemini-v1
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from the v1 route}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 5, totalTokenCount: 9}
+          modelVersion: gemini-2.5-flash
+    compare: {headers: [content-type, x-litellm-call-id], headers_present: [x-litellm-model-id], upstream_headers: [authorization], ignore: []}
+  - name: chat-completions-alias
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-gemini-alias}
+      body:
+        model: gemini-alias
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from the alias route}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 5, totalTokenCount: 9}
+          modelVersion: gemini-2.5-flash
+    compare: {headers: [content-type, x-litellm-call-id], headers_present: [x-litellm-model-id], upstream_headers: [authorization], ignore: []}
+  - name: engines-route
+    request:
+      method: POST
+      path: /engines/gemini-engines/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-gemini-engines}
+      body:
+        model: gemini-engines
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from the engines route}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 6, totalTokenCount: 10}
+          modelVersion: gemini-2.5-flash
+    compare: {headers: [content-type, x-litellm-call-id], headers_present: [x-litellm-model-id], upstream_headers: [authorization], ignore: []}
+  - name: deployments-route
+    request:
+      method: POST
+      path: /openai/deployments/gemini-deployments/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-gemini-deployments}
+      body:
+        model: gemini-deployments
+        messages: [{role: user, content: Say hello.}]
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello from the deployments route}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 6, totalTokenCount: 10}
+          modelVersion: gemini-2.5-flash
+    compare: {headers: [content-type, x-litellm-call-id], headers_present: [x-litellm-model-id], upstream_headers: [authorization], ignore: []}

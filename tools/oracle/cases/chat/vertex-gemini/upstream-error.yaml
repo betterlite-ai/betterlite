@@ -1,0 +1,41 @@
+name: chat-vertex-gemini-upstream-error
+config: |
+  model_list:
+    - model_name: gemini-model
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: {type: authorized_user, client_id: oracle-client-id, client_secret: oracle-client-secret, refresh_token: oracle-refresh-token, token_uri: "{{upstream}}/token"}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-gemini-error
+  body:
+    model: gemini-model
+    messages:
+      - {role: user, content: Say hello.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
+  - status: 429
+    headers: {content-type: application/json}
+    body:
+      error:
+        code: 429
+        message: Resource has been exhausted (e.g. check quota).
+        status: RESOURCE_EXHAUSTED
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-model-id]
+  upstream_headers: [authorization]
+  ignore:
+    - pointer: /upstream/0/body
+      why: google-auth posts the refresh as a form body and betterlite's Google auth posts it as JSON.
+    - {pointer: /error/message, why: betterlite writes its own message}

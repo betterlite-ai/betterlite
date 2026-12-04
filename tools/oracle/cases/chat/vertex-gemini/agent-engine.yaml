@@ -1,0 +1,41 @@
+name: chat-vertex-gemini-agent-engine
+config: |
+  model_list:
+    - model_name: oracle-agent
+      litellm_params:
+        model: vertex_ai/agent_engine/oracle-engine
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: {type: authorized_user, client_id: oracle-client-id, client_secret: oracle-client-secret, refresh_token: oracle-refresh-token, token_uri: "{{upstream}}/token"}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-gemini-agent
+  body:
+    model: oracle-agent
+    messages:
+      - {role: user, content: "What is the weather?"}
+    user: oracle-user
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: oracle-access-token, expires_in: 3600, token_type: Bearer}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"content": {"parts": [{"text": "Sunny"}], "role": "model"}}'
+      - '{"content": {"parts": [{"text": "Sunny and warm"}], "role": "model"}, "finish_reason": "STOP", "usage_metadata": {"prompt_token_count": 5, "candidates_token_count": 3, "total_token_count": 8}}'
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-model-id]
+  upstream_headers: [authorization]
+  ignore:
+    - pointer: /upstream/0/body
+      why: google-auth posts the refresh as a form body and betterlite's Google auth posts it as JSON.
+    - {pointer: /id, why: LiteLLM generates the completion id and betterlite keeps the upstream message id}
+    - {pointer: /created, why: the completion time is read from the clock on each side}
