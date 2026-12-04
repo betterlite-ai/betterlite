@@ -1,0 +1,33 @@
+task: B10234
+deviations:
+  - what: >-
+      The Ollama model listing never sends litellm_settings.openai_key as the bearer for /api/tags. LiteLLM's OllamaModelInfo.get_api_key chains litellm.openai_key into the listing's Authorization header, so a proxy that configured only an OpenAI key sends that credential to whatever OLLAMA_API_BASE or default localhost server the listing points at.
+    why: >-
+      An OpenAI key belongs to api.openai.com, and forwarding it to a self-hosted endpoint hands it to the host answering /api/tags. A deployment authenticates its Ollama server with OLLAMA_API_KEY, and betterlite still resolves the explicit key, the OLLAMA_API_KEY environment value and litellm.api_key in LiteLLM's order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/common_utils.py#L56-L69
+  - what: >-
+      An Ollama chat reply whose message carries thinking, or <think> tags the transform parses out of its content, returns only the parsed content: betterlite's shared assistant message has no reasoning_content field, so the reasoning text LiteLLM puts on the message is dropped.
+    why: >-
+      The shared chat response type belongs to betterlite-openai and every provider serializes through it; adding an Ollama-only extension field there is outside this task's scope, and the answer itself still arrives in content.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/chat/transformation.py#L343-L357
+  - what: >-
+      An oobabooga streaming reply is decoded line by line as an OpenAI chat chunk: a data: prefix is stripped, a bare JSON object is accepted, and a data: [DONE] line ends the stream. LiteLLM hands each raw iter_lines() string to the OpenAI chunk handler, which reads chunk.choices off it and raises on a string, so its oobabooga streams fail on the first non-empty line.
+    why: >-
+      A string is not a chunk object, so no working setup relies on that failure; text-generation-webui streams OpenAI-style events, and decoding them hands the client the chunks the server sent.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/oobabooga/chat/oobabooga.py#L75-L76
+  - what: >-
+      Streaming Ollama, Ollama chat and Triton requests carry Content-Type application/json. LiteLLM posts these bodies through httpx as data=json.dumps(...), which sends no Content-Type for the buffered and the streaming call alike.
+    why: >-
+      betterlite's shared outbound request names a content type for a byte body; sending bytes without one means the raw client path the buffered posts use, which cannot follow redirects. Ollama and Triton parse the JSON body either way, so a working server sees the same request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L511-L518
+  - what: >-
+      A buffered Ollama or Ollama chat POST does not follow redirects; the reply is the first response. LiteLLM's httpx clients set follow_redirects=True, so a 301, 302 or 307 from a gateway is followed.
+    why: >-
+      httpx's content= path sends the body without a Content-Type, and betterlite's redirect-following send takes an outbound request whose body always names one; the buffered posts therefore run on the raw client, whose redirect policy is off. A deployment behind a redirecting gateway must configure the final base or use the streaming route, which follows.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L610-L632
+  - what: >-
+      A streaming Triton infer request body carries only its inputs and no top-level stream key. LiteLLM writes "stream": true into it, because TritonConfig leaves supports_stream_param_in_request_body at the base class's True default.
+    why: >-
+      The infer body is the KServe v2 infer request, whose keys are id, inputs, outputs and parameters; only the generate extension defines stream. Triton answers the infer call with one whole reply either way, so nothing a working setup observes depends on the key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L1099-L1106
+kept_bugs: []
