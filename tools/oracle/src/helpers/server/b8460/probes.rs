@@ -1,4 +1,4 @@
-use super::wire::{PlainHeaders, expose_headers};
+use super::wire::{FailureOutput, PlainHeaders, expose_headers};
 use betterlite_mcp::credentials::{CredentialError, Request, ResolvedAuth};
 use betterlite_mcp::faults::list_outcomes::{ListFailure, ListFailureKind, UpstreamResponseView};
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
@@ -38,7 +38,7 @@ pub(super) fn materialized(
 ) -> Result<Option<PlainHeaders>, Box<HelperError>> {
     let credential: Option<&dyn ResolvedAuth> = input.map(|auth| -> &dyn ResolvedAuth { auth });
     let values = materialize_auth_headers(credential).or_value_error()?;
-    Ok(expose_headers(values.as_ref()))
+    Ok(values.as_ref().map(expose_headers))
 }
 
 struct Failure(Option<UpstreamResponse>);
@@ -51,9 +51,7 @@ impl UpstreamFailure for Failure {
     }
 }
 
-pub(super) fn failure(
-    status: Option<u16>,
-) -> Result<(Option<(u16, Option<String>)>, String), Box<HelperError>> {
+pub(super) fn failure(status: Option<u16>) -> Result<FailureOutput, Box<HelperError>> {
     let response = status
         .map(|value| {
             StatusCode::from_u16(value).map(|code| UpstreamResponse {

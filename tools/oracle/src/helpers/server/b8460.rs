@@ -56,7 +56,9 @@ impl Helper for Op {
             retry: obo_retry_applies(&input.server, input.subject.as_ref()),
             consumes: consumes_caller_auth(&input.server),
             fanout: caller_auth_fans_out(&input.server, input.scope.as_deref()),
-            stdio: expose_headers(build_stdio_env(&input.server, &input.headers).as_ref()),
+            stdio: build_stdio_env(&input.server, &input.headers)
+                .as_ref()
+                .map(expose_headers),
             spec: spec_fail_closed(&input.server)
                 .ok()
                 .map(|spec| spec.is_some()),
@@ -99,21 +101,20 @@ fn forwarding(
     let selected_auth = auth_answer(input, principal, ServerAuth::Selected(selected.as_ref()))?;
     let (popped, rest) = take_forwarded_authorization(input.oauth2.as_ref());
     Ok(Forwarding {
-        client: expose_headers(
-            client_forwarded_auth_headers(
-                &input.server,
-                input.oauth2.as_ref(),
-                &input.headers,
-                principal,
-            )
-            .or_value_error()?
-            .as_ref(),
-        ),
+        client: client_forwarded_auth_headers(
+            &input.server,
+            input.oauth2.as_ref(),
+            &input.headers,
+            principal,
+        )
+        .or_value_error()?
+        .as_ref()
+        .map(expose_headers),
         popped: (
             popped
                 .as_ref()
                 .map(|secret| secret.expose_secret().to_owned()),
-            expose_headers(rest.as_ref()),
+            rest.as_ref().map(expose_headers),
         ),
         openapi: alias_auth,
         selected: (
@@ -163,7 +164,7 @@ fn auth_answer(
             .authorization
             .as_ref()
             .map(|secret| secret.expose_secret().to_owned()),
-        expose_headers(result.forwarded.as_ref()),
-        wire_credential(result.credential.as_ref()),
+        result.forwarded.as_ref().map(expose_headers),
+        result.credential.as_ref().map(wire_credential),
     ))
 }

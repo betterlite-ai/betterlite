@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 type Flag = bool;
 pub(super) type PlainHeaders = BTreeMap<String, String>;
 pub(super) type Openapi = (Option<String>, Option<PlainHeaders>, Option<Credential>);
+pub(super) type FailureOutput = (Option<(u16, Option<String>)>, String);
 #[derive(Deserialize)]
 pub(crate) struct Input {
     pub(super) server: MCPServer,
@@ -44,7 +45,7 @@ pub(super) enum Credential {
 #[derive(Serialize)]
 pub(super) struct Output {
     pub(super) materialized: Option<PlainHeaders>,
-    pub(super) failure: (Option<(u16, Option<String>)>, String),
+    pub(super) failure: FailureOutput,
     pub(super) strip: Flag,
     pub(super) admission: Flag,
     pub(super) explicit: Flag,
@@ -61,25 +62,18 @@ pub(super) struct Output {
     pub(super) spec: Option<bool>,
 }
 
-pub(super) fn expose_headers(headers: Option<&Headers>) -> Option<PlainHeaders> {
-    headers.map(|values| {
-        values
-            .iter()
-            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
-            .collect()
-    })
+pub(super) fn expose_headers(headers: &Headers) -> PlainHeaders {
+    headers
+        .iter()
+        .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
+        .collect()
 }
 
-pub(super) fn wire_credential(value: Option<&AuthValue>) -> Option<Credential> {
-    value.map(|credential| match credential {
+pub(super) fn wire_credential(value: &AuthValue) -> Credential {
+    match value {
         AuthValue::Text(text) => Credential::Text(text.expose_secret().to_owned()),
-        AuthValue::Headers(headers) => Credential::Headers(
-            headers
-                .iter()
-                .map(|(name, secret)| (name.clone(), secret.expose_secret().to_owned()))
-                .collect(),
-        ),
-    })
+        AuthValue::Headers(headers) => Credential::Headers(expose_headers(headers)),
+    }
 }
 
 #[derive(Serialize)]
