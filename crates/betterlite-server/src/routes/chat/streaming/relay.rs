@@ -183,13 +183,13 @@ pub(super) fn streamed_result(
         model,
         include_usage,
     };
-    ChatResult::Stream(stream_answer(
-        stream::unfold(Pump::new(source), next_frame)
+    ChatResult::Stream(ChatStreamAnswer {
+        body: stream::unfold(Pump::new(source), next_frame)
             .map(|item| item.map(|bytes| bytes.to_vec()))
             .boxed(),
-        HeaderMap::new(),
-        answer.upstream_time,
-    ))
+        upstream_headers: HeaderMap::new(),
+        upstream_time: answer.upstream_time,
+    })
 }
 
 pub(super) enum AnthropicAnswer {
@@ -214,11 +214,11 @@ pub(super) fn anthropic_answer(
                 upstream_time,
             }))
         }
-        AnthropicResult::Stream(frames) => Ok(AnthropicAnswer::Stream(stream_answer(
-            frames,
+        AnthropicResult::Stream(frames) => Ok(AnthropicAnswer::Stream(ChatStreamAnswer {
+            body: frames,
             upstream_headers,
             upstream_time,
-        ))),
+        })),
     }
 }
 
@@ -229,7 +229,11 @@ pub(super) fn self_hosted_answer(
 ) -> Result<ChatStreamAnswer, ChatFailure> {
     self_hosted_frames(result)
         .ok_or(ChatFailure::Mismatched)
-        .map(|frames| stream_answer(frames, upstream_headers, upstream_time))
+        .map(|frames| ChatStreamAnswer {
+            body: frames,
+            upstream_headers,
+            upstream_time,
+        })
 }
 
 fn self_hosted_frames(
@@ -238,18 +242,6 @@ fn self_hosted_frames(
     match result {
         OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) => Some(frames),
         _ => None,
-    }
-}
-
-fn stream_answer(
-    body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
-    upstream_headers: HeaderMap,
-    upstream_time: Duration,
-) -> ChatStreamAnswer {
-    ChatStreamAnswer {
-        body,
-        upstream_headers,
-        upstream_time,
     }
 }
 

@@ -28,7 +28,7 @@ use crate::triton::router::{TritonRequest, transform_request as triton_request};
 
 use super::super::super::{ChatCall, header_map, raised};
 use super::super::replies;
-use super::{Prepared, Reply, Style, prepared};
+use super::{Prepared, Reply, Style};
 
 // Each native member builds its own wire request; shared reply sending happens in the parent module.
 pub(super) async fn prepare(
@@ -54,18 +54,18 @@ pub(super) async fn prepare(
                 .await
                 .map_err(|error| raised(error.status(), error.to_string()))?;
             let request_data = body::convert(&generated)?;
-            Ok(prepared(
-                ollama_generate_url(call.api_base.as_deref()),
+            Ok(Prepared {
+                url: ollama_generate_url(call.api_base.as_deref()),
                 headers,
-                serde_json::to_vec(&generated)
+                encoded: serde_json::to_vec(&generated)
                     .map_err(|source| OperationError::Encode { source })?,
-                if call.stream {
+                style: if call.stream {
                     Style::Stream
                 } else {
                     Style::Raw
                 },
-                Reply::Generate(request_data),
-            ))
+                reply: Reply::Generate(request_data),
+            })
         }
         SelfHosted::OllamaChat => {
             let headers = header_map(call.headers.as_ref())?;
@@ -84,17 +84,18 @@ pub(super) async fn prepare(
                 litellm_params.insert(String::from("function_name"), name);
             }
             let request_data = body::convert(&request)?;
-            Ok(prepared(
-                ollama_chat_url(call.api_base.as_deref()),
+            Ok(Prepared {
+                url: ollama_chat_url(call.api_base.as_deref()),
                 headers,
-                serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?,
-                if call.stream {
+                encoded: serde_json::to_vec(&request)
+                    .map_err(|source| OperationError::Encode { source })?,
+                style: if call.stream {
                     Style::Stream
                 } else {
                     Style::Raw
                 },
-                Reply::Chat(request_data, litellm_params),
-            ))
+                reply: Reply::Chat(request_data, litellm_params),
+            })
         }
         SelfHosted::Triton => {
             let base = call.api_base.as_deref().ok_or_else(|| {
@@ -121,20 +122,21 @@ pub(super) async fn prepare(
                 .await
                 .map_err(|error| raised(error.status(), error.to_string()))?;
             let request = streaming_flag(request, call.stream);
-            Ok(prepared(
-                triton_url(Some(base), call.stream)
+            Ok(Prepared {
+                url: triton_url(Some(base), call.stream)
                     .map_err(|error| raised(error.status(), error.to_string()))?,
-                triton_headers(),
-                serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?,
-                if call.stream {
+                headers: triton_headers(),
+                encoded: serde_json::to_vec(&request)
+                    .map_err(|source| OperationError::Encode { source })?,
+                style: if call.stream {
                     Style::Stream
                 } else {
                     Style::Json
                 },
-                Reply::Triton {
+                reply: Reply::Triton {
                     base: base.to_owned(),
                 },
-            ))
+            })
         }
         SelfHosted::Petals => {
             let max_tokens = petals_max_tokens(&runtime.environment)
@@ -171,13 +173,13 @@ pub(super) async fn prepare(
                     String::from("api_base is required for a petals request"),
                 )
             })?;
-            Ok(prepared(
-                url.to_owned(),
-                HeaderMap::new(),
-                form_body(&request).into_bytes(),
-                Style::Form,
-                Reply::Petals(request),
-            ))
+            Ok(Prepared {
+                url: url.to_owned(),
+                headers: HeaderMap::new(),
+                encoded: form_body(&request).into_bytes(),
+                style: Style::Form,
+                reply: Reply::Petals(request),
+            })
         }
         _ => Err(raised(
             None,

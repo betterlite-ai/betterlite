@@ -5,7 +5,7 @@ use betterlite_openai::aleph_alpha::error::AlephAlphaError;
 use betterlite_openai::aleph_alpha::lines::LineDecoder;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
-use betterlite_streaming::stream_chunk_shaping::records::{GenericChunk, JsonValue};
+use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
@@ -18,13 +18,12 @@ use crate::triton::error::TritonError;
 use crate::triton::stream::decode_stream_line;
 
 use self::decode::{WireChunk, chunk_json, usage};
+use super::oobabooga::{DecodeError, StreamLine, decode_stream_line as oobabooga_line};
 
 mod decode;
 
 // LiteLLM's line readers stop a line at 1 MiB, and the Ollama chunks are whole NDJSON lines.
 const LINE_LIMIT: usize = 0x0010_0000;
-const DATA_PREFIX: &str = "data:";
-const DONE_MARKER: &str = "[DONE]";
 
 // httpx's aiter_lines feeds LiteLLM one line at a time, so the body is split before each item is decoded.
 pub(super) fn chunks(
@@ -160,20 +159,11 @@ fn decoded(reader: &mut Reader, line: &str) -> Result<Step, StreamError> {
                 },
             ))))
         }
-        Reader::Oobabooga => {
-            let payload = line.strip_prefix(DATA_PREFIX).unwrap_or(line).trim();
-            if payload.is_empty() {
-                return Ok(Step::Skip);
-            }
-            if payload == DONE_MARKER {
-                return Ok(Step::End);
-            }
-            let value: JsonValue = serde_json::from_str(payload)?;
-            if matches!(value, JsonValue::Object(_)) {
-                return Ok(Step::Chunk(ProviderChunk::Json(Box::new(value))));
-            }
-            Ok(Step::Skip)
-        }
+        Reader::Oobabooga => match oobabooga_line(line)? {
+            StreamLine::Chunk(value) => Ok(Step::Chunk(ProviderChunk::Json(value))),
+            StreamLine::Skip => Ok(Step::Skip),
+            StreamLine::End => Ok(Step::End),
+        },
         Reader::Empty => Ok(Step::End),
     }
 }
@@ -216,6 +206,8 @@ async fn next_line(source: &mut Source) -> Option<Result<String, StreamError>> {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum StreamError {
+    #[error(transparent)]
+    Oobabooga(#[from] DecodeError),
     #[error("the upstream stream could not be read: {source}")]
     Upstream {
         #[source]

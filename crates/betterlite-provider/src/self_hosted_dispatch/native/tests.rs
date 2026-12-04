@@ -414,6 +414,11 @@ async fn native_embeddings(
     let (result, wire) = exchange(member, embedding(), path, reply, "application/json").await;
     assert!(wire.starts_with(expected_path), "{wire}");
     assert!(body_of(&wire).contains(expected_body), "{wire}");
+    assert_eq!(
+        header_of(&wire, "content-type").as_deref(),
+        Some("application/json"),
+        "{wire}"
+    );
     let OperationResult::Embedding(decoded) = result else {
         panic!("the native member answers an embedding reply");
     };

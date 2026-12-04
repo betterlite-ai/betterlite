@@ -30,4 +30,9 @@ deviations:
     why: >-
       The infer body is the KServe v2 infer request, whose keys are id, inputs, outputs and parameters; only the generate extension defines stream. Triton answers the infer call with one whole reply either way, so nothing a working setup observes depends on the key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L1099-L1106
+  - what: >-
+      Triton embedding requests carry Content-Type application/json. LiteLLM's TritonEmbeddingConfig.validate_environment returns no headers, so its embedding POST sends the serialized JSON without a Content-Type.
+    why: >-
+      The shared redirect-following transport uses RequestBody::Json for the Triton embedding body. This keeps the configured outbound policy and redirects while naming the JSON format Triton already parses. LiteLLM's embedding POST uses data=json.dumps(data): https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L1212-L1217
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/triton/embedding/transformation.py#L40-L50
 kept_bugs: []

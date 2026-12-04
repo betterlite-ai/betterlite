@@ -36,7 +36,11 @@ pub(crate) fn prepare(
 ) -> Result<PreparedRequest, OperationError> {
     let (call, request) =
         gateway::embedding::resolved_values(member, operation, deployment, runtime)?;
-    let client_model = Some(operation.request.model.clone()).filter(|model| !model.is_empty());
+    let client_model = operation
+        .request
+        .model
+        .clone()
+        .filter(|model| !model.is_empty());
     let values = match request {
         EmbeddingRequest::Ollama(OllamaRequest {
             api_base,

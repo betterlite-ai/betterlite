@@ -11,7 +11,7 @@ use betterlite_openai::embedding::EmbeddingInput;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::message_content::Message;
 use http::header::{AUTHORIZATION, HeaderName};
-use http::{HeaderMap, HeaderValue, Method};
+use http::{HeaderMap, Method};
 use serde_json::Error as JsonError;
 use url::Url;
 
@@ -26,6 +26,7 @@ use crate::stream_frames;
 mod chat;
 mod counter;
 pub(crate) mod embedding;
+pub mod oobabooga;
 mod streams;
 mod tests;
 

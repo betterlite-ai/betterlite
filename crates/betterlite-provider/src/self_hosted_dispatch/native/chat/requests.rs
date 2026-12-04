@@ -26,7 +26,7 @@ use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::triton::router::{TritonReply, transform_response as triton_reply};
 
 use super::super::counter::RuntimeCount;
-use super::super::{Body, ChatCall, header_map, post, raised, stream_request};
+use super::super::{Body, ChatCall, failure, header_map, post, raised, stream_request};
 use super::replies;
 
 mod wire;
@@ -53,22 +53,6 @@ struct Prepared {
     encoded: Vec<u8>,
     style: Style,
     reply: Reply,
-}
-
-pub(super) fn prepared(
-    url: String,
-    headers: HeaderMap,
-    encoded: Vec<u8>,
-    style: Style,
-    reply: Reply,
-) -> Prepared {
-    Prepared {
-        url,
-        headers,
-        encoded,
-        style,
-        reply,
-    }
 }
 
 // The four members transform the request themselves, then share one send and reply path.
