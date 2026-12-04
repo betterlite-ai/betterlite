@@ -70,6 +70,9 @@ description: >-
   changed lines. Direct inputs are B171, B925, B949, B10122, B952, B932 and B1087.
 scope:
   paths:
+  - "tools/oracle/src/sdk_http.rs"
+  - "tools/oracle/src/sdk_http/responses_async_create/native.rs"
+  - "tools/oracle/src/sdk_http/calls.rs"
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-core/src/api/responses_mcp_stream_round.rs
   - crates/betterlite-core/src/api/responses_mcp_stream_round/**
