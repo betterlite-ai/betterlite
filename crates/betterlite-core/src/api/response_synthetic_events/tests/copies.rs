@@ -26,14 +26,16 @@ fn logging_copy_returns_nonmodel_events_unchanged() {
     }
 }
 
-#[test]
-fn logging_copy_round_trips_models_and_detaches_usage() {
+#[tokio::test]
+async fn logging_copy_round_trips_models_and_detaches_usage() {
     let output = format!("[{}]", message_with_text("msg_a", "hi"));
     let mut transformed = response_with(
         &output,
         r#","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}"#,
     );
-    let events = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 5).unwrap();
+    let events = build_synthetic_response_events(&mut transformed, None::<&FixedCost>, 5)
+        .await
+        .unwrap();
     let completed = events.last().unwrap();
     let before = to_json(completed);
     let LoggedCopy::Detached(mut copied) = logging_copy(LoggingEvent::Event(completed)) else {
@@ -193,14 +195,14 @@ fn dump_json_safely_returns_none_and_logs_on_failure() {
     assert!(logs[0].starts_with("could not serialize completed response for cache: "));
 }
 
-#[test]
-fn reasoning_item_dump_restores_null_fields() {
+#[tokio::test]
+async fn reasoning_item_dump_restores_null_fields() {
     let output = concat!(
         r#"[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"think"}],"#,
         r#""encrypted_content":"enc","status":"completed"}]"#
     );
     let mut transformed = response(output);
-    let items = build(&mut transformed, None, 5);
+    let items = build(&mut transformed, None, 5).await;
     let added_item = at(event_of(&items, "response.output_item.added"), &["item"]);
     assert_eq!(text(field(added_item, "id")), "rs_1");
     assert_eq!(field(added_item, "content"), &json("null"));

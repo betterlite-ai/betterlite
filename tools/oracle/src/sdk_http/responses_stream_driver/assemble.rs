@@ -127,20 +127,25 @@ impl ResponsesEventTransform for Decoder {
 }
 pub(super) struct NoTokenization;
 
+#[async_trait]
 impl UsageTokenization for NoTokenization {
     type Error = io::Error;
-    fn messages(&self, _request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
+    async fn messages(&self, _request: &EstimateRequest<'_>) -> Result<Vec<Json>, Self::Error> {
         Ok(Vec::new())
     }
-    fn count(&self, _request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
+    async fn count(&self, _request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
         Ok(0)
     }
 }
 pub(super) struct NoCost;
 
+#[async_trait]
 impl ResponsesCostCalculator for NoCost {
     type Error = io::Error;
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
+    async fn response_cost(
+        &self,
+        _target: &CostTarget<'_>,
+    ) -> Result<Option<Decimal>, Self::Error> {
         Ok(None)
     }
 }
