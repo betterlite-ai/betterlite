@@ -28,7 +28,6 @@ impl<Auth> McpRequestContext<Auth>
 where
     Auth: Clone,
 {
-    #[must_use]
     pub fn resolve(
         request: &DiscoveryRequest<Auth>,
         tools: &[McpToolConfig],
@@ -40,15 +39,11 @@ where
             .or_else(|| {
                 request
                     .litellm_metadata
+                    .as_ref()?
+                    .user_api_key_auth
                     .as_ref()
-                    .and_then(|bucket| bucket.user_api_key_auth.as_ref())
             })
-            .or_else(|| {
-                request
-                    .metadata
-                    .as_ref()
-                    .and_then(|bucket| bucket.user_api_key_auth.as_ref())
-            })
+            .or_else(|| request.metadata.as_ref()?.user_api_key_auth.as_ref())
             .cloned();
         let tool_views: Vec<JsonValue> = tools.iter().map(tool_header_view).collect();
         let secret_fields = request.secret_fields.as_ref().map(SecretFields::view);
@@ -112,6 +107,29 @@ pub(super) fn resolve_guardrail_context<Auth>(
         .as_ref()
         .map(|bucket| &bucket.fields);
     let metadata = request.metadata.as_ref().map(|bucket| &bucket.fields);
+    let guardrails = resolve_guardrails(request, litellm_metadata, metadata)?;
+    let config = resolve_guardrail_config(request, litellm_metadata, metadata)?;
+    let mut values = IndexMap::new();
+    for fields in [litellm_metadata, metadata].into_iter().flatten() {
+        for (key, value) in fields {
+            if GUARDRAIL_METADATA_KEYS.contains(&key.as_str()) {
+                values.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    values.insert("guardrails".to_owned(), Json::List(guardrails));
+    values.insert("guardrail_config".to_owned(), Json::Object(config));
+    Ok(GuardrailContext {
+        model: request.model.clone(),
+        metadata: values,
+    })
+}
+
+fn resolve_guardrails<Auth>(
+    request: &DiscoveryRequest<Auth>,
+    litellm_metadata: Option<&IndexMap<String, Json>>,
+    metadata: Option<&IndexMap<String, Json>>,
+) -> Result<Vec<Json>, DiscoveryPrepError> {
     let mut guardrails = Vec::new();
     for (bucket, field) in [
         (litellm_metadata, "litellm_metadata.guardrails"),
@@ -128,6 +146,14 @@ pub(super) fn resolve_guardrail_context<Auth>(
     if let Some(top) = &request.guardrails {
         guardrails.extend(top.iter().cloned());
     }
+    Ok(guardrails)
+}
+
+fn resolve_guardrail_config<Auth>(
+    request: &DiscoveryRequest<Auth>,
+    litellm_metadata: Option<&IndexMap<String, Json>>,
+    metadata: Option<&IndexMap<String, Json>>,
+) -> Result<IndexMap<String, Json>, DiscoveryPrepError> {
     let mut config = IndexMap::new();
     for (bucket, field) in [
         (litellm_metadata, "litellm_metadata.guardrail_config"),
@@ -144,18 +170,5 @@ pub(super) fn resolve_guardrail_context<Auth>(
     if let Some(top) = &request.guardrail_config {
         config.extend(top.clone());
     }
-    let mut values = IndexMap::new();
-    for fields in [litellm_metadata, metadata].into_iter().flatten() {
-        for (key, value) in fields {
-            if GUARDRAIL_METADATA_KEYS.contains(&key.as_str()) {
-                values.insert(key.clone(), value.clone());
-            }
-        }
-    }
-    values.insert("guardrails".to_owned(), Json::List(guardrails));
-    values.insert("guardrail_config".to_owned(), Json::Object(config));
-    Ok(GuardrailContext {
-        model: request.model.clone(),
-        metadata: values,
-    })
+    Ok(config)
 }

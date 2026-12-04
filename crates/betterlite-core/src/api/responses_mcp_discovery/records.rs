@@ -110,9 +110,8 @@ impl<Auth> fmt::Debug for McpRequestContext<Auth>
 where
     Auth: fmt::Debug,
 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("McpRequestContext")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpRequestContext")
             .field("user_api_key_auth", &self.user_api_key_auth)
             .field("auth_header", &self.headers.auth_header)
             .field("server_auth_headers", &self.headers.server_auth_headers)

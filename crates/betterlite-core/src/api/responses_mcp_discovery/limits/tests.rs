@@ -64,6 +64,10 @@ enum PayloadField {
     GuardrailConfig,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the fixture covers every separately capped payload field"
+)]
 fn capped(field: PayloadField) -> (ResponsesMcpDiscoveryInput<String>, usize) {
     let mut input = empty_input();
     let size = match field {

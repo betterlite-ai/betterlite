@@ -32,7 +32,7 @@ pub struct ResponsesMcpDiscovery<Listing, Permissions, Registry> {
 
 impl<Listing, Permissions, Registry> ResponsesMcpDiscovery<Listing, Permissions, Registry> {
     #[must_use]
-    pub fn new(
+    pub const fn new(
         listing: Listing,
         permissions: Permissions,
         registry: Registry,
@@ -75,9 +75,32 @@ where
         // toolset scope restricts through object_permission, so the name filter yields to it
         let filtered = resolved.toolset_ids.is_empty() && !resolved.mcp_servers.is_empty();
         let filter = filtered.then_some(resolved.mcp_servers.as_slice());
+        let (fetched, allowed) = self
+            .fetch_tools_and_allowed(auth, permissions.as_ref(), filter, &context)
+            .await?;
+        let (tools, tool_server_map, server_names) =
+            selected_tools(input, &self.settings, &fetched, &allowed);
+        Ok(ResponsesMcpDiscoveryResult {
+            context,
+            tools,
+            tool_server_map,
+            allowed_server_names: server_names,
+            permission_context: permissions,
+            permissions_applied: applied,
+            diagnostics: resolved.diagnostics,
+        })
+    }
+
+    async fn fetch_tools_and_allowed(
+        &self,
+        auth: Option<&Listing::Auth>,
+        permissions: Option<&McpPermissionContext>,
+        filter: Option<&[String]>,
+        context: &McpRequestContext<Listing::Auth>,
+    ) -> Result<(Vec<McpTool>, Vec<MCPServer>), ResponsesMcpDiscoveryError<Listing::Error>> {
         let listing = ToolListingRequest {
             auth,
-            permissions: permissions.as_ref(),
+            permissions,
             servers: filter,
             mcp_auth_header: context.headers.auth_header.as_ref(),
             mcp_server_auth_headers: context.headers.server_auth_headers.as_ref(),
@@ -94,7 +117,7 @@ where
             .map_err(ResponsesMcpDiscoveryError::Listing)?;
         let allowed_request = AllowedServersRequest {
             auth,
-            permissions: permissions.as_ref(),
+            permissions,
             servers: filter,
         };
         let allowed = self
@@ -102,17 +125,7 @@ where
             .allowed_servers(&allowed_request)
             .await
             .map_err(ResponsesMcpDiscoveryError::AllowedServers)?;
-        let (tools, tool_server_map, server_names) =
-            selected_tools(input, &self.settings, fetched, allowed);
-        Ok(ResponsesMcpDiscoveryResult {
-            context,
-            tools,
-            tool_server_map,
-            allowed_server_names: server_names,
-            permission_context: permissions,
-            permissions_applied: applied,
-            diagnostics: resolved.diagnostics,
-        })
+        Ok((fetched, allowed))
     }
 
     // _apply_toolset_permissions runs once for every resolved toolset, and only for a principal
@@ -157,7 +170,7 @@ where
 }
 
 // no gateway tool means no fetch, no filter and no dedupe, so the input permission view is unchanged
-fn without_listing<Auth>(
+const fn without_listing<Auth>(
     context: McpRequestContext<Auth>,
     permissions: Option<McpPermissionContext>,
 ) -> ResponsesMcpDiscoveryResult<Auth> {
@@ -175,12 +188,12 @@ fn without_listing<Auth>(
 fn selected_tools<Auth>(
     input: &ResponsesMcpDiscoveryInput<Auth>,
     settings: &DiscoverySettings,
-    fetched: Vec<McpTool>,
-    allowed: Vec<MCPServer>,
+    fetched: &[McpTool],
+    allowed: &[MCPServer],
 ) -> (Vec<McpTool>, BTreeMap<String, String>, Vec<String>) {
     let server_names: Vec<String> = allowed.iter().map(server_display_name).collect();
     let separator = &settings.tags.separator;
-    let filtered = filter_by_allowed_tools(&fetched, &input.gateway_tools, separator);
+    let filtered = filter_by_allowed_tools(fetched, &input.gateway_tools, separator);
     let (deduplicated, tool_server_map) =
         deduplicate_mcp_tools(&filtered, &server_names, separator);
     (deduplicated, tool_server_map, server_names)

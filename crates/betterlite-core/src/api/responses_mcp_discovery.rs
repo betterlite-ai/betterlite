@@ -63,9 +63,8 @@ impl<Auth> fmt::Debug for ToolListingRequest<'_, Auth>
 where
     Auth: fmt::Debug,
 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ToolListingRequest")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolListingRequest")
             .field("auth", &self.auth)
             .field("permissions", &self.permissions)
             .field("servers", &self.servers)

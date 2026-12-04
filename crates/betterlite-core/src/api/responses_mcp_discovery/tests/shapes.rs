@@ -19,7 +19,7 @@ use crate::api::responses_mcp_selection::tools::McpToolConfig;
 #[case::name("unknown-srv")]
 #[test]
 fn display_names_chain_server_name_alias_name(#[case] expected: &str) {
-    let servers = vec![server(ServerKind::Weather), team_server(), unknown_server()];
+    let servers = [server(ServerKind::Weather), team_server(), unknown_server()];
     let names: Vec<String> = servers.iter().map(server_display_name).collect();
     assert_eq!(names, strings(&["weather", "team", "unknown-srv"]));
     assert!(names.iter().any(|name| name == expected));

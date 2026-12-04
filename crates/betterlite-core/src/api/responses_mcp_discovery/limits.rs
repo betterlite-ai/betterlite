@@ -126,14 +126,14 @@ impl PayloadCap {
 }
 
 impl io::Write for PayloadCap {
-    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
-        self.seen = self.seen.saturating_add(chunk.len());
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.seen = self.seen.saturating_add(buf.len());
         if self.seen > self.cap {
             return Err(io::Error::other(
                 "the mcp discovery input is over its JSON byte cap",
             ));
         }
-        Ok(chunk.len())
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {

@@ -81,16 +81,19 @@ async fn guardrail_context_omits_an_absent_model() {
 #[tokio::test]
 async fn guardrail_context_refuses_the_wrong_shape(
     #[case] source: &str,
-    #[case] field: &'static str,
+    #[case] expected_field: &'static str,
 ) {
     let request = request_json(source);
     let error = resolve_guardrail_context(&request).unwrap_err();
-    let named = match error {
-        DiscoveryPrepError::GuardrailsNotList { field } => field,
-        DiscoveryPrepError::GuardrailConfigNotObject { field } => field,
-        other => panic!("unexpected error: {other}"),
+    let actual_field = match error {
+        DiscoveryPrepError::GuardrailsNotList { field: actual }
+        | DiscoveryPrepError::GuardrailConfigNotObject { field: actual } => actual,
+        DiscoveryPrepError::Parameters(_)
+        | DiscoveryPrepError::Tags(_)
+        | DiscoveryPrepError::Limit(_)
+        | DiscoveryPrepError::Payload(_) => panic!("unexpected error from guardrail resolver"),
     };
-    assert_eq!(named, field);
+    assert_eq!(actual_field, expected_field);
 }
 
 #[test]
