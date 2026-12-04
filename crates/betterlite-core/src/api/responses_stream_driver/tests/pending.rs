@@ -4,6 +4,8 @@ use async_trait::async_trait;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use rust_decimal::Decimal;
 
+use crate::api::responses_stream_hooks::ports::Dispatch;
+
 use super::*;
 
 struct YieldingTokenization;
