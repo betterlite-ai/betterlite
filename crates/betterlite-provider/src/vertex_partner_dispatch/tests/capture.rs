@@ -101,7 +101,9 @@ fn verify_wire(request: &str, route: VertexPartnerRoute, model: &str, stream: bo
     } else {
         assert!(!head.contains("x-deployment-only"));
     }
-    verify_body(&captured_body(request), route, model, stream);
+    let body = captured_body(request);
+    verify_body(&body, route, model);
+    verify_token_params(&body, model, stream);
 }
 
 fn expected_path(route: VertexPartnerRoute, model: &str, stream: bool) -> String {
@@ -131,7 +133,7 @@ pub(super) fn captured_body(request: &str) -> Object {
     object(body)
 }
 
-fn verify_body(body: &Object, route: VertexPartnerRoute, model: &str, stream: bool) {
+fn verify_body(body: &Object, route: VertexPartnerRoute, model: &str) {
     if route == VertexPartnerRoute::Gemma {
         assert_eq!(body["@requestFormat"], "chatCompletions");
     } else if model.starts_with("claude-") {
@@ -142,6 +144,9 @@ fn verify_body(body: &Object, route: VertexPartnerRoute, model: &str, stream: bo
     } else {
         assert_eq!(body["model"], model);
     }
+}
+
+fn verify_token_params(body: &Object, model: &str, stream: bool) {
     if model.starts_with("meta/") && !stream {
         assert_eq!(body["max_tokens"], 7_u64);
         assert!(!body.contains_key("max_completion_tokens"));
