@@ -211,6 +211,10 @@ fn deployment(litellm_model: &str) -> ChatDeployment {
         vertex_project: None,
         vertex_location: None,
         vertex_credentials: None,
+        vertex_project_alias: None,
+        vertex_location_alias: None,
+        vertex_credentials_alias: None,
+        base_model: None,
         model_group: "embed".to_owned(),
         litellm_model: litellm_model.to_owned(),
         provider: Provider::Unsupported {

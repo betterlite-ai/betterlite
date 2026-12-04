@@ -40,32 +40,43 @@ fn ask_for_usage(options: &mut Extra) {
     options.insert(String::from("stream_options"), Json::Object(usage));
 }
 
-// the deployment litellm_params the handler reads, copied from the ChatDeployment
-pub(crate) fn litellm_params(call: &VertexChatRequest) -> Extra {
+// the deployment litellm_params the handler reads, copied from the ChatDeployment under its own model_list names
+pub(crate) fn litellm_params(call: &VertexChatRequest) -> Result<Extra, serde_json::Error> {
     let mut params = Extra::new();
     params.insert(String::from("model"), Json::Text(call.model.clone()));
     if let Some(base) = call.api_base.as_deref().filter(|base| !base.is_empty()) {
         params.insert(String::from("api_base"), Json::Text(base.to_owned()));
     }
-    insert_text(&mut params, "vertex_project", call.project.as_deref());
-    insert_text(&mut params, "vertex_location", call.location.as_deref());
+    insert_text(&mut params, project_name(call), call.project.as_deref());
+    insert_text(&mut params, location_name(call), call.location.as_deref());
     if let Some(credentials) = &call.credentials {
         params.insert(
-            String::from("vertex_credentials"),
+            credentials_name(call).to_owned(),
             Json::Text(credentials.expose_secret().to_owned()),
         );
     }
-    params
+    // the router merges the request over the deployment, and the Gemini route reads base_model before the model name
+    let given = call
+        .request
+        .passthrough
+        .get("base_model")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()?;
+    if let Some(base_model) = given.or_else(|| call.base_model.clone()) {
+        params.insert(String::from("base_model"), base_model);
+    }
+    Ok(params)
 }
 
 // The values the deployment pins, which the dispatch falls back to after the caller's own options
 pub(crate) fn pinned(call: &VertexChatRequest) -> Pinned {
     let mut options = Extra::new();
-    insert_text(&mut options, "vertex_project", call.project.as_deref());
-    insert_text(&mut options, "vertex_location", call.location.as_deref());
+    insert_text(&mut options, project_name(call), call.project.as_deref());
+    insert_text(&mut options, location_name(call), call.location.as_deref());
     if let Some(credentials) = &call.credentials {
         options.insert(
-            String::from("vertex_credentials"),
+            credentials_name(call).to_owned(),
             Json::Text(credentials.expose_secret().to_owned()),
         );
     }
@@ -78,6 +89,19 @@ pub(crate) fn pinned(call: &VertexChatRequest) -> Pinned {
             .filter(|base| !base.is_empty())
             .map(str::to_owned),
     }
+}
+
+// The alias the model_list entry used, which the router's merged view and the alias pops read under that name.
+fn project_name(call: &VertexChatRequest) -> &'static str {
+    call.project_alias.unwrap_or("vertex_project")
+}
+
+fn location_name(call: &VertexChatRequest) -> &'static str {
+    call.location_alias.unwrap_or("vertex_location")
+}
+
+fn credentials_name(call: &VertexChatRequest) -> &'static str {
+    call.credentials_alias.unwrap_or("vertex_credentials")
 }
 
 // the credential as the document text the partner operations decode again at their boundary

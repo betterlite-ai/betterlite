@@ -1,3 +1,5 @@
+use std::fmt;
+
 use betterlite_config::sections::vertex_credential_sources::credential_source::{
     ConfiguredCredentials, CredentialDecodeError,
 };
@@ -7,11 +9,9 @@ use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
 use self::aliases::inherit;
-use self::routing::route_for;
 use crate::vertex_embedding_dispatch::Pinned;
 
 mod aliases;
-mod routing;
 mod tests;
 
 const STREAM: &str = "stream";
@@ -38,6 +38,8 @@ pub enum Route {
 pub struct SelectionRequest<'call> {
     pub entry: Entry,
     pub model: &'call str,
+    // the caller's B1306 classification, which the beta entry sets to Gemini without asking the model names
+    pub route: Route,
     pub api_base: Option<&'call str>,
     pub api_key: Option<&'call SecretString>,
     pub optional_params: &'call Extra,
@@ -46,7 +48,7 @@ pub struct SelectionRequest<'call> {
     pub acompletion: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Resolution {
     pub entry: Entry,
     pub route: Route,
@@ -60,6 +62,53 @@ pub struct Resolution {
     pub litellm_params: Extra,
     // the legacy branch wraps its answer only for a literal true stream on a synchronous call
     pub legacy_stream: bool,
+}
+
+// The handler parameters can carry credential documents, so a log of the resolution masks every such value.
+impl fmt::Debug for Resolution {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolution")
+            .field("entry", &self.entry)
+            .field("route", &self.route)
+            .field("project", &self.project)
+            .field("location", &self.location)
+            .field(
+                "credentials",
+                &self.credentials.as_ref().map(|_| "redacted"),
+            )
+            .field("api_base", &self.api_base)
+            .field("api_key", &self.api_key.as_ref().map(|_| "redacted"))
+            .field("optional_params", &Redacted(&self.optional_params))
+            .field("litellm_params", &Redacted(&self.litellm_params))
+            .field("legacy_stream", &self.legacy_stream)
+            .finish()
+    }
+}
+
+struct Redacted<'params>(&'params Extra);
+
+impl fmt::Debug for Redacted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut map = f.debug_map();
+        for (name, value) in self.0 {
+            let secret = [
+                "credential",
+                "api_key",
+                "refresh_token",
+                "client_secret",
+                "private_key",
+                "access_token",
+            ]
+            .iter()
+            .any(|marker| name.contains(marker));
+            if secret {
+                map.entry(name, &"redacted");
+            } else {
+                map.entry(name, value);
+            }
+        }
+        map.finish()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -88,7 +137,7 @@ pub fn select(
         Entry::Normal => None,
     };
     let mut litellm_params = request.litellm_params.clone();
-    let route = route_for(request.entry, request.model, &litellm_params)?;
+    let route = request.route;
     // only the legacy branch wraps, and it reads the options as the entry received them
     let legacy_stream = route == Route::Legacy
         && inherited.optional_params.get(STREAM) == Some(&Json::Bool(true))

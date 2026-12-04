@@ -84,6 +84,10 @@ fn deployment(model_id: &str, api_base: &str) -> ChatDeployment {
         vertex_project: None,
         vertex_location: None,
         vertex_credentials: None,
+        vertex_project_alias: None,
+        vertex_location_alias: None,
+        vertex_credentials_alias: None,
+        base_model: None,
         model_group: String::from("sum"),
         litellm_model: String::from("openai/gpt-4o-mini"),
         provider: Provider::OpenAi {

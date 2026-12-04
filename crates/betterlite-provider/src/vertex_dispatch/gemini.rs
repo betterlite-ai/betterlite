@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_core::vertex_completion_dispatch::Resolution;
+use betterlite_http::client_kind::ClientKind;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatFailure, VertexChatRequest, VertexEntry,
 };
@@ -9,6 +12,7 @@ use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_prompts::message_content::Message;
 use betterlite_vertex::gemini_call::error::GeminiCallError;
 use betterlite_vertex::gemini_call::{CallDeps, GeminiCall, GeminiReply, completion};
+use betterlite_vertex::gemini_http::call::{Clients, SuppliedClient};
 use betterlite_vertex::gemini_http::error::GeminiHttpError;
 use betterlite_vertex::gemini_request::error::RequestError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
@@ -29,6 +33,7 @@ pub(crate) async fn dispatch<Fetch>(
     runtime: &VertexChatRuntime<Fetch>,
     request: &VertexChatRequest,
     resolution: &Resolution,
+    client: &ProxiedClient,
 ) -> Result<VertexChatAnswer, VertexChatFailure>
 where
     Fetch: RemoteMediaFetcher + Sync,
@@ -58,14 +63,22 @@ where
         now: Timestamp::now(),
         call_mode: call_mode(&optional_params),
     };
+    // the deployment's own client answers this call, as LiteLLM hands its handler the client the deployment built
+    let clients = Clients {
+        supplied: Some(SuppliedClient {
+            kind: ClientKind::Asynchronous,
+            transport: Arc::new(client.clone()),
+        }),
+        pooled: Arc::clone(&runtime.clients.pooled),
+    };
     let deps = CallDeps {
         catalog: &runtime.catalog,
         llm: &runtime.llm,
-        clients: &runtime.clients,
+        clients: &clients,
         capabilities: &runtime.capabilities,
-        cache: &runtime.transport,
+        cache: client,
         fetcher: &runtime.fetcher,
-        gcs: &runtime.transport,
+        gcs: client,
         counter: &runtime.counter,
         hooks: &runtime.hooks,
         schema_template: None,

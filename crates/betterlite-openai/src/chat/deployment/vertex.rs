@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::decisions::Json;
 use futures_util::Stream;
 use http::HeaderMap;
 use secrecy::SecretString;
@@ -27,6 +29,12 @@ pub struct VertexChatRequest {
     pub project: Option<String>,
     pub location: Option<String>,
     pub credentials: Option<SecretString>,
+    // the model_list parameter name each pinned value came from, kept until the dispatch merges them
+    pub project_alias: Option<&'static str>,
+    pub location_alias: Option<&'static str>,
+    pub credentials_alias: Option<&'static str>,
+    // the deployment's litellm_params.base_model, which the Gemini route reads before the model name
+    pub base_model: Option<Json>,
     pub api_base: Option<String>,
     pub api_key: Option<SecretString>,
     pub timeout: Duration,
@@ -36,6 +44,8 @@ pub struct VertexChatRequest {
 pub struct VertexChatCall<'call> {
     pub request: &'call VertexChatRequest,
     pub settings: &'call VertexDispatchSettings,
+    // the deployment's own client, so its ssl_verify and proxy settings reach the provider request
+    pub client: &'call ProxiedClient,
 }
 
 pub type VertexFrameStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, HttpError>> + Send>>;

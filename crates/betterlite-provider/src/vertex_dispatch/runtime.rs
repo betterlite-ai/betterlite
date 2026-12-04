@@ -21,7 +21,7 @@ use betterlite_vertex::model_policy::capabilities::{
 use crate::vertex_partner_dispatch::ProductionHandlers;
 
 use super::convert;
-use super::{gemini, partner};
+use super::{gemini, partner, route};
 
 // The model catalog's own capability flags, read under the provider/model name LiteLLM asks for first
 pub struct CatalogLookup {
@@ -84,7 +84,7 @@ where
     let request = call.request;
     let resolution = resolve(request, call.settings)?;
     match resolution.route {
-        Route::Gemini => gemini::dispatch(runtime, request, &resolution).await,
+        Route::Gemini => gemini::dispatch(runtime, request, &resolution, call.client).await,
         Route::Partner | Route::Gemma | Route::ModelGarden => {
             partner::dispatch(runtime, request, resolution).await
         }
@@ -103,12 +103,14 @@ fn resolve(
     settings: &betterlite_config::vertex::VertexDispatchSettings,
 ) -> Result<Resolution, VertexChatFailure> {
     let options = convert::options(&request.request)?;
-    let litellm_params = convert::litellm_params(request);
+    let litellm_params = convert::litellm_params(request)?;
+    let route = route::select_route(request.entry, &request.model, &litellm_params)?;
     let pinned = convert::pinned(request);
     select(
         SelectionRequest {
             entry: core_entry(request.entry),
             model: &request.model,
+            route,
             api_base: request.api_base.as_deref(),
             api_key: request.api_key.as_ref(),
             optional_params: &options,

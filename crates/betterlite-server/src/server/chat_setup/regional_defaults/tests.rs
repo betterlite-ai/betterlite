@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::loader::ConfigLoader;
@@ -23,7 +24,7 @@ use tokio_util::task::TaskTracker;
 
 use super::chat_executor;
 use super::provider_call::{vertex_entry, vertex_operation};
-use super::vertex_embedding::{apply_pins, vertex_chat_runtime};
+use super::vertex_embedding::{apply_pins, media_clock, vertex_chat_runtime};
 
 const DEPLOYMENTS: &str = "\
 model_list:
@@ -135,18 +136,57 @@ fn the_pins_fill_the_matching_deployment_fields() {
                 ("vertex_credentials", text("primary-creds")),
                 ("vertex_ai_credentials", text("secondary-creds")),
             ]),
-            pins(&[("vertex_ai_credentials", text("beta-creds"))]),
+            pins(&[
+                ("vertex_ai_project", text("proj-b")),
+                ("vertex_ai_credentials", text("beta-creds")),
+            ]),
             pins(&[]),
         ],
     };
     let mut deployments = chat.deployments.clone();
     apply_pins(&mut deployments, &embedding);
     assert_eq!(deployments[0].vertex_project.as_deref(), Some("proj-a"));
+    assert_eq!(deployments[0].vertex_project_alias, Some("vertex_project"));
     assert_eq!(deployments[0].vertex_location.as_deref(), Some("loc-a"));
+    assert_eq!(
+        deployments[0].vertex_location_alias,
+        Some("vertex_location")
+    );
     assert_eq!(credential(&deployments[0]), Some("primary-creds"));
+    assert_eq!(
+        deployments[0].vertex_credentials_alias,
+        Some("vertex_credentials")
+    );
+    assert_eq!(deployments[1].vertex_project.as_deref(), Some("proj-b"));
+    assert_eq!(
+        deployments[1].vertex_project_alias,
+        Some("vertex_ai_project")
+    );
     assert_eq!(credential(&deployments[1]), Some("beta-creds"));
+    assert_eq!(
+        deployments[1].vertex_credentials_alias,
+        Some("vertex_ai_credentials")
+    );
     assert!(deployments[2].vertex_project.is_none());
     assert!(credential(&deployments[2]).is_none());
+}
+
+// A zero clock would keep the media cache's 600-second entries forever, so the fetcher reads the wall clock.
+#[test]
+fn the_media_cache_clock_reads_the_wall_clock() {
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_secs_f64();
+    let clock = media_clock();
+    let read = clock();
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_secs_f64();
+    assert!(read >= before);
+    assert!(read <= after);
+    assert!(read > 0.0_f64);
 }
 
 // A config without a vertex_ai deployment builds no credential, cache or tokenizer state for chat.

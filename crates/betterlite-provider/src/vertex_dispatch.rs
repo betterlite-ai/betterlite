@@ -3,7 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::vertex::VertexDispatchSettings;
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::chat::deployment::vertex::{
     VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatRequest, VertexFrameStream,
 };
@@ -20,6 +20,7 @@ mod error;
 mod frames;
 pub mod gemini;
 pub mod partner;
+mod route;
 pub mod runtime;
 mod tests;
 
@@ -91,7 +92,7 @@ impl Adapter for VertexAi {
 
     fn execute(
         &self,
-        _client: &betterlite_http::proxy::ProxiedClient,
+        client: &ProxiedClient,
         prepared: &PreparedRequest,
         _deployment: &Deployment,
     ) -> impl Future<Output = Result<Upstream, OperationError>> + Send {
@@ -110,6 +111,7 @@ impl Adapter for VertexAi {
                 .dispatch(VertexChatCall {
                     request: &prepared.request.call,
                     settings: &prepared.request.settings,
+                    client,
                 })
                 .await
                 .map_err(error::failure)?;

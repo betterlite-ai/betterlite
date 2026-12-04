@@ -9,7 +9,6 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::aliases::keeps;
-use super::routing::PARTNER_PREFIXES;
 use super::{Entry, Resolution, Route, SelectionRequest, VertexCompletionDispatchError, select};
 use crate::vertex_embedding_dispatch::{Pinned, pin};
 
@@ -34,6 +33,7 @@ fn text(value: &str) -> Json {
 struct Case {
     entry: Entry,
     model: String,
+    route: Route,
     api_base: Option<String>,
     api_key: Option<SecretString>,
     optional_params: Extra,
@@ -47,6 +47,7 @@ impl Case {
         Self {
             entry: Entry::Normal,
             model: model.to_owned(),
+            route: Route::Gemini,
             api_base: None,
             api_key: None,
             optional_params: Extra::new(),
@@ -60,6 +61,7 @@ impl Case {
         SelectionRequest {
             entry: self.entry,
             model: &self.model,
+            route: self.route,
             api_base: self.api_base.as_deref(),
             api_key: self.api_key.as_ref(),
             optional_params: &self.optional_params,
@@ -451,147 +453,40 @@ fn normal_never_reads_a_key() {
     assert!(case.resolve(&configured()).api_key.is_none());
 }
 
+// B1306 classifies the model at the provider boundary, and the resolution reports that typed choice unchanged
 #[test]
-fn a_gemini_base_model_overrides_the_name_route() {
-    let mut case = Case::new("claude-3-5-sonnet");
-    case.litellm_params = params(r#"{"base_model": "gemini-2.0-flash"}"#);
-    assert_eq!(case.resolve(&configured()).route, Route::Gemini);
-}
-
-#[test]
-fn a_base_model_without_gemini_does_not_override() {
+fn the_resolution_reports_the_callers_route() {
     let mut case = Case::new("text-bison");
-    case.litellm_params = params(r#"{"base_model": "llama3-70b"}"#);
+    case.route = Route::Legacy;
     assert_eq!(case.resolve(&configured()).route, Route::Legacy);
-
-    let mut nulled = Case::new("gemini-2.0-flash");
-    nulled.litellm_params = params(r#"{"base_model": null}"#);
-    assert_eq!(nulled.resolve(&configured()).route, Route::Gemini);
+    let mut partner = Case::new("claude-3-5-sonnet");
+    partner.route = Route::Partner;
+    assert_eq!(partner.resolve(&configured()).route, Route::Partner);
 }
 
+// Agent Engine writes the credential document into litellm_params, so Debug masks every credential-bearing value
 #[test]
-fn a_non_text_base_model_names_its_field() {
-    let mut case = Case::new("text-bison");
-    case.litellm_params = params(r#"{"base_model": 5}"#);
-    assert_eq!(
-        case.reject(&configured()).to_string(),
-        "the base_model option must be a string"
+fn debug_redacts_credential_values() {
+    let mut case = Case::new("agent_engine/project/location/id");
+    case.route = Route::AgentEngine;
+    case.optional_params = params(
+        r#"{"vertex_credentials": "hunter2-document", "vertex_ai_credentials": "second-secret"}"#,
     );
-}
-
-#[test]
-fn agent_engine_names_route_before_the_model_names() {
-    let case = Case::new("agent_engine/1234567890");
-    assert_eq!(case.resolve(&configured()).route, Route::AgentEngine);
-}
-
-#[test]
-fn numeric_endpoint_ids_with_a_base_take_the_gemini_path() {
-    let mut case = Case::new("1234567890");
-    case.litellm_params = params(r#"{"api_base": "http://10.96.32.8"}"#);
-    assert_eq!(case.resolve(&configured()).route, Route::Gemini);
-}
-
-#[test]
-fn numeric_models_without_a_base_stay_legacy() {
-    let case = Case::new("1234567890");
-    assert_eq!(case.resolve(&configured()).route, Route::Legacy);
-
-    let mut falsy = Case::new("1234567890");
-    falsy.litellm_params = params(r#"{"api_base": ""}"#);
-    assert_eq!(falsy.resolve(&configured()).route, Route::Legacy);
-}
-
-#[test]
-fn the_partner_prefixes_are_litellms_list() {
+    let resolution = case.resolve(&configured());
     assert_eq!(
-        PARTNER_PREFIXES,
-        [
-            "meta/",
-            "deepseek-ai",
-            "mistral",
-            "codestral",
-            "jamba",
-            "claude",
-            "qwen",
-            "openai/gpt-oss-",
-            "minimaxai/",
-            "moonshotai/",
-            "zai-org/",
-            "google/gemma-",
-        ]
+        resolution.litellm_params.get("vertex_credentials"),
+        Some(&text("hunter2-document"))
     );
-}
-
-#[rstest]
-#[case::meta("meta/")]
-#[case::deepseek("deepseek-ai")]
-#[case::mistral("mistral")]
-#[case::codestral("codestral")]
-#[case::jamba("jamba")]
-#[case::claude("claude")]
-#[case::qwen("qwen")]
-#[case::gpt_oss("openai/gpt-oss-")]
-#[case::minimax("minimaxai/")]
-#[case::moonshot("moonshotai/")]
-#[case::zai("zai-org/")]
-#[case::google_gemma("google/gemma-")]
-fn every_partner_prefix_routes_to_partner(#[case] prefix: &str) {
-    let case = Case::new(&format!("{prefix}model"));
-    assert_eq!(case.resolve(&configured()).route, Route::Partner);
-}
-
-#[test]
-fn gemma_paths_route_to_gemma_but_google_gemma_to_partner() {
-    let path = Case::new("gemma/gemma-3-12b-it");
-    assert_eq!(path.resolve(&configured()).route, Route::Gemma);
-    let maas = Case::new("google/gemma-3-27b-it");
-    assert_eq!(maas.resolve(&configured()).route, Route::Partner);
-}
-
-#[test]
-fn bge_names_route_to_the_legacy_handler() {
-    let path = Case::new("bge/multilingual-e5");
-    assert_eq!(path.resolve(&configured()).route, Route::Legacy);
-    let mixed = Case::new("BGE-large");
-    assert_eq!(mixed.resolve(&configured()).route, Route::Legacy);
-}
-
-// the case-insensitive match alone sends a gemini-named model to the legacy handler
-#[test]
-fn a_case_insensitive_bge_name_alone_routes_to_the_legacy_handler() {
-    let mixed = Case::new("gemini-bge");
-    assert_eq!(mixed.resolve(&configured()).route, Route::Legacy);
-}
-
-#[rstest]
-#[case::xai("xai/grok-4.1-fast")]
-#[case::openai_maas("openai/whisper-large-v3")]
-fn model_garden_names_route_to_the_garden(#[case] model: &str) {
-    let case = Case::new(model);
-    assert_eq!(case.resolve(&configured()).route, Route::ModelGarden);
-}
-
-#[rstest]
-#[case::gemini("gemini-2.0-flash", Route::Gemini)]
-#[case::text_bison("text-bison", Route::Legacy)]
-#[case::chat_bison("chat-bison@002", Route::Legacy)]
-fn gemini_names_and_the_rest_route_by_name(#[case] model: &str, #[case] route: Route) {
-    let case = Case::new(model);
-    assert_eq!(case.resolve(&configured()).route, route);
-}
-
-#[test]
-fn beta_always_takes_the_gemini_route() {
-    let mut case = Case::new("agent_engine/1234567890");
-    case.entry = Entry::Beta;
-    assert_eq!(case.resolve(&configured()).route, Route::Gemini);
-    assert_eq!(case.resolve(&configured()).entry, Entry::Beta);
+    let shown = format!("{resolution:?}");
+    assert!(!shown.contains("hunter2-document"));
+    assert!(!shown.contains("second-secret"));
+    assert!(shown.contains("redacted"));
 }
 
 #[test]
 fn agent_engine_writes_the_resolved_values() {
     let mut case = Case::new("agent_engine/project/location/id");
+    case.route = Route::AgentEngine;
     case.optional_params = params(
         r#"{"vertex_project": "project", "vertex_location": "location", "vertex_credentials": "creds"}"#,
     );
@@ -614,7 +509,8 @@ fn agent_engine_writes_the_resolved_values() {
 
 #[test]
 fn agent_engine_writes_nulls_for_absent_values() {
-    let case = Case::new("agent_engine/project/location/id");
+    let mut case = Case::new("agent_engine/project/location/id");
+    case.route = Route::AgentEngine;
     let resolution = case.resolve(&VertexDispatchSettings::default());
     assert_eq!(
         resolution.litellm_params.get("vertex_project"),
@@ -633,6 +529,7 @@ fn agent_engine_writes_nulls_for_absent_values() {
 #[test]
 fn agent_engine_keeps_other_litellm_params() {
     let mut case = Case::new("agent_engine/project/location/id");
+    case.route = Route::AgentEngine;
     case.litellm_params = params(r#"{"custom_llm_provider": "vertex_ai", "stream": true}"#);
     let resolution = case.resolve(&configured());
     assert_eq!(
@@ -672,6 +569,7 @@ fn other_routes_leave_litellm_params_alone() {
 #[case::stream_true(r#"{"stream": true}"#, true)]
 fn a_literal_true_stream_wraps_a_legacy_answer(#[case] options: &str, #[case] wrapped: bool) {
     let mut case = Case::new("text-bison");
+    case.route = Route::Legacy;
     case.optional_params = params(options);
     assert_eq!(case.resolve(&configured()).legacy_stream, wrapped);
 }
@@ -679,6 +577,7 @@ fn a_literal_true_stream_wraps_a_legacy_answer(#[case] options: &str, #[case] wr
 #[test]
 fn the_legacy_wrap_needs_a_synchronous_call() {
     let mut case = Case::new("text-bison");
+    case.route = Route::Legacy;
     case.optional_params = params(r#"{"stream": true}"#);
     case.acompletion = true;
     assert!(!case.resolve(&configured()).legacy_stream);

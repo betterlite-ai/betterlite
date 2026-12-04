@@ -4,6 +4,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
@@ -17,7 +18,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
 use betterlite_openai::chat::deployment::vertex::VertexChatDispatch;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -92,7 +93,10 @@ pub fn vertex_embedding_calls(
         transport: mesh.transport,
         vertex: config.sections.vertex_credential_sources.clone(),
         embedding: embedding.clone(),
-        pinned,
+        pinned: pinned
+            .into_iter()
+            .map(|(model_id, deployment)| (model_id, deployment.pins))
+            .collect(),
     })))
 }
 
@@ -189,26 +193,50 @@ pub(crate) fn apply_pins(deployments: &mut [ChatDeployment], embedding: &Embeddi
         return;
     };
     for chat in deployments {
-        let Some(pins) = pinned.get(&chat.model_id) else {
+        let Some(entry) = pinned.get(&chat.model_id) else {
             continue;
         };
-        chat.vertex_project = ["vertex_project", "vertex_ai_project"]
-            .into_iter()
-            .find_map(|name| pins.options.get(name).and_then(option_text));
-        chat.vertex_location = ["vertex_location", "vertex_ai_location"]
-            .into_iter()
-            .find_map(|name| pins.options.get(name).and_then(option_text));
-        chat.vertex_credentials = pins
+        let (project, project_alias) =
+            first_text(&entry.pins.options, ["vertex_project", "vertex_ai_project"]);
+        chat.vertex_project = project;
+        chat.vertex_project_alias = project_alias;
+        let (location, location_alias) = first_text(
+            &entry.pins.options,
+            ["vertex_location", "vertex_ai_location"],
+        );
+        chat.vertex_location = location;
+        chat.vertex_location_alias = location_alias;
+        let credentials = entry
+            .pins
             .credentials
             .iter()
             .find(|(name, _)| *name == "vertex_credentials")
             .or_else(|| {
-                pins.credentials
+                entry
+                    .pins
+                    .credentials
                     .iter()
                     .find(|(name, _)| *name == "vertex_ai_credentials")
-            })
-            .map(|(_, credentials)| SecretString::from(credential_text(credentials)));
+            });
+        chat.vertex_credentials =
+            credentials.map(|(_, found)| SecretString::from(credential_text(found)));
+        chat.vertex_credentials_alias = credentials.map(|(name, _)| *name);
+        chat.base_model = entry
+            .params
+            .get("base_model")
+            .filter(|value| **value != Json::Null)
+            .cloned();
     }
+}
+
+// the first alias the deployment wrote, keeping its own name for the provider's merged options
+fn first_text(options: &Extra, names: [&'static str; 2]) -> (Option<String>, Option<&'static str>) {
+    for name in names {
+        if let Some(text) = options.get(name).and_then(option_text) {
+            return (Some(text), Some(name));
+        }
+    }
+    (None, None)
 }
 
 fn option_text(value: &Json) -> Option<String> {
@@ -262,15 +290,30 @@ fn chat_fetcher(
             validation: policy.user_url_validation,
         },
         config.sections.image_url_download.max_download_size_mb,
-        Arc::new(|| 0.0_f64),
+        media_clock(),
     )
     .map_err(|source| VertexEmbeddingSetupError::Fetch { source })
+}
+
+// The wall clock the media cache's 600-second entries expire against; a fixed zero would keep them forever.
+pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
+    })
+}
+
+// The core pins plus the raw litellm_params they were read from, for the values the core pin drops.
+pub(crate) struct DeploymentPins {
+    pub(crate) pins: Pinned,
+    pub(crate) params: Extra,
 }
 
 pub(crate) fn pinned_deployments(
     deployments: &[ChatDeployment],
     embedding: &EmbeddingSettings,
-) -> Result<BTreeMap<String, Pinned>, VertexEmbeddingSetupError> {
+) -> Result<BTreeMap<String, DeploymentPins>, VertexEmbeddingSetupError> {
     let mut pinned = BTreeMap::new();
     for (deployment, params) in deployments.iter().zip(&embedding.deployments) {
         let DeploymentProvider::Unsupported { model } = &deployment.provider else {
@@ -283,7 +326,13 @@ pub(crate) fn pinned_deployments(
             model_name: deployment.model_group.clone(),
             source,
         })?;
-        pinned.insert(deployment.model_id.clone(), pins);
+        pinned.insert(
+            deployment.model_id.clone(),
+            DeploymentPins {
+                pins,
+                params: params.0.clone(),
+            },
+        );
     }
     Ok(pinned)
 }

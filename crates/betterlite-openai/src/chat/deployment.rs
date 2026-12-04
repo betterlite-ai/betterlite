@@ -6,6 +6,7 @@ use betterlite_config::types::ModelDeployment;
 use betterlite_http::url_policy::base::ConfiguredBase;
 use betterlite_http::url_policy::error::UrlPolicyError;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -77,6 +78,12 @@ pub struct ChatDeployment {
     pub vertex_project: Option<String>,
     pub vertex_location: Option<String>,
     pub vertex_credentials: Option<SecretString>,
+    // the model_list parameter name each pinned value came from, so the dispatch merges under LiteLLM's own alias
+    pub vertex_project_alias: Option<&'static str>,
+    pub vertex_location_alias: Option<&'static str>,
+    pub vertex_credentials_alias: Option<&'static str>,
+    // the deployment's litellm_params.base_model, which the Gemini route reads before the model name
+    pub base_model: Option<Json>,
     pub api_base: String,
     pub endpoint: Url,
     // the Basic header HTTPX would build from userinfo in api_base, which is stripped from every stored URL
@@ -137,6 +144,11 @@ impl ChatDeployment {
             vertex_project: None,
             vertex_location: None,
             vertex_credentials: None,
+            vertex_project_alias: None,
+            vertex_location_alias: None,
+            vertex_credentials_alias: None,
+            // filled by the server's pin builder from the model_list entry's raw params
+            base_model: None,
             model_group: model_name.clone(),
             api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
             endpoint: endpoint(configured.url),
