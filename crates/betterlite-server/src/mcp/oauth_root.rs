@@ -151,17 +151,16 @@ pub(crate) async fn single_oauth2_server(
     registry: &SharedRegistry,
     client_ip: Option<&str>,
 ) -> Option<MCPServer> {
-    let mut oauth2_servers: Vec<MCPServer> = {
-        let servers = registry.read().await;
-        servers
-            .filtered_registry(client_ip)
-            .into_iter()
-            .filter(|(_server_id, server)| server.fields.auth_type == Some(MCPAuth::Oauth2))
-            .map(|(_server_id, server)| server.clone())
-            .collect()
-    };
-    if oauth2_servers.len() != 1 {
+    let servers = registry.read().await;
+    let mut candidates: Vec<MCPServer> = Vec::new();
+    for (_server_id, server) in servers.filtered_registry(client_ip) {
+        if server.fields.auth_type == Some(MCPAuth::Oauth2) {
+            candidates.push(server.clone());
+        }
+    }
+    drop(servers);
+    if candidates.len() != 1 {
         return None;
     }
-    oauth2_servers.pop()
+    candidates.pop()
 }
