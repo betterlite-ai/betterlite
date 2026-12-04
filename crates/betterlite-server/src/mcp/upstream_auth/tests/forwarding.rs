@@ -10,7 +10,8 @@ use super::super::{Headers, client_forwarded_auth_headers, take_forwarded_author
 use super::{auth, headers, server};
 use betterlite_mcp::credentials::AuthValue;
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
+use std::collections::BTreeMap;
 
 #[rstest]
 #[case::api_key("api_key", "ApiKey secret", "ApiKey secret")]
@@ -37,7 +38,7 @@ fn openapi_precedence() {
     let selected: Headers = headers(&[("authorization", "Basic exact"), ("X-Tenant", "new")])
         .into_iter()
         .collect();
-    let per_server = [("alias".to_owned(), selected)].into_iter().collect();
+    let per_server = BTreeMap::from([("alias".to_owned(), selected)]);
     let result = resolve_openapi_tool_auth(
         &upstream,
         Some(&byok),
@@ -49,7 +50,7 @@ fn openapi_precedence() {
     assert_eq!(result.authorization.unwrap().expose_secret(), "Basic exact");
     let forwarded = result.forwarded.unwrap();
     assert_eq!(forwarded.len(), 1);
-    assert_eq!(forwarded.get("X-Tenant").unwrap().expose_secret(), "new");
+    assert_eq!(forwarded["X-Tenant"].expose_secret(), "new");
     assert_eq!(
         passthrough_token(result.credential.as_ref())
             .unwrap()
@@ -99,11 +100,8 @@ fn forwarded_case_and_empty() {
     let forwarded = openapi_forwarded_headers(&upstream, &raw, None)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        forwarded.get("Authorization").unwrap().expose_secret(),
-        "last"
-    );
-    assert_eq!(forwarded.get("X-Tenant").unwrap().expose_secret(), "");
+    assert_eq!(forwarded["Authorization"].expose_secret(), "last");
+    assert_eq!(forwarded["X-Tenant"].expose_secret(), "");
     assert!(
         openapi_forwarded_headers(&upstream, &[], None)
             .unwrap()
@@ -153,7 +151,7 @@ fn client_headers_and_pop() {
         .unwrap()
         .unwrap();
     assert_eq!(removed.len(), 1);
-    assert_eq!(removed.get("X-Other").unwrap().expose_secret(), "keep");
+    assert_eq!(removed["X-Other"].expose_secret(), "keep");
     let kept = client_forwarded_auth_headers(
         &upstream,
         Some(&oauth),
@@ -203,10 +201,7 @@ fn subject_extraction(#[case] name: &str, #[case] value: &str, #[case] expected:
     let oauth = headers(&[(name, value)]).into_iter().collect();
     let raw = headers(&[("AUTHORIZATION", "Bearer raw")]);
     let result = extract_subject_token(Some(&oauth), &raw, None).unwrap();
-    assert_eq!(
-        result.as_ref().map(|secret| secret.expose_secret()),
-        expected
-    );
+    assert_eq!(result.as_ref().map(ExposeSecret::expose_secret), expected);
     assert!(
         extract_subject_token(Some(&oauth), &raw, Some(&auth(r#"{"api_key":"hash"}"#)))
             .unwrap()

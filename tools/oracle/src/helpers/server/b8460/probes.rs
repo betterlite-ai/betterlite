@@ -79,7 +79,8 @@ pub(super) fn failure(
             .collect(),
     };
     Ok((
-        upstream_auth_failure(&view),
+        upstream_auth_failure(&view)
+            .map(|challenge| (challenge.status, challenge.www_authenticate)),
         upstream_failure_suffix(&captured, &redactor),
     ))
 }

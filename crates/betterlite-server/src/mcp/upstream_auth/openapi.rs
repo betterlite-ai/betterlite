@@ -73,6 +73,7 @@ pub fn openapi_forwarded_headers(
     Ok((!forwarded.is_empty()).then_some(forwarded))
 }
 
+#[derive(Clone, Copy)]
 pub enum ServerAuth<'headers> {
     ByAlias(&'headers ServerAuthHeaders),
     Selected(Option<&'headers AuthValue>),

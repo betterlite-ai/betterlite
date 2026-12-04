@@ -5,13 +5,26 @@ use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::credential_contracts::errors::CredError;
 use betterlite_mcp::credential_contracts::server_spec::ServerSpec;
 use betterlite_mcp::credentials::{Request, ResolvedAuth};
+use betterlite_mcp::faults::list_outcomes::{ListFailure, upstream_auth_challenge};
 use betterlite_mcp::outbound_credentials::adapter::to_server_spec;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 
-pub use betterlite_mcp::faults::list_outcomes::upstream_auth_challenge as upstream_auth_failure;
+#[derive(Debug, PartialEq, Eq)]
+pub struct AuthChallenge {
+    pub status: u16,
+    pub www_authenticate: Option<String>,
+}
+
+#[must_use]
+pub fn upstream_auth_failure(failure: &ListFailure) -> Option<AuthChallenge> {
+    upstream_auth_challenge(failure).map(|(status, www_authenticate)| AuthChallenge {
+        status,
+        www_authenticate,
+    })
+}
 
 pub fn spec_fail_closed(server: &MCPServer) -> Result<Option<ServerSpec>, CredError> {
     let spec = to_server_spec(server)?;

@@ -1,6 +1,7 @@
 #![cfg(test)]
 use super::super::failures::{
-    materialize_auth_headers, spec_fail_closed, upstream_auth_failure, upstream_failure_suffix,
+    AuthChallenge, materialize_auth_headers, spec_fail_closed, upstream_auth_failure,
+    upstream_failure_suffix,
 };
 use super::super::stdio::build_stdio_env;
 use super::{headers, server};
@@ -12,7 +13,7 @@ use betterlite_mcp::faults::list_outcomes::{ListFailure, ListFailureKind, Upstre
 use betterlite_redact::secret::Redactor;
 use http::{HeaderMap, StatusCode};
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use std::collections::BTreeMap;
 
 #[test]
@@ -25,23 +26,16 @@ fn stdio_templates() {
     upstream.fields.transport = MCPTransport::Stdio;
     let result = build_stdio_env(&upstream, &raw).unwrap();
     assert_eq!(result.len(), 6);
-    assert_eq!(result.get("FOUND").unwrap().expose_secret(), "value");
-    assert_eq!(
-        result.get("LITERAL").unwrap().expose_secret(),
-        "  literal  "
-    );
-    assert_eq!(result.get("LOWER").unwrap().expose_secret(), "${x-Key}");
-    assert_eq!(result.get("EMPTY").unwrap().expose_secret(), "${X-}");
-    assert_eq!(result.get("BRACE").unwrap().expose_secret(), "${X-Key}}");
-    assert_eq!(
-        result.get("SUFFIX").unwrap().expose_secret(),
-        "${X-Key}tail"
-    );
-    upstream.fields.env = Some(
-        [(String::from("ONLY"), String::from("${X-No}"))]
-            .into_iter()
-            .collect(),
-    );
+    assert_eq!(result["FOUND"].expose_secret(), "value");
+    assert_eq!(result["LITERAL"].expose_secret(), "  literal  ");
+    assert_eq!(result["LOWER"].expose_secret(), "${x-Key}");
+    assert_eq!(result["EMPTY"].expose_secret(), "${X-}");
+    assert_eq!(result["BRACE"].expose_secret(), "${X-Key}}");
+    assert_eq!(result["SUFFIX"].expose_secret(), "${X-Key}tail");
+    upstream.fields.env = Some(BTreeMap::from([(
+        String::from("ONLY"),
+        String::from("${X-No}"),
+    )]));
     assert!(build_stdio_env(&upstream, &raw).unwrap().is_empty());
     upstream.fields.env = Some(BTreeMap::new());
     assert!(build_stdio_env(&upstream, &raw).is_none());
@@ -104,7 +98,7 @@ fn materializes(
         result
             .as_ref()
             .and_then(|values| values.get("X-Token"))
-            .map(|secret| secret.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         expected
     );
     assert!(materialize_auth_headers(None).unwrap().is_none());
@@ -150,6 +144,32 @@ fn failure_details() {
     };
     assert_eq!(
         upstream_auth_failure(&failure),
-        Some((401, Some("Bearer realm=upstream".to_owned())))
+        Some(AuthChallenge {
+            status: 401,
+            www_authenticate: Some("Bearer realm=upstream".to_owned()),
+        })
     );
+}
+
+#[rstest]
+#[case::unrelated(500, None)]
+#[case::unauthorized(401, Some(401))]
+#[case::forbidden(403, Some(403))]
+fn auth_challenge_selection(#[case] status: u16, #[case] expected: Option<u16>) {
+    let mut failure = ListFailure {
+        kind: ListFailureKind::Other,
+        responses: vec![UpstreamResponseView {
+            status,
+            www_authenticate: None,
+        }],
+    };
+    assert_eq!(
+        upstream_auth_failure(&failure),
+        expected.map(|code| AuthChallenge {
+            status: code,
+            www_authenticate: None,
+        })
+    );
+    failure.responses.clear();
+    assert!(upstream_auth_failure(&failure).is_none());
 }
