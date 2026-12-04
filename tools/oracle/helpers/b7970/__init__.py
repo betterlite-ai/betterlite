@@ -14,9 +14,9 @@ from .outputs import OAuthOutput
 
 def run(input_value: Input) -> JsonValue:
     if input_value["operation"] == "list":
-        return listing(input_value)
+        return TypeAdapter(JsonValue).validate_python(listing(input_value))
     if input_value["operation"] == "outcome":
-        return outcome(input_value)
+        return TypeAdapter(JsonValue).validate_python(outcome(input_value))
     response = httpx.Response(input_value["status"], text=input_value["body"])
     if input_value["operation"] == "token":
         fault = classify_upstream_token_rejection(response, input_value["source"], "oracle")

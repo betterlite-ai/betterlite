@@ -6,14 +6,13 @@ from litellm.proxy._experimental.mcp_server.exceptions import (
 from litellm.proxy._experimental.mcp_server.faults.list_outcomes import (
     ServerListFault,
     ServerListOk,
-    ServerOutcome,
     classify_list_exception,
     list_fault_http_status,
     outcome_wire_value,
     raise_classified_list_failure,
     upstream_auth_challenge,
 )
-from pydantic import JsonValue, TypeAdapter
+from pydantic import TypeAdapter
 
 from .inputs import Fault, Kind, Listing, Outcome
 from .outputs import AuthCarrier, Carrier, FaultCarrier, ListingOutput, OutcomeOutput, OutcomeWire
@@ -39,7 +38,7 @@ def exception_kind(kind: Kind) -> Exception:
     return failure
 
 
-def listing(input_value: Listing) -> JsonValue:
+def listing(input_value: Listing) -> ListingOutput:
     error = exception_kind(input_value["failure"]["kind"])
     tail = error
     for view in input_value["failure"]["responses"]:
@@ -52,12 +51,11 @@ def listing(input_value: Listing) -> JsonValue:
         tail.__cause__ = cause
         tail = cause
     fault = classify_list_exception(error)
-    output: ListingOutput = {
+    return {
         "fault": TypeAdapter(Fault).validate_json(fault.model_dump_json()),
         "challenge": upstream_auth_challenge(error),
         "carrier": carrier_value(error, suppress_challenge=input_value["suppress_challenge"]),
     }
-    return TypeAdapter(JsonValue).validate_python(output)
 
 
 def carrier_value(error: Exception, *, suppress_challenge: bool) -> Carrier:
@@ -81,18 +79,16 @@ def carrier_value(error: Exception, *, suppress_challenge: bool) -> Carrier:
         return fault_carrier
 
 
-def outcome(input_value: Outcome) -> JsonValue:
+def outcome(input_value: Outcome) -> OutcomeOutput:
     raw_fault = input_value["fault"]
-    value: ServerOutcome
     if raw_fault is None:
-        value = ServerListOk(tool_count=input_value["tool_count"])
-        status = None
-    else:
-        fault = ServerListFault(tag=raw_fault["tag"], status_code=raw_fault["status_code"])
-        value = fault
-        status = list_fault_http_status(fault)
-    output: OutcomeOutput = {
-        "wire": TypeAdapter(OutcomeWire).validate_python(outcome_wire_value(value)),
-        "http": status,
+        success = ServerListOk(tool_count=input_value["tool_count"])
+        return {
+            "wire": TypeAdapter(OutcomeWire).validate_python(outcome_wire_value(success)),
+            "http": None,
+        }
+    fault = ServerListFault(tag=raw_fault["tag"], status_code=raw_fault["status_code"])
+    return {
+        "wire": TypeAdapter(OutcomeWire).validate_python(outcome_wire_value(fault)),
+        "http": list_fault_http_status(fault),
     }
-    return TypeAdapter(JsonValue).validate_python(output)

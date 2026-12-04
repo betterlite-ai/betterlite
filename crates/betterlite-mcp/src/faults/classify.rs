@@ -95,22 +95,21 @@ pub fn classify_token_rejection(
     source: CredentialSource,
     log_context: &str,
 ) -> UpstreamOAuthFault {
-    match contract_fault(reply.body, Endpoint::Token(source), log_context) {
-        Some(fault) => fault,
-        None => {
-            log_contract("token", reply, log_context);
-            UpstreamOAuthFault::ProtocolFault {
-                note: format!("upstream token endpoint returned HTTP {}", reply.status),
-            }
+    contract_fault(reply.body, Endpoint::Token(source), log_context).unwrap_or_else(|| {
+        log_contract("token", reply, log_context);
+        UpstreamOAuthFault::ProtocolFault {
+            note: format!("upstream token endpoint returned HTTP {}", reply.status),
         }
-    }
+    })
 }
 
 #[must_use]
 pub fn classify_dcr_rejection(reply: RejectedReply<'_>, log_context: &str) -> UpstreamOAuthFault {
-    if let Some(fault) = contract_fault(reply.body, Endpoint::Registration, log_context) {
-        return fault;
-    }
+    contract_fault(reply.body, Endpoint::Registration, log_context)
+        .unwrap_or_else(|| registration_refusal(reply, log_context))
+}
+
+fn registration_refusal(reply: RejectedReply<'_>, log_context: &str) -> UpstreamOAuthFault {
     match reply.status {
         401 => UpstreamOAuthFault::RegistrationRefused {
             status: RefusalStatus::Unauthorized,
