@@ -12,9 +12,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use axum::response::Response;
-use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
@@ -23,8 +22,6 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use crate::api::responses_routes::admission;
-use crate::api::responses_routes::handler::create;
 use crate::routes::router;
 use crate::routes::tests::state_for;
 use axum::Router;
@@ -63,70 +60,46 @@ async fn provider_exchange(model: &str, path: &str, key: Option<&str>) {
     assert_provider_request(&upstream.finish().unwrap(), key);
 }
 
+// Keyless and non-bearer requests are answered by the shared auth stage around the route.
 #[rstest]
-#[case::missing_key(
-    None,
-    r#"{"input":"hello"}"#,
-    true,
-    (401, "auth_error", "None", "Authentication Error, No api key passed in.")
-)]
-#[case::malformed_key(
-    Some("sk-test-master"),
-    r#"{"input":"hello"}"#,
-    true,
-    (401, "auth_error", "None", "Authentication Error, Malformed API Key passed in. Ensure Key has `Bearer ` prefix.")
-)]
 #[case::missing_input(
-    Some("Bearer sk-test-master"),
+    "Bearer sk-test-master",
     "{}",
-    false,
     (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::null_input(
-    Some("Bearer sk-test-master"),
+    "Bearer sk-test-master",
     r#"{"input":null}"#,
-    false,
     (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::background_missing_input(
-    Some("Bearer sk-test-master"),
+    "Bearer sk-test-master",
     r#"{"background":true}"#,
-    false,
     (400, "invalid_request_error", "input", "/responses: Missing required parameter: 'input'.")
 )]
 #[case::empty_input(
-    Some("Bearer sk-test-master"),
+    "Bearer sk-test-master",
     r#"{"model":"gpt-4o","input":"","mock_response":"hello"}"#,
-    false,
     (200, "", "", "")
 )]
 #[tokio::test]
 async fn create_auth_and_required_input(
-    #[case] auth: Option<&str>,
+    #[case] auth: &str,
     #[case] body: &str,
-    #[case] route_only: bool,
     #[case] expected_fields: (u16, &str, &str, &str),
 ) {
     let (status, kind, param, message) = expected_fields;
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
         .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\nrouter_settings:\n  redis_url: redis://127.0.0.1:1\n").unwrap();
-    // the full proxy's auth stage intercepts missing keys, so the 401 cases mount the route alone
-    let app = if route_only {
-        Router::new()
-            .route("/v1/responses", post(create))
-            .with_state(Arc::new(blocked_create_body_and_stream::services(&config)))
-    } else {
-        router(
-            state_for(&config),
-            Arc::new(AtomicBool::new(false)),
-            Router::new(),
-            Router::new(),
-        )
-    };
-    let mut request = Request::post("/v1/responses").header("content-type", "application/json");
-    if let Some(value) = auth {
-        request = request.header("authorization", value);
-    }
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let request = Request::post("/v1/responses")
+        .header("content-type", "application/json")
+        .header("authorization", auth);
     let response = app
         .oneshot(request.body(Body::from(body.to_owned())).unwrap())
         .await
@@ -143,24 +116,6 @@ async fn create_auth_and_required_input(
     }
     let actual: Json = serde_json::from_slice(&bytes).unwrap();
     let expected: Json = serde_json::from_str(&format!(r#"{{"error":{{"message":"{message}","type":"{kind}","param":"{param}","code":"{status}"}}}}"#)).unwrap();
-    assert_eq!(actual, expected);
-}
-
-#[tokio::test]
-async fn a_non_empty_key_is_not_malformed() {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "authorization",
-        HeaderValue::from_static("Bearer sk-test-master"),
-    );
-    let response = admission::key_failure(&headers);
-    assert_eq!(response.status().as_u16(), 401);
-    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let actual: Json = serde_json::from_slice(&bytes).unwrap();
-    let expected: Json = serde_json::from_str(
-        r#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#,
-    )
-    .unwrap();
     assert_eq!(actual, expected);
 }
 

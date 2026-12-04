@@ -27,6 +27,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use std::{
     collections::BTreeMap,
+    str::FromStr as _,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -97,6 +98,59 @@ async fn aliased_stream_keeps_the_client_model_on_every_event() {
         Some(&Json::Text(String::from("client-model")))
     );
     upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn streamed_events_keep_the_provider_omission() {
+    let response = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
+    let created =
+        format!(r#"{{"type":"response.created","sequence_number":0,"response":{response}}}"#);
+    let completed =
+        format!(r#"{{"type":"response.completed","sequence_number":1,"response":{response}}}"#);
+    let stream = format!("data: {created}\n\ndata: {completed}\n\ndata: [DONE]\n\n");
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let app = router(
+        state_for(&config),
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    );
+    let events = parse_events(&stream_text(app).await);
+    assert_eq!(events.len(), 2);
+    assert_omitted_fields(&events[0]);
+    assert_omitted_fields(&events[1]);
+    upstream.finish().unwrap();
+}
+
+// A provider that omits phase and logprobs must not see betterlite's typed records add them back.
+fn assert_omitted_fields(event: &Json) {
+    let Json::Object(event) = event else {
+        panic!("expected event")
+    };
+    let Some(Json::Object(response)) = event.get("response") else {
+        panic!("expected response")
+    };
+    let Some(Json::List(output)) = response.get("output") else {
+        panic!("expected output")
+    };
+    let Some(Json::Object(item)) = output.first() else {
+        panic!("expected item")
+    };
+    assert!(!item.contains_key("phase"));
+    let Some(Json::List(content)) = item.get("content") else {
+        panic!("expected content")
+    };
+    let Some(Json::Object(part)) = content.first() else {
+        panic!("expected part")
+    };
+    assert!(!part.contains_key("logprobs"));
 }
 
 #[rstest]
@@ -170,17 +224,8 @@ async fn managed_id_decodes_to_the_admitted_owner() {
 
 #[tokio::test]
 async fn synthetic_events_preserve_output_and_usage() {
-    use crate::api::responses_routes::stream::{StreamState, synthetic};
-    use betterlite_core::api::response_synthetic_events::stamping::{
-        CostTarget, ResponsesCostCalculator as _,
-    };
+    use crate::api::responses_routes::stream::synthetic;
     use betterlite_core::api::responses_create_http::service::{CreateSynthetic, StreamSetup};
-    assert_eq!(
-        StreamState
-            .response_cost(&CostTarget::Object(&IndexMap::new()))
-            .unwrap(),
-        None
-    );
     let live = synthetic(CreateSynthetic {
         setup: StreamSetup {
             model: String::from("gpt-4o"),
@@ -311,6 +356,11 @@ fn assert_stream_events(text: &str, terminal: bool) {
         first.get("model"),
         Some(&Json::Text(String::from("gpt-4o")))
     );
+    // the created event carries no cost; only the billed terminal is stamped
+    let Some(Json::Object(first_usage)) = first_response.get("usage") else {
+        panic!("expected usage")
+    };
+    assert_eq!(first_usage.get("cost"), None);
     if terminal {
         assert_output_usage(last_response);
     }
@@ -347,6 +397,12 @@ fn assert_output_usage(last_response: &IndexMap<String, Json>) {
     assert_eq!(
         usage.get("total_tokens"),
         Some(&Json::Number(serde_json::Number::from(5_i32)))
+    );
+    assert_eq!(
+        usage.get("cost"),
+        Some(&Json::Number(
+            serde_json::Number::from_str("0.000035").unwrap()
+        ))
     );
 }
 

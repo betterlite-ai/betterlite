@@ -1,28 +1,23 @@
 use super::handler::CreateState;
 use super::{blocked, polling, processing};
-use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::request_payload::{RequestJson, request_json};
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::messages_call::steps::{mock_params_disallowed, required_param_missing};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
-use axum::Json;
 use axum::extract::{Extension, Request, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::WireField;
 use betterlite_openai::openai_base_config::Object;
 use http::request::Parts;
-use secrecy::ExposeSecret as _;
 use std::sync::Arc;
 
 pub(crate) async fn create(
@@ -31,9 +26,6 @@ pub(crate) async fn create(
     request: Request,
 ) -> Response {
     let context = caller.map(|Extension(value)| value);
-    if state.server.config.general_settings.master_key.is_some() && context.is_none() {
-        return key_failure(request.headers());
-    }
     let source_key = context
         .as_ref()
         .and_then(|value| value.principal.source_key.0.as_ref());
@@ -75,39 +67,37 @@ async fn admitted(
     let poll = polling::selected(&state, &data);
     // LiteLLM reads the client model before its pre-call rewrites and keeps the pre-alias name
     let client_model = requested_client_model(&parts, &data);
-    let input = call_input(&state, data, &parts, &auth);
-    match state.pre_call.pre_call(input).await {
-        Ok(mut prepared) => {
-            prepared.data.remove("enable_tag_filtering");
-            if let Some(response) = validate(&state, &prepared) {
-                return response;
-            }
-            if poll {
-                return Box::pin(polling::admit(
-                    Arc::clone(&state),
-                    prepared,
-                    context,
-                    &parts,
-                    client_model,
-                ))
-                .await;
-            }
-            if let Some(response) = guardrail_answer(&state, &prepared, &auth).await {
-                return response;
-            }
-            processing::respond(Arc::clone(&state), prepared, context, client_model).await
-        }
-        Err(error) => processing::admission_failure(error),
+    let mut prepared = match run_pre_call(&state, data, &parts, &auth).await {
+        Ok(prepared) => prepared,
+        Err(response) => return response,
+    };
+    prepared.data.remove("enable_tag_filtering");
+    if let Some(response) = validate(&state, &prepared) {
+        return response;
     }
+    if poll {
+        return Box::pin(polling::admit(
+            Arc::clone(&state),
+            prepared,
+            context,
+            &parts,
+            client_model,
+        ))
+        .await;
+    }
+    if let Some(response) = guardrail_answer(&state, &prepared, &auth).await {
+        return response;
+    }
+    processing::respond(Arc::clone(&state), prepared, context, client_model).await
 }
 
-fn call_input<'input>(
-    state: &'input CreateState,
+async fn run_pre_call(
+    state: &CreateState,
     data: Object,
-    parts: &'input Parts,
-    auth: &'input UserAPIKeyAuth,
-) -> PreCallInput<'input, UserAPIKeyAuth> {
-    PreCallInput {
+    parts: &Parts,
+    auth: &UserAPIKeyAuth,
+) -> Result<PreCallOutput, Response> {
+    let input = PreCallInput {
         data,
         request: parts,
         key: auth,
@@ -115,7 +105,12 @@ fn call_input<'input>(
         version: Some(&state.read.version),
         model: None,
         skip_guardrails: false,
-    }
+    };
+    state
+        .pre_call
+        .pre_call(input)
+        .await
+        .map_err(processing::admission_failure)
 }
 
 fn requested_client_model(parts: &Parts, data: &Object) -> Option<String> {
@@ -142,29 +137,6 @@ async fn guardrail_answer(
         .get("stream")
         .is_some_and(|value| value.as_bool() == Some(true));
     Some(blocked::answer(&error, stream, auth, state.failure.as_deref()).await)
-}
-
-// The auth dependency's answer for a presented key whose Authorization value is not a bearer token
-fn malformed_key_response() -> Response {
-    let body = ErrorResponse {
-        error: ErrorObject {
-            message: String::from(
-                "Authentication Error, Malformed API Key passed in. Ensure Key has `Bearer ` prefix.",
-            ),
-            error_type: WireField::Text(String::from("auth_error")),
-            param: WireField::MISSING,
-            code: WireField::Text(String::from("401")),
-        },
-    };
-    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
-}
-
-// user_api_key_auth tells a missing key from a malformed one; the shared stage in front of this route does not
-pub(super) fn key_failure(headers: &HeaderMap) -> Response {
-    match extract_key(headers) {
-        Some(key) if key.expose_secret().is_empty() => malformed_key_response(),
-        Some(_) | None => missing_key_response(),
-    }
 }
 
 fn validate(state: &CreateState, prepared: &PreCallOutput) -> Option<Response> {

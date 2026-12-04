@@ -14,7 +14,6 @@ use betterlite_core::api::response_synthetic_events::{
     // ast-grep-ignore: no-long-names - reuse the B915 builder under a short alias
     builder::build_synthetic_response_events as synthetic_events,
     error::SyntheticEventsError,
-    stamping::{CostTarget, ResponsesCostCalculator},
 };
 use betterlite_core::api::responses_create_http::service::{CreateLive, CreateSynthetic};
 use betterlite_core::api::responses_id_security::{
@@ -32,14 +31,15 @@ use betterlite_openai::api::responses_event_records::records::{
 };
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::response_events::event_decode::{
-    DecodedStreamResponse, ResponseEventDecodeError, decode_response_event,
+    DecodedStreamResponse, EventClass, KnownClass, ResponseEventDecodeError, decode_response_event,
 };
 use betterlite_secrets::secret_codec::{NonceSource, diagnostics::SecretDiagnostics};
 use futures_util::{StreamExt as _, stream::BoxStream};
 use indexmap::IndexMap;
-use rust_decimal::Decimal;
-use std::convert::Infallible;
 use uuid::Uuid;
+
+mod cost;
+use self::cost::StreamCost;
 
 use crate::data_generator_select::GeneratorInput;
 use crate::first_byte_sse::ProducedResponse;
@@ -146,6 +146,7 @@ fn events(
     server: Arc<ServerState>,
     context: Option<AuthContext>,
 ) -> BoxStream<'static, Result<StreamItem, StreamFailure>> {
+    let cost = StreamCost::new(&server, &live.setup);
     let mut source = live.source;
     async_stream::stream! {
         let failure = |message| StreamFailure {
@@ -163,8 +164,9 @@ fn events(
             };
             if bytes == b"[DONE]" { break; }
             match event(&bytes, &policy, context.as_ref(), &mut rewritten) {
-                Ok(body) => {
+                Ok(mut body) => {
                     terminal |= matches!(body.get("type"), Some(Json::Text(kind)) if matches!(kind.as_str(), "response.completed" | "response.failed" | "response.incomplete"));
+                    cost.stamp(&mut body);
                     yield Ok(StreamItem::Chunk(StreamChunk { body, kind: ChunkKind::Event, hidden: IndexMap::new() }));
                 }
                 Err(error) => { yield Err(failure(error.to_string())); return; }
@@ -182,6 +184,8 @@ enum EventError {
     Rewrite(#[from] ResponseRewriteError),
     #[error(transparent)]
     Security(#[from] ResponsesIdSecurityError),
+    #[error(transparent)]
+    Raw(#[from] serde_json::Error),
 }
 
 fn event<N, D>(
@@ -194,8 +198,14 @@ where
     N: NonceSource,
     D: SecretDiagnostics,
 {
-    let mut body = match decode_response_event(bytes)? {
-        DecodedStreamResponse::Known { record, .. } => transcode(&record)?,
+    let decoded = decode_response_event(bytes)?;
+    let error_event = decoded.class() == EventClass::Known(KnownClass::Error);
+    // LiteLLM re-serializes a provider event without the fields it never set; only the error code is coalesced.
+    let mut body = match decoded {
+        DecodedStreamResponse::Known { record, .. } if error_event => transcode(&record)?,
+        DecodedStreamResponse::Known { .. } => {
+            serde_json::from_slice::<IndexMap<String, Json>>(bytes)?
+        }
         DecodedStreamResponse::Generic(record) => transcode(&record)?,
         DecodedStreamResponse::Lax { fields, .. } => fields,
     };
@@ -222,15 +232,8 @@ where
     Ok(body)
 }
 
-impl ResponsesCostCalculator for StreamState {
-    type Error = Infallible;
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, Infallible> {
-        Ok(None)
-    }
-}
-
 pub(super) fn synthetic(mut value: CreateSynthetic) -> Result<CreateLive, SyntheticEventsError> {
-    let events = synthetic_events(&mut value.response, None::<&StreamState>, 5)?;
+    let events = synthetic_events(&mut value.response, None::<&StreamCost>, 5)?;
     let items = events
         .iter()
         .map(|event| {
