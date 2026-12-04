@@ -432,7 +432,7 @@ fn runner_plain_closes_its_sessions_when_it_drops() {
 }
 
 #[test]
-fn runner_plain_shutdown_waits_for_delayed_cleanup() {
+fn runner_plain_teardown_finishes_delayed_cleanup() {
     let runtime = Builder::new_multi_thread().enable_all().build().unwrap();
     let settings = BTreeMap::from([("fake".to_owned(), settings("http://127.0.0.1:1/mcp", None))]);
     let runner = ChatMcpRunner::new(
@@ -453,15 +453,17 @@ fn runner_plain_shutdown_waits_for_delayed_cleanup() {
         })
     };
     let caller_runtime = Builder::new_multi_thread().enable_all().build().unwrap();
-    caller_runtime.block_on(runner.shutdown());
+    let service = runner.service.clone();
+    drop(runner);
+    caller_runtime.block_on(service.tracker.wait());
     assert!(cleanup.is_finished());
     assert!(finished.load(Ordering::SeqCst));
-    assert!(runner.service.cancelled.is_cancelled());
-    assert!(runner.service.tracker.is_closed());
+    assert!(service.cancelled.is_cancelled());
+    assert!(service.tracker.is_closed());
 }
 
 #[test]
-fn runner_plain_shutdown_yields_on_current_thread_runtime() {
+fn runner_plain_teardown_yields_on_current_thread_runtime() {
     let worker_runtime = Builder::new_multi_thread().enable_all().build().unwrap();
     let caller_runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let settings = BTreeMap::from([("fake".to_owned(), settings("http://127.0.0.1:1/mcp", None))]);
@@ -484,8 +486,10 @@ fn runner_plain_shutdown_yields_on_current_thread_runtime() {
             cleanup_finished.store(true, Ordering::SeqCst);
         })
     };
+    let service = runner.service.clone();
     caller_runtime.block_on(async {
-        let ((), ()) = tokio::join!(runner.shutdown(), async {
+        drop(runner);
+        let ((), ()) = tokio::join!(service.tracker.wait(), async {
             yield_now().await;
             assert!(!finished.load(Ordering::SeqCst));
             release.notify_one();
@@ -493,8 +497,8 @@ fn runner_plain_shutdown_yields_on_current_thread_runtime() {
     });
     assert!(cleanup.is_finished());
     assert!(finished.load(Ordering::SeqCst));
-    assert!(runner.service.cancelled.is_cancelled());
-    assert!(runner.service.tracker.is_closed());
+    assert!(service.cancelled.is_cancelled());
+    assert!(service.tracker.is_closed());
 }
 
 #[test]
@@ -539,7 +543,7 @@ fn runner_rejects_current_thread_runtime() {
 }
 
 #[test]
-fn runner_plain_shutdown_waits_for_real_cleanup_after_call_cancellation() {
+fn runner_plain_cancelled_call_finishes_real_cleanup() {
     let runtime = support::test_runtime();
     let server = runtime.block_on(RawMcpServer::delayed_cleanup());
     let runner = runner(settings(&server.url(), None), runtime.handle());
@@ -559,7 +563,17 @@ fn runner_plain_shutdown_waits_for_real_cleanup_after_call_cancellation() {
     });
     let caller_runtime = Builder::new_current_thread().enable_all().build().unwrap();
     let drop_started = Instant::now();
-    caller_runtime.block_on(runner.shutdown());
+    caller_runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while server.completed_deletes.load(Ordering::SeqCst) != 2 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the cancelled call finishes its bounded cleanup");
+    });
+    assert!(!runner.service.cancelled.is_cancelled());
+    assert!(!runner.service.tracker.is_closed());
     assert!(drop_started.elapsed() < Duration::from_secs(4));
     assert_eq!(server.completed_deletes.load(Ordering::SeqCst), 2);
     assert!(

@@ -49,6 +49,7 @@ pub struct McpTransports {
 pub(crate) struct McpService {
     runtime: Arc<SdkRuntime>,
     pub(crate) servers: Vec<ConfiguredServer>,
+    proxy: Arc<ProxyPolicy>,
     tls: TlsPolicy,
     policy: PrefixPolicy,
     pub(crate) clock: fn() -> i64,
@@ -60,6 +61,16 @@ impl McpService {
     pub(crate) fn for_call(&self, cancelled: CancellationToken) -> Self {
         let mut service = self.clone();
         service.cancelled = cancelled;
+        service.tracker = TaskTracker::default();
+        service.runtime = Arc::new(SdkRuntime::new(
+            HttpBase {
+                proxy: Arc::clone(&self.proxy),
+                tls: self.tls.clone(),
+            },
+            Arc::new(McpBodyCapture),
+            service.tracker.clone(),
+            SDK_SHUTDOWN,
+        ));
         service
     }
 
@@ -68,7 +79,7 @@ impl McpService {
         servers: Vec<ConfiguredServer>,
         clock: fn() -> i64,
     ) -> Self {
-        // One cleanup tracker and cancellation signal for every session this runner opens, closed by its owner at shutdown.
+        // The owner tracks workers; for_call gives each worker its own session cleanup scope.
         let tracker = TaskTracker::default();
         let runtime = SdkRuntime::new(
             HttpBase {
@@ -82,6 +93,7 @@ impl McpService {
         Self {
             runtime: Arc::new(runtime),
             servers,
+            proxy: Arc::clone(&transports.proxy),
             tls: transports.tls.clone(),
             policy: PrefixPolicy::default(),
             clock,

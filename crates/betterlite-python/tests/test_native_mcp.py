@@ -119,6 +119,7 @@ class FakeOpenAi(ThreadingHTTPServer):
     def __init__(self) -> None:
         super().__init__((HOST, 0), _OpenAiHandler)
         self.bodies: list[ChatBody] = []
+        self.fail_follow_up = False
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
         self.thread.start()
@@ -157,7 +158,7 @@ class _OpenAiHandler(BaseHTTPRequestHandler):
         called = any(message.get("role") == "tool" for message in body["messages"])
         payload = FINAL_COMPLETION if called else TOOL_CALL_COMPLETION
         raw = payload.encode()
-        self.send_response(OK)
+        self.send_response(503 if called and server.fail_follow_up else OK)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
@@ -229,19 +230,19 @@ async def async_mcp_call(
 
 
 async def two_concurrent_calls(
-    server: Server, openai: FakeOpenAi
+    session: _native.NativeSession,
 ) -> list[str | _native.NativeChatStream]:
     return list(
         await asyncio.gather(
-            mcp_session(server, openai).acompletion(mcp_request()),
-            mcp_session(server, openai).acompletion(mcp_request()),
+            session.acompletion(mcp_request()),
+            session.acompletion(mcp_request()),
         )
     )
 
 
-def two_sequential_answers(server: Server, openai: FakeOpenAi) -> list[str]:
-    first = answer_text(response_text(mcp_session(server, openai).completion(mcp_request())))
-    second = answer_text(response_text(mcp_session(server, openai).completion(mcp_request())))
+def two_sequential_answers(session: _native.NativeSession) -> list[str]:
+    first = answer_text(response_text(session.completion(mcp_request())))
+    second = answer_text(response_text(session.completion(mcp_request())))
     return [first, second]
 
 
@@ -652,7 +653,7 @@ def test_async_runs_mcp_loop() -> None:
 
 def test_two_calls_both_use_mcp() -> None:
     with Server() as server, FakeOpenAi() as openai:
-        answers = two_sequential_answers(server, openai)
+        answers = two_sequential_answers(mcp_session(server, openai))
         calls = server.record.methods.count("tools/call")
     assert answers == ["done", "done"]
     assert calls == REPEATED_CALLS
@@ -660,7 +661,7 @@ def test_two_calls_both_use_mcp() -> None:
 
 def test_two_concurrent_calls() -> None:
     with Server() as server, FakeOpenAi() as openai:
-        answers = asyncio.run(two_concurrent_calls(server, openai))
+        answers = asyncio.run(two_concurrent_calls(mcp_session(server, openai)))
         methods = server.record.methods
     assert [answer_text(response_text(answer)) for answer in answers] == ["done", "done"]
     assert methods.count("tools/call") == REPEATED_CALLS
@@ -736,22 +737,19 @@ class _DelayedMcpHandler(BaseHTTPRequestHandler):
 
 
 async def await_call_cleanup(
-    server: DelayedMcp, session: _native.NativeSession, request: str, entry: str
+    server: DelayedMcp, session: _native.NativeSession, entry: str
 ) -> None:
-    pending = asyncio.create_task(async_mcp_call(session, mcp_request()))
-    assert await asyncio.to_thread(server.tool_started.wait, DEFAULT_TIMEOUT)
-    pending.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await pending
-    assert await asyncio.to_thread(server.delete_started.wait, DEFAULT_TIMEOUT)
-    # Keep the native session alive so Drop cannot satisfy the call's shutdown obligation.
+    # Keep the native session alive so Drop cannot satisfy this call's cleanup obligation.
     finish = (
-        asyncio.to_thread(session.completion, request)
+        asyncio.to_thread(session.completion, mcp_request())
         if entry == "completion"
-        else async_mcp_call(session, request)
+        else async_mcp_call(session, mcp_request())
     )
     finishing = asyncio.create_task(finish)
     try:
+        assert await asyncio.to_thread(server.tool_started.wait, DEFAULT_TIMEOUT)
+        server.tool_release.set()
+        assert await asyncio.to_thread(server.delete_started.wait, DEFAULT_TIMEOUT)
         done, _waiting = await asyncio.wait({finishing}, timeout=SHORT_TIMEOUT)
         assert not done
         assert not server.delete_finished.is_set()
@@ -770,15 +768,12 @@ async def await_call_cleanup(
 def test_call_waits_for_delete(entry: str, *, fails: bool) -> None:
     with DelayedMcp() as server, FakeOpenAi() as openai:
         session = mcp_session(server, openai)
-        arguments: dict[str, JsonValue] = {
-            "model": "gpt-4o",
-            "messages": [{"role": "user", "content": "hi"}],
-            "mock_response": "done",
-        }
-        wire: dict[str, JsonValue] = {"arguments": arguments}
-        request = json.dumps(wire)
+        openai.fail_follow_up = fails
         if fails:
             with pytest.raises(_native.NativeError):
-                asyncio.run(await_call_cleanup(server, session, "{}", entry))
+                asyncio.run(await_call_cleanup(server, session, entry))
         else:
-            asyncio.run(await_call_cleanup(server, session, request, entry))
+            asyncio.run(await_call_cleanup(server, session, entry))
+        openai.fail_follow_up = False
+        answer = session.completion(mcp_request())
+        assert answer_text(response_text(answer)) == "done"

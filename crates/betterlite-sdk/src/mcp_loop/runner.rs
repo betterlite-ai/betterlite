@@ -82,12 +82,6 @@ impl ChatMcpRunner {
         })
     }
 
-    pub async fn shutdown(&self) {
-        self.service.cancelled.cancel();
-        self.service.tracker.close();
-        self.service.tracker.wait().await;
-    }
-
     async fn plan(
         &self,
         call: &PreparedCall,
@@ -221,6 +215,7 @@ impl McpLoopRunner for ChatMcpRunner {
         let cancellation = self.service.cancelled.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let service = self.service.for_call(cancellation);
+        let cleanup = service.tracker.clone();
         let (sender, receiver) = mpsc::channel(1);
         let proxy = TargetProxy { requests: sender };
         let worker = Self {
@@ -238,7 +233,10 @@ impl McpLoopRunner for ChatMcpRunner {
             async move { worker.execute(&call, &proxy).await },
             &self.runtime,
         );
-        drive_target_task(task, receiver, target).await
+        let result = drive_target_task(task, receiver, target).await;
+        cleanup.close();
+        cleanup.wait().await;
+        result
     }
 }
 

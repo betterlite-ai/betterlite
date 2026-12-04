@@ -184,11 +184,6 @@ impl SessionCore {
         wire: CallWire,
         acompletion: bool,
     ) -> Result<OutcomeParts, CallError> {
-        let result = self.complete(wire, acompletion).await;
-        self.mcp.shutdown().await;
-        result
-    }
-    async fn complete(&self, wire: CallWire, acompletion: bool) -> Result<OutcomeParts, CallError> {
         let settings = wire.settings.into_settings(self.medium_thinking_budget);
         let globals = global_credentials(&settings);
         let deployments = deployments::all(self, &wire.arguments, &settings, &globals);
