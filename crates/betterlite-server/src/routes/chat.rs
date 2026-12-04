@@ -6,7 +6,7 @@ use streaming::{ChatCalls, render_stream};
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Path, State};
 use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -20,7 +20,6 @@ use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequ
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider::provider_facts};
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
@@ -29,15 +28,14 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
+use crate::api::request_intake::{IntakeCaller, apply_edge_overrides};
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::route_read_through::route_with_read_through;
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::failure;
 use crate::server::render::{FailureShape, plain_failure};
-use crate::state::ServerState;
 
 use self::failure::{chat_failure, internal_failure, not_found_failure};
 use headers::success_headers;
+use intake::{intake_failure, intake_for, routed_deployment};
 
 pub(crate) fn chat_routes_with_call_id(
     calls: Arc<ChatCalls>,
@@ -46,12 +44,6 @@ pub(crate) fn chat_routes_with_call_id(
     let errors = Arc::new(ErrorLayer::new()?);
     let executor = Arc::clone(&calls.executor);
     let call_port: Arc<dyn ChatCall> = calls;
-    let log = Arc::new(TracingCallLog);
-    let dispatch = Arc::new(Dispatch::new(
-        executor.deployments.clone(),
-        Arc::new(NoRules),
-        log,
-    ));
     let router = Router::new()
         .route("/chat/completions", post(chat_completion))
         .route("/v1/chat/completions", post(chat_completion))
@@ -63,7 +55,6 @@ pub(crate) fn chat_routes_with_call_id(
     Ok(router.with_state(ChatRouteState {
         executor,
         calls: call_port,
-        dispatch,
         include_call_id,
         errors,
     }))
@@ -117,7 +108,6 @@ impl ErrorLayer {
 struct ChatRouteState {
     executor: Arc<ChatExecutor>,
     calls: Arc<dyn ChatCall>,
-    dispatch: Arc<Dispatch>,
     include_call_id: bool,
     errors: Arc<ErrorLayer>,
 }
@@ -147,7 +137,7 @@ fn parse_chat_request(body: &Bytes, call: &mut CallContext<'_>) -> Result<ChatRe
 async fn chat_completion(
     State(state): State<ChatRouteState>,
     path_model: Option<Path<String>>,
-    server: Option<Extension<Arc<ServerState>>>,
+    caller: IntakeCaller,
     request_headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -172,39 +162,23 @@ async fn chat_completion(
             return failure(&error, &call, None);
         }
     };
+    let (intaked_request, intake) = match intake_for(&caller, request, &body) {
+        Ok(applied) => applied,
+        Err(error) => return intake_failure(&error, &call),
+    };
     let model = path_model
         .map(|Path(model)| model)
-        .or_else(|| request.model.clone());
-    let deployment = match routed_deployment(&state, model.as_deref(), server).await {
-        Ok(deployment) => deployment,
-        Err(error) => return not_found_failure(&call, &error),
-    };
+        .or_else(|| intaked_request.model.clone());
+    let mut deployment =
+        match routed_deployment(&state, model.as_deref(), caller.server.clone()).await {
+            Ok(deployment) => deployment,
+            Err(error) => return not_found_failure(&call, &error),
+        };
+    if let Some(result) = &intake {
+        deployment = apply_edge_overrides(deployment, result);
+    }
     let has_content = first_message_has_content(&body);
-    execute_chat(&state, &request, has_content, &deployment, &call).await
-}
-
-async fn routed_deployment(
-    state: &ChatRouteState,
-    model: Option<&str>,
-    server: Option<Extension<Arc<ServerState>>>,
-) -> Result<ChatDeployment, ProxyModelNotFoundError> {
-    let model_text = model.map(str::to_owned);
-    let read_through = server
-        .and_then(|Extension(server_state)| server_state.model_read_through.read_through.clone());
-    let executor = Arc::clone(&state.executor);
-    // the AsyncFn bound cannot prove Send for a captured reference, so the attempt owns its reads
-    let attempt = move || {
-        let shared_executor = Arc::clone(&executor);
-        let shared_model = model_text.clone();
-        async move {
-            let text = shared_model.as_deref().unwrap_or("None");
-            let route = route_endpoint("acompletion").unwrap_or("acompletion");
-            let deployment = pick_deployment(&shared_executor, text)
-                .map_err(|_error| ProxyModelNotFoundError::new(route, text, true))?;
-            Ok(deployment.clone())
-        }
-    };
-    route_with_read_through(model, read_through.as_deref(), attempt).await
+    execute_chat(&state, &intaked_request, has_content, &deployment, &call).await
 }
 
 async fn execute_chat(
@@ -214,6 +188,9 @@ async fn execute_chat(
     deployment: &ChatDeployment,
     call: &CallContext<'_>,
 ) -> Response {
+    // Dispatch must resolve the request's routed deployment, including intake overrides.
+    let log = Arc::new(TracingCallLog);
+    let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
@@ -227,7 +204,7 @@ async fn execute_chat(
         deadline: None,
         privacy: false,
     });
-    match state.dispatch.execute(operation, &context).await {
+    match dispatch.execute(operation, &context).await {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             let response_headers = success_headers(
                 &answer.upstream_headers,
@@ -292,4 +269,5 @@ fn dispatch_failure(
 }
 
 mod failure;
+mod intake;
 mod tests;
