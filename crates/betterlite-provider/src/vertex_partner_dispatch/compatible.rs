@@ -166,8 +166,11 @@ pub(super) fn llama_reply(
     chunk: GenericChunk,
     model: Option<String>,
 ) -> Result<StreamReply, StreamFailure> {
-    let mut delta: StreamDelta =
-        convert(&chunk.provider_specific_fields.unwrap_or_default()).map_err(stream_failure)?;
+    let mut delta = StreamDelta {
+        passthrough: convert(&chunk.provider_specific_fields.unwrap_or_default())
+            .map_err(stream_failure)?,
+        ..StreamDelta::default()
+    };
     delta.content = (!chunk.text.is_empty()).then_some(chunk.text);
     delta.tool_calls = chunk
         .tool_use

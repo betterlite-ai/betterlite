@@ -48,11 +48,12 @@ async fn openai_stream_preserves_tool_calls() {
 
 #[test]
 fn llama_delta_keeps_provider_fields() {
-    let generic: GenericChunk = serde_json::from_str(r#"{"text":"hello","is_finished":false,"finish_reason":"","provider_specific_fields":{"signature":"opaque","reasoning_content":"thought"}}"#).unwrap();
+    let generic: GenericChunk = serde_json::from_str(r#"{"text":"hello","is_finished":false,"finish_reason":"","provider_specific_fields":{"signature":"opaque","reasoning_content":"thought","reasoning":"provider value"}}"#).unwrap();
     let reply = llama_reply(generic, Some(String::from("llama"))).unwrap();
     let encoded = serde_json::to_string(&reply).unwrap();
     let parsed = object(&encoded);
     assert_eq!(parsed["choices"][0]["delta"]["signature"], "opaque");
+    assert_eq!(parsed["choices"][0]["delta"]["reasoning"], "provider value");
     assert_eq!(
         parsed["choices"][0]["delta"]["reasoning_content"],
         "thought"
