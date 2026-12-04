@@ -140,7 +140,7 @@ async fn collect(
         let wire = serde_json::to_value(result.event).or_value_error()?;
         let mut event = project(&wire, &EVENT_FIELDS);
         if let Some(item) = wire.get("item") {
-            event["item"] = item_view(item);
+            event.insert(String::from("item"), item_view(item));
         }
         if let Some(response) = wire.get("response") {
             let output: Vec<Value> = response
@@ -150,32 +150,33 @@ async fn collect(
                 .flatten()
                 .map(item_view)
                 .collect();
-            event["response"] = json!({"output": output});
+            event.insert(String::from("response"), json!({"output": output}));
         }
         if let Some(error) = wire.get("error") {
-            event["error"] = project(error, &["type", "code", "param"]);
+            event.insert(
+                String::from("error"),
+                json!(project(error, &["type", "code", "param"])),
+            );
         }
-        events.push(event);
+        events.push(json!(event));
     }
     Ok(events)
 }
 
 fn item_view(value: &Value) -> Value {
-    project(
+    json!(project(
         value,
         &["type", "name", "arguments", "status", "output", "error"],
-    )
+    ))
 }
 
-fn project(value: &Value, fields: &[&str]) -> Value {
-    Value::Object(
-        fields
-            .iter()
-            .filter_map(|name| {
-                value
-                    .get(name)
-                    .map(|field| ((*name).to_owned(), field.clone()))
-            })
-            .collect(),
-    )
+fn project(value: &Value, fields: &[&str]) -> BTreeMap<String, Value> {
+    fields
+        .iter()
+        .filter_map(|name| {
+            value
+                .get(name)
+                .map(|field| ((*name).to_owned(), field.clone()))
+        })
+        .collect()
 }
