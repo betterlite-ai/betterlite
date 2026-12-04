@@ -37,9 +37,10 @@ pub(super) fn token_reply_response(reply: TokenReply) -> Response {
             body,
             headers,
         } => {
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let status_code =
+                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             let mut response = token_body_response(*body);
-            *response.status_mut() = status;
+            *response.status_mut() = status_code;
             for (name, value) in &headers {
                 append_named(&mut response, name, value);
             }
