@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use betterlite_auth::auth_model_lists::complete_list::ListingRequest;
@@ -10,16 +9,20 @@ use betterlite_auth::auth_model_lists::wildcard::WildcardError;
 use betterlite_config::types::Config;
 use betterlite_models::available_models::cache::AvailableModelsCache;
 use betterlite_models::available_models::environment::EnvironmentSnapshot;
-use betterlite_models::available_models::listing::{ListingCredentials, ModelListing};
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::available_models::{EnumerationRequest, get_valid_models};
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::provider_metadata_factory::selection::ProviderModelMetadata;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::state::shared::Shared;
+
+use self::endpoint::ProviderEndpointListing;
+
+mod endpoint;
+#[cfg(test)]
+mod tests;
+
 pub struct Slot {
     pub(crate) service: ListingService,
     providers: CatalogModels,
@@ -29,7 +32,7 @@ impl Slot {
     pub fn new(config: &Config, shared: &Shared) -> Self {
         Self {
             service: ListingService::from_config(config),
-            providers: CatalogModels::from_config(config, &shared.bundled_catalog),
+            providers: CatalogModels::from_config(config, shared),
         }
     }
 
@@ -46,11 +49,12 @@ struct CatalogModels {
     provider_list: Vec<ProviderId>,
     environment: EnvironmentSnapshot,
     check_provider_endpoint: bool,
+    endpoint: ProviderEndpointListing,
 }
 impl CatalogModels {
-    fn from_config(config: &Config, catalog: &ModelCatalog) -> Self {
+    fn from_config(config: &Config, shared: &Shared) -> Self {
         let mut sets = ProviderModelSets::default();
-        sets.add_known_models(catalog);
+        sets.add_known_models(&shared.bundled_catalog);
         Self {
             models_by_provider: sets
                 .models_by_provider
@@ -63,6 +67,7 @@ impl CatalogModels {
             provider_list: provider_list(),
             environment: EnvironmentSnapshot::from(&environment_variables(config)),
             check_provider_endpoint: config.sections.available_models.check_provider_endpoint,
+            endpoint: ProviderEndpointListing::new(config, shared),
         }
     }
 }
@@ -93,7 +98,7 @@ impl ProviderModels for CatalogModels {
         };
         // the cache lives for one enumeration, so the clock never has to advance for an entry to live
         let mut cache = AvailableModelsCache::with_clock(Arc::new(|| 0.0_f64));
-        let enumeration = get_valid_models(&request, &mut cache, &ProviderEndpointListing);
+        let enumeration = get_valid_models(&request, &mut cache, &self.endpoint);
         Some(enumeration.models)
     }
 }
@@ -120,17 +125,4 @@ fn environment_variables(config: &Config) -> BTreeMap<String, String> {
             (name.clone(), text)
         })
         .collect()
-}
-struct ProviderEndpointListing;
-impl ModelListing for ProviderEndpointListing {
-    // no provider endpoint catalogue is built, so an endpoint check lists no models
-    type Error = Infallible;
-
-    fn get_models(
-        &self,
-        _adapter: &ProviderModelMetadata,
-        _credentials: ListingCredentials<'_>,
-    ) -> Result<Vec<String>, Infallible> {
-        Ok(Vec::new())
-    }
 }
