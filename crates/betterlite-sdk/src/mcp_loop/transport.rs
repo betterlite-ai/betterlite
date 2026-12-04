@@ -2,9 +2,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
-use betterlite_core::api::chat_mcp_loop::records::{
-    ChatMcpLoopResult, CompletionTransport, InitialCall,
-};
+use betterlite_core::api::chat_mcp_loop::records::{ChatMcpLoopResult, CompletionTransport};
+use betterlite_core::api::chat_mcp_plans::records::InitialCall;
 use betterlite_openai::chat::execution::ChatError;
 use tokio::sync::{mpsc, oneshot};
 
