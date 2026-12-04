@@ -2,7 +2,7 @@ import asyncio
 import logging
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from types import ModuleType
 from typing import Final, TypeAlias, TypedDict, cast
 
@@ -43,6 +43,21 @@ class RequestInput(TypedDict, total=False):
     guardrail_config: dict[str, JsonValue]
 
 
+class GuardrailMetadata(TypedDict, total=False):
+    guardrails: list[JsonValue]
+    guardrail_config: dict[str, JsonValue]
+    _guardrail_pipelines: JsonValue
+    _pipeline_managed_guardrails: JsonValue
+    applied_policies: JsonValue
+    policy_sources: JsonValue
+    tags: JsonValue
+
+
+class GuardrailContextView(TypedDict, total=False):
+    model: str
+    metadata: GuardrailMetadata
+
+
 class DiscoveryInput(TypedDict):
     settings: dict[str, JsonValue]
     request: RequestInput
@@ -68,6 +83,7 @@ class ListingCall(TypedDict):
 
 
 JSON: Final = TypeAdapter(JsonValue)
+GUARDRAIL_CONTEXT: Final = TypeAdapter(GuardrailContextView)
 IDENTITY: Final = TypeAdapter(dict[str, JsonValue])
 TEXT: Final = TypeAdapter(str)
 OPTIONAL_TEXT: Final = TypeAdapter(str | None)
@@ -150,9 +166,7 @@ class AllowedIds:
 
 
 def identity_in(bucket: dict[str, JsonValue] | None) -> str | None:
-    if bucket is None:
-        return None
-    value = bucket.get("user_api_key_auth")
+    value = None if bucket is None else bucket.get("user_api_key_auth")
     if value is None:
         return None
     return TEXT.validate_python(IDENTITY.validate_python(value)["user_id"])
@@ -194,21 +208,6 @@ def nested(value: Mapping[str, Mapping[str, str]] | None) -> dict[str, dict[str,
     return {name: dict(entries) for name, entries in value.items()}
 
 
-# ast-grep-ignore: no-loose-types - a guardrail mapping holds values JSON cannot type
-def plain_mapping(mapping: Mapping[str, object]) -> dict[str, JsonValue]:
-    plain_map: dict[str, JsonValue] = {key: plain(item) for key, item in mapping.items()}
-    return plain_map
-
-
-def plain(value: object) -> JsonValue:  # ast-grep-ignore: no-loose-types  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L93-L142
-    if isinstance(value, Mapping):  # ast-grep-ignore: no-isinstance
-        return JSON.validate_python(plain_mapping(cast(Mapping[str, object], value)))  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L108-L136
-    if isinstance(value, (list, tuple)):  # ast-grep-ignore: no-isinstance
-        plain_list: list[JsonValue] = [plain(item) for item in cast(Sequence[object], value)]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/request_context.py#L119-L132
-        return JSON.validate_python(plain_list)
-    return JSON.validate_python(value)
-
-
 def diagnostics(recorder: Recorder) -> list[JsonValue]:
     found: list[JsonValue] = []
     for message in recorder.messages:
@@ -223,7 +222,6 @@ def answer(
     context: MCPRequestContext, listing: Listing, recorder: Recorder, tools: list[MCPTool],
     mapping: dict[str, str],
 ) -> JsonValue:
-    guardrail = context.guardrail_context
     view = {
         "context": {
             "user_id": (
@@ -238,7 +236,9 @@ def answer(
             "request_tags": [] if context.request_tags is None else list(context.request_tags),
             "litellm_trace_id": context.litellm_trace_id,
             "litellm_call_id": context.litellm_call_id,
-            "guardrail_context": None if guardrail is None else plain(guardrail),
+            "guardrail_context": None if context.guardrail_context is None else (
+                GUARDRAIL_CONTEXT.validate_python(context.guardrail_context)
+            ),
         },
         "mcp_tools": [
             {

@@ -9,6 +9,7 @@ use betterlite_core::api::responses_mcp_selection::ports::{
     McpServerRegistry, ToolsetPermissionSource,
 };
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
 use betterlite_mcp::tools::schemas::McpTool;
 use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
@@ -128,9 +129,29 @@ impl McpToolListing for FakeListing {
 
     async fn allowed_servers(
         &self,
-        _request: &AllowedServersRequest<'_, CaseAuth>,
+        request: &AllowedServersRequest<'_, CaseAuth>,
     ) -> Result<Vec<MCPServer>, ScriptError> {
-        Ok(self.allowed.clone())
+        let Some(requested) = request.servers else {
+            return Ok(self.allowed.clone());
+        };
+        let mut filtered: Vec<MCPServer> = Vec::new();
+        for name in requested {
+            let Some(server) = self
+                .allowed
+                .iter()
+                .find(|server| server_answers_to(server, name))
+            else {
+                continue;
+            };
+            let already_kept = filtered
+                .iter()
+                .any(|kept| kept.fields.server_id == server.fields.server_id);
+            if !already_kept {
+                filtered.push(server.clone());
+            }
+        }
+        // an explicit scope that resolves nothing allows nothing, so a name filter cannot widen it
+        Ok(filtered)
     }
 
     async fn lookup_toolset(
@@ -144,6 +165,14 @@ impl McpToolListing for FakeListing {
             None => Ok(ToolsetLookup::Missing),
         }
     }
+}
+
+// LiteLLM's _server_answers_to: a case-insensitive hit on any prefix form the server is known by
+fn server_answers_to(server: &MCPServer, name: &str) -> bool {
+    let requested = name.to_lowercase();
+    iter_known_server_prefixes(server, &PrefixPolicy::default())
+        .iter()
+        .any(|known| known.to_lowercase() == requested)
 }
 
 pub(super) struct FakePermissions;
