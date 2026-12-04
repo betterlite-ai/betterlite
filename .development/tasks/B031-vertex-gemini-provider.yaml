@@ -60,6 +60,7 @@ description: >-
   Vertex partner chat cases. B032 builds the partner, Gemma and Model Garden operations with a completion entry that takes VertexAIPartnerModels.completion's inputs (vertex_project, vertex_location and vertex_credentials among them) and acquires the token itself, but it changes no chat caller, so its four chat oracle cases belong here where vertex_ai reaches the public chat path. Add tools/oracle/cases/chat/vertex-partner/claude.yaml (vertex_ai/claude-sonnet-4-6), llama-stream.yaml (vertex_ai/meta/llama-3.3-70b-instruct-maas, streamed), jamba.yaml (vertex_ai/jamba-1.5-large) and upstream-error.yaml (a failed partner call) through POST /v1/chat/completions and /chat/completions, with the same authorized_user credential and refresh selector as the gemini cases. B032's drafts of these four files are at commit bfcfa7dfc42 (git show bfcfa7dfc42:tools/oracle/cases/chat/vertex-partner/claude.yaml) and are a starting point. Assert the captured upstream URL, body and Bearer auth, the client status, error type, param and code, and the x-litellm-* headers.
 scope:
   paths:
+    - "crates/betterlite-openai/src/chat/execution.rs"
     - "crates/betterlite-server/src/server/chat_setup/regional_defaults/tests.rs"
     - "crates/betterlite-server/src/routes/chat/streaming/relay.rs"
     - "crates/betterlite-provider/src/vertex_embedding_binding/calls/tests.rs"
