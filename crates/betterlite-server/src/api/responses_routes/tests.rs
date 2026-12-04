@@ -110,8 +110,7 @@ async fn create_auth_and_required_input(
     let (status, kind, param, message) = expected_fields;
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }
         .load("model_list:\n  - model_name: gpt-4o\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\ngeneral_settings:\n  master_key: sk-test-master\n  dangerously_allow_mock_testing_request_params: true\nlitellm_settings:\n  responses:\n    background_mode:\n      polling_via_cache: all\nrouter_settings:\n  redis_url: redis://127.0.0.1:1\n").unwrap();
-    // the shared auth stage intercepts a missing key before this route when the whole proxy is
-    // mounted, so the auth dependency's own answers are proven on the route alone
+    // the full proxy's auth stage intercepts missing keys, so the 401 cases mount the route alone
     let app = if route_only {
         Router::new()
             .route("/v1/responses", post(create))

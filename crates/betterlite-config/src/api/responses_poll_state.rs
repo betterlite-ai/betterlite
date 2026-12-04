@@ -1,10 +1,6 @@
-use std::fmt;
-use std::marker::PhantomData;
-
 use betterlite_models::decisions::Json;
 use serde::Deserialize;
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde_with::{As, DefaultOnNull};
 
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
 use crate::raw::RawNumber;
@@ -55,58 +51,20 @@ impl Default for PollingSettings {
 // the proxy's startup branch reads exactly these three keys through the loader's own YAML decoding
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
-    #[serde(default, deserialize_with = "deserialize_null_to_default")]
+    #[serde(default)]
     litellm_settings: RawSettings,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct RawSettings {
-    #[serde(default, deserialize_with = "deserialize_null_to_default")]
+    #[serde(default, deserialize_with = "As::<DefaultOnNull>::deserialize")]
     responses: RawResponses,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct RawResponses {
-    #[serde(default, deserialize_with = "deserialize_null_to_default")]
+    #[serde(default, deserialize_with = "As::<DefaultOnNull>::deserialize")]
     background_mode: RawBackgroundMode,
-}
-
-// a null nested section takes its default without an Option wrapper, which serde_ignored renders as "?"
-fn deserialize_null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de> + Default,
-{
-    struct NullToDefault<T>(PhantomData<T>);
-
-    impl<'de, T> Visitor<'de> for NullToDefault<T>
-    where
-        T: Deserialize<'de> + Default,
-    {
-        type Value = T;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a mapping or null")
-        }
-
-        // T::default() and Default::default() are the same value, so the replacement cannot change behavior
-        #[cfg_attr(test, mutants::skip)]
-        fn visit_unit<E>(self) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            Ok(T::default())
-        }
-
-        fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-        where
-            A: MapAccess<'de>,
-        {
-            T::deserialize(MapAccessDeserializer::new(map))
-        }
-    }
-
-    deserializer.deserialize_any(NullToDefault(PhantomData))
 }
 
 #[derive(Debug, Default, Deserialize)]

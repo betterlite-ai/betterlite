@@ -209,11 +209,11 @@ fn null_sections_take_the_polling_defaults(#[case] section: &str) {
 }
 
 #[test]
-fn a_scalar_section_is_rejected_as_a_mapping() {
+fn a_scalar_section_is_rejected() {
     let result = super::loads_polling_settings("litellm_settings:\n  responses: 7\n", &lookup(&[]));
 
     let error = result.expect_err("a scalar responses section is not a mapping");
-    assert!(error.to_string().contains("a mapping or null"), "{error}");
+    assert!(matches!(&error, ConfigError::Yaml { .. }), "{error:?}");
 }
 
 #[test]
@@ -229,8 +229,9 @@ fn config_section_keeps_rejecting_unknown_polling_siblings() {
     let ConfigError::Unsupported { paths } = error else {
         panic!("expected unsupported key error");
     };
+    // serde_ignored marks each DefaultOnNull wrapper in a path with a question mark
     assert_eq!(
         paths,
-        ["litellm_settings.responses.background_mode.unsupported"]
+        ["litellm_settings.responses.?.background_mode.?.unsupported"]
     );
 }
