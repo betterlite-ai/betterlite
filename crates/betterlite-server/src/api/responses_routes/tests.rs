@@ -375,13 +375,14 @@ const CARRIED_RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at
 const TEXT_DELTA: &str = r#"{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_a","output_index":0,"content_index":0,"delta":"hello"}"#;
 const ARGS_DELTA: &str = r#"{"type":"response.function_call_arguments.delta","sequence_number":1,"item_id":"fc_a","output_index":1,"delta":"hello"}"#;
 
+#[rstest]
+#[case::completed("response.completed")]
+#[case::incomplete("response.incomplete")]
 #[tokio::test]
-async fn stream_usage_estimate() {
-    for terminal in ["response.completed", "response.incomplete"] {
-        let (events, _counter) =
-            estimate_exchange(terminal, Some(TEXT_DELTA), None, BARE_RESPONSE).await;
-        assert_terminal_usage(&events, 8, 1, "0.00003");
-    }
+async fn stream_usage_estimate(#[case] terminal: &str) {
+    let (events, _counter) =
+        estimate_exchange(terminal, Some(TEXT_DELTA), None, BARE_RESPONSE).await;
+    assert_terminal_usage(&events, 8, 1, "0.00003");
     let (args, _) =
         estimate_exchange("response.completed", Some(ARGS_DELTA), None, BARE_RESPONSE).await;
     assert_terminal_usage(&args, 8, 1, "0.00003");

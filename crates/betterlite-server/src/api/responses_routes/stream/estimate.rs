@@ -7,7 +7,6 @@ use betterlite_core::api::response_synthetic_events::estimate::{
 };
 use betterlite_core::api::responses_input_messages::error::InputMessagesError;
 use betterlite_core::api::responses_input_messages::{InputRequest, input_messages};
-use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 use betterlite_models::decisions::Json;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message;
@@ -16,15 +15,8 @@ use crate::spend::estimates::counter::TokenizerCounter;
 
 // LiteLLM's _estimate_usage_from_text over the router's tokenizer: the request input as messages, then the streamed text.
 pub(super) struct StreamTokenization {
-    counter: TokenizerCounter,
-    cache: DualLocalCache,
-}
-
-impl StreamTokenization {
-    pub(super) fn new(counter: TokenizerCounter) -> Option<Self> {
-        let cache = empty_cache().ok()?;
-        Some(Self { counter, cache })
-    }
+    pub(super) counter: TokenizerCounter,
+    pub(super) cache: DualLocalCache,
 }
 
 #[derive(Debug, thiserror::Error)]
