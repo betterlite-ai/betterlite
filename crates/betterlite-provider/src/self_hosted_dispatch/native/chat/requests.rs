@@ -22,7 +22,6 @@ use crate::petals::error::PetalsError;
 use crate::petals::reply::{ReplyInput as PetalsReplyInput, transform_response as petals_reply};
 use crate::petals::request::RequestBody as PetalsRequestBody;
 use crate::prepared::Upstream;
-use crate::self_hosted_dispatch::SelfHosted;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::triton::router::{TritonReply, transform_response as triton_reply};
 
@@ -56,42 +55,70 @@ struct Prepared {
     reply: Reply,
 }
 
+pub(super) fn prepared(
+    url: String,
+    headers: HeaderMap,
+    encoded: Vec<u8>,
+    style: Style,
+    reply: Reply,
+) -> Prepared {
+    Prepared {
+        url,
+        headers,
+        encoded,
+        style,
+        reply,
+    }
+}
+
 // The four members transform the request themselves, then share one send and reply path.
 pub(in crate::self_hosted_dispatch::native) async fn execute(
     call: &ChatCall,
     runtime: &SelfHostedRuntime,
     client: &ProxiedClient,
 ) -> Result<Upstream, OperationError> {
-    let prepared = if call.member == SelfHosted::Ollama || call.member == SelfHosted::OllamaChat {
-        wire::openai(call, runtime).await?
+    let prepared = wire::prepare(call, runtime).await?;
+    let Prepared {
+        url,
+        headers,
+        encoded,
+        style,
+        reply: stage,
+    } = prepared;
+    if matches!(&style, Style::Stream) {
+        return stream_request(client, &url, headers, &encoded, call.timeout).await;
+    }
+    let response = send(client, &url, headers, encoded, style, call.timeout).await?;
+    let checked = if matches!(&stage, Reply::Petals(_)) {
+        response
     } else {
-        wire::other(call, runtime).await?
+        success(response)?
     };
-    let body = match prepared.style {
+    reply(call, runtime, stage, checked).await
+}
+
+async fn send(
+    client: &ProxiedClient,
+    url: &str,
+    headers: HeaderMap,
+    encoded: Vec<u8>,
+    style: Style,
+    timeout: std::time::Duration,
+) -> Result<UpstreamResponse, OperationError> {
+    let body = match style {
         Style::Stream => {
-            return stream_request(
-                client,
-                &prepared.url,
-                prepared.headers,
-                &prepared.encoded,
-                call.timeout,
-            )
-            .await;
+            return Err(failure(String::from(
+                "stream was sent as a buffered request",
+            )));
         }
-        Style::Raw => Body::Raw(prepared.encoded),
-        Style::Json => Body::Followed(RequestBody::Json(prepared.encoded)),
+        Style::Raw => Body::Raw(encoded),
+        Style::Json => Body::Followed(RequestBody::Json(encoded)),
         Style::Form => Body::Followed(RequestBody::Bytes {
             content_type: HeaderValue::from_static("application/x-www-form-urlencoded"),
-            data: prepared.encoded,
+            data: encoded,
         }),
     };
-    let response = post(client, &prepared.url, prepared.headers, body, call.timeout).await?;
-    // the petals transform reads the status and headers itself, so a failed reply keeps them
-    let checked = match prepared.reply {
-        Reply::Petals(_) => response,
-        Reply::Generate(_) | Reply::Chat(_, _) | Reply::Triton { .. } => success(response)?,
-    };
-    reply(call, runtime, prepared.reply, checked).await
+    post(client, url, headers, body, timeout).await
 }
 
 async fn reply(

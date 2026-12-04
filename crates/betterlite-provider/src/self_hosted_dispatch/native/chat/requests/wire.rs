@@ -28,160 +28,162 @@ use crate::triton::router::{TritonRequest, transform_request as triton_request};
 
 use super::super::super::{ChatCall, header_map, raised};
 use super::super::replies;
-use super::{Prepared, Reply, Style};
+use super::{Prepared, Reply, Style, prepared};
 
-// The Ollama members post their own JSON and read the reply through the Ollama chat shape.
-pub(super) async fn openai(
+// Each native member builds its own wire request; shared reply sending happens in the parent module.
+pub(super) async fn prepare(
     call: &ChatCall,
     runtime: &SelfHostedRuntime,
 ) -> Result<Prepared, OperationError> {
-    let headers = header_map(call.headers.as_ref())?;
-    if call.member == SelfHosted::Ollama {
-        let params = RequestParams {
-            custom_prompt_dict: None,
-            text_completion: call.text_completion,
-        };
-        let custom_prompts = BTreeMap::new();
-        let input = GenerateRequestInput {
-            model: &call.model,
-            messages: &call.messages,
-            optional_params: &call.optional_params,
-            params: &params,
-            custom_prompts: &custom_prompts,
-        };
-        let generated = async_transform_request(&input, &runtime.fetcher)
-            .await
-            .map_err(|error| raised(error.status(), error.to_string()))?;
-        let request_data = body::convert(&generated)?;
-        return Ok(Prepared {
-            url: ollama_generate_url(call.api_base.as_deref()),
-            headers,
-            encoded: serde_json::to_vec(&generated)
-                .map_err(|source| OperationError::Encode { source })?,
-            style: if call.stream {
-                Style::Stream
-            } else {
-                Style::Raw
-            },
-            reply: Reply::Generate(request_data),
-        });
-    }
-    let config = OllamaChatConfig::default();
-    let request = ollama_chat_request(
-        &OllamaChatRequestInput {
-            model: &call.model,
-            messages: &call.messages,
-            optional_params: &call.optional_params,
-        },
-        &config,
-    )
-    .map_err(|error| raised(error.status(), error.to_string()))?;
-    let mut litellm_params: IndexMap<String, Json> = IndexMap::new();
-    if let Some(name) = request.function_name.clone() {
-        litellm_params.insert(String::from("function_name"), name);
-    }
-    let request_data = body::convert(&request)?;
-    Ok(Prepared {
-        url: ollama_chat_url(call.api_base.as_deref()),
-        headers,
-        encoded: serde_json::to_vec(&request)
-            .map_err(|source| OperationError::Encode { source })?,
-        style: if call.stream {
-            Style::Stream
-        } else {
-            Style::Raw
-        },
-        reply: Reply::Chat(request_data, litellm_params),
-    })
-}
-
-// Triton and petals render the prompt themselves; petals always posts the one form and buffers it.
-pub(super) async fn other(
-    call: &ChatCall,
-    runtime: &SelfHostedRuntime,
-) -> Result<Prepared, OperationError> {
-    if call.member == SelfHosted::Triton {
-        let base = call.api_base.as_deref().ok_or_else(|| {
-            raised(
-                None,
-                String::from("api_base is required for a Triton request"),
+    match call.member {
+        SelfHosted::Ollama => {
+            let headers = header_map(call.headers.as_ref())?;
+            let params = RequestParams {
+                custom_prompt_dict: None,
+                text_completion: call.text_completion,
+            };
+            let custom_prompts = BTreeMap::new();
+            let input = GenerateRequestInput {
+                model: &call.model,
+                messages: &call.messages,
+                optional_params: &call.optional_params,
+                params: &params,
+                custom_prompts: &custom_prompts,
+            };
+            let generated = async_transform_request(&input, &runtime.fetcher)
+                .await
+                .map_err(|error| raised(error.status(), error.to_string()))?;
+            let request_data = body::convert(&generated)?;
+            Ok(prepared(
+                ollama_generate_url(call.api_base.as_deref()),
+                headers,
+                serde_json::to_vec(&generated)
+                    .map_err(|source| OperationError::Encode { source })?,
+                if call.stream {
+                    Style::Stream
+                } else {
+                    Style::Raw
+                },
+                Reply::Generate(request_data),
+            ))
+        }
+        SelfHosted::OllamaChat => {
+            let headers = header_map(call.headers.as_ref())?;
+            let config = OllamaChatConfig::default();
+            let request = ollama_chat_request(
+                &OllamaChatRequestInput {
+                    model: &call.model,
+                    messages: &call.messages,
+                    optional_params: &call.optional_params,
+                },
+                &config,
             )
-        })?;
-        let max_tokens = triton_max_tokens(&runtime.environment)
             .map_err(|error| raised(error.status(), error.to_string()))?;
-        let config = TritonGenerateConfig {
-            prompts: &runtime.prompt_factory,
-            now: Utc::now(),
-            max_tokens_default: max_tokens,
-        };
-        let optional: IndexMap<String, Field> = body::convert(call.optional_params.clone())?;
-        let messages = replies::builtin_messages(&call.messages)?;
-        let input = TransformInput {
-            model: &call.model,
-            messages: &messages,
-            optional_params: &optional,
-        };
-        let request = triton_request(&config, base, &input)
-            .await
-            .map_err(|error| raised(error.status(), error.to_string()))?;
-        let request = streaming_flag(request, call.stream);
-        return Ok(Prepared {
-            url: triton_url(Some(base), call.stream)
-                .map_err(|error| raised(error.status(), error.to_string()))?,
-            headers: triton_headers(),
-            encoded: serde_json::to_vec(&request)
-                .map_err(|source| OperationError::Encode { source })?,
-            style: if call.stream {
-                Style::Stream
-            } else {
-                Style::Json
-            },
-            reply: Reply::Triton {
-                base: base.to_owned(),
-            },
-        });
-    }
-    let max_tokens = petals_max_tokens(&runtime.environment)
-        .map_err(|error| raised(error.status(), error.to_string()))?;
-    let config = PetalsConfig {
-        max_length: None,
-        max_new_tokens: max_tokens,
-        do_sample: None,
-        temperature: None,
-        top_k: None,
-        top_p: None,
-        repetition_penalty: None,
-    };
-    let messages = replies::builtin_messages(&call.messages)?;
-    let custom_prompts = BTreeMap::new();
-    let context = RequestContext {
-        config: &config,
-        prompts: &runtime.prompt_factory,
-        custom_prompts: &custom_prompts,
-        now: Utc::now(),
-    };
-    let request = context
-        .transform_request(
-            &call.model,
-            &messages,
-            call.api_base.as_deref(),
-            &call.optional_params,
-        )
-        .await
-        .map_err(|error| raised(error.status(), error.to_string()))?;
-    let url = call.api_base.as_deref().ok_or_else(|| {
-        raised(
+            let mut litellm_params: IndexMap<String, Json> = IndexMap::new();
+            if let Some(name) = request.function_name.clone() {
+                litellm_params.insert(String::from("function_name"), name);
+            }
+            let request_data = body::convert(&request)?;
+            Ok(prepared(
+                ollama_chat_url(call.api_base.as_deref()),
+                headers,
+                serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?,
+                if call.stream {
+                    Style::Stream
+                } else {
+                    Style::Raw
+                },
+                Reply::Chat(request_data, litellm_params),
+            ))
+        }
+        SelfHosted::Triton => {
+            let base = call.api_base.as_deref().ok_or_else(|| {
+                raised(
+                    None,
+                    String::from("api_base is required for a Triton request"),
+                )
+            })?;
+            let max_tokens = triton_max_tokens(&runtime.environment)
+                .map_err(|error| raised(error.status(), error.to_string()))?;
+            let config = TritonGenerateConfig {
+                prompts: &runtime.prompt_factory,
+                now: Utc::now(),
+                max_tokens_default: max_tokens,
+            };
+            let optional: IndexMap<String, Field> = body::convert(call.optional_params.clone())?;
+            let messages = replies::builtin_messages(&call.messages)?;
+            let input = TransformInput {
+                model: &call.model,
+                messages: &messages,
+                optional_params: &optional,
+            };
+            let request = triton_request(&config, base, &input)
+                .await
+                .map_err(|error| raised(error.status(), error.to_string()))?;
+            let request = streaming_flag(request, call.stream);
+            Ok(prepared(
+                triton_url(Some(base), call.stream)
+                    .map_err(|error| raised(error.status(), error.to_string()))?,
+                triton_headers(),
+                serde_json::to_vec(&request).map_err(|source| OperationError::Encode { source })?,
+                if call.stream {
+                    Style::Stream
+                } else {
+                    Style::Json
+                },
+                Reply::Triton {
+                    base: base.to_owned(),
+                },
+            ))
+        }
+        SelfHosted::Petals => {
+            let max_tokens = petals_max_tokens(&runtime.environment)
+                .map_err(|error| raised(error.status(), error.to_string()))?;
+            let config = PetalsConfig {
+                max_length: None,
+                max_new_tokens: max_tokens,
+                do_sample: None,
+                temperature: None,
+                top_k: None,
+                top_p: None,
+                repetition_penalty: None,
+            };
+            let messages = replies::builtin_messages(&call.messages)?;
+            let custom_prompts = BTreeMap::new();
+            let context = RequestContext {
+                config: &config,
+                prompts: &runtime.prompt_factory,
+                custom_prompts: &custom_prompts,
+                now: Utc::now(),
+            };
+            let request = context
+                .transform_request(
+                    &call.model,
+                    &messages,
+                    call.api_base.as_deref(),
+                    &call.optional_params,
+                )
+                .await
+                .map_err(|error| raised(error.status(), error.to_string()))?;
+            let url = call.api_base.as_deref().ok_or_else(|| {
+                raised(
+                    None,
+                    String::from("api_base is required for a petals request"),
+                )
+            })?;
+            Ok(prepared(
+                url.to_owned(),
+                HeaderMap::new(),
+                form_body(&request).into_bytes(),
+                Style::Form,
+                Reply::Petals(request),
+            ))
+        }
+        _ => Err(raised(
             None,
-            String::from("api_base is required for a petals request"),
-        )
-    })?;
-    Ok(Prepared {
-        url: url.to_owned(),
-        headers: HeaderMap::new(),
-        encoded: form_body(&request).into_bytes(),
-        style: Style::Form,
-        reply: Reply::Petals(request),
-    })
+            String::from("the native request selected an unexpected member"),
+        )),
+    }
 }
 
 // LiteLLM's _add_stream_param_to_request_body writes stream=true after the transform; the Triton generate request keeps it as a field.

@@ -120,13 +120,19 @@ pub(crate) async fn execute(
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
     match call {
-        NativeCall::Chat(chat) => {
-            let runtime = runtime_for(chat.member, deployment)?;
-            chat::requests::execute(chat, runtime, client).await
-        }
-        NativeCall::Embedding(embedding) => embedding::execute(embedding, client, deployment).await,
         NativeCall::Relay(relay) => relay.chat.send(client, true).await,
+        NativeCall::Chat(chat) => execute_chat(chat, client, deployment).await,
+        NativeCall::Embedding(embedding) => embedding::execute(embedding, client, deployment).await,
     }
+}
+
+async fn execute_chat(
+    chat: &ChatCall,
+    client: &ProxiedClient,
+    deployment: &Deployment,
+) -> Result<Upstream, OperationError> {
+    let runtime = runtime_for(chat.member, deployment)?;
+    chat::requests::execute(chat, runtime, client).await
 }
 
 pub(crate) fn decode(
