@@ -1,5 +1,7 @@
 use std::str::from_utf8;
 
+use super::PortResult;
+
 use async_trait::async_trait;
 use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
@@ -39,7 +41,7 @@ pub(super) async fn answer<F>(
     limits: &TransportLimits,
     context: &FailureContext<'_>,
     classify: F,
-) -> Result<MessagesEntryResult, NativeMessagesFailure>
+) -> PortResult<MessagesEntryResult>
 where
     F: FnOnce(u16, &str) -> NativeMessagesFailure + Send,
 {
@@ -49,7 +51,10 @@ where
             .buffered(limits.body_bytes)
             .await
             .map_err(|error| context.transport(&error).into_native())?;
-        return Err(classify(status, from_utf8(&upstream.body).unwrap_or("")));
+        return Err(Box::new(classify(
+            status,
+            from_utf8(&upstream.body).unwrap_or(""),
+        )));
     }
     Ok(MessagesEntryResult::Stream(Box::new(HostSseStream {
         inner: response.body_stream(),

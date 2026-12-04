@@ -1,5 +1,4 @@
 use betterlite_anthropic::headers::AnthropicHeaders;
-use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
 use betterlite_core::vertex_embedding_dispatch::{
     Defaults, Resolution, SelectionRequest, select as select_deployment,
@@ -11,7 +10,7 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::request::
 use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::vertex_messages::environment::{Environment, EnvironmentRequest};
 
-use super::super::prompt_request;
+use super::super::{PortResult, prompt_request};
 use super::{GatewayHost, GatewayMessagesConfig, VERTEX_PROVIDER, authenticate, convert};
 
 pub(super) struct SelectedRequest {
@@ -25,8 +24,8 @@ pub(super) fn select(
     host: &GatewayHost,
     call: &NativeMessagesCall<GatewayMessagesConfig>,
     model: &str,
-) -> Result<SelectedRequest, NativeMessagesFailure> {
-    let (messages, request_params) = prompt_request(call).map_err(|error| *error)?;
+) -> PortResult<SelectedRequest> {
+    let (messages, request_params) = prompt_request(call)?;
     let mut extra: Extra = call.kwargs.clone();
     extra.extend(convert::<_, Extra>(&request_params)?);
     extra.insert("stream".to_owned(), Json::Bool(call.stream));
@@ -63,7 +62,7 @@ impl SelectedRequest {
         &self,
         host: &GatewayHost,
         kwargs: &Extra,
-    ) -> Result<Environment, NativeMessagesFailure> {
+    ) -> PortResult<Environment> {
         let values = forwarded_headers(kwargs, VERTEX_PROVIDER)
             .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
         let headers = AnthropicHeaders { values };

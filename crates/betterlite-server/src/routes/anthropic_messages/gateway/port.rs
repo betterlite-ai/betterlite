@@ -62,7 +62,9 @@ impl NativeMessagesPort<GatewayMessagesConfig> for GatewayNativePort {
                     .host
                     .as_ref()
                     .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
-                vertex::execute(host, call).await
+                vertex::execute(host, call)
+                    .await
+                    .map_err(|failure| *failure)
             }
             GatewayMessagesConfig::Anthropic => {
                 let host = self

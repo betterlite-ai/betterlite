@@ -3,10 +3,9 @@ use std::str::from_utf8;
 use std::sync::Arc;
 
 use super::super::host::GatewayHost;
-use super::GatewayMessagesConfig;
+use super::{GatewayMessagesConfig, PortResult};
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::seams::NativeMessagesCall;
 use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::messages_native_transform::capabilities::AnthropicCapabilities;
@@ -23,7 +22,6 @@ use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::
 use betterlite_provider::api::messages_native_prepare::anthropic_send::request::{
     deadline, outbound,
 };
-use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
 use betterlite_vertex::credential_sources::files::StdFiles;
 use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
@@ -35,13 +33,14 @@ use betterlite_vertex::vertex_messages::body::{
 use betterlite_vertex::vertex_messages::environment::{
     Environment, EnvironmentRequest, validate_environment,
 };
+use serde::de::DeserializeOwned;
 
 mod request;
 
 pub(super) async fn execute(
     host: &GatewayHost,
     call: NativeMessagesCall<GatewayMessagesConfig>,
-) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+) -> PortResult<MessagesEntryResult> {
     let model = host.vertex_models.get(&call.model).map_or_else(
         || {
             call.model
@@ -53,12 +52,7 @@ pub(super) async fn execute(
     let selected = request::select(host, &call, model)?;
     let body = body(host, model, &selected.messages, &selected.params).await?;
     let prepared = selected.environment(host, &call.kwargs).await?;
-    let encoded = serde_json::to_value(body)
-        .and_then(serde_json::from_value)
-        .map_err(|error| {
-            MessagesFailure::plain(format!("the Vertex Messages request is not JSON: {error}"))
-                .into_native()
-        })?;
+    let encoded = convert(&body)?;
     let mut request = outbound(&prepared.api_base, &prepared.headers.values, &encoded)
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     request.deadline = deadline(&call.kwargs, call.stream)
@@ -88,7 +82,7 @@ async fn answer(
     limits: &TransportLimits,
     context: &FailureContext<'_>,
     stream: bool,
-) -> Result<MessagesEntryResult, NativeMessagesFailure> {
+) -> PortResult<MessagesEntryResult> {
     if stream {
         return super::stream::answer(response, limits, context, |status, text| {
             context.status(status, text).into_native()
@@ -100,15 +94,21 @@ async fn answer(
         .await
         .map_err(|error| context.transport(&error).into_native())?;
     if upstream.status >= 400_u16 {
-        return Err(context
-            .status(upstream.status, from_utf8(&upstream.body).unwrap_or(""))
-            .into_native());
+        return Err(Box::new(
+            context
+                .status(upstream.status, from_utf8(&upstream.body).unwrap_or(""))
+                .into_native(),
+        ));
     }
     serde_json::from_slice(&upstream.body)
         .map(MessagesEntryResult::Response)
         .map_err(|error| {
-            MessagesFailure::plain(format!("the Vertex Messages response is not JSON: {error}"))
-                .into_native()
+            Box::new(
+                MessagesFailure::plain(format!(
+                    "the Vertex Messages response is not JSON: {error}"
+                ))
+                .into_native(),
+            )
         })
 }
 
@@ -120,30 +120,28 @@ struct VertexBodyOverrides<'environment, 'resources> {
 impl VertexMessagesOverrides for VertexBodyOverrides<'_, '_> {
     type Error = BodyError;
 
-    fn apply<'body>(
+    async fn apply<'body>(
         &'body mut self,
         body: &'body mut PromptObject,
         model: &'body str,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'body {
-        async move {
-            let mut sanitizer = ClaudeSanitizer {
-                environment: self.environment,
-                catalogs: self.catalogs,
-            };
-            apply_vertex_body(body, model, &mut sanitizer).await
-        }
+    ) -> Result<(), Self::Error> {
+        let mut sanitizer = ClaudeSanitizer {
+            environment: self.environment,
+            catalogs: self.catalogs,
+        };
+        apply_vertex_body(body, model, &mut sanitizer).await
     }
 }
 
-fn convert<Source, Target>(source: &Source) -> Result<Target, NativeMessagesFailure>
+fn convert<Source, Target>(source: &Source) -> PortResult<Target>
 where
     Source: serde::Serialize + ?Sized,
-    Target: serde::de::DeserializeOwned,
+    Target: DeserializeOwned,
 {
     let encoded = serde_json::to_string(source)
         .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())?;
     serde_json::from_str(&encoded)
-        .map_err(|error| MessagesFailure::plain(error.to_string()).into_native())
+        .map_err(|error| Box::new(MessagesFailure::plain(error.to_string()).into_native()))
 }
 
 async fn body(
@@ -151,7 +149,7 @@ async fn body(
     model: &str,
     messages: &[PromptJson],
     params: &PromptObject,
-) -> Result<PromptObject, NativeMessagesFailure> {
+) -> PortResult<PromptObject> {
     let mut parent_keys = ModelCostKeys::default();
     let resolution = super::super::host::resolution(&host.anthropic);
     let catalogs = CatalogSources {
@@ -188,16 +186,16 @@ async fn body(
         } else {
             "InternalServerError"
         };
-        MessagesFailure::with_status(status, class, error.to_string()).into_native()
+        Box::new(MessagesFailure::with_status(status, class, error.to_string()).into_native())
     })
 }
 
 async fn authenticate(
     host: &GatewayHost,
     request: &EnvironmentRequest<'_>,
-) -> Result<Environment, NativeMessagesFailure> {
+) -> PortResult<Environment> {
     let files = StdFiles;
-    let aws: Arc<dyn AwsCredentialsSource> = host.aws.clone();
+    let aws = Arc::clone(&host.aws);
     let dependencies = LoadDeps {
         environment: &host.vertex.adc,
         files: &files,
@@ -214,12 +212,14 @@ async fn authenticate(
     })
     .await
     .map_err(|error| {
-        MessagesFailure::with_status(
-            error.status_code().unwrap_or(500_u16),
-            "VertexAIError",
-            error.to_string(),
+        Box::new(
+            MessagesFailure::with_status(
+                error.status_code().unwrap_or(500_u16),
+                "VertexAIError",
+                error.to_string(),
+            )
+            .into_native(),
         )
-        .into_native()
     })
 }
 

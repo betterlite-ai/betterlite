@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 
 struct VertexMessagesRequest {
     line: String,
@@ -24,17 +25,19 @@ struct FixedCredentialClock;
 
 impl CredentialClock for FixedCredentialClock {
     fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+        SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(1_700_000_000))
+            .unwrap()
     }
 }
 
-async fn vertex_messages_upstream() -> (String, tokio::task::JoinHandle<Vec<VertexMessagesRequest>>)
-{
+async fn vertex_messages_upstream() -> (String, JoinSet<Vec<VertexMessagesRequest>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
+    let mut server = JoinSet::new();
+    server.spawn(async move {
         let mut requests = Vec::new();
-        for _ in 0..4 {
+        for _ in 0_u8..4_u8 {
             let (stream, _peer) = listener.accept().await.unwrap();
             let mut reader = BufReader::new(stream);
             let captured = read_request(&mut reader).await;
@@ -189,7 +192,7 @@ async fn a_vertex_claude_transform_error_keeps_its_bad_request_status() {
 
 #[tokio::test]
 async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
-    let (api_base, upstream) = vertex_messages_upstream().await;
+    let (api_base, mut upstream) = vertex_messages_upstream().await;
     let config = load(&format!(
         "model_list:\n  - model_name: vertex-messages\n    litellm_params:\n      model: vertex_ai/claude-sonnet-4-6\n      api_base: {api_base}\n      vertex_project: vertex-project\n      vertex_location: us-central1\n      vertex_credentials:\n        type: authorized_user\n        client_id: client-id\n        client_secret: client-secret\n        refresh_token: refresh-token\n        token_uri: {api_base}/token\n"
     ));
@@ -213,13 +216,19 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
             .unwrap(),
     );
     assert_eq!(text_of(&body), Some("hello"));
-    let MessagesOutcome::Stream { mut source, .. } = dispatch
+    let outcome = dispatch
         .dispatch(object(
             r#"{"model":"vertex-messages","max_tokens":16,"messages":[{"role":"user","content":"hello"}],"stream":true}"#,
         ))
         .await
-        .unwrap()
-    else {
+        .unwrap();
+    assert_native_stream(outcome).await;
+    let requests = upstream.join_next().await.unwrap().unwrap();
+    assert_vertex_requests(&requests);
+}
+
+async fn assert_native_stream(outcome: MessagesOutcome) {
+    let MessagesOutcome::Stream { mut source, .. } = outcome else {
         panic!("the Vertex Messages stream answered as a message");
     };
     let mut frames = Vec::new();
@@ -233,7 +242,9 @@ async fn a_vertex_claude_deployment_uses_its_pinned_credentials_and_endpoint() {
     }
     let stream = String::from_utf8(frames).unwrap();
     assert!(stream.contains("message_start"));
-    let requests = upstream.await.unwrap();
+}
+
+fn assert_vertex_requests(requests: &[VertexMessagesRequest]) {
     assert_eq!(requests.len(), 4);
     assert!(requests[0].line.contains("/token"));
     let partner = &requests[1];
@@ -280,7 +291,7 @@ fn the_gateway_host_knows_configured_model_group_names() {
             .map(String::as_str),
         Some("claude-sonnet-4-6")
     );
-    let pinned = host.vertex_pinned.get("vertex-messages").unwrap();
+    let pinned = &host.vertex_pinned["vertex-messages"];
     assert_eq!(pinned.api_base.as_deref(), Some("http://127.0.0.1:8080"));
     assert_eq!(pinned.credentials.len(), 1);
     assert_eq!(
