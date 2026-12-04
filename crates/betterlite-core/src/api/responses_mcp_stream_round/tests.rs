@@ -323,9 +323,11 @@ fn build(
         original_request_params: serde_json::from_str(params).expect("the params parse"),
         client_side_auth_header_name: String::from("x-mcp-auth"),
     };
+    let provider_deps: Arc<dyn InitialProvider> = Arc::<MockProvider>::clone(&provider);
+    let log_deps: Arc<dyn RoundLog> = Arc::<RecordedLog>::clone(&log);
     let deps = RoundDeps {
-        provider: provider.clone(),
-        log: log.clone(),
+        provider: provider_deps,
+        log: log_deps,
         ids: Arc::new(|| String::from("fixed")),
     };
     let round = ResponsesMcpStreamRound::new(input, deps).expect("the round builds");
