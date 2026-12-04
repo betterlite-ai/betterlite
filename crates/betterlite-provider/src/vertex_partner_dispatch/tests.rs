@@ -88,7 +88,7 @@ impl CredentialExecutor for TestExecutor {
     ) -> Pin<
         Box<dyn Future<Output = Result<CredentialSnapshot, CredentialCacheError>> + Send + 'borrow>,
     > {
-        Box::pin(ready(Err(CredentialCacheError::MissingCredentials)))
+        panic!("the fixture must use its seeded token without refreshing");
     }
 }
 
