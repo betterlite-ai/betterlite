@@ -39,7 +39,7 @@ pub struct SyntheticStream<'stream> {
     pub(crate) details: IndexMap<String, Json>,
 }
 impl<'stream> SyntheticStream<'stream> {
-    pub fn build<Calculator>(
+    pub async fn build<Calculator>(
         mut transformed: ResponsesApiResponse,
         setup: &SyntheticSetup<'stream>,
         calculator: Option<&Calculator>,
@@ -47,13 +47,15 @@ impl<'stream> SyntheticStream<'stream> {
     where
         Calculator: ResponsesCostCalculator,
     {
-        let events = build_events(&mut transformed, calculator, CHUNK_SIZE)?;
+        // read the setup's borrowed fields before the await: BaseStreamStateInput holds &dyn, so it isn't Send
+        let hooks = setup.hooks;
         let mut state = base_stream_state(&setup.state);
         state.completed_response_cache_hit = setup.cache_hit;
         state.persist_before_logging = setup.persist_before_logging;
+        let events = build_events(&mut transformed, calculator, CHUNK_SIZE).await?;
         state.completed_response = events.last().cloned();
         Ok(Self {
-            hooks: setup.hooks,
+            hooks,
             events,
             index: 0,
             state,
