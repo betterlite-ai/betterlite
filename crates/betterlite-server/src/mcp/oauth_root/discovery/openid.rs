@@ -7,9 +7,8 @@ use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
 
 use super::{SIGNING_ALGORITHMS, resolve_document};
 use crate::mcp::oauth_root::jwks_route::JWKS_PATH;
-use crate::mcp::oauth_root::{JwtSigner, SharedRoot};
+use crate::mcp::oauth_root::{JwtSigner, SharedRoot, trusted_snapshot};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
-use crate::mcp::oauth_routes::wire::request_snapshot;
 
 // The root document, with the signer's two fields appended after the document keys.
 #[rustfmt::skip]
@@ -28,7 +27,7 @@ where
     Auth: RouteAuth + 'static,
 {
     let (parts, _body) = request.into_parts();
-    let snapshot = request_snapshot(&parts);
+    let snapshot = trusted_snapshot(&root.trusted_network, &parts);
     let (base_url, mut metadata) = match resolve_document(&root, &snapshot, None, None).await {
         Ok(document) => document,
         Err(failure) => return failure.into_response(),

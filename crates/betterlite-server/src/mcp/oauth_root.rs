@@ -9,11 +9,15 @@ use self::discovery::openid::openid_configuration;
 use self::token_routes::introspect::introspect_endpoint;
 use self::token_routes::revoke::revoke_endpoint;
 use self::token_routes::token::token_endpoint;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::Extension;
+use axum::extract::{ConnectInfo, Extension};
+use axum::http::request::Parts;
 use axum::routing::{get, post};
+use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
+use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_config::sections::mcp_bearer_credentials::Settings as SigningConfig;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_db::stored_cipher::DbCipher;
@@ -29,7 +33,8 @@ use betterlite_mcp::server_record::MCPServer;
 use secrecy::SecretString;
 
 use crate::failure_hook::ports::Clock;
-use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
+use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts, RouteAuth};
+use crate::mcp::oauth_routes::wire::header_text;
 
 pub const AUTHORIZATION_SERVER_PATH: &str = "/.well-known/oauth-authorization-server";
 
@@ -48,6 +53,7 @@ pub struct OauthRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>
     pub registry: SharedRegistry,
     pub master_key: Option<SecretString>,
     pub signing: SigningConfig,
+    pub trusted_network: Arc<TrustedNetworkSettings>,
     pub seal_cipher: Arc<dyn SealCipher + Send + Sync>,
     pub cipher: DbCipher,
     pub guard: SingleUseGuard<Guard>,
@@ -92,6 +98,35 @@ where
             .route(jwks_route::JWKS_PATH, get(jwks_route::jwks_json::<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>))
             .with_state(Arc::new(self))
     }
+}
+
+// The request snapshot the root routes hand their flows, with the client IP under the configured rules.
+pub(crate) fn trusted_snapshot(settings: &TrustedNetworkSettings, parts: &Parts) -> RequestParts {
+    RequestParts {
+        method: parts.method.as_str().to_owned(),
+        uri: parts.uri.clone(),
+        headers: parts.headers.clone(),
+        client_ip: request_client_ip(settings, parts),
+    }
+}
+
+// IPAddressUtils.get_mcp_client_ip: X-Forwarded-For counts only from a configured proxy and hop count.
+fn request_client_ip(settings: &TrustedNetworkSettings, parts: &Parts) -> Option<String> {
+    let peer = parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip().to_string());
+    let forwarded_for = header_text(&parts.headers, "x-forwarded-for");
+    let forwarded_proto = header_text(&parts.headers, "x-forwarded-proto");
+    let host = header_text(&parts.headers, "host");
+    let network = NetworkRequest {
+        peer: peer.as_deref(),
+        x_forwarded_for: forwarded_for.as_deref(),
+        x_forwarded_proto: forwarded_proto.as_deref(),
+        host: host.as_deref(),
+        scheme: parts.uri.scheme_str().unwrap_or_default(),
+    };
+    get_mcp_client_ip(&network, settings)
 }
 
 // LiteLLM's _resolve_mcp_server_by_name_or_id: the name lookup first, then the id.

@@ -2,14 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aws_lc_rs::error::Unspecified;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_config::sections::mcp_bearer_credentials::Settings as SigningConfig;
 use betterlite_config::sections::settings::JsonValue as ConfigJson;
 use betterlite_core::api::request_destination::RequestData;
@@ -247,15 +250,29 @@ impl ReloadUser for FakeReload {
 
 pub(crate) struct FakeAuth {
     deny: bool,
+    seen: Option<Calls>,
 }
 
 impl FakeAuth {
     pub(crate) const fn allowing() -> Self {
-        Self { deny: false }
+        Self {
+            deny: false,
+            seen: None,
+        }
     }
 
     pub(crate) const fn denying() -> Self {
-        Self { deny: true }
+        Self {
+            deny: true,
+            seen: None,
+        }
+    }
+
+    pub(crate) fn recording(calls: Calls) -> Self {
+        Self {
+            deny: false,
+            seen: Some(calls),
+        }
     }
 }
 
@@ -263,9 +280,12 @@ impl RouteAuth for FakeAuth {
     fn authenticate(
         &self,
         _request: &RequestParts,
-        _api_key: &str,
+        api_key: &str,
         _request_data: &RequestData,
     ) -> impl Future<Output = Result<UserAPIKeyAuth, AuthFailure>> + Send {
+        if let Some(seen) = &self.seen {
+            seen.push(api_key.to_owned());
+        }
         if self.deny {
             return ready(Err(AuthFailure::Http {
                 detail: DENIED.to_owned(),
@@ -366,6 +386,7 @@ fn root_with_key(
         registry: registry(servers),
         master_key,
         signing: SigningConfig::Absent,
+        trusted_network: Arc::new(TrustedNetworkSettings::default()),
         seal_cipher,
         cipher: test_cipher(),
         guard: SingleUseGuard::from(ClaimAuthority::Shared(FakeClaims)),
@@ -462,6 +483,28 @@ pub(crate) fn empty_post(uri: &str) -> Request<Body> {
         .uri(uri)
         .body(Body::empty())
         .expect("the test request builds")
+}
+
+// A request arriving from a trusted loopback proxy, claiming the given client through X-Forwarded-For.
+pub(crate) fn proxied(mut request: Request<Body>, client_ip: &str) -> Request<Body> {
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
+    request.headers_mut().insert(
+        "x-forwarded-for",
+        HeaderValue::from_str(client_ip).expect("the client ip header builds"),
+    );
+    request
+}
+
+pub(crate) fn trusted_proxy_settings() -> TrustedNetworkSettings {
+    TrustedNetworkSettings {
+        proxy_base_url: String::new(),
+        use_x_forwarded_for: true,
+        trusted_proxy_ranges: None,
+        mcp_trusted_proxy_ranges: Some(vec!["127.0.0.1/32".to_owned()]),
+        mcp_xff_num_trusted_hops: Some(1),
+    }
 }
 
 pub(crate) async fn call(router: &Router, request: Request<Body>) -> Reply {

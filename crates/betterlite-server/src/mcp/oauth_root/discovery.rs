@@ -13,10 +13,11 @@ use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
 use betterlite_mcp::server_record::MCPServer;
 use serde::Serialize;
 
-use super::{JwtSigner, OauthRoot, SharedRoot, server_by_name_or_id, single_oauth2_server};
+use super::{
+    JwtSigner, OauthRoot, SharedRoot, server_by_name_or_id, single_oauth2_server, trusted_snapshot,
+};
 use crate::mcp::oauth_routes::Detail;
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
-use crate::mcp::oauth_routes::wire::request_snapshot;
 
 pub(crate) const OPENID_CONFIGURATION_PATH: &str = "/.well-known/openid-configuration";
 
@@ -174,7 +175,7 @@ where
     Auth: RouteAuth + 'static,
 {
     let (parts, _body) = request.into_parts();
-    let snapshot = request_snapshot(&parts);
+    let snapshot = trusted_snapshot(&root.trusted_network, &parts);
     let issuer_path = match kind {
         DocumentKind::Named => None,
         DocumentKind::Standard => Some(format!("mcp/{name}")),

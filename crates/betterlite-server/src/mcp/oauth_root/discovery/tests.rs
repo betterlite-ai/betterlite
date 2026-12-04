@@ -1,10 +1,15 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 
 use crate::mcp::dcr_flows::tests::testing::{SERVER, oauth_server, server_named};
 use crate::mcp::oauth_root::AUTHORIZATION_SERVER_PATH;
-use crate::mcp::oauth_root::tests::support::{call, fixture, get, no_signer, signing};
+use crate::mcp::oauth_root::tests::support::{
+    FakeAuth, FakeFlows, call, fixture, get, no_signer, proxied, root, signing,
+    trusted_proxy_settings,
+};
 
 const NAMED: &str = r#"{"issuer":"https://proxy.example.test/test-oauth-1","authorization_endpoint":"https://proxy.example.test/test-oauth-1/authorize","token_endpoint":"https://proxy.example.test/test-oauth-1/token","response_types_supported":["code"],"scopes_supported":[],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["client_secret_post"],"registration_endpoint":"https://proxy.example.test/test-oauth-1/register"}"#;
 
@@ -156,6 +161,14 @@ async fn openid_configuration_uses_the_servers_display_name() {
 }
 
 #[tokio::test]
+async fn an_empty_display_name_falls_back_to_the_record_name() {
+    let app = fixture(vec![oauth_server(r#","server_name":"""#)], no_signer());
+    let reply = call(&app.router, get("/.well-known/openid-configuration")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body, OPENID_NAMED);
+}
+
+#[tokio::test]
 async fn openid_configuration_with_two_oauth_servers_stays_bare() {
     let app = fixture(
         vec![
@@ -167,4 +180,26 @@ async fn openid_configuration_with_two_oauth_servers_stays_bare() {
     let reply = call(&app.router, get("/.well-known/openid-configuration")).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.body, BARE);
+}
+
+#[tokio::test]
+async fn an_external_caller_behind_a_trusted_proxy_cannot_see_a_private_server() {
+    let servers = vec![server_named(
+        SERVER,
+        SERVER,
+        r#","auth_type":"oauth2","available_on_public_internet":false"#,
+    )];
+    let mut oauth_root = root(FakeFlows::new(), no_signer(), FakeAuth::allowing(), servers);
+    oauth_root.trusted_network = Arc::new(trusted_proxy_settings());
+    let app = oauth_root.router();
+    let path = named_path(&format!("/{SERVER}"));
+    let outside = call(&app, proxied(get(&path), "203.0.113.9")).await;
+    assert_eq!(outside.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        outside.body,
+        r#"{"detail":"MCP server 'test-oauth-1' is not an OAuth authorization server"}"#
+    );
+    let inside = call(&app, proxied(get(&path), "10.9.8.7")).await;
+    assert_eq!(inside.status, StatusCode::OK);
+    assert_eq!(inside.body, NAMED);
 }
