@@ -106,6 +106,9 @@ scope:
     - tools/oracle/src/sdk_http/context_edit_dispatch/support.rs
     - tools/oracle/src/sdk_http/messages_context_preparation/support.rs
     - tools/oracle/src/sdk_http/summary_execution/ports.rs
+    - crates/betterlite-python/src/moderation/session.rs
+    - crates/betterlite-transcribe/src/vector_store_contracts/tests.rs
+    - crates/betterlite-transcribe/src/vector_query_embedding/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3683-L3933
