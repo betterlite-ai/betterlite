@@ -1,0 +1,15 @@
+task: B7970
+deviations:
+  - what: Classifier and carrier names are shortened, and the carrier is returned instead of raised.
+    why: Rust errors are values and repository names have a 30-character limit; registration_description also shortens the Python helper name.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/faults/classify.py#L99-L141
+  - what: OAuth classifiers take a status and UTF-8 body, and listing classification takes ordered response views and a typed failure kind.
+    why: The pure package has no HTTP client dependency. Callers flatten exception groups in cause, members, context order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/faults/list_outcomes.py#L65-L93
+  - what: error_chain follows source links only, with cycle detection.
+    why: Rust has no standard exception group or incidental context link. Contrary to the task rationale, a custom Error can return itself as its source; cycle detection preserves LiteLLM's termination guarantee.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/faults/traversal.py#L17-L36
+  - what: outcome_wire_value returns a typed serializable enum, and the server adapter uses the existing Json port type.
+    why: They serialize the same wire values while satisfying the repository's typed-wire rule and zero lint-exception budget.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/faults/list_outcomes.py#L147-L159
+kept_bugs: []
