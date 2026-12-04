@@ -47,7 +47,7 @@ pub(super) async fn execute(
     call: &HandlerCall,
 ) -> Result<VertexPartnerResult, VertexAiError> {
     let mut logging = PartnerLogging::new(&call.model)?;
-    let env = logging.resources.environment()?;
+    let env = logging.resources.environment();
     let prepared = request::prepare(client, call).await?;
     let config = VertexClaudeConfig {
         model: &call.model,

@@ -31,7 +31,7 @@ pub(super) async fn compatible_chat(
 ) -> Result<VertexPartnerResult, VertexAiError> {
     let optional_params = convert(options)?;
     let mut logging = PartnerLogging::new(&call.model)?;
-    let env = logging.resources.environment()?;
+    let env = logging.resources.environment();
     let execution = CompatibleChatExecution {
         model: &call.model,
         messages: &call.messages,

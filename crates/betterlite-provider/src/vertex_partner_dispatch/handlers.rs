@@ -63,7 +63,7 @@ impl VertexPartnerHandlers for ProductionHandlers {
         use indexmap::IndexMap;
 
         let mut logging = logging::PartnerLogging::new(&call.model)?;
-        let env = logging.resources.environment()?;
+        let env = logging.resources.environment();
         let options: IndexMap<String, Json> = convert(&call.optional_params)?;
         let request = ModelGardenCall {
             model: &call.model,

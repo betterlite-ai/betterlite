@@ -74,7 +74,7 @@ pub(super) async fn llama3_response(
     );
     let response = send_raw(client, call, &body).await?;
     let mut logging = PartnerLogging::new(&call.model)?;
-    let env = logging.resources.environment()?;
+    let env = logging.resources.environment();
     let messages: Vec<Json> = convert(&call.messages)?;
     let request_data: IndexMap<String, Json> = convert(&body)?;
     let optional_params: IndexMap<String, Json> = convert(options)?;
