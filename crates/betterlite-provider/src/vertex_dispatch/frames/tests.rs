@@ -75,13 +75,31 @@ fn usage() -> Usage {
         prompt_tokens_details: Some(PromptTokensDetails {
             text_tokens: Some(4),
             cached_tokens: Some(3),
-            ..PromptTokensDetails::default()
+            audio_tokens: None,
+            image_tokens: None,
+            video_tokens: None,
+            web_search_requests: None,
+            google_maps_grounding_requests: None,
+            tool_use_tokens: None,
+            character_count: None,
+            image_count: None,
+            video_length_seconds: None,
+            audio_length_seconds: None,
+            query_count: None,
+            cache_write_tokens: None,
+            cache_creation_tokens: None,
+            cached_tokens_details: None,
         }),
         completion_tokens_details: Some(CompletionTokensDetails {
             reasoning_tokens: Some(2),
-            ..CompletionTokensDetails::default()
+            text_tokens: None,
+            audio_tokens: None,
+            image_tokens: None,
+            video_tokens: None,
+            accepted_prediction_tokens: None,
+            rejected_prediction_tokens: None,
         }),
-        ..Usage::default()
+        numeric_extras: BTreeMap::new(),
     }
 }
 

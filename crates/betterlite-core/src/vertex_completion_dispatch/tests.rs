@@ -259,9 +259,15 @@ fn the_settings_generic_base_follows_the_pin() {
 #[test]
 fn an_empty_configured_fallback_base_reads_as_unset() {
     let settings = VertexDispatchSettings {
+        project: None,
+        location: None,
+        credentials: None,
+        generic_api_base: None,
         vertex_api_base: Some(String::new()),
         gemini_api_base: Some(String::new()),
-        ..VertexDispatchSettings::default()
+        generic_api_key: None,
+        environment_key: None,
+        palm_api_key: None,
     };
     let case = Case::new("gemini-1.5-pro");
     assert!(case.resolve(&settings).api_base.is_none());
