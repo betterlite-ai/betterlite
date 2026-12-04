@@ -9,7 +9,7 @@ use betterlite_mcp::gateway_dcr::ports::{MintProxyCredential, ReloadUser};
 use betterlite_mcp::gateway_dcr::single_use::ClaimBackend;
 use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
 
-use super::{JwtSigner, SharedRoot};
+use super::{JwtSigner, RootState};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
 
 pub(crate) const JWKS_PATH: &str = "/.well-known/jwks.json";
@@ -28,7 +28,7 @@ fn with_cache_control(mut response: Response, max_age: u32) -> Response {
 
 #[rustfmt::skip]
 pub(crate) async fn jwks_json<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
-    State(root): State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>,
+    State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
 ) -> Response
 where
     Flows: OauthFlows + 'static,

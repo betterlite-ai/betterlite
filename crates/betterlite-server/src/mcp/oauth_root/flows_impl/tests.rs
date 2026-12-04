@@ -32,7 +32,7 @@ use crate::mcp::dcr_flows::{StoreFailure, TransportFailure, UpstreamReply};
 use crate::mcp::oauth_root::flows_impl::OauthFlowsImpl;
 use crate::mcp::oauth_root::tests::support::{FakeSealCipher, FixedBase};
 use crate::mcp::oauth_routes::ports::{
-    AuthorizeArgs, FlowError, OauthFlows, RequestParts, ResolveArgs, TokenArgs,
+    AuthorizeArgs, FlowError, OauthFlows as _, RequestParts, ResolveArgs, TokenArgs,
 };
 
 type TestFlows = OauthFlowsImpl<

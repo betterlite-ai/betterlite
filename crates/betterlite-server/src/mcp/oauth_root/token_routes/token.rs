@@ -16,7 +16,7 @@ use super::reply::{flow_error_response, server_not_found, token_reply_response};
 use super::{required_form, signing_setup};
 use crate::api::request_form::last_value;
 use crate::mcp::oauth_root::{
-    JwtSigner, OauthRoot, SharedRoot, server_by_name_or_id, single_oauth2_server, trusted_snapshot,
+    JwtSigner, OauthRoot, RootState, server_by_name_or_id, single_oauth2_server, trusted_snapshot,
 };
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts, RouteAuth, TokenArgs};
 use crate::mcp::oauth_routes::wire::{flow_reply_response, query_parameters};
@@ -24,7 +24,7 @@ use crate::mcp::oauth_routes::wire::{flow_reply_response, query_parameters};
 // The form parse and FastAPI's required fields, then the gateway client branch or a server exchange.
 #[rustfmt::skip]
 pub(crate) async fn token_endpoint<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
-    State(root): State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>,
+    State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
     path: Option<Path<String>>,
     request: Request,
 ) -> Response
@@ -45,7 +45,7 @@ where
         .cloned();
     let form = match required_form(Request::from_parts(parts, body), &["grant_type", "client_id"]).await {
         Ok(form) => form,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let server_name = path.map(|Path(name)| name).or(query_name);
     if server_name.is_none() && is_gateway_dcr_client_id(last_value(&form, "client_id")) {
@@ -64,6 +64,13 @@ async fn token_exchange<Flows, Signer, Guard, Reload, Mint, Subject, Context, Au
 ) -> Response
 where
     Flows: OauthFlows,
+    Signer: Sync,
+    Guard: Sync,
+    Reload: Sync,
+    Mint: Sync,
+    Subject: Sync,
+    Context: Sync,
+    Auth: Sync,
 {
     let grant_type = last_value(form, "grant_type").unwrap_or_default();
     let client_id = last_value(form, "client_id").unwrap_or_default();
@@ -76,7 +83,7 @@ where
         return server_not_found();
     };
     let client_secret = last_value(form, "client_secret").map(|secret| SecretString::from(secret.to_owned()));
-    let reply = root.flows.exchange_token_with_server(TokenArgs {
+    let exchange = root.flows.exchange_token_with_server(TokenArgs {
         request: snapshot,
         server: &found,
         grant_type,
@@ -90,7 +97,7 @@ where
         // ast-grep-ignore: no-long-names - the token argument struct carries LiteLLM's keyword name
         client_token_endpoint_auth_method: None,
     }).await;
-    match reply {
+    match exchange {
         Ok(reply) => flow_reply_response(reply),
         Err(error) => flow_error_response(error),
     }
@@ -105,8 +112,14 @@ async fn aggregate_reply<Flows, Signer, Guard, Reload, Mint, Subject, Context, A
     grant_type: &str,
 ) -> TokenReply
 where
-    Flows: OauthFlows, Guard: ClaimBackend, Reload: ReloadUser, Mint: MintProxyCredential,
-    Subject: ExchangeSubjectToken<Context> + Sync, Context: Sync,
+    Flows: OauthFlows,
+    Guard: ClaimBackend,
+    Reload: ReloadUser,
+    Mint: MintProxyCredential,
+    Signer: Sync,
+    Auth: Sync,
+    Subject: ExchangeSubjectToken<Context> + Sync,
+    Context: Sync,
 {
     let setup = signing_setup(root.master_key.as_ref(), &root.signing);
     let token_form = TokenForm {

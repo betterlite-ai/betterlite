@@ -95,7 +95,7 @@ where
             code_verifier,
             self.cipher.as_ref(),
         )
-        .map_err(redeem_error)?;
+        .map_err(|error| redeem_error(&error))?;
         Ok(sealed.map(sealed_code))
     }
 
@@ -139,7 +139,7 @@ fn sealed_code(sealed: PassthroughAuthorizationCode) -> SealedCode {
     }
 }
 
-fn redeem_error(error: RedeemError) -> FlowError {
+fn redeem_error(error: &RedeemError) -> FlowError {
     FlowError {
         status: StatusCode::BAD_REQUEST,
         detail: Json::Text(error.to_string()),

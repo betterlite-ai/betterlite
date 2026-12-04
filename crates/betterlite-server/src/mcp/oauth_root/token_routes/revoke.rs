@@ -9,13 +9,13 @@ use chrono::Utc;
 use super::reply::token_reply_response;
 use super::{required_form, signing_setup};
 use crate::api::request_form::last_value;
-use crate::mcp::oauth_root::{JwtSigner, SharedRoot};
+use crate::mcp::oauth_root::{JwtSigner, RootState};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
 
 // The form parse and FastAPI's required fields, then B4676's revocation.
 #[rustfmt::skip]
 pub(crate) async fn revoke_endpoint<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
-    State(root): State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>,
+    State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
     request: Request,
 ) -> Response
 where
@@ -30,7 +30,7 @@ where
 {
     let form = match required_form(request, &["token", "client_id"]).await {
         Ok(form) => form,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let revocation = RevokeRequest {
         token: last_value(&form, "token").unwrap_or_default(),

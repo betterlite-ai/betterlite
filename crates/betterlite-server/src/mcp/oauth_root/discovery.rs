@@ -14,7 +14,7 @@ use betterlite_mcp::server_record::MCPServer;
 use serde::Serialize;
 
 use super::{
-    JwtSigner, OauthRoot, SharedRoot, server_by_name_or_id, single_oauth2_server, trusted_snapshot,
+    JwtSigner, OauthRoot, RootState, server_by_name_or_id, single_oauth2_server, trusted_snapshot,
 };
 use crate::mcp::oauth_routes::Detail;
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts, RouteAuth};
@@ -130,10 +130,10 @@ fn issuer(request_base_url: &str, issuer_path: Option<&str>, server_name: Option
 }
 
 fn endpoint(request_base_url: &str, server_name: Option<&str>, tail: &str) -> String {
-    match server_name {
-        Some(name) => format!("{request_base_url}/{name}/{tail}"),
-        None => format!("{request_base_url}/{tail}"),
-    }
+    server_name.map_or_else(
+        || format!("{request_base_url}/{tail}"),
+        |name| format!("{request_base_url}/{name}/{tail}"),
+    )
 }
 
 // The server lookup and the RFC 8414 document; openid_configuration also reads the base URL.
@@ -146,6 +146,13 @@ async fn resolve_document<Flows, Signer, Guard, Reload, Mint, Subject, Context, 
 ) -> Result<(String, AsMetadata), DiscoveryError>
 where
     Flows: OauthFlows,
+    Signer: Sync,
+    Guard: Sync,
+    Reload: Sync,
+    Mint: Sync,
+    Subject: Sync,
+    Context: Sync,
+    Auth: Sync,
 {
     let base_url = root.flows.request_base_url(snapshot);
     let client_ip = snapshot.client_ip.as_deref();
@@ -159,7 +166,7 @@ where
 
 #[rustfmt::skip]
 pub(crate) async fn authorization_server_document<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
-    State(root): State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>,
+    State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
     Extension(kind): Extension<DocumentKind>,
     Path(name): Path<String>,
     request: Request,

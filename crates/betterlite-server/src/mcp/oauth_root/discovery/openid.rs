@@ -7,13 +7,13 @@ use betterlite_mcp::gateway_dcr::subject_token::ExchangeSubjectToken;
 
 use super::{SIGNING_ALGORITHMS, resolve_document};
 use crate::mcp::oauth_root::jwks_route::JWKS_PATH;
-use crate::mcp::oauth_root::{JwtSigner, SharedRoot, trusted_snapshot};
+use crate::mcp::oauth_root::{JwtSigner, RootState, trusted_snapshot};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
 
 // The root document, with the signer's two fields appended after the document keys.
 #[rustfmt::skip]
 pub(crate) async fn openid_configuration<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
-    State(root): State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>,
+    State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
     request: Request,
 ) -> Response
 where

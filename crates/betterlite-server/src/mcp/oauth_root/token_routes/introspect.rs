@@ -15,14 +15,14 @@ use super::{required_form, signing_setup};
 use crate::api::request_form::last_value;
 use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::auth::auth_resource_grants::denial_response;
-use crate::mcp::oauth_root::{JwtSigner, SharedRoot, trusted_snapshot};
+use crate::mcp::oauth_root::{JwtSigner, RootState, trusted_snapshot};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RouteAuth};
 use crate::mcp::oauth_routes::wire::header_text;
 
 // The virtual-key dependency runs before the form is read, so no key is a 401 even with no body.
 #[rustfmt::skip]
 pub(crate) async fn introspect_endpoint<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>(
-    State(root): State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>,
+    State(root): RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>,
     request: Request,
 ) -> Response
 where
@@ -43,7 +43,7 @@ where
     }
     let form = match required_form(Request::from_parts(parts, body), &["token"]).await {
         Ok(form) => form,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let setup = signing_setup(root.master_key.as_ref(), &root.signing);
     token_reply_response(

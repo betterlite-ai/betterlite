@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, Extension};
+use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::request::Parts;
 use axum::routing::{get, post};
 use betterlite_auth::trusted_network::request::{NetworkRequest, get_mcp_client_ip};
@@ -47,6 +47,10 @@ pub trait JwtSigner: Send + Sync {
 
 pub type SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth> =
     Arc<OauthRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>;
+
+// clippy's type_complexity threshold rejects the nested SharedRoot<...> spelled out in a handler signature
+pub(crate) type RootState<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth> =
+    State<SharedRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth>>;
 
 // Everything the root OAuth endpoints read, injected by the wiring task so nothing is global.
 pub struct OauthRoot<Flows, Signer, Guard, Reload, Mint, Subject, Context, Auth> {
@@ -147,15 +151,17 @@ pub(crate) async fn single_oauth2_server(
     registry: &SharedRegistry,
     client_ip: Option<&str>,
 ) -> Option<MCPServer> {
-    let servers = registry.read().await;
-    let mut candidates: Vec<&MCPServer> = servers
-        .filtered_registry(client_ip)
-        .into_iter()
-        .filter(|(_server_id, server)| server.fields.auth_type == Some(MCPAuth::Oauth2))
-        .map(|(_server_id, server)| server)
-        .collect();
-    if candidates.len() != 1 {
+    let mut oauth2_servers: Vec<MCPServer> = {
+        let servers = registry.read().await;
+        servers
+            .filtered_registry(client_ip)
+            .into_iter()
+            .filter(|(_server_id, server)| server.fields.auth_type == Some(MCPAuth::Oauth2))
+            .map(|(_server_id, server)| server.clone())
+            .collect()
+    };
+    if oauth2_servers.len() != 1 {
         return None;
     }
-    candidates.pop().cloned()
+    oauth2_servers.pop()
 }

@@ -101,7 +101,7 @@ impl FakeFlows {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-            .unwrap_or_else(json_reply)
+            .unwrap_or_else(|| Ok(json_reply()))
     }
 }
 
@@ -165,12 +165,12 @@ impl OauthFlows for FakeFlows {
     }
 }
 
-pub(crate) fn json_reply() -> Result<FlowReply, FlowError> {
-    Ok(FlowReply {
+pub(crate) fn json_reply() -> FlowReply {
+    FlowReply {
         status: StatusCode::OK,
         headers: no_cache_headers(),
         body: FlowBody::Json(Json::Text("exchange".to_owned())),
-    })
+    }
 }
 
 pub(crate) fn jwks_document() -> JwksDocument {
@@ -475,7 +475,8 @@ pub(crate) struct Reply {
 
 impl Reply {
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).and_then(|value| value.to_str().ok())
+        let value = self.headers.get(name)?;
+        value.to_str().ok()
     }
 }
 

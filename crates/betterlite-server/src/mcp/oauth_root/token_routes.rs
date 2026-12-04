@@ -37,13 +37,16 @@ fn signing_setup(master_key: Option<&SecretString>, signing: &SigningConfig) -> 
     }
 }
 
-// The encoded form plus FastAPI's required Form(...) fields.
-async fn required_form(request: Request, fields: &[&'static str]) -> Result<FormParts, Response> {
+// The encoded form plus FastAPI's required Form(...) fields; the failure is boxed for result_large_err.
+async fn required_form(
+    request: Request,
+    fields: &[&'static str],
+) -> Result<FormParts, Box<Response>> {
     let form = read_form(request, URLENCODED_FORM_CONTENT_TYPES)
         .await
-        .map_err(|error| text_response(error.detail().to_owned()))?;
+        .map_err(|error| Box::new(text_response(error.detail().to_owned())))?;
     if let Some(response) = missing_fields(&form, fields) {
-        return Err(response);
+        return Err(Box::new(response));
     }
     Ok(form)
 }
