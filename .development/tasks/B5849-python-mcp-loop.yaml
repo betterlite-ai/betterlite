@@ -48,6 +48,7 @@ description: >-
   local server and checks that a `litellm_proxy` tool request completes where it raised before.
 scope:
   paths:
+  - "crates/betterlite-sdk/src/completion_call/ports.rs"
   - crates/betterlite-sdk/Cargo.toml
   - crates/betterlite-sdk/src/mcp_loop.rs
   - crates/betterlite-sdk/src/mcp_loop/**
