@@ -29,10 +29,6 @@ TOOLSET_DENIED: Final = "Key does not have access to toolset "
 TOOLSET_FAILED: Final = "Could not resolve "
 
 
-class Settings(TypedDict):
-    header_name: str
-
-
 class RequestInput(TypedDict, total=False):
     secret_fields: dict[str, JsonValue]
     user_api_key_auth: dict[str, JsonValue]
@@ -47,8 +43,8 @@ class RequestInput(TypedDict, total=False):
     guardrail_config: dict[str, JsonValue]
 
 
-class DiscoveryInput(TypedDict, total=False):
-    settings: Settings
+class DiscoveryInput(TypedDict):
+    settings: dict[str, JsonValue]
     request: RequestInput
     servers: list[dict[str, JsonValue]]
     database: bool
@@ -114,13 +110,13 @@ class Listing:
         self._tools = tools
         self.calls: list[ListingCall] = []
 
-    async def __call__(
+    async def __call__(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L944-L955
         self,
         user_api_key_auth: UserAPIKeyAuth | None,
         mcp_auth_header: str | None,
         mcp_servers: list[str] | None,
         mcp_server_auth_headers: dict[str, dict[str, str]] | None = None,
-        log_list_tools_to_spendlogs: bool = False,
+        log_list_tools_to_spendlogs: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L944-L955
         list_tools_log_source: str | None = None,
         litellm_trace_id: str | None = None,
         request_tags: list[str] | None = None,
@@ -146,7 +142,7 @@ class AllowedIds:
     def __init__(self, ids: list[str]) -> None:
         self._ids = ids
 
-    async def __call__(self, user_api_key_auth: UserAPIKeyAuth | None = None) -> list[str]:
+    async def __call__(self, _user_api_key_auth: UserAPIKeyAuth | None = None) -> list[str]:
         return self._ids
 
 
@@ -159,7 +155,10 @@ def identity_in(bucket: dict[str, JsonValue] | None) -> str | None:
     return TEXT.validate_python(IDENTITY.validate_python(value)["user_id"])
 
 
-def install_auth(kwargs: dict[str, object], request: RequestInput) -> None:  # ast-grep-ignore: no-loose-types
+def install_auth(
+    kwargs: dict[str, object],  # ast-grep-ignore: no-loose-types
+    request: RequestInput,
+) -> None:
     top = request.get("user_api_key_auth")
     if top is not None:
         user_id = TEXT.validate_python(IDENTITY.validate_python(top)["user_id"])
@@ -207,7 +206,7 @@ def plain(value: object) -> JsonValue:  # ast-grep-ignore: no-loose-types  # htt
 
 def context_view(context: MCPRequestContext) -> JsonValue:
     guardrail = context.guardrail_context
-    view: dict[str, JsonValue] = {
+    view = {
         "user_id": None if context.user_api_key_auth is None else context.user_api_key_auth.user_id,
         "mcp_auth_header": context.mcp_auth_header,
         "mcp_server_auth_headers": nested(context.mcp_server_auth_headers),
@@ -225,15 +224,17 @@ def diagnostics(recorder: Recorder) -> list[JsonValue]:
     found: list[JsonValue] = []
     for message in recorder.messages:
         text = message["message"]
-        if text.startswith(TOOLSET_DENIED) or (text.startswith(TOOLSET_FAILED) and " as toolset: " in text):
+        failed = text.startswith(TOOLSET_FAILED) and " as toolset: " in text
+        if text.startswith(TOOLSET_DENIED) or failed:
             found.append(JSON.validate_python(message))
     return found
 
 
 def answer(
-    context: MCPRequestContext, listing: Listing, recorder: Recorder, tools: list[MCPTool], mapping: dict[str, str]
+    context: MCPRequestContext, listing: Listing, recorder: Recorder, tools: list[MCPTool],
+    mapping: dict[str, str],
 ) -> JsonValue:
-    view: dict[str, JsonValue] = {
+    view = {
         "context": context_view(context),
         "mcp_tools": [
             {
@@ -250,18 +251,18 @@ def answer(
     return JSON.validate_python(view)
 
 
-async def compute(input_value: DiscoveryInput, cache: ScriptedCache, recorder: Recorder) -> JsonValue:
+async def compute(input_value: DiscoveryInput, recorder: Recorder) -> JsonValue:
     request = input_value["request"]
     kwargs: dict[str, object] = dict(request)
     install_auth(kwargs, request)
-    context = MCPRequestContext.resolve(kwargs, input_value.get("tools", []))
-    listing = Listing(tools_of(input_value.get("fetched_tools", [])))
-    patch_gateway(listing, AllowedIds(input_value.get("allowed_server_ids", [])))
+    context = MCPRequestContext.resolve(kwargs, input_value["tools"])
+    listing = Listing(tools_of(input_value["fetched_tools"]))
+    patch_gateway(listing, AllowedIds(input_value["allowed_server_ids"]))
     raw = context.raw_headers
     tags = context.request_tags
     found, mapping = await Proxy._process_mcp_tools_without_openai_transform(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/litellm_proxy_mcp_handler.py#L450-L503
         user_api_key_auth=context.user_api_key_auth,
-        mcp_tools_with_litellm_proxy=input_value.get("gateway_tools", []),
+        mcp_tools_with_litellm_proxy=input_value["gateway_tools"],
         litellm_trace_id=context.litellm_trace_id,
         mcp_auth_header=context.mcp_auth_header,
         mcp_server_auth_headers=nested(context.mcp_server_auth_headers),
@@ -272,13 +273,13 @@ async def compute(input_value: DiscoveryInput, cache: ScriptedCache, recorder: R
 
 
 def run(input_value: DiscoveryInput) -> JsonValue:
-    os.environ[HEADER_ENV] = input_value["settings"]["header_name"]
-    servers = [MCPServer.model_validate(value) for value in input_value.get("servers", [])]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L88
+    os.environ[HEADER_ENV] = TEXT.validate_python(input_value["settings"]["header_name"])
+    servers = [MCPServer.model_validate(value) for value in input_value["servers"]]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L88
     global_mcp_server_manager.config_mcp_servers = {server.server_id: server for server in servers}
     global_mcp_server_manager.registry = {}
-    cache = ScriptedCache(input_value.get("toolset_errors", {}))
+    cache = ScriptedCache(input_value["toolset_errors"])
     saved_module = sys.modules.get(PROXY_MODULE)
-    sys.modules[PROXY_MODULE] = ProxyModule(cache, database=input_value.get("database", False))
+    sys.modules[PROXY_MODULE] = ProxyModule(cache, database=input_value["database"])
     recorder = Recorder()
     logger = logging.getLogger(LOGGER_NAME)
     saved_handlers = logger.handlers
@@ -286,7 +287,7 @@ def run(input_value: DiscoveryInput) -> JsonValue:
     logger.handlers = [recorder]
     logger.setLevel(logging.DEBUG)
     try:
-        return asyncio.run(compute(input_value, cache, recorder))
+        return asyncio.run(compute(input_value, recorder))
     finally:
         logger.handlers = saved_handlers
         logger.setLevel(saved_level)
