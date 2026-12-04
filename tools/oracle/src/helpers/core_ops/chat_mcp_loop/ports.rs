@@ -13,8 +13,20 @@ use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_mcp::server_record::MCPServer;
 use chrono::{DateTime, Utc};
 use futures_util::{StreamExt as _, stream};
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::writer::MutexGuardWriter;
 
 use super::Input;
+
+pub(super) struct Captured(pub(super) Arc<Mutex<Vec<u8>>>);
+
+impl<'writer> MakeWriter<'writer> for Captured {
+    type Writer = MutexGuardWriter<'writer, Vec<u8>>;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        self.0.make_writer()
+    }
+}
 
 pub(super) struct Script<'input> {
     pub(super) input: &'input Input,
@@ -29,16 +41,14 @@ pub(super) fn initial_stream(script: &Script<'_>) -> ChatMcpLoopResult<'static> 
     );
     ChatMcpLoopResult::Stream(
         stream::unfold(state, |(mut chunks, effects)| async move {
-            match chunks.next() {
-                Some(chunk) => Some((Ok(chunk), (chunks, effects))),
-                None => {
-                    let logged = effects
-                        .lock()
-                        .map(|mut records| records.push("drained".to_owned()))
-                        .map_err(|_source| ChatMcpError::Execute(ExecuteError::Logging));
-                    logged.err().map(|error| (Err(error), (chunks, effects)))
-                }
-            }
+            let Some(chunk) = chunks.next() else {
+                let logged = effects
+                    .lock()
+                    .map(|mut records| records.push("drained".to_owned()))
+                    .map_err(|_source| ChatMcpError::Execute(ExecuteError::Logging));
+                return logged.err().map(|error| (Err(error), (chunks, effects)));
+            };
+            Some((Ok(chunk), (chunks, effects)))
         })
         .boxed(),
     )

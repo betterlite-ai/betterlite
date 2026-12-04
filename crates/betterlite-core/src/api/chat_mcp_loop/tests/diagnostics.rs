@@ -6,6 +6,7 @@ use futures_util::StreamExt as _;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::runtime::Builder;
+use tracing::subscriber::with_default;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::writer::MutexGuardWriter;
 
@@ -53,7 +54,7 @@ fn lifecycle_diagnostics(#[case] mode: ReplyMode, #[case] expected: &str) {
         .with_writer(Captured(Arc::clone(&output)))
         .finish();
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    tracing::subscriber::with_default(subscriber, || {
+    with_default(subscriber, || {
         runtime.block_on(async {
             let mut fixture = Fixture::new(true);
             fixture.reply = mode;
@@ -65,10 +66,11 @@ fn lifecycle_diagnostics(#[case] mode: ReplyMode, #[case] expected: &str) {
             while let Some(item) = response.next().await {
                 item.unwrap();
             }
-        })
+        });
     });
-    let bytes = output.lock().unwrap();
-    let records = bytes
+    let records = output
+        .lock()
+        .unwrap()
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_slice::<Record>(line).unwrap())
@@ -87,9 +89,10 @@ fn drain_failure_logs_error() {
         .with_writer(Captured(Arc::clone(&output)))
         .finish();
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    tracing::subscriber::with_default(subscriber, || runtime.block_on(drain_failure()));
-    let bytes = output.lock().unwrap();
-    let records = bytes
+    with_default(subscriber, || runtime.block_on(drain_failure()));
+    let records = output
+        .lock()
+        .unwrap()
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_slice::<Record>(line).unwrap())

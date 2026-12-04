@@ -26,8 +26,9 @@ use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChun
 use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
+use tracing::subscriber::with_default;
 
-use self::ports::{Script, initial_stream};
+use self::ports::{Captured, Script, initial_stream};
 
 #[derive(Deserialize)]
 pub(crate) struct Input {
@@ -78,10 +79,9 @@ impl Helper for Op {
             .json()
             .without_time()
             .with_max_level(tracing::Level::DEBUG)
-            .with_writer(Arc::clone(&captured))
+            .with_writer(Captured(Arc::clone(&captured)))
             .finish();
-        let mut answer =
-            tracing::subscriber::with_default(subscriber, || runtime.block_on(execute(input)))?;
+        let mut answer = with_default(subscriber, || runtime.block_on(execute(input)))?;
         let bytes = captured.lock().or_value_error()?;
         for line in bytes
             .split(|byte| *byte == b'\n')
@@ -92,6 +92,7 @@ impl Helper for Op {
                 answer.diagnostics.push(record);
             }
         }
+        drop(bytes);
         serde_json::to_value(answer).or_value_error()
     }
 }

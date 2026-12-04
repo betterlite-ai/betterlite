@@ -116,17 +116,19 @@ impl Fixture {
             chunk("{}", None),
         ].into_iter();
         let effects = Arc::clone(&self.effects);
-        let source = stream::poll_fn(move |_context| match chunks.next() {
-            Some(item) => {
-                if chunks.as_slice().is_empty() {
-                    effects.lock().unwrap().push("usage");
-                }
-                Poll::Ready(Some(Ok(item)))
-            }
-            None => {
-                effects.lock().unwrap().push("logged");
-                Poll::Ready(None)
-            }
+        let source = stream::poll_fn(move |_context| {
+            chunks.next().map_or_else(
+                || {
+                    effects.lock().unwrap().push("logged");
+                    Poll::Ready(None)
+                },
+                |item| {
+                    if chunks.as_slice().is_empty() {
+                        effects.lock().unwrap().push("usage");
+                    }
+                    Poll::Ready(Some(Ok(item)))
+                },
+            )
         });
         ChatMcpLoopResult::Stream(source.boxed())
     }

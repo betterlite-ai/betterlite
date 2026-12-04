@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::iter::repeat_n;
+
 use futures_util::StreamExt as _;
 use rstest::rstest;
 
@@ -72,6 +74,7 @@ async fn chat_mcp_single_followup(#[case] calls: bool, #[case] expected: usize) 
         assert_eq!(request.mock_tool_calls, None);
         assert_eq!(request.parameters, fixture.call.parameters);
     }
+    drop(requests);
 }
 
 #[tokio::test]
@@ -110,6 +113,7 @@ async fn chat_mcp_stream_followup() {
     assert_eq!(requests.len(), 1);
     assert!(requests[0].stream);
     assert!(requests[0].skip_mcp_handler);
+    drop(requests);
 }
 
 #[tokio::test]
@@ -158,6 +162,7 @@ async fn tool_failure_is_a_followup_message() {
     let content = serde_json::to_string(&requests[0].messages[2].content).unwrap();
     assert!(content.contains("Tool call failed:"));
     assert_eq!(requests.len(), 1);
+    drop(requests);
 }
 
 #[rstest]
@@ -278,9 +283,8 @@ async fn natural_exhaustion_repeats_last_chunk(#[case] count: usize) {
     let mut fixture = Fixture::new(true);
     fixture.tools.clear();
     let original = chunk(r#"{"content":"unfinished"}"#, None);
-    let initial = ChatMcpLoopResult::Stream(
-        stream::iter(std::iter::repeat_n(original.clone(), count).map(Ok)).boxed(),
-    );
+    let initial =
+        ChatMcpLoopResult::Stream(stream::iter(repeat_n(original.clone(), count).map(Ok)).boxed());
     let ChatMcpLoopResult::Stream(mut response) = fixture.run(initial).await.unwrap() else {
         panic!("stream")
     };
@@ -371,6 +375,7 @@ async fn trusted_skip_cannot_be_overridden() {
     let requests = fixture.calls.lock().unwrap();
     assert!(requests[0].skip_mcp_handler);
     assert!(!requests[0].parameters.contains_key("_skip_mcp_handler"));
+    drop(requests);
 }
 
 #[rstest]
@@ -564,6 +569,7 @@ async fn tool_calls_from_all_choices_execute_once() {
         requests[0].messages[3].tool_call_id.as_deref(),
         Some("second")
     );
+    drop(requests);
 }
 
 #[rstest]

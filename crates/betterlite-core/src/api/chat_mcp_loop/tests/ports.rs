@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::future::pending;
+
 use super::super::error::ChatMcpError;
 use super::super::records::{ChatMcpLoopResult, CompletionTransport};
 use super::support::{Fixture, ReplyMode, chunk, completion};
@@ -31,7 +33,7 @@ impl CompletionTransport for Fixture {
             ReplyMode::Other => {
                 return Ok(ChatMcpLoopResult::Other(Json::Text("other".to_owned())));
             }
-            ReplyMode::Pending => return std::future::pending().await,
+            ReplyMode::Pending => return pending().await,
             ReplyMode::StreamError => {
                 return Ok(ChatMcpLoopResult::Stream(
                     stream::iter([Err(ChatMcpError::Completion(ChatError::Timeout))]).boxed(),
