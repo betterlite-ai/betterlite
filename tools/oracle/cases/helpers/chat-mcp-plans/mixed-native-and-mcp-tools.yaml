@@ -1,0 +1,21 @@
+kind: helper
+name: mixed-native-and-mcp-tools
+call:
+  chat_mcp_plans:
+    plan:
+      model: model
+      messages: [{role: user, content: hello}]
+      tools:
+        - {type: function, function: {name: native, parameters: {type: object}}}
+        - {type: mcp, server_url: litellm_proxy, require_approval: always, allowed_tools: [lookup]}
+        - {type: mcp, server_url: 'https://external.test/mcp', require_approval: never}
+      stream: false
+      request: {}
+      mock_tool_calls: null
+      parameters: {}
+    fetched_tools:
+      - {name: lookup, description: first, inputSchema: {type: object}}
+      - {name: lookup, description: duplicate, inputSchema: {type: object}}
+      - {name: excluded, description: excluded, inputSchema: {type: object}}
+env: {}
+compare: {ignore: []}
