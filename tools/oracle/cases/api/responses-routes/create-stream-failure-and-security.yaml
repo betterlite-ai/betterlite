@@ -34,6 +34,28 @@ steps:
       ignore:
         - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
         - {pointer: /1/response/id, why: Response ID encryption uses a fresh random nonce.}
+  - name: terminal-estimates-usage-from-the-request-and-stream-text
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {model: gpt-4o, input: hello, stream: true}
+    upstream:
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - "{\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\"}}"
+          - "{\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"hello\"}"
+          - "{\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"status\":\"completed\",\"model\":\"gpt-4o\",\"output\":[{\"type\":\"message\",\"id\":\"msg_a\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\",\"annotations\":[]}]}],\"parallel_tool_calls\":true,\"tools\":[],\"tool_choice\":\"auto\"}}"
+          - "[DONE]"
+    compare:
+      body: whole
+      headers: [content-type]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /0/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /2/response/id, why: Response ID encryption uses a fresh random nonce.}
+        - {pointer: /1/item_id, why: Item IDs may be encrypted with a fresh random nonce.}
   - name: committed-response-identity-survives-provider-failure
     request:
       method: POST

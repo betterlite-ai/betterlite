@@ -401,7 +401,7 @@ fn assert_stream_events(text: &str, terminal: bool) {
     );
 }
 
-fn parse_events(text: &str) -> Vec<Json> {
+pub(super) fn parse_events(text: &str) -> Vec<Json> {
     text.lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .filter(|payload| *payload != "[DONE]")

@@ -6,25 +6,33 @@ mod create_stream_failure_and_security;
 mod failure_reporter;
 mod polling_admission_and_owner;
 
-use self::create_stream_failure_and_security::{Pace, Terminal};
+use self::create_stream_failure_and_security::{Pace, Terminal, parse_events};
 
 use std::collections::BTreeMap;
+use std::str::FromStr as _;
 use std::time::Duration;
 
+use axum::Extension;
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::cost::prepare::BillingTokenCounter as _;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_tokenizer::count::Counter;
+use betterlite_tokenizer::count::runtime::runtime_counter;
+use indexmap::IndexMap;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
 use crate::routes::router;
 use crate::routes::tests::state_for;
-use axum::Router;
+use crate::spend::estimates::counter::TokenizerCounter;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -355,4 +363,180 @@ fn assert_enterprise_failure(bytes: &[u8]) {
     let message = format!("No module named '{}{}'", "litellm_", "enterprise");
     let failure: Json = serde_json::from_str(&format!(r#"{{"error":{{"message":"{message}","type":"internal_server_error","param":null,"code":"500"}}}}"#)).unwrap();
     assert_eq!(actual, failure);
+}
+
+// A terminal event without usage: LiteLLM estimates from the request input and the streamed text.
+const BARE_RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto"}"#;
+
+// The provider's own usage, including a null detail the carried write-back leaves as sent.
+const CARRIED_RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"input_tokens_details":null,"output_tokens":3,"total_tokens":5}}"#;
+
+const TEXT_DELTA: &str = r#"{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_a","output_index":0,"content_index":0,"delta":"hello"}"#;
+const ARGS_DELTA: &str = r#"{"type":"response.function_call_arguments.delta","sequence_number":1,"item_id":"fc_a","output_index":1,"delta":"hello"}"#;
+
+#[tokio::test]
+async fn stream_usage_estimate() {
+    for terminal in ["response.completed", "response.incomplete"] {
+        let (events, _counter) =
+            estimate_exchange(terminal, Some(TEXT_DELTA), None, BARE_RESPONSE).await;
+        assert_terminal_usage(&events, 7, 1, "0.0000275");
+    }
+    let (events, _counter) =
+        estimate_exchange("response.completed", Some(ARGS_DELTA), None, BARE_RESPONSE).await;
+    assert_terminal_usage(&events, 7, 1, "0.0000275");
+    let (events, _counter) = estimate_exchange(
+        "response.completed",
+        Some(TEXT_DELTA),
+        Some("hello"),
+        BARE_RESPONSE,
+    )
+    .await;
+    assert_terminal_usage(&events, 11, 1, "0.0000375");
+    let (events, _counter) = estimate_exchange(
+        "response.completed",
+        Some(TEXT_DELTA),
+        None,
+        CARRIED_RESPONSE,
+    )
+    .await;
+    assert_carried_usage(&events);
+    let (events, _counter) =
+        estimate_exchange("response.failed", Some(TEXT_DELTA), None, BARE_RESPONSE).await;
+    assert_no_terminal_usage(&events);
+    let (_events, counter) =
+        estimate_exchange("response.completed", Some(TEXT_DELTA), None, BARE_RESPONSE).await;
+    let tokenizer = TokenizerCounter { counter };
+    assert_eq!(
+        tokenizer.count_text("gpt-4o", "hello world").await.unwrap(),
+        2
+    );
+    assert_eq!(tokenizer.count_text("gpt-4o", "").await.unwrap(), 0);
+}
+
+async fn estimate_exchange(
+    terminal_type: &str,
+    delta: Option<&str>,
+    instructions: Option<&str>,
+    terminal_response: &str,
+) -> (Vec<Json>, Arc<Counter>) {
+    let created =
+        format!(r#"{{"type":"response.created","sequence_number":0,"response":{BARE_RESPONSE}}}"#);
+    let delta = delta.map_or_else(String::new, |delta| format!("data: {delta}\n\n"));
+    let terminal = format!(
+        r#"{{"type":"{terminal_type}","sequence_number":2,"response":{terminal_response}}}"#
+    );
+    let stream = format!("data: {created}\n\n{delta}data: {terminal}\n\ndata: [DONE]\n\n");
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let state = state_for(&config);
+    let counter = Arc::new(
+        runtime_counter(
+            &config,
+            &Arc::new(state.executor.client.clone()),
+            &BundledCatalog::default().get(),
+        )
+        .unwrap(),
+    );
+    let app = router(
+        state,
+        Arc::new(AtomicBool::new(false)),
+        Router::new(),
+        Router::new(),
+    )
+    .layer(Extension(Arc::clone(&counter)));
+    let instructions =
+        instructions.map_or_else(String::new, |text| format!(r#","instructions":"{text}""#));
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"model":"gpt-4o","input":"hello","stream":true{instructions}}}"#
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let events = parse_events(&String::from_utf8(bytes.to_vec()).unwrap());
+    upstream.finish().unwrap();
+    (events, counter)
+}
+
+fn terminal_usage(events: &[Json]) -> &IndexMap<String, Json> {
+    let Some(Json::Object(terminal)) = events.last() else {
+        panic!("expected a terminal event")
+    };
+    let Some(Json::Object(response)) = terminal.get("response") else {
+        panic!("expected a response body")
+    };
+    let Some(Json::Object(usage)) = response.get("usage") else {
+        panic!("expected usage")
+    };
+    usage
+}
+
+fn assert_terminal_usage(events: &[Json], input_tokens: i64, output_tokens: i64, cost: &str) {
+    let usage = terminal_usage(events);
+    assert_eq!(usage.len(), 4);
+    assert_eq!(
+        usage.get("input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(input_tokens)))
+    );
+    assert_eq!(
+        usage.get("output_tokens"),
+        Some(&Json::Number(serde_json::Number::from(output_tokens)))
+    );
+    assert_eq!(
+        usage.get("total_tokens"),
+        Some(&Json::Number(serde_json::Number::from(
+            input_tokens + output_tokens
+        )))
+    );
+    assert_eq!(
+        usage.get("cost"),
+        Some(&Json::Number(serde_json::Number::from_str(cost).unwrap()))
+    );
+}
+
+fn assert_carried_usage(events: &[Json]) {
+    let usage = terminal_usage(events);
+    assert_eq!(usage.len(), 5);
+    assert_eq!(
+        usage.get("input_tokens"),
+        Some(&Json::Number(serde_json::Number::from(2_i64)))
+    );
+    assert_eq!(usage.get("input_tokens_details"), Some(&Json::Null));
+    assert_eq!(
+        usage.get("output_tokens"),
+        Some(&Json::Number(serde_json::Number::from(3_i64)))
+    );
+    assert_eq!(
+        usage.get("total_tokens"),
+        Some(&Json::Number(serde_json::Number::from(5_i64)))
+    );
+    assert_eq!(
+        usage.get("cost"),
+        Some(&Json::Number(
+            serde_json::Number::from_str("0.000035").unwrap()
+        ))
+    );
+}
+
+fn assert_no_terminal_usage(events: &[Json]) {
+    let Some(Json::Object(terminal)) = events.last() else {
+        panic!("expected a terminal event")
+    };
+    let Some(Json::Object(response)) = terminal.get("response") else {
+        panic!("expected a response body")
+    };
+    assert!(!response.contains_key("usage"));
 }
