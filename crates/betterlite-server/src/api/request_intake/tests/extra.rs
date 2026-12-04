@@ -397,6 +397,10 @@ fn chat_intake_applies_missing_session_rejection() {
 
 pub(super) fn assert_provenance(slot: &IndexMap<String, Json>) {
     assert_eq!(
+        text_list(slot, "tags"),
+        vec!["request", "same", "key", "team", "project"]
+    );
+    assert_eq!(
         text_list(slot, "inherited_tags"),
         vec![
             String::from("key"),
@@ -620,6 +624,10 @@ fn litellm_metadata_route_keeps_request_tags() {
     request.route = "/v1/threads".to_owned();
     let result = run_core(&configured, body, request, "{}");
     assert_eq!(text(slot_of(&result), "trace_name"), Some("request-trace"));
+    assert_eq!(
+        text_list(slot_of(&result), "tags"),
+        vec!["selected", "header", "requester"]
+    );
     assert_eq!(
         text_list(slot_of(&result), "caller_tags"),
         vec![String::from("header"), String::from("requester")]

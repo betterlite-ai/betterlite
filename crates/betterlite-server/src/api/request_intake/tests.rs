@@ -20,6 +20,9 @@ mod extra;
 mod forwarding;
 mod harness;
 mod principal;
+mod provider_headers;
+mod replay_mocks;
+mod snapshots;
 mod startup;
 
 const FIXED_TIME: f64 = 1_000.0;

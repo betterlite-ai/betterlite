@@ -138,3 +138,5 @@ pub(super) fn credential_fields(data: &RequestData) -> Json {
             .collect(),
     )
 }
+
+mod tests;
