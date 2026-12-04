@@ -30,6 +30,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+use tokio::runtime::Builder;
 use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -75,10 +76,7 @@ fn queued_owner_ttl_and_detached_provider() {
     let _runner = thread::Builder::new()
         .name("polling-run".to_owned())
         .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
             runtime.block_on(async move {
                 let response = app.oneshot(request).await.unwrap();
                 assert_eq!(response.status().as_u16(), 200);
