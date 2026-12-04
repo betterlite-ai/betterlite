@@ -1,0 +1,9 @@
+general_settings:
+  forward_llm_provider_auth_headers: true
+  litellm_key_header_name: x-custom-key
+  global_max_parallel_requests: 120
+  use_x_forwarded_for: true
+litellm_settings:
+  forward_llm_provider_auth_headers: true
+  overwrite_user_with_key_hash: true
+  turn_off_message_logging: true

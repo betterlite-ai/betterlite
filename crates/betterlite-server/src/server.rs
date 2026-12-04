@@ -2,6 +2,7 @@ pub mod chat_setup;
 
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::admission_control::{AdmissionControl, AdmissionStack};
+use crate::api::request_intake::IntakeServiceEventRecorder;
 use crate::app::inference::native_compaction;
 use crate::middleware::request_root_paths::RootPaths;
 use crate::middleware::request_stack;
@@ -102,7 +103,6 @@ pub async fn run(
     Box::pin(run_with_listener(config, chat, listener, host)).await
 }
 
-// tests bind and keep their own listener, so no other test can take its port before the server serves on it
 pub async fn run_with_listener(
     config: Config,
     chat: ChatExecutor,
@@ -114,17 +114,20 @@ pub async fn run_with_listener(
     let tasks = TaskTracker::new();
     let registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks);
     let stream_assembler = Arc::new(ChatStreamAssembler);
-    // the one place the logging parts are built, with the stream assembler B8610 later replaces
     let logging = start_logging(&config, registry, stream_assembler)?;
     let events = ServiceEventState {
         pipeline: Arc::clone(&logging.pipeline),
         call_id: resolve_call_id,
     };
+    let pipeline = Arc::clone(&logging.pipeline);
+    let intake_recorder: Arc<IntakeServiceEventRecorder> = Arc::new(move |event| {
+        pipeline.record(event);
+    });
     let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)?
+        .layer(Extension(intake_recorder))
         .layer(from_fn_with_state(events, service_events));
     let background = Background { outbound, tasks };
     let served = Box::pin(serve(app, shutting_down, background, host, listener)).await;
-    // every accepted service event is delivered before the process reports the shutdown
     logging.pipeline.stop().await;
     served
 }
@@ -204,11 +207,9 @@ pub(crate) fn application(
         azure: &state.azure_runtime.composition,
     };
     let embeddings = embedding_routes(executor, vertex, read_through, runtimes);
-    // the completion route recovers an output-limit 400 with the counter the chat route counts prompts with
     let routed = router(state, shutting_down, endpoints, embeddings)
         .layer(Extension(counter))
         .layer(Extension(tasks.clone()));
-    // a route layer, so a blocked route's 404 still passes the security headers, size limit and admission below
     let stacked = request_stack::wrap(
         routed.route_layer(from_fn(filter_route)),
         &config.sections.request_size_limit,
@@ -217,7 +218,6 @@ pub(crate) fn application(
     Ok(guarded(stacked, config))
 }
 
-// The admission stack and root paths every route sits behind; /metrics renders the one registry once B8680 mounts it.
 fn guarded(stacked: Router, config: &Config) -> Router {
     let registry = Arc::new(CollectorRegistry::default());
     let admission =
@@ -234,7 +234,7 @@ fn guarded(stacked: Router, config: &Config) -> Router {
     let scalar_root = config.sections.request_root_paths.server_root_path.clone();
     native_compaction::install(root_wrapped, scalar_root)
 }
-// the OpenAI-shaped error body every route renders, and the projections that fill it
+
 #[derive(serde::Serialize)]
 pub(crate) struct ErrorBody {
     pub(crate) error: ErrorObject,
@@ -243,7 +243,6 @@ pub(crate) struct ErrorBody {
 #[derive(serde::Serialize)]
 pub(crate) struct ErrorObject {
     pub(crate) message: String,
-    // a provider exception with no type of its own travels as null, which the completion route hands on
     #[serde(rename = "type")]
     pub(crate) error_type: Option<String>,
     pub(crate) param: Option<String>,
@@ -254,7 +253,6 @@ pub(crate) struct ErrorObject {
     pub(crate) litellm_call_id: Option<String>,
 }
 
-// LiteLLM's router repeats its message here when no deployment matches
 #[derive(serde::Serialize)]
 pub(crate) struct RouterErrorFields {
     pub(crate) error: String,
