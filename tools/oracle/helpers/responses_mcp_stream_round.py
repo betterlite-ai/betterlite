@@ -271,16 +271,17 @@ def _scenario_view(operation: str, scenario: ScenarioSpec) -> dict[str, JsonValu
     iterator = _round(scenario, events)
     diagnostics = _Diagnostics()
     logger = logging.getLogger("LiteLLM")
-    previous = logger.level
-    logger.addHandler(diagnostics)
+    previous_handlers = logger.handlers
+    previous_level = logger.level
+    logger.handlers = [diagnostics]
     logger.setLevel(logging.DEBUG)
     frame_only = scenario.get("emit_error_frame") is True
     try:
         if not frame_only and operation != "constructor_defaults_and_headers":
             asyncio.run(_drive(iterator, events))
     finally:
-        logger.removeHandler(diagnostics)
-        logger.setLevel(previous)
+        logger.handlers = previous_handlers
+        logger.setLevel(previous_level)
     return {
         "events": JSON.validate_python(events),
         "actions": JSON.validate_python(iterator.actions),
