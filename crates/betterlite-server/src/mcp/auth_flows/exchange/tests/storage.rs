@@ -1,3 +1,5 @@
+use axum::http::StatusCode;
+
 use crate::mcp::auth_flows::tests::testing::{
     FakeForm, FakeTokens, FixtureSetup, World, flow_server, token_args,
 };
