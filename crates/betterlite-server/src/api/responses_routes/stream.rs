@@ -108,12 +108,10 @@ pub(super) async fn answer(
     state: &CreateState,
     request: &AnswerRequest<'_>,
 ) -> ProducedResponse {
-    let items = events(
-        live,
-        Arc::clone(&state.server),
-        request.context.cloned(),
-        request.counter.cloned(),
-    );
+    let server = Arc::clone(&state.server);
+    let context = request.context.cloned();
+    let counter = request.counter.cloned();
+    let items = events(live, server, context, counter);
     let mut request_data: BTreeMap<String, JsonValue> = request
         .request_data
         .iter()
