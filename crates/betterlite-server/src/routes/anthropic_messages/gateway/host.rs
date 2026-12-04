@@ -1,15 +1,19 @@
+use crate::state::ServerState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_anthropic::credentials::AnthropicSettings;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_config::sections::vertex_embedding_dispatch::Settings as VertexEmbeddingSettings;
 use betterlite_config::types::Config;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_core::vertex_embedding_dispatch::{Pinned, pin};
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -17,7 +21,7 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
@@ -32,6 +36,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_provider::api::messages_native_prepare::anthropic_send::host::AnthropicMessagesHost;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -44,20 +49,27 @@ pub(super) struct GatewayHost {
     pub(super) hosts: HostSettings,
     pub(super) eden: EdenAiEnv,
     pub(super) clock: Clock,
+    pub(super) vertex: VertexSettings,
+    pub(super) vertex_google: GoogleAuth,
+    pub(super) vertex_credential_clock: Arc<dyn CredentialClock>,
+    pub(super) vertex_embedding: VertexEmbeddingSettings,
+    pub(super) vertex_pinned: BTreeMap<String, Pinned>,
+    pub(super) vertex_models: BTreeMap<String, String>,
+    pub(super) aws: Arc<AwsCredentialChain>,
 }
 
 pub(super) fn build(
-    config: &Config,
-    client: ProxiedClient,
-    catalog: Arc<ModelCatalog>,
-    environment: &BTreeMap<String, String>,
+    state: &ServerState,
     clock: Clock,
+    vertex_google: GoogleAuth,
+    vertex_credential_clock: Arc<dyn CredentialClock>,
 ) -> Result<GatewayHost, GatewaySetupError> {
-    let bytes = (BundledCatalog::default().asset)().map_err(GatewaySetupError::Asset)?;
-    let map = ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap)?;
-    let source = serde_json::from_slice(&bytes).map_err(GatewaySetupError::CatalogJson)?;
-    let patterns = CandidatePatterns::new().map_err(GatewaySetupError::Patterns)?;
+    let config = &state.config;
+    let environment = &state.shared.environment;
     let hosts = config.sections.native_messages_hosts_settings.clone();
+    let vertex = config.sections.vertex_credential_sources.clone();
+    let vertex_embedding = config.sections.vertex_embedding_dispatch.clone();
+    let bindings = pinned_models(config)?;
     let eden = EdenAiEnv {
         api_key: environment
             .get("EDENAI_API_KEY")
@@ -66,29 +78,17 @@ pub(super) fn build(
         global_api_key: hosts.global_api_key.clone(),
     };
     Ok(GatewayHost {
-        anthropic: AnthropicMessagesHost {
-            settings: anthropic_settings(config),
-            client,
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-                .map_err(GatewaySetupError::Redactor)?,
-            catalog,
-            map,
-            source,
-            patterns,
-            provider_catalog: Catalog::new(),
-            environment: environment.clone(),
-            known_model_names: BTreeSet::new(),
-            custom_providers: BTreeSet::new(),
-            credentials: GlobalCredentials::default(),
-            hf: HfConfigClient {
-                client: NoHfConfig,
-                base_url: HF_CONFIG_BASE_URL.to_owned(),
-            },
-            budgets: config.sections.anthropic_capability_catalog,
-        },
+        anthropic: anthropic_host(state)?,
         hosts,
         eden,
         clock,
+        vertex,
+        vertex_google,
+        vertex_credential_clock,
+        vertex_embedding,
+        vertex_pinned: bindings.pinned,
+        vertex_models: bindings.models,
+        aws: Arc::new(state.shared.aws_credentials.clone()),
     })
 }
 fn anthropic_settings(config: &Config) -> AnthropicSettings {
@@ -170,4 +170,64 @@ pub(super) fn logging_state(
         Duration::default,
     )
     .map_err(GatewaySetupError::Logging)
+}
+
+fn anthropic_host(state: &ServerState) -> Result<AnthropicMessagesHost, GatewaySetupError> {
+    let config = &state.config;
+    let environment = &state.shared.environment;
+    let bytes = (BundledCatalog::default().asset)().map_err(GatewaySetupError::Asset)?;
+    let map = ModelCostMap::parse(&bytes).map_err(GatewaySetupError::CostMap)?;
+    let source = serde_json::from_slice(&bytes).map_err(GatewaySetupError::CatalogJson)?;
+    let patterns = CandidatePatterns::new().map_err(GatewaySetupError::Patterns)?;
+    Ok(AnthropicMessagesHost {
+        settings: anthropic_settings(config),
+        client: state.executor.client.clone(),
+        redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(GatewaySetupError::Redactor)?,
+        catalog: Arc::clone(&state.shared.bundled_catalog),
+        map,
+        source,
+        patterns,
+        provider_catalog: Catalog::new(),
+        environment: environment.clone(),
+        known_model_names: config
+            .model_list
+            .iter()
+            .map(|deployment| deployment.model_name.clone())
+            .collect::<BTreeSet<_>>(),
+        custom_providers: BTreeSet::new(),
+        credentials: GlobalCredentials::default(),
+        hf: HfConfigClient {
+            client: NoHfConfig,
+            base_url: HF_CONFIG_BASE_URL.to_owned(),
+        },
+        budgets: config.sections.anthropic_capability_catalog,
+    })
+}
+
+fn pinned_models(config: &Config) -> Result<ModelBindings, GatewaySetupError> {
+    let vertex_embedding = &config.sections.vertex_embedding_dispatch;
+    let mut vertex_pinned = BTreeMap::new();
+    let mut vertex_models = BTreeMap::new();
+    for (deployment, settings) in config.model_list.iter().zip(&vertex_embedding.deployments) {
+        let Some(full_model) = deployment.litellm_params.model.as_deref() else {
+            continue;
+        };
+        let Some(model) = full_model.strip_prefix("vertex_ai/") else {
+            continue;
+        };
+        let pinned = pin(&settings.0).map_err(GatewaySetupError::VertexDispatch)?;
+        vertex_pinned.insert(deployment.model_name.clone(), pinned.clone());
+        vertex_pinned.insert(full_model.to_owned(), pinned.clone());
+        vertex_pinned.insert(model.to_owned(), pinned);
+        vertex_models.insert(deployment.model_name.clone(), model.to_owned());
+    }
+    Ok(ModelBindings {
+        pinned: vertex_pinned,
+        models: vertex_models,
+    })
+}
+
+struct ModelBindings {
+    pinned: BTreeMap<String, Pinned>,
+    models: BTreeMap<String, String>,
 }
