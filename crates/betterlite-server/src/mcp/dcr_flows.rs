@@ -3,7 +3,7 @@ pub mod persisted;
 pub mod register;
 pub mod shared;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -13,10 +13,11 @@ use betterlite_db::mcp_stored_contracts::{JsonValue, MCPCredentials};
 use betterlite_mcp::redirect_trust::RedirectAllowlists;
 use betterlite_mcp::server_record::{MCPServer, OAuth2Flow};
 use betterlite_models::decisions::Json;
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::failure_hook::ports::Clock;
-use crate::mcp::oauth_routes::ports::FlowError;
+use crate::mcp::oauth_routes::ports::{FlowError, FlowReply};
 
 // One upstream reply as the register flow reads it: the status, the decoded text and its content type.
 #[derive(Clone, Debug)]
@@ -80,9 +81,35 @@ pub trait UpstreamHttp: Send + Sync {
     ) -> impl Future<Output = Result<UpstreamReply, TransportFailure>> + Send;
 }
 
+// Which side presented the client credentials upstream: the server row's client or the caller's.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialSource {
+    GatewayStored,
+    CallerSupplied,
+}
+
+// classify_upstream_token_rejection's result: an invalid_grant the bridge refresh arm re-maps, and the reply.
+#[derive(Clone, Debug)]
+pub struct TokenFaultOutcome {
+    pub invalid_grant: bool,
+    pub reply: FlowReply,
+}
+
 pub trait FaultRenderer: Send + Sync {
     // dcr_fault_detail(classify_upstream_dcr_rejection(reply, log_context))
     fn dcr_rejection(&self, reply: &UpstreamReply, log_context: &str) -> (u16, Json);
+
+    // render_token_fault(classify_upstream_token_rejection(reply, source, log_context))
+    fn token_rejection(
+        &self,
+        reply: &UpstreamReply,
+        source: CredentialSource,
+        log_context: &str,
+    ) -> TokenFaultOutcome;
+
+    // render_token_fault(UpstreamProtocolFault(note))
+    fn protocol_fault(&self, note: &str) -> FlowReply;
 }
 
 pub trait ClientStore: Send + Sync {

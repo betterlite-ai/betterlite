@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
 
-use super::{TokenValidationFailure, validate_token_response};
+use super::response::{ParsedTokenResponse, parse_token_response};
+use super::{TokenValidationFailure, validate_token_response as validate_typed_token_response};
 
 fn json(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
@@ -12,6 +13,20 @@ fn json(text: &str) -> JsonValue {
 
 fn rules(text: &str) -> BTreeMap<String, JsonValue> {
     serde_json::from_str(text).unwrap()
+}
+
+fn parsed_token_response(token_json: &JsonValue) -> ParsedTokenResponse {
+    let serialized = serde_json::to_string(token_json).unwrap();
+    parse_token_response(&serialized).unwrap()
+}
+
+fn validate_token_response(
+    token_json: &JsonValue,
+    token_rules: &BTreeMap<String, JsonValue>,
+    server_id: &str,
+) -> Result<(), TokenValidationFailure> {
+    let parsed = parsed_token_response(token_json);
+    validate_typed_token_response(&parsed.validation_input(), token_rules, server_id)
 }
 
 fn expected_failure(field: &str, message: &str) -> TokenValidationFailure {
@@ -48,6 +63,119 @@ fn matches_a_string_field() {
         validate_token_response(
             &json(r#"{"scope":"read"}"#),
             &rules(r#"{"scope":"read"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_an_access_token_rule() {
+    let response = parse_token_response(r#"{"access_token":"up-1"}"#).unwrap();
+    assert_eq!(
+        validate_typed_token_response(
+            &response.validation_input(),
+            &rules(r#"{"access_token":"up-1"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_a_refresh_token_rule() {
+    let response = parse_token_response(r#"{"refresh_token":"refresh-1"}"#).unwrap();
+    assert_eq!(
+        validate_typed_token_response(
+            &response.validation_input(),
+            &rules(r#"{"refresh_token":"refresh-1"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_an_id_token_rule() {
+    let response = parse_token_response(r#"{"id_token":"id-1"}"#).unwrap();
+    assert_eq!(
+        validate_typed_token_response(
+            &response.validation_input(),
+            &rules(r#"{"id_token":"id-1"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_typed_non_secret_modeled_fields() {
+    let response =
+        parse_token_response(r#"{"token_type":"Bearer","scope":"read","expires_in":60}"#).unwrap();
+    assert_eq!(
+        validate_typed_token_response(
+            &response.validation_input(),
+            &rules(r#"{"token_type":"Bearer","scope":"read","expires_in":"60"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn matches_boolean_expires_in() {
+    let response = parse_token_response(r#"{"expires_in":true}"#).unwrap();
+    assert_eq!(
+        validate_typed_token_response(
+            &response.validation_input(),
+            &rules(r#"{"expires_in":"true"}"#),
+            "srv"
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn redacts_an_access_token_mismatch() {
+    let response = parse_token_response(r#"{"access_token":"up-secret"}"#).unwrap();
+    let failure = validate_typed_token_response(
+        &response.validation_input(),
+        &rules(r#"{"access_token":"expected-secret"}"#),
+        "srv",
+    )
+    .unwrap_err();
+    assert_eq!(
+        failure.message,
+        "OAuth token rejected: 'access_token' = '[REDACTED]', expected '[REDACTED]'"
+    );
+    assert!(!failure.message.contains("up-secret"));
+    assert!(!failure.message.contains("expected-secret"));
+}
+
+#[test]
+fn redacts_an_absent_refresh_token_rule() {
+    let response = parse_token_response(r#"{"access_token":"up-1"}"#).unwrap();
+    let failure = validate_typed_token_response(
+        &response.validation_input(),
+        &rules(r#"{"refresh_token":"expected-secret"}"#),
+        "srv",
+    )
+    .unwrap_err();
+    assert_eq!(
+        failure.message,
+        "OAuth token rejected: 'refresh_token' = '[REDACTED]', expected '[REDACTED]'"
+    );
+    assert!(!failure.message.contains("expected-secret"));
+}
+
+#[test]
+fn matches_a_dot_path_in_provider_extensions() {
+    let response =
+        parse_token_response(r#"{"access_token":"up-1","team":{"enterprise_id":"e1"}}"#).unwrap();
+    assert_eq!(
+        validate_typed_token_response(
+            &response.validation_input(),
+            &rules(r#"{"team.enterprise_id":"e1"}"#),
             "srv"
         ),
         Ok(())
