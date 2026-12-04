@@ -1,13 +1,13 @@
 import asyncio
 import logging
 from collections.abc import Sequence
-from typing import Final, Literal, NotRequired, TypedDict, cast
+from typing import Final, NotRequired, TypedDict, cast
 
 import litellm
 from litellm.responses.mcp.litellm_proxy_mcp_handler import LiteLLM_Proxy_MCP_Handler as Proxy
 from litellm.responses.mcp.litellm_proxy_mcp_handler import MCPToolResult
 from litellm.responses.mcp.mcp_streaming_iterator import MCPEnhancedStreamingIterator
-from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator
+from litellm.responses.streaming_iterator import BaseResponsesAPIStreamingIterator as StreamBase
 from litellm.types.llms.openai import (
     GenericEvent,
     OutputItemAddedEvent,
@@ -23,24 +23,6 @@ litellm.suppress_debug_info = True
 
 JSON: Final = TypeAdapter(JsonValue)
 VIEW: Final = TypeAdapter(dict[str, JsonValue])
-
-OperationName = Literal[
-    "constructor_defaults_and_headers",
-    "list_tools_before_model",
-    "initial_response_tool_call",
-    "round_output_offset",
-    "terminal_deferred",
-    "stream_error_frame",
-]
-
-MISSING_BASE: Final = "the helper always supplies the base iterator"
-
-EVENT_MODELS: Final = {
-    "response.created": ResponseCreatedEvent,
-    "response.in_progress": ResponseInProgressEvent,
-    "response.completed": ResponseCompletedEvent,
-    "response.output_item.added": OutputItemAddedEvent,
-}
 
 
 class FailureSpec(TypedDict):
@@ -67,7 +49,7 @@ class ScenarioSpec(TypedDict):
 
 
 class CaseInput(TypedDict):
-    operation: OperationName
+    operation: str
     scenarios: list[ScenarioSpec]
 
 
@@ -91,25 +73,28 @@ class _ScriptedStream:
 
 
 class _Diagnostics(logging.Handler):
-    records: list[dict[str, JsonValue]]
-
     def __init__(self) -> None:
         super().__init__(level=logging.DEBUG)
-        self.records = []
+        self.records: list[dict[str, JsonValue]] = []
 
+    @override
     def emit(self, record: logging.LogRecord) -> None:
         message = record.getMessage()
         if message.startswith(("Cached response ID: ", "Updating response ID from ")):
             self.records.append({"level": record.levelname.lower(), "message": message})
 
 
-def _event_model(value: dict[str, JsonValue]) -> type[BaseModel]:
-    model = EVENT_MODELS.get(value.get("type"))
-    return GenericEvent if model is None else model
+EVENT_MODELS: Final[dict[str, type[BaseModel]]] = {
+    "response.created": ResponseCreatedEvent,
+    "response.in_progress": ResponseInProgressEvent,
+    "response.completed": ResponseCompletedEvent,
+    "response.output_item.added": OutputItemAddedEvent,
+}
 
 
 def _event(value: dict[str, JsonValue]) -> ResponsesAPIStreamingResponse:
-    model = _event_model(value)
+    selected = EVENT_MODELS.get(str(value.get("type")))
+    model = GenericEvent if selected is None else selected
     try:
         event = model.model_validate(value)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/transformation.py#L646
     except ValidationError:
@@ -119,7 +104,7 @@ def _event(value: dict[str, JsonValue]) -> ResponsesAPIStreamingResponse:
 
 def _project(item: BaseModel | dict[str, JsonValue]) -> dict[str, JsonValue]:
     match item:
-        case BaseModel():
+        case BaseModel():  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/health_check_helpers.py#L277-L287
             fields = VIEW.validate_json(item.model_dump_json())
         case dict():
             fields = VIEW.validate_python(item)
@@ -127,16 +112,16 @@ def _project(item: BaseModel | dict[str, JsonValue]) -> dict[str, JsonValue]:
 
 
 class _Round(MCPEnhancedStreamingIterator):
-    advances: list[AdvanceSpec]
-    actions: list[dict[str, JsonValue]]
-    failure: _ScriptedError | None
-    follow_up: BaseResponsesAPIStreamingIterator | None
+    advances: list[AdvanceSpec] = []  # noqa: RUF012  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L264
+    actions: list[dict[str, JsonValue]] = []  # noqa: RUF012  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L264
+    failure: _ScriptedError | None = None
+    follow_up: StreamBase | None = None
 
     @override
     async def _create_initial_response_iterator(  # ast-grep-ignore: no-long-names  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L687
         self,
     ) -> None:
-        missing = _ScriptedError(None, MISSING_BASE)
+        missing = _ScriptedError(None, "the helper always supplies the base iterator")
         self._initial_creation_error = missing
         self._stream_error = missing
 
@@ -165,7 +150,7 @@ class _Round(MCPEnhancedStreamingIterator):
         self.follow_up = (
             None
             if following is None
-            else cast(BaseResponsesAPIStreamingIterator, _ScriptedStream(following))
+            else cast(StreamBase, _ScriptedStream(following))  # pyright: ignore[reportInvalidCast]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L291
         )
 
     @override
@@ -195,11 +180,11 @@ class _Round(MCPEnhancedStreamingIterator):
             for item in self._pending_mcp_call_items
         ]
         error = cast(_ScriptedError | None, self._stream_error)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L344
-        stream_error: JsonValue = None
-        if error is not None:
-            stream_error = JSON.validate_python(
-                {"status_code": error.status_code, "message": str(error)}
-            )
+        stream_error: JsonValue = (
+            None
+            if error is None
+            else JSON.validate_python({"status_code": error.status_code, "message": str(error)})
+        )
         headers = JSON.validate_python(
             {
                 "mcp_auth_header": self.mcp_auth_header,
@@ -234,43 +219,34 @@ class _Round(MCPEnhancedStreamingIterator):
         }
 
 
-def _round(
-    scenario: ScenarioSpec,
-    actions: list[dict[str, JsonValue]],
-) -> _Round:
-    params = scenario.get("params")
+def _round(scenario: ScenarioSpec) -> _Round:
     discovery = scenario.get("discovery")
-    tools = scenario.get("mcp_tools")
-    advances = scenario.get("advances")
     base_events = scenario.get("base_events")
+    advances = scenario.get("advances")
     iterator = _Round(
         base_iterator=(
             None
             if base_events is None
-            else cast(BaseResponsesAPIStreamingIterator, _ScriptedStream(base_events))  # ast-grep-ignore: no-long-names  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L291
+            else cast(StreamBase, _ScriptedStream(base_events))  # pyright: ignore[reportInvalidCast]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L291
         ),
         mcp_events=[] if discovery is None else [_event(item) for item in discovery],
         tool_server_map={},
-        mcp_tools_with_litellm_proxy=tools,
+        mcp_tools_with_litellm_proxy=scenario.get("mcp_tools"),
         user_api_key_auth=None,
-        original_request_params=params,
+        original_request_params=scenario.get("params"),
     )
     iterator.advances = [] if advances is None else list(advances)
-    iterator.actions = actions
-    iterator.failure = None
-    iterator.follow_up = None
+    iterator.actions = []
     iterator.tool_results = []
     return iterator
 
 
-async def _drive(
-    iterator: _Round, events: list[JsonValue], actions: list[dict[str, JsonValue]]
-) -> None:
+async def _drive(iterator: _Round, events: list[JsonValue]) -> None:
     while True:
         try:
             event = await iterator.__anext__()
         except StopAsyncIteration:
-            actions.append({"kind": "finished"})
+            iterator.actions.append({"kind": "finished"})
             return
         events.append(JSON.validate_json(event.model_dump_json()))
 
@@ -288,9 +264,8 @@ def _emit_frame(iterator: _Round, scenario: ScenarioSpec, events: list[JsonValue
     events.append(JSON.validate_json(event.model_dump_json()))
 
 
-def _scenario_view(operation: OperationName, scenario: ScenarioSpec) -> dict[str, JsonValue]:
-    actions: list[dict[str, JsonValue]] = []
-    iterator = _round(scenario, actions)
+def _scenario_view(operation: str, scenario: ScenarioSpec) -> dict[str, JsonValue]:
+    iterator = _round(scenario)
     diagnostics = _Diagnostics()
     logger = logging.getLogger("LiteLLM")
     previous = logger.level
@@ -301,13 +276,13 @@ def _scenario_view(operation: OperationName, scenario: ScenarioSpec) -> dict[str
         if scenario.get("emit_error_frame") is True:
             _emit_frame(iterator, scenario, events)
         elif operation != "constructor_defaults_and_headers":
-            asyncio.run(_drive(iterator, events, actions))
+            asyncio.run(_drive(iterator, events))
     finally:
         logger.removeHandler(diagnostics)
         logger.setLevel(previous)
     return {
         "events": JSON.validate_python(events),
-        "actions": JSON.validate_python(actions),
+        "actions": JSON.validate_python(iterator.actions),
         "state": JSON.validate_python(iterator.snapshot()),
         "diagnostics": JSON.validate_python(diagnostics.records),
     }

@@ -257,42 +257,26 @@ def failure(error: Exception) -> dict[str, JsonValue]:
 
 async def stream_round_events(run: AsyncRun, api_base: str) -> list[JsonValue]:
     iterator = MCPEnhancedStreamingIterator(
-        base_iterator=None,
-        mcp_events=[],
-        tool_server_map={},
-        mcp_tools_with_litellm_proxy=None,
-        user_api_key_auth=None,
+        base_iterator=None, mcp_events=[], tool_server_map={},
         original_request_params=call_kwargs(run, api_base),
     )
     return [JSON.validate_json(event.model_dump_json()) async for event in iterator]
 
 
-def stream_round_outcome(run: AsyncRun, api_base: str) -> JsonValue:
-    try:
-        with asyncio.Runner() as runner:
-            events = runner.run(stream_round_events(run, api_base))
-        result: JsonValue = JSON.validate_python({"events": events})
-        outcome: dict[str, JsonValue] = {"result": result, "failure": None}
-    except (ValueError, openai.OpenAIError) as error:
-        outcome = {"result": None, "failure": failure(error)}
-    outcome["hooks"] = observation(None)
-    return JSON.validate_python(outcome)
-
-
 def run_outcome(run: AsyncRun, api_base: str) -> JsonValue:
-    if run.stream_round:
-        return stream_round_outcome(run, api_base)
     scripted = None if run.hook is None else ScriptedLogging(run.hook["answer"])
     try:
         with asyncio.Runner() as runner:
-            response = runner.run(called(run, api_base, scripted))
-        outcome: dict[str, JsonValue] = {
-            "result": JSON.validate_json(response.model_dump_json()),
-            "failure": None,
-        }
+            if run.stream_round:
+                events = runner.run(stream_round_events(run, api_base))
+                result: JsonValue = JSON.validate_python({"events": events})
+            else:
+                response = runner.run(called(run, api_base, scripted))
+                result = JSON.validate_json(response.model_dump_json())
+        outcome: dict[str, JsonValue] = {"result": result, "failure": None}
     except (ValueError, openai.OpenAIError) as error:
         outcome = {"result": None, "failure": failure(error)}
-    outcome["hooks"] = observation(scripted)
+    outcome["hooks"] = observation(None if run.stream_round else scripted)
     return JSON.validate_python(outcome)
 
 
