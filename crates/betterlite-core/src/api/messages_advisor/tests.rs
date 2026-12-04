@@ -663,7 +663,7 @@ async fn advisor_context_injection(
         calls[1].messages,
         vec![
             hello.clone(),
-            stripped,
+            stripped.clone(),
             next.clone(),
             object(vec![
                 ("role", Json::Text("assistant".to_owned())),
@@ -692,7 +692,7 @@ async fn advisor_context_injection(
     ]);
     assert_eq!(
         calls[2].messages,
-        vec![system_row, hello, history, next, injected, tool_result]
+        vec![system_row, hello, stripped, next, injected, tool_result]
     );
 }
 
