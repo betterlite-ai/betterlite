@@ -46,28 +46,12 @@ use counter::RuntimeTextCounter;
 use executor::VertexCredentialExecutor;
 
 #[derive(Debug, Error)]
+#[rustfmt::skip]
 pub enum VertexEmbeddingSetupError {
-    #[error("model_list entry {model_name} pins a Vertex option that cannot be read: {source}")]
-    Pinned {
-        model_name: String,
-        #[source]
-        source: VertexEmbeddingDispatchError,
-    },
-    #[error("the token counter limits are invalid: {source}")]
-    Limits {
-        #[source]
-        source: CountError,
-    },
-    #[error("the image fetcher could not be built: {source}")]
-    Fetch {
-        #[source]
-        source: CacheError,
-    },
-    #[error("the vertex logging redactor could not be built: {source}")]
-    Redactor {
-        #[source]
-        source: RedactionError,
-    },
+    #[error("model_list entry {model_name} pins a Vertex option that cannot be read: {source}")] Pinned { model_name: String, #[source] source: VertexEmbeddingDispatchError },
+    #[error("the token counter limits are invalid: {source}")] Limits { #[source] source: CountError },
+    #[error("the image fetcher could not be built: {source}")] Fetch { #[source] source: CacheError },
+    #[error("the vertex logging redactor could not be built: {source}")] Redactor { #[source] source: RedactionError },
 }
 
 // None when no deployment is a vertex_ai one, so a config without Vertex builds no credential or tokenizer state
@@ -125,27 +109,12 @@ fn chat_composition(
     chat: &ChatExecutor,
 ) -> Result<Arc<dyn VertexChatDispatch>, VertexEmbeddingSetupError> {
     let hooks = silent_hooks().map_err(|source| VertexEmbeddingSetupError::Redactor { source })?;
+    #[rustfmt::skip]
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
-        catalog: Arc::clone(&mesh.catalog),
-        capabilities: CatalogLookup {
-            catalog: Arc::clone(&mesh.catalog),
-        },
-        llm: VertexLlm {
-            cache: mesh.cache,
-            refresh: mesh.refresh,
-        },
-        clients: Clients {
-            supplied: None,
-            pooled: mesh.transport,
-        },
-        transport: chat.client.clone(),
-        fetcher: chat_fetcher(config, &chat.client)?,
-        counter: Arc::new(mesh.counter),
-        hooks,
-        partner: ProductionHandlers {
-            client: chat.client.clone(),
-            credentials: CredentialCache::new(mesh.clock, mesh.executor),
-        },
+        catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
+        llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
+        transport: chat.client.clone(), fetcher: chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
+        hooks, partner: ProductionHandlers { client: chat.client.clone(), credentials: CredentialCache::new(mesh.clock, mesh.executor) },
     });
     Ok(runtime)
 }
@@ -177,15 +146,9 @@ fn vertex_mesh(
     let refresh = Arc::new(CredentialRefresh::new(Arc::clone(&cache), tasks.clone()));
     let counter = runtime_counter(config, &transport, &catalog)
         .map_err(|source| VertexEmbeddingSetupError::Limits { source })?;
-    Ok(VertexMesh {
-        catalog,
-        transport,
-        clock,
-        executor,
-        cache,
-        refresh,
-        counter,
-    })
+    #[rustfmt::skip]
+    let mesh = VertexMesh { catalog, transport, clock, executor, cache, refresh, counter };
+    Ok(mesh)
 }
 
 // The builder owns the only model-list zip; the pins fill the deployment seam by id.
@@ -296,7 +259,6 @@ fn chat_fetcher(
     .map_err(|source| VertexEmbeddingSetupError::Fetch { source })
 }
 
-// The wall clock the media cache's 600-second entries expire against; a fixed zero would keep them forever.
 pub(crate) fn media_clock() -> Arc<dyn Fn() -> f64 + Send + Sync> {
     Arc::new(|| {
         SystemTime::now()

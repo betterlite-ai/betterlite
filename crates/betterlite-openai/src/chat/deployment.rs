@@ -17,12 +17,10 @@ use thiserror::Error;
 use url::Url;
 
 use provider::resolved_provider;
-
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const API_BASE_KEY: &str = "litellm_params.api_base";
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
 const REQUEST_TIMEOUT_SECONDS: f64 = 6000.0;
-
 #[derive(Debug, Error)]
 pub enum DeploymentError {
     #[error("model_list entry {model_name} has an api_base that is not a URL: {source}")]
@@ -52,13 +50,11 @@ pub enum DeploymentError {
         source: ResolutionError,
     },
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Provider {
     OpenAi { model: String },
     Unsupported { model: String },
 }
-
 // litellm_settings and environment values an OpenAI deployment falls back to, in LiteLLM's order
 #[derive(Debug, Clone, Default)]
 pub struct OpenAiDefaults {
@@ -147,7 +143,6 @@ impl ChatDeployment {
             vertex_project_alias: None,
             vertex_location_alias: None,
             vertex_credentials_alias: None,
-            // filled by the server's pin builder from the model_list entry's raw params
             base_model: None,
             model_group: model_name.clone(),
             api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
