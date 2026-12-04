@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -181,6 +182,7 @@ fn embedding_executor(base: &str, api_key: &str) -> (ChatExecutor, ChatDeploymen
     .expect("deployment");
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     let executor = ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
         client: ProxiedClient::outbound(&policy).expect("client"),
         deployments: vec![deployment.clone()],
         catalog: CatalogCapabilities {

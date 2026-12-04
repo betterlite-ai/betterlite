@@ -61,6 +61,7 @@ pub fn chat_executor(
     let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
     let mock = mock_settings(config, &mut deployments);
     Ok(ChatExecutor {
+        vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment),
         client: outbound_client(config, environment, &deployments)?,
         deployments,
         // the model cost map is not loaded yet, so no model counts as a catalog model

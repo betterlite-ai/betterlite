@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
@@ -55,6 +56,7 @@ fn outbound() -> ProxiedClient {
 
 fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> ChatExecutor {
     ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
         client: outbound(),
         deployments: Vec::new(),
         catalog: CatalogCapabilities {

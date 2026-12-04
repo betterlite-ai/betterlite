@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -120,6 +121,7 @@ pub(crate) fn executor(
         ProxyPolicy::resolve(&ProxyTrust::default(), env).map_err(SdkHttpError::ProxyPolicy)?,
     );
     Ok(ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
         client: ProxiedClient::outbound(&policy)
             .map_err(|error| SdkHttpError::Client(Box::new(error)))?,
         deployments: deployments(chat, api_base, env)?,

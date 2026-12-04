@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -331,6 +332,7 @@ fn executor_over(
         Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("policy"));
     DirectEmbeddingExecutor {
         executor: ChatExecutor {
+            vertex_dispatch_settings: VertexDispatchSettings::default(),
             client: ProxiedClient::outbound(&policy).expect("client"),
             deployments: deployments.clone(),
             catalog: CatalogCapabilities {

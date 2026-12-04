@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::future::{Future, ready};
@@ -417,6 +418,7 @@ pub(crate) fn executor() -> ChatExecutor {
             .expect("the proxy policy resolves"),
     );
     ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
         client: ProxiedClient::outbound(&policy).expect("the outbound client builds"),
         deployments: Vec::new(),
         catalog: CatalogCapabilities {

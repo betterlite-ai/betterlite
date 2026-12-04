@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::io;
@@ -58,6 +59,7 @@ pub(crate) fn executor() -> Result<ChatExecutor, SdkHttpError> {
         ProxiedClient::outbound(&policy).map_err(|error| SdkHttpError::Client(Box::new(error)))?;
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?;
     Ok(ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
         client,
         deployments: Vec::new(),
         catalog: CatalogCapabilities {

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_config::vertex::VertexDispatchSettings;
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -119,6 +120,7 @@ fn executor(
     });
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
         client: ProxiedClient::outbound(&policy).unwrap(),
         deployments,
         catalog: CatalogCapabilities {

@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -76,6 +77,7 @@ pub struct ChatOutcome {
 }
 
 pub struct ChatExecutor {
+    pub vertex_dispatch_settings: VertexDispatchSettings,
     pub client: ProxiedClient,
     pub deployments: Vec<ChatDeployment>,
     pub catalog: CatalogCapabilities,
