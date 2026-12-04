@@ -1,5 +1,4 @@
 use std::sync::Arc;
-
 use betterlite_core::api::responses_mcp_stream_round::error::StreamError;
 use betterlite_core::api::responses_mcp_stream_round::round::ResponsesMcpStreamRound;
 use betterlite_core::api::responses_mcp_stream_round::step::{RoundEvent, RoundStep};
