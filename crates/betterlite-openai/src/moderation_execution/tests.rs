@@ -270,6 +270,7 @@ fn moderation_executor_with_model(
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     let executor = ChatExecutor {
         vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: ProxiedClient::outbound(&policy).expect("client"),
         deployments: vec![deployment.clone()],
         catalog: CatalogCapabilities {

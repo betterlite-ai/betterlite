@@ -166,6 +166,7 @@ impl TextSession {
     ) -> Result<ChatExecutor, CallFailure> {
         Ok(ChatExecutor {
             vertex_dispatch_settings: VertexDispatchSettings::default(),
+            vertex_chat: None,
             client: self.client.clone(),
             deployments: vec![deployment.clone()],
             catalog: self.capabilities.clone(),

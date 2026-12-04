@@ -46,6 +46,7 @@ fn direct_executor() -> DirectEmbeddingExecutor {
     DirectEmbeddingExecutor {
         executor: ChatExecutor {
             vertex_dispatch_settings: VertexDispatchSettings::default(),
+            vertex_chat: None,
             client: ProxiedClient::outbound(&policy).expect("client"),
             deployments: Vec::new(),
             catalog: CatalogCapabilities {

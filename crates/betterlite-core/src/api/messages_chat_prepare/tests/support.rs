@@ -419,6 +419,7 @@ pub(crate) fn executor() -> ChatExecutor {
     );
     ChatExecutor {
         vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: ProxiedClient::outbound(&policy).expect("the outbound client builds"),
         deployments: Vec::new(),
         catalog: CatalogCapabilities {

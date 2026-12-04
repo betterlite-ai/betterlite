@@ -333,6 +333,7 @@ fn executor_over(
     DirectEmbeddingExecutor {
         executor: ChatExecutor {
             vertex_dispatch_settings: VertexDispatchSettings::default(),
+            vertex_chat: None,
             client: ProxiedClient::outbound(&policy).expect("client"),
             deployments: deployments.clone(),
             catalog: CatalogCapabilities {

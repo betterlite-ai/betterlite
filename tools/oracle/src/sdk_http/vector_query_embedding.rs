@@ -108,6 +108,7 @@ fn direct_executor(
     Ok(DirectEmbeddingExecutor {
         executor: ChatExecutor {
             vertex_dispatch_settings: VertexDispatchSettings::default(),
+            vertex_chat: None,
             client: client.clone(),
             deployments: Vec::new(),
             catalog: CatalogCapabilities {

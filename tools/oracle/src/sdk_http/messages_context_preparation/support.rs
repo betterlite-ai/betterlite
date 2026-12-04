@@ -60,6 +60,7 @@ pub(crate) fn executor() -> Result<ChatExecutor, SdkHttpError> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?;
     Ok(ChatExecutor {
         vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client,
         deployments: Vec::new(),
         catalog: CatalogCapabilities {

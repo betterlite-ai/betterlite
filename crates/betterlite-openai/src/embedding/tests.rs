@@ -183,6 +183,7 @@ fn embedding_executor(base: &str, api_key: &str) -> (ChatExecutor, ChatDeploymen
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     let executor = ChatExecutor {
         vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: ProxiedClient::outbound(&policy).expect("client"),
         deployments: vec![deployment.clone()],
         catalog: CatalogCapabilities {

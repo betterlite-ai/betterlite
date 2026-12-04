@@ -293,3 +293,4 @@ fn model_id(deployment: &ModelDeployment) -> String {
 
 mod provider;
 mod tests;
+pub mod vertex;

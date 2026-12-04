@@ -184,6 +184,7 @@ fn chat_executor(
 ) -> Result<ChatExecutor, SdkHttpError> {
     Ok(ChatExecutor {
         vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: client.clone(),
         deployments,
         catalog: CatalogCapabilities {

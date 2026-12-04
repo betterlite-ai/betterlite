@@ -70,6 +70,7 @@ pub(super) fn direct_executor() -> Result<DirectEmbeddingExecutor, Box<HelperErr
     Ok(DirectEmbeddingExecutor {
         executor: ChatExecutor {
             vertex_dispatch_settings: VertexDispatchSettings::default(),
+            vertex_chat: None,
             client,
             deployments: Vec::new(),
             catalog: CatalogCapabilities {

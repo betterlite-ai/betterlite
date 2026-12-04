@@ -1,0 +1,58 @@
+use std::collections::BTreeMap;
+
+use betterlite_error::proxy_exception::body::ProxyErrorBody;
+use betterlite_error::proxy_exception::openai_error_type_for;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_openai::chat::deployment::vertex::VertexChatFailure;
+use http::HeaderMap;
+use serde::Serialize;
+
+use crate::operation::OperationError;
+
+// the error body LiteLLM's exception mapper writes for a provider error the handler raised itself
+#[derive(Serialize)]
+struct Envelope<'body> {
+    error: &'body ProxyErrorBody,
+}
+
+pub(crate) fn failure(failure: VertexChatFailure) -> OperationError {
+    match failure {
+        VertexChatFailure::Provider {
+            status,
+            headers,
+            body,
+        } => OperationError::Provider {
+            response: Box::new(UpstreamResponse {
+                status,
+                headers,
+                body,
+            }),
+        },
+        VertexChatFailure::Timeout => OperationError::Timeout,
+        VertexChatFailure::Transport { source } => OperationError::Http { source },
+        VertexChatFailure::Encode { source } => OperationError::Encode { source },
+        VertexChatFailure::Request { status, message } => OperationError::Provider {
+            response: Box::new(UpstreamResponse {
+                status,
+                headers: HeaderMap::new(),
+                body: envelope(status, &message),
+            }),
+        },
+        VertexChatFailure::Unsupported { operation } => OperationError::UnsupportedOperation {
+            provider: String::from("vertex_ai"),
+            operation: String::from(operation),
+        },
+    }
+}
+
+// LiteLLM's type and code for a status, with no param and a message the caller can read
+pub(crate) fn envelope(status: u16, message: &str) -> Vec<u8> {
+    let body = ProxyErrorBody {
+        message: message.to_owned(),
+        error_type: String::from(openai_error_type_for(status)),
+        param: None,
+        code: status.to_string(),
+        provider_specific_fields: BTreeMap::new(),
+    };
+    serde_json::to_vec(&Envelope { error: &body }).unwrap_or_default()
+}

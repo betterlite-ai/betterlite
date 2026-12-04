@@ -122,6 +122,7 @@ pub(crate) fn executor(
     );
     Ok(ChatExecutor {
         vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: ProxiedClient::outbound(&policy)
             .map_err(|error| SdkHttpError::Client(Box::new(error)))?,
         deployments: deployments(chat, api_base, env)?,

@@ -1,0 +1,323 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_config::vertex::VertexDispatchSettings;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::vertex::{
+    VertexChatAnswer, VertexChatCall, VertexChatDispatch, VertexChatFailure, VertexChatFuture,
+    VertexChatRequest, VertexEntry, VertexFrameStream,
+};
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use futures_util::StreamExt as _;
+use futures_util::stream;
+use http::HeaderMap;
+use http::header::RETRY_AFTER;
+use secrecy::SecretString;
+use url::Url;
+
+use crate::operation::{OperationError, OperationRequest, OperationResult};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedRequest, Upstream};
+use crate::provider::Adapter as _;
+use crate::vertex_dispatch::{VertexAi, VertexAiRequest, VertexAiResult};
+
+enum Reply {
+    Complete {
+        body: Vec<u8>,
+        headers: HeaderMap,
+    },
+    Stream(Vec<u8>),
+    Provider {
+        status: u16,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    },
+    Request {
+        status: u16,
+        message: String,
+    },
+    Timeout,
+    Unsupported(&'static str),
+}
+
+struct FakeDispatcher {
+    reply: Reply,
+}
+
+impl VertexChatDispatch for FakeDispatcher {
+    fn dispatch<'call>(&'call self, _call: VertexChatCall<'call>) -> VertexChatFuture<'call> {
+        Box::pin(async move {
+            match &self.reply {
+                Reply::Complete { body, headers } => Ok(VertexChatAnswer::Complete {
+                    body: body.clone(),
+                    headers: headers.clone(),
+                }),
+                Reply::Stream(frame) => {
+                    let frame = frame.clone();
+                    let frames: VertexFrameStream = Box::pin(stream::iter(vec![Ok(frame)]));
+                    Ok(VertexChatAnswer::Stream {
+                        frames,
+                        headers: HeaderMap::new(),
+                    })
+                }
+                Reply::Provider {
+                    status,
+                    headers,
+                    body,
+                } => Err(VertexChatFailure::Provider {
+                    status: *status,
+                    headers: headers.clone(),
+                    body: body.clone(),
+                }),
+                Reply::Request { status, message } => Err(VertexChatFailure::Request {
+                    status: *status,
+                    message: message.clone(),
+                }),
+                Reply::Timeout => Err(VertexChatFailure::Timeout),
+                Reply::Unsupported(operation) => Err(VertexChatFailure::Unsupported {
+                    operation: *operation,
+                }),
+            }
+        })
+    }
+}
+
+fn request(reply: Option<Reply>) -> OperationRequest {
+    let runtime =
+        reply.map(|reply| Arc::new(FakeDispatcher { reply }) as Arc<dyn VertexChatDispatch>);
+    let call = VertexChatRequest {
+        entry: VertexEntry::Normal,
+        model: String::from("gemini-2.5-flash"),
+        request: ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}]}"#)
+            .expect("the request parses"),
+        project: Some(String::from("oracle-project")),
+        location: Some(String::from("us-central1")),
+        credentials: Some(SecretString::from(String::from(
+            "{\"type\": \"authorized_user\"}",
+        ))),
+        api_base: Some(String::from("https://vertex.example")),
+        api_key: None,
+        timeout: Duration::from_secs(30),
+    };
+    OperationRequest::VertexAi(VertexAiRequest {
+        call,
+        settings: VertexDispatchSettings::default(),
+        runtime,
+    })
+}
+
+fn deployment() -> Deployment {
+    Deployment {
+        model: String::from("vertex_ai/gemini-2.5-flash"),
+        api_base: String::from("https://vertex.example"),
+        endpoint: Url::parse("https://vertex.example").expect("the endpoint parses"),
+        api_key: None,
+        authorization: None,
+        organization: None,
+        timeout: Duration::from_secs(30),
+        max_retries: None,
+        drop_params: None,
+        additional_drop_params: Vec::new(),
+        global_drop_params: false,
+        provider_affinity_header: None,
+        anthropic: None,
+        regional: None,
+        self_hosted: None,
+        model_id: None,
+    }
+}
+
+fn catalog() -> CatalogCapabilities {
+    CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    }
+}
+
+fn client() -> ProxiedClient {
+    let policy = Arc::new(
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
+            .expect("an empty proxy environment resolves"),
+    );
+    ProxiedClient::outbound(&policy).expect("the proxy client builds")
+}
+
+async fn run(reply: Reply) -> (Upstream, PreparedRequest) {
+    let operation = request(Some(reply));
+    let deployment = deployment();
+    let prepared = VertexAi
+        .prepare(&operation, &deployment, &catalog())
+        .expect("a vertex operation prepares");
+    let upstream = VertexAi
+        .execute(&client(), &prepared, &deployment)
+        .await
+        .expect("the fake runtime answers");
+    (upstream, prepared)
+}
+
+#[tokio::test]
+async fn execute_without_a_runtime_reports_the_unavailable_adapter() {
+    let operation = request(None);
+    let deployment = deployment();
+    let prepared = VertexAi
+        .prepare(&operation, &deployment, &catalog())
+        .expect("a vertex operation prepares");
+    let error = VertexAi
+        .execute(&client(), &prepared, &deployment)
+        .await
+        .expect_err("no runtime is installed");
+    assert!(matches!(
+        error,
+        OperationError::UnavailableAdapter { provider } if provider == "vertex_ai"
+    ));
+}
+
+#[tokio::test]
+async fn prepare_keeps_the_call_and_the_settings() {
+    let operation = request(None);
+    let prepared = VertexAi
+        .prepare(&operation, &deployment(), &catalog())
+        .expect("the vertex operation prepares");
+    let PreparedRequest::VertexAi(vertex) = &prepared else {
+        panic!("the prepared request keeps the vertex operation");
+    };
+    let shown = format!("{vertex:?}");
+    assert!(shown.contains("gemini-2.5-flash"));
+    assert!(shown.contains("oracle-project"));
+    assert!(shown.contains("runtime_installed: false"));
+}
+
+#[tokio::test]
+async fn complete_answer_round_trips_the_body_and_headers() {
+    let mut headers = HeaderMap::new();
+    headers.insert(RETRY_AFTER, "7".parse().expect("the header value parses"));
+    let (upstream, prepared) = run(Reply::Complete {
+        body: br#"{"id":"chatcmpl-1"}"#.to_vec(),
+        headers,
+    })
+    .await;
+    let Upstream::Buffered(response) = upstream else {
+        panic!("a complete answer is buffered");
+    };
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, br#"{"id":"chatcmpl-1"}"#.to_vec());
+    let result = VertexAi
+        .decode(&prepared, Upstream::Buffered(response))
+        .expect("the answer decodes");
+    let OperationResult::VertexAi(VertexAiResult::Complete { body, headers }) = result else {
+        panic!("the complete body decodes as complete");
+    };
+    assert_eq!(body, br#"{"id":"chatcmpl-1"}"#.to_vec());
+    assert_eq!(headers.get(RETRY_AFTER).expect("the header stays"), "7");
+}
+
+#[tokio::test]
+async fn stream_answer_hands_the_frames_to_decode() {
+    let (upstream, prepared) = run(Reply::Stream(b"data: one\n\n".to_vec())).await;
+    let Upstream::Buffered(response) = upstream else {
+        panic!("the framing answer is buffered empty");
+    };
+    assert!(response.body.is_empty());
+    let result = VertexAi
+        .decode(&prepared, Upstream::Buffered(response))
+        .expect("the answer decodes");
+    let OperationResult::VertexAi(VertexAiResult::Stream(mut frames)) = result else {
+        panic!("the streamed answer decodes as a stream");
+    };
+    let frame = frames
+        .next()
+        .await
+        .expect("the frame arrives")
+        .expect("the frame is a value");
+    assert_eq!(frame, b"data: one\n\n");
+}
+
+#[tokio::test]
+async fn provider_failure_keeps_the_status_headers_and_body() {
+    let mut headers = HeaderMap::new();
+    headers.insert(RETRY_AFTER, "3".parse().expect("the header value parses"));
+    let operation = request(Some(Reply::Provider {
+        status: 429,
+        headers,
+        body: br#"{"error":{"message":"slow down"}}"#.to_vec(),
+    }));
+    let deployment = deployment();
+    let prepared = VertexAi
+        .prepare(&operation, &deployment, &catalog())
+        .expect("a vertex operation prepares");
+    let error = VertexAi
+        .execute(&client(), &prepared, &deployment)
+        .await
+        .expect_err("the provider failed");
+    let OperationError::Provider { response } = error else {
+        panic!("a provider failure stays a provider answer");
+    };
+    assert_eq!(response.status, 429);
+    assert_eq!(response.body, br#"{"error":{"message":"slow down"}}"#);
+    assert_eq!(
+        response.headers.get(RETRY_AFTER).expect("the header stays"),
+        "3"
+    );
+}
+
+#[tokio::test]
+async fn request_failure_becomes_a_typed_error_body() {
+    let operation = request(Some(Reply::Request {
+        status: 400,
+        message: String::from("the vertex_project option must be a string"),
+    }));
+    let deployment = deployment();
+    let prepared = VertexAi
+        .prepare(&operation, &deployment, &catalog())
+        .expect("a vertex operation prepares");
+    let error = VertexAi
+        .execute(&client(), &prepared, &deployment)
+        .await
+        .expect_err("the request failed");
+    let OperationError::Provider { response } = error else {
+        panic!("a request failure is answered as a provider error");
+    };
+    assert_eq!(response.status, 400);
+    let body = std::str::from_utf8(&response.body).expect("the body is text");
+    assert!(body.contains("\"type\":\"invalid_request_error\""));
+    assert!(body.contains("\"code\":\"400\""));
+    assert!(body.contains("\"message\":\"the vertex_project option must be a string\""));
+}
+
+#[tokio::test]
+async fn timeout_failure_is_a_timeout() {
+    let operation = request(Some(Reply::Timeout));
+    let deployment = deployment();
+    let prepared = VertexAi
+        .prepare(&operation, &deployment, &catalog())
+        .expect("a vertex operation prepares");
+    let error = VertexAi
+        .execute(&client(), &prepared, &deployment)
+        .await
+        .expect_err("the call timed out");
+    assert!(matches!(error, OperationError::Timeout));
+}
+
+#[tokio::test]
+async fn unsupported_route_names_the_operation() {
+    let operation = request(Some(Reply::Unsupported("agent_engine")));
+    let deployment = deployment();
+    let prepared = VertexAi
+        .prepare(&operation, &deployment, &catalog())
+        .expect("a vertex operation prepares");
+    let error = VertexAi
+        .execute(&client(), &prepared, &deployment)
+        .await
+        .expect_err("the route is unsupported");
+    assert!(matches!(
+        error,
+        OperationError::UnsupportedOperation { provider, operation }
+            if provider == "vertex_ai" && operation == "agent_engine"
+    ));
+}

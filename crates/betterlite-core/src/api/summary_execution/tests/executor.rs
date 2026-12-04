@@ -57,6 +57,7 @@ fn outbound() -> ProxiedClient {
 fn executor(responses: BTreeMap<String, MockResponse>, usage: UsageDefaults) -> ChatExecutor {
     ChatExecutor {
         vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: outbound(),
         deployments: Vec::new(),
         catalog: CatalogCapabilities {
