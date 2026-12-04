@@ -53,6 +53,8 @@ description: >-
   B010 registers Provider::VertexAi and the VertexAi variants of OperationRequest, OperationResult and
   PreparedRequest as stubs in crates/betterlite-provider/src/vertex_dispatch.rs. Fill them there and leave
   provider.rs, operation.rs and prepared.rs as they are.
+
+  Vertex partner chat cases. B032 builds the partner, Gemma and Model Garden operations with a completion entry that takes VertexAIPartnerModels.completion's inputs (vertex_project, vertex_location and vertex_credentials among them) and acquires the token itself, but it changes no chat caller, so its four chat oracle cases belong here where vertex_ai reaches the public chat path. Add tools/oracle/cases/chat/vertex-partner/claude.yaml (vertex_ai/claude-sonnet-4-6), llama-stream.yaml (vertex_ai/meta/llama-3.3-70b-instruct-maas, streamed), jamba.yaml (vertex_ai/jamba-1.5-large) and upstream-error.yaml (a failed partner call) through POST /v1/chat/completions and /chat/completions, with the same authorized_user credential and refresh selector as the gemini cases. B032's drafts of these four files are at commit bfcfa7dfc42 (git show bfcfa7dfc42:tools/oracle/cases/chat/vertex-partner/claude.yaml) and are a starting point. Assert the captured upstream URL, body and Bearer auth, the client status, error type, param and code, and the x-litellm-* headers.
 scope:
   paths:
     - crates/betterlite-core/Cargo.toml
@@ -67,6 +69,7 @@ scope:
     - crates/betterlite-config/src/providers/vertex/dispatch.rs
     - crates/betterlite-config/src/providers/vertex/dispatch/**
     - tools/oracle/cases/chat/vertex-gemini/**
+    - tools/oracle/cases/chat/vertex-partner/**
     - tools/oracle/fixtures/vertex-gemini/**
     - tools/oracle/helpers/b031.py
     - tools/oracle/helpers/b031/**
@@ -117,6 +120,10 @@ oracle_cases:
   - tools/oracle/cases/chat/vertex-gemini/cache-failures.yaml
   - tools/oracle/cases/chat/vertex-gemini/agent-engine.yaml
   - tools/oracle/cases/chat/vertex-gemini/upstream-error.yaml
+  - tools/oracle/cases/chat/vertex-partner/claude.yaml
+  - tools/oracle/cases/chat/vertex-partner/llama-stream.yaml
+  - tools/oracle/cases/chat/vertex-partner/jamba.yaml
+  - tools/oracle/cases/chat/vertex-partner/upstream-error.yaml
 deviations: []
 out_of_scope:
   - Other main.py dispatch functions stay with their providers or API-family owners; this task owns only the two cited completion functions.
