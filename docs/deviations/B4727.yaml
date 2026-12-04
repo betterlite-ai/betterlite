@@ -1,0 +1,5 @@
+task: B4727
+deviations:
+  - what: Aggregate listings visit allowed servers in sorted server-id order.
+    why: LiteLLM turns a Python set into a list, so the order is arbitrary between processes; a fixed order keeps listings and their tests deterministic.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1021-L1031
