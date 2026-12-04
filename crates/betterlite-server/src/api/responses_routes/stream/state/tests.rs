@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use betterlite_models::api_base_lookup::LoginFreeProvider;
+use betterlite_models::api_base_lookup::{ApiBaseHooks as _, LoginFreeProvider};
 
 use super::{NoHooks, stream_state};
 use betterlite_core::api::responses_create_http::service::StreamSetup;
