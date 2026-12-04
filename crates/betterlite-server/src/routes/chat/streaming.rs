@@ -45,6 +45,7 @@ use crate::state::ServerState;
 use self::mock::mock_stream;
 use self::relay::{
     AnthropicAnswer, answered_result, anthropic_answer, relay_bytes, relayed_stream,
+    self_hosted_answer,
 };
 
 // the existing chat implementation, reached through the dispatch pipeline's port
@@ -174,6 +175,9 @@ impl ChatCall for ChatCalls {
         }
         if let OperationResult::OutputLimit { sent } = &result {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
+        }
+        if matches!(result, OperationResult::SelfHosted(_)) {
+            return self_hosted_answer(result, upstream_headers, upstream_time);
         }
         Ok(ChatStreamAnswer {
             body: relayed_stream(result)?,

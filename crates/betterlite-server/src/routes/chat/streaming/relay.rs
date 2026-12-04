@@ -225,14 +225,27 @@ pub(super) fn anthropic_answer(
     }
 }
 
-// The stream a chat call relays: the regional or self-hosted gateway's OpenAI frames or the provider's own body.
+// The self-hosted gateway's OpenAI frames as the chat call's stream; the route adds data: [DONE] as for every stream.
+pub(super) fn self_hosted_answer(
+    result: OperationResult,
+    upstream_headers: HeaderMap,
+    upstream_time: Duration,
+) -> Result<ChatStreamAnswer, ChatFailure> {
+    let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result else {
+        return Err(ChatFailure::Mismatched);
+    };
+    Ok(ChatStreamAnswer {
+        body: frames,
+        upstream_headers,
+        upstream_time,
+    })
+}
+
+// The stream a chat call relays: the regional gateway's OpenAI frames or the provider's own body.
 pub(super) fn relayed_stream(
     result: OperationResult,
 ) -> Result<BoxStream<'static, Result<Vec<u8>, HttpError>>, ChatFailure> {
     if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
-        return Ok(frames);
-    }
-    if let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result {
         return Ok(frames);
     }
     let OperationResult::Stream(stream) = result else {
