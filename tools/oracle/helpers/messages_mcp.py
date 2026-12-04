@@ -24,9 +24,6 @@ ORACLE_CALL_ID: Final = "oracle-call"
 Argument = TypeVar("Argument")
 
 JSON: Final = TypeAdapter(JsonValue)
-SCHEMA: Final = TypeAdapter(dict[str, JsonValue])
-TEXT: Final = TypeAdapter(str)
-OPTIONAL_TEXT: Final = TypeAdapter(str | None)
 ARGUMENTS: Final = TypeAdapter(dict[str, JsonValue])
 TOOL_RESULT: Final = TypeAdapter(CallToolResult)
 
@@ -174,16 +171,6 @@ def call_view(kwargs: Mapping[str, JsonValue]) -> CallView:
     return TypeAdapter(CallView).validate_python(padded)
 
 
-def tools_of(values: list[dict[str, JsonValue]]) -> list[MCPTool]:
-    tools: list[MCPTool] = []
-    for value in values:
-        description = OPTIONAL_TEXT.validate_python(value.get("description"))
-        schema = SCHEMA.validate_python(value["inputSchema"])
-        name = TEXT.validate_python(value["name"])
-        tools.append(MCPTool(name=name, description=description, input_schema=schema))
-    return tools
-
-
 def diagnostics(recorder: Recorder) -> list[Diagnostic]:
     return [
         Diagnostic(level=message["level"], message=message["message"])
@@ -235,7 +222,7 @@ def run(input_value: Input) -> Output:
     previous_messages: Final = cast(object, litellm.anthropic_messages)  # pyright: ignore[reportAny]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L2342
     object.__setattr__(litellm, "anthropic_messages", call)
     fetched = input_value.get("fetched_tools")
-    tools = [] if fetched is None else tools_of(fetched)
+    tools = [] if fetched is None else [MCPTool.model_validate(value) for value in fetched]
     object.__setattr__(gateway_server, "_get_tools_from_mcp_servers", Listing(tools))
     recorder = Recorder()
     logger = logging.getLogger(LOGGER_NAME)
