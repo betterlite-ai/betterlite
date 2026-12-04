@@ -355,6 +355,20 @@ pub(crate) struct FakeBridge {
 }
 
 impl FakeBridge {
+    fn prepare_result<Output, Build>(
+        error: Option<&OauthError>,
+        build: Build,
+    ) -> impl Future<Output = Result<Output, OauthError>> + Send
+    where
+        Output: Send,
+        Build: FnOnce() -> Output,
+    {
+        match error {
+            Some(error) => ready(Err(error.clone())),
+            None => ready(Ok(build())),
+        }
+    }
+
     pub(crate) fn finish_failing(mut self, error: OauthError) -> Self {
         self.finish_error = Some(error);
         self
@@ -411,14 +425,11 @@ impl BridgeMint for FakeBridge {
     ) -> impl Future<Output = Result<BridgeMintReady, OauthError>> + Send {
         self.calls
             .push(format!("prepare_mint {}", server.fields.server_id));
-        self.mint_error.as_ref().map_or_else(
-            || {
-                let subject =
-                    identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
-                ready(Ok(mint_ready(server, subject)))
-            },
-            |error| ready(Err(error.clone())),
-        )
+        Self::prepare_result(self.mint_error.as_ref(), || {
+            let subject =
+                identity.map_or("presented-key", |sealed| sealed.litellm_user_id.as_str());
+            mint_ready(server, subject)
+        })
     }
 
     fn prepare_refresh(
@@ -428,20 +439,17 @@ impl BridgeMint for FakeBridge {
     ) -> impl Future<Output = Result<BridgeRefreshReady, OauthError>> + Send {
         self.calls
             .push(format!("prepare_refresh {}", server.fields.server_id));
-        self.refresh_error.as_ref().map_or_else(
-            || {
-                let upstream = self
-                    .upstream_refresh_token
-                    .clone()
-                    .unwrap_or_else(|| "upstream-refresh".to_owned());
-                ready(Ok(BridgeRefreshReady {
-                    ready: mint_ready(server, "sealed-user"),
-                    upstream_refresh_token: SecretString::from(upstream),
-                    upstream_scope: self.upstream_scope.clone(),
-                }))
-            },
-            |error| ready(Err(error.clone())),
-        )
+        Self::prepare_result(self.refresh_error.as_ref(), || {
+            let upstream_refresh_token = self
+                .upstream_refresh_token
+                .clone()
+                .unwrap_or_else(|| "upstream-refresh".to_owned());
+            BridgeRefreshReady {
+                ready: mint_ready(server, "sealed-user"),
+                upstream_refresh_token: SecretString::from(upstream_refresh_token),
+                upstream_scope: self.upstream_scope.clone(),
+            }
+        })
     }
 
     fn finish_mint(
@@ -658,6 +666,18 @@ impl FakeTokens {
             .push(call);
         failure.map_or_else(|| ready(Ok(())), |error| ready(Err(error.clone())))
     }
+
+    fn record_store(
+        &self,
+        server: &MCPServer,
+        user_id: &str,
+        token: &StoredToken<'_>,
+        identity_binding_proof: Option<&str>,
+    ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let call = StoredCall::of(token, user_id, identity_binding_proof);
+        let failure = self.store_error.as_ref();
+        self.record_token_call(server, &self.stores, call, failure)
+    }
 }
 
 impl UserTokenStore for FakeTokens {
@@ -668,12 +688,7 @@ impl UserTokenStore for FakeTokens {
         token: &StoredToken<'_>,
         identity_binding_proof: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
-        self.record_token_call(
-            server,
-            &self.stores,
-            StoredCall::of(token, user_id, identity_binding_proof),
-            self.store_error.as_ref(),
-        )
+        self.record_store(server, user_id, token, identity_binding_proof)
     }
 
     fn warm_cache(
