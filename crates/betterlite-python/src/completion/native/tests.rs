@@ -1,34 +1,14 @@
 #![cfg(test)]
 
-use std::time::Duration;
+use std::future::pending;
+use std::sync::Arc;
 
 use pyo3::prelude::*;
-use tokio::runtime::Builder;
-use tokio::sync::oneshot;
-use tokio::time::sleep;
-use tokio_util::task::TaskTracker;
 
 use betterlite_sdk::completion_call::tokens::TokenCountResponse;
 
 use super::super::register;
-use super::{NativeSession, wait_blocking};
-
-#[test]
-fn wait_blocking_awaits_the_tracked_cleanup() {
-    let runtime = Builder::new_multi_thread().enable_all().build().unwrap();
-    let tracker = TaskTracker::new();
-    let (release, held) = oneshot::channel::<()>();
-    let entered = runtime.enter();
-    let cleanup = tracker.spawn(async move {
-        held.await.unwrap();
-        sleep(Duration::from_millis(20)).await;
-    });
-    drop(entered);
-    tracker.close();
-    release.send(()).unwrap();
-    wait_blocking(&tracker, &runtime);
-    assert!(cleanup.is_finished());
-}
+use super::NativeSession;
 
 #[test]
 fn register_adds_the_completion_classes() {
@@ -51,14 +31,20 @@ fn a_malformed_session_text_is_an_error_not_a_panic() {
 }
 
 #[test]
-fn native_session_drop_closes_mcp_tracker() {
+fn native_session_drop_keeps_core_alive_for_cancelled_acompletion() {
     Python::initialize();
     Python::attach(|_py| {
         let session = NativeSession::new(r#"{"environment": {}}"#).unwrap();
-        let tracker = session.core.mcp.tracker().clone();
-        assert!(!tracker.is_closed());
+        let in_flight = Arc::clone(&session.core);
+        let keep_core_alive = async move {
+            let _core = in_flight;
+            pending::<()>().await;
+        };
+        let weak_core = Arc::downgrade(&session.core);
         drop(session);
-        assert!(tracker.is_closed());
+        assert!(weak_core.upgrade().is_some());
+        drop(keep_core_alive);
+        assert!(weak_core.upgrade().is_none());
     });
 }
 

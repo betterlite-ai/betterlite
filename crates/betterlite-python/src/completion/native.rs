@@ -7,9 +7,6 @@ use pyo3::prelude::*;
 use pyo3::types::PyString;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use std::sync::Arc;
-use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
-use tokio::task::block_in_place;
-use tokio_util::task::TaskTracker;
 mod tests;
 // main.py's module-level entry points, one session owning the client every call goes through.
 #[pyclass(module = "betterlite._native")]
@@ -65,23 +62,6 @@ impl NativeSession {
             return Err(validation_error(&call.model));
         }
         Ok(())
-    }
-}
-// The session owns its MCP traffic: dropping it cancels that traffic and waits for the tracked cleanup.
-impl Drop for NativeSession {
-    fn drop(&mut self) {
-        self.core.mcp.close();
-        wait_blocking(self.core.mcp.tracker(), get_runtime());
-    }
-}
-fn wait_blocking(tracker: &TaskTracker, fallback: &Runtime) {
-    match Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
-            block_in_place(|| handle.block_on(tracker.wait()));
-        }
-        // A current-thread runtime has no worker to spare, so its cleanup finishes as the runtime runs.
-        Ok(_) => {}
-        Err(_) => fallback.block_on(tracker.wait()),
     }
 }
 // A finished call is either the response text or the stream of chunk texts Python iterates.

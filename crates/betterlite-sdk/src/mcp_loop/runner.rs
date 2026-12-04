@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
+use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::task::block_in_place;
 
 use async_trait::async_trait;
 use betterlite_config::sections::responses_mcp_execute::Settings as ExecuteSettings;
@@ -30,7 +32,6 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::{DateTime, Utc};
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
@@ -51,6 +52,7 @@ const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub struct ChatMcpRunner {
     pub(crate) service: McpService,
+    runtime: Handle,
     counter: CollectedCounter,
     limits: ApiLimits,
     clock: fn() -> i64,
@@ -64,29 +66,19 @@ impl ChatMcpRunner {
         transports: &McpTransports,
         clock: fn() -> i64,
         limits: ApiLimits,
+        runtime: Handle,
     ) -> Result<Self, McpLoopSetupError> {
         let servers = resolve_servers(settings)?;
         let counter = CollectedCounter::bundled().ok_or(McpLoopSetupError::Counter)?;
         Ok(Self {
             service: McpService::new(transports, servers, clock),
+            runtime,
             counter,
             limits,
             clock,
             plan_timeout: PLAN_TIMEOUT,
             loop_timeout: LOOP_TIMEOUT,
         })
-    }
-
-    // Cancels every session's MCP traffic; the tracked cleanup keeps running until its owner drains it.
-    pub fn close(&self) {
-        self.service.cancelled.cancel();
-        self.service.tracker.close();
-    }
-
-    // The session owner drains the tracker when it drops, on whatever thread Python calls from.
-    pub const fn tracker(&self) -> &TaskTracker {
-        let Self { service, .. } = self;
-        &service.tracker
     }
 
     async fn plan(
@@ -200,10 +192,22 @@ fn plan_calls(
     Ok((follow_up, discovery))
 }
 
-// The runner's owner drains the tracker before dropping it; closing here only stops new MCP traffic.
+// Its owner is the last SessionCore reference, so no call can register cleanup after this drain closes.
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
-        self.close();
+        self.service.cancelled.cancel();
+        self.service.tracker.close();
+        match Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+                block_in_place(|| self.runtime.block_on(self.service.tracker.wait()));
+            }
+            Ok(_) | Err(_) => std::thread::scope(|scope| {
+                scope
+                    .spawn(|| self.runtime.block_on(self.service.tracker.wait()))
+                    .join()
+                    .expect("the MCP cleanup waiter thread completes");
+            }),
+        }
     }
 }
 

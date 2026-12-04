@@ -101,6 +101,7 @@ impl SessionCore {
                 &transports,
                 now_seconds,
                 ApiLimits::default(),
+                pyo3_async_runtimes::tokio::get_runtime().handle().clone(),
             )?,
             environment,
             facts: CatalogFacts { catalog },

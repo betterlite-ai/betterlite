@@ -3,6 +3,8 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -20,13 +22,13 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use chrono::{DateTime, Utc};
-use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
-use tokio::sync::oneshot;
+use tokio::runtime::Builder;
+use tokio::time::sleep;
 use uuid::Uuid;
 
 use crate::call_setup::RequestMap;
@@ -96,7 +98,13 @@ fn attempt(text: &str) -> Result<ChatMcpRunner, McpLoopSetupError> {
             value: error.to_string(),
         })?;
     let servers = BTreeMap::from([("fake".to_owned(), entry)]);
-    ChatMcpRunner::new(servers, &transports(), fixed_clock, ApiLimits::default())
+    ChatMcpRunner::new(
+        servers,
+        &transports(),
+        fixed_clock,
+        ApiLimits::default(),
+        support::runtime_handle(),
+    )
 }
 
 #[tokio::test]
@@ -926,41 +934,76 @@ fn runner_plain_closes_its_sessions_when_it_drops() {
     let service = runner.service.clone();
     let client = service.session(&service.servers[0], None, None);
     assert!(!client.caller_cancelled.is_cancelled());
-    assert!(!client.tracker.is_closed());
+    assert!(!service.tracker.is_closed());
     drop(runner);
     assert!(client.caller_cancelled.is_cancelled());
-    assert!(client.tracker.is_closed());
+    assert!(service.tracker.is_closed());
 }
 
-#[tokio::test]
-async fn runner_close_drains_the_cleanup_a_cancelled_call_leaves() {
-    let runner = runner(settings("http://127.0.0.1:1/mcp", None));
-    let service = runner.service.clone();
-    let client = service.session(&service.servers[0], None, None);
-    let (release, held) = oneshot::channel::<()>();
-    let cleanup = client.tracker.spawn(async move {
-        held.await.expect("the release arrives");
-    });
-    let target = ScriptedTarget::new(vec![]);
-    let call = prepared(Some(vec![tool("fake", None)]), false, kwargs(vec![]));
-    let mut cancelled = Box::pin(runner.run(&call, &target, true));
-    assert!(cancelled.as_mut().now_or_never().is_none());
-    drop(cancelled);
-    runner.close();
-    let mut drained = Box::pin(runner.tracker().wait());
-    assert!(drained.as_mut().now_or_never().is_none());
-    release.send(()).expect("the cleanup task is listening");
-    drained.await;
-    cleanup.await.expect("the cleanup task finishes");
-    assert!(client.caller_cancelled.is_cancelled());
-    assert!(client.tracker.is_closed());
+#[test]
+fn runner_drop_waits_for_delayed_cleanup() {
+    let runtime = Builder::new_multi_thread().enable_all().build().unwrap();
+    let settings = BTreeMap::from([("fake".to_owned(), settings("http://127.0.0.1:1/mcp", None))]);
+    let runner = ChatMcpRunner::new(
+        settings,
+        &transports(),
+        fixed_clock,
+        ApiLimits::default(),
+        runtime.handle().clone(),
+    )
+    .expect("the runner builds");
+    let finished = Arc::new(AtomicBool::new(false));
+    let cleanup_finished = Arc::clone(&finished);
+    let cleanup = {
+        let _entered = runtime.enter();
+        runner.service.tracker.spawn(async move {
+            sleep(Duration::from_millis(30)).await;
+            cleanup_finished.store(true, Ordering::SeqCst);
+        })
+    };
+    drop(runner);
+    assert!(cleanup.is_finished());
+    assert!(finished.load(Ordering::SeqCst));
+}
+
+#[test]
+fn runner_drop_waits_on_current_thread_runtime() {
+    let worker_runtime = Builder::new_multi_thread().enable_all().build().unwrap();
+    let caller_runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let settings = BTreeMap::from([("fake".to_owned(), settings("http://127.0.0.1:1/mcp", None))]);
+    let runner = ChatMcpRunner::new(
+        settings,
+        &transports(),
+        fixed_clock,
+        ApiLimits::default(),
+        worker_runtime.handle().clone(),
+    )
+    .expect("the runner builds");
+    let finished = Arc::new(AtomicBool::new(false));
+    let cleanup_finished = Arc::clone(&finished);
+    let cleanup = {
+        let _entered = worker_runtime.enter();
+        runner.service.tracker.spawn(async move {
+            sleep(Duration::from_millis(30)).await;
+            cleanup_finished.store(true, Ordering::SeqCst);
+        })
+    };
+    caller_runtime.block_on(async move { drop(runner) });
+    assert!(cleanup.is_finished());
+    assert!(finished.load(Ordering::SeqCst));
 }
 
 #[tokio::test]
 async fn runner_plain_rejects_an_unrepresentable_clock() {
     let servers = BTreeMap::from([("fake".to_owned(), settings("http://127.0.0.1:1/mcp", None))]);
-    let runner = ChatMcpRunner::new(servers, &transports(), || i64::MAX, ApiLimits::default())
-        .expect("the runner builds");
+    let runner = ChatMcpRunner::new(
+        servers,
+        &transports(),
+        || i64::MAX,
+        ApiLimits::default(),
+        support::runtime_handle(),
+    )
+    .expect("the runner builds");
     let target = ScriptedTarget::new(vec![]);
     let call = prepared(None, false, kwargs(vec![]));
     let error = runner

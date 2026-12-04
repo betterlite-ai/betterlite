@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -29,6 +29,7 @@ use http::header::{CONTENT_TYPE, HeaderValue};
 use indexmap::IndexMap;
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinSet;
 
 use crate::call_setup::RequestMap;
@@ -75,8 +76,30 @@ pub(crate) fn settings(url: &str, auth_value: Option<&str>) -> McpServerSettings
 
 pub(crate) fn runner(settings: McpServerSettings) -> ChatMcpRunner {
     let servers = BTreeMap::from([("fake".to_owned(), settings)]);
-    ChatMcpRunner::new(servers, &transports(), fixed_clock, ApiLimits::default())
-        .expect("the runner builds")
+    ChatMcpRunner::new(
+        servers,
+        &transports(),
+        fixed_clock,
+        ApiLimits::default(),
+        runtime_handle(),
+    )
+    .expect("the runner builds")
+}
+
+pub(crate) fn runtime_handle() -> Handle {
+    if let Ok(handle) = Handle::try_current() {
+        return handle;
+    }
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("the test runtime builds")
+        })
+        .handle()
+        .clone()
 }
 
 pub(crate) fn tool(server: &str, approval: Option<&str>) -> Json {
